@@ -12,10 +12,7 @@ final class PipeDrain: @unchecked Sendable {
 
     init(_ handle: FileHandle) throws {
         let fd = handle.fileDescriptor
-        let flags = fcntl(fd, F_GETFL)
-        guard flags >= 0, fcntl(fd, F_SETFL, flags | O_NONBLOCK) >= 0 else {
-            throw Self.readError()
-        }
+        try Self.setNonblocking(fd)
         let queue = DispatchQueue(label: "com.hbmartin.FlowDelta.pipe")
         source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
         source.setEventHandler { [self] in readAvailable(fd) }
@@ -24,6 +21,13 @@ final class PipeDrain: @unchecked Sendable {
             finished.signal()
         }
         source.activate()
+    }
+
+    static func setNonblocking(_ fd: Int32) throws {
+        let flags = fcntl(fd, F_GETFL)
+        guard flags >= 0, fcntl(fd, F_SETFL, flags | O_NONBLOCK) >= 0 else {
+            throw Self.readError()
+        }
     }
 
     func cancel() {

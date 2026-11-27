@@ -4,11 +4,8 @@ import Foundation
 import XCTest
 
 final class GitCLIRevisionProviderTests: XCTestCase {
-    func testPipeDrainRejectsAClosedReadDescriptor() throws {
-        let pipe = Pipe()
-        let reader = pipe.fileHandleForReading
-        try reader.close()
-        XCTAssertThrowsError(try PipeDrain(reader)) { error in
+    func testPipeDrainRejectsAnInvalidDescriptor() {
+        XCTAssertThrowsError(try PipeDrain.setNonblocking(-1)) { error in
             XCTAssertEqual((error as? POSIXError)?.code, .EBADF)
         }
     }
