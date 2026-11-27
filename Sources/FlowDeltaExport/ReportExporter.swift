@@ -15,10 +15,14 @@ public enum FlowDeltaExportError: Error, Equatable {
 public struct FlowDeltaReportExporter: Sendable {
     public init() {}
 
+    public func render(_ report: RevisionFlowDeltaReport, format: FlowDeltaExportFormat) throws -> String {
+        try render(report, format: format, options: .default)
+    }
+
     public func render(
         _ report: RevisionFlowDeltaReport,
         format: FlowDeltaExportFormat,
-        options: FlowDeltaExportOptions = .default
+        options: FlowDeltaExportOptions
     ) throws -> String {
         let context = ExportContext(report: report, options: options)
         switch format {

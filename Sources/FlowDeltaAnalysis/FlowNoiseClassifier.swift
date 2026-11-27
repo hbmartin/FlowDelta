@@ -42,12 +42,15 @@ struct FlowNoiseClassifier {
     }
 
     private let rules: LanguageNoiseRules?
+    private let loopKinds: Set<String>
     private let oldSyntax: [StableID: SyntaxNode]
     private let newSyntax: [StableID: SyntaxNode]
 
     init(entityChange: EntityChange) {
         let path = entityChange.new?.path ?? entityChange.old?.path
-        rules = path.flatMap(SourceLanguage.init(path:)).map { LanguageProfile.profile(for: $0).noise }
+        let profile = path.flatMap(SourceLanguage.init(path:)).map { LanguageProfile.profile(for: $0) }
+        rules = profile?.noise
+        loopKinds = profile?.loopKinds ?? []
         oldSyntax = Self.index(entityChange.old?.body)
         newSyntax = Self.index(entityChange.new?.body)
     }
@@ -79,13 +82,6 @@ struct FlowNoiseClassifier {
         let optionalNew = withoutOptionalSyntax(new, rules: rules, isCondition: isCondition)
         if optionalOld == optionalNew {
             return .optionalSyntax
-        }
-        let oldText = optionalOld.compactMap(\.syntaxText)
-        let newText = optionalNew.compactMap(\.syntaxText)
-        if oldText.count == optionalOld.count, newText.count == optionalNew.count,
-           oldText != newText, canonicalRewrite(oldText) == canonicalRewrite(newText)
-        {
-            return .rewrite
         }
         return nil
     }
@@ -130,28 +126,6 @@ struct FlowNoiseClassifier {
         return result
     }
 
-    /// Expands `a op= x` to `a = a op x` when `x` is one token or one parenthesized group, and orders the operands
-    /// of a lone `l == r` or `l != r` comparison.
-    static func canonicalRewrite(_ tokens: [String]) -> [String] {
-        let compound = ["+=": "+", "-=": "-", "*=": "*", "/=": "/", "%=": "%", "&=": "&", "|=": "|", "^=": "^"]
-        if tokens.count >= 3, let op = compound[tokens[1]], isSingleOperand(Array(tokens[2...])) {
-            return [tokens[0], "=", tokens[0], op] + tokens[2...]
-        }
-        if tokens.count == 3, ["==", "!=", "===", "!=="].contains(tokens[1]) {
-            let operands = [tokens[0], tokens[2]].sorted()
-            return [operands[0], tokens[1], operands[1]]
-        }
-        return tokens
-    }
-
-    private static func isSingleOperand(_ tokens: [String]) -> Bool {
-        if tokens.count == 1 {
-            return true
-        }
-        let syntax = tokens.map(Optional.some)
-        return tokens.first == "(" && closingIndex(ofOpeningAt: 0, in: syntax) == syntax.count - 1
-    }
-
     private static func closingIndex(ofOpeningAt start: Int, in tokens: [String?]) -> Int? {
         var depth = 0
         for index in start ..< tokens.count {
@@ -185,7 +159,16 @@ struct FlowNoiseClassifier {
         for root in outermost
             .sorted(by: { ($0.range.start.utf16Offset, $0.id) < ($1.range.start.utf16Offset, $1.id) })
         {
-            Self.collectSyntax(of: root, parent: nil, rules: rules, into: &result)
+            if loopKinds.contains(root.kind) {
+                // Loop joins carry the loop's range for navigation, but execute none of its syntax.
+                if node.kind == .condition {
+                    for child in root.children where child.fieldName != "body" {
+                        Self.collectSyntax(of: child, parent: root, rules: rules, into: &result)
+                    }
+                }
+            } else {
+                Self.collectSyntax(of: root, parent: nil, rules: rules, into: &result)
+            }
         }
         return result
     }

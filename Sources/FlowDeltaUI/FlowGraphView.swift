@@ -162,6 +162,10 @@ public final class FlowGraphView: NSView {
         noteFocusRingMaskChanged()
     }
 
+    func containsNode(withStableID stableID: String) -> Bool {
+        nodeViews[StableID(rawValue: stableID)] != nil
+    }
+
     /// Selects a node as a click or a key would, and tells the delegate.
     private func choose(_ id: StableID) {
         selectedNode = id

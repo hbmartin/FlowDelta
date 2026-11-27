@@ -6,6 +6,65 @@ import XCTest
 final class ExportOptionsTests: XCTestCase {
     private let exporter = FlowDeltaReportExporter()
 
+    func testLegacyMethodReferenceAndWalkthroughJSONRemainCompatible() throws {
+        let render: (RevisionFlowDeltaReport, FlowDeltaExportFormat) throws -> String = exporter.render
+        let report = makeReport(concerns: nil)
+        let expected = try exporter.render(report, format: .table, options: .default)
+        XCTAssertEqual(try render(report, .table), expected)
+        let json = """
+        {
+            "id":"legacy","functionID":"old","functionName":"f()",
+            "nodeIDs":[],"affectedNodeIDs":[],"narration":"Adds a step"
+        }
+        """
+        let step = try JSONDecoder().decode(FlowWalkthroughStep.self, from: Data(json.utf8))
+        XCTAssertNil(step.entityID)
+        XCTAssertNil(step.kind)
+        XCTAssertNil(step.edgeIDs)
+    }
+
+    func testWalkthroughFollowsTriageInBothGroupingModes() throws {
+        let original = makeReport(concerns: nil)
+        let file = try XCTUnwrap(original.files.first)
+        let alpha = try XCTUnwrap(file.functionDeltas.first)
+        let betaChange = try XCTUnwrap(file.entityChanges.first { $0.new?.name == "beta" })
+        let beta = FunctionFlowDelta(
+            id: StableID(rawValue: "f.beta"),
+            entityChange: betaChange,
+            editScript: nil,
+            oldGraph: alpha.oldGraph,
+            newGraph: alpha.newGraph,
+            nodes: alpha.nodes,
+            edges: []
+        )
+        let report = RevisionFlowDeltaReport(
+            base: original.base,
+            target: original.target,
+            files: [FileFlowDelta(
+                comparison: file.comparison,
+                entityChanges: [betaChange, alpha.entityChange],
+                functionDeltas: [alpha, beta]
+            )],
+            concerns: [FlowConcern(
+                id: StableID(rawValue: "concern.alpha"),
+                kind: .behavioral,
+                title: "alpha",
+                memberIDs: [entityID("alpha")],
+                links: []
+            )]
+        )
+        for grouped in [false, true] {
+            let json = try exporter.render(
+                report,
+                format: .json,
+                options: FlowDeltaExportOptions(groupByConcern: grouped, includeWalkthrough: true)
+            )
+            let document = try JSONDecoder().decode(FlowDeltaExportDocument.self, from: Data(json.utf8))
+            let expected = grouped ? ["alpha()", "beta()"] : ["beta()", "alpha()"]
+            XCTAssertEqual(document.walkthrough.map(\.functionName), expected)
+        }
+    }
+
     func testNoiseOptionHidesCosmeticNodesAndSaysHowMany() throws {
         let report = makeReport(concerns: nil)
         let shown = try exporter.render(report, format: .table)

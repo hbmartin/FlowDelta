@@ -21,8 +21,11 @@ final class FlowDeltaAnalyzerTests: XCTestCase {
         XCTAssertTrue(states.contains(.affected))
         XCTAssertFalse(affected.isEmpty)
         XCTAssertTrue(affected.allSatisfy { !$0.causality.isEmpty })
-        XCTAssertTrue(affected.flatMap(\.causality).allSatisfy { $0.basis == .control })
-        XCTAssertTrue(affected.flatMap(\.causality).allSatisfy { $0.explanation.contains("Control context") })
+        let links = affected.flatMap(\.causality)
+        let control = links.filter { $0.basis == .control }
+        XCTAssertFalse(control.isEmpty)
+        XCTAssertTrue(control.allSatisfy { $0.explanation.contains("Control context") })
+        XCTAssertTrue(links.contains { $0.basis == .data })
         let calculated = try XCTUnwrap(report.functionDeltas.first { $0.displayName.hasPrefix("calculate") })
         XCTAssertTrue(calculated.classifications.contains(.guardInserted))
         XCTAssertTrue(calculated.classifications.contains(.conditionChanged))

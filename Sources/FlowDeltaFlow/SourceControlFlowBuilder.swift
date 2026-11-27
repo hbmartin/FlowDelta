@@ -210,10 +210,18 @@ private struct GenericControlFlowBuilder {
         let conditionSyntax = statement.firstChild(fieldName: "condition")
             ?? statement.firstChild(fieldName: "clause")
             ?? statement.firstChild(fieldName: "left")
+        let goClause = statement.children.first { $0.kind == "for_clause" || $0.kind == "range_clause" }
+        let headerLabel = if let conditionSyntax {
+            "loop \(compact(conditionSyntax.text))"
+        } else if let goClause {
+            "loop for \(compact(goClause.text))"
+        } else {
+            "loop"
+        }
         let condition = try sourceNode(
-            conditionSyntax ?? statement,
+            conditionSyntax ?? goClause ?? statement,
             kind: .condition,
-            label: "loop \(compact(conditionSyntax?.text ?? statement.text))"
+            label: headerLabel
         )
         try connect(incoming, to: condition.id)
         let afterID = StableID(namespace: "flow", components: [statement.id.rawValue, "after-loop"])
@@ -465,7 +473,7 @@ private struct GenericControlFlowBuilder {
     func directSwitchCases(in statement: SyntaxNode) -> [SyntaxNode] {
         let caseKinds: Set = [
             "switch_case", "switch_default", "case_clause", "default_clause", "expression_case", "type_case",
-            "communication_case"
+            "communication_case", "default_case"
         ]
         func collect(_ node: SyntaxNode) -> [SyntaxNode] {
             var result: [SyntaxNode] = []

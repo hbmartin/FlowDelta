@@ -6,6 +6,71 @@ import XCTest
 
 @MainActor
 final class FlowDeltaReviewM3Tests: XCTestCase {
+    func testPresentationAndInvalidSelectionPublishTheVisibleState() throws {
+        let view = FlowDeltaReviewView(frame: CGRect(x: 0, y: 0, width: 1280, height: 820))
+        let recorder = StateRecorder()
+        view.delegate = recorder
+        try view.display(makeTangledReport())
+        view.startWalkthrough()
+        let beforePresentation = recorder.states.count
+        view.setPresentation(.beforeAfter)
+        XCTAssertEqual(recorder.states.count, beforePresentation + 1)
+        XCTAssertEqual(view.state.presentation, .beforeAfter)
+        XCTAssertNil(view.state.walkthroughStep)
+        XCTAssertNil(view.emphasizedGraphNodeStableIDs)
+
+        view.selectTriageRow(1)
+        let target = try XCTUnwrap(view.identified(FlowGraphView.self, "FlowDelta.Review.ComparisonGraph"))
+        let targetID = try XCTUnwrap(target.renderedStableIDs.first { !view.renderedGraphNodeStableIDs.contains($0) })
+        view.selectGraphNode(withStableID: targetID)
+        XCTAssertEqual(view.state.selectedNodeStableID, targetID)
+        XCTAssertNil(view.selectedGraphNodeStableID, "The selection belongs to the target graph")
+
+        view.setPresentation(.delta)
+        let id = try XCTUnwrap(view.sourceBackedNodeStableIDs.first)
+        let menu = try XCTUnwrap(view.contextMenu(forNodeWithStableID: id))
+        let command = try XCTUnwrap(menu.items.first { $0.title == "Backward Slice from Here" })
+        let beforeMenu = recorder.states.count
+        menu.performActionForItem(at: menu.index(of: command))
+        XCTAssertEqual(recorder.states.count, beforeMenu + 1)
+        XCTAssertEqual(recorder.causes.last, .user)
+        XCTAssertEqual(view.state.selectedNodeStableID, id)
+        XCTAssertEqual(view.state.slice, .backward)
+
+        view.selectGraphNode(withStableID: "obsolete")
+        view.setSlice(.forward)
+        XCTAssertNil(view.state.selectedNodeStableID)
+        XCTAssertNil(view.state.slice)
+        XCTAssertNil(view.emphasizedGraphNodeStableIDs)
+    }
+
+    func testDeclarationStepHighlightsTheTargetHeader() throws {
+        let base = RevisionIdentity("base")
+        let target = RevisionIdentity("target")
+        let path = "load.py"
+        let before = SourceSnapshot(path: path, revision: base, language: .python, text: "def load():\n    return 1\n")
+        let after = SourceSnapshot(
+            path: path,
+            revision: target,
+            language: .python,
+            text: "async def load():\n    return 1\n"
+        )
+        let report = try FlowDeltaAnalyzer().analyze(RevisionComparison(
+            base: base,
+            target: target,
+            files: [FileComparison(old: before, new: after)]
+        ))
+        let view = FlowDeltaReviewView(frame: CGRect(x: 0, y: 0, width: 1280, height: 820))
+        view.display(report)
+        view.startWalkthrough()
+        XCTAssertEqual(view.activeWalkthroughSteps.map(\.kind), [.declaration])
+        let source = try XCTUnwrap(view.identified(NSTextView.self, "FlowDelta.Review.Source"))
+        let selection = (source.string as NSString).substring(with: source.selectedRange())
+        XCTAssertTrue(selection.hasPrefix("async def load():"))
+        XCTAssertFalse(selection.contains("return"))
+        XCTAssertNil(view.emphasizedGraphNodeStableIDs)
+    }
+
     func testNoiseDialHidesCosmeticNodesAndOffersToShowThem() throws {
         let view = FlowDeltaReviewView(frame: CGRect(x: 0, y: 0, width: 1280, height: 820))
         let recorder = StateRecorder()
@@ -99,11 +164,11 @@ final class FlowDeltaReviewM3Tests: XCTestCase {
         XCTAssertEqual(view.presentation, .delta, "A walkthrough shows the delta graph")
         XCTAssertEqual(recorder.states.last?.walkthroughStep, 0)
         let steps = view.activeWalkthroughSteps
-        XCTAssertEqual(steps.count, 2, steps.map(\.narration).description)
+        XCTAssertEqual(steps.count, 3, steps.map(\.narration).description)
         XCTAssertFalse(bar.isHidden)
         let label = try XCTUnwrap(view.identified(NSTextField.self, "FlowDelta.Review.Walkthrough.Step"))
         let narration = try XCTUnwrap(view.identified(NSTextField.self, "FlowDelta.Review.Walkthrough.Narration"))
-        XCTAssertEqual(label.stringValue, "Step 1 of 2")
+        XCTAssertEqual(label.stringValue, "Step 1 of 3")
         XCTAssertEqual(narration.stringValue, steps[0].narration)
         XCTAssertTrue(view.displayedFunctionName.hasPrefix(steps[0].functionName), view.displayedFunctionName)
         XCTAssertEqual(view.selectedGraphNodeStableID, steps[0].nodeIDs.first?.rawValue)
@@ -118,14 +183,18 @@ final class FlowDeltaReviewM3Tests: XCTestCase {
         next.performClick(nil)
         XCTAssertEqual(recorder.causes.last, .user)
         XCTAssertEqual(recorder.states.last?.walkthroughStep, 1)
-        XCTAssertEqual(label.stringValue, "Step 2 of 2")
+        XCTAssertEqual(label.stringValue, "Step 2 of 3")
         XCTAssertTrue(
             view.displayedFunctionName.hasPrefix(steps[1].functionName),
             "Next continues into the next function"
         )
+        view.showNextWalkthroughStep()
+        XCTAssertEqual(view.activeWalkthroughSteps.last?.kind, .controlFlow)
+        XCTAssertNotNil(view.emphasizedGraphNodeStableIDs)
         XCTAssertFalse(next.isEnabled)
         view.showNextWalkthroughStep()
-        XCTAssertEqual(recorder.states.last?.walkthroughStep, 1, "There is no step after the last")
+        XCTAssertEqual(recorder.states.last?.walkthroughStep, 2, "There is no step after the last")
+        view.showPreviousWalkthroughStep()
         view.showPreviousWalkthroughStep()
         XCTAssertEqual(recorder.states.last?.walkthroughStep, 0)
         view.showWalkthroughStep(at: 1)
@@ -136,7 +205,7 @@ final class FlowDeltaReviewM3Tests: XCTestCase {
         XCTAssertTrue(bar.isHidden, "Changing the noise ends the walkthrough")
         XCTAssertNil(recorder.states.last?.walkthroughStep)
         view.startWalkthrough()
-        XCTAssertEqual(view.activeWalkthroughSteps.count, 3, "Showing all changes adds the cosmetic step")
+        XCTAssertEqual(view.activeWalkthroughSteps.count, 4, "Showing all changes adds the cosmetic step")
         try XCTUnwrap(view.identified(NSButton.self, "FlowDelta.Review.Walkthrough.Done")).performClick(nil)
         XCTAssertTrue(bar.isHidden)
         XCTAssertNil(view.emphasizedGraphNodeStableIDs)
@@ -157,7 +226,7 @@ final class FlowDeltaReviewM3Tests: XCTestCase {
         let bar = try XCTUnwrap(view.identified(NSView.self, "FlowDelta.Review.WalkthroughBar"))
         view.startWalkthrough()
         let steps = view.activeWalkthroughSteps
-        XCTAssertEqual(steps.count, 2)
+        XCTAssertEqual(steps.count, 3)
         view.showWalkthroughStep(at: 1)
         XCTAssertEqual(view.state.walkthroughStep, 1, "The walkthrough's own navigation keeps it")
         XCTAssertFalse(bar.isHidden)

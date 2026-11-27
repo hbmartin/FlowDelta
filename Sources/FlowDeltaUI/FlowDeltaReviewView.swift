@@ -178,8 +178,18 @@ public final class FlowDeltaReviewView: NSView, NSTableViewDataSource, NSTableVi
 
     public func selectGraphNode(withStableID stableID: String) {
         performHostChange {
-            graphView.selectNode(withStableID: stableID)
-            flowGraphView(graphView, didSelectNodeWithStableID: stableID)
+            if graphView.containsNode(withStableID: stableID) {
+                graphView.selectNode(withStableID: stableID)
+                flowGraphView(graphView, didSelectNodeWithStableID: stableID)
+            } else if comparisonGraphIsVisible, comparisonGraphView.containsNode(withStableID: stableID) {
+                comparisonGraphView.selectNode(withStableID: stableID)
+                flowGraphView(comparisonGraphView, didSelectNodeWithStableID: stableID)
+            } else {
+                graphView.selectNode(withStableID: nil)
+                comparisonGraphView.selectNode(withStableID: nil)
+                sliceButton.state = .off
+                updateSliceFocus()
+            }
         }
     }
 

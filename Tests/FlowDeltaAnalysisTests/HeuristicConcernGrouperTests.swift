@@ -3,6 +3,27 @@ import FlowDeltaCore
 import XCTest
 
 final class HeuristicConcernGrouperTests: XCTestCase {
+    func testLiteralTextDoesNotLinkBehavioralConcerns() throws {
+        let report = try analyze(
+            path: "view.jsx",
+            language: .javascript,
+            old: "function fetch() { return 1 }\nfunction show() { return <p>load</p> }",
+            new: "function fetch() { return 2 }\nfunction show() { return <p>fetch</p> }"
+        )
+        XCTAssertEqual(report.concerns?.map(\.kind), [.behavioral, .behavioral])
+        XCTAssertTrue(report.isTangled)
+    }
+
+    func testNestedContainersFollowTheBehavioralDescendant() throws {
+        let report = try analyze([(
+            "Nested.swift",
+            "struct Outer { struct Inner { func read() -> Int { return 1 } } }",
+            "struct Outer { struct Inner { func read() -> Int { return 2 } } }"
+        )])
+        XCTAssertEqual(report.concerns?.map(\.kind), [.behavioral])
+        XCTAssertEqual(report.concerns?.first?.memberIDs.count, 3)
+    }
+
     func testUnrelatedChangesInSeparateFilesAreATangledRevision() throws {
         let report = try analyze([
             ("A.swift", "func alpha() -> Int {\n    return 1\n}\n", "func alpha() -> Int {\n    return 2\n}\n"),
@@ -86,13 +107,13 @@ final class HeuristicConcernGrouperTests: XCTestCase {
             )
         ])
         let concerns = try XCTUnwrap(report.concerns)
-        XCTAssertEqual(concerns.map(\.kind), [.refactoring, .cosmetic], concerns.map(\.title).description)
-        XCTAssertEqual(concerns.map(\.title), ["Renames, moves and rewrites", "Formatting and cosmetic changes"])
+        XCTAssertEqual(concerns.map(\.kind), [.behavioral, .refactoring, .cosmetic])
         let names = { (concern: FlowConcern) in
             Set(concern.memberIDs.compactMap { id in report.entityChanges.first { $0.entityID == id }?.new?.name })
         }
-        XCTAssertEqual(names(concerns[0]), ["bump", "after"])
-        XCTAssertEqual(names(concerns[1]), ["tidy", "open", "Box"], "A container goes with its cosmetic member")
+        XCTAssertEqual(names(concerns[0]), ["bump"])
+        XCTAssertEqual(names(concerns[1]), ["after"])
+        XCTAssertEqual(names(concerns[2]), ["tidy", "open", "Box"], "A container goes with its cosmetic member")
         XCTAssertFalse(report.isTangled)
     }
 

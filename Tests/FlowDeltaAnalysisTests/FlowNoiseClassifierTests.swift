@@ -40,6 +40,21 @@ final class FlowNoiseClassifierTests: XCTestCase {
         XCTAssertEqual(report.concerns?.map(\.kind), [.behavioral])
     }
 
+    func testGoLoopBodyEditsDoNotModifyTheLoopHeaderOrJoin() throws {
+        let report = try analyze(
+            old: "func visit(on bool) { for on { sink(1) } }",
+            new: "func visit(on bool) { for on { sink(2) } }",
+            path: "visit.go",
+            language: .go
+        )
+        let nodes = try XCTUnwrap(report.functionDeltas.first?.nodes)
+        for label in ["loop", "after loop"] {
+            let node = try XCTUnwrap(nodes.first { $0.new?.label.hasPrefix(label) == true })
+            XCTAssertNotEqual(node.state, .modified)
+        }
+        XCTAssertTrue(nodes.contains { $0.new?.label == "sink(2)" && $0.state == .modified })
+    }
+
     func testSwiftNodesAreClassifiedByTheNoiseTheirChangeAmountsTo() throws {
         let nodes = try changedNodes(
             old: """
@@ -69,8 +84,8 @@ final class FlowNoiseClassifierTests: XCTestCase {
         XCTAssertEqual(nodes["log(sum)"]?.state, .modified)
         XCTAssertNil(nodes["log(sum)"]?.noise, "self.log and log can name different functions")
         XCTAssertEqual(nodes["if sum > 10"]?.noise, .optionalSyntax)
-        XCTAssertEqual(nodes["sum += 1"]?.noise, .rewrite)
-        XCTAssertEqual(nodes["if sum == limit"]?.noise, .rewrite)
+        XCTAssertNil(nodes["sum += 1"]?.noise)
+        XCTAssertNil(nodes["if sum == limit"]?.noise)
         XCTAssertEqual(nodes["return sum * 3"]?.state, .modified)
         XCTAssertNil(nodes["return sum * 3"]?.noise)
         XCTAssertTrue(nodes.values.allSatisfy { $0.state == .modified || $0.noise == nil })
@@ -277,7 +292,7 @@ final class FlowNoiseClassifierTests: XCTestCase {
         )
     }
 
-    func testRewriteRulesOnlyAcceptTokenProvableEquivalences() {
+    func testTokenPatternsAloneDoNotEstablishRewriteEquivalence() {
         let swift = LanguageProfile.profile(for: .swift).noise
         func level(_ old: [String], _ new: [String]) -> FlowNoiseLevel? {
             FlowNoiseClassifier.level(
@@ -287,16 +302,13 @@ final class FlowNoiseClassifierTests: XCTestCase {
                 isCondition: false
             )
         }
-        XCTAssertEqual(
-            level(["a", "=", "a", "-", "(", "b", "+", "c", ")"], ["a", "-=", "(", "b", "+", "c", ")"]),
-            .rewrite
-        )
+        XCTAssertNil(level(["a", "=", "a", "-", "(", "b", "+", "c", ")"], ["a", "-=", "(", "b", "+", "c", ")"]))
         XCTAssertNil(
             level(["a", "=", "a", "-", "b", "+", "c"], ["a", "-=", "b", "+", "c"]),
             "a -= b + c is not a = a - b + c"
         )
         XCTAssertNil(level(["a", "=", "b", "+", "1"], ["a", "+=", "1"]))
-        XCTAssertEqual(level(["x", "!==", "y"], ["y", "!==", "x"]), .rewrite)
+        XCTAssertNil(level(["x", "!==", "y"], ["y", "!==", "x"]))
         XCTAssertNil(level(["x", "<", "y"], ["y", "<", "x"]))
         XCTAssertNil(level(["x", "==", "y", "+", "1"], ["y", "+", "1", "==", "x"]), "Only a lone comparison commutes")
         XCTAssertEqual(level(["a"], ["a"]), .formatting)

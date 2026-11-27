@@ -1,9 +1,18 @@
 import FlowDeltaCore
-import FlowDeltaGit
+@testable import FlowDeltaGit
 import Foundation
 import XCTest
 
 final class GitCLIRevisionProviderTests: XCTestCase {
+    func testPipeDrainRejectsAClosedReadDescriptor() throws {
+        let pipe = Pipe()
+        let reader = pipe.fileHandleForReading
+        try reader.close()
+        XCTAssertThrowsError(try PipeDrain(reader)) { error in
+            XCTAssertEqual((error as? POSIXError)?.code, .EBADF)
+        }
+    }
+
     func testLoadsModifyRenameAddAndDeleteWithSpaces() async throws {
         let repository = try TemporaryGitRepository()
         try repository.write("""
@@ -312,6 +321,48 @@ final class GitCLIRevisionProviderTests: XCTestCase {
             XCTAssertEqual(message.count, 200_000)
         } catch {
             XCTFail("git stalled writing its error output: \(error)")
+        }
+    }
+
+    func testCancellingStopsDrainingPipesHeldOpenByAGitHelper() async throws {
+        let repository = try TemporaryGitRepository()
+        let started = repository.url.appendingPathComponent("helper-started")
+        let executable = repository.url.appendingPathComponent("git-with-helper")
+        let script = """
+        #!/bin/sh
+        trap '' TERM
+        /bin/sleep 8 &
+        printf '%s\\n' "$!" > '\(started.path)'
+        wait
+        """
+        try Data(script.utf8).write(to: executable, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
+        let comparison = Task {
+            try await GitCLIRevisionProvider(executableURL: executable).comparison(
+                repositoryURL: repository.url,
+                base: "HEAD^",
+                target: "HEAD"
+            )
+        }
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(5)
+        var helper: pid_t?
+        while helper == nil, clock.now < deadline {
+            let value = try? String(contentsOf: started, encoding: .utf8)
+            helper = value.flatMap { pid_t($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+            if helper == nil {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+        }
+        comparison.cancel()
+        let pid = try XCTUnwrap(helper, "The helper must be holding the writer")
+        let cancelled = clock.now
+        defer { kill(pid, SIGKILL) }
+        do {
+            _ = try await comparison.value
+            XCTFail("Expected the cancelled comparison to throw")
+        } catch is CancellationError {
+            XCTAssertLessThan(clock.now - cancelled, .seconds(5))
         }
     }
 

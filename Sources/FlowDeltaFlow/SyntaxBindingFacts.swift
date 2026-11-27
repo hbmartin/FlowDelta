@@ -55,16 +55,15 @@ struct SyntaxBindingFacts {
         for root in node.syntaxIDs.compactMap({ syntaxByID[$0] }) {
             switch node.kind {
             case .condition:
-                walker.walkHeader(of: header(containing: root), skipping: isBody)
+                walkCondition(header(containing: root), with: &walker)
             case .switchCase:
-                for child in root.children
-                    where Self.caseFields.contains(child.fieldName ?? "") || child.kind == "case_pattern"
-                {
+                walkCase(root, with: &walker)
+            case .catchBlock:
+                for child in root.children where !isBody(child) && child.fieldName != "alias" {
                     walker.walk(child)
                 }
-            case .catchBlock:
-                for child in root.children where !isBody(child) {
-                    walker.walk(child)
+                if let alias = root.firstChild(fieldName: "alias") {
+                    walker.bind(alias, alsoUse: false)
                 }
             case .basicBlock where profile.loopKinds.contains(root.kind):
                 // The node after a loop carries the loop's syntax but runs none of it.
@@ -77,12 +76,146 @@ struct SyntaxBindingFacts {
                 }
             }
         }
+        return lexicalFacts(from: walker)
+    }
+
+    private func walkCondition(_ statement: SyntaxNode, with walker: inout BindingWalker) {
+        if let loop = loopHeader(statement) {
+            if loop.kind == "for_clause", let condition = loop.firstChild(fieldName: "condition") {
+                walker.walk(condition)
+            }
+        } else {
+            walker.walkHeader(of: statement) { child in
+                isBody(child) || (statement.kind == "type_switch_statement" && child.fieldName == "alias")
+            }
+        }
+    }
+
+    private func walkCase(_ root: SyntaxNode, with walker: inout BindingWalker) {
+        if let parent = parentByID[root.id], parent.kind == "type_switch_statement",
+           let alias = parent.firstChild(fieldName: "alias")
+        {
+            walker.bind(alias, alsoUse: false, declaring: true)
+        }
+        for child in root.children
+            where Self.caseFields.contains(child.fieldName ?? "") || child.kind == "case_pattern"
+        {
+            if child.kind == "case_pattern" {
+                walker.walkPattern(child)
+            } else if child.kind != "receive_statement" {
+                // A Go receive has its own executable node in the case.
+                walker.walk(child)
+            }
+        }
+    }
+
+    private func lexicalFacts(from walker: BindingWalker) -> LexicalFacts {
         let ignored = rules.ignoredNames
+        let definitionsToIgnore = ignored.union(nonLocalNames)
         return LexicalFacts(
-            definitions: walker.definitions.subtracting(ignored).subtracting(nonLocalNames),
-            uses: walker.uses.subtracting(ignored),
-            declarations: walker.declarations.subtracting(ignored).subtracting(nonLocalNames)
+            definitions: walker.definitions.subtracting(definitionsToIgnore),
+            uses: walker.freeUses.subtracting(ignored),
+            declarations: walker.declarations.subtracting(definitionsToIgnore),
+            possibleDefinitions: walker.possibleDefinitions.subtracting(definitionsToIgnore)
         )
+    }
+
+    func edgeEffects(for graph: ControlFlowGraph) -> [StableID: EdgeBindingEffects] {
+        var loopEffects: [StableID: LoopBindingEffects] = [:]
+        var handlers: [StableID: [StableID: Set<String>]] = [:]
+        for node in graph.nodes {
+            guard let id = node.syntaxIDs.first, let syntax = syntaxByID[id] else { continue }
+            if node.kind == .condition, let loop = loopHeader(header(containing: syntax)) {
+                loopEffects[node.id] = effects(for: loop)
+            }
+            if profile.language == .python {
+                let aliases = enclosingHandlerAliases(at: syntax)
+                if !aliases.isEmpty {
+                    handlers[node.id] = aliases
+                }
+            }
+        }
+        var effects: [StableID: EdgeBindingEffects] = [:]
+        for edge in graph.edges {
+            var effect = EdgeBindingEffects()
+            if let loop = loopEffects[edge.source], edge.kind == .conditionTrue {
+                effect.transfers.append(.init(origin: edge.source, facts: loop.iteration))
+            }
+            if let loop = loopEffects[edge.target] {
+                let isBackEdge = edge.kind == .loopBack || edge.kind == .continueFlow
+                effect.transfers.append(.init(origin: edge.target, facts: isBackEdge ? loop.post : loop.initial))
+            }
+            for (handler, names) in handlers[edge.source, default: [:]] where handlers[edge.target]?[handler] == nil {
+                effect.deletions.formUnion(names)
+            }
+            if !effect.transfers.isEmpty || !effect.deletions.isEmpty {
+                effects[edge.id] = effect
+            }
+        }
+        return effects
+    }
+
+    private struct LoopBindingEffects {
+        let initial: LexicalFacts
+        let iteration: LexicalFacts
+        let post: LexicalFacts
+    }
+
+    private func loopHeader(_ statement: SyntaxNode) -> SyntaxNode? {
+        guard profile.loopKinds.contains(statement.kind) else { return nil }
+        if profile.language == .python, statement.kind == "for_statement" {
+            return statement
+        }
+        return statement.children.first { $0.kind == "for_clause" || $0.kind == "range_clause" }
+    }
+
+    private func effects(for loop: SyntaxNode) -> LoopBindingEffects {
+        var initial = BindingWalker(rules: rules)
+        var iteration = BindingWalker(rules: rules)
+        var post = BindingWalker(rules: rules)
+        if loop.kind == "for_clause" {
+            if let initializer = loop.firstChild(fieldName: "initializer") {
+                initial.walk(initializer)
+            }
+            if let update = loop.firstChild(fieldName: "update") {
+                post.walk(update)
+            }
+        } else {
+            for child in loop.children where child.fieldName == "right" {
+                initial.walk(child)
+            }
+            if let target = loop.firstChild(fieldName: "left") {
+                let declares = loop.children.contains { !$0.isNamed && $0.text == ":=" }
+                iteration.bind(target, alsoUse: false, declaring: declares)
+            }
+        }
+        return LoopBindingEffects(
+            initial: lexicalFacts(from: initial),
+            iteration: lexicalFacts(from: iteration),
+            post: lexicalFacts(from: post)
+        )
+    }
+
+    private func enclosingHandlerAliases(at node: SyntaxNode) -> [StableID: Set<String>] {
+        var result: [StableID: Set<String>] = [:]
+        var next: SyntaxNode? = node
+        while let syntax = next {
+            if syntax.kind == "except_clause" || syntax.kind == "except_group_clause" {
+                var walker = BindingWalker(rules: rules)
+                for child in syntax.children where !isBody(child) {
+                    if child.fieldName == "alias" {
+                        walker.bind(child, alsoUse: false)
+                    } else if child.kind == "as_pattern" {
+                        walker.walk(child)
+                    }
+                }
+                if !walker.definitions.isEmpty {
+                    result[syntax.id] = walker.definitions
+                }
+            }
+            next = parentByID[syntax.id]
+        }
+        return result
     }
 
     /// Where each node's names are declared and which scopes it is inside, for languages whose declarations end
@@ -138,7 +271,7 @@ struct SyntaxBindingFacts {
 struct BindingWalker {
     let rules: LanguageBindingRules
     private(set) var definitions: Set<String> = []
-    private(set) var uses: Set<String> = []
+    private(set) var possibleDefinitions: Set<String> = []
     /// Uses that come before any definition of their name in evaluation order, which a closure captures.
     private(set) var freeUses: Set<String> = []
     /// Definitions that declare a new name in the innermost scope, such as Go's `x := 1` and `var x int`, rather
@@ -153,12 +286,18 @@ struct BindingWalker {
             return
         } else if rules.scopedKinds.contains(kind) {
             walkScoped(node)
+        } else if kind == "import_statement" || kind == "import_from_statement" {
+            walkImport(node)
+        } else if rules.blockScopeKinds.contains(kind) {
+            walkBlock(node)
         } else if let field = rules.targetFields[kind] {
             walkAssignment(node, targetField: field)
         } else if let keyTypes = rules.evaluatedKeyLiterals[kind],
                   let type = node.firstChild(fieldName: "type"), keyTypes.contains(type.kind)
         {
-            walkEvaluatedKeys(node)
+            if let body = node.firstChild(fieldName: "body") {
+                walkLiteralValue(body, type: type)
+            }
         } else {
             walkDeclarationOrChildren(node)
         }
@@ -171,7 +310,6 @@ struct BindingWalker {
     }
 
     private mutating func use(_ name: String) {
-        uses.insert(name)
         if !definitions.contains(name) {
             freeUses.insert(name)
         }
@@ -179,6 +317,7 @@ struct BindingWalker {
 
     private mutating func define(_ name: String, declaring: Bool = false) {
         definitions.insert(name)
+        possibleDefinitions.remove(name)
         if declaring {
             declarations.insert(name)
         }
@@ -190,16 +329,20 @@ struct BindingWalker {
         if rules.nestedDeclarationKinds.contains(kind) {
             walkDefinitionTime(node)
             let declaration = node.firstChild(fieldName: "definition") ?? node
+            if declaration.kind == "class_definition", let body = declaration.firstChild(fieldName: "body") {
+                var suite = BindingWalker(rules: rules)
+                suite.walk(body)
+                read(suite.freeUses)
+            }
             if let name = declaration.firstChild(fieldName: "name"), rules.identifierKinds.contains(name.kind) {
                 define(name.text)
             }
         } else if rules.declarationKinds.contains(kind) {
-            for child in node.children where !isType(child) {
-                if child.fieldName == "name", rules.identifierKinds.contains(child.kind) {
-                    define(child.text, declaring: true)
-                } else {
-                    walk(child)
-                }
+            for child in node.children where !isType(child) && child.fieldName != "name" {
+                walk(child)
+            }
+            for child in node.children where child.fieldName == "name" && rules.identifierKinds.contains(child.kind) {
+                define(child.text, declaring: true)
             }
         } else if rules.aliasKinds.contains(kind) {
             bind(node, alsoUse: false)
@@ -211,6 +354,61 @@ struct BindingWalker {
             walkKeyed(node)
         } else {
             walkChildren(of: node)
+        }
+    }
+
+    private mutating func walkBlock(_ node: SyntaxNode) {
+        let enclosingDefinitions = definitions
+        let enclosingDeclarations = declarations
+        declarations = []
+        walkChildren(of: node)
+        definitions.subtract(declarations.subtracting(enclosingDefinitions))
+        declarations = enclosingDeclarations
+    }
+
+    private mutating func walkImport(_ node: SyntaxNode) {
+        for name in node.children where name.fieldName == "name" {
+            if let alias = name.firstChild(fieldName: "alias") {
+                define(alias.text)
+            } else if let first = name.children.first(where: { rules.identifierKinds.contains($0.kind) }) {
+                define(first.text)
+            }
+        }
+    }
+
+    mutating func walkPattern(_ node: SyntaxNode) {
+        switch node.kind {
+        case "dotted_name":
+            let names = node.children.filter { rules.identifierKinds.contains($0.kind) }
+            if names.count == 1, let name = names.first, name.text != "_" {
+                define(name.text)
+            } else if let first = names.first {
+                use(first.text)
+            }
+        case "splat_pattern", "as_pattern":
+            for child in node.children where child.isNamed {
+                if rules.identifierKinds.contains(child.kind), child.text != "_" {
+                    define(child.text)
+                } else {
+                    walkPattern(child)
+                }
+            }
+        case "class_pattern", "keyword_pattern":
+            let named = node.children.filter(\.isNamed)
+            if node.kind == "class_pattern", let head = named.first {
+                walk(head)
+            }
+            for child in named.dropFirst() {
+                walkPattern(child)
+            }
+        default:
+            for child in node.children where child.isNamed {
+                if child.fieldName == "key" {
+                    walk(child)
+                } else {
+                    walkPattern(child)
+                }
+            }
         }
     }
 
@@ -276,7 +474,7 @@ struct BindingWalker {
     }
 
     /// Binds the identifiers a target names; member and index targets only read their operands.
-    private mutating func bind(_ target: SyntaxNode, alsoUse: Bool, declaring: Bool = false) {
+    mutating func bind(_ target: SyntaxNode, alsoUse: Bool, declaring: Bool = false) {
         if rules.identifierKinds.contains(target.kind) {
             if alsoUse {
                 use(target.text)
@@ -312,18 +510,18 @@ struct BindingWalker {
 
     /// A map literal's keys and an array or slice literal's index keys are values it reads, unlike a struct
     /// literal's field labels.
-    private mutating func walkEvaluatedKeys(_ node: SyntaxNode) {
-        for child in node.children where !isType(child) {
-            guard child.fieldName == "body" else {
-                walk(child)
-                continue
+    private mutating func walkLiteralValue(_ node: SyntaxNode, type: SyntaxNode) {
+        let elementType = type.firstChild(fieldName: "value") ?? type.firstChild(fieldName: "element")
+        let evaluatedKeys = rules.evaluatedKeyLiterals["composite_literal", default: []].contains(type.kind)
+        for element in node.children where element.isNamed {
+            if let key = element.firstChild(fieldName: "key"), evaluatedKeys {
+                walk(key)
             }
-            for element in child.children {
-                if rules.keyedKinds.contains(element.kind) {
-                    walkChildren(of: element)
-                } else {
-                    walk(element)
-                }
+            let value = element.firstChild(fieldName: "value") ?? element
+            if let nested = value.children.first(where: { $0.kind == "literal_value" }), let elementType {
+                walkLiteralValue(nested, type: elementType)
+            } else {
+                walk(value)
             }
         }
     }
@@ -377,9 +575,10 @@ struct BindingWalker {
             }
             isFirstClause = false
         }
-        read(inner.uses.subtracting(targets))
-        for name in inner.definitions.subtracting(targets).sorted() {
-            define(name)
+        read(inner.freeUses.subtracting(targets))
+        if node.kind != "generator_expression" {
+            let possible = inner.definitions.union(inner.possibleDefinitions).subtracting(targets)
+            possibleDefinitions.formUnion(possible.subtracting(definitions))
         }
     }
 
