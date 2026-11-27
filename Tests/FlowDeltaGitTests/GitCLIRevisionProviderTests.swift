@@ -445,6 +445,7 @@ final class GitCLIRevisionProviderTests: XCTestCase {
             (.repositoryNotFound("/missing"), "/missing"),
             (.gitFailed(arguments: ["show", "HEAD:file"], status: 128, message: "bad revision"), "status 128"),
             (.invalidUTF8(context: "blob"), "non-UTF-8"),
+            (.unsupportedSourcePath("notes.txt"), "notes.txt"),
             (.malformedNameStatus, "name-status"),
             (.changedFileLimitExceeded(limit: 2, actual: 3), "exceeding the limit of 2"),
             (.blobLimitExceeded(path: "Large.swift", limit: 4, actual: 9), "Large.swift")
