@@ -10,7 +10,18 @@ public struct HeuristicConcernGrouper: Sendable {
     public init() {}
 
     public func concerns(for report: RevisionFlowDeltaReport) -> [FlowConcern] {
-        let members = Self.members(of: report)
+        var targetRoots: [String: SyntaxNode] = [:]
+        for file in report.files {
+            guard let snapshot = file.comparison.new, snapshot.language == .typescript,
+                  targetRoots[snapshot.path] == nil
+            else { continue }
+            targetRoots[snapshot.path] = (try? SourceSyntaxParser().parse(snapshot))?.root
+        }
+        return concerns(for: report, targetRoots: targetRoots)
+    }
+
+    func concerns(for report: RevisionFlowDeltaReport, targetRoots: [String: SyntaxNode]) -> [FlowConcern] {
+        let members = Self.members(of: report, targetRoots: targetRoots)
         guard !members.isEmpty else { return [] }
         var groups = UnionFind(count: members.count)
         var links: [FlowConcernLink] = []
@@ -182,11 +193,12 @@ public struct HeuristicConcernGrouper: Sendable {
         }
     }
 
-    static func members(of report: RevisionFlowDeltaReport) -> [Member] {
+    static func members(of report: RevisionFlowDeltaReport, targetRoots: [String: SyntaxNode]) -> [Member] {
         var members: [(order: (String, Int, String), member: Member)] = []
         for file in report.files {
             let functions = file.functionDeltas
             let entities = file.entityChanges
+            let inherited = inheritedTypeParameters(for: file, targetRoots: targetRoots)
             for change in entities where change.kind != .unchanged {
                 guard let entity = change.new ?? change.old, let id = change.entityID else { continue }
                 let kind = classify(change, function: functions.first { $0.entityChange == change }, in: entities)
@@ -201,12 +213,27 @@ public struct HeuristicConcernGrouper: Sendable {
                         typeKey: container(of: entity).map { "\(entity.path)#\($0)" },
                         ownTypeKey: isType ? "\(entity.path)#\(entity.qualifiedName)" : nil,
                         referenceName: referenceName(of: entity),
-                        referencedNames: referencedNames(of: change, isType: isType, in: entities)
+                        referencedNames: referencedNames(
+                            of: change,
+                            isType: isType,
+                            in: entities,
+                            typeParameters: inherited[entity.body.id, default: []]
+                        )
                     )
                 ))
             }
         }
         return members.sorted { $0.order < $1.order }.map(\.member)
+    }
+
+    private static func inheritedTypeParameters(
+        for file: FileFlowDelta, targetRoots: [String: SyntaxNode]
+    ) -> [StableID: Set<String>] {
+        guard let target = file.comparison.new, target.language == .typescript,
+              let root = targetRoots[target.path]
+        else { return [:] }
+        let bodies = Set(file.entityChanges.filter { $0.kind != .unchanged }.compactMap { $0.new?.body.id })
+        return TypeScriptTypeScope.enclosingParameters(for: bodies, in: root)
     }
 
     /// The parameter clause of a qualified name, which a pure rename or move leaves unchanged.
@@ -273,7 +300,8 @@ public struct HeuristicConcernGrouper: Sendable {
     private static func referencedNames(
         of change: EntityChange,
         isType: Bool,
-        in entities: [EntityChange]
+        in entities: [EntityChange],
+        typeParameters: Set<String>
     ) -> Set<String> {
         guard let new = change.new, let language = SourceLanguage(path: new.path) else { return [] }
         let profile = LanguageProfile.profile(for: language)
@@ -281,7 +309,8 @@ public struct HeuristicConcernGrouper: Sendable {
         let inner = isType ? memberRanges(in: new, members: entities.compactMap(\.new)) : []
         var tokens: [String] = []
         var identifiers: Set<Int> = []
-        func visit(_ node: SyntaxNode, parent: SyntaxNode?) {
+        var typeIdentifiers: Set<Int> = []
+        func visit(_ node: SyntaxNode, parent: SyntaxNode?, bound: Set<String>) {
             if rules.commentKinds.contains(node.kind)
                 || inner.contains(where: { $0.start <= node.range.start && node.range.end <= $0.end })
             {
@@ -290,27 +319,47 @@ public struct HeuristicConcernGrouper: Sendable {
             if rules.literalKinds.contains(node.kind) {
                 tokens.append("")
                 for expression in interpolations(in: node, language: language) {
-                    visit(expression, parent: node)
+                    visit(expression, parent: node, bound: bound)
                     tokens.append("")
                 }
             } else if node.children.isEmpty {
-                let bindingName = node.fieldName == "name" && parent.map {
-                    $0.kind.hasSuffix("_declaration") || $0.kind.hasSuffix("_definition")
-                        || $0.kind == "variable_declarator" || $0.kind == "type_parameter"
-                } == true
-                let isTypeReference = language == .typescript && node.kind == "type_identifier"
-                if node.isNamed, profile.identifierKinds.contains(node.kind) || isTypeReference, !bindingName {
+                let bindingName = parent.map { Self.isBinding(node, in: $0, language: language) } == true
+                let isTypeReference = Self.isTypeReference(node, language: language)
+                if node.isNamed, isTypeReference, !bindingName, !bound.contains(node.text) {
+                    typeIdentifiers.insert(tokens.count)
+                    identifiers.insert(tokens.count)
+                } else if node.isNamed, !isTypeReference, profile.identifierKinds.contains(node.kind), !bindingName {
                     identifiers.insert(tokens.count)
                 }
                 tokens.append(node.text)
             } else {
+                let enclosing = language == .typescript ? bound.union(TypeScriptTypeScope.parameters(of: node)) : bound
                 for child in node.children {
-                    visit(child, parent: node)
+                    let childScope = language == .typescript
+                        ? TypeScriptTypeScope.parameters(for: child, in: node, inheriting: enclosing) : enclosing
+                    visit(child, parent: node, bound: childScope)
                 }
             }
         }
-        visit(new.body, parent: nil)
-        return references(in: tokens, identifiers: identifiers).subtracting([new.name])
+        visit(new.body, parent: nil, bound: typeParameters)
+        return references(in: tokens, identifiers: identifiers, typeIdentifiers: typeIdentifiers)
+            .subtracting([new.name])
+    }
+
+    private static func isBinding(_ node: SyntaxNode, in parent: SyntaxNode, language: SourceLanguage) -> Bool {
+        if language == .typescript, TypeScriptTypeScope.isBinding(node, in: parent) {
+            return true
+        }
+        return node.fieldName == "name" && (parent.kind.hasSuffix("_declaration") ||
+            parent.kind.hasSuffix("_definition") || parent.kind == "variable_declarator" || parent.kind == "type_spec")
+    }
+
+    private static func isTypeReference(_ node: SyntaxNode, language: SourceLanguage) -> Bool {
+        switch language {
+        case .swift: node.kind == "type_identifier" || node.kind == "user_type"
+        case .typescript, .go: node.kind == "type_identifier"
+        case .javascript, .python: false
+        }
     }
 
     private static func interpolations(in node: SyntaxNode, language: SourceLanguage) -> [SyntaxNode] {
@@ -337,7 +386,9 @@ public struct HeuristicConcernGrouper: Sendable {
 
     /// Bare identifiers: not a member after `.` (calls reach those through the call graph), and not an argument
     /// label, keyword argument or assignment target before `:` or `=`. A type annotation before `=` still counts.
-    static func references(in tokens: [String], identifiers: Set<Int>? = nil) -> Set<String> {
+    static func references(
+        in tokens: [String], identifiers: Set<Int>? = nil, typeIdentifiers: Set<Int> = []
+    ) -> Set<String> {
         var names: Set<String> = []
         for (index, token) in tokens.enumerated() {
             guard identifiers?.contains(index) != false, let first = token.unicodeScalars.first,
@@ -346,7 +397,9 @@ public struct HeuristicConcernGrouper: Sendable {
             else { continue }
             let previous = index > 0 ? tokens[index - 1] : nil
             let next = index + 1 < tokens.count ? tokens[index + 1] : nil
-            if previous == "." || next == ":" || (next == "=" && previous != ":") {
+            if previous == "." ||
+                (!typeIdentifiers.contains(index) && (next == ":" || (next == "=" && previous != ":")))
+            {
                 continue
             }
             names.insert(token)

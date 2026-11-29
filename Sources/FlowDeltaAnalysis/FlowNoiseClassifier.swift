@@ -5,13 +5,13 @@ import Foundation
 /// Decides whether a paired node changed and, when it did, whether the change is noise. It compares the tokens of
 /// the node's syntax, because labels collapse whitespace and are truncated.
 struct FlowNoiseClassifier {
-    enum TokenRole {
+    enum TokenRole: Hashable {
         case syntax
         case literal
         case statementTerminator
     }
 
-    struct Token: Equatable {
+    struct Token: Hashable {
         let text: String
         let kind: String?
         let role: TokenRole
@@ -29,19 +29,28 @@ struct FlowNoiseClassifier {
         static func == (lhs: Self, rhs: Self) -> Bool {
             lhs.kind == rhs.kind && lhs.role == rhs.role && lhs.text.utf8.elementsEqual(rhs.text.utf8)
         }
+
+        func hash(into hasher: inout Hasher) {
+            hasher.combine(kind)
+            hasher.combine(role)
+            hasher.combine(text.utf8.count)
+            for byte in text.utf8 {
+                hasher.combine(byte)
+            }
+        }
     }
 
-    private enum BoundaryKind: Equatable {
+    enum BoundaryKind: Hashable {
         case start(kind: String, field: String?)
         case end
     }
 
-    private struct StatementBoundary: Equatable {
+    struct StatementBoundary: Hashable {
         let kind: BoundaryKind
         let position: Int
     }
 
-    private struct NodeSyntax {
+    struct NodeSyntax: Hashable {
         var tokens: [Token] = []
         var statementBoundaries: [StatementBoundary] = []
 
@@ -66,7 +75,7 @@ struct FlowNoiseClassifier {
 
     private let rules: LanguageNoiseRules?
     private let language: SourceLanguage?
-    private let loopKinds: Set<String>
+    private let profile: LanguageProfile?
     private let oldSyntax: [StableID: SyntaxNode]
     private let newSyntax: [StableID: SyntaxNode]
 
@@ -75,7 +84,7 @@ struct FlowNoiseClassifier {
         let profile = path.flatMap(SourceLanguage.init(path:)).map { LanguageProfile.profile(for: $0) }
         rules = profile?.noise
         language = profile?.language
-        loopKinds = profile?.loopKinds ?? []
+        self.profile = profile
         oldSyntax = Self.index(entityChange.old?.body)
         newSyntax = Self.index(entityChange.new?.body)
     }
@@ -219,10 +228,10 @@ struct FlowNoiseClassifier {
         for root in outermost
             .sorted(by: { ($0.range.start.utf16Offset, $0.id) < ($1.range.start.utf16Offset, $1.id) })
         {
-            if loopKinds.contains(root.kind) {
+            if let profile, profile.loopKinds.contains(root.kind) {
                 // Loop joins carry the loop's range for navigation, but execute none of its syntax.
                 if node.kind == .condition {
-                    for child in root.children where child.fieldName != "body" {
+                    for child in root.flowLoopHeader(in: profile).joined() {
                         Self.collectSyntax(of: child, parent: root, options: options, into: &result)
                     }
                 }
@@ -235,6 +244,14 @@ struct FlowNoiseClassifier {
             }
         }
         return result
+    }
+
+    func statementIdentity(of node: FlowNode, onTarget: Bool) -> NodeSyntax? {
+        guard node.kind == .basicBlock, let rules,
+              let syntax = nodeSyntax(of: node, in: onTarget ? newSyntax : oldSyntax, rules: rules),
+              !syntax.tokens.isEmpty
+        else { return nil }
+        return syntax.keepingTokens(at: Self.significantIndices(syntax.tokens, rules: rules, isCondition: false))
     }
 
     private static func contains(_ outer: SourceRange, _ inner: SourceRange) -> Bool {

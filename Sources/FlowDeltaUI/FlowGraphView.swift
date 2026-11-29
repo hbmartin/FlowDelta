@@ -31,11 +31,15 @@ public final class FlowGraphView: NSView {
     private var edgeContainer = CALayer()
     private var nodeViews: [StableID: FlowNodeView] = [:]
     private var activeNodeIDs: Set<StableID> = []
+    private var pendingRemoval: [StableID: UUID] = [:]
     private var currentLayout: GraphLayoutResult?
     private var nodeStates: [StableID: DeltaState] = [:]
     private var edgeStates: [StableID: DeltaState] = [:]
     private var selectedNode: StableID?
     private var emphasizedNodes: Set<StableID>?
+    var scheduleAnimationCleanup: (TimeInterval, @escaping @MainActor () -> Void) -> Void = { duration, cleanup in
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration) { cleanup() }
+    }
 
     public weak var delegate: (any FlowGraphViewDelegate)?
 
@@ -85,12 +89,14 @@ public final class FlowGraphView: NSView {
         edgeContainer = nextEdges
 
         let nextIDs = Set(graph.nodes.map(\.id))
+        let outgoingIDs = activeNodeIDs.subtracting(nextIDs)
         activeNodeIDs = nextIDs
         if let selectedNode, !nextIDs.contains(selectedNode) {
             self.selectedNode = nil
             noteFocusRingMaskChanged()
         }
         for node in graph.nodes {
+            pendingRemoval.removeValue(forKey: node.id)
             let nodeView = nodeViews[node.id] ?? makeNodeView(node)
             update(nodeView, for: node, state: nodeStates[node.id])
             if nodeView.superview == nil {
@@ -122,16 +128,10 @@ public final class FlowGraphView: NSView {
                 duration: duration
             )
             animateEdges(from: previousEdges, to: nextEdges, duration: duration)
-            let removedIDs = Set(nodeViews.keys).subtracting(nextIDs)
-            DispatchQueue.main.asyncAfter(deadline: .now() + duration) { [weak self] in
-                guard let self else { return }
-                for id in removedIDs where !activeNodeIDs.contains(id) {
-                    nodeViews.removeValue(forKey: id)?.removeFromSuperview()
-                }
-                previousEdges.removeFromSuperlayer()
-            }
+            scheduleCleanup(duration: duration, outgoingIDs: outgoingIDs, previousEdges: previousEdges)
         } else {
             previousEdges.removeFromSuperlayer()
+            pendingRemoval.removeAll()
             for id in Set(nodeViews.keys).subtracting(nextIDs) {
                 nodeViews.removeValue(forKey: id)?.removeFromSuperview()
             }
@@ -143,6 +143,21 @@ public final class FlowGraphView: NSView {
         frame.size = layout.contentSize
         needsLayout = true
         updateNodeEmphasis()
+    }
+
+    private func scheduleCleanup(duration: TimeInterval, outgoingIDs: Set<StableID>, previousEdges: CALayer) {
+        let transition = UUID()
+        for id in outgoingIDs {
+            pendingRemoval[id] = transition
+        }
+        scheduleAnimationCleanup(duration) { [weak self] in
+            previousEdges.removeFromSuperlayer()
+            guard let self else { return }
+            for id in outgoingIDs where pendingRemoval[id] == transition {
+                pendingRemoval.removeValue(forKey: id)
+                nodeViews.removeValue(forKey: id)?.removeFromSuperview()
+            }
+        }
     }
 
     public func hasActiveNodeAnimations() -> Bool {

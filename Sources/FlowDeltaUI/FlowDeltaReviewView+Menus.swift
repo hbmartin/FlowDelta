@@ -18,7 +18,7 @@ extension FlowDeltaReviewView {
             presentation: presentation,
             isCallNode: callNode != nil,
             hasSourceLocation: location != nil,
-            isSliceActive: sliceDirection != nil,
+            isSliceActive: canSlice && armedSliceDirection != nil,
             hasReviewableFunction: callNode.flatMap { reviewRow(forCallNode: $0.id) } != nil
         )
         let menu = NSMenu(title: "Flow Node")
@@ -66,29 +66,28 @@ extension FlowDeltaReviewView {
         switch command {
         case .reviewFunction:
             guard let row = reviewRow(forCallNode: id) else { return }
-            modeControl.selectedSegment = FlowReviewPresentation.delta.rawValue
-            tableView.selectRowIndexes([row], byExtendingSelection: false)
-            tableView.scrollRowToVisible(row)
-            rows[row].entity.map(show(row:))
+            withoutReportingChanges {
+                modeControl.selectedSegment = FlowReviewPresentation.delta.rawValue
+                tableView.selectRowIndexes([row], byExtendingSelection: false)
+                tableView.scrollRowToVisible(row)
+                rows[row].entity.map(show(row:))
+            }
         case .showSource:
             graph.selectNode(withStableID: target.stableID)
             flowGraphView(graph, didSelectNodeWithStableID: target.stableID)
             window?.makeFirstResponder(sourceView.textView)
         case .forwardSlice, .backwardSlice:
+            guard canSlice, graph === graphView, graph.containsNode(withStableID: target.stableID) else { return }
             withoutReportingChanges {
                 graph.selectNode(withStableID: target.stableID)
                 flowGraphView(graph, didSelectNodeWithStableID: target.stableID)
-                sliceDirectionControl.selectedSegment = command == .forwardSlice
-                    ? FlowSliceDirection.forward.rawValue
-                    : FlowSliceDirection.backward.rawValue
-                sliceButton.state = .on
-                updateSliceFocus()
+                applySlice(command == .forwardSlice ? .forward : .backward)
             }
             reportUserPreference(.slice(armedSliceDirection))
             return
         case .clearSlice:
-            sliceButton.state = .off
-            updateSliceFocus()
+            guard canSlice, armedSliceDirection != nil else { return }
+            applySlice(nil)
             reportUserPreference(.slice(nil))
             return
         case .copyLabel:

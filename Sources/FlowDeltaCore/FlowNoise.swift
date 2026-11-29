@@ -111,15 +111,15 @@ public enum FlowNoiseFilter {
     private static func hiddenNodeIDs(_ policy: FlowNoisePolicy, in function: FunctionFlowDelta) -> Set<StableID> {
         let candidates = Set(function.nodes.filter { $0.state == .modified && policy.hides($0.noise) }.map(\.id))
         guard !candidates.isEmpty else { return [] }
-        return candidates.subtracting(reorderedNodeIDs(in: function))
+        return candidates.subtracting(reordering(in: function).nodes)
     }
 
-    /// Statements involved in changed fallthroughs whose relative order among matched statements reversed.
-    static func reorderedNodeIDs(in function: FunctionFlowDelta) -> Set<StableID> {
+    /// The statements outside the longest unchanged order in each rewired straight-line region.
+    static func reordering(in function: FunctionFlowDelta) -> (nodes: Set<StableID>, edges: Set<StableID>) {
         let rewired = function.edges.filter {
             ($0.state == .added || $0.state == .removed) && ($0.new ?? $0.old)?.kind == .fallthrough
         }
-        guard !rewired.isEmpty else { return [] }
+        guard !rewired.isEmpty else { return ([], []) }
         let matched = function.nodes.compactMap { node -> (id: StableID, old: FlowNode, new: FlowNode)? in
             guard let old = node.old, let new = node.new,
                   !old.isSynthetic, !new.isSynthetic, !old.sourceRanges.isEmpty, !new.sourceRanges.isEmpty
@@ -128,60 +128,103 @@ public enum FlowNoiseFilter {
         }
         let oldIDs = Dictionary(matched.map { ($0.old.id, $0.id) }, uniquingKeysWith: { first, _ in first })
         let newIDs = Dictionary(matched.map { ($0.new.id, $0.id) }, uniquingKeysWith: { first, _ in first })
-        let candidates = reorderCandidates(edges: function.edges, rewired: rewired, oldIDs: oldIDs, newIDs: newIDs)
-        let paired = matched.filter { candidates.contains($0.id) }.sorted {
-            ($0.old.sourceOrder, $0.id) < ($1.old.sourceOrder, $1.id)
-        }
-
-        // An inversion has a higher target order before it or a lower target order after it in base order.
+        let regions = reorderRegions(edges: function.edges, rewired: rewired, oldIDs: oldIDs, newIDs: newIDs)
+        let byID = Dictionary(uniqueKeysWithValues: matched.map { ($0.id, $0) })
         var reordered: Set<StableID> = []
-        var highest = Int.min
-        for node in paired {
-            if node.new.sourceOrder < highest {
-                reordered.insert(node.id)
+        var edges: Set<StableID> = []
+        let oldSynthetic = Set(function.nodes.compactMap { $0.old?.isSynthetic == true ? $0.old?.id : nil })
+        let newSynthetic = Set(function.nodes.compactMap { $0.new?.isSynthetic == true ? $0.new?.id : nil })
+        for region in regions where region.count > 1 {
+            let paired = region.compactMap { byID[$0] }.sorted {
+                ($0.old.sourceOrder, $0.id) < ($1.old.sourceOrder, $1.id)
             }
-            highest = max(highest, node.new.sourceOrder)
-        }
-        var lowest = Int.max
-        for node in paired.reversed() {
-            if node.new.sourceOrder > lowest {
-                reordered.insert(node.id)
+            let order = paired.map(\.new.sourceOrder)
+            let anchors = longestIncreasingSubsequence(in: order)
+            guard anchors.count < paired.count else { continue }
+            reordered.formUnion(paired.indices.filter { !anchors.contains($0) }.map { paired[$0].id })
+            for delta in rewired {
+                guard let edge = delta.new ?? delta.old else { continue }
+                let ids = delta.new == nil ? oldIDs : newIDs
+                let synthetic = delta.new == nil ? oldSynthetic : newSynthetic
+                let sourceInRegion = ids[edge.source].map(region.contains) == true
+                let targetInRegion = ids[edge.target].map(region.contains) == true
+                if (sourceInRegion && targetInRegion) || (sourceInRegion && synthetic.contains(edge.target))
+                    || (targetInRegion && synthetic.contains(edge.source))
+                {
+                    edges.insert(delta.id)
+                }
             }
-            lowest = min(lowest, node.new.sourceOrder)
         }
-        return reordered
+        return (reordered, edges)
     }
 
-    private static func reorderCandidates(
+    /// Ties keep the earliest target order. The suffix lengths make reconstruction independent of node state.
+    private static func longestIncreasingSubsequence(in order: [Int]) -> Set<Int> {
+        var lengths = Array(repeating: 1, count: order.count)
+        for index in order.indices.reversed() {
+            for successor in (index + 1) ..< order.count where order[index] < order[successor] {
+                lengths[index] = max(lengths[index], lengths[successor] + 1)
+            }
+        }
+        let byTarget = order.indices.sorted { (order[$0], $0) < (order[$1], $1) }
+        var remaining = lengths.max() ?? 0
+        var lastIndex = -1
+        var lastOrder = Int.min
+        var anchors: Set<Int> = []
+        for index in byTarget where index > lastIndex && order[index] > lastOrder && lengths[index] == remaining {
+            anchors.insert(index)
+            lastIndex = index
+            lastOrder = order[index]
+            remaining -= 1
+        }
+        return anchors
+    }
+
+    private static func reorderRegions(
         edges: [FlowEdgeDelta], rewired: [FlowEdgeDelta], oldIDs: [StableID: StableID], newIDs: [StableID: StableID]
-    ) -> Set<StableID> {
-        var candidates = Set(rewired.flatMap { delta -> [StableID] in
-            guard let edge = delta.new ?? delta.old else { return [] }
+    ) -> [Set<StableID>] {
+        var seeds: Set<StableID> = []
+        var neighbors: [StableID: [StableID]] = [:]
+        func connect(_ source: StableID, _ target: StableID) {
+            neighbors[source, default: []].append(target)
+            neighbors[target, default: []].append(source)
+        }
+        for delta in rewired {
+            guard let edge = delta.new ?? delta.old else { continue }
             let ids = delta.new == nil ? oldIDs : newIDs
-            return [edge.source, edge.target].compactMap { ids[$0] }
-        })
-        guard !candidates.isEmpty else { return [] }
+            let endpoints = [edge.source, edge.target].compactMap { ids[$0] }
+            seeds.formUnion(endpoints)
+            if endpoints.count == 2 {
+                connect(endpoints[0], endpoints[1])
+            }
+        }
+        guard !seeds.isEmpty else { return [] }
 
         // A moved block can retain its internal edges. Follow only retained links that are linear in both graphs.
         let oldLinear = linearFallthroughs(in: edges.compactMap(\.old))
         let newLinear = linearFallthroughs(in: edges.compactMap(\.new))
-        var neighbors: [StableID: [StableID]] = [:]
         for delta in edges where delta.state == .retained {
             guard let old = delta.old, let new = delta.new,
                   oldLinear.contains(old.id), newLinear.contains(new.id),
                   let source = oldIDs[old.source], let target = oldIDs[old.target],
                   newIDs[new.source] == source, newIDs[new.target] == target
             else { continue }
-            neighbors[source, default: []].append(target)
-            neighbors[target, default: []].append(source)
+            connect(source, target)
         }
-        var pending = Array(candidates)
-        while let node = pending.popLast() {
-            for neighbor in neighbors[node, default: []] where candidates.insert(neighbor).inserted {
-                pending.append(neighbor)
+        var regions: [Set<StableID>] = []
+        var visited: Set<StableID> = []
+        for seed in seeds where visited.insert(seed).inserted {
+            var region: Set<StableID> = [seed]
+            var pending = [seed]
+            while let node = pending.popLast() {
+                for neighbor in neighbors[node, default: []] where visited.insert(neighbor).inserted {
+                    region.insert(neighbor)
+                    pending.append(neighbor)
+                }
             }
+            regions.append(region)
         }
-        return candidates
+        return regions
     }
 
     private static func linearFallthroughs(in edges: [FlowEdge]) -> Set<StableID> {

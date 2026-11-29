@@ -6,6 +6,8 @@ struct FunctionDeltaProjection {
     let states: [StableID: DeltaState]
     let edgeStates: [StableID: DeltaState]
     let nodeDeltas: [StableID: FlowNodeDelta]
+    private let oldToDelta: [StableID: StableID]
+    private let newToDelta: [StableID: StableID]
 
     init(_ delta: FunctionFlowDelta) {
         var oldToDelta: [StableID: StableID] = [:]
@@ -98,6 +100,18 @@ struct FunctionDeltaProjection {
         self.states = states
         self.edgeStates = edgeStates
         self.nodeDeltas = nodeDeltas
+        self.oldToDelta = oldToDelta
+        self.newToDelta = newToDelta
+    }
+
+    func deltaID(forSourceID id: StableID) -> StableID? {
+        let old = oldToDelta[id]
+        let new = newToDelta[id]
+        // A positional source ID can identify different statements on the two sides.
+        if let old, let new, old != new {
+            return nil
+        }
+        return new ?? old
     }
 
     func forwardSlice(from id: StableID) -> Set<StableID> {

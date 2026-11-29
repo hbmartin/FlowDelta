@@ -66,10 +66,10 @@ public enum FlowWalkthrough {
         let entityID = function.entityChange.entityID
         let prefix = disambiguate ? "\(function.id.rawValue)#\(entityID?.rawValue ?? "")" : function.id.rawValue
         let statements = function.nodes.filter { ($0.new ?? $0.old)?.isSynthetic == false }
-        let reordered = FlowNoiseFilter.reorderedNodeIDs(in: function)
+        let reorder = FlowNoiseFilter.reordering(in: function)
         let changed = statements.filter {
             $0.state == .added || $0.state == .removed ||
-                ($0.state == .modified && !(reordered.contains($0.id) && policy.hides($0.noise)))
+                ($0.state == .modified && !(reorder.nodes.contains($0.id) && policy.hides($0.noise)))
         }
         var result: [FlowWalkthroughStep] = []
         if let narration = declarationNarration(for: function.entityChange, hasChangedStatements: !changed.isEmpty) {
@@ -87,7 +87,7 @@ public enum FlowWalkthrough {
         }
         result += statementSteps(for: function, changed: changed, prefix: prefix)
         result += controlFlowSteps(
-            for: function, statements: statements, changed: changed, reordered: reordered, prefix: prefix
+            for: function, statements: statements, changed: changed, reorder: reorder, prefix: prefix
         )
         return result
     }
@@ -136,26 +136,18 @@ public enum FlowWalkthrough {
         for function: FunctionFlowDelta,
         statements: [FlowNodeDelta],
         changed: [FlowNodeDelta],
-        reordered: Set<StableID>,
+        reorder: (nodes: Set<StableID>, edges: Set<StableID>),
         prefix: String
     ) -> [FlowWalkthroughStep] {
         let real = Set(statements.flatMap { [$0.old?.id, $0.new?.id].compactMap(\.self) })
         let covered = Set(changed.flatMap { [$0.old?.id, $0.new?.id].compactMap(\.self) })
-        let ordered = statements.filter { reordered.contains($0.id) }.sorted {
+        let ordered = statements.filter { reorder.nodes.contains($0.id) }.sorted {
             ($0.new?.sourceOrder ?? Int.max, $0.id) < ($1.new?.sourceOrder ?? Int.max, $1.id)
         }
-        let moved = Set(ordered.flatMap { [$0.old?.id, $0.new?.id].compactMap(\.self) })
         var result: [FlowWalkthroughStep] = []
-        var narratedEdges: Set<StableID> = []
-        if ordered.count >= 2 {
-            narratedEdges = Set(function.edges.compactMap { delta in
-                guard delta.state == .added || delta.state == .removed, let edge = delta.new ?? delta.old,
-                      edge.kind == .fallthrough, moved.contains(edge.source) || moved.contains(edge.target)
-                else { return nil }
-                return delta.id
-            })
+        if !ordered.isEmpty {
             let labels = ordered.prefix(2).map { code($0.new?.label) }.joined(separator: " and ")
-            let more = ordered.count - 2
+            let more = max(0, ordered.count - 2)
             let suffix = more == 0 ? "" : more == 1 ? " and 1 more statement" : " and \(more) more statements"
             result.append(FlowWalkthroughStep(
                 id: "\(prefix)#reorder",
@@ -166,11 +158,11 @@ public enum FlowWalkthrough {
                 narration: "Reorders \(labels)\(suffix).",
                 entityID: function.entityChange.entityID,
                 kind: .controlFlow,
-                edgeIDs: narratedEdges.sorted()
+                edgeIDs: reorder.edges.sorted()
             ))
         }
         let edges = function.edges.filter { delta in
-            guard delta.state != .retained, !narratedEdges.contains(delta.id),
+            guard delta.state != .retained, !reorder.edges.contains(delta.id),
                   let edge = delta.new ?? delta.old else { return false }
             let endpoints = [edge.source, edge.target]
             return !real.isDisjoint(with: endpoints) && covered.isDisjoint(with: endpoints)
@@ -202,6 +194,10 @@ public enum FlowWalkthrough {
             "Adds \(code(first.new?.label))\(more)"
         } else if chunk.allSatisfy({ $0.state == .removed }) {
             "Removes \(code(first.old?.label))\(more)"
+        } else if others == 0, let old = first.old?.label, let new = first.new?.label,
+                  old == new, first.new?.kind == .condition, new.hasPrefix("loop")
+        {
+            "Changes the loop header"
         } else if others == 0, let old = first.old?.label, let new = first.new?.label {
             "Changes \(code(old)) to \(code(new))"
         } else {

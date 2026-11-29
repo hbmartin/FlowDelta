@@ -133,12 +133,12 @@ final class FlowDeltaReviewM3Tests: XCTestCase {
 
         let step = try XCTUnwrap(view.activeWalkthroughSteps.first)
         XCTAssertEqual(step.kind, .controlFlow)
-        XCTAssertEqual(step.nodeIDs.count, 2)
+        XCTAssertEqual(step.nodeIDs.count, 1)
         XCTAssertEqual(view.hiddenNoiseCount, 1)
         XCTAssertEqual(view.selectedGraphNodeStableID, step.nodeIDs.first?.rawValue)
         XCTAssertTrue(Set(step.nodeIDs.map(\.rawValue)).isSubset(of: view.emphasizedGraphNodeStableIDs ?? []))
         let source = try XCTUnwrap(view.identified(NSTextView.self, "FlowDelta.Review.Source"))
-        XCTAssertEqual((source.string as NSString).substring(with: source.selectedRange()), "second();")
+        XCTAssertEqual((source.string as NSString).substring(with: source.selectedRange()), "first()")
     }
 
     func testGroupingAddsConcernRowsAndTheTangledBannerOffersIt() throws {

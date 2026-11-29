@@ -34,28 +34,33 @@ public extension FlowDeltaReviewView {
         }
     }
 
-    /// Shows a slice in `direction` from the selected node, or hides the slice when `direction` is nil. Only the
-    /// delta graph draws slices, so other presentations keep Slice off.
+    /// Arms a slice in `direction` for the current function, or clears it with nil. Only Delta draws the slice.
     func setSlice(_ direction: FlowSliceDirection?) {
-        performHostChange {
-            if let direction {
-                sliceDirectionControl.selectedSegment = direction.rawValue
-            }
-            sliceButton.state = direction != nil && presentation == .delta ? .on : .off
-            updateSliceFocus()
-        }
+        performHostChange { applySlice(direction) }
     }
 }
 
 extension FlowDeltaReviewView {
-    var armedSliceDirection: FlowSliceDirection? {
-        guard sliceButton.state == .on else { return nil }
-        return FlowSliceDirection(rawValue: sliceDirectionControl.selectedSegment) ?? .forward
+    var canSlice: Bool {
+        presentation == .delta && currentFunction != nil
+    }
+
+    var preferredSliceDirection: FlowSliceDirection {
+        FlowSliceDirection(rawValue: sliceDirectionControl.selectedSegment) ?? .forward
+    }
+
+    func applySlice(_ direction: FlowSliceDirection?) {
+        armedSliceDirection = currentFunction == nil ? nil : direction
+        if let direction {
+            sliceDirectionControl.selectedSegment = direction.rawValue
+        }
+        updateSliceFocus()
     }
 
     func reportUserPreference(_ preference: FlowReviewPreferenceChange) {
-        delegate?.flowDeltaReviewView(self, didChoose: preference)
+        guard reportingSuspensionDepth == 0 else { return }
         reportStateChange(.user)
+        delegate?.flowDeltaReviewView(self, didChoose: preference)
     }
 
     /// Runs a host-requested change and reports it once, as `.host`, however many internal updates it causes.

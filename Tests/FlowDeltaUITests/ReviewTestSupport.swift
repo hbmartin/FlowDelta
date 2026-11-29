@@ -111,9 +111,16 @@ extension NSView {
 
 @MainActor
 final class ReviewStateRecorder: FlowDeltaReviewViewDelegate {
+    enum Event: Equatable {
+        case state(FlowReviewState, FlowReviewChangeCause)
+        case preference(FlowReviewPreferenceChange)
+    }
+
     private(set) var states: [FlowReviewState] = []
     private(set) var causes: [FlowReviewChangeCause] = []
     private(set) var preferences: [FlowReviewPreferenceChange] = []
+    var events: [Event] = []
+    var onPreference: ((FlowDeltaReviewView, FlowReviewPreferenceChange) -> Void)?
     var extraItems: [NSMenuItem] = []
 
     func flowDeltaReviewView(_: FlowDeltaReviewView, menuItemsForNodeWithStableID _: String) -> [NSMenuItem] {
@@ -123,9 +130,12 @@ final class ReviewStateRecorder: FlowDeltaReviewViewDelegate {
     func flowDeltaReviewView(_: FlowDeltaReviewView, didChange state: FlowReviewState, cause: FlowReviewChangeCause) {
         states.append(state)
         causes.append(cause)
+        events.append(.state(state, cause))
     }
 
-    func flowDeltaReviewView(_: FlowDeltaReviewView, didChoose preference: FlowReviewPreferenceChange) {
+    func flowDeltaReviewView(_ view: FlowDeltaReviewView, didChoose preference: FlowReviewPreferenceChange) {
         preferences.append(preference)
+        events.append(.preference(preference))
+        onPreference?(view, preference)
     }
 }

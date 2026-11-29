@@ -64,6 +64,7 @@ extension FlowDeltaReviewView {
             mainSplit.bottomAnchor.constraint(equalTo: bottomAnchor)
         ])
         assignAccessibilityIdentifiers()
+        updateSliceFocus()
         configureKeyViewLoop()
     }
 

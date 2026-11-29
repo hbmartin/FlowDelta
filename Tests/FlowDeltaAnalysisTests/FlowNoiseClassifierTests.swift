@@ -41,14 +41,13 @@ final class FlowNoiseClassifierTests: XCTestCase {
         let filtered = FlowNoiseFilter.apply(.hideCosmetic, to: function)
         let cleanup = try XCTUnwrap(function.nodes.first { $0.new?.label == "cleanup()" })
         let first = try XCTUnwrap(function.nodes.first { $0.new?.label == "first()" })
-        let second = try XCTUnwrap(function.nodes.first { $0.new?.label == "second();" })
         XCTAssertEqual(filtered.hiddenNodeIDs, [cleanup.id])
         XCTAssertEqual(FlowNoiseFilter.hiddenNodeCount(.hideCosmetic, in: report), 1)
         XCTAssertEqual(filtered.function.nodes.first { $0.id == first.id }?.state, .modified)
         let steps = FlowWalkthrough.steps(for: report, policy: .hideCosmetic)
         XCTAssertEqual(steps.map(\.kind), [.controlFlow])
-        XCTAssertEqual(steps.first?.nodeIDs, [second.id, first.id])
-        XCTAssertEqual(steps.first?.narration, "Reorders `second();` and `first()`.")
+        XCTAssertEqual(steps.first?.nodeIDs, [first.id])
+        XCTAssertEqual(steps.first?.narration, "Reorders `first()`.")
         XCTAssertFalse(try XCTUnwrap(steps.first?.edgeIDs).isEmpty)
     }
 
