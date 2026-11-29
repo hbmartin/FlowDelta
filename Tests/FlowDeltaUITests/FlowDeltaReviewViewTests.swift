@@ -371,11 +371,29 @@ final class FlowDeltaReviewViewTests: XCTestCase {
         try view.display(makeShippingReport())
         let graph = try XCTUnwrap(view.descendants(of: FlowGraphView.self).first)
         let source = try XCTUnwrap(view.descendants(of: NSTextView.self).first)
-
+        let table = try XCTUnwrap(view.descendants(of: NSTableView.self).first)
         XCTAssertTrue(window.makeFirstResponder(graph))
-        let first = view.selectedGraphNodeStableID
+        let first = try XCTUnwrap(view.selectedGraphNodeStableID)
+        let node = try XCTUnwrap(graph.descendants(of: NSView.self).first { $0.accessibilityIdentifier() == first })
+        XCTAssertTrue(window.makeFirstResponder(table))
+        let row = table.selectedRow
+        let click = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .leftMouseDown,
+            location: node.convert(CGPoint(x: node.bounds.midX, y: node.bounds.midY), to: nil),
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: window.windowNumber,
+            context: nil,
+            eventNumber: 1,
+            clickCount: 1,
+            pressure: 1
+        ))
+        node.mouseDown(with: click)
+        XCTAssertTrue(window.firstResponder === graph)
+        XCTAssertEqual(view.selectedGraphNodeStableID, first)
         window.firstResponder?.keyDown(with: Self.keyEvent(Self.functionKey(NSDownArrowFunctionKey), code: 125))
         XCTAssertNotEqual(view.selectedGraphNodeStableID, first)
+        XCTAssertEqual(table.selectedRow, row)
         XCTAssertTrue(window.firstResponder === graph)
         window.firstResponder?.keyDown(with: Self.keyEvent(" ", code: 49))
         XCTAssertEqual(view.sliceDirection, .forward)
@@ -397,11 +415,19 @@ final class FlowDeltaReviewViewTests: XCTestCase {
         XCTAssertTrue(window.firstResponder === target)
 
         view.setPresentation(.delta)
-        XCTAssertTrue(window.makeFirstResponder(graph))
+        XCTAssertTrue(window.firstResponder === graph)
+        let deltaSelection = try XCTUnwrap(view.selectedGraphNodeStableID)
+        window.firstResponder?.keyDown(with: Self.keyEvent(Self.functionKey(NSDownArrowFunctionKey), code: 125))
+        XCTAssertNotEqual(view.selectedGraphNodeStableID, deltaSelection)
         window.selectNextKeyView(nil)
         XCTAssertTrue(window.firstResponder === source)
         window.selectPreviousKeyView(nil)
         XCTAssertTrue(window.firstResponder === graph)
+
+        view.setPresentation(.beforeAfter)
+        XCTAssertTrue(window.makeFirstResponder(source))
+        view.setPresentation(.delta)
+        XCTAssertTrue(window.firstResponder === source)
     }
 
     private func perform(_ title: String, in menu: NSMenu) throws {

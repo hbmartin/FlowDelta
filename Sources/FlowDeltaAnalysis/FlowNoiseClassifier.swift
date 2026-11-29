@@ -31,23 +31,51 @@ struct FlowNoiseClassifier {
         }
     }
 
-    private enum StatementBoundary: Equatable {
+    private enum BoundaryKind: Equatable {
         case start(kind: String, field: String?)
         case end
+    }
+
+    private struct StatementBoundary: Equatable {
+        let kind: BoundaryKind
+        let position: Int
     }
 
     private struct NodeSyntax {
         var tokens: [Token] = []
         var statementBoundaries: [StatementBoundary] = []
+
+        func keepingTokens(at indices: [Int]) -> NodeSyntax {
+            // Map every gap in the original stream to its position after optional tokens are removed.
+            var positions = [0]
+            var kept = 0
+            for index in tokens.indices {
+                if kept < indices.count, index == indices[kept] {
+                    kept += 1
+                }
+                positions.append(kept)
+            }
+            return NodeSyntax(
+                tokens: indices.map { tokens[$0] },
+                statementBoundaries: statementBoundaries.map {
+                    StatementBoundary(kind: $0.kind, position: positions[$0.position])
+                }
+            )
+        }
     }
 
     private let rules: LanguageNoiseRules?
+    private let language: SourceLanguage?
+    private let loopKinds: Set<String>
     private let oldSyntax: [StableID: SyntaxNode]
     private let newSyntax: [StableID: SyntaxNode]
 
     init(entityChange: EntityChange) {
         let path = entityChange.new?.path ?? entityChange.old?.path
-        rules = path.flatMap(SourceLanguage.init(path:)).map { LanguageProfile.profile(for: $0).noise }
+        let profile = path.flatMap(SourceLanguage.init(path:)).map { LanguageProfile.profile(for: $0) }
+        rules = profile?.noise
+        language = profile?.language
+        loopKinds = profile?.loopKinds ?? []
         oldSyntax = Self.index(entityChange.old?.body)
         newSyntax = Self.index(entityChange.new?.body)
     }
@@ -60,15 +88,40 @@ struct FlowNoiseClassifier {
         else {
             return (old.label == new.label ? .retained : .modified, nil)
         }
-        guard oldSyntax.statementBoundaries == newSyntax.statementBoundaries else { return (.modified, nil) }
-        if old.label == new.label, oldSyntax.tokens == newSyntax.tokens {
-            return (.retained, nil)
+        if oldSyntax.tokens == newSyntax.tokens, oldSyntax.statementBoundaries == newSyntax.statementBoundaries {
+            return old.label == new.label ? (.retained, nil) : (.modified, .formatting)
         }
         // Equal labels with different tokens are an edit past the label's truncation point.
         return (
             .modified,
-            Self.level(old: oldSyntax.tokens, new: newSyntax.tokens, rules: rules, isCondition: old.kind == .condition)
+            Self.hasSameOptionalSyntax(oldSyntax, newSyntax, rules: rules, isCondition: old.kind == .condition)
+                ? .optionalSyntax : nil
         )
+    }
+
+    private static func hasSameOptionalSyntax(
+        _ old: NodeSyntax,
+        _ new: NodeSyntax,
+        rules: LanguageNoiseRules,
+        isCondition: Bool
+    ) -> Bool {
+        let old = old.keepingTokens(at: significantIndices(old.tokens, rules: rules, isCondition: isCondition))
+        let new = new.keepingTokens(at: significantIndices(new.tokens, rules: rules, isCondition: isCondition))
+        return old.tokens == new.tokens && old.statementBoundaries == new.statementBoundaries
+    }
+
+    /// A complete body comparison for edits that left both flow graphs unchanged.
+    static func hasCosmeticBodyChange(_ change: EntityChange) -> Bool {
+        guard let old = change.old?.body, let new = change.new?.body,
+              !old.hasError, !new.hasError, let path = change.new?.path, let language = SourceLanguage(path: path)
+        else { return false }
+        let rules = LanguageProfile.profile(for: language).noise
+        let options = CollectionOptions(rules: rules, language: language, unwrapSimpleIfArms: true)
+        var before = NodeSyntax()
+        var after = NodeSyntax()
+        collectSyntax(of: old, parent: nil, options: options, into: &before)
+        collectSyntax(of: new, parent: nil, options: options, into: &after)
+        return hasSameOptionalSyntax(before, after, rules: rules, isCondition: false)
     }
 
     static func level(old: [Token], new: [Token], rules: LanguageNoiseRules, isCondition: Bool) -> FlowNoiseLevel? {
@@ -80,13 +133,6 @@ struct FlowNoiseClassifier {
         if optionalOld == optionalNew {
             return .optionalSyntax
         }
-        let oldText = optionalOld.compactMap(\.syntaxText)
-        let newText = optionalNew.compactMap(\.syntaxText)
-        if oldText.count == optionalOld.count, newText.count == optionalNew.count,
-           oldText != newText, canonicalRewrite(oldText) == canonicalRewrite(newText)
-        {
-            return .rewrite
-        }
         return nil
     }
 
@@ -96,7 +142,15 @@ struct FlowNoiseClassifier {
     /// Drops optional tokens, optional receivers, trailing commas and one pair of parentheses around a condition.
     /// A comma right after an opening bracket or another comma is an array hole and stays.
     static func withoutOptionalSyntax(_ tokens: [Token], rules: LanguageNoiseRules, isCondition: Bool) -> [Token] {
-        var result: [Token] = []
+        significantIndices(tokens, rules: rules, isCondition: isCondition).map { tokens[$0] }
+    }
+
+    private static func significantIndices(
+        _ tokens: [Token],
+        rules: LanguageNoiseRules,
+        isCondition: Bool
+    ) -> [Int] {
+        var result: [Int] = []
         var index = 0
         while index < tokens.count {
             let token = tokens[index]
@@ -104,7 +158,7 @@ struct FlowNoiseClassifier {
             let previous = index > 0 ? tokens[index - 1].syntaxText : nil
             defer { index += 1 }
             guard let syntax = token.syntaxText else {
-                result.append(token)
+                result.append(index)
                 continue
             }
             if token.role == .statementTerminator, rules.optionalTokens.contains(syntax) {
@@ -120,36 +174,15 @@ struct FlowNoiseClassifier {
             {
                 continue
             }
-            result.append(token)
+            result.append(index)
         }
-        if isCondition, result.first?.syntaxText == "(", result.last?.syntaxText == ")",
-           closingIndex(ofOpeningAt: 0, in: result.map(\.syntaxText)) == result.count - 1
+        if isCondition, let first = result.first, let last = result.last,
+           tokens[first].syntaxText == "(", tokens[last].syntaxText == ")",
+           closingIndex(ofOpeningAt: 0, in: result.map { tokens[$0].syntaxText }) == result.count - 1
         {
             result = Array(result.dropFirst().dropLast())
         }
         return result
-    }
-
-    /// Expands `a op= x` to `a = a op x` when `x` is one token or one parenthesized group, and orders the operands
-    /// of a lone `l == r` or `l != r` comparison.
-    static func canonicalRewrite(_ tokens: [String]) -> [String] {
-        let compound = ["+=": "+", "-=": "-", "*=": "*", "/=": "/", "%=": "%", "&=": "&", "|=": "|", "^=": "^"]
-        if tokens.count >= 3, let op = compound[tokens[1]], isSingleOperand(Array(tokens[2...])) {
-            return [tokens[0], "=", tokens[0], op] + tokens[2...]
-        }
-        if tokens.count == 3, ["==", "!=", "===", "!=="].contains(tokens[1]) {
-            let operands = [tokens[0], tokens[2]].sorted()
-            return [operands[0], tokens[1], operands[1]]
-        }
-        return tokens
-    }
-
-    private static func isSingleOperand(_ tokens: [String]) -> Bool {
-        if tokens.count == 1 {
-            return true
-        }
-        let syntax = tokens.map(Optional.some)
-        return tokens.first == "(" && closingIndex(ofOpeningAt: 0, in: syntax) == syntax.count - 1
     }
 
     private static func closingIndex(ofOpeningAt start: Int, in tokens: [String?]) -> Int? {
@@ -182,10 +215,24 @@ struct FlowNoiseClassifier {
             !roots.contains { other in other.id != root.id && Self.contains(other.range, root.range) }
         }
         var result = NodeSyntax()
+        let options = CollectionOptions(rules: rules, language: language)
         for root in outermost
             .sorted(by: { ($0.range.start.utf16Offset, $0.id) < ($1.range.start.utf16Offset, $1.id) })
         {
-            Self.collectSyntax(of: root, parent: nil, rules: rules, into: &result)
+            if loopKinds.contains(root.kind) {
+                // Loop joins carry the loop's range for navigation, but execute none of its syntax.
+                if node.kind == .condition {
+                    for child in root.children where child.fieldName != "body" {
+                        Self.collectSyntax(of: child, parent: root, options: options, into: &result)
+                    }
+                }
+            } else if node.kind == .switchCase, let header = root.flowCaseHeader {
+                for child in header {
+                    Self.collectSyntax(of: child, parent: root, options: options, into: &result)
+                }
+            } else {
+                Self.collectSyntax(of: root, parent: nil, options: options, into: &result)
+            }
         }
         return result
     }
@@ -196,7 +243,7 @@ struct FlowNoiseClassifier {
 
     static func tokens(of node: SyntaxNode, rules: LanguageNoiseRules) -> [Token] {
         var result = NodeSyntax()
-        collectSyntax(of: node, parent: nil, rules: rules, into: &result)
+        collectSyntax(of: node, parent: nil, options: CollectionOptions(rules: rules), into: &result)
         return result.tokens
     }
 
@@ -208,12 +255,35 @@ struct FlowNoiseClassifier {
 
     private static let statementLists: Set<String> = ["block", "source_file", "statement_block", "statements"]
 
+    private static let typeMembers: Set<String> = [
+        "property_signature", "method_signature", "call_signature", "construct_signature", "index_signature",
+        "export_statement"
+    ]
+
+    private static let classFields: Set<String> = ["field_definition", "public_field_definition"]
+
+    private static let goCases: Set<String> = ["expression_case", "type_case", "communication_case", "default_case"]
+
+    private static let simpleIfArms: Set<String> = [
+        "expression_statement", "return_statement", "throw_statement", "break_statement", "continue_statement",
+        "debugger_statement"
+    ]
+
+    private struct CollectionOptions {
+        let rules: LanguageNoiseRules
+        var language: SourceLanguage?
+        var unwrapSimpleIfArms = false
+    }
+
     private static func collectSyntax(
         of node: SyntaxNode,
         parent: SyntaxNode?,
-        rules: LanguageNoiseRules,
+        fieldOverride: String? = nil,
+        isMemberTerminator: Bool = false,
+        options: CollectionOptions,
         into result: inout NodeSyntax
     ) {
+        let rules = options.rules
         if rules.commentKinds.contains(node.kind) {
             return
         }
@@ -223,34 +293,94 @@ struct FlowNoiseClassifier {
             }
             return
         }
+        if options.unwrapSimpleIfArms,
+           options.language == .javascript || options.language == .typescript,
+           let statement = singleIfArm(node, parent: parent, rules: rules)
+        {
+            collectSyntax(
+                of: statement,
+                parent: parent,
+                fieldOverride: node.fieldName,
+                options: options,
+                into: &result
+            )
+            return
+        }
         let isStatementBoundary = node.kind.hasSuffix("_statement") || node.kind.hasSuffix("_declaration")
             || statementLists.contains(node.kind) || node.kind == "else_clause"
+            || typeMembers.contains(node.kind) || classFields.contains(node.kind)
+            || node.flowCaseHeader != nil
         if isStatementBoundary {
-            result.statementBoundaries.append(.start(kind: node.kind, field: node.fieldName))
+            let field = parent == nil ? nil : fieldOverride ?? node.fieldName
+            result.statementBoundaries.append(StatementBoundary(
+                kind: .start(kind: node.kind, field: field),
+                position: result.tokens.count
+            ))
         }
         defer {
             if isStatementBoundary {
-                result.statementBoundaries.append(.end)
+                result.statementBoundaries.append(StatementBoundary(kind: .end, position: result.tokens.count))
             }
         }
         if node.children.isEmpty {
             let text = node.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { return }
-            let terminator = text == ";" && !node.isNamed && parent.map { parent in
-                parent.fieldName != "initializer"
-                    && (terminatedStatements.contains(parent.kind) || statementLists.contains(parent.kind))
-            } == true
+            let terminator = text == ";" && !node.isNamed && (isMemberTerminator || parent.map {
+                $0.fieldName != "initializer"
+                    && (terminatedStatements.contains($0.kind) || statementLists.contains($0.kind))
+            } == true)
             result.tokens.append(Token(text, kind: node.kind, role: terminator ? .statementTerminator : .syntax))
             return
         }
         let tupleComma = singletonTupleComma(in: node, rules: rules)
+        var previous: SyntaxNode?
         for index in node.children.indices {
+            let child = node.children[index]
             if index == tupleComma {
                 result.tokens.append(Token(Self.tupleComma, kind: ","))
             } else {
-                collectSyntax(of: node.children[index], parent: node, rules: rules, into: &result)
+                collectSyntax(
+                    of: child,
+                    parent: node,
+                    isMemberTerminator: child.kind == ";" && isOptionalSeparator(
+                        in: node, after: previous, language: options.language
+                    ),
+                    options: options,
+                    into: &result
+                )
+            }
+            if !rules.commentKinds.contains(child.kind) {
+                previous = child
             }
         }
+    }
+
+    private static func isOptionalSeparator(
+        in node: SyntaxNode,
+        after previous: SyntaxNode?,
+        language: SourceLanguage?
+    ) -> Bool {
+        guard let previous, previous.isNamed else { return false }
+        switch (language, node.kind) {
+        case (.typescript, "object_type"), (.typescript, "interface_body"):
+            return typeMembers.contains(previous.kind)
+        case (.javascript, "class_body"), (.typescript, "class_body"):
+            return classFields.contains(previous.kind)
+        case (.go, _):
+            return goCases.contains(node.kind)
+        default:
+            return false
+        }
+    }
+
+    private static func singleIfArm(_ node: SyntaxNode, parent: SyntaxNode?, rules: LanguageNoiseRules) -> SyntaxNode? {
+        guard node.kind == "statement_block",
+              parent?.kind == "if_statement" && node.fieldName == "consequence" || parent?.kind == "else_clause"
+        else { return nil }
+        let statements = node.children.filter { $0.isNamed && !rules.commentKinds.contains($0.kind) }
+        guard statements.count == 1, let statement = statements.first, simpleIfArms.contains(statement.kind)
+        else { return nil }
+        return statement
     }
 
     /// A literal's text as one token, or nil for JSX text that renders nothing.

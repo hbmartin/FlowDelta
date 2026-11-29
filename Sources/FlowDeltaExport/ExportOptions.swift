@@ -48,10 +48,15 @@ struct ExportContext {
             notes.append("Tangled revision: \(count) separate behavioral concerns.")
         }
         self.notes = notes
-        functions = options.groupByConcern ? sections.flatMap(\.entries).compactMap(\.function) : report.functionDeltas
-        walkthrough = options.includeWalkthrough
-            ? FlowWalkthrough.steps(for: original, policy: options.noise, functionOrder: functions.map(\.id))
-            : nil
+        let triageFunctions = sections.flatMap(\.entries).compactMap(\.function)
+        functions = options.groupByConcern ? triageFunctions : report.functionDeltas
+        if options.includeWalkthrough {
+            let ordered = FlowTriage.sections(for: original, groupsByConcern: options.groupByConcern)
+                .flatMap(\.entries).compactMap(\.function)
+            walkthrough = FlowWalkthrough.steps(for: ordered, policy: options.noise)
+        } else {
+            walkthrough = nil
+        }
     }
 }
 

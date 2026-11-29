@@ -10,7 +10,7 @@ public struct FlowDeltaCommand: ParsableCommand {
     public static let configuration = CommandConfiguration(
         commandName: "flowdelta",
         abstract: "Explain how two Git revisions change source control and data flow.",
-        version: "0.3.3"
+        version: "0.3.4"
     )
 
     @Option(name: [.customShort("C"), .long], help: "Path to the Git repository.")
@@ -40,13 +40,17 @@ public struct FlowDeltaCommand: ParsableCommand {
     public init() {}
 
     public mutating func run() throws {
+        try run(gitEnvironment: nil)
+    }
+
+    func run(gitEnvironment: [String: String]?) throws {
         let repositoryURL = URL(fileURLWithPath: repository, isDirectory: true).standardizedFileURL
         let baseRevision = base
         let targetRevision = target
         let result = BlockingResult<RevisionFlowDeltaReport>()
         Task.detached {
             do {
-                let comparison = try await GitCLIRevisionProvider().comparison(
+                let comparison = try await GitCLIRevisionProvider(environment: gitEnvironment).comparison(
                     repositoryURL: repositoryURL,
                     base: baseRevision,
                     target: targetRevision

@@ -342,23 +342,27 @@ public struct MatchedFlowDeltaBuilder: Sendable {
             node.new.map { ($0.id, index) }
         })
         var linksByIndex: [Int: [CausalityLink]] = [:]
-        for edge in dataEdges where edge.state != .retained {
+        for edge in dataEdges {
             let value = edge.new ?? edge.old
             guard let value else { continue }
             let targetIndex = edge.new.flatMap { indexByNew[$0.use] } ?? edge.old.flatMap { indexByOld[$0.use] }
             let triggerIndex = edge.new.flatMap { indexByNew[$0.definition] }
                 ?? edge.old.flatMap { indexByOld[$0.definition] }
             guard let targetIndex, let triggerIndex, targetIndex != triggerIndex else { continue }
+            let trigger = nodes[triggerIndex]
+            guard edge.state != .retained || trigger.state == .modified else { continue }
             let target = nodes[targetIndex]
             guard target.state == .retained || target.state == .affected,
                   target.new?.isSynthetic != true,
                   target.old?.isSynthetic != true
             else { continue }
             linksByIndex[targetIndex, default: []].append(CausalityLink(
-                triggerID: nodes[triggerIndex].id,
+                triggerID: trigger.id,
                 affectedID: target.id,
                 basis: .data,
-                explanation: "Data dependency for \(value.symbol) changed."
+                explanation: edge.state == .retained
+                    ? "The definition of \(value.symbol) changed."
+                    : "Data dependency for \(value.symbol) changed."
             ))
         }
         return nodes.enumerated().map { index, node in

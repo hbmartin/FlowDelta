@@ -1,14 +1,25 @@
-/// One stop in a walkthrough: a connected group of changed nodes in one function.
+public enum FlowWalkthroughStepKind: String, Codable, Hashable, Sendable {
+    case declaration
+    case controlFlow
+}
+
+/// One stop in a walkthrough of a function's changes.
 public struct FlowWalkthroughStep: Codable, Hashable, Sendable, Identifiable {
     /// The function delta's ID and the step's first node, so a step keeps its identity across reloads.
     public let id: String
     public let functionID: StableID
     public let functionName: String
-    /// The changed nodes in the step, in reading order.
+    /// The nodes the step highlights, in reading order.
     public let nodeIDs: [StableID]
     /// The nodes whose context the step changes, in ID order.
     public let affectedNodeIDs: [StableID]
     public let narration: String
+    /// The target declaration, or the base declaration for a removal. Absent in older exports.
+    public let entityID: StableID?
+    /// Nil for a statement step and in older exports.
+    public let kind: FlowWalkthroughStepKind?
+    /// The changed control-edge IDs for a control-flow step.
+    public let edgeIDs: [StableID]?
 }
 
 /// Orders a revision's visible changes into steps a reviewer can follow one at a time.
@@ -19,18 +30,83 @@ public enum FlowWalkthrough {
         policy: FlowNoisePolicy,
         functionOrder order: [StableID]? = nil
     ) -> [FlowWalkthroughStep] {
-        let functions = report.files.flatMap { file in
-            file.entityChanges.compactMap { change in file.functionDeltas.first { $0.entityChange == change } }
+        let functions = FlowTriage.sections(for: report, groupsByConcern: false)
+            .flatMap(\.entries).compactMap(\.function)
+        guard let order else { return steps(for: functions, policy: policy) }
+        let byID = Dictionary(grouping: functions, by: \.id)
+        var nextIndex: [StableID: Int] = [:]
+        let ordered = order.compactMap { id -> FunctionFlowDelta? in
+            let index = nextIndex[id, default: 0]
+            guard let matches = byID[id], matches.indices.contains(index) else { return nil }
+            nextIndex[id] = index + 1
+            return matches[index]
         }
-        let byID = Dictionary(functions.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let ordered = order.map { $0.compactMap { byID[$0] } } ?? functions
-        return ordered.flatMap { steps(for: FlowNoiseFilter.apply(policy, to: $0).function) }
+        return steps(for: ordered, policy: policy)
     }
 
-    /// The steps for one function as it is displayed: connected changed nodes, ordered by where control reaches
-    /// them first.
+    package static func steps(for functions: [FunctionFlowDelta], policy: FlowNoisePolicy) -> [FlowWalkthroughStep] {
+        let counts = Dictionary(grouping: functions, by: \.id).mapValues(\.count)
+        return functions.flatMap {
+            steps(
+                for: FlowNoiseFilter.apply(policy, to: $0).function,
+                disambiguate: counts[$0.id, default: 0] > 1,
+                policy: policy
+            )
+        }
+    }
+
+    /// The declaration, changed statements in control order, and remaining changed control edges.
     public static func steps(for function: FunctionFlowDelta) -> [FlowWalkthroughStep] {
-        let changed = function.nodes.filter { $0.state == .added || $0.state == .removed || $0.state == .modified }
+        steps(for: function, disambiguate: false, policy: .showAll)
+    }
+
+    private static func steps(
+        for function: FunctionFlowDelta, disambiguate: Bool, policy: FlowNoisePolicy
+    ) -> [FlowWalkthroughStep] {
+        let entityID = function.entityChange.entityID
+        let prefix = disambiguate ? "\(function.id.rawValue)#\(entityID?.rawValue ?? "")" : function.id.rawValue
+        let statements = function.nodes.filter { ($0.new ?? $0.old)?.isSynthetic == false }
+        let reordered = FlowNoiseFilter.reorderedNodeIDs(in: function)
+        let changed = statements.filter {
+            $0.state == .added || $0.state == .removed ||
+                ($0.state == .modified && !(reordered.contains($0.id) && policy.hides($0.noise)))
+        }
+        var result: [FlowWalkthroughStep] = []
+        if let narration = declarationNarration(for: function.entityChange, hasChangedStatements: !changed.isEmpty) {
+            result.append(FlowWalkthroughStep(
+                id: "\(prefix)#declaration",
+                functionID: function.id,
+                functionName: function.displayName,
+                nodeIDs: [],
+                affectedNodeIDs: [],
+                narration: narration,
+                entityID: entityID,
+                kind: .declaration,
+                edgeIDs: nil
+            ))
+        }
+        result += statementSteps(for: function, changed: changed, prefix: prefix)
+        result += controlFlowSteps(
+            for: function, statements: statements, changed: changed, reordered: reordered, prefix: prefix
+        )
+        return result
+    }
+
+    private static func declarationNarration(for change: EntityChange, hasChangedStatements: Bool) -> String? {
+        if let old = change.old, let new = change.new, !old.hasSameDeclarationHeader(as: new) {
+            return "Changes the declaration of \(code(new.qualifiedName))."
+        }
+        guard !hasChangedStatements else { return nil }
+        switch change.kind {
+        case .added: return change.new.map { "Adds the declaration of \(code($0.qualifiedName))." }
+        case .removed: return change.old.map { "Removes the declaration of \(code($0.qualifiedName))." }
+        default: return nil
+        }
+    }
+
+    private static func statementSteps(
+        for function: FunctionFlowDelta, changed: [FlowNodeDelta], prefix: String
+    ) -> [FlowWalkthroughStep] {
         guard !changed.isEmpty else { return [] }
         let order = readingOrder(of: function)
         let key = { (node: FlowNodeDelta) in
@@ -43,14 +119,76 @@ public enum FlowWalkthrough {
             let ids = Set(chunk.map(\.id))
             let affected = function.nodes.filter { node in node.causality.contains { ids.contains($0.triggerID) } }
             return FlowWalkthroughStep(
-                id: "\(function.id.rawValue)#\(chunk[0].id.rawValue)",
+                id: "\(prefix)#\(chunk[0].id.rawValue)",
                 functionID: function.id,
                 functionName: function.displayName,
                 nodeIDs: chunk.map(\.id),
                 affectedNodeIDs: affected.map(\.id).sorted(),
-                narration: narration(for: chunk, affected: affected, triggers: ids)
+                narration: narration(for: chunk, affected: affected, triggers: ids),
+                entityID: function.entityChange.entityID,
+                kind: nil,
+                edgeIDs: nil
             )
         }
+    }
+
+    private static func controlFlowSteps(
+        for function: FunctionFlowDelta,
+        statements: [FlowNodeDelta],
+        changed: [FlowNodeDelta],
+        reordered: Set<StableID>,
+        prefix: String
+    ) -> [FlowWalkthroughStep] {
+        let real = Set(statements.flatMap { [$0.old?.id, $0.new?.id].compactMap(\.self) })
+        let covered = Set(changed.flatMap { [$0.old?.id, $0.new?.id].compactMap(\.self) })
+        let ordered = statements.filter { reordered.contains($0.id) }.sorted {
+            ($0.new?.sourceOrder ?? Int.max, $0.id) < ($1.new?.sourceOrder ?? Int.max, $1.id)
+        }
+        let moved = Set(ordered.flatMap { [$0.old?.id, $0.new?.id].compactMap(\.self) })
+        var result: [FlowWalkthroughStep] = []
+        var narratedEdges: Set<StableID> = []
+        if ordered.count >= 2 {
+            narratedEdges = Set(function.edges.compactMap { delta in
+                guard delta.state == .added || delta.state == .removed, let edge = delta.new ?? delta.old,
+                      edge.kind == .fallthrough, moved.contains(edge.source) || moved.contains(edge.target)
+                else { return nil }
+                return delta.id
+            })
+            let labels = ordered.prefix(2).map { code($0.new?.label) }.joined(separator: " and ")
+            let more = ordered.count - 2
+            let suffix = more == 0 ? "" : more == 1 ? " and 1 more statement" : " and \(more) more statements"
+            result.append(FlowWalkthroughStep(
+                id: "\(prefix)#reorder",
+                functionID: function.id,
+                functionName: function.displayName,
+                nodeIDs: ordered.map(\.id),
+                affectedNodeIDs: [],
+                narration: "Reorders \(labels)\(suffix).",
+                entityID: function.entityChange.entityID,
+                kind: .controlFlow,
+                edgeIDs: narratedEdges.sorted()
+            ))
+        }
+        let edges = function.edges.filter { delta in
+            guard delta.state != .retained, !narratedEdges.contains(delta.id),
+                  let edge = delta.new ?? delta.old else { return false }
+            let endpoints = [edge.source, edge.target]
+            return !real.isDisjoint(with: endpoints) && covered.isDisjoint(with: endpoints)
+        }
+        guard !edges.isEmpty else { return result }
+        let count = edges.count == 1 ? "1 edge" : "\(edges.count) edges"
+        result.append(FlowWalkthroughStep(
+            id: "\(prefix)#control-flow",
+            functionID: function.id,
+            functionName: function.displayName,
+            nodeIDs: [],
+            affectedNodeIDs: [],
+            narration: "Changes control flow (\(count)).",
+            entityID: function.entityChange.entityID,
+            kind: .controlFlow,
+            edgeIDs: edges.map(\.id)
+        ))
+        return result
     }
 
     // MARK: Narration

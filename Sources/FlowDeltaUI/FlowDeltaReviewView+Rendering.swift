@@ -44,9 +44,11 @@ extension FlowDeltaReviewView {
     var sliceOrigin: StableID? {
         guard modeControl.selectedSegment == FlowReviewPresentation.delta.rawValue,
               sliceButton.state == .on,
-              currentProjection != nil
+              currentProjection != nil,
+              let selectedID = graphView.selectedStableID,
+              graphView.containsNode(withStableID: selectedID)
         else { return nil }
-        return graphView.selectedStableID.map(StableID.init(rawValue:))
+        return StableID(rawValue: selectedID)
     }
 
     func updateSliceFocus() {
@@ -62,7 +64,11 @@ extension FlowDeltaReviewView {
     }
 
     func renderCurrentMode(animated: Bool) {
+        if presentation != .delta {
+            endWalkthroughSilently()
+        }
         guard let function = currentFunction else { return }
+        let transferFocus = presentation != .beforeAfter && window?.firstResponder === comparisonGraphView
         callNodesByID = [:]
         sliceButton.isEnabled = modeControl.selectedSegment == 0
         sliceDirectionControl.isEnabled = modeControl.selectedSegment == 0
@@ -81,6 +87,9 @@ extension FlowDeltaReviewView {
         }
         restoreCurrentFunctionSource()
         updateSliceFocus()
+        if transferFocus {
+            window?.makeFirstResponder(graphView)
+        }
     }
 
     func restoreCurrentFunctionSource() {

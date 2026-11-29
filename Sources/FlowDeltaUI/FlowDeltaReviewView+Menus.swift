@@ -75,13 +75,15 @@ extension FlowDeltaReviewView {
             flowGraphView(graph, didSelectNodeWithStableID: target.stableID)
             window?.makeFirstResponder(sourceView.textView)
         case .forwardSlice, .backwardSlice:
-            graph.selectNode(withStableID: target.stableID)
-            flowGraphView(graph, didSelectNodeWithStableID: target.stableID)
-            sliceDirectionControl.selectedSegment = command == .forwardSlice
-                ? FlowSliceDirection.forward.rawValue
-                : FlowSliceDirection.backward.rawValue
-            sliceButton.state = .on
-            updateSliceFocus()
+            withoutReportingChanges {
+                graph.selectNode(withStableID: target.stableID)
+                flowGraphView(graph, didSelectNodeWithStableID: target.stableID)
+                sliceDirectionControl.selectedSegment = command == .forwardSlice
+                    ? FlowSliceDirection.forward.rawValue
+                    : FlowSliceDirection.backward.rawValue
+                sliceButton.state = .on
+                updateSliceFocus()
+            }
         case .clearSlice:
             sliceButton.state = .off
             updateSliceFocus()

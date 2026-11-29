@@ -54,7 +54,7 @@ public enum FlowNoiseFilter {
     /// Shows hidden modified nodes as retained, prunes the causality they triggered, and shows an affected node
     /// left without causality as retained.
     public static func apply(_ policy: FlowNoisePolicy, to function: FunctionFlowDelta) -> FlowNoiseFilterResult {
-        let hidden = Set(function.nodes.filter { $0.state == .modified && policy.hides($0.noise) }.map(\.id))
+        let hidden = hiddenNodeIDs(policy, in: function)
         guard !hidden.isEmpty else {
             return FlowNoiseFilterResult(function: function, hiddenNodeIDs: [])
         }
@@ -104,8 +104,49 @@ public enum FlowNoiseFilter {
     /// How many nodes `policy` hides across a report, for a "N hidden — Show" link.
     public static func hiddenNodeCount(_ policy: FlowNoisePolicy, in report: RevisionFlowDeltaReport) -> Int {
         report.functionDeltas.reduce(0) { count, function in
-            count + function.nodes.count { $0.state == .modified && policy.hides($0.noise) }
+            count + hiddenNodeIDs(policy, in: function).count
         }
+    }
+
+    private static func hiddenNodeIDs(_ policy: FlowNoisePolicy, in function: FunctionFlowDelta) -> Set<StableID> {
+        let candidates = Set(function.nodes.filter { $0.state == .modified && policy.hides($0.noise) }.map(\.id))
+        guard !candidates.isEmpty else { return [] }
+        return candidates.subtracting(reorderedNodeIDs(in: function))
+    }
+
+    /// Statements involved in changed fallthroughs whose relative order among matched statements reversed.
+    static func reorderedNodeIDs(in function: FunctionFlowDelta) -> Set<StableID> {
+        let fallthroughs = function.edges.compactMap { delta -> FlowEdge? in
+            let edge = delta.state == .added ? delta.new : delta.state == .removed ? delta.old : nil
+            return edge?.kind == .fallthrough ? edge : nil
+        }
+        guard !fallthroughs.isEmpty else { return [] }
+        let endpoints = Set(fallthroughs.flatMap { [$0.source, $0.target] })
+        let paired = function.nodes.compactMap { node -> (id: StableID, old: Int, new: Int)? in
+            guard let old = node.old, let new = node.new,
+                  !old.isSynthetic, !new.isSynthetic, !old.sourceRanges.isEmpty, !new.sourceRanges.isEmpty,
+                  endpoints.contains(old.id) || endpoints.contains(new.id)
+            else { return nil }
+            return (node.id, old.sourceOrder, new.sourceOrder)
+        }.sorted { ($0.old, $0.id) < ($1.old, $1.id) }
+
+        // An inversion has a higher target order before it or a lower target order after it in base order.
+        var reordered: Set<StableID> = []
+        var highest = Int.min
+        for node in paired {
+            if node.new < highest {
+                reordered.insert(node.id)
+            }
+            highest = max(highest, node.new)
+        }
+        var lowest = Int.max
+        for node in paired.reversed() {
+            if node.new > lowest {
+                reordered.insert(node.id)
+            }
+            lowest = min(lowest, node.new)
+        }
+        return reordered
     }
 
     /// The highest noise level of a function's changed nodes, or nil when some change is real. A function whose

@@ -30,9 +30,8 @@ public struct DefUseBuilder: Sendable {
             let source = sourceText(for: node, syntaxByID: syntaxByID)
             return (node.id, lexicalFacts(in: source, language: language))
         })
-        let predecessors = Dictionary(grouping: graph.edges, by: \.target).mapValues { edges in
-            Set(edges.map(\.source))
-        }
+        let predecessors = Dictionary(grouping: graph.edges, by: \.target)
+        let edgeEffects = syntaxFacts?.edgeEffects(for: graph) ?? [:]
         let parameters = entity.parameterNames.map(Set.init) ?? parameterNames(in: entity, language: language)
         let scopes = syntaxFacts?.scopes(for: orderedNodes, function: entity.body.id)
             ?? BindingScopes(function: entity.body.id)
@@ -47,7 +46,9 @@ public struct DefUseBuilder: Sendable {
             for node in orderedNodes {
                 var incoming = mergeDefinitions(
                     from: predecessors[node.id, default: []],
-                    outgoingByNode: outgoingByNode
+                    outgoingByNode: outgoingByNode,
+                    effects: edgeEffects,
+                    scopes: scopes
                 )
                 if node.id == graph.entryID {
                     incoming.merge(parameterState) { $0.union($1) }
@@ -55,14 +56,8 @@ public struct DefUseBuilder: Sendable {
                 // A name declared in a block ends with it, and the binding it shadowed is visible again.
                 incoming = incoming.filter { key, _ in scopes.isVisible(key.scope, at: node.id) }
                 incomingByNode[node.id] = incoming
-                var outgoing = incoming
                 let facts = factsByNode[node.id, default: .empty]
-                for symbol in facts.definitions {
-                    let key = facts.declarations.contains(symbol)
-                        ? BindingKey(name: symbol, scope: scopes.declaringScope(of: node.id))
-                        : scopes.innermost(symbol, in: incoming) ?? BindingKey(name: symbol, scope: scopes.function)
-                    outgoing[key] = [node.id]
-                }
+                let outgoing = applying(facts, at: node.id, to: incoming, scopes: scopes)
                 if outgoingByNode[node.id] != outgoing {
                     outgoingByNode[node.id] = outgoing
                     changed = true
@@ -71,13 +66,27 @@ public struct DefUseBuilder: Sendable {
         }
 
         var edges: Set<DataFlowEdge> = []
-        for node in orderedNodes where !node.isSynthetic {
-            let facts = factsByNode[node.id, default: .empty]
-            let incoming = incomingByNode[node.id, default: [:]]
-            for symbol in facts.uses.sorted() {
+        func recordUses(_ uses: Set<String>, at nodeID: StableID, from incoming: DefinitionState) {
+            for symbol in uses {
                 guard let key = scopes.innermost(symbol, in: incoming) else { continue }
-                for definition in incoming[key, default: []] where definition != node.id {
-                    edges.insert(DataFlowEdge(symbol: symbol, definition: definition, use: node.id))
+                for definition in incoming[key, default: []] where definition != nodeID {
+                    edges.insert(DataFlowEdge(symbol: symbol, definition: definition, use: nodeID))
+                }
+            }
+        }
+        for node in orderedNodes where !node.isSynthetic {
+            recordUses(
+                factsByNode[node.id, default: .empty].uses,
+                at: node.id,
+                from: incomingByNode[node.id, default: [:]]
+            )
+        }
+        for edge in graph.edges {
+            if let effect = edgeEffects[edge.id] {
+                var state = applyingDeletions(effect, to: outgoingByNode[edge.source, default: [:]])
+                for write in effect.transfers {
+                    recordUses(write.facts.uses, at: write.origin, from: state)
+                    state = applying(write.facts, at: write.origin, to: state, scopes: scopes)
                 }
             }
         }
@@ -131,16 +140,45 @@ public struct DefUseBuilder: Sendable {
     }
 
     private func mergeDefinitions(
-        from predecessors: Set<StableID>,
-        outgoingByNode: [StableID: DefinitionState]
+        from predecessors: [FlowEdge],
+        outgoingByNode: [StableID: DefinitionState],
+        effects: [StableID: EdgeBindingEffects],
+        scopes: BindingScopes
     ) -> DefinitionState {
         var result: DefinitionState = [:]
         for predecessor in predecessors {
-            for (symbol, definitions) in outgoingByNode[predecessor, default: [:]] {
-                result[symbol, default: []].formUnion(definitions)
+            var state = outgoingByNode[predecessor.source, default: [:]]
+            if let effect = effects[predecessor.id] {
+                state = applyingDeletions(effect, to: state)
+                for transfer in effect.transfers {
+                    state = applying(transfer.facts, at: transfer.origin, to: state, scopes: scopes)
+                }
             }
+            result.merge(state) { $0.union($1) }
         }
         return result
+    }
+
+    private func applyingDeletions(_ effect: EdgeBindingEffects, to state: DefinitionState) -> DefinitionState {
+        guard !effect.deletions.isEmpty else { return state }
+        return state.filter { !effect.deletions.contains($0.key.name) }
+    }
+
+    private func applying(
+        _ facts: LexicalFacts, at origin: StableID, to incoming: DefinitionState, scopes: BindingScopes
+    ) -> DefinitionState {
+        var outgoing = incoming
+        for name in facts.definitions.union(facts.possibleDefinitions) {
+            let key = facts.declarations.contains(name)
+                ? BindingKey(name: name, scope: scopes.declaringScope(of: origin))
+                : scopes.innermost(name, in: incoming) ?? BindingKey(name: name, scope: scopes.function)
+            if facts.definitions.contains(name) {
+                outgoing[key] = [origin]
+            } else {
+                outgoing[key, default: []].insert(origin)
+            }
+        }
+        return outgoing
     }
 
     private func parameterNames(in entity: SourceEntity, language: SourceLanguage) -> Set<String> {
@@ -286,8 +324,19 @@ struct LexicalFacts {
     let uses: Set<String>
     /// The definitions that declare a new name in the node's innermost scope instead of assigning one.
     var declarations: Set<String> = []
+    var possibleDefinitions: Set<String> = []
 
     static let empty = LexicalFacts(definitions: [], uses: [])
+}
+
+struct EdgeBindingEffects {
+    struct Transfer {
+        let origin: StableID
+        let facts: LexicalFacts
+    }
+
+    var transfers: [Transfer] = []
+    var deletions: Set<String> = []
 }
 
 /// One binding of a name: the name and the scope that declares it.

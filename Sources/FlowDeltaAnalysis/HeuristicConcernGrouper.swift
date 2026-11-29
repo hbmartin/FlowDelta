@@ -49,8 +49,11 @@ public struct HeuristicConcernGrouper: Sendable {
             join(anchor, index, .sameType)
         }
 
-        var concerns = behavioralConcerns(members: members, groups: &groups, links: links, behavioral: behavioral)
-        concerns += fixedConcerns(members: members)
+        let containerAnchors = Self.containerAnchors(in: members, behavioral: behavioral)
+        var concerns = behavioralConcerns(
+            members: members, groups: &groups, links: links, behavioral: behavioral, containerAnchors: containerAnchors
+        )
+        concerns += fixedConcerns(members: members, containerAnchors: containerAnchors)
         Self.logger.debug("Grouped \(members.count) changes into \(concerns.count) concerns")
         return concerns
     }
@@ -61,7 +64,8 @@ public struct HeuristicConcernGrouper: Sendable {
         members: [Member],
         groups: inout UnionFind,
         links: [FlowConcernLink],
-        behavioral: [Int]
+        behavioral: [Int],
+        containerAnchors: [Int: Int]
     ) -> [FlowConcern] {
         var byRoot: [Int: [Int]] = [:]
         for index in behavioral {
@@ -69,17 +73,15 @@ public struct HeuristicConcernGrouper: Sendable {
         }
         // A type that changed only inside changed members goes with its first behavioral member.
         var containers: [Int: [Int]] = [:]
-        for index in members.indices where members[index].kind == .container {
-            if let member = behavioral.first(where: { members[$0].typeKey == members[index].ownTypeKey }) {
-                containers[groups.find(member), default: []].append(index)
-            }
+        for (index, member) in containerAnchors where members[member].kind == .behavioral {
+            containers[groups.find(member), default: []].append(index)
         }
         return byRoot.values.sorted { $0[0] < $1[0] }.map { indices in
-            let attached = containers[groups.find(indices[0]), default: []]
+            let attached = containers[groups.find(indices[0]), default: []].sorted()
             let all = (indices + attached).sorted()
             let ids = Set(all.map { members[$0].id })
             let containerLinks = attached.compactMap { container in
-                indices.first { members[$0].typeKey == members[container].ownTypeKey }.map {
+                containerAnchors[container].map {
                     FlowConcernLink(from: members[container].id, to: members[$0].id, reason: .container)
                 }
             }
@@ -100,8 +102,21 @@ public struct HeuristicConcernGrouper: Sendable {
         }
     }
 
-    private func fixedConcerns(members: [Member]) -> [FlowConcern] {
-        let behavioralTypeKeys = Set(members.filter { $0.kind == .behavioral }.compactMap(\.typeKey))
+    private static func containerAnchors(in members: [Member], behavioral: [Int]) -> [Int: Int] {
+        var anchors: [Int: Int] = [:]
+        for index in members.indices where members[index].kind == .container {
+            guard let key = members[index].ownTypeKey else { continue }
+            let contains = { (member: Int) in
+                members[member].typeKey.map { $0 == key || $0.hasPrefix(key + ".") } ?? false
+            }
+            anchors[index] = behavioral.first(where: contains) ?? members.indices.first {
+                members[$0].kind != .container && contains($0)
+            }
+        }
+        return anchors
+    }
+
+    private func fixedConcerns(members: [Member], containerAnchors: [Int: Int]) -> [FlowConcern] {
         var refactoring: [Int] = []
         var cosmetic: [Int] = []
         for index in members.indices {
@@ -112,9 +127,11 @@ public struct HeuristicConcernGrouper: Sendable {
                 cosmetic.append(index)
             case .container:
                 // Attached to a behavioral group above, or else to the group of its first changed member.
-                guard let key = members[index].ownTypeKey, !behavioralTypeKeys.contains(key) else { continue }
-                let member = members.first { $0.typeKey == key && $0.kind != .container }
-                if member?.kind == .cosmetic {
+                let kind = containerAnchors[index].map { members[$0].kind }
+                if kind == .behavioral {
+                    continue
+                }
+                if kind == .cosmetic {
                     cosmetic.append(index)
                 } else {
                     refactoring.append(index)
@@ -213,28 +230,43 @@ public struct HeuristicConcernGrouper: Sendable {
             }
             return .behavioral
         case .modified:
-            if let old = change.old, let new = change.new, !old.hasSameDeclarationHeader(as: new) {
-                return .behavioral
-            }
-            if let function {
-                switch FlowNoiseFilter.noiseLevel(of: function) {
-                case .formatting?, .optionalSyntax?: return .cosmetic
-                case .rewrite?: return .refactoring
-                case nil: return .behavioral
-                }
-            }
-            if let old = change.old, let new = change.new, old.kind == .type || old.kind == .typeExtension,
-               ownTokens(of: old, members: entities.compactMap(\.old)) == ownTokens(
-                   of: new,
-                   members: entities.compactMap(\.new)
-               )
-            {
-                return .container
-            }
-            return .behavioral
+            return classifyModified(change, function: function, in: entities)
         case .added, .removed, .unchanged:
             return .behavioral
         }
+    }
+
+    private static func classifyModified(
+        _ change: EntityChange, function: FunctionFlowDelta?, in entities: [EntityChange]
+    ) -> MemberKind {
+        guard let old = change.old, let new = change.new, old.hasSameDeclarationHeader(as: new) else {
+            return .behavioral
+        }
+        if let function {
+            switch FlowNoiseFilter.noiseLevel(of: function) {
+            case .formatting?, .optionalSyntax?: return .cosmetic
+            case .rewrite?: return .refactoring
+            case nil:
+                guard function.oldGraph != nil, function.newGraph != nil,
+                      function.nodes.allSatisfy({ $0.state == .retained }),
+                      function.edges.allSatisfy({ $0.state == .retained }),
+                      function.dataFlow?.edges.allSatisfy({ $0.state == .retained }) != false
+                else { return .behavioral }
+                return FlowNoiseClassifier.hasCosmeticBodyChange(change) ? .cosmetic : .behavioral
+            }
+        }
+        guard old.kind == .type || old.kind == .typeExtension else { return .behavioral }
+        if ownTokens(of: old, members: entities.compactMap(\.old)) == ownTokens(
+            of: new,
+            members: entities.compactMap(\.new)
+        ) {
+            return .container
+        }
+        let language = SourceLanguage(path: new.path)
+        if language == .typescript || language == .javascript, FlowNoiseClassifier.hasCosmeticBodyChange(change) {
+            return .cosmetic
+        }
+        return .behavioral
     }
 
     /// The names a change's new body uses. A type's body holds its members, so only its own tokens count.
@@ -243,17 +275,45 @@ public struct HeuristicConcernGrouper: Sendable {
         isType: Bool,
         in entities: [EntityChange]
     ) -> Set<String> {
-        guard let new = change.new else { return [] }
-        let tokens = isType ? ownTokens(of: new, members: entities.compactMap(\.new)) : new.body.normalizedTokens
-        return references(in: tokens).subtracting([new.name])
+        guard let new = change.new, let language = SourceLanguage(path: new.path) else { return [] }
+        let profile = LanguageProfile.profile(for: language)
+        let rules = profile.noise
+        let inner = isType ? memberRanges(in: new, members: entities.compactMap(\.new)) : []
+        var tokens: [String] = []
+        var identifiers: Set<Int> = []
+        func visit(_ node: SyntaxNode, parent: SyntaxNode?) {
+            if rules.commentKinds.contains(node.kind)
+                || inner.contains(where: { $0.start <= node.range.start && node.range.end <= $0.end })
+            {
+                return
+            }
+            if rules.literalKinds.contains(node.kind) {
+                tokens.append("")
+            } else if node.children.isEmpty {
+                let bindingName = node.fieldName == "name" && parent.map {
+                    $0.kind.hasSuffix("_declaration") || $0.kind.hasSuffix("_definition")
+                        || $0.kind == "variable_declarator"
+                } == true
+                if node.isNamed, profile.identifierKinds.contains(node.kind), !bindingName {
+                    identifiers.insert(tokens.count)
+                }
+                tokens.append(node.text)
+            } else {
+                for child in node.children {
+                    visit(child, parent: node)
+                }
+            }
+        }
+        visit(new.body, parent: nil)
+        return references(in: tokens, identifiers: identifiers).subtracting([new.name])
     }
 
     /// Bare identifiers: not a member after `.` (calls reach those through the call graph), and not an argument
     /// label, keyword argument or assignment target before `:` or `=`. A type annotation before `=` still counts.
-    static func references(in tokens: [String]) -> Set<String> {
+    static func references(in tokens: [String], identifiers: Set<Int>? = nil) -> Set<String> {
         var names: Set<String> = []
         for (index, token) in tokens.enumerated() {
-            guard let first = token.unicodeScalars.first,
+            guard identifiers?.contains(index) != false, let first = token.unicodeScalars.first,
                   first == "_" || CharacterSet.letters.contains(first),
                   token.unicodeScalars.allSatisfy({ $0 == "_" || CharacterSet.alphanumerics.contains($0) })
             else { continue }
@@ -269,12 +329,7 @@ public struct HeuristicConcernGrouper: Sendable {
 
     /// The type's tokens outside the entities declared inside it.
     static func ownTokens(of type: SourceEntity, members: [SourceEntity]) -> [String] {
-        let inner = members
-            .filter {
-                $0.id != type.id && $0.path == type.path && type.range.start <= $0.range.start && $0.range.end <= type
-                    .range.end
-            }
-            .map(\.range)
+        let inner = memberRanges(in: type, members: members)
         let rules = SourceLanguage(path: type.path).map { LanguageProfile.profile(for: $0).noise }
         let comments = rules?.commentKinds ?? ["comment"]
         func tokens(_ node: SyntaxNode) -> [String] {
@@ -294,6 +349,13 @@ public struct HeuristicConcernGrouper: Sendable {
             return node.children.flatMap(tokens)
         }
         return tokens(type.body)
+    }
+
+    private static func memberRanges(in type: SourceEntity, members: [SourceEntity]) -> [SourceRange] {
+        members.filter {
+            $0.id != type.id && $0.path == type.path && type.range.start <= $0.range.start && $0.range.end <= type
+                .range.end
+        }.map(\.range)
     }
 
     /// The type part of `Type.name(parameters)`, or nil for a top-level entity.

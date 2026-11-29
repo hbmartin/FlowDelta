@@ -5,6 +5,125 @@ import FlowDeltaFlow
 import XCTest
 
 final class SyntaxDefUseTests: XCTestCase {
+    func testLoopWritesOnlyReachPathsThatExecuteThem() throws {
+        for (path, language, text) in [
+            ("loop.py", SourceLanguage.python, """
+            def total(items):
+                value = 7
+                for value in items:
+                    print(value)
+                return value
+            """),
+            ("loop.go", .go, """
+            func total(items []int) int {
+                value := 7
+                for _, value = range items { println(value) }
+                return value
+            }
+            """)
+        ] {
+            let base = RevisionIdentity("base")
+            let target = RevisionIdentity("target")
+            let comparison = RevisionComparison(base: base, target: target, files: [FileComparison(
+                old: SourceSnapshot(path: path, revision: base, language: language, text: text),
+                new: SourceSnapshot(
+                    path: path,
+                    revision: target,
+                    language: language,
+                    text: text.replacingOccurrences(of: "7", with: "8")
+                )
+            )])
+            let report = try FlowDeltaAnalyzer().analyze(comparison)
+            let result = try XCTUnwrap(report.functionDeltas.first?.nodes.first { $0.new?.label == "return value" })
+            XCTAssertEqual(result.state, .affected)
+            XCTAssertTrue(result.causality.contains { $0.basis == .data })
+        }
+        let edges = try dataEdges(path: "post.go", language: .go, text: """
+        func total(ok bool) int {
+            value := 7
+            for ; ok; value++ { break }
+            return value
+        }
+        """)
+        XCTAssertTrue(edges.contains { $0.matches("value", "value := 7", "return value") })
+        XCTAssertFalse(edges.contains { $0.matches("value", "loop", "return value") })
+    }
+
+    func testPythonGeneratorPatternsImportsClassesAndExceptionLifetime() throws {
+        let edges = try dataEdges(path: "bindings.py", language: .python, text: """
+        def total(items, data, member):
+            from collections import deque
+            value = 0
+            gen = ((value := n) for n in items)
+            first = value
+            eager = [(value := n) for n in items]
+            class Child:
+                value = member
+            try:
+                parse(data)
+            except ValueError as error:
+                print(error)
+            print(error)
+            code = 5
+            match data:
+                case {"code": code}:
+                    return deque([code])
+            return first, value, gen, eager, Child
+        """)
+        XCTAssertTrue(edges.contains { $0.matches("value", "value = 0", "first = value") })
+        XCTAssertFalse(edges.contains { $0.matches("value", "gen =", "first = value") })
+        XCTAssertTrue(edges.contains { $0.matches("value", "value = 0", "return first") })
+        XCTAssertTrue(edges.contains { $0.matches("value", "eager =", "return first") })
+        XCTAssertTrue(edges.contains { $0.matches("member", "Entry", "class Child") })
+        XCTAssertTrue(edges.contains { $0.matches("deque", "from collections", "return deque") })
+        XCTAssertTrue(edges.contains { $0.matches("code", "case", "return deque") })
+        XCTAssertFalse(edges.contains { $0.matches("code", "code = 5", "return deque") })
+        XCTAssertEqual(edges.count { $0.matches("error", "except", "print(error)") }, 1)
+    }
+
+    func testGoCaseBindingsClosureShadowingAndElidedMapKeys() throws {
+        let edges = try dataEdges(path: "bindings.go", language: .go, text: """
+        func example(data any, ch chan int, x int, k, j string) {
+            switch value := data.(type) {
+            case int: println(value)
+            }
+            select {
+            case item := <-ch: println(item)
+            }
+            if x := 7; x > 0 { println(x) }
+            first := func() int { var x = x; return x }
+            second := func() int { { x := 3; println(x) }; return x }
+            nested := map[string]map[string]int{k: {j: 1}}
+            use(first, second, nested)
+        }
+        """)
+        XCTAssertTrue(edges.contains { $0.matches("value", "case", "println(value)") })
+        XCTAssertTrue(edges.contains { $0.matches("item", "item := <-ch", "println(item)") })
+        XCTAssertFalse(edges.contains { $0.matches("x", "Entry", "if x > 0") })
+        XCTAssertTrue(edges.contains { $0.matches("x", "Entry", "first :=") })
+        XCTAssertTrue(edges.contains { $0.matches("x", "Entry", "second :=") })
+        XCTAssertTrue(edges.contains { $0.matches("j", "Entry", "nested :=") })
+    }
+
+    func testPythonClassAndNestedPatternCapturesHaveCaseLocalProducers() throws {
+        let edges = try dataEdges(path: "patterns.py", language: .python, text: """
+        def names(data, Group, constants):
+            match data:
+                case Group(color=name):
+                    return name
+                case [*rest] as whole:
+                    return rest, whole
+                case constants.blank:
+                    return None
+            return data
+        """)
+        XCTAssertTrue(edges.contains { $0.matches("Group", "Entry", "case Group") })
+        XCTAssertTrue(edges.contains { $0.matches("name", "case Group", "return name") })
+        XCTAssertTrue(edges.contains { $0.matches("rest", "case [*rest]", "return rest") })
+        XCTAssertTrue(edges.contains { $0.matches("whole", "case [*rest]", "return rest") })
+        XCTAssertTrue(edges.contains { $0.matches("constants", "Entry", "case constants") })
+    }
+
     func testPythonBindingRulesFollowAssignmentsLoopsAliasesAndScopes() throws {
         let edges = try dataEdges(path: "cart.py", language: .python, text: """
         def total(self, items, *args, scale=2, **kwargs):

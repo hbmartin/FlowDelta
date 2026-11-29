@@ -3,6 +3,54 @@ import FlowDeltaCore
 import XCTest
 
 final class FlowWalkthroughAnalysisTests: XCTestCase {
+    func testDeclarationAndEdgeOnlyChangesHaveAnchoredSteps() throws {
+        let header = try analyze(
+            path: "load.py",
+            language: .python,
+            old: "def load():\n    return 1\n",
+            new: "async def load():\n    return 1\n"
+        )
+        let headerSteps = FlowWalkthrough.steps(for: header, policy: .hideCosmetic)
+        XCTAssertEqual(headerSteps.map(\.kind), [.declaration])
+        XCTAssertNotNil(headerSteps.first?.entityID)
+
+        let reordered = try analyze(
+            path: "order.js",
+            language: .javascript,
+            old: "function order() { first(); second(); }",
+            new: "function order() { second(); first(); }"
+        )
+        let edgeSteps = FlowWalkthrough.steps(for: reordered, policy: .hideCosmetic)
+        XCTAssertEqual(edgeSteps.map(\.kind), [.controlFlow])
+        XCTAssertEqual(edgeSteps.first?.edgeIDs?.count, 6)
+    }
+
+    func testOverloadsEachGetOneSourceBackedStepEvenWithACollidingHostOrder() throws {
+        let report = try analyze(
+            path: "value.swift",
+            language: .swift,
+            old: nil,
+            new: "func value() -> Int { return 1 }\nfunc value() -> String { return \"one\" }\n"
+        )
+        let order = report.functionDeltas.map(\.id)
+        XCTAssertEqual(Set(order).count, 1, "The legacy function IDs collide")
+        let steps = FlowWalkthrough.steps(for: report, policy: .showAll, functionOrder: order)
+        XCTAssertEqual(Set(steps.map(\.id)).count, 2)
+        XCTAssertEqual(Set(steps.compactMap(\.entityID)).count, 2)
+        XCTAssertEqual(Set(steps.map(\.narration)), ["Adds `return 1`", "Adds `return \"one\"`"])
+    }
+
+    private func analyze(
+        path: String, language: SourceLanguage, old: String?, new: String
+    ) throws -> RevisionFlowDeltaReport {
+        let base = RevisionIdentity("base")
+        let target = RevisionIdentity("target")
+        return try FlowDeltaAnalyzer().analyze(RevisionComparison(base: base, target: target, files: [FileComparison(
+            old: old.map { SourceSnapshot(path: path, revision: base, language: language, text: $0) },
+            new: SourceSnapshot(path: path, revision: target, language: language, text: new)
+        )]))
+    }
+
     func testAnInsertedGuardIsOneStepThatNamesWhatItAffects() throws {
         let base = RevisionIdentity("base")
         let target = RevisionIdentity("target")

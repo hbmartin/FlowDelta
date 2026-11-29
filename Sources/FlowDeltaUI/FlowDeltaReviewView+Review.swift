@@ -174,19 +174,17 @@ extension FlowDeltaReviewView {
 
     /// The nodes the walkthrough step on screen emphasizes, or nil when none is.
     var currentWalkthroughEmphasis: Set<String>? {
-        guard let walkthroughIndex, walkthroughSteps.indices.contains(walkthroughIndex) else { return nil }
+        guard presentation == .delta, let walkthroughIndex, walkthroughSteps.indices.contains(walkthroughIndex)
+        else { return nil }
         let step = walkthroughSteps[walkthroughIndex]
-        guard step.functionID == currentFunction?.id else { return nil }
-        return Set((step.nodeIDs + step.affectedNodeIDs).map(\.rawValue))
+        guard step.matches(currentFunction) else { return nil }
+        let ids = Set(step.nodeIDs + step.affectedNodeIDs + walkthroughEdgeEndpoints(for: step).map(\.id))
+        return ids.isEmpty ? nil : Set(ids.map(\.rawValue))
     }
 
     func beginWalkthrough() {
-        guard let currentReport else { return }
-        let order = FlowTriage.functionOrder(of: FlowTriage.sections(
-            for: currentReport,
-            groupsByConcern: groupsByConcernEnabled
-        ))
-        walkthroughSteps = FlowWalkthrough.steps(for: currentReport, policy: noisePolicy, functionOrder: order)
+        let functions = rows.compactMap { $0.entity?.function }
+        walkthroughSteps = FlowWalkthrough.steps(for: functions, policy: noisePolicy)
         let stepCount = walkthroughSteps.count
         Self.logger.info("Starting a walkthrough of \(stepCount) steps")
         guard !walkthroughSteps.isEmpty else {
@@ -213,8 +211,8 @@ extension FlowDeltaReviewView {
             modeControl.selectedSegment = FlowReviewPresentation.delta.rawValue
         }
         sliceButton.state = .off
-        if currentFunction?.id != step.functionID,
-           let row = rows.firstIndex(where: { $0.entity?.function?.id == step.functionID })
+        if !step.matches(currentFunction),
+           let row = rows.firstIndex(where: { step.matches($0.entity?.function) })
         {
             tableView.selectRowIndexes([row], byExtendingSelection: false)
             tableView.scrollRowToVisible(row)
@@ -222,11 +220,7 @@ extension FlowDeltaReviewView {
         } else {
             renderCurrentMode(animated: false)
         }
-        if let first = step.nodeIDs.first?.rawValue {
-            graphView.selectNode(withStableID: first)
-            flowGraphView(graphView, didSelectNodeWithStableID: first)
-            graphView.scrollNode(withStableIDToVisible: first)
-        }
+        showWalkthroughSource(for: step)
         graphView.emphasizeNodes(withStableIDs: currentWalkthroughEmphasis)
         walkthroughBar.isHidden = false
         let position = "Step \(index + 1) of \(walkthroughSteps.count)"
@@ -246,6 +240,34 @@ extension FlowDeltaReviewView {
         )
     }
 
+    private func showWalkthroughSource(for step: FlowWalkthroughStep) {
+        if step.kind == .declaration,
+           let change = currentFunction?.entityChange,
+           let entity = change.new ?? change.old
+        {
+            let usesTarget = change.new != nil
+            let snapshot = currentReport?.files.lazy.compactMap { file in
+                usesTarget ? file.comparison.new : file.comparison.old
+            }.first { $0.path == entity.path }
+            let start = entity.range.start
+            let end = entity.body.range.start
+            sourceView.display(snapshot, title: usesTarget ? "Target source" : "Base source")
+            sourceView.highlight(start < end ? SourceRange(start: start, end: end) : entity.range)
+        } else if let first = step.nodeIDs.first ?? walkthroughEdgeEndpoints(for: step).first?.id {
+            let id = first.rawValue
+            graphView.selectNode(withStableID: id)
+            flowGraphView(graphView, didSelectNodeWithStableID: id)
+            graphView.scrollNode(withStableIDToVisible: id)
+        }
+    }
+
+    private func walkthroughEdgeEndpoints(for step: FlowWalkthroughStep) -> [FlowNode] {
+        guard let ids = step.edgeIDs, let graph = currentProjection?.graph else { return [] }
+        let edgeIDs = Set(ids)
+        let endpoints = Set(graph.edges.filter { edgeIDs.contains($0.id) }.flatMap { [$0.source, $0.target] })
+        return graph.nodes.filter { !$0.isSynthetic && endpoints.contains($0.id) }
+    }
+
     /// Ends any walkthrough without reporting a state change.
     func endWalkthroughSilently() {
         let wasRunning = walkthroughIndex != nil || !walkthroughBar.isHidden
@@ -262,7 +284,7 @@ extension FlowDeltaReviewView {
     /// Ends a walkthrough when a selection shows a function outside its current step.
     func endWalkthroughIfOutsideStep(_ entry: ReviewRow) {
         guard let walkthroughIndex, walkthroughSteps.indices.contains(walkthroughIndex),
-              walkthroughSteps[walkthroughIndex].functionID != entry.function?.id
+              !walkthroughSteps[walkthroughIndex].matches(entry.function)
         else { return }
         Self.logger.info("Ending the walkthrough because another entity was chosen")
         endWalkthroughSilently()
@@ -271,5 +293,15 @@ extension FlowDeltaReviewView {
     private func updateWalkthroughButtons() {
         walkthroughPreviousButton.isEnabled = (walkthroughIndex ?? 0) > 0
         walkthroughNextButton.isEnabled = walkthroughIndex.map { $0 + 1 < walkthroughSteps.count } ?? false
+    }
+}
+
+private extension FlowWalkthroughStep {
+    func matches(_ function: FunctionFlowDelta?) -> Bool {
+        guard let function else { return false }
+        if let entityID {
+            return function.entityChange.entityID == entityID
+        }
+        return function.id == functionID
     }
 }

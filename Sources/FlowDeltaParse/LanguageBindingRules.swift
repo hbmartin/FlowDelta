@@ -125,7 +125,7 @@ public extension LanguageProfile {
                 ignoredNames: ["_"],
                 targetFields: [
                     "short_var_declaration": "left", "assignment_statement": "left", "range_clause": "left",
-                    "inc_statement": "", "dec_statement": ""
+                    "inc_statement": "", "dec_statement": "", "receive_statement": "left"
                 ],
                 compoundKinds: ["inc_statement", "dec_statement"],
                 operatorAssignmentKinds: ["assignment_statement"],

@@ -90,3 +90,42 @@ public struct LanguageProfile: Hashable, Sendable {
         }
     }
 }
+
+package extension SyntaxNode {
+    /// The dispatch syntax of a generic switch or match case, up to its direct colon.
+    var flowCaseHeader: ArraySlice<SyntaxNode>? {
+        flowCaseDelimiter.map { children[..<$0] }
+    }
+
+    /// Keeps the original spelling for the case node's label and its source navigation.
+    var flowCaseSourceHeader: String {
+        guard let delimiter = flowCaseDelimiter else { return text }
+        let length = children[delimiter].range.start.utf8Offset - range.start.utf8Offset
+        return String(bytes: text.utf8.prefix(max(0, length)), encoding: .utf8) ?? text
+    }
+
+    private var flowCaseDelimiter: Int? {
+        switch kind {
+        case "switch_case", "switch_default", "case_clause", "default_clause",
+             "expression_case", "type_case", "communication_case", "default_case":
+            children.firstIndex { !$0.isNamed && $0.kind == ":" }
+        default:
+            nil
+        }
+    }
+
+    func flowCaseLabel(rules: LanguageNoiseRules) -> String {
+        guard let header = flowCaseHeader else { return kind }
+        func tokens(_ node: SyntaxNode) -> [String] {
+            if rules.commentKinds.contains(node.kind) {
+                return []
+            }
+            if rules.literalKinds.contains(node.kind) || node.children.isEmpty {
+                return [node.text]
+            }
+            return node.children.flatMap(tokens)
+        }
+        let label = header.flatMap(tokens).filter { !$0.isEmpty }.joined(separator: " ")
+        return label.count > 88 ? String(label.prefix(85)) + "…" : label
+    }
+}

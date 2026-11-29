@@ -162,11 +162,18 @@ public final class FlowGraphView: NSView {
         noteFocusRingMaskChanged()
     }
 
+    func containsNode(withStableID stableID: String) -> Bool {
+        nodeViews[StableID(rawValue: stableID)] != nil
+    }
+
     /// Selects a node as a click or a key would, and tells the delegate.
-    private func choose(_ id: StableID) {
+    private func choose(_ id: StableID, takeFocus: Bool = false) {
         selectedNode = id
         updateNodeEmphasis()
         noteFocusRingMaskChanged()
+        if takeFocus {
+            window?.makeFirstResponder(self)
+        }
         delegate?.flowGraphView(self, didSelectNodeWithStableID: id.rawValue)
     }
 
@@ -197,8 +204,8 @@ public final class FlowGraphView: NSView {
 
     private func makeNodeView(_ node: FlowNode) -> FlowNodeView {
         let nodeView = FlowNodeView(stableID: node.id)
-        nodeView.onSelect = { [weak self] id in
-            self?.choose(id)
+        nodeView.onSelect = { [weak self] id, clicked in
+            self?.choose(id, takeFocus: clicked)
         }
         nodeView.menuProvider = { [weak self] id in
             self?.menuForNode(withStableID: id.rawValue)
@@ -348,7 +355,7 @@ private final class FlowNodeView: NSView {
     let stableID: StableID
     let shapeLayer = CAShapeLayer()
     let labelLayer = CATextLayer()
-    var onSelect: ((StableID) -> Void)?
+    var onSelect: ((StableID, Bool) -> Void)?
     var menuProvider: ((StableID) -> NSMenu?)?
 
     init(stableID: StableID) {
@@ -396,22 +403,22 @@ private final class FlowNodeView: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
-        onSelect?(stableID)
+        onSelect?(stableID, true)
     }
 
     override func accessibilityPerformPress() -> Bool {
-        onSelect?(stableID)
+        onSelect?(stableID, false)
         return true
     }
 
     /// Like Finder, a secondary click selects the node before showing its menu.
     override func menu(for event: NSEvent) -> NSMenu? {
-        onSelect?(stableID)
+        onSelect?(stableID, false)
         return menuProvider?(stableID)
     }
 
     override func accessibilityPerformShowMenu() -> Bool {
-        onSelect?(stableID)
+        onSelect?(stableID, false)
         guard let menu = menuProvider?(stableID) else { return false }
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: bounds.maxY), in: self)
         return true
