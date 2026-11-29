@@ -286,7 +286,7 @@ private struct GenericControlFlowBuilder {
         }
         var caseNodes: [FlowNode] = []
         for branch in cases {
-            let label = caseHeaderLabel(for: branch)
+            let label = branch.flowCaseLabel(rules: profile.noise)
             let caseNode = try sourceNode(branch, kind: .switchCase, label: label)
             caseNodes.append(caseNode)
             try appendEdge(source: decision.id, target: caseNode.id, kind: .switchCase, label: label)
@@ -317,22 +317,6 @@ private struct GenericControlFlowBuilder {
             }
         }
         return [.open(join.id)]
-    }
-
-    private func caseHeaderLabel(for branch: SyntaxNode) -> String {
-        guard let header = branch.flowCaseHeader else { return branch.kind }
-        let rules = profile.noise
-        func tokens(_ node: SyntaxNode) -> [String] {
-            if rules.commentKinds.contains(node.kind) {
-                return []
-            }
-            if rules.literalKinds.contains(node.kind) || node.children.isEmpty {
-                return [node.text]
-            }
-            return node.children.flatMap(tokens)
-        }
-        let label = header.flatMap(tokens).filter { !$0.isEmpty }.joined(separator: " ")
-        return label.count > 88 ? String(label.prefix(85)) + "…" : label
     }
 
     mutating func lowerTry(

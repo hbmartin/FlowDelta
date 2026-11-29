@@ -103,4 +103,19 @@ package extension SyntaxNode {
             return nil
         }
     }
+
+    func flowCaseLabel(rules: LanguageNoiseRules) -> String {
+        guard let header = flowCaseHeader else { return kind }
+        func tokens(_ node: SyntaxNode) -> [String] {
+            if rules.commentKinds.contains(node.kind) {
+                return []
+            }
+            if rules.literalKinds.contains(node.kind) || node.children.isEmpty {
+                return [node.text]
+            }
+            return node.children.flatMap(tokens)
+        }
+        let label = header.flatMap(tokens).filter { !$0.isEmpty }.joined(separator: " ")
+        return label.count > 88 ? String(label.prefix(85)) + "…" : label
+    }
 }

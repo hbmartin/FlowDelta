@@ -487,11 +487,11 @@ final class FlowNoiseClassifierTests: XCTestCase {
             ["tuple", "tuple_pattern", "subscript"]
         )
     }
+}
 
-    // MARK: Helpers
-
+private extension FlowNoiseClassifierTests {
     @discardableResult
-    private func assertCosmetic(old: String, new: String, path: String, language: SourceLanguage) throws
+    func assertCosmetic(old: String, new: String, path: String, language: SourceLanguage) throws
         -> RevisionFlowDeltaReport
     {
         let report = try analyze(old: old, new: new, path: path, language: language)
@@ -500,7 +500,7 @@ final class FlowNoiseClassifierTests: XCTestCase {
         return report
     }
 
-    private func assertVisibleBehavior(
+    func assertVisibleBehavior(
         old: String,
         new: String,
         path: String,
@@ -514,7 +514,7 @@ final class FlowNoiseClassifierTests: XCTestCase {
     }
 
     /// The changed nodes keyed by their new label.
-    private func changedNodes(
+    func changedNodes(
         old: String,
         new: String,
         path: String,
@@ -527,7 +527,7 @@ final class FlowNoiseClassifierTests: XCTestCase {
         )
     }
 
-    private func analyze(
+    func analyze(
         old: String,
         new: String,
         path: String,
