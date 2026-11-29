@@ -34,9 +34,15 @@ public enum GitRevisionProviderError: Error, Equatable, Sendable, CustomStringCo
 public struct GitCLIRevisionProvider: RevisionProvider, Sendable {
     private static let logger = Logger(subsystem: "com.hbmartin.FlowDelta", category: "Git")
     public let executableURL: URL
+    private let environment: [String: String]?
 
     public init(executableURL: URL = URL(fileURLWithPath: "/usr/bin/git")) {
+        self.init(executableURL: executableURL, environment: nil)
+    }
+
+    package init(executableURL: URL = URL(fileURLWithPath: "/usr/bin/git"), environment: [String: String]?) {
         self.executableURL = executableURL
+        self.environment = environment
     }
 
     public func comparison(
@@ -163,7 +169,7 @@ public struct GitCLIRevisionProvider: RevisionProvider, Sendable {
         let process = Process()
         process.executableURL = executableURL
         process.arguments = ["-C", repositoryURL.path] + arguments
-        var environment = ProcessInfo.processInfo.environment
+        var environment = environment ?? ProcessInfo.processInfo.environment
         environment["LC_ALL"] = "C"
         environment["GIT_OPTIONAL_LOCKS"] = "0"
         environment["GIT_TERMINAL_PROMPT"] = "0"

@@ -230,28 +230,43 @@ public struct HeuristicConcernGrouper: Sendable {
             }
             return .behavioral
         case .modified:
-            if let old = change.old, let new = change.new, !old.hasSameDeclarationHeader(as: new) {
-                return .behavioral
-            }
-            if let function {
-                switch FlowNoiseFilter.noiseLevel(of: function) {
-                case .formatting?, .optionalSyntax?: return .cosmetic
-                case .rewrite?: return .refactoring
-                case nil: return .behavioral
-                }
-            }
-            if let old = change.old, let new = change.new, old.kind == .type || old.kind == .typeExtension,
-               ownTokens(of: old, members: entities.compactMap(\.old)) == ownTokens(
-                   of: new,
-                   members: entities.compactMap(\.new)
-               )
-            {
-                return .container
-            }
-            return .behavioral
+            return classifyModified(change, function: function, in: entities)
         case .added, .removed, .unchanged:
             return .behavioral
         }
+    }
+
+    private static func classifyModified(
+        _ change: EntityChange, function: FunctionFlowDelta?, in entities: [EntityChange]
+    ) -> MemberKind {
+        guard let old = change.old, let new = change.new, old.hasSameDeclarationHeader(as: new) else {
+            return .behavioral
+        }
+        if let function {
+            switch FlowNoiseFilter.noiseLevel(of: function) {
+            case .formatting?, .optionalSyntax?: return .cosmetic
+            case .rewrite?: return .refactoring
+            case nil:
+                guard function.oldGraph != nil, function.newGraph != nil,
+                      function.nodes.allSatisfy({ $0.state == .retained }),
+                      function.edges.allSatisfy({ $0.state == .retained }),
+                      function.dataFlow?.edges.allSatisfy({ $0.state == .retained }) != false
+                else { return .behavioral }
+                return FlowNoiseClassifier.hasCosmeticBodyChange(change) ? .cosmetic : .behavioral
+            }
+        }
+        guard old.kind == .type || old.kind == .typeExtension else { return .behavioral }
+        if ownTokens(of: old, members: entities.compactMap(\.old)) == ownTokens(
+            of: new,
+            members: entities.compactMap(\.new)
+        ) {
+            return .container
+        }
+        let language = SourceLanguage(path: new.path)
+        if language == .typescript || language == .javascript, FlowNoiseClassifier.hasCosmeticBodyChange(change) {
+            return .cosmetic
+        }
+        return .behavioral
     }
 
     /// The names a change's new body uses. A type's body holds its members, so only its own tokens count.

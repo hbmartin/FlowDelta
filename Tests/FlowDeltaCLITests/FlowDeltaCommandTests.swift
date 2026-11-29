@@ -62,40 +62,95 @@ final class FlowDeltaCommandTests: XCTestCase {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
 
-        func git(_ arguments: String...) throws {
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
-            process.currentDirectoryURL = directory
-            process.arguments = [
-                "-c",
-                "user.name=FlowDelta",
-                "-c",
-                "user.email=test@example.com",
-                "-c",
-                "commit.gpgsign=false"
-            ] + arguments
-            try process.run()
-            process.waitUntilExit()
-            XCTAssertEqual(process.terminationStatus, 0)
-        }
+        let unrelated = try GitFixture(directory.appending(path: "unrelated", directoryHint: .isDirectory))
+        let unrelatedSource = unrelated.directory.appending(path: "unrelated.js")
+        try "function other() { return 1; }".write(to: unrelatedSource, atomically: true, encoding: .utf8)
+        try unrelated.git("add", "unrelated.js")
+        try unrelated.git("commit", "-qm", "unrelated")
+        try "function other() { return 2; }".write(to: unrelatedSource, atomically: true, encoding: .utf8)
+        try unrelated.git("add", "unrelated.js")
+        let unrelatedHead = try unrelated.git("rev-parse", "HEAD")
+        let unrelatedIndex = try unrelated.git("ls-files", "--stage")
 
-        try git("init", "-q")
-        let source = directory.appending(path: "view.jsx")
-        try "function View() { return <p>;</p>; }".write(to: source, atomically: true, encoding: .utf8)
-        try git("add", "view.jsx")
-        try git("commit", "-qm", "base")
-        try "function View() { return <p></p>; }".write(to: source, atomically: true, encoding: .utf8)
-        try git("commit", "-qam", "target")
+        var inherited = ProcessInfo.processInfo.environment
+        inherited["GIT_DIR"] = unrelated.directory.appending(path: ".git").path
+        inherited["GIT_WORK_TREE"] = unrelated.directory.path
+        inherited["GIT_INDEX_FILE"] = unrelated.directory.appending(path: ".git/index").path
+        let fixture = try GitFixture(
+            directory.appending(path: "fixture", directoryHint: .isDirectory),
+            inheriting: inherited
+        )
+        let source = fixture.directory.appending(path: "view.jsx")
+        try """
+        function View() { return <p>;</p>; }
+        function make(a,b,c) { return () => { a; (b)(c); }; }
+        """.write(to: source, atomically: true, encoding: .utf8)
+        try fixture.git("add", "view.jsx")
+        try fixture.git("commit", "-qm", "base")
+        try """
+        function View() { return <p></p>; }
+        function make(a,b,c) { return () => { a(b); (c); }; }
+        """.write(to: source, atomically: true, encoding: .utf8)
+        try fixture.git("commit", "-qam", "target")
 
         let output = directory.appending(path: "report.json")
-        var command = try FlowDeltaCommand.parse([
-            "-C", directory.path, "--format", "json", "--output", output.path,
+        let command = try FlowDeltaCommand.parse([
+            "-C", fixture.directory.path, "--format", "json", "--output", output.path,
             "--noise", "hide-cosmetic", "--group-by-concern", "--walkthrough", "HEAD^"
         ])
-        try command.run()
+        try command.run(gitEnvironment: fixture.environment)
         let document = try JSONDecoder().decode(FlowDeltaExportDocument.self, from: Data(contentsOf: output))
-        XCTAssertEqual(document.report.concerns?.map(\.kind), [.behavioral])
-        XCTAssertTrue(document.report.functionDeltas.flatMap(\.nodes).contains { $0.state == .modified })
-        XCTAssertEqual(document.walkthrough.count, 1)
+        XCTAssertEqual(document.report.files.map(\.path), ["view.jsx"])
+        XCTAssertEqual(document.report.concerns?.map(\.kind), [.behavioral, .behavioral])
+        XCTAssertEqual(document.report.functionDeltas.count, 2)
+        XCTAssertTrue(document.report.functionDeltas.allSatisfy { function in
+            function.nodes.contains { $0.state == .modified && $0.noise == nil }
+        })
+        XCTAssertEqual(document.walkthrough.count, 2)
+        XCTAssertTrue(document.walkthrough.contains { $0.narration.contains("a(b); (c)") })
+        XCTAssertEqual(try unrelated.git("rev-parse", "HEAD"), unrelatedHead)
+        XCTAssertEqual(try unrelated.git("ls-files", "--stage"), unrelatedIndex)
+    }
+}
+
+private struct GitFixture {
+    let directory: URL
+    let environment: [String: String]
+
+    init(_ directory: URL, inheriting inherited: [String: String] = ProcessInfo.processInfo.environment) throws {
+        self.directory = directory
+        var environment = inherited.filter { $0.key == "PATH" || $0.key == "TMPDIR" }
+        environment["GIT_CONFIG_NOSYSTEM"] = "1"
+        environment["GIT_CONFIG_GLOBAL"] = "/dev/null"
+        self.environment = environment
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try git("init", "-q", "--template=")
+    }
+
+    @discardableResult
+    func git(_ arguments: String...) throws -> String {
+        let process = Process()
+        let output = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        process.currentDirectoryURL = directory
+        process.environment = environment
+        process.arguments = [
+            "-c", "user.name=FlowDelta", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false",
+            "-c", "core.hooksPath=/dev/null"
+        ] + arguments
+        process.standardOutput = output
+        process.standardError = output
+        try process.run()
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        let message = String(bytes: data, encoding: .utf8) ?? "Git returned non-UTF-8 output"
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else {
+            throw NSError(
+                domain: "GitFixture",
+                code: Int(process.terminationStatus),
+                userInfo: [NSLocalizedDescriptionKey: "git \(arguments.joined(separator: " ")): \(message)"]
+            )
+        }
+        return message
     }
 }

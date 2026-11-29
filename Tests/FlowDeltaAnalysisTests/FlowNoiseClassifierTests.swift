@@ -29,8 +29,8 @@ final class FlowNoiseClassifierTests: XCTestCase {
 
     func testAnOptionalTerminatorDoesNotMakeReorderedControlFlowCosmetic() throws {
         let report = try analyze(
-            old: "function run() { first(); second(); }",
-            new: "function run() { second(); first() }",
+            old: "function run() { prepare(); first(); second(); finish(); cleanup(); }",
+            new: "function run() { prepare(); second(); first()\nfinish(); cleanup() }",
             path: "run.js",
             language: .javascript
         )
@@ -38,6 +38,161 @@ final class FlowNoiseClassifierTests: XCTestCase {
         XCTAssertTrue(function.nodes.contains { $0.noise == .optionalSyntax })
         XCTAssertTrue(function.edges.contains { $0.state != .retained })
         XCTAssertEqual(report.concerns?.map(\.kind), [.behavioral])
+        let filtered = FlowNoiseFilter.apply(.hideCosmetic, to: function)
+        let cleanup = try XCTUnwrap(function.nodes.first { $0.new?.label == "cleanup()" })
+        let first = try XCTUnwrap(function.nodes.first { $0.new?.label == "first()" })
+        let second = try XCTUnwrap(function.nodes.first { $0.new?.label == "second();" })
+        XCTAssertEqual(filtered.hiddenNodeIDs, [cleanup.id])
+        XCTAssertEqual(FlowNoiseFilter.hiddenNodeCount(.hideCosmetic, in: report), 1)
+        XCTAssertEqual(filtered.function.nodes.first { $0.id == first.id }?.state, .modified)
+        let steps = FlowWalkthrough.steps(for: report, policy: .hideCosmetic)
+        XCTAssertEqual(steps.map(\.kind), [.controlFlow])
+        XCTAssertEqual(steps.first?.nodeIDs, [second.id, first.id])
+        XCTAssertEqual(steps.first?.narration, "Reorders `second();` and `first()`.")
+        XCTAssertFalse(try XCTUnwrap(steps.first?.edgeIDs).isEmpty)
+    }
+
+    func testMovingATerminatorInsideOneFlowNodeStaysVisible() throws {
+        let old = "function make(a,b,c) { return () => { a; (b)(c); }; }"
+        try assertVisibleBehavior(
+            old: old,
+            new: "function make(a,b,c) { return () => { a(b); (c); }; }",
+            path: "make.js",
+            language: .javascript
+        )
+        try assertCosmetic(
+            old: old,
+            new: "function make(a,b,c) { return () => { a; (b)(c) }; }",
+            path: "make.js",
+            language: .javascript
+        )
+    }
+
+    func testBracingASimpleIfArmDoesNotChangeItsStatementOrConcern() throws {
+        for (path, language) in [("run.js", SourceLanguage.javascript), ("run.ts", .typescript)] {
+            let report = try assertCosmetic(
+                old: "function run(ok) { if (!ok) return; }",
+                new: "function run(ok) { if (!ok) { return; } }",
+                path: path,
+                language: language
+            )
+            XCTAssertTrue(report.functionDeltas.flatMap(\.nodes).allSatisfy { $0.state == .retained })
+            XCTAssertTrue(FlowWalkthrough.steps(for: report, policy: .showAll).isEmpty)
+        }
+        let changed = try analyze(
+            old: "function run(ok, ready) { if (ok) if (ready) return 1; else return 2; }",
+            new: "function run(ok, ready) { if (ok) { if (ready) return 1; } else return 2; }",
+            path: "run.js",
+            language: .javascript
+        )
+        XCTAssertEqual(changed.concerns?.map(\.kind), [.behavioral])
+        XCTAssertFalse(FlowWalkthrough.steps(for: changed, policy: .hideCosmetic).isEmpty)
+    }
+
+    func testSwitchBodyCommentsKeepCaseEdgesRetained() throws {
+        let fixtures: [(path: String, language: SourceLanguage, old: String, new: String)] = [
+            (
+                "run.js",
+                .javascript,
+                "function run(x) { switch (x) { case 1: return 4; default: return 0; } }",
+                "function run(x) { switch (x) { case 1: return /* note */ 4; default: return 0; } }"
+            ),
+            (
+                "run.ts",
+                .typescript,
+                "function run(x: string) { switch (x) { case 'a:b': return 4; default: return 0; } }",
+                "function run(x: string) { switch (x) { case 'a:b': return /* note */ 4; default: return 0; } }"
+            ),
+            (
+                "run.go",
+                .go,
+                "func run(x int) int { switch x { case 1: return 4\n default: return 0 } }",
+                "func run(x int) int { switch x { case 1: return /* note */ 4\n default: return 0 } }"
+            ),
+            (
+                "run.py",
+                .python,
+                "def run(x):\n    match x:\n        case 1 if x > 0:\n            return 4\n",
+                "def run(x):\n    match x:\n        case 1 if x > 0:\n            # note\n            return 4\n"
+            )
+        ]
+        for fixture in fixtures {
+            let report = try assertCosmetic(
+                old: fixture.old, new: fixture.new, path: fixture.path, language: fixture.language
+            )
+            let edges = report.functionDeltas.flatMap(\.edges)
+            XCTAssertTrue(edges.contains { $0.new?.kind == .switchCase }, fixture.path)
+            XCTAssertTrue(edges.allSatisfy { $0.state == .retained }, fixture.path)
+
+            let changed = try analyze(
+                old: fixture.old,
+                new: fixture.old
+                    .replacingOccurrences(of: "case 1", with: "case 2")
+                    .replacingOccurrences(of: "case 'a:b'", with: "case 'a:c'")
+                    .replacingOccurrences(of: "case 2 if x > 0", with: "case 1 if x > 2"),
+                path: fixture.path,
+                language: fixture.language
+            )
+            XCTAssertEqual(changed.concerns?.map(\.kind), [.behavioral], fixture.path)
+            XCTAssertTrue(changed.functionDeltas.flatMap(\.edges).contains {
+                $0.state == .modified && $0.new?.kind == .switchCase
+            }, fixture.path)
+            XCTAssertFalse(FlowWalkthrough.steps(for: changed, policy: .hideCosmetic).isEmpty, fixture.path)
+        }
+    }
+
+    func testOptionalMemberAndCaseSeparatorsStayCosmetic() throws {
+        let fixtures: [(String, SourceLanguage, String, String)] = [
+            (
+                "run.ts",
+                .typescript,
+                "function run() { let x: {a: number; b: number} = {a: 1,b: 2}; return x; }",
+                "function run() { let x: {a: number\n b: number} = {a: 1,b: 2}; return x; }"
+            ),
+            (
+                "run.ts",
+                .typescript,
+                "interface Thing { a: number; b: number }",
+                "interface Thing { a: number\n b: number }"
+            ),
+            (
+                "run.js",
+                .javascript,
+                "function run() { return class { x = 1; y = 2; }; }",
+                "function run() { return class { x = 1\n y = 2; }; }"
+            ),
+            (
+                "run.ts",
+                .typescript,
+                "function run() { return class { x: number = 1; y = 2; }; }",
+                "function run() { return class { x: number = 1\n y = 2; }; }"
+            ),
+            (
+                "run.go",
+                .go,
+                "func run(x int) int { switch x { case 1: return 1; default: return 0 } }",
+                "func run(x int) int { switch x { case 1: return 1\n default: return 0 } }"
+            )
+        ]
+        for (path, language, old, new) in fixtures {
+            try assertCosmetic(old: old, new: new, path: path, language: language)
+        }
+
+        try assertVisibleBehavior(
+            old: "function run(a, b, c) { return class { x = a; [b] = c; }; }",
+            new: "function run(a, b, c) { return class { x = a\n[b] = c; }; }",
+            path: "run.js",
+            language: .javascript
+        )
+    }
+
+    func testUnicodeSpellingsThatNameDifferentBindingsStayBehavioral() throws {
+        try assertVisibleBehavior(
+            old: "function run(\u{e9}, e\u{301}) { \u{e9} = e\u{301} + 1; return \u{e9}; }",
+            new: "function run(\u{e9}, e\u{301}) { \u{e9} += 1; return \u{e9}; }",
+            path: "run.js",
+            language: .javascript
+        )
     }
 
     func testGoLoopBodyEditsDoNotModifyTheLoopHeaderOrJoin() throws {
@@ -334,6 +489,16 @@ final class FlowNoiseClassifierTests: XCTestCase {
     }
 
     // MARK: Helpers
+
+    @discardableResult
+    private func assertCosmetic(old: String, new: String, path: String, language: SourceLanguage) throws
+        -> RevisionFlowDeltaReport
+    {
+        let report = try analyze(old: old, new: new, path: path, language: language)
+        XCTAssertEqual(report.concerns?.map(\.kind), [.cosmetic], path)
+        XCTAssertTrue(FlowWalkthrough.steps(for: report, policy: .hideCosmetic).isEmpty, path)
+        return report
+    }
 
     private func assertVisibleBehavior(
         old: String,

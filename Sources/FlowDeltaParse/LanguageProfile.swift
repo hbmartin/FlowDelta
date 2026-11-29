@@ -90,3 +90,17 @@ public struct LanguageProfile: Hashable, Sendable {
         }
     }
 }
+
+package extension SyntaxNode {
+    /// The dispatch syntax of a generic switch or match case, up to its direct colon.
+    var flowCaseHeader: ArraySlice<SyntaxNode>? {
+        switch kind {
+        case "switch_case", "switch_default", "case_clause", "default_clause",
+             "expression_case", "type_case", "communication_case", "default_case":
+            guard let delimiter = children.firstIndex(where: { !$0.isNamed && $0.kind == ":" }) else { return nil }
+            return children[..<delimiter]
+        default:
+            return nil
+        }
+    }
+}

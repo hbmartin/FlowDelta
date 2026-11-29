@@ -68,6 +68,7 @@ extension FlowDeltaReviewView {
             endWalkthroughSilently()
         }
         guard let function = currentFunction else { return }
+        let transferFocus = presentation != .beforeAfter && window?.firstResponder === comparisonGraphView
         callNodesByID = [:]
         sliceButton.isEnabled = modeControl.selectedSegment == 0
         sliceDirectionControl.isEnabled = modeControl.selectedSegment == 0
@@ -86,6 +87,9 @@ extension FlowDeltaReviewView {
         }
         restoreCurrentFunctionSource()
         updateSliceFocus()
+        if transferFocus {
+            window?.makeFirstResponder(graphView)
+        }
     }
 
     func restoreCurrentFunctionSource() {

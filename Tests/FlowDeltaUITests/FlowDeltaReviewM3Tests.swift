@@ -107,6 +107,40 @@ final class FlowDeltaReviewM3Tests: XCTestCase {
         XCTAssertEqual(recorder.causes.count, recorder.states.count)
     }
 
+    func testReorderWalkthroughHighlightsTheMovedStatementsUnderHideCosmetic() throws {
+        let base = RevisionIdentity("base")
+        let target = RevisionIdentity("target")
+        let path = "order.js"
+        let before = SourceSnapshot(
+            path: path,
+            revision: base,
+            language: .javascript,
+            text: "function order() { first(); second(); finish(); cleanup(); }"
+        )
+        let after = SourceSnapshot(
+            path: path,
+            revision: target,
+            language: .javascript,
+            text: "function order() { second(); first()\nfinish(); cleanup() }"
+        )
+        let report = try FlowDeltaAnalyzer().analyze(RevisionComparison(
+            base: base, target: target, files: [FileComparison(old: before, new: after)]
+        ))
+        let view = FlowDeltaReviewView(frame: CGRect(x: 0, y: 0, width: 1280, height: 820))
+        view.display(report)
+        view.setNoise(.hideCosmetic)
+        view.startWalkthrough()
+
+        let step = try XCTUnwrap(view.activeWalkthroughSteps.first)
+        XCTAssertEqual(step.kind, .controlFlow)
+        XCTAssertEqual(step.nodeIDs.count, 2)
+        XCTAssertEqual(view.hiddenNoiseCount, 1)
+        XCTAssertEqual(view.selectedGraphNodeStableID, step.nodeIDs.first?.rawValue)
+        XCTAssertTrue(Set(step.nodeIDs.map(\.rawValue)).isSubset(of: view.emphasizedGraphNodeStableIDs ?? []))
+        let source = try XCTUnwrap(view.identified(NSTextView.self, "FlowDelta.Review.Source"))
+        XCTAssertEqual((source.string as NSString).substring(with: source.selectedRange()), "second();")
+    }
+
     func testGroupingAddsConcernRowsAndTheTangledBannerOffersIt() throws {
         let view = FlowDeltaReviewView(frame: CGRect(x: 0, y: 0, width: 1280, height: 820))
         let recorder = StateRecorder()

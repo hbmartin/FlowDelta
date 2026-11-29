@@ -40,13 +40,17 @@ public struct FlowDeltaCommand: ParsableCommand {
     public init() {}
 
     public mutating func run() throws {
+        try run(gitEnvironment: nil)
+    }
+
+    func run(gitEnvironment: [String: String]?) throws {
         let repositoryURL = URL(fileURLWithPath: repository, isDirectory: true).standardizedFileURL
         let baseRevision = base
         let targetRevision = target
         let result = BlockingResult<RevisionFlowDeltaReport>()
         Task.detached {
             do {
-                let comparison = try await GitCLIRevisionProvider().comparison(
+                let comparison = try await GitCLIRevisionProvider(environment: gitEnvironment).comparison(
                     repositoryURL: repositoryURL,
                     base: baseRevision,
                     target: targetRevision
