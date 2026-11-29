@@ -3,6 +3,52 @@ import FlowDeltaCore
 import XCTest
 
 final class FlowWalkthroughAnalysisTests: XCTestCase {
+    func testReorderedBlockInteriorRemainsInTheWalkthroughUnderHideCosmetic() throws {
+        let report = try analyze(
+            path: "order.js",
+            language: .javascript,
+            old: """
+            function order() {
+                const stamp = 1;
+                sink("bravo");
+                box.close();
+                total += 2;
+                counter++;
+                flush(data, result);
+                cleanup();
+            }
+            """,
+            new: """
+            function order() {
+                total += 2;
+                counter++;
+                flush(data, result);
+                const stamp = 1;
+                sink("bravo")
+                box.close();
+                cleanup()
+            }
+            """
+        )
+        let function = try XCTUnwrap(report.functionDeltas.first)
+        let moved = try XCTUnwrap(function.nodes.first { $0.new?.label == "sink(\"bravo\")" })
+        let cleanup = try XCTUnwrap(function.nodes.first { $0.new?.label == "cleanup()" })
+        XCTAssertEqual(moved.noise, .optionalSyntax)
+        let retainedEdges = function.edges.filter { $0.state == .retained }
+        let retainedIncoming = retainedEdges.contains { $0.new?.target == moved.new?.id }
+        let retainedOutgoing = retainedEdges.contains { $0.new?.source == moved.new?.id }
+        XCTAssertTrue(retainedIncoming && retainedOutgoing)
+        let filtered = FlowNoiseFilter.apply(.hideCosmetic, to: function)
+        XCTAssertEqual(filtered.hiddenNodeIDs, [cleanup.id])
+        XCTAssertEqual(FlowNoiseFilter.hiddenNodeCount(.hideCosmetic, in: report), 1)
+        XCTAssertEqual(filtered.function.nodes.first { $0.id == moved.id }?.state, .modified)
+        let step = try XCTUnwrap(FlowWalkthrough.steps(for: report, policy: .hideCosmetic).first {
+            $0.kind == .controlFlow && $0.narration.hasPrefix("Reorders")
+        })
+        XCTAssertTrue(step.nodeIDs.contains(moved.id))
+        XCTAssertFalse(step.nodeIDs.contains(cleanup.id))
+    }
+
     func testDeclarationAndEdgeOnlyChangesHaveAnchoredSteps() throws {
         let header = try analyze(
             path: "load.py",

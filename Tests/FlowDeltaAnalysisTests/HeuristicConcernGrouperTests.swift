@@ -3,6 +3,55 @@ import FlowDeltaCore
 import XCTest
 
 final class HeuristicConcernGrouperTests: XCTestCase {
+    func testExecutableInterpolationsLinkConcernsAcrossLanguages() throws {
+        let fixtures: [(String, SourceLanguage, String)] = [
+            ("template.js", .javascript, "const LIMIT = 1;\nfunction show() { return `old:${LIMIT}`; }"),
+            ("template.ts", .typescript, "const LIMIT = 1;\nfunction show() { return `old:${LIMIT}`; }"),
+            ("Text.swift", .swift, #"let LIMIT = 1; func show() -> String { return "old:\(LIMIT)" }"#),
+            ("format.py", .python, "class Limits:\n    width = 1\ndef show():\n    return f'old:{1:{Limits.width}}'")
+        ]
+        for (path, language, old) in fixtures {
+            let new = old.replacingOccurrences(of: " = 1", with: " = 2")
+                .replacingOccurrences(of: "old:", with: "new:")
+            let report = try analyze(path: path, language: language, old: old, new: new)
+            let concerns = try XCTUnwrap(report.concerns)
+            XCTAssertEqual(concerns.map(\.kind), [.behavioral], path)
+            XCTAssertEqual(concerns.first?.memberIDs.count, 2, path)
+            XCTAssertEqual(concerns.first?.links.map(\.reason), [.reference], path)
+        }
+    }
+
+    func testTemplateTextStillDoesNotCreateAReference() throws {
+        let report = try analyze(
+            path: "template.js",
+            language: .javascript,
+            old: "const LIMIT = 1;\nfunction show(other) { return `old:${other}`; }",
+            new: "const LIMIT = 2;\nfunction show(other) { return `LIMIT:${other}`; }"
+        )
+        XCTAssertEqual(report.concerns?.map(\.kind), [.behavioral, .behavioral])
+        XCTAssertTrue(report.isTangled)
+    }
+
+    func testTypeScriptAnnotationLinksAnInterfaceAndAFunction() throws {
+        let report = try analyze(
+            path: "price.ts",
+            language: .typescript,
+            old: """
+            interface Price { cents: number }
+            function cost() { let item: Price | null = null; return item; }
+            """,
+            new: """
+            interface Price { cents: string }
+            function cost() { let item: Price | null = null; return item ?? 1; }
+            """
+        )
+        let concerns = try XCTUnwrap(report.concerns)
+        XCTAssertEqual(concerns.map(\.kind), [.behavioral])
+        let price = try XCTUnwrap(report.entityChanges.first { $0.new?.name == "Price" }?.entityID)
+        let cost = try XCTUnwrap(report.entityChanges.first { $0.new?.name == "cost" }?.entityID)
+        XCTAssertEqual(concerns.first?.links, [FlowConcernLink(from: cost, to: price, reason: .reference)])
+    }
+
     func testLiteralTextDoesNotLinkBehavioralConcerns() throws {
         let report = try analyze(
             path: "view.jsx",

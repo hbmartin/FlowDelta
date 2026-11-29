@@ -83,10 +83,8 @@ public struct DefUseBuilder: Sendable {
         }
         for edge in graph.edges {
             if let effect = edgeEffects[edge.id] {
-                var state = applyingDeletions(effect, to: outgoingByNode[edge.source, default: [:]])
-                for write in effect.transfers {
-                    recordUses(write.facts.uses, at: write.origin, from: state)
-                    state = applying(write.facts, at: write.origin, to: state, scopes: scopes)
+                _ = applying(effect, to: outgoingByNode[edge.source, default: [:]], scopes: scopes) { transfer, state in
+                    recordUses(transfer.facts.uses, at: transfer.origin, from: state)
                 }
             }
         }
@@ -149,19 +147,26 @@ public struct DefUseBuilder: Sendable {
         for predecessor in predecessors {
             var state = outgoingByNode[predecessor.source, default: [:]]
             if let effect = effects[predecessor.id] {
-                state = applyingDeletions(effect, to: state)
-                for transfer in effect.transfers {
-                    state = applying(transfer.facts, at: transfer.origin, to: state, scopes: scopes)
-                }
+                state = applying(effect, to: state, scopes: scopes)
             }
             result.merge(state) { $0.union($1) }
         }
         return result
     }
 
-    private func applyingDeletions(_ effect: EdgeBindingEffects, to state: DefinitionState) -> DefinitionState {
-        guard !effect.deletions.isEmpty else { return state }
-        return state.filter { !effect.deletions.contains($0.key.name) }
+    private func applying(
+        _ effect: EdgeBindingEffects,
+        to incoming: DefinitionState,
+        scopes: BindingScopes,
+        recordUses: ((EdgeBindingEffects.Transfer, DefinitionState) -> Void)? = nil
+    ) -> DefinitionState {
+        var state = effect.deletions.isEmpty ? incoming : incoming.filter { !effect.deletions.contains($0.key.name) }
+        for transfer in effect.transfers {
+            state = state.filter { key, _ in scopes.isVisible(key.scope, at: transfer.origin) }
+            recordUses?(transfer, state)
+            state = applying(transfer.facts, at: transfer.origin, to: state, scopes: scopes)
+        }
+        return state
     }
 
     private func applying(

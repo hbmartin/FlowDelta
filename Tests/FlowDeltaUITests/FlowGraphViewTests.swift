@@ -1,7 +1,7 @@
 import AppKit
 import FlowDeltaCore
 import FlowDeltaLayout
-import FlowDeltaUI
+@testable import FlowDeltaUI
 import XCTest
 
 @MainActor
@@ -46,6 +46,44 @@ final class FlowGraphViewTests: XCTestCase {
         view.display(graph: newGraph, layout: newResult, animated: true)
 
         XCTAssertTrue(view.hasActiveNodeAnimations())
+    }
+
+    func testAnimatedTransitionRejectsOutgoingNodesAndKeepsReturningNodes() {
+        let wide = makeGraph(nodeCount: 4)
+        let narrow = makeGraph(nodeCount: 3)
+        let engine = DominatorAnchoredLayout()
+        let wideLayout = engine.layout(graph: wide)
+        let narrowLayout = engine.layout(graph: narrow)
+        let review = FlowDeltaReviewView(frame: CGRect(origin: .zero, size: wideLayout.contentSize))
+        let graph = review.graphView
+        graph.display(graph: wide, layout: wideLayout)
+        review.selectGraphNode(withStableID: "node-3")
+        XCTAssertEqual(review.state.selectedNodeStableID, "node-3")
+
+        graph.display(graph: narrow, layout: narrowLayout, animated: true, duration: 0)
+        XCTAssertTrue(graph.renderedStableIDs.contains("node-3"), "The outgoing view is kept for animation")
+        XCTAssertNil(review.state.selectedNodeStableID)
+        review.selectGraphNode(withStableID: "node-3")
+        XCTAssertNil(review.state.selectedNodeStableID)
+        flushAnimationCleanup()
+        XCTAssertFalse(graph.renderedStableIDs.contains("node-3"))
+        XCTAssertNil(review.state.selectedNodeStableID)
+
+        graph.display(graph: wide, layout: wideLayout)
+        graph.display(graph: narrow, layout: narrowLayout, animated: true, duration: 0)
+        graph.display(graph: wide, layout: wideLayout, animated: true, duration: 0)
+        review.selectGraphNode(withStableID: "node-3")
+        flushAnimationCleanup()
+        XCTAssertEqual(review.state.selectedNodeStableID, "node-3")
+        XCTAssertTrue(graph.renderedStableIDs.contains("node-3"))
+    }
+
+    private func flushAnimationCleanup() {
+        let cleanup = expectation(description: "Scheduled animation cleanup")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.01) {
+            cleanup.fulfill()
+        }
+        wait(for: [cleanup], timeout: 2)
     }
 
     func testFocusSelectsAVisibleNodeWhenTheSelectionLeftTheGraph() throws {

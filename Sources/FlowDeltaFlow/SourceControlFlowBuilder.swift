@@ -51,6 +51,18 @@ private struct GenericTransferTarget {
     let finalizerDepth: Int
 }
 
+/// Roles whose source syntax provides a scope anchor without being executed by the node.
+enum SyntheticFlowRole: String {
+    case switchExit = "switch-exit"
+    case tryEntry = "try-entry"
+    case tryExit = "try-exit"
+    case catchDispatch = "catch-dispatch"
+
+    func nodeID(entity: StableID, syntax: StableID) -> StableID {
+        StableID(namespace: "flow", components: [entity.rawValue, syntax.rawValue, rawValue])
+    }
+}
+
 private struct GenericControlFlowBuilder {
     let entity: SourceEntity
     let profile: LanguageProfile
@@ -271,7 +283,7 @@ private struct GenericControlFlowBuilder {
             label: "switch \(compact(subject?.text ?? statement.text))"
         )
         try connect(incoming, to: decision.id)
-        let join = try syntheticNode(role: "switch-exit", near: statement, label: "after switch")
+        let join = try syntheticNode(role: .switchExit, near: statement, label: "after switch")
         let cases = directSwitchCases(in: statement)
         guard !cases.isEmpty else {
             try appendEdge(source: decision.id, target: join.id, kind: .conditionFalse, label: "no cases")
@@ -328,14 +340,14 @@ private struct GenericControlFlowBuilder {
         incoming: [GenericPendingExit],
         context: GenericFlowContext
     ) throws -> [GenericPendingExit] {
-        let attempt = try syntheticNode(role: "try-entry", near: statement, label: "try")
+        let attempt = try syntheticNode(role: .tryEntry, near: statement, label: "try")
         try connect(incoming, to: attempt.id)
-        let join = try syntheticNode(role: "try-exit", near: statement, label: "after try")
+        let join = try syntheticNode(role: .tryExit, near: statement, label: "after try")
         let catches = statement.children.filter { profile.catchKinds.contains($0.kind) }
         let finalizer = statement.children.first { profile.finallyKinds.contains($0.kind) }
         let dispatch = catches.isEmpty
             ? nil
-            : try syntheticNode(role: "catch-dispatch", near: statement, label: "catch")
+            : try syntheticNode(role: .catchDispatch, near: statement, label: "catch")
         var bodyContext = context
         if let finalizer {
             bodyContext.finalizers.append(finalizer)
@@ -521,9 +533,9 @@ private struct GenericControlFlowBuilder {
         return node
     }
 
-    mutating func syntheticNode(role: String, near syntax: SyntaxNode, label: String) throws -> FlowNode {
+    mutating func syntheticNode(role: SyntheticFlowRole, near syntax: SyntaxNode, label: String) throws -> FlowNode {
         let node = FlowNode(
-            id: StableID(namespace: "flow", components: [entity.id.rawValue, syntax.id.rawValue, role]),
+            id: role.nodeID(entity: entity.id, syntax: syntax.id),
             kind: .basicBlock,
             label: label,
             sourceOrder: nextOrder()
