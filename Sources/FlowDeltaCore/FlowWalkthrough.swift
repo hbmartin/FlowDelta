@@ -9,7 +9,7 @@ public struct FlowWalkthroughStep: Codable, Hashable, Sendable, Identifiable {
     public let id: String
     public let functionID: StableID
     public let functionName: String
-    /// The changed nodes in the step, in reading order.
+    /// The nodes the step highlights, in reading order.
     public let nodeIDs: [StableID]
     /// The nodes whose context the step changes, in ID order.
     public let affectedNodeIDs: [StableID]

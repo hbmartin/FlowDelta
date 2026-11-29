@@ -50,9 +50,13 @@ struct ExportContext {
         self.notes = notes
         let triageFunctions = sections.flatMap(\.entries).compactMap(\.function)
         functions = options.groupByConcern ? triageFunctions : report.functionDeltas
-        walkthrough = options.includeWalkthrough
-            ? FlowWalkthrough.steps(for: triageFunctions, policy: .showAll)
-            : nil
+        if options.includeWalkthrough {
+            let ordered = FlowTriage.sections(for: original, groupsByConcern: options.groupByConcern)
+                .flatMap(\.entries).compactMap(\.function)
+            walkthrough = FlowWalkthrough.steps(for: ordered, policy: options.noise)
+        } else {
+            walkthrough = nil
+        }
     }
 }
 

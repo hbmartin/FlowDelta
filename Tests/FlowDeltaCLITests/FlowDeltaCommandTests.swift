@@ -84,12 +84,15 @@ final class FlowDeltaCommandTests: XCTestCase {
         try """
         function View() { return <p>;</p>; }
         function make(a,b,c) { return () => { a; (b)(c); }; }
+        function order() { first(); second(); finish(); cleanup(); }
         """.write(to: source, atomically: true, encoding: .utf8)
         try fixture.git("add", "view.jsx")
         try fixture.git("commit", "-qm", "base")
         try """
         function View() { return <p></p>; }
         function make(a,b,c) { return () => { a(b); (c); }; }
+        function order() { second(); first()
+        finish(); cleanup() }
         """.write(to: source, atomically: true, encoding: .utf8)
         try fixture.git("commit", "-qam", "target")
 
@@ -101,13 +104,17 @@ final class FlowDeltaCommandTests: XCTestCase {
         try command.run(gitEnvironment: fixture.environment)
         let document = try JSONDecoder().decode(FlowDeltaExportDocument.self, from: Data(contentsOf: output))
         XCTAssertEqual(document.report.files.map(\.path), ["view.jsx"])
-        XCTAssertEqual(document.report.concerns?.map(\.kind), [.behavioral, .behavioral])
-        XCTAssertEqual(document.report.functionDeltas.count, 2)
-        XCTAssertTrue(document.report.functionDeltas.allSatisfy { function in
+        XCTAssertEqual(document.report.concerns?.map(\.kind), [.behavioral, .behavioral, .behavioral])
+        let punctuation = document.report.functionDeltas.filter { $0.entityChange.new?.name != "order" }
+        XCTAssertEqual(punctuation.count, 2)
+        XCTAssertTrue(punctuation.allSatisfy { function in
             function.nodes.contains { $0.state == .modified && $0.noise == nil }
         })
-        XCTAssertEqual(document.walkthrough.count, 2)
+        XCTAssertEqual(document.walkthrough.count, 3)
         XCTAssertTrue(document.walkthrough.contains { $0.narration.contains("a(b); (c)") })
+        let reorder = document.walkthrough.filter { $0.functionName.hasPrefix("order") }
+        XCTAssertEqual(reorder.map(\.kind), [.controlFlow])
+        XCTAssertEqual(reorder.first?.narration, "Reorders `second();` and `first()`.")
         XCTAssertEqual(try unrelated.git("rev-parse", "HEAD"), unrelatedHead)
         XCTAssertEqual(try unrelated.git("ls-files", "--stage"), unrelatedIndex)
     }
