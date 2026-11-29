@@ -62,22 +62,22 @@ extension FlowDeltaReviewView {
     @objc func noisePopUpChanged(_ sender: NSPopUpButton) {
         guard FlowNoisePolicy.allCases.indices.contains(sender.indexOfSelectedItem) else { return }
         applyNoise(FlowNoisePolicy.allCases[sender.indexOfSelectedItem])
-        reportStateChange(.user)
+        reportUserPreference(.noise(noisePolicy))
     }
 
     @objc func showHiddenNoise(_: NSButton) {
         applyNoise(.showAll)
-        reportStateChange(.user)
+        reportUserPreference(.noise(noisePolicy))
     }
 
     @objc func groupCheckboxChanged(_ sender: NSButton) {
         applyGrouping(sender.state == .on)
-        reportStateChange(.user)
+        reportUserPreference(.groupByConcern(groupsByConcernEnabled))
     }
 
     @objc func groupFromBanner(_: NSButton) {
         applyGrouping(true)
-        reportStateChange(.user)
+        reportUserPreference(.groupByConcern(groupsByConcernEnabled))
     }
 
     @objc func walkthroughButtonPressed(_: NSButton) {

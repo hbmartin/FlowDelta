@@ -84,9 +84,13 @@ extension FlowDeltaReviewView {
                 sliceButton.state = .on
                 updateSliceFocus()
             }
+            reportUserPreference(.slice(armedSliceDirection))
+            return
         case .clearSlice:
             sliceButton.state = .off
             updateSliceFocus()
+            reportUserPreference(.slice(nil))
+            return
         case .copyLabel:
             copy(callNodesByID[id]?.name ?? flowNode(id, in: graph)?.label)
         case .copyLocation:
