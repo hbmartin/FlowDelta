@@ -30,6 +30,7 @@ public final class FlowGraphView: NSView {
     private let canvasLayer = CALayer()
     private var edgeContainer = CALayer()
     private var nodeViews: [StableID: FlowNodeView] = [:]
+    private var activeNodeIDs: Set<StableID> = []
     private var currentLayout: GraphLayoutResult?
     private var nodeStates: [StableID: DeltaState] = [:]
     private var edgeStates: [StableID: DeltaState] = [:]
@@ -84,6 +85,11 @@ public final class FlowGraphView: NSView {
         edgeContainer = nextEdges
 
         let nextIDs = Set(graph.nodes.map(\.id))
+        activeNodeIDs = nextIDs
+        if let selectedNode, !nextIDs.contains(selectedNode) {
+            self.selectedNode = nil
+            noteFocusRingMaskChanged()
+        }
         for node in graph.nodes {
             let nodeView = nodeViews[node.id] ?? makeNodeView(node)
             update(nodeView, for: node, state: nodeStates[node.id])
@@ -119,7 +125,7 @@ public final class FlowGraphView: NSView {
             let removedIDs = Set(nodeViews.keys).subtracting(nextIDs)
             DispatchQueue.main.asyncAfter(deadline: .now() + duration) { [weak self] in
                 guard let self else { return }
-                for id in removedIDs {
+                for id in removedIDs where !activeNodeIDs.contains(id) {
                     nodeViews.removeValue(forKey: id)?.removeFromSuperview()
                 }
                 previousEdges.removeFromSuperlayer()
@@ -157,17 +163,19 @@ public final class FlowGraphView: NSView {
     }
 
     public func selectNode(withStableID stableID: String?) {
-        selectedNode = stableID.map(StableID.init(rawValue:))
+        let id = stableID.map(StableID.init(rawValue:))
+        selectedNode = id.flatMap { activeNodeIDs.contains($0) ? $0 : nil }
         updateNodeEmphasis()
         noteFocusRingMaskChanged()
     }
 
     func containsNode(withStableID stableID: String) -> Bool {
-        nodeViews[StableID(rawValue: stableID)] != nil
+        activeNodeIDs.contains(StableID(rawValue: stableID))
     }
 
     /// Selects a node as a click or a key would, and tells the delegate.
     private func choose(_ id: StableID, takeFocus: Bool = false) {
+        guard activeNodeIDs.contains(id) else { return }
         selectedNode = id
         updateNodeEmphasis()
         noteFocusRingMaskChanged()
@@ -208,7 +216,8 @@ public final class FlowGraphView: NSView {
             self?.choose(id, takeFocus: clicked)
         }
         nodeView.menuProvider = { [weak self] id in
-            self?.menuForNode(withStableID: id.rawValue)
+            guard let self, activeNodeIDs.contains(id) else { return nil }
+            return menuForNode(withStableID: id.rawValue)
         }
         update(nodeView, for: node, state: nodeStates[node.id])
         return nodeView

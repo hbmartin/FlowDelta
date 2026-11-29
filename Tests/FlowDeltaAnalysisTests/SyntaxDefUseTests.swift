@@ -5,6 +5,104 @@ import FlowDeltaFlow
 import XCTest
 
 final class SyntaxDefUseTests: XCTestCase {
+    func testPythonConditionalExpressionPreservesAlternativeReads() throws {
+        let path = "conditional.py"
+        let base = RevisionIdentity("base")
+        let target = RevisionIdentity("target")
+        let old = """
+        def read(flag):
+            x = 7
+            return (x := 1) if flag else x
+        """
+        let new = old.replacingOccurrences(of: "x = 7", with: "x = 8")
+        let report = try FlowDeltaAnalyzer().analyze(RevisionComparison(base: base, target: target, files: [
+            FileComparison(
+                old: SourceSnapshot(path: path, revision: base, language: .python, text: old),
+                new: SourceSnapshot(path: path, revision: target, language: .python, text: new)
+            )
+        ]))
+        let function = try XCTUnwrap(report.functionDeltas.first)
+        let initializer = try XCTUnwrap(function.nodes.first { $0.new?.label == "x = 8" })
+        let returning = try XCTUnwrap(function.nodes.first { $0.new?.label.hasPrefix("return") == true })
+        XCTAssertEqual(returning.state, .affected)
+        XCTAssertTrue(returning.causality.contains { $0.basis == .data && $0.triggerID == initializer.id })
+    }
+
+    func testPythonConditionalWritesAreDefiniteOnlyAcrossBothArms() throws {
+        let edges = try dataEdges(path: "conditional.py", language: .python, text: """
+        def read(flag, seed):
+            x = seed
+            y = seed
+            maybe = (x := 1) if flag else 0
+            always = (y := 1) if flag else (y := 2)
+            return x, y
+        """)
+        XCTAssertTrue(edges.contains { $0.matches("x", "x = seed", "return") })
+        XCTAssertTrue(edges.contains { $0.matches("x", "maybe =", "return") })
+        XCTAssertFalse(edges.contains { $0.matches("y", "y = seed", "return") })
+        XCTAssertTrue(edges.contains { $0.matches("y", "always =", "return") })
+    }
+
+    func testPythonComprehensionFilterReadsBeforeTheElementWrites() throws {
+        let edges = try dataEdges(path: "comprehension.py", language: .python, text: """
+        def build(items, seed):
+            value = seed
+            result = [(value := n) for n in items if value > 0]
+            return result
+        """)
+        XCTAssertTrue(edges.contains { $0.matches("value", "value = seed", "result =") })
+        XCTAssertTrue(edges.contains { $0.matches("items", "Entry", "result =") })
+        XCTAssertFalse(edges.contains { $0.symbol == "n" })
+    }
+
+    func testPythonExceptionAliasSurvivesNestedTryAndIsClearedOnExit() throws {
+        let edges = try dataEdges(path: "handler.py", language: .python, text: """
+        def caught(flag):
+            try:
+                work()
+            except ValueError as error:
+                try:
+                    visit()
+                finally:
+                    finish()
+                if flag:
+                    return error
+            outside(error)
+        """)
+        XCTAssertTrue(edges.contains { $0.matches("error", "except ValueError", "return error") })
+        XCTAssertFalse(edges.contains { $0.symbol == "error" && $0.use.hasPrefix("outside(") })
+    }
+
+    func testGoLoopPostReadsTheBindingVisibleInTheHeader() throws {
+        let edges = try dataEdges(path: "post.go", language: .go, text: """
+        func run(x, n int) int {
+            for ; n > 0; x++ {
+                x := 3
+                sink(x)
+                n--
+            }
+            return x
+        }
+        """)
+        XCTAssertTrue(edges.contains { $0.matches("x", "Entry", "loop") })
+        XCTAssertTrue(edges.contains { $0.matches("x", "Entry", "return x") })
+        XCTAssertTrue(edges.contains { $0.matches("x", "loop", "return x") })
+        XCTAssertTrue(edges.contains { $0.matches("x", "x := 3", "sink(x)") })
+        XCTAssertFalse(edges.contains { $0.matches("x", "x := 3", "loop") })
+    }
+
+    func testEmptyGoRangeLoopPreservesBothPossibleProducers() throws {
+        let edges = try dataEdges(path: "range.go", language: .go, text: """
+        func empty(items []int) int {
+            value := 7
+            for _, value = range items {}
+            return value
+        }
+        """)
+        XCTAssertTrue(edges.contains { $0.matches("value", "value := 7", "return value") })
+        XCTAssertTrue(edges.contains { $0.matches("value", "loop", "return value") })
+    }
+
     func testLoopWritesOnlyReachPathsThatExecuteThem() throws {
         for (path, language, text) in [
             ("loop.py", SourceLanguage.python, """
@@ -392,10 +490,10 @@ final class SyntaxDefUseTests: XCTestCase {
         XCTAssertNil(try parameters("func run(a: Int) {\n}\n", "a.swift", .swift))
         XCTAssertNil(LanguageProfile.profile(for: .typescript).binding)
     }
+}
 
-    // MARK: Helpers
-
-    private struct Edge {
+private extension SyntaxDefUseTests {
+    struct Edge {
         let symbol: String
         let definition: String
         let use: String
@@ -405,7 +503,7 @@ final class SyntaxDefUseTests: XCTestCase {
         }
     }
 
-    private func dataEdges(
+    func dataEdges(
         path: String,
         language: SourceLanguage,
         function name: String? = nil,

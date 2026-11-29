@@ -289,12 +289,17 @@ public struct HeuristicConcernGrouper: Sendable {
             }
             if rules.literalKinds.contains(node.kind) {
                 tokens.append("")
+                for expression in interpolations(in: node, language: language) {
+                    visit(expression, parent: node)
+                    tokens.append("")
+                }
             } else if node.children.isEmpty {
                 let bindingName = node.fieldName == "name" && parent.map {
                     $0.kind.hasSuffix("_declaration") || $0.kind.hasSuffix("_definition")
-                        || $0.kind == "variable_declarator"
+                        || $0.kind == "variable_declarator" || $0.kind == "type_parameter"
                 } == true
-                if node.isNamed, profile.identifierKinds.contains(node.kind), !bindingName {
+                let isTypeReference = language == .typescript && node.kind == "type_identifier"
+                if node.isNamed, profile.identifierKinds.contains(node.kind) || isTypeReference, !bindingName {
                     identifiers.insert(tokens.count)
                 }
                 tokens.append(node.text)
@@ -306,6 +311,28 @@ public struct HeuristicConcernGrouper: Sendable {
         }
         visit(new.body, parent: nil)
         return references(in: tokens, identifiers: identifiers).subtracting([new.name])
+    }
+
+    private static func interpolations(in node: SyntaxNode, language: SourceLanguage) -> [SyntaxNode] {
+        switch language {
+        case .javascript, .typescript:
+            node.children.filter { $0.kind == "template_substitution" }
+        case .swift:
+            node.children.filter { $0.fieldName == "interpolation" || $0.kind == "interpolated_expression" }
+        case .python where node.kind == "concatenated_string":
+            node.children.filter { $0.kind == "string" }
+        case .python:
+            node.children.filter { $0.kind == "interpolation" }.flatMap(pythonInterpolationExpressions)
+        case .go:
+            []
+        }
+    }
+
+    private static func pythonInterpolationExpressions(_ node: SyntaxNode) -> [SyntaxNode] {
+        let expression = node.children.filter { $0.fieldName == "expression" }
+        let format = node.firstChild(fieldName: "format_specifier")
+        let nested = format?.children.filter { $0.kind == "format_expression" } ?? []
+        return expression + nested.flatMap(pythonInterpolationExpressions)
     }
 
     /// Bare identifiers: not a member after `.` (calls reach those through the call graph), and not an argument

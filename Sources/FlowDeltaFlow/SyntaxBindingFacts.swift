@@ -123,13 +123,14 @@ struct SyntaxBindingFacts {
     func edgeEffects(for graph: ControlFlowGraph) -> [StableID: EdgeBindingEffects] {
         var loopEffects: [StableID: LoopBindingEffects] = [:]
         var handlers: [StableID: [StableID: Set<String>]] = [:]
+        let handlerAnchors = profile.language == .python ? handlerSyntaxAnchors(entity: graph.entityID) : [:]
         for node in graph.nodes {
-            guard let id = node.syntaxIDs.first, let syntax = syntaxByID[id] else { continue }
-            if node.kind == .condition, let loop = loopHeader(header(containing: syntax)) {
+            let syntax = node.syntaxIDs.first.flatMap { syntaxByID[$0] }
+            if node.kind == .condition, let syntax, let loop = loopHeader(header(containing: syntax)) {
                 loopEffects[node.id] = effects(for: loop)
             }
-            if profile.language == .python {
-                let aliases = enclosingHandlerAliases(at: syntax)
+            if profile.language == .python, let anchor = syntax ?? handlerAnchors[node.id] {
+                let aliases = enclosingHandlerAliases(at: anchor)
                 if !aliases.isEmpty {
                     handlers[node.id] = aliases
                 }
@@ -138,7 +139,7 @@ struct SyntaxBindingFacts {
         var effects: [StableID: EdgeBindingEffects] = [:]
         for edge in graph.edges {
             var effect = EdgeBindingEffects()
-            if let loop = loopEffects[edge.source], edge.kind == .conditionTrue {
+            if let loop = loopEffects[edge.source], loop.iterates(on: edge) {
                 effect.transfers.append(.init(origin: edge.source, facts: loop.iteration))
             }
             if let loop = loopEffects[edge.target] {
@@ -159,6 +160,11 @@ struct SyntaxBindingFacts {
         let initial: LexicalFacts
         let iteration: LexicalFacts
         let post: LexicalFacts
+        let isRange: Bool
+
+        func iterates(on edge: FlowEdge) -> Bool {
+            edge.kind == .conditionTrue || (isRange && edge.kind == .loopBack && edge.source == edge.target)
+        }
     }
 
     private func loopHeader(_ statement: SyntaxNode) -> SyntaxNode? {
@@ -192,8 +198,27 @@ struct SyntaxBindingFacts {
         return LoopBindingEffects(
             initial: lexicalFacts(from: initial),
             iteration: lexicalFacts(from: iteration),
-            post: lexicalFacts(from: post)
+            post: lexicalFacts(from: post),
+            isRange: loop.kind == "range_clause"
         )
+    }
+
+    private func handlerSyntaxAnchors(entity: StableID) -> [StableID: SyntaxNode] {
+        var anchors: [StableID: SyntaxNode] = [:]
+        for syntax in syntaxByID.values {
+            let roles: [SyntheticFlowRole]
+            if profile.tryKinds.contains(syntax.kind) {
+                roles = [.tryEntry, .tryExit, .catchDispatch]
+            } else if profile.switchKinds.contains(syntax.kind) {
+                roles = [.switchExit]
+            } else {
+                continue
+            }
+            for role in roles {
+                anchors[role.nodeID(entity: entity, syntax: syntax.id)] = syntax
+            }
+        }
+        return anchors
     }
 
     private func enclosingHandlerAliases(at node: SyntaxNode) -> [StableID: Set<String>] {
@@ -284,6 +309,8 @@ struct BindingWalker {
             use(node.text)
         } else if kind == "comment" || rules.nonLocalKinds.contains(kind) {
             return
+        } else if kind == "conditional_expression" {
+            walkConditionalExpression(node)
         } else if rules.scopedKinds.contains(kind) {
             walkScoped(node)
         } else if kind == "import_statement" || kind == "import_from_statement" {
@@ -321,6 +348,26 @@ struct BindingWalker {
         if declaring {
             declarations.insert(name)
         }
+    }
+
+    private mutating func walkConditionalExpression(_ node: SyntaxNode) {
+        let expressions = node.children.filter { $0.isNamed && $0.kind != "comment" }
+        guard expressions.count == 3 else {
+            walkChildren(of: node)
+            return
+        }
+        // Python's grammar stores the result before the condition, but evaluates the condition first.
+        walk(expressions[1])
+        var alternative = self
+        walk(expressions[0])
+        alternative.walk(expressions[2])
+
+        let definite = definitions.intersection(alternative.definitions)
+        possibleDefinitions.formUnion(alternative.possibleDefinitions)
+        possibleDefinitions.formUnion(definitions.union(alternative.definitions))
+        possibleDefinitions.subtract(definite)
+        definitions = definite
+        freeUses.formUnion(alternative.freeUses)
     }
 
     /// Declarations, aliases, member accesses and keyed elements, or else every child.
@@ -557,23 +604,31 @@ struct BindingWalker {
         var inner = BindingWalker(rules: rules)
         var targets: Set<String> = []
         var isFirstClause = true
-        for child in node.children where !isType(child) {
+        for child in node.children where child.isNamed && child.fieldName != "body" && !isType(child) {
             guard rules.comprehensionClauseKinds.contains(child.kind) else {
                 inner.walk(child)
                 continue
             }
             let field = rules.targetFields[child.kind] ?? "left"
-            for part in child.children where !isType(part) {
-                if part.fieldName == field {
-                    targets.formUnion(([part] + part.descendants).filter { rules.identifierKinds.contains($0.kind) }
-                        .map(\.text))
-                } else if isFirstClause, part.fieldName == "right" {
+            for part in child.children where part.fieldName != field && !isType(part) {
+                if isFirstClause, part.fieldName == "right" {
                     walk(part)
                 } else {
                     inner.walk(part)
                 }
             }
+            if let target = child.firstChild(fieldName: field) {
+                var bindings = BindingWalker(rules: rules)
+                bindings.bind(target, alsoUse: false)
+                targets.formUnion(bindings.definitions)
+                for name in bindings.definitions {
+                    inner.define(name)
+                }
+            }
             isFirstClause = false
+        }
+        if let body = node.firstChild(fieldName: "body") {
+            inner.walk(body)
         }
         read(inner.freeUses.subtracting(targets))
         if node.kind != "generator_expression" {

@@ -116,37 +116,82 @@ public enum FlowNoiseFilter {
 
     /// Statements involved in changed fallthroughs whose relative order among matched statements reversed.
     static func reorderedNodeIDs(in function: FunctionFlowDelta) -> Set<StableID> {
-        let fallthroughs = function.edges.compactMap { delta -> FlowEdge? in
-            let edge = delta.state == .added ? delta.new : delta.state == .removed ? delta.old : nil
-            return edge?.kind == .fallthrough ? edge : nil
+        let rewired = function.edges.filter {
+            ($0.state == .added || $0.state == .removed) && ($0.new ?? $0.old)?.kind == .fallthrough
         }
-        guard !fallthroughs.isEmpty else { return [] }
-        let endpoints = Set(fallthroughs.flatMap { [$0.source, $0.target] })
-        let paired = function.nodes.compactMap { node -> (id: StableID, old: Int, new: Int)? in
+        guard !rewired.isEmpty else { return [] }
+        let matched = function.nodes.compactMap { node -> (id: StableID, old: FlowNode, new: FlowNode)? in
             guard let old = node.old, let new = node.new,
-                  !old.isSynthetic, !new.isSynthetic, !old.sourceRanges.isEmpty, !new.sourceRanges.isEmpty,
-                  endpoints.contains(old.id) || endpoints.contains(new.id)
+                  !old.isSynthetic, !new.isSynthetic, !old.sourceRanges.isEmpty, !new.sourceRanges.isEmpty
             else { return nil }
-            return (node.id, old.sourceOrder, new.sourceOrder)
-        }.sorted { ($0.old, $0.id) < ($1.old, $1.id) }
+            return (node.id, old, new)
+        }
+        let oldIDs = Dictionary(matched.map { ($0.old.id, $0.id) }, uniquingKeysWith: { first, _ in first })
+        let newIDs = Dictionary(matched.map { ($0.new.id, $0.id) }, uniquingKeysWith: { first, _ in first })
+        let candidates = reorderCandidates(edges: function.edges, rewired: rewired, oldIDs: oldIDs, newIDs: newIDs)
+        let paired = matched.filter { candidates.contains($0.id) }.sorted {
+            ($0.old.sourceOrder, $0.id) < ($1.old.sourceOrder, $1.id)
+        }
 
         // An inversion has a higher target order before it or a lower target order after it in base order.
         var reordered: Set<StableID> = []
         var highest = Int.min
         for node in paired {
-            if node.new < highest {
+            if node.new.sourceOrder < highest {
                 reordered.insert(node.id)
             }
-            highest = max(highest, node.new)
+            highest = max(highest, node.new.sourceOrder)
         }
         var lowest = Int.max
         for node in paired.reversed() {
-            if node.new > lowest {
+            if node.new.sourceOrder > lowest {
                 reordered.insert(node.id)
             }
-            lowest = min(lowest, node.new)
+            lowest = min(lowest, node.new.sourceOrder)
         }
         return reordered
+    }
+
+    private static func reorderCandidates(
+        edges: [FlowEdgeDelta], rewired: [FlowEdgeDelta], oldIDs: [StableID: StableID], newIDs: [StableID: StableID]
+    ) -> Set<StableID> {
+        var candidates = Set(rewired.flatMap { delta -> [StableID] in
+            guard let edge = delta.new ?? delta.old else { return [] }
+            let ids = delta.new == nil ? oldIDs : newIDs
+            return [edge.source, edge.target].compactMap { ids[$0] }
+        })
+        guard !candidates.isEmpty else { return [] }
+
+        // A moved block can retain its internal edges. Follow only retained links that are linear in both graphs.
+        let oldLinear = linearFallthroughs(in: edges.compactMap(\.old))
+        let newLinear = linearFallthroughs(in: edges.compactMap(\.new))
+        var neighbors: [StableID: [StableID]] = [:]
+        for delta in edges where delta.state == .retained {
+            guard let old = delta.old, let new = delta.new,
+                  oldLinear.contains(old.id), newLinear.contains(new.id),
+                  let source = oldIDs[old.source], let target = oldIDs[old.target],
+                  newIDs[new.source] == source, newIDs[new.target] == target
+            else { continue }
+            neighbors[source, default: []].append(target)
+            neighbors[target, default: []].append(source)
+        }
+        var pending = Array(candidates)
+        while let node = pending.popLast() {
+            for neighbor in neighbors[node, default: []] where candidates.insert(neighbor).inserted {
+                pending.append(neighbor)
+            }
+        }
+        return candidates
+    }
+
+    private static func linearFallthroughs(in edges: [FlowEdge]) -> Set<StableID> {
+        let outgoing = Dictionary(grouping: edges, by: \.source)
+        let incoming = Dictionary(grouping: edges, by: \.target)
+        return Set(edges.compactMap { edge in
+            guard edge.kind == .fallthrough, outgoing[edge.source]?.count == 1, incoming[edge.target]?.count == 1
+            else { return nil }
+            return edge.id
+        })
     }
 
     /// The highest noise level of a function's changed nodes, or nil when some change is real. A function whose
