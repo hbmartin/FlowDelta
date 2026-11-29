@@ -94,13 +94,23 @@ public struct LanguageProfile: Hashable, Sendable {
 package extension SyntaxNode {
     /// The dispatch syntax of a generic switch or match case, up to its direct colon.
     var flowCaseHeader: ArraySlice<SyntaxNode>? {
+        flowCaseDelimiter.map { children[..<$0] }
+    }
+
+    /// Keeps the original spelling for the case node's label and its source navigation.
+    var flowCaseSourceHeader: String {
+        guard let delimiter = flowCaseDelimiter else { return text }
+        let length = children[delimiter].range.start.utf8Offset - range.start.utf8Offset
+        return String(bytes: text.utf8.prefix(max(0, length)), encoding: .utf8) ?? text
+    }
+
+    private var flowCaseDelimiter: Int? {
         switch kind {
         case "switch_case", "switch_default", "case_clause", "default_clause",
              "expression_case", "type_case", "communication_case", "default_case":
-            guard let delimiter = children.firstIndex(where: { !$0.isNamed && $0.kind == ":" }) else { return nil }
-            return children[..<delimiter]
+            children.firstIndex { !$0.isNamed && $0.kind == ":" }
         default:
-            return nil
+            nil
         }
     }
 

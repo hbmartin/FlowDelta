@@ -286,10 +286,14 @@ private struct GenericControlFlowBuilder {
         }
         var caseNodes: [FlowNode] = []
         for branch in cases {
-            let label = branch.flowCaseLabel(rules: profile.noise)
-            let caseNode = try sourceNode(branch, kind: .switchCase, label: label)
+            let caseNode = try sourceNode(branch, kind: .switchCase, label: compact(branch.flowCaseSourceHeader))
             caseNodes.append(caseNode)
-            try appendEdge(source: decision.id, target: caseNode.id, kind: .switchCase, label: label)
+            try appendEdge(
+                source: decision.id,
+                target: caseNode.id,
+                kind: .switchCase,
+                label: branch.flowCaseLabel(rules: profile.noise)
+            )
         }
         for (index, branch) in cases.enumerated() {
             var branchContext = context
