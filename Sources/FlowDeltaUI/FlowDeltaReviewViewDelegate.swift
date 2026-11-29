@@ -11,12 +11,17 @@ public protocol FlowDeltaReviewViewDelegate: AnyObject {
         cause: FlowReviewChangeCause
     )
 
+    /// Called for an explicit control, keyboard or menu choice, even when it changes no visible state.
+    func flowDeltaReviewView(_ view: FlowDeltaReviewView, didChoose preference: FlowReviewPreferenceChange)
+
     /// Items appended, after a separator, to the context menu of the graph node with `stableID`. Items that already
     /// belong to a menu are copied, so the same items can be returned for every menu.
     func flowDeltaReviewView(_ view: FlowDeltaReviewView, menuItemsForNodeWithStableID stableID: String) -> [NSMenuItem]
 }
 
 public extension FlowDeltaReviewViewDelegate {
+    func flowDeltaReviewView(_: FlowDeltaReviewView, didChoose _: FlowReviewPreferenceChange) {}
+
     func flowDeltaReviewView(_: FlowDeltaReviewView, menuItemsForNodeWithStableID _: String) -> [NSMenuItem] {
         []
     }

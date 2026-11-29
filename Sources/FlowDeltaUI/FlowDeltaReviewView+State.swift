@@ -11,7 +11,7 @@ public extension FlowDeltaReviewView {
     /// The direction of the slice on screen, or nil when the review draws none.
     var sliceDirection: FlowSliceDirection? {
         guard sliceOrigin != nil else { return nil }
-        return FlowSliceDirection(rawValue: sliceDirectionControl.selectedSegment) ?? .forward
+        return armedSliceDirection
     }
 
     var state: FlowReviewState {
@@ -48,6 +48,16 @@ public extension FlowDeltaReviewView {
 }
 
 extension FlowDeltaReviewView {
+    var armedSliceDirection: FlowSliceDirection? {
+        guard sliceButton.state == .on else { return nil }
+        return FlowSliceDirection(rawValue: sliceDirectionControl.selectedSegment) ?? .forward
+    }
+
+    func reportUserPreference(_ preference: FlowReviewPreferenceChange) {
+        delegate?.flowDeltaReviewView(self, didChoose: preference)
+        reportStateChange(.user)
+    }
+
     /// Runs a host-requested change and reports it once, as `.host`, however many internal updates it causes.
     func performHostChange(_ change: () -> Void) {
         withoutReportingChanges(change)

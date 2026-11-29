@@ -27,17 +27,17 @@ extension FlowDeltaReviewView {
 
     @objc func reviewModeChanged(_ sender: NSSegmentedControl) {
         renderCurrentMode(animated: false)
-        reportStateChange(.user)
+        reportUserPreference(.presentation(presentation))
     }
 
     @objc func toggleSlice(_ sender: NSButton) {
         updateSliceFocus()
-        reportStateChange(.user)
+        reportUserPreference(.slice(armedSliceDirection))
     }
 
     @objc func sliceDirectionChanged(_ sender: NSSegmentedControl) {
         updateSliceFocus()
-        reportStateChange(.user)
+        reportUserPreference(.slice(armedSliceDirection))
     }
 
     /// The node a slice is drawn from: the selected node of the delta graph while Slice is on, otherwise nil.

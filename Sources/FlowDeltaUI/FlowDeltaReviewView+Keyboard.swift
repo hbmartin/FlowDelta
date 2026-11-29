@@ -12,16 +12,18 @@ extension FlowDeltaReviewView {
             guard let stableID = view.selectedStableID else { return false }
             flowGraphView(view, didSelectNodeWithStableID: stableID)
             window?.makeFirstResponder(sourceView.textView)
+            reportStateChange(.user)
         case .toggleSlice:
             guard view === graphView, presentation == .delta, view.selectedStableID != nil else { return false }
             sliceButton.state = sliceButton.state == .on ? .off : .on
             updateSliceFocus()
+            reportUserPreference(.slice(armedSliceDirection))
         case .cancel:
             guard sliceDirection != nil else { return false }
             sliceButton.state = .off
             updateSliceFocus()
+            reportUserPreference(.slice(nil))
         }
-        reportStateChange(.user)
         return true
     }
 

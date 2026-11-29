@@ -6,6 +6,63 @@ import XCTest
 /// The review's reported state names what is on screen: the source of a call, the slice and the selection.
 @MainActor
 final class FlowDeltaReviewStateTests: XCTestCase {
+    func testExplicitSliceChoicesReportIntentWithoutASelectedNode() throws {
+        let view = FlowDeltaReviewView(frame: CGRect(x: 0, y: 0, width: 1280, height: 820))
+        let recorder = ReviewStateRecorder()
+        view.delegate = recorder
+        try view.display(makeShippingReport())
+        let slice = try XCTUnwrap(view.descendants(of: NSButton.self).first {
+            $0.accessibilityIdentifier() == "FlowDelta.Review.Slice"
+        })
+        let direction = try XCTUnwrap(view.descendants(of: NSSegmentedControl.self).first {
+            $0.accessibilityIdentifier() == "FlowDelta.Review.SliceDirection"
+        })
+
+        slice.performClick(nil)
+        direction.selectedSegment = 1
+        let changeDirection = try XCTUnwrap(direction.action)
+        XCTAssertTrue(NSApplication.shared.sendAction(changeDirection, to: direction.target, from: direction))
+        XCTAssertNil(view.state.slice)
+        XCTAssertEqual(recorder.preferences, [.slice(.forward), .slice(.backward)])
+
+        view.startWalkthrough()
+        view.endWalkthrough()
+        view.setSlice(.backward)
+        let node = try XCTUnwrap(view.sourceBackedNodeStableIDs.first)
+        view.selectGraphNode(withStableID: node)
+        XCTAssertEqual(view.state.slice, .backward)
+        XCTAssertEqual(recorder.preferences, [.slice(.forward), .slice(.backward)])
+
+        slice.performClick(nil)
+        XCTAssertNil(view.state.slice)
+        XCTAssertEqual(recorder.preferences, [.slice(.forward), .slice(.backward), .slice(nil)])
+    }
+
+    func testNavigationDoesNotReportPresentationAndOnlyExplicitControlsReportPreferences() throws {
+        let view = FlowDeltaReviewView(frame: CGRect(x: 0, y: 0, width: 1280, height: 820))
+        let recorder = ReviewStateRecorder()
+        view.delegate = recorder
+        try view.display(makeShippingReport())
+        let presentation = try XCTUnwrap(view.descendants(of: NSSegmentedControl.self).first {
+            $0.accessibilityIdentifier() == "FlowDelta.Review.Presentation"
+        })
+        let walkthrough = try XCTUnwrap(view.descendants(of: NSButton.self).first {
+            $0.accessibilityIdentifier() == "FlowDelta.Review.Walkthrough"
+        })
+        let grouping = try XCTUnwrap(view.descendants(of: NSButton.self).first {
+            $0.accessibilityIdentifier() == "FlowDelta.Review.GroupByConcern"
+        })
+
+        presentation.selectedSegment = FlowReviewPresentation.calls.rawValue
+        let changePresentation = try XCTUnwrap(presentation.action)
+        XCTAssertTrue(NSApplication.shared.sendAction(changePresentation, to: presentation.target, from: presentation))
+        walkthrough.performClick(nil)
+        XCTAssertEqual(view.state.presentation, .delta)
+        XCTAssertEqual(recorder.preferences, [.presentation(.calls)])
+        grouping.performClick(nil)
+        XCTAssertEqual(recorder.preferences, [.presentation(.calls), .groupByConcern(true)])
+    }
+
     func testRemovedCallNodesShowTheBaseSource() throws {
         let original = try makeShippingReport()
         let function = try XCTUnwrap(original.functionDeltas.first { $0.displayName.contains("shippingTotal") })

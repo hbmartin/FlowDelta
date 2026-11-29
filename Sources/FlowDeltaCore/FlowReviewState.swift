@@ -56,3 +56,12 @@ public enum FlowReviewChangeCause: Sendable {
     /// The host called the review view's API or displayed a new report.
     case host
 }
+
+/// A preference explicitly chosen in the review. Navigation and host updates never emit these events.
+public enum FlowReviewPreferenceChange: Equatable, Sendable {
+    case presentation(FlowReviewPresentation)
+    /// The armed direction, including when there is no selected node yet. Nil turns Slice off.
+    case slice(FlowSliceDirection?)
+    case noise(FlowNoisePolicy)
+    case groupByConcern(Bool)
+}
