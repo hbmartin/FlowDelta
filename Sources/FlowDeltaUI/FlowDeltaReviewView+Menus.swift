@@ -79,6 +79,7 @@ extension FlowDeltaReviewView {
         case .forwardSlice, .backwardSlice:
             guard canSlice, graph === graphView, graph.containsNode(withStableID: target.stableID) else { return }
             withoutReportingChanges {
+                endWalkthroughSilently()
                 graph.selectNode(withStableID: target.stableID)
                 flowGraphView(graph, didSelectNodeWithStableID: target.stableID)
                 applySlice(command == .forwardSlice ? .forward : .backward)

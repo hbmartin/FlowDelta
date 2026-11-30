@@ -14,7 +14,7 @@ extension FlowDeltaReviewView {
             window?.makeFirstResponder(sourceView.textView)
             reportStateChange(.user)
         case .toggleSlice:
-            guard view === graphView, canSlice, view.selectedStableID != nil else { return false }
+            guard view === graphView, sliceControlsAvailable, view.selectedStableID != nil else { return false }
             applySlice(armedSliceDirection == nil ? preferredSliceDirection : nil)
             reportUserPreference(.slice(armedSliceDirection))
         case .cancel:

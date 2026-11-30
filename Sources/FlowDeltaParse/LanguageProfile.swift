@@ -114,6 +114,18 @@ package extension SyntaxNode {
         return segments
     }
 
+    /// Header text for source navigation and lexical analysis, with the original spacing inside each segment.
+    func flowLoopHeaderSource(in profile: LanguageProfile) -> [(range: SourceRange, text: String)] {
+        let source = text as NSString
+        let offset = range.start.utf16Offset
+        return flowLoopHeader(in: profile).compactMap { segment in
+            guard let first = segment.first, let last = segment.last else { return nil }
+            let range = SourceRange(start: first.range.start, end: last.range.end)
+            let localRange = NSRange(location: range.start.utf16Offset - offset, length: range.utf16Range.count)
+            return (range, source.substring(with: localRange))
+        }
+    }
+
     /// The dispatch syntax of a generic switch or match case, up to its direct colon.
     var flowCaseHeader: ArraySlice<SyntaxNode>? {
         flowCaseDelimiter.map { children[..<$0] }

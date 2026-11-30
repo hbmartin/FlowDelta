@@ -197,7 +197,6 @@ public final class FlowDeltaReviewView: NSView, NSTableViewDataSource, NSTableVi
             } else {
                 graphView.selectNode(withStableID: nil)
                 comparisonGraphView.selectNode(withStableID: nil)
-                armedSliceDirection = nil
                 updateSliceFocus()
             }
         }

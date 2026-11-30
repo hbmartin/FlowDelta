@@ -244,7 +244,7 @@ final class SyntaxDefUseTests: XCTestCase {
             return squares, kwargs, f"{value}"
         """)
         for (symbol, definition, use) in [
-            ("item", "loop index, item", "count += item * scale"),
+            ("item", "loop for index, item", "count += item * scale"),
             ("count", "count = 0", "count += item * scale"),
             ("count", "count += item * scale", "squares = ["),
             ("scale", "Entry", "count += item * scale"),
@@ -574,7 +574,7 @@ extension SyntaxDefUseTests {
     }
 }
 
-private extension SyntaxDefUseTests {
+extension SyntaxDefUseTests {
     struct Edge {
         let symbol: String
         let definition: String

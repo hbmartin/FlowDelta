@@ -43,7 +43,7 @@ extension FlowDeltaReviewView {
     }
 
     @objc func toggleSlice(_ sender: NSButton) {
-        guard canSlice else {
+        guard sliceControlsAvailable else {
             updateSliceFocus()
             return
         }
@@ -52,14 +52,17 @@ extension FlowDeltaReviewView {
     }
 
     @objc func sliceDirectionChanged(_ sender: NSSegmentedControl) {
-        guard canSlice, armedSliceDirection != nil else { return }
+        guard sliceControlsAvailable, armedSliceDirection != nil else {
+            updateSliceFocus()
+            return
+        }
         applySlice(preferredSliceDirection)
         reportUserPreference(.slice(armedSliceDirection))
     }
 
     /// The node a slice is drawn from: the selected node of the delta graph while Slice is on, otherwise nil.
     var sliceOrigin: StableID? {
-        guard canSlice, walkthroughIndex == nil, armedSliceDirection != nil,
+        guard sliceControlsAvailable, armedSliceDirection != nil,
               currentProjection != nil,
               let selectedID = graphView.selectedStableID,
               graphView.containsNode(withStableID: selectedID)
@@ -68,9 +71,13 @@ extension FlowDeltaReviewView {
     }
 
     func updateSliceFocus() {
-        sliceButton.isEnabled = canSlice
-        sliceDirectionControl.isEnabled = canSlice
-        sliceButton.state = canSlice && armedSliceDirection != nil ? .on : .off
+        sliceButton.isEnabled = sliceControlsAvailable
+        sliceDirectionControl.isEnabled = sliceControlsAvailable
+        sliceButton.state = sliceControlsAvailable && armedSliceDirection != nil ? .on : .off
+        sliceButton.toolTip = walkthroughIndex == nil ? nil : "Slice is paused during the walkthrough."
+        if let armedSliceDirection {
+            sliceDirectionControl.selectedSegment = armedSliceDirection.rawValue
+        }
         guard let id = sliceOrigin, let currentProjection, let armedSliceDirection else {
             graphView.emphasizeNodes(withStableIDs: currentWalkthroughEmphasis)
             comparisonGraphView.emphasizeNodes(withStableIDs: nil)
