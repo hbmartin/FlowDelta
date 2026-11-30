@@ -10,20 +10,35 @@ enum TypeParameterScope {
     }
 
     static func enclosingParameters(
-        for bodies: Set<StableID>, in root: SyntaxNode, language: SourceLanguage
+        for bodies: Set<StableID>,
+        in root: SyntaxNode,
+        language: SourceLanguage,
+        swiftExtensionParameters: [String: Set<String>] = [:]
     ) -> [StableID: Set<String>] {
         var byBody: [StableID: Set<String>] = [:]
         func visit(_ node: SyntaxNode, bound: Set<String>) {
             if bodies.contains(node.id) {
                 byBody[node.id] = bound
             }
-            let enclosing = bound.union(parameters(of: node, language: language))
+            var enclosing = bound.union(parameters(of: node, language: language))
+            if language == .swift,
+               node.kind == "class_declaration",
+               node.firstChild(fieldName: "declaration_kind")?.text == "extension",
+               let name = node.firstChild(fieldName: "name")?.text,
+               let inherited = swiftExtensionParameters[swiftQualifiedName(name)]
+            {
+                enclosing.formUnion(inherited)
+            }
             for child in node.children {
                 visit(child, bound: parameters(for: child, in: node, inheriting: enclosing, language: language))
             }
         }
         visit(root, bound: [])
         return byBody
+    }
+
+    static func swiftQualifiedName(_ name: String) -> String {
+        name.split(whereSeparator: \.isWhitespace).joined()
     }
 
     static func parameters(of node: SyntaxNode, language: SourceLanguage) -> Set<String> {

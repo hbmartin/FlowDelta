@@ -18,7 +18,7 @@ extension FlowDeltaReviewView {
             presentation: presentation,
             isCallNode: callNode != nil,
             hasSourceLocation: location != nil,
-            isSliceActive: canSlice && armedSliceDirection != nil,
+            isSliceActive: sliceControlsAvailable && armedSliceDirection != nil,
             hasReviewableFunction: callNode.flatMap { reviewRow(forCallNode: $0.id) } != nil
         )
         let menu = NSMenu(title: "Flow Node")
@@ -87,7 +87,7 @@ extension FlowDeltaReviewView {
             reportUserPreference(.slice(armedSliceDirection))
             return
         case .clearSlice:
-            guard canSlice, armedSliceDirection != nil else { return }
+            guard sliceControlsAvailable, armedSliceDirection != nil else { return }
             applySlice(nil)
             reportUserPreference(.slice(nil))
             return

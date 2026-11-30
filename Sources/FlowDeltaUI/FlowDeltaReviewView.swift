@@ -52,7 +52,7 @@ public final class FlowDeltaReviewView: NSView, NSTableViewDataSource, NSTableVi
     var groupsByConcernEnabled = false
     var walkthroughSteps: [FlowWalkthroughStep] = []
     var walkthroughIndex: Int?
-    var armedSliceDirection: FlowSliceDirection?
+    var sliceArm: ReviewSliceArm?
     var currentReport: RevisionFlowDeltaReport?
     var currentFunction: FunctionFlowDelta?
     var currentProjection: FunctionDeltaProjection?
@@ -87,7 +87,7 @@ public final class FlowDeltaReviewView: NSView, NSTableViewDataSource, NSTableVi
     }
 
     private func show(_ report: RevisionFlowDeltaReport) {
-        armedSliceDirection = nil
+        sliceArm = nil
         graphView.selectNode(withStableID: nil)
         currentReport = report
         endWalkthroughSilently()
@@ -199,6 +199,9 @@ public final class FlowDeltaReviewView: NSView, NSTableViewDataSource, NSTableVi
                 comparisonGraphView.selectNode(withStableID: nil)
                 updateSliceFocus()
             }
+            if let selectedID = graphView.selectedStableID {
+                recordPausedSliceSelection(selectedID)
+            }
         }
     }
 
@@ -283,6 +286,9 @@ public final class FlowDeltaReviewView: NSView, NSTableViewDataSource, NSTableVi
             graphView.selectNode(withStableID: nil)
         } else if view === graphView {
             comparisonGraphView.selectNode(withStableID: nil)
+            if reportingSuspensionDepth == 0 {
+                recordPausedSliceSelection(stableID)
+            }
         }
         let id = StableID(rawValue: stableID)
         if let callNode = callNodesByID[id] {

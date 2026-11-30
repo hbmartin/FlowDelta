@@ -1,6 +1,7 @@
 @testable import FlowDeltaAnalysis
 import FlowDeltaCore
 import FlowDeltaParse
+import Foundation
 import Synchronization
 import XCTest
 
@@ -81,57 +82,204 @@ final class ConcernTypeScopeTests: XCTestCase {
         try assertReference(to: "Config", excluding: "Local", in: report)
     }
 
-    func testReportOnlyRegroupingKeepsValueLinksWhenTypeScopeCannotBeRecovered() throws {
+    func testSavedScopesKeepRealTypeLinksAboveTheDefaultParseLimit() throws {
         let before = """
         const LIMIT = 1;
         interface Item { amount: number }
+        interface Config { value: number }
         function render<Item>(item: Item) {
             const copy = item as Item;
+            let config: Config;
             return LIMIT + 1;
         }
         """ + "\n" + String(repeating: "0;\n", count: 34000)
         let after = before.replacingOccurrences(of: "LIMIT = 1", with: "LIMIT = 2")
-            .replacingOccurrences(of: "amount: number", with: "amount: string")
+            .replacingOccurrences(of: "number }", with: "string }")
             .replacingOccurrences(of: "LIMIT + 1", with: "LIMIT + 2")
-        let file = comparison("scope.ts", .typescript, before, after)
-        let report = try analyze([file], limits: AnalysisLimits(maximumSyntaxNodesPerFile: 130_000))
-        let targetSnapshot = try XCTUnwrap(file.new)
-        XCTAssertThrowsError(try SourceSyntaxParser().parse(targetSnapshot)) { error in
-            guard case SourceSyntaxParserError.nodeLimitExceeded = error else {
-                return XCTFail("Expected the default node limit, got \(error)")
-            }
-        }
-        try assertReference(to: "LIMIT", excluding: "Item", in: report)
-        XCTAssertEqual(HeuristicConcernGrouper().concerns(for: report), report.concerns)
+        let report = try analyze([comparison("scope.ts", .typescript, before, after)], limits: AnalysisLimits(
+            maximumSyntaxNodesPerFile: 130_000
+        ))
+        let render = try entityID("render", in: report)
+        let config = try entityID("Config", in: report)
+        let limit = try entityID("LIMIT", in: report)
+        let item = try entityID("Item", in: report)
+        let expected = try XCTUnwrap(report.concerns)
+        XCTAssertTrue(expected.contains { $0.memberIDs == [item] })
+        XCTAssertEqual(Set(expected.flatMap(\.links)), [
+            FlowConcernLink(from: render, to: config, reason: .reference),
+            FlowConcernLink(from: render, to: limit, reason: .reference)
+        ])
+        let saved = try JSONEncoder().encode(report)
+        XCTAssertTrue(try XCTUnwrap(String(bytes: saved, encoding: .utf8)).contains("\"concernTypeScopes\""))
+        let decoded = try JSONDecoder().decode(RevisionFlowDeltaReport.self, from: saved)
+        XCTAssertEqual(HeuristicConcernGrouper().concerns(for: decoded), expected)
+
+        let oldJSON = try JSONEncoder().encode(legacy(report))
+        XCTAssertFalse(try XCTUnwrap(String(bytes: oldJSON, encoding: .utf8)).contains("\"concernTypeScopes\""))
+        let old = try JSONDecoder().decode(RevisionFlowDeltaReport.self, from: oldJSON)
+        let regrouped = HeuristicConcernGrouper().concerns(for: old)
+        XCTAssertEqual(regrouped.flatMap(\.links), [FlowConcernLink(from: render, to: limit, reason: .reference)])
     }
 
-    func testReportOnlyRegroupingSkipsUnchangedFilesAndReusesTheExactTargetScope() throws {
-        let before = "interface Item { amount: number }\nfunction render() { let item: Item; return 1; }"
+    func testRegroupingCachesWholeLegacyReportAndSkipsRecoveryForSavedScopes() throws {
+        let before = "interface Config { amount: number }\nfunction render() { let item: Config; return 1; }"
         let after = before.replacingOccurrences(of: "amount: number", with: "amount: string")
             .replacingOccurrences(of: "return 1", with: "return 2")
         let unchanged = "function normalize(value: number) { return value; }"
-        let report = try analyze([
-            comparison("scope.ts", .typescript, before, after),
-            comparison("unchanged.ts", .typescript, unchanged, unchanged)
-        ])
+        let changed = (0 ..< 17).map { "scope\($0).ts" }
+        let comparisons = changed.map { comparison($0, .typescript, before, after + "\n// caf\u{e9}\n") }
+        let skipped = comparison("unchanged.ts", .typescript, unchanged, unchanged)
+        let report = try analyze(comparisons + [skipped])
         let seen = Mutex<[String]>([])
         let grouper = HeuristicConcernGrouper(parseTarget: { snapshot in
             seen.withLock { $0.append(snapshot.path) }
             return try SourceSyntaxParser().parse(snapshot)
         })
         XCTAssertEqual(grouper.concerns(for: report), report.concerns)
-        XCTAssertEqual(grouper.concerns(for: report), report.concerns)
-        XCTAssertEqual(seen.withLock { $0 }, ["scope.ts"])
+        XCTAssertEqual(
+            grouper.concerns(for: FlowNoiseFilter.apply(.hideCosmetic, to: report).with(concerns: nil)),
+            report.concerns
+        )
+        XCTAssertEqual(seen.withLock { $0 }, [])
 
-        let empty = RevisionFlowDeltaReport(base: report.base, target: report.target, files: report.files.filter {
-            $0.path == "unchanged.ts"
+        let old = legacy(report)
+        XCTAssertEqual(grouper.concerns(for: old), report.concerns)
+        XCTAssertEqual(grouper.concerns(for: old), report.concerns)
+        XCTAssertEqual(seen.withLock { $0.sorted() }, changed.sorted())
+
+        let revision = comparison(changed[0], .typescript, before, after + "\n// cafe\u{301}\n")
+        let updated = try analyze([revision] + Array(comparisons.dropFirst()) + [skipped])
+        XCTAssertEqual(grouper.concerns(for: legacy(updated)), updated.concerns)
+        XCTAssertEqual(seen.withLock { $0.sorted() }, (changed + changed).sorted())
+    }
+
+    func testRegroupingUsesEnrichedCallGraphWithSavedScopes() throws {
+        let before = """
+        interface Config { value: number }
+        function render() { let config: Config; return 1; }
+        function audit() { return 3; }
+        """
+        let after = before.replacingOccurrences(of: "value: number", with: "value: string")
+            .replacingOccurrences(of: "return 1", with: "return 2")
+            .replacingOccurrences(of: "return 3", with: "return 4")
+        let report = try analyze([comparison("scope.ts", .typescript, before, after)])
+        let render = try XCTUnwrap(report.entityChanges.first { $0.new?.name == "render" })
+        let audit = try XCTUnwrap(report.entityChanges.first { $0.new?.name == "audit" })
+        let enricher = AddCall(caller: CallGraphNode.stableID(for: render), callee: CallGraphNode.stableID(for: audit))
+        let enriched = try report.enrichingCallGraph(using: enricher, sourceFiles: [])
+        let grouper = HeuristicConcernGrouper(parseTarget: { _ in
+            XCTFail("Enriched reports should keep their scopes")
+            throw SourceSyntaxParserError.parserInitialization
         })
-        XCTAssertEqual(grouper.concerns(for: empty), [])
-        XCTAssertEqual(seen.withLock { $0 }, ["scope.ts"])
+        let concerns = grouper.concerns(for: enriched)
+        XCTAssertEqual(concerns.count, 1)
+        XCTAssertEqual(Set(concerns.flatMap(\.links).map(\.reason)), [.call, .reference])
+    }
 
-        let updated = try analyze([comparison("scope.ts", .typescript, before, after + "\n")])
-        XCTAssertEqual(grouper.concerns(for: updated), updated.concerns)
-        XCTAssertEqual(seen.withLock { $0 }, ["scope.ts", "scope.ts"])
+    func testGenericExpressionReferencesRespectSwiftAndGoBindings() throws {
+        for expression in ["Item()", "Item.self"] {
+            let before = """
+            protocol Constructible { init() }
+            struct Item { var cost: Int }
+            struct Config { var value: Int }
+            func render<Item: Constructible>(_ item: Item) -> Int {
+                _ = \(expression)
+                let config: Config = load()
+                return 1
+            }
+            """
+            let after = before.replacingOccurrences(of: ": Int }", with: ": Int64 }")
+                .replacingOccurrences(of: "return 1", with: "return 2")
+            let report = try analyze([comparison("scope.swift", .swift, before, after)])
+            try assertReference(to: "Config", excluding: "Item", in: report, message: expression)
+        }
+        let before = """
+        package p
+        type Item struct { cost int }
+        type Config struct { value int }
+        func render[Item ~int](v int) int {
+            _ = Item(v)
+            var config Config
+            return 1
+        }
+        """
+        let after = before.replacingOccurrences(of: " int }", with: " int64 }")
+            .replacingOccurrences(of: "return 1", with: "return 2")
+        let report = try analyze([comparison("scope.go", .go, before, after)])
+        try assertReference(to: "Config", excluding: "Item", in: report)
+    }
+
+    func testTypeScriptGenericKeepsTheSameSpelledValueReference() throws {
+        let before = "const Item = 1;\nfunction render<Item>(item: Item) { return Item + 1; }"
+        let after = "const Item = 2;\nfunction render<Item>(item: Item) { return Item + 2; }"
+        let report = try analyze([comparison("scope.ts", .typescript, before, after)])
+        let link = try FlowConcernLink(
+            from: entityID("render", in: report), to: entityID("Item", in: report), reason: .reference
+        )
+        XCTAssertEqual(report.concerns?.flatMap(\.links), [link])
+    }
+
+    func testSwiftExtensionResolvesUniqueNominalAcrossTargetFiles() throws {
+        let nominal = "struct Renderer<Item> {}"
+        let types = "struct Item { var cost: Int }\nstruct Config { var value: Int }\n"
+        let changedTypes = types.replacingOccurrences(of: "Int", with: "Int64")
+        let extensionBefore = """
+        extension Renderer {
+            func render(_ item: Item) -> Int {
+                let copy: Item = item
+                let config: Config = load()
+                return 1
+            }
+        }
+        """
+        let extensionAfter = extensionBefore.replacingOccurrences(of: "return 1", with: "return 2")
+        let sameFile = try analyze([comparison(
+            "Scope.swift",
+            .swift,
+            types + nominal + "\n" + extensionBefore,
+            changedTypes + nominal + "\n" + extensionAfter
+        )])
+        try assertReference(to: "Config", excluding: "Item", in: sameFile)
+        let files = [
+            comparison("Types.swift", .swift, types, changedTypes),
+            comparison("Renderer.swift", .swift, nominal, nominal),
+            comparison("Extension.swift", .swift, extensionBefore, extensionAfter)
+        ]
+        let crossFile = try analyze(files)
+        try assertReference(to: "Config", excluding: "Item", in: crossFile)
+        XCTAssertEqual(HeuristicConcernGrouper().concerns(for: legacy(crossFile)), crossFile.concerns)
+
+        let duplicate = "struct Renderer<Other> {}"
+        let ambiguous = try analyze(files + [comparison("Duplicate.swift", .swift, duplicate, duplicate)])
+        let link = try FlowConcernLink(
+            from: entityID("render", in: ambiguous), to: entityID("Item", in: ambiguous), reason: .reference
+        )
+        XCTAssertTrue(try XCTUnwrap(ambiguous.concerns).flatMap(\.links).contains(link))
+    }
+
+    private struct AddCall: CallGraphEnriching {
+        let caller: StableID
+        let callee: StableID
+
+        func enrich(_ graph: CallGraph, sourceFiles _: [String]) throws -> CallGraph {
+            let edge = CallGraphEdge(caller: caller, callee: callee, state: .added)
+            return CallGraph(nodes: graph.nodes, edges: graph.edges + [edge])
+        }
+    }
+
+    private func entityID(_ name: String, in report: RevisionFlowDeltaReport) throws -> StableID {
+        try XCTUnwrap(report.entityChanges.first { $0.new?.name == name }?.entityID)
+    }
+
+    private func legacy(_ report: RevisionFlowDeltaReport) -> RevisionFlowDeltaReport {
+        RevisionFlowDeltaReport(
+            base: report.base,
+            target: report.target,
+            files: report.files,
+            callGraph: report.callGraph,
+            diagnostics: report.diagnostics,
+            concerns: report.concerns
+        )
     }
 
     private func assertReference(

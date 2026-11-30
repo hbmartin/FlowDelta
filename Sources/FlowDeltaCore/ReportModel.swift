@@ -1,5 +1,8 @@
 import Foundation
 
+/// Target paths and body IDs mapped to their known enclosing type parameter names.
+package typealias ConcernTypeScopes = [String: [String: [String]]]
+
 public struct FileFlowDelta: Codable, Hashable, Sendable, Identifiable {
     public let id: StableID
     public let comparison: FileComparison
@@ -36,6 +39,8 @@ public struct RevisionFlowDeltaReport: Codable, Hashable, Sendable {
     public let diagnostics: [AnalysisDiagnostic]
     /// The revision's changes grouped by concern, behavioral groups first. Absent in 0.2 reports.
     public let concerns: [FlowConcern]?
+    /// An empty list is a known scope without parameters. A missing body has no verified scope.
+    package let concernTypeScopes: ConcernTypeScopes?
 
     public init(
         base: RevisionIdentity,
@@ -45,18 +50,45 @@ public struct RevisionFlowDeltaReport: Codable, Hashable, Sendable {
         diagnostics: [AnalysisDiagnostic] = [],
         concerns: [FlowConcern]? = nil
     ) {
+        self.init(
+            base: base,
+            target: target,
+            files: files,
+            callGraph: callGraph,
+            diagnostics: diagnostics,
+            concerns: concerns,
+            concernTypeScopes: nil
+        )
+    }
+
+    package init(
+        base: RevisionIdentity,
+        target: RevisionIdentity,
+        files: [FileFlowDelta],
+        callGraph: CallGraph?,
+        diagnostics: [AnalysisDiagnostic],
+        concerns: [FlowConcern]?,
+        concernTypeScopes: ConcernTypeScopes?
+    ) {
         self.base = base
         self.target = target
         self.files = files.sorted { $0.path < $1.path }
         self.callGraph = callGraph
         self.diagnostics = diagnostics
         self.concerns = concerns
+        self.concernTypeScopes = concernTypeScopes
     }
 
     /// The same report with `concerns`.
     public func with(concerns: [FlowConcern]?) -> RevisionFlowDeltaReport {
         RevisionFlowDeltaReport(
-            base: base, target: target, files: files, callGraph: callGraph, diagnostics: diagnostics, concerns: concerns
+            base: base,
+            target: target,
+            files: files,
+            callGraph: callGraph,
+            diagnostics: diagnostics,
+            concerns: concerns,
+            concernTypeScopes: concernTypeScopes
         )
     }
 
@@ -83,7 +115,8 @@ public struct RevisionFlowDeltaReport: Codable, Hashable, Sendable {
             files: files,
             callGraph: enricher.enrich(callGraph, sourceFiles: sourceFiles),
             diagnostics: diagnostics,
-            concerns: concerns
+            concerns: concerns,
+            concernTypeScopes: concernTypeScopes
         )
     }
 }

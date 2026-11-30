@@ -300,7 +300,7 @@ struct GenericControlFlowBuilder {
         if (profile.language == .python && header.last == ":") || (isDoWhile && header.last == ";") {
             header.removeLast()
         }
-        let label = compact(header)
+        let label = profile.language == .go && header == "for" ? "" : compact(header)
         // A do/while jumps to its trailing condition when the review highlights the header.
         return (label.isEmpty ? "loop" : "loop \(label)", isDoWhile ? Array(ranges.reversed()) : ranges)
     }

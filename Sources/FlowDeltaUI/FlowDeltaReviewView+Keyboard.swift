@@ -18,7 +18,7 @@ extension FlowDeltaReviewView {
             applySlice(armedSliceDirection == nil ? preferredSliceDirection : nil)
             reportUserPreference(.slice(armedSliceDirection))
         case .cancel:
-            guard canSlice, armedSliceDirection != nil else { return false }
+            guard sliceControlsAvailable, armedSliceDirection != nil else { return false }
             applySlice(nil)
             reportUserPreference(.slice(nil))
         }

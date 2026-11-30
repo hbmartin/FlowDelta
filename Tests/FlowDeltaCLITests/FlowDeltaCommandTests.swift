@@ -5,6 +5,33 @@ import Foundation
 import XCTest
 
 final class FlowDeltaCommandTests: XCTestCase {
+    func testBareGoLoopKeepsItsLabelInGraphAndWalkthroughExports() throws {
+        let directory = FileManager.default.temporaryDirectory.appending(
+            path: UUID().uuidString,
+            directoryHint: .isDirectory
+        )
+        let fixture = try GitFixture(directory)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let source = directory.appending(path: "pump.go")
+        try "package p\nfunc pump() { work(0) }\n".write(to: source, atomically: true, encoding: .utf8)
+        try fixture.git("add", "pump.go")
+        try fixture.git("commit", "-qm", "base")
+        try "package p\nfunc pump() { work(0); for { work(1) } }\n".write(to: source, atomically: true, encoding: .utf8)
+        try fixture.git("commit", "-qam", "target")
+
+        let json = directory.appending(path: "report.json")
+        try FlowDeltaCommand.parse([
+            "-C", directory.path, "--format", "json", "--walkthrough", "--output", json.path, "HEAD^"
+        ]).run(gitEnvironment: fixture.environment)
+        let document = try JSONDecoder().decode(FlowDeltaExportDocument.self, from: Data(contentsOf: json))
+        let nodes = try XCTUnwrap(document.report.functionDeltas.first?.newGraph?.nodes)
+        let loop = try XCTUnwrap(nodes.first { $0.kind == .condition })
+        XCTAssertEqual(loop.label, "loop")
+        XCTAssertFalse(loop.sourceRanges.isEmpty)
+        XCTAssertTrue(document.walkthrough.contains { $0.narration.contains("Adds `loop`") })
+        XCTAssertTrue(FlowDeltaReportExporter().mermaid(document.report).contains("{\"loop\"}"))
+    }
+
     func testParsesRepositoryFormatOutputAndRevisions() throws {
         let command = try FlowDeltaCommand.parse([
             "-C", "/tmp/repository",

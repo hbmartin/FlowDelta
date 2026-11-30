@@ -63,6 +63,72 @@ final class FlowDeltaReviewStateTests: XCTestCase {
         }
     }
 
+    func testWalkthroughDisablesEscapeAndFreshOrStaleClearSliceMenus() throws {
+        let view = FlowDeltaReviewView()
+        let recorder = ReviewStateRecorder()
+        view.delegate = recorder
+        try view.display(makeShippingReport())
+        let node = try XCTUnwrap(view.sourceBackedNodeStableIDs.first)
+        view.selectGraphNode(withStableID: node)
+        view.setSlice(.backward)
+        let initialMenu = try XCTUnwrap(view.contextMenu(forNodeWithStableID: node))
+        let stale = try XCTUnwrap(initialMenu.items.first { $0.title == "Clear Slice" })
+        let action = try XCTUnwrap(stale.action)
+        view.startWalkthrough()
+
+        let menu = try XCTUnwrap(view.contextMenu(forNodeWithStableID: node))
+        XCTAssertFalse(menu.items.contains { $0.title == "Clear Slice" })
+        XCTAssertFalse(view.flowGraphView(view.graphView, perform: .cancel))
+        XCTAssertTrue(NSApplication.shared.sendAction(action, to: stale.target, from: stale))
+        XCTAssertNotNil(view.state.walkthroughStep)
+        XCTAssertNil(view.state.slice)
+        XCTAssertEqual(recorder.preferences, [])
+
+        view.endWalkthrough()
+        XCTAssertEqual(view.state.selectedNodeStableID, node)
+        XCTAssertEqual(view.state.slice, .backward)
+        XCTAssertTrue(view.flowGraphView(view.graphView, perform: .cancel))
+        XCTAssertEqual(recorder.preferences, [.slice(nil)])
+    }
+
+    func testWalkthroughKeepsSliceOriginAcrossFunctionsUntilItCanResume() throws {
+        let view = FlowDeltaReviewView()
+        let recorder = ReviewStateRecorder()
+        view.delegate = recorder
+        try view.display(makeShippingReport())
+        let originRow = try XCTUnwrap(view.rows.firstIndex {
+            $0.entity?.function?.displayName.hasPrefix("shippingTotal") == true
+        })
+        view.selectTriageRow(originRow)
+        let name = try XCTUnwrap(view.state.selectedFunctionName)
+        let origin = try XCTUnwrap(view.sourceBackedNodeStableIDs.last)
+        view.selectGraphNode(withStableID: origin)
+        view.setSlice(.backward)
+        let expectedEmphasis = try XCTUnwrap(view.emphasizedGraphNodeStableIDs)
+
+        view.startWalkthrough()
+        let steps = view.activeWalkthroughSteps
+        let other = try XCTUnwrap(steps.firstIndex { $0.functionName != name })
+        let original = try XCTUnwrap(steps.firstIndex { $0.functionName == name })
+        view.showWalkthroughStep(at: other)
+        view.showWalkthroughStep(at: original)
+        XCTAssertNil(view.state.slice)
+        view.endWalkthrough()
+        XCTAssertEqual(view.state.selectedNodeStableID, origin)
+        XCTAssertEqual(view.emphasizedGraphNodeStableIDs, expectedEmphasis)
+
+        view.startWalkthrough()
+        view.showWalkthroughStep(at: other)
+        view.endWalkthrough()
+        XCTAssertEqual(view.state.selectedFunctionName, steps[other].functionName)
+        XCTAssertNil(view.state.slice)
+        view.selectTriageRow(originRow)
+        XCTAssertEqual(view.state.selectedNodeStableID, origin)
+        XCTAssertEqual(view.state.slice, .backward)
+        XCTAssertEqual(view.emphasizedGraphNodeStableIDs, expectedEmphasis)
+        XCTAssertEqual(recorder.preferences, [])
+    }
+
     func testUnresolvedSelectionInCallsPreservesTheArmForDelta() throws {
         let view = FlowDeltaReviewView()
         let recorder = ReviewStateRecorder()
