@@ -2,6 +2,7 @@ import Foundation
 
 /// Target paths and body IDs mapped to their known enclosing type parameter names.
 package typealias ConcernTypeScopes = [String: [String: [String]]]
+package let currentConcernScopeVersion = 1
 
 public struct FileFlowDelta: Codable, Hashable, Sendable, Identifiable {
     public let id: StableID
@@ -41,6 +42,8 @@ public struct RevisionFlowDeltaReport: Codable, Hashable, Sendable {
     public let concerns: [FlowConcern]?
     /// An empty list is a known scope without parameters. A missing body has no verified scope.
     package let concernTypeScopes: ConcernTypeScopes?
+    /// The algorithm used to resolve the stored scopes, absent before declaration-aware Swift bindings.
+    package let concernScopeVersion: Int?
 
     public init(
         base: RevisionIdentity,
@@ -57,7 +60,8 @@ public struct RevisionFlowDeltaReport: Codable, Hashable, Sendable {
             callGraph: callGraph,
             diagnostics: diagnostics,
             concerns: concerns,
-            concernTypeScopes: nil
+            concernTypeScopes: nil,
+            concernScopeVersion: nil
         )
     }
 
@@ -68,7 +72,8 @@ public struct RevisionFlowDeltaReport: Codable, Hashable, Sendable {
         callGraph: CallGraph?,
         diagnostics: [AnalysisDiagnostic],
         concerns: [FlowConcern]?,
-        concernTypeScopes: ConcernTypeScopes?
+        concernTypeScopes: ConcernTypeScopes?,
+        concernScopeVersion: Int?
     ) {
         self.base = base
         self.target = target
@@ -77,6 +82,7 @@ public struct RevisionFlowDeltaReport: Codable, Hashable, Sendable {
         self.diagnostics = diagnostics
         self.concerns = concerns
         self.concernTypeScopes = concernTypeScopes
+        self.concernScopeVersion = concernScopeVersion
     }
 
     /// The same report with `concerns`.
@@ -88,12 +94,27 @@ public struct RevisionFlowDeltaReport: Codable, Hashable, Sendable {
             callGraph: callGraph,
             diagnostics: diagnostics,
             concerns: concerns,
-            concernTypeScopes: concernTypeScopes
+            concernTypeScopes: concernTypeScopes,
+            concernScopeVersion: concernScopeVersion
         )
     }
 
     public var entityChanges: [EntityChange] {
         files.flatMap(\.entityChanges)
+    }
+
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.base == rhs.base && lhs.target == rhs.target && lhs.files == rhs.files
+            && lhs.callGraph == rhs.callGraph && lhs.diagnostics == rhs.diagnostics && lhs.concerns == rhs.concerns
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(base)
+        hasher.combine(target)
+        hasher.combine(files)
+        hasher.combine(callGraph)
+        hasher.combine(diagnostics)
+        hasher.combine(concerns)
     }
 
     public var functionDeltas: [FunctionFlowDelta] {
@@ -116,7 +137,8 @@ public struct RevisionFlowDeltaReport: Codable, Hashable, Sendable {
             callGraph: enricher.enrich(callGraph, sourceFiles: sourceFiles),
             diagnostics: diagnostics,
             concerns: concerns,
-            concernTypeScopes: concernTypeScopes
+            concernTypeScopes: concernTypeScopes,
+            concernScopeVersion: concernScopeVersion
         )
     }
 }

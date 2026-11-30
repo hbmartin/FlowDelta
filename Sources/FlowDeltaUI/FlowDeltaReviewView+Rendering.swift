@@ -122,19 +122,15 @@ extension FlowDeltaReviewView {
               case let .paused(selection)? = sliceArm?.selection
         else { return false }
         sliceArm?.selection = .current
+        guard let selection, graphView.containsNode(withStableID: selection) else { return false }
         restoreGraphSelection(selection)
-        if graphView.selectedStableID == nil {
-            restoreCurrentFunctionSource()
-        }
         return true
     }
 
-    private func restoreGraphSelection(_ selection: String?) {
+    private func restoreGraphSelection(_ selection: String) {
         withoutReportingChanges {
             graphView.selectNode(withStableID: selection)
-            if let stableID = graphView.selectedStableID {
-                flowGraphView(graphView, didSelectNodeWithStableID: stableID)
-            }
+            flowGraphView(graphView, didSelectNodeWithStableID: selection)
         }
     }
 

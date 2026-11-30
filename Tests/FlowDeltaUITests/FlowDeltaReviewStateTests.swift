@@ -150,6 +150,79 @@ final class FlowDeltaReviewStateTests: XCTestCase {
         XCTAssertEqual(view.sliceButton.state, .on, "The arm waits for a new selection.")
     }
 
+    func testLeavingWalkthroughThroughTriagePreservesOriginFromEitherFunction() throws {
+        let report = try makeShippingReport()
+        for cause in [FlowReviewChangeCause.user, .host] {
+            for stepOnOrigin in [true, false] {
+                let view = FlowDeltaReviewView()
+                let recorder = ReviewStateRecorder()
+                view.delegate = recorder
+                view.display(report)
+                let originRow = try XCTUnwrap(view.rows.firstIndex {
+                    $0.entity?.function?.displayName.hasPrefix("shippingTotal") == true
+                })
+                view.selectTriageRow(originRow)
+                let originName = try XCTUnwrap(view.state.selectedFunctionName)
+                let node = try XCTUnwrap(view.sourceBackedNodeStableIDs.last)
+                view.selectGraphNode(withStableID: node)
+                view.setSlice(.backward)
+                view.startWalkthrough()
+                let step = try XCTUnwrap(view.activeWalkthroughSteps.firstIndex {
+                    ($0.functionName == originName) == stepOnOrigin
+                })
+                view.showWalkthroughStep(at: step)
+                let destination = try XCTUnwrap(view.rows.firstIndex {
+                    guard let name = $0.entity?.function?.displayName else { return false }
+                    return name != originName && name != view.state.selectedFunctionName
+                })
+                let select: (Int) -> Void = { row in
+                    if cause == .host {
+                        view.selectTriageRow(row)
+                    } else {
+                        view.tableView.selectRowIndexes([row], byExtendingSelection: false)
+                    }
+                }
+                recorder.events = []
+                select(destination)
+                let ended = view.state
+                XCTAssertNil(ended.walkthroughStep)
+                XCTAssertNil(ended.slice)
+                select(originRow)
+                XCTAssertEqual(view.state.slice, .backward)
+                XCTAssertEqual(view.state.selectedNodeStableID, node)
+                XCTAssertEqual(recorder.events, [.state(ended, cause), .state(view.state, cause)])
+            }
+        }
+    }
+
+    func testDonePreservesTheCurrentSelectionWithoutAUsableSavedNode() throws {
+        for saved in [nil, "stale-node"] as [String?] {
+            let view = FlowDeltaReviewView()
+            let recorder = ReviewStateRecorder()
+            view.delegate = recorder
+            try view.display(makeShippingReport())
+            let name = try XCTUnwrap(view.state.selectedFunctionName)
+            XCTAssertNil(view.state.selectedNodeStableID)
+            view.setSlice(.backward)
+            view.startWalkthrough()
+            let step = try XCTUnwrap(view.activeWalkthroughSteps.firstIndex {
+                $0.functionName == name && !$0.nodeIDs.isEmpty
+            })
+            view.showWalkthroughStep(at: step)
+            view.sliceArm?.selection = .paused(saved)
+            let node = try XCTUnwrap(view.state.selectedNodeStableID)
+            let highlight = view.sourceView.textView.selectedRange()
+            XCTAssertGreaterThan(highlight.length, 0)
+            recorder.events = []
+
+            view.walkthroughDoneButton.performClick(nil)
+            XCTAssertEqual(view.state.selectedNodeStableID, node)
+            XCTAssertEqual(view.sourceView.textView.selectedRange(), highlight)
+            XCTAssertEqual(view.state.slice, .backward)
+            XCTAssertEqual(recorder.events, [.state(view.state, .user)])
+        }
+    }
+
     func testReentrantPreferenceCallbackPreservesTheUsersStateAndCause() throws {
         let view = FlowDeltaReviewView()
         let recorder = ReviewStateRecorder()

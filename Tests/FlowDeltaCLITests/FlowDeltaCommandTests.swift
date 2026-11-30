@@ -5,6 +5,49 @@ import Foundation
 import XCTest
 
 final class FlowDeltaCommandTests: XCTestCase {
+    func testGitDiffDoesNotBindASwiftExtensionToAnotherModulesNominal() throws {
+        let directory = FileManager.default.temporaryDirectory.appending(
+            path: UUID().uuidString,
+            directoryHint: .isDirectory
+        )
+        let fixture = try GitFixture(directory)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let before = [
+            "ModuleA/Box.swift": "struct Box<Item> { var value: Int }",
+            "ModuleB/Box.swift": "struct Box {}",
+            "ModuleB/Item.swift": "struct Item { var value: Int }",
+            "ModuleB/Use.swift": "extension Box { func render() -> Int { let value: Item? = nil; return 1 } }"
+        ]
+        for (path, text) in before {
+            let source = directory.appending(path: path)
+            try FileManager.default.createDirectory(
+                at: source.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+            try text.write(to: source, atomically: true, encoding: .utf8)
+        }
+        try fixture.git("add", "ModuleA", "ModuleB")
+        try fixture.git("commit", "-qm", "base")
+        for (path, text) in before where path != "ModuleB/Box.swift" {
+            let after = text.replacingOccurrences(of: "value: Int", with: "value: Int64")
+                .replacingOccurrences(of: "return 1", with: "return 2")
+            try after.write(to: directory.appending(path: path), atomically: true, encoding: .utf8)
+        }
+        try fixture.git("commit", "-qam", "target")
+        let json = directory.appending(path: "report.json")
+        try FlowDeltaCommand.parse([
+            "-C", directory.path, "--format", "json", "--walkthrough", "--output", json.path, "HEAD^"
+        ]).run(gitEnvironment: fixture.environment)
+        let document = try JSONDecoder().decode(FlowDeltaExportDocument.self, from: Data(contentsOf: json))
+        let report = document.report
+        XCTAssertEqual(report.files.map(\.path), ["ModuleA/Box.swift", "ModuleB/Item.swift", "ModuleB/Use.swift"])
+        let render = try XCTUnwrap(report.entityChanges.first { $0.new?.name == "render" }?.entityID)
+        let item = try XCTUnwrap(report.entityChanges.first { $0.new?.name == "Item" }?.entityID)
+        XCTAssertTrue(try XCTUnwrap(report.concerns).flatMap(\.links).contains {
+            $0.from == render && $0.to == item && $0.reason == .reference
+        })
+    }
+
     func testBareGoLoopKeepsItsLabelInGraphAndWalkthroughExports() throws {
         let directory = FileManager.default.temporaryDirectory.appending(
             path: UUID().uuidString,

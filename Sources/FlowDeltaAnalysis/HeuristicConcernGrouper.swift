@@ -17,10 +17,20 @@ public struct HeuristicConcernGrouper: Sendable {
     }
 
     public func concerns(for report: RevisionFlowDeltaReport) -> [FlowConcern] {
-        concerns(
-            for: report,
-            resolvedScopes: report.concernTypeScopes ?? typeScopes.resolve(TypeScopeInputs(files: report.files))
-        )
+        concerns(for: report, resolvedScopes: resolvedScopes(for: report))
+    }
+
+    private func resolvedScopes(for report: RevisionFlowDeltaReport) -> ConcernTypeScopes {
+        guard let saved = report.concernTypeScopes else {
+            return typeScopes.resolve(TypeScopeInputs(files: report.files))
+        }
+        if report.concernScopeVersion == currentConcernScopeVersion {
+            return saved
+        }
+
+        // Reports written before scope versioning matched Swift extensions across files by name.
+        let inputs = TypeScopeInputs(files: report.files, swiftExtensionsOnly: true)
+        return inputs.replacingScopes(in: saved, with: typeScopes.resolve(inputs))
     }
 
     private func concerns(

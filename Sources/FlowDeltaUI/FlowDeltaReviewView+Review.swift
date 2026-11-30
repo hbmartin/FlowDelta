@@ -274,7 +274,7 @@ extension FlowDeltaReviewView {
     }
 
     /// Ends any walkthrough without reporting a state change.
-    func endWalkthroughSilently() {
+    func endWalkthroughSilently(restoreSlice: Bool = true) {
         let wasRunning = walkthroughIndex != nil || !walkthroughBar.isHidden
         walkthroughIndex = nil
         walkthroughSteps = []
@@ -282,7 +282,9 @@ extension FlowDeltaReviewView {
         if wasRunning {
             Self.logger.info("Ended the walkthrough")
             graphView.emphasizeNodes(withStableIDs: nil)
-            restorePausedSlice()
+            if restoreSlice {
+                restorePausedSlice()
+            }
             updateSliceFocus()
         }
     }
@@ -293,7 +295,7 @@ extension FlowDeltaReviewView {
               !walkthroughSteps[walkthroughIndex].matches(entry.function)
         else { return }
         Self.logger.info("Ending the walkthrough because another entity was chosen")
-        endWalkthroughSilently()
+        endWalkthroughSilently(restoreSlice: false)
     }
 
     private func updateWalkthroughButtons() {
