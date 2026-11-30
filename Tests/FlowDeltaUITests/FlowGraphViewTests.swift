@@ -78,6 +78,28 @@ final class FlowGraphViewTests: XCTestCase {
         XCTAssertTrue(graph.renderedStableIDs.contains("node-3"))
     }
 
+    func testAnOlderCleanupDoesNotCutASecondExitShort() {
+        let wide = makeGraph(nodeCount: 4)
+        let narrow = makeGraph(nodeCount: 3)
+        let engine = DominatorAnchoredLayout()
+        let wideLayout = engine.layout(graph: wide)
+        let narrowLayout = engine.layout(graph: narrow)
+        let graph = FlowGraphView()
+        var cleanup: [@MainActor () -> Void] = []
+        graph.scheduleAnimationCleanup = { _, complete in cleanup.append(complete) }
+        graph.display(graph: wide, layout: wideLayout)
+        graph.display(graph: narrow, layout: narrowLayout, animated: true)
+        graph.display(graph: wide, layout: wideLayout, animated: true)
+        graph.display(graph: narrow, layout: narrowLayout, animated: true)
+
+        XCTAssertEqual(cleanup.count, 3)
+        cleanup.first?()
+        XCTAssertTrue(graph.renderedStableIDs.contains("node-3"))
+        XCTAssertFalse(graph.containsNode(withStableID: "node-3"))
+        cleanup.last?()
+        XCTAssertFalse(graph.renderedStableIDs.contains("node-3"))
+    }
+
     private func flushAnimationCleanup() {
         let cleanup = expectation(description: "Scheduled animation cleanup")
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.01) {

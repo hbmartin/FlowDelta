@@ -29,7 +29,7 @@ public struct SourceControlFlowBuilder: Sendable {
     }
 }
 
-private struct GenericPendingExit {
+struct GenericPendingExit {
     let nodeID: StableID
     let edgeKind: FlowEdgeKind
     let label: String?
@@ -39,14 +39,14 @@ private struct GenericPendingExit {
     }
 }
 
-private struct GenericFlowContext {
+struct GenericFlowContext {
     var breakTarget: GenericTransferTarget?
     var continueTarget: GenericTransferTarget?
     var errorTarget: GenericTransferTarget
     var finalizers: [SyntaxNode] = []
 }
 
-private struct GenericTransferTarget {
+struct GenericTransferTarget {
     let nodeID: StableID
     let finalizerDepth: Int
 }
@@ -57,13 +57,14 @@ enum SyntheticFlowRole: String {
     case tryEntry = "try-entry"
     case tryExit = "try-exit"
     case catchDispatch = "catch-dispatch"
+    case nextExceptionGroup = "next-exception-group"
 
     func nodeID(entity: StableID, syntax: StableID) -> StableID {
         StableID(namespace: "flow", components: [entity.rawValue, syntax.rawValue, rawValue])
     }
 }
 
-private struct GenericControlFlowBuilder {
+struct GenericControlFlowBuilder {
     let entity: SourceEntity
     let profile: LanguageProfile
     let limits: AnalysisLimits
@@ -180,15 +181,14 @@ private struct GenericControlFlowBuilder {
         incoming: [GenericPendingExit],
         context: GenericFlowContext
     ) throws -> [GenericPendingExit] {
-        let conditionSyntax = statement.firstChild(fieldName: "condition")
-            ?? statement.firstChild(fieldName: "predicate")
-            ?? statement.children.first { !$0.isNamed || !profile.statementContainers.contains($0.kind) }
-        let condition = try sourceNode(
-            conditionSyntax ?? statement,
-            kind: .condition,
-            label: "if \(compact(conditionSyntax?.text ?? statement.text))"
-        )
-        try connect(incoming, to: condition.id)
+        let arm = try lowerConditionArm(statement, incoming: incoming, context: context)
+        if profile.language == .python, statement.kind == "if_statement" {
+            return try lowerPythonAlternatives(
+                statement.children.filter { $0.fieldName == "alternative" },
+                after: arm,
+                context: context
+            )
+        }
         let consequence = statement.firstChild(fieldName: "consequence")
             ?? statement.firstChild(fieldName: "body")
             ?? statement.children.first { profile.statementContainers.contains($0.kind) }
@@ -196,22 +196,54 @@ private struct GenericControlFlowBuilder {
             ?? statement.children.drop(while: { $0.id != consequence?.id }).dropFirst().first {
                 profile.statementContainers.contains($0.kind) || profile.conditionKinds.contains($0.kind)
             }
+        var elseContext = context
+        return try arm.exits + lowerBranch(alternative, incoming: [arm.next], context: &elseContext)
+    }
+
+    private mutating func lowerConditionArm(
+        _ statement: SyntaxNode,
+        incoming: [GenericPendingExit],
+        context: GenericFlowContext
+    ) throws -> (exits: [GenericPendingExit], next: GenericPendingExit) {
+        let conditionSyntax = statement.firstChild(fieldName: "condition")
+            ?? statement.firstChild(fieldName: "predicate")
+            ?? statement.children.first { !$0.isNamed || !profile.statementContainers.contains($0.kind) }
+        let condition = try sourceNode(
+            conditionSyntax ?? statement,
+            kind: .condition,
+            label: "\(statement.kind == "elif_clause" ? "elif" : "if") \(compact(conditionSyntax?.text ?? statement.text))"
+        )
+        try connect(incoming, to: condition.id)
+        let consequence = statement.firstChild(fieldName: "consequence")
+            ?? statement.firstChild(fieldName: "body")
+            ?? statement.children.first { profile.statementContainers.contains($0.kind) }
         var thenContext = context
         let thenExits = try lowerBranch(
             consequence,
             incoming: [GenericPendingExit(nodeID: condition.id, edgeKind: .conditionTrue, label: "true")],
             context: &thenContext
         )
-        guard let alternative else {
-            return thenExits + [GenericPendingExit(nodeID: condition.id, edgeKind: .conditionFalse, label: "false")]
+        return (thenExits, GenericPendingExit(nodeID: condition.id, edgeKind: .conditionFalse, label: "false"))
+    }
+
+    private mutating func lowerPythonAlternatives(
+        _ alternatives: [SyntaxNode],
+        after arm: (exits: [GenericPendingExit], next: GenericPendingExit),
+        context: GenericFlowContext
+    ) throws -> [GenericPendingExit] {
+        var exits = arm.exits
+        var next = arm.next
+        for alternative in alternatives {
+            if alternative.kind == "elif_clause" {
+                let arm = try lowerConditionArm(alternative, incoming: [next], context: context)
+                exits += arm.exits
+                next = arm.next
+            } else {
+                var elseContext = context
+                return try exits + lowerSequence(statements(in: alternative), incoming: [next], context: &elseContext)
+            }
         }
-        var elseContext = context
-        let elseExits = try lowerBranch(
-            alternative,
-            incoming: [GenericPendingExit(nodeID: condition.id, edgeKind: .conditionFalse, label: "false")],
-            context: &elseContext
-        )
-        return thenExits + elseExits
+        return exits + [next]
     }
 
     mutating func lowerLoop(
@@ -219,21 +251,12 @@ private struct GenericControlFlowBuilder {
         incoming: [GenericPendingExit],
         context: GenericFlowContext
     ) throws -> [GenericPendingExit] {
-        let conditionSyntax = statement.firstChild(fieldName: "condition")
-            ?? statement.firstChild(fieldName: "clause")
-            ?? statement.firstChild(fieldName: "left")
-        let goClause = statement.children.first { $0.kind == "for_clause" || $0.kind == "range_clause" }
-        let headerLabel = if let conditionSyntax {
-            "loop \(compact(conditionSyntax.text))"
-        } else if let goClause {
-            "loop for \(compact(goClause.text))"
-        } else {
-            "loop"
-        }
+        let header = loopHeader(of: statement)
         let condition = try sourceNode(
-            conditionSyntax ?? goClause ?? statement,
+            statement,
             kind: .condition,
-            label: headerLabel
+            label: header.label,
+            ranges: header.ranges
         )
         try connect(incoming, to: condition.id)
         let afterID = StableID(namespace: "flow", components: [statement.id.rawValue, "after-loop"])
@@ -267,6 +290,33 @@ private struct GenericControlFlowBuilder {
         try appendNode(after)
         try appendEdge(source: condition.id, target: after.id, kind: .conditionFalse, label: "done")
         return [.open(after.id)]
+    }
+
+    private func loopHeader(of statement: SyntaxNode) -> (label: String, ranges: [SourceRange]) {
+        let segments = statement.flowLoopHeader(in: profile)
+        let ranges = segments.compactMap { segment -> SourceRange? in
+            guard let first = segment.first, let last = segment.last else { return nil }
+            return SourceRange(start: first.range.start, end: last.range.end)
+        }
+        let source = statement.text as NSString
+        let offset = statement.range.start.utf16Offset
+        let pieces = ranges.map {
+            source.substring(with: NSRange(location: $0.start.utf16Offset - offset, length: $0.utf16Range.count))
+        }
+        var header = pieces.joined(separator: " ")
+        if profile.language == .python, header.hasPrefix("for ") {
+            header = String(header.dropFirst(4))
+        }
+        if profile.language == .go, !statement.children.contains(where: {
+            $0.kind == "for_clause" || $0.kind == "range_clause"
+        }), header.hasPrefix("for") {
+            header = String(header.dropFirst(3))
+        }
+        if statement.kind == "do_statement", ranges.count > 1 {
+            return ("loop \(compact(header))", Array(ranges.reversed()))
+        }
+        let label = compact(header)
+        return (label.isEmpty ? "loop" : "loop \(label)", ranges)
     }
 
     mutating func lowerSwitch(
@@ -330,57 +380,6 @@ private struct GenericControlFlowBuilder {
                     kind: .fallthrough,
                     label: flowsToNext ? "fallthrough" : nil
                 )
-            }
-        }
-        return [.open(join.id)]
-    }
-
-    mutating func lowerTry(
-        _ statement: SyntaxNode,
-        incoming: [GenericPendingExit],
-        context: GenericFlowContext
-    ) throws -> [GenericPendingExit] {
-        let attempt = try syntheticNode(role: .tryEntry, near: statement, label: "try")
-        try connect(incoming, to: attempt.id)
-        let join = try syntheticNode(role: .tryExit, near: statement, label: "after try")
-        let catches = statement.children.filter { profile.catchKinds.contains($0.kind) }
-        let finalizer = statement.children.first { profile.finallyKinds.contains($0.kind) }
-        let dispatch = catches.isEmpty
-            ? nil
-            : try syntheticNode(role: .catchDispatch, near: statement, label: "catch")
-        var bodyContext = context
-        if let finalizer {
-            bodyContext.finalizers.append(finalizer)
-        }
-        if let dispatch {
-            bodyContext.errorTarget = GenericTransferTarget(
-                nodeID: dispatch.id,
-                finalizerDepth: bodyContext.finalizers.count
-            )
-        }
-        var bodyExits = try lowerBranch(
-            statement.firstChild(fieldName: "body"),
-            incoming: [.open(attempt.id)],
-            context: &bodyContext
-        )
-        bodyExits = try lowerFinally(finalizer, incoming: bodyExits, context: context)
-        try connect(bodyExits, to: join.id)
-
-        if let dispatch {
-            for clause in catches {
-                let catchNode = try sourceNode(clause, kind: .catchBlock, label: compact(clause.text))
-                try appendEdge(source: dispatch.id, target: catchNode.id, kind: .catchFlow, label: "error")
-                var catchContext = context
-                if let finalizer {
-                    catchContext.finalizers.append(finalizer)
-                }
-                var catchExits = try lowerSequence(
-                    statements(in: clause),
-                    incoming: [.open(catchNode.id)],
-                    context: &catchContext
-                )
-                catchExits = try lowerFinally(finalizer, incoming: catchExits, context: context)
-                try connect(catchExits, to: join.id)
             }
         }
         return [.open(join.id)]
@@ -520,12 +519,17 @@ private struct GenericControlFlowBuilder {
         }
     }
 
-    mutating func sourceNode(_ syntax: SyntaxNode, kind: FlowNodeKind, label: String) throws -> FlowNode {
+    mutating func sourceNode(
+        _ syntax: SyntaxNode,
+        kind: FlowNodeKind,
+        label: String,
+        ranges: [SourceRange]? = nil
+    ) throws -> FlowNode {
         let node = FlowNode(
             id: StableID(namespace: "flow", components: [entity.id.rawValue, syntax.id.rawValue, kind.rawValue]),
             kind: kind,
             label: label,
-            sourceRanges: [syntax.range],
+            sourceRanges: ranges ?? [syntax.range],
             syntaxIDs: [syntax.id],
             sourceOrder: nextOrder()
         )

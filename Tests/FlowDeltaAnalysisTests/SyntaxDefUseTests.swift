@@ -492,6 +492,88 @@ final class SyntaxDefUseTests: XCTestCase {
     }
 }
 
+extension SyntaxDefUseTests {
+    func testPythonConditionalHeadersAndContinuationsReadIncomingValues() throws {
+        let edges = try dataEdges(path: "headers.py", language: .python, text: """
+        def read(flag, other):
+            a = 7
+            b = 8
+            c = 9
+            d = 10
+            if (a := 1) if flag else a:
+                handle(a)
+            elif other:
+                miss()
+            elif (b := 1) if flag else b:
+                handle(b)
+            else:
+                miss()
+            while (c := 1) if flag else c:
+                handle(c)
+                break
+            return (d := 1) \\
+                if flag else d
+        """)
+        XCTAssertTrue(edges.contains { $0.matches("a", "a = 7", "if (a :=") })
+        XCTAssertTrue(edges.contains { $0.matches("b", "b = 8", "elif (b :=") })
+        XCTAssertTrue(edges.contains { $0.matches("c", "c = 9", "loop while (c :=") })
+        XCTAssertTrue(edges.contains { $0.matches("d", "d = 10", "return") })
+        XCTAssertTrue(edges.contains { $0.matches("b", "elif (b :=", "handle(b)") })
+    }
+
+    func testPythonExceptionGroupAliasesStayInsideTheirOwnHandlers() throws {
+        let edges = try dataEdges(path: "groups.py", language: .python, text: """
+        def caught():
+            try:
+                raise get_group()
+            except* ValueError as errors:
+                marker = 1
+                try:
+                    visit(errors)
+                finally:
+                    finish()
+                print(errors)
+            except* TypeError as types:
+                print(types, marker)
+                outside(errors)
+            outside(errors, types)
+        """)
+        XCTAssertTrue(edges.contains { $0.matches("errors", "except* ValueError", "visit(errors)") })
+        XCTAssertTrue(edges.contains { $0.matches("errors", "except* ValueError", "print(errors)") })
+        XCTAssertTrue(edges.contains { $0.matches("types", "except* TypeError", "print(types") })
+        XCTAssertTrue(edges.contains { $0.matches("marker", "marker = 1", "print(types") })
+        XCTAssertFalse(edges.contains { ["errors", "types"].contains($0.symbol) && $0.use.hasPrefix("outside(") })
+    }
+
+    func testPythonPatternsAndComprehensionTargetsReadTheirOperands() throws {
+        let edges = try dataEdges(path: "targets.py", language: .python, text: """
+        def read(seed, pairs, table, value):
+            k = seed
+            mod = seed
+            Group = seed
+            Color = seed
+            RED = seed
+            result = [v for d in table for v, d[k] in pairs]
+            match value:
+                case mod.Group(v):
+                    use(v)
+                case {Color.RED: v}:
+                    use(v)
+                case Group(v):
+                    use(v)
+            return result
+        """)
+        XCTAssertTrue(edges.contains { $0.matches("k", "k = seed", "result =") })
+        XCTAssertTrue(edges.contains { $0.matches("table", "Entry", "result =") })
+        XCTAssertTrue(edges.contains { $0.matches("pairs", "Entry", "result =") })
+        XCTAssertFalse(edges.contains { ["d", "v"].contains($0.symbol) && $0.use.hasPrefix("result =") })
+        XCTAssertTrue(edges.contains { $0.matches("mod", "mod =", "case mod.Group") })
+        XCTAssertTrue(edges.contains { $0.matches("Color", "Color =", "case {Color.RED") })
+        XCTAssertTrue(edges.contains { $0.matches("Group", "Group =", "case Group") })
+        XCTAssertFalse(edges.contains { $0.matches("Group", "Group =", "case mod.Group") || $0.symbol == "RED" })
+    }
+}
+
 private extension SyntaxDefUseTests {
     struct Edge {
         let symbol: String

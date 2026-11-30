@@ -213,7 +213,8 @@ final class FlowDeltaAnalyzerTests: XCTestCase {
                     result += value
                 }
             }
-            return result
+            let offset = 1
+            return result + offset
         }
 
         func removed(_ values: [Int]) -> Int {
@@ -229,7 +230,8 @@ final class FlowDeltaAnalyzerTests: XCTestCase {
                     result += value
                 }
             }
-            return result
+            let offset = 2
+            return result + offset
         }
 
         func added() {

@@ -7,43 +7,59 @@ import OSLog
 /// Shows the selected triage row in the current review mode and keeps the slice, graphs and source in step.
 extension FlowDeltaReviewView {
     func show(row: ReviewRow) {
+        let sameFunction = row.function.map {
+            currentFunction?.id == $0.id && currentFunction?.entityChange.entityID == $0.entityChange.entityID
+        } ?? false
+        let selection = sameFunction && presentation == .delta ? graphView.selectedStableID : nil
+        if !sameFunction {
+            armedSliceDirection = nil
+        }
         currentFile = row.file
         currentFunction = row.function.map { FlowNoiseFilter.apply(noisePolicy, to: $0).function }
         guard let function = currentFunction else {
             functionLabel.stringValue = (row.change.new ?? row.change.old)?.qualifiedName ?? "Entity"
             displayPlaceholder("No callable flow graph")
             currentProjection = nil
+            callNodesByID = [:]
             sourceView.display(row.file.comparison.new ?? row.file.comparison.old, title: "Source")
+            updateSliceFocus()
             return
         }
         let classifications = function.classifications.map(\.reviewLabel).joined(separator: ", ")
         functionLabel.stringValue = function.displayName
             + (classifications.isEmpty ? "" : " — \(classifications)")
         renderCurrentMode(animated: currentProjection != nil && !ReviewViewComponents.prefersReducedMotion)
-        sourceView.display(row.file.comparison.new ?? row.file.comparison.old, title: "Target source")
-        sliceButton.state = .off
-        updateSliceFocus()
+        if let selection, graphView.containsNode(withStableID: selection) {
+            withoutReportingChanges {
+                graphView.selectNode(withStableID: selection)
+                flowGraphView(graphView, didSelectNodeWithStableID: selection)
+            }
+        }
     }
 
     @objc func reviewModeChanged(_ sender: NSSegmentedControl) {
-        renderCurrentMode(animated: false)
+        withoutReportingChanges { renderCurrentMode(animated: false) }
         reportUserPreference(.presentation(presentation))
     }
 
     @objc func toggleSlice(_ sender: NSButton) {
-        updateSliceFocus()
+        guard canSlice else {
+            updateSliceFocus()
+            return
+        }
+        applySlice(sender.state == .on ? preferredSliceDirection : nil)
         reportUserPreference(.slice(armedSliceDirection))
     }
 
     @objc func sliceDirectionChanged(_ sender: NSSegmentedControl) {
-        updateSliceFocus()
+        guard canSlice, armedSliceDirection != nil else { return }
+        applySlice(preferredSliceDirection)
         reportUserPreference(.slice(armedSliceDirection))
     }
 
     /// The node a slice is drawn from: the selected node of the delta graph while Slice is on, otherwise nil.
     var sliceOrigin: StableID? {
-        guard modeControl.selectedSegment == FlowReviewPresentation.delta.rawValue,
-              sliceButton.state == .on,
+        guard canSlice, walkthroughIndex == nil, armedSliceDirection != nil,
               currentProjection != nil,
               let selectedID = graphView.selectedStableID,
               graphView.containsNode(withStableID: selectedID)
@@ -52,12 +68,15 @@ extension FlowDeltaReviewView {
     }
 
     func updateSliceFocus() {
-        guard let id = sliceOrigin, let currentProjection else {
+        sliceButton.isEnabled = canSlice
+        sliceDirectionControl.isEnabled = canSlice
+        sliceButton.state = canSlice && armedSliceDirection != nil ? .on : .off
+        guard let id = sliceOrigin, let currentProjection, let armedSliceDirection else {
             graphView.emphasizeNodes(withStableIDs: currentWalkthroughEmphasis)
             comparisonGraphView.emphasizeNodes(withStableIDs: nil)
             return
         }
-        let slice = sliceDirectionControl.selectedSegment == 1
+        let slice = armedSliceDirection == .backward
             ? currentProjection.backwardSlice(from: id)
             : currentProjection.forwardSlice(from: id)
         graphView.emphasizeNodes(withStableIDs: Set(slice.map(\.rawValue)))
@@ -67,14 +86,12 @@ extension FlowDeltaReviewView {
         if presentation != .delta {
             endWalkthroughSilently()
         }
-        guard let function = currentFunction else { return }
+        guard let function = currentFunction else {
+            updateSliceFocus()
+            return
+        }
         let transferFocus = presentation != .beforeAfter && window?.firstResponder === comparisonGraphView
         callNodesByID = [:]
-        sliceButton.isEnabled = modeControl.selectedSegment == 0
-        sliceDirectionControl.isEnabled = modeControl.selectedSegment == 0
-        if modeControl.selectedSegment != 0 {
-            sliceButton.state = .off
-        }
         graphView.emphasizeNodes(withStableIDs: nil)
         comparisonGraphView.emphasizeNodes(withStableIDs: nil)
         switch modeControl.selectedSegment {
@@ -260,7 +277,7 @@ extension FlowDeltaReviewView {
         currentProjection = nil
         callNodesByID = [:]
         functionLabel.stringValue = ""
-        sliceButton.state = .off
+        armedSliceDirection = nil
         displayPlaceholder("No changes in this revision")
         sourceView.display(nil, title: "Source")
         updateSliceFocus()

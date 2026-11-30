@@ -11,7 +11,9 @@ public protocol FlowDeltaReviewViewDelegate: AnyObject {
         cause: FlowReviewChangeCause
     )
 
-    /// Called for an explicit control, keyboard or menu choice, even when it changes no visible state.
+    /// Called for an explicit preference choice, after any state callback for the action.
+    /// The choice is reported even when it changes no visible state. To support subclass overrides, implement
+    /// this requirement on the class that declares conformance to the delegate protocol.
     func flowDeltaReviewView(_ view: FlowDeltaReviewView, didChoose preference: FlowReviewPreferenceChange)
 
     /// Items appended, after a separator, to the context menu of the graph node with `stableID`. Items that already

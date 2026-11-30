@@ -3,6 +3,63 @@ import FlowDeltaCore
 import XCTest
 
 final class HeuristicConcernGrouperTests: XCTestCase {
+    func testGoAndSwiftTypeReferencesJoinChanges() throws {
+        let fixtures: [(String, SourceLanguage, String, String)] = [
+            ("config.go", .go, """
+            package p
+            type Config struct { Timeout int }
+            func configure() int { use(Config{Timeout: 5}); return 1 }
+            """, "Timeout int"),
+            ("price.swift", .swift, """
+            struct Price { let amount: Int }
+            func cost() -> Int { let price: Price = get(); use(price); return 1 }
+            """, "amount: Int")
+        ]
+        for (path, language, old, field) in fixtures {
+            let new = old.replacingOccurrences(of: field, with: field + "64")
+                .replacingOccurrences(of: "return 1", with: "return 2")
+            let report = try analyze(path: path, language: language, old: old, new: new)
+            let concern = try XCTUnwrap(report.concerns?.first)
+            XCTAssertEqual(report.concerns?.count, 1, path)
+            XCTAssertEqual(concern.memberIDs.count, 2, path)
+            XCTAssertEqual(concern.links.map(\.reason), [.reference], path)
+        }
+    }
+
+    func testTypeScriptLocalTypeBindingsDoNotLinkAnExternalTypeOfTheSameName() throws {
+        let fixtures: [(String, String, String)] = [
+            ("Item", "function render<Item>(value: Item)", "const copy = value as Item;"),
+            ("KeyName", "function render<Shape>()", "type Local = { [KeyName in keyof Shape]: KeyName };"),
+            (
+                "Element",
+                "function render<Shape>()",
+                "type Local = Shape extends Array<infer Element> ? Element : never;"
+            )
+        ]
+        for (type, declaration, body) in fixtures {
+            let old = "interface \(type) { amount: number }\n\(declaration) { \(body) return 1; }"
+            let new = old.replacingOccurrences(of: "amount: number", with: "amount: string")
+                .replacingOccurrences(of: "return 1", with: "return 2")
+            let report = try analyze(path: "scope.ts", language: .typescript, old: old, new: new)
+            XCTAssertEqual(report.concerns?.count, 2, type)
+            XCTAssertTrue(report.isTangled, type)
+            XCTAssertEqual(HeuristicConcernGrouper().concerns(for: report), report.concerns, type)
+        }
+
+        let old = """
+        interface Element { amount: number }
+        function render<Shape>() {
+            type Local = Shape extends Array<infer Element> ? Element : Element;
+            return 1;
+        }
+        """
+        let new = old.replacingOccurrences(of: "amount: number", with: "amount: string")
+            .replacingOccurrences(of: "return 1", with: "return 2")
+        let report = try analyze(path: "scope.ts", language: .typescript, old: old, new: new)
+        XCTAssertEqual(report.concerns?.count, 1, "The false branch reads the external type")
+        XCTAssertEqual(report.concerns?.first?.links.map(\.reason), [.reference])
+    }
+
     func testExecutableInterpolationsLinkConcernsAcrossLanguages() throws {
         let fixtures: [(String, SourceLanguage, String)] = [
             ("template.js", .javascript, "const LIMIT = 1;\nfunction show() { return `old:${LIMIT}`; }"),

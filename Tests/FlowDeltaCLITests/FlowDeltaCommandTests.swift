@@ -114,7 +114,7 @@ final class FlowDeltaCommandTests: XCTestCase {
         XCTAssertTrue(document.walkthrough.contains { $0.narration.contains("a(b); (c)") })
         let reorder = document.walkthrough.filter { $0.functionName.hasPrefix("order") }
         XCTAssertEqual(reorder.map(\.kind), [.controlFlow])
-        XCTAssertEqual(reorder.first?.narration, "Reorders `second();` and `first()`.")
+        XCTAssertEqual(reorder.first?.narration, "Reorders `first()`.")
         XCTAssertEqual(try unrelated.git("rev-parse", "HEAD"), unrelatedHead)
         XCTAssertEqual(try unrelated.git("ls-files", "--stage"), unrelatedIndex)
     }

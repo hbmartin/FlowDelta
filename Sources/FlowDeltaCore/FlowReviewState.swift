@@ -49,7 +49,7 @@ public struct FlowReviewState: Hashable, Codable, Sendable {
     }
 }
 
-/// Who changed a review's state. Hosts persist preferences only for changes the user made.
+/// Who changed the visible review state. The review delegate reports explicit preferences separately.
 public enum FlowReviewChangeCause: Sendable {
     /// The reviewer used a control, the triage list or the graph.
     case user

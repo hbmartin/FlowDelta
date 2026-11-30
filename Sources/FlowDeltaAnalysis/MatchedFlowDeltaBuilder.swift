@@ -1,4 +1,5 @@
 import FlowDeltaCore
+import FlowDeltaParse
 import Foundation
 import OSLog
 
@@ -15,12 +16,15 @@ public struct MatchedFlowDeltaBuilder: Sendable {
         oldDataGraph: DataFlowGraph? = nil,
         newDataGraph: DataFlowGraph? = nil
     ) -> FunctionFlowDelta {
-        let pairs = nodePairs(oldGraph: oldGraph, newGraph: newGraph, editScript: editScript)
+        let noise = FlowNoiseClassifier(entityChange: entityChange)
+        let pairs = nodePairs(
+            oldGraph: oldGraph, newGraph: newGraph, editScript: editScript, change: entityChange, noise: noise
+        )
         var nodeDeltas = buildNodeDeltas(
             pairs: pairs,
             oldGraph: oldGraph,
             newGraph: newGraph,
-            noise: FlowNoiseClassifier(entityChange: entityChange)
+            noise: noise
         )
         let edgeDeltas = buildEdgeDeltas(
             pairs: pairs,
@@ -66,13 +70,22 @@ public struct MatchedFlowDeltaBuilder: Sendable {
     private func nodePairs(
         oldGraph: ControlFlowGraph?,
         newGraph: ControlFlowGraph?,
-        editScript: EditScript?
+        editScript: EditScript?,
+        change: EntityChange,
+        noise: FlowNoiseClassifier
     ) -> [NodePair] {
         guard let oldGraph, let newGraph else { return [] }
         let oldByID = Dictionary(uniqueKeysWithValues: oldGraph.nodes.map { ($0.id, $0) })
         let newByID = Dictionary(uniqueKeysWithValues: newGraph.nodes.map { ($0.id, $0) })
-        var oldToNew: [StableID: StableID] = [:]
-        var usedNew: Set<StableID> = []
+        let syntaxMap = Dictionary(uniqueKeysWithValues: (editScript?.mappings ?? []).map { ($0.oldID, $0) })
+        let reordered = reorderedStatementPairs(
+            oldGraph: oldGraph, newGraph: newGraph, change: change, noise: noise, syntaxMap: syntaxMap
+        )
+        var oldToNew = Dictionary(uniqueKeysWithValues: reordered.map { ($0.0.id, $0.1.id) })
+        var usedNew = Set(oldToNew.values)
+        var pairConfidence = Dictionary(uniqueKeysWithValues: reordered.map {
+            ($0.0.id, MatchConfidence(tier: .structuralHash, score: 1))
+        })
 
         func install(_ oldID: StableID, _ newID: StableID) {
             guard oldToNew[oldID] == nil, usedNew.insert(newID).inserted else { return }
@@ -90,7 +103,6 @@ public struct MatchedFlowDeltaBuilder: Sendable {
             install(old.id, old.id)
         }
 
-        let syntaxMap = Dictionary(uniqueKeysWithValues: (editScript?.mappings ?? []).map { ($0.oldID, $0) })
         var candidates: [(FlowNode, FlowNode, Int, Double)] = []
         for old in oldGraph.nodes where oldToNew[old.id] == nil {
             let projected = old.syntaxIDs.compactMap { syntaxMap[$0] }
@@ -115,7 +127,6 @@ public struct MatchedFlowDeltaBuilder: Sendable {
             return ($0.0.sourceOrder, $0.1.sourceOrder, $0.0.id, $0.1.id)
                 < ($1.0.sourceOrder, $1.1.sourceOrder, $1.0.id, $1.1.id)
         }
-        var pairConfidence: [StableID: MatchConfidence] = [:]
         for (old, new, _, score) in candidates where oldToNew[old.id] == nil && !usedNew.contains(new.id) {
             install(old.id, new.id)
             pairConfidence[old.id] = MatchConfidence(tier: .gumTree, score: score)
@@ -138,6 +149,60 @@ public struct MatchedFlowDeltaBuilder: Sendable {
                 ?? MatchConfidence(tier: .exactName, score: oldID == newID ? 1 : 0.95)
             return NodePair(old: old, new: new, confidence: confidence)
         }.sorted { ($0.old.sourceOrder, $0.new.sourceOrder) < ($1.old.sourceOrder, $1.new.sourceOrder) }
+    }
+
+    private struct StatementIdentity: Hashable {
+        let list: StableID
+        let syntax: FlowNoiseClassifier.NodeSyntax
+    }
+
+    /// A positional syntax ID can survive on the wrong statement after a move. Prefer uniquely identified
+    /// statements in a corresponding list when their own order proves that the list was rearranged.
+    private func reorderedStatementPairs(
+        oldGraph: ControlFlowGraph,
+        newGraph: ControlFlowGraph,
+        change: EntityChange,
+        noise: FlowNoiseClassifier,
+        syntaxMap: [StableID: SyntaxMapping]
+    ) -> [(FlowNode, FlowNode)] {
+        guard let old = change.old, let new = change.new, let language = SourceLanguage(path: new.path) else {
+            return []
+        }
+        let lists = LanguageProfile.profile(for: language).statementContainers
+        func statements(
+            in root: SyntaxNode, graph: ControlFlowGraph, onTarget: Bool
+        ) -> [StatementIdentity: [FlowNode]] {
+            var parentByStatement: [StableID: StableID] = [:]
+            for list in root.descendants where lists.contains(list.kind) {
+                guard let id = onTarget ? list.id : syntaxMap[list.id]?.newID else { continue }
+                for child in list.children {
+                    parentByStatement[child.id] = id
+                }
+            }
+            return Dictionary(grouping: graph.nodes.compactMap { node -> (StatementIdentity, FlowNode)? in
+                guard node.syntaxIDs.count == 1, let syntax = node.syntaxIDs.first,
+                      let list = parentByStatement[syntax], let identity = noise.statementIdentity(
+                          of: node,
+                          onTarget: onTarget
+                      )
+                else { return nil }
+                return (StatementIdentity(list: list, syntax: identity), node)
+            }, by: \.0).mapValues { $0.map(\.1) }
+        }
+        let before = statements(in: old.body, graph: oldGraph, onTarget: false)
+        let after = statements(in: new.body, graph: newGraph, onTarget: true)
+        let pairs = before.compactMap { key, matches -> (StableID, FlowNode, FlowNode)? in
+            guard matches.count == 1, let old = matches.first, let peers = after[key],
+                  peers.count == 1, let new = peers.first
+            else { return nil }
+            return (key.list, old, new)
+        }
+        return Dictionary(grouping: pairs, by: \.0).values.flatMap { list -> [(FlowNode, FlowNode)] in
+            let sorted = list.sorted { $0.1.sourceOrder < $1.1.sourceOrder }
+            let newOrder = sorted.map(\.2.sourceOrder)
+            guard newOrder != newOrder.sorted() else { return [] }
+            return sorted.map { ($0.1, $0.2) }
+        }
     }
 
     private func buildNodeDeltas(
@@ -350,7 +415,7 @@ public struct MatchedFlowDeltaBuilder: Sendable {
                 ?? edge.old.flatMap { indexByOld[$0.definition] }
             guard let targetIndex, let triggerIndex, targetIndex != triggerIndex else { continue }
             let trigger = nodes[triggerIndex]
-            guard edge.state != .retained || trigger.state == .modified else { continue }
+            guard edge.state != .retained || (trigger.state == .modified && trigger.noise == nil) else { continue }
             let target = nodes[targetIndex]
             guard target.state == .retained || target.state == .affected,
                   target.new?.isSynthetic != true,

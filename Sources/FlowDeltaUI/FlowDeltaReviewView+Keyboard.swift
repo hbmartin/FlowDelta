@@ -14,14 +14,12 @@ extension FlowDeltaReviewView {
             window?.makeFirstResponder(sourceView.textView)
             reportStateChange(.user)
         case .toggleSlice:
-            guard view === graphView, presentation == .delta, view.selectedStableID != nil else { return false }
-            sliceButton.state = sliceButton.state == .on ? .off : .on
-            updateSliceFocus()
+            guard view === graphView, canSlice, view.selectedStableID != nil else { return false }
+            applySlice(armedSliceDirection == nil ? preferredSliceDirection : nil)
             reportUserPreference(.slice(armedSliceDirection))
         case .cancel:
-            guard sliceDirection != nil else { return false }
-            sliceButton.state = .off
-            updateSliceFocus()
+            guard canSlice, armedSliceDirection != nil else { return false }
+            applySlice(nil)
             reportUserPreference(.slice(nil))
         }
         return true

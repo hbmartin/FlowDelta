@@ -57,7 +57,7 @@ public struct LanguageProfile: Hashable, Sendable {
             LanguageProfile(
                 language: .python,
                 statementContainers: ["module", "block"],
-                conditionKinds: ["if_statement", "conditional_expression"],
+                conditionKinds: ["if_statement", "elif_clause", "conditional_expression"],
                 loopKinds: ["for_statement", "while_statement"],
                 switchKinds: ["match_statement"],
                 returnKinds: ["return_statement"],
@@ -65,7 +65,7 @@ public struct LanguageProfile: Hashable, Sendable {
                 breakKinds: ["break_statement"],
                 continueKinds: ["continue_statement"],
                 tryKinds: ["try_statement"],
-                catchKinds: ["except_clause"],
+                catchKinds: ["except_clause", "except_group_clause"],
                 finallyKinds: ["finally_clause"],
                 callKinds: ["call"],
                 identifierKinds: ["identifier"]
@@ -92,6 +92,28 @@ public struct LanguageProfile: Hashable, Sendable {
 }
 
 package extension SyntaxNode {
+    /// Direct header segments, split where a body interrupts the header (as in JavaScript's do/while).
+    func flowLoopHeader(in profile: LanguageProfile) -> [[SyntaxNode]] {
+        var segments: [[SyntaxNode]] = []
+        var segment: [SyntaxNode] = []
+        for child in children {
+            if child.fieldName == "body" || child.fieldName == "alternative" || child.kind == "else_clause"
+                || profile.statementContainers.contains(child.kind)
+            {
+                if !segment.isEmpty {
+                    segments.append(segment)
+                }
+                segment = []
+            } else if !profile.noise.commentKinds.contains(child.kind) {
+                segment.append(child)
+            }
+        }
+        if !segment.isEmpty {
+            segments.append(segment)
+        }
+        return segments
+    }
+
     /// The dispatch syntax of a generic switch or match case, up to its direct colon.
     var flowCaseHeader: ArraySlice<SyntaxNode>? {
         flowCaseDelimiter.map { children[..<$0] }

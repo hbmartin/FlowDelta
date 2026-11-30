@@ -1,11 +1,117 @@
 import AppKit
 import FlowDeltaCore
-import FlowDeltaUI
+@testable import FlowDeltaUI
 import XCTest
 
 /// The review's reported state names what is on screen: the source of a call, the slice and the selection.
 @MainActor
 final class FlowDeltaReviewStateTests: XCTestCase {
+    func testReentrantPreferenceCallbackPreservesTheUsersStateAndCause() throws {
+        let view = FlowDeltaReviewView()
+        let recorder = ReviewStateRecorder()
+        view.delegate = recorder
+        try view.display(makeShippingReport())
+        recorder.events = []
+        recorder.onPreference = { view, _ in view.setNoise(.hideCosmetic) }
+
+        view.modeControl.selectedSegment = FlowReviewPresentation.calls.rawValue
+        view.reviewModeChanged(view.modeControl)
+
+        let host = view.state
+        var user = host
+        user.noise = .showAll
+        XCTAssertEqual(recorder.events, [
+            .state(user, .user), .preference(.presentation(.calls)), .state(host, .host)
+        ])
+        XCTAssertEqual(host.noise, .hideCosmetic)
+    }
+
+    func testRegroupingAndNoisePreserveAnActiveSlice() throws {
+        let view = FlowDeltaReviewView()
+        let recorder = ReviewStateRecorder()
+        view.delegate = recorder
+        try view.display(makeShippingReport())
+        let node = try XCTUnwrap(view.sourceBackedNodeStableIDs.first)
+        view.selectGraphNode(withStableID: node)
+        view.setSlice(.backward)
+        recorder.events = []
+
+        view.groupCheckbox.performClick(nil)
+        let grouped = view.state
+        XCTAssertEqual(grouped.selectedNodeStableID, node)
+        XCTAssertEqual(grouped.slice, .backward)
+        XCTAssertEqual(recorder.events, [.state(grouped, .user), .preference(.groupByConcern(true))])
+
+        recorder.events = []
+        try view.noisePopUp.selectItem(at: XCTUnwrap(FlowNoisePolicy.allCases.firstIndex(of: .hideCosmetic)))
+        view.noisePopUpChanged(view.noisePopUp)
+        XCTAssertEqual(view.state.selectedNodeStableID, node)
+        XCTAssertEqual(view.state.slice, .backward)
+        XCTAssertEqual(recorder.events, [.state(view.state, .user), .preference(.noise(.hideCosmetic))])
+    }
+
+    func testArmedSliceSurvivesPresentationChangesAndCanBeClearedWithoutSelection() throws {
+        let view = FlowDeltaReviewView()
+        let recorder = ReviewStateRecorder()
+        view.delegate = recorder
+        try view.display(makeShippingReport())
+
+        view.sliceDirectionControl.selectedSegment = FlowSliceDirection.backward.rawValue
+        view.sliceDirectionChanged(view.sliceDirectionControl)
+        XCTAssertEqual(recorder.preferences, [])
+        view.sliceButton.performClick(nil)
+        XCTAssertEqual(recorder.preferences, [.slice(.backward)])
+        for presentation: FlowReviewPresentation in [.calls, .beforeAfter] {
+            view.setPresentation(presentation)
+            XCTAssertFalse(view.sliceButton.isEnabled)
+            XCTAssertFalse(view.sliceDirectionControl.isEnabled)
+            XCTAssertEqual(view.sliceButton.state, .off)
+            XCTAssertNil(view.state.slice)
+            view.toggleSlice(view.sliceButton)
+        }
+        view.setPresentation(.delta)
+        XCTAssertEqual(view.sliceButton.state, .on)
+        XCTAssertEqual(view.preferredSliceDirection, .backward)
+        XCTAssertNil(view.state.selectedNodeStableID)
+        XCTAssertTrue(view.flowGraphView(view.graphView, perform: .cancel))
+        XCTAssertEqual(view.sliceButton.state, .off)
+
+        view.sliceButton.performClick(nil)
+        let node = try XCTUnwrap(view.sourceBackedNodeStableIDs.first)
+        let menu = try XCTUnwrap(view.contextMenu(forNodeWithStableID: node))
+        let clear = try XCTUnwrap(menu.items.first { $0.title == "Clear Slice" })
+        XCTAssertNil(view.state.selectedNodeStableID)
+        view.performNodeCommand(clear)
+        XCTAssertEqual(recorder.preferences, [.slice(.backward), .slice(nil), .slice(.backward), .slice(nil)])
+    }
+
+    func testNonCallableRowsClearSliceAndDeltaAcceptsCurrentSourceNodeIDs() throws {
+        let view = FlowDeltaReviewView()
+        let recorder = ReviewStateRecorder()
+        view.delegate = recorder
+        try view.display(makeShippingReport())
+        let projection = try XCTUnwrap(view.currentProjection)
+        let node = try XCTUnwrap(projection.nodeDeltas.values.first {
+            $0.state == .modified && $0.old != nil && $0.new != nil
+        })
+        for side in [node.old, node.new] {
+            let original = try XCTUnwrap(side)
+            view.selectGraphNode(withStableID: original.id.rawValue)
+            XCTAssertEqual(view.state.selectedNodeStableID, node.id.rawValue)
+        }
+        view.setSlice(.forward)
+        let nonCallable = try XCTUnwrap(view.nonCallableTriageRows.first)
+        view.selectTriageRow(nonCallable)
+        for presentation in FlowReviewPresentation.allCases {
+            view.setPresentation(presentation)
+            XCTAssertFalse(view.sliceButton.isEnabled)
+            XCTAssertEqual(view.sliceButton.state, .off)
+            view.toggleSlice(view.sliceButton)
+            XCTAssertNil(view.state.slice)
+        }
+        XCTAssertEqual(recorder.preferences, [])
+    }
+
     func testExplicitSliceChoicesReportIntentWithoutASelectedNode() throws {
         let view = FlowDeltaReviewView(frame: CGRect(x: 0, y: 0, width: 1280, height: 820))
         let recorder = ReviewStateRecorder()

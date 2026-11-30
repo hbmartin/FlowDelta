@@ -61,22 +61,22 @@ extension FlowDeltaReviewView {
 
     @objc func noisePopUpChanged(_ sender: NSPopUpButton) {
         guard FlowNoisePolicy.allCases.indices.contains(sender.indexOfSelectedItem) else { return }
-        applyNoise(FlowNoisePolicy.allCases[sender.indexOfSelectedItem])
+        withoutReportingChanges { applyNoise(FlowNoisePolicy.allCases[sender.indexOfSelectedItem]) }
         reportUserPreference(.noise(noisePolicy))
     }
 
     @objc func showHiddenNoise(_: NSButton) {
-        applyNoise(.showAll)
+        withoutReportingChanges { applyNoise(.showAll) }
         reportUserPreference(.noise(noisePolicy))
     }
 
     @objc func groupCheckboxChanged(_ sender: NSButton) {
-        applyGrouping(sender.state == .on)
+        withoutReportingChanges { applyGrouping(sender.state == .on) }
         reportUserPreference(.groupByConcern(groupsByConcernEnabled))
     }
 
     @objc func groupFromBanner(_: NSButton) {
-        applyGrouping(true)
+        withoutReportingChanges { applyGrouping(true) }
         reportUserPreference(.groupByConcern(groupsByConcernEnabled))
     }
 
@@ -119,10 +119,13 @@ extension FlowDeltaReviewView {
         endWalkthroughSilently()
         let selectedID = rows.indices.contains(tableView.selectedRow) ? rows[tableView.selectedRow].entity?.change
             .entityID : nil
+        isRegroupingTriage = true
+        defer { isRegroupingTriage = false }
         rebuildTriageRows()
         if let row = rows.firstIndex(where: { $0.entity?.change.entityID == selectedID && selectedID != nil }) {
             tableView.selectRowIndexes([row], byExtendingSelection: false)
             tableView.scrollRowToVisible(row)
+            rows[row].entity.map(show(row:))
         }
         updateReviewControls()
     }
@@ -210,7 +213,6 @@ extension FlowDeltaReviewView {
         if presentation != .delta {
             modeControl.selectedSegment = FlowReviewPresentation.delta.rawValue
         }
-        sliceButton.state = .off
         if !step.matches(currentFunction),
            let row = rows.firstIndex(where: { step.matches($0.entity?.function) })
         {

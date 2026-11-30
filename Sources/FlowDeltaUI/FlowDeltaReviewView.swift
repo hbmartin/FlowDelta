@@ -47,10 +47,12 @@ public final class FlowDeltaReviewView: NSView, NSTableViewDataSource, NSTableVi
     let walkthroughDoneButton = NSButton(title: "Done", target: nil, action: nil)
     let layoutEngine = DominatorAnchoredLayout()
     var rows: [TriageRow] = []
+    var isRegroupingTriage = false
     var noisePolicy: FlowNoisePolicy = .showAll
     var groupsByConcernEnabled = false
     var walkthroughSteps: [FlowWalkthroughStep] = []
     var walkthroughIndex: Int?
+    var armedSliceDirection: FlowSliceDirection?
     var currentReport: RevisionFlowDeltaReport?
     var currentFunction: FunctionFlowDelta?
     var currentProjection: FunctionDeltaProjection?
@@ -85,6 +87,8 @@ public final class FlowDeltaReviewView: NSView, NSTableViewDataSource, NSTableVi
     }
 
     private func show(_ report: RevisionFlowDeltaReport) {
+        armedSliceDirection = nil
+        graphView.selectNode(withStableID: nil)
         currentReport = report
         endWalkthroughSilently()
         revisionLabel.stringValue = "\(ReviewViewComponents.short(report.base.value)) → \(ReviewViewComponents.short(report.target.value))"
@@ -181,13 +185,19 @@ public final class FlowDeltaReviewView: NSView, NSTableViewDataSource, NSTableVi
             if graphView.containsNode(withStableID: stableID) {
                 graphView.selectNode(withStableID: stableID)
                 flowGraphView(graphView, didSelectNodeWithStableID: stableID)
+            } else if presentation == .delta,
+                      let projectedID = currentProjection?.deltaID(forSourceID: StableID(rawValue: stableID)),
+                      graphView.containsNode(withStableID: projectedID.rawValue)
+            {
+                graphView.selectNode(withStableID: projectedID.rawValue)
+                flowGraphView(graphView, didSelectNodeWithStableID: projectedID.rawValue)
             } else if comparisonGraphIsVisible, comparisonGraphView.containsNode(withStableID: stableID) {
                 comparisonGraphView.selectNode(withStableID: stableID)
                 flowGraphView(comparisonGraphView, didSelectNodeWithStableID: stableID)
             } else {
                 graphView.selectNode(withStableID: nil)
                 comparisonGraphView.selectNode(withStableID: nil)
-                sliceButton.state = .off
+                armedSliceDirection = nil
                 updateSliceFocus()
             }
         }
@@ -212,8 +222,7 @@ public final class FlowDeltaReviewView: NSView, NSTableViewDataSource, NSTableVi
     private func setSliceDirection(_ direction: FlowSliceDirection, enabled: Bool) {
         performHostChange {
             sliceDirectionControl.selectedSegment = direction.rawValue
-            sliceButton.state = enabled && presentation == .delta ? .on : .off
-            updateSliceFocus()
+            applySlice(enabled ? direction : nil)
         }
     }
 
@@ -260,6 +269,7 @@ public final class FlowDeltaReviewView: NSView, NSTableViewDataSource, NSTableVi
     }
 
     public func tableViewSelectionDidChange(_ notification: Notification) {
+        guard !isRegroupingTriage else { return }
         let row = tableView.selectedRow
         guard rows.indices.contains(row), let entry = rows[row].entity else { return }
         endWalkthroughIfOutsideStep(entry)

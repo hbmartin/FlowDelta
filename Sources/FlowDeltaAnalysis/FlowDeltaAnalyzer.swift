@@ -106,7 +106,10 @@ public struct FlowDeltaAnalyzer: Sendable {
             callGraph: callGraphBuilder.build(from: triage.changes),
             diagnostics: reportDiagnostics
         )
-        let grouped = report.with(concerns: HeuristicConcernGrouper().concerns(for: report))
+        let grouped = report.with(concerns: HeuristicConcernGrouper().concerns(
+            for: report,
+            targetRoots: newAnalyses.mapValues(\.tree.root)
+        ))
         Self.logger.notice(
             "Analyzed revision delta: \(grouped.files.count) files, \(grouped.entityChanges.count) entities, \(grouped.functionDeltas.count) functions, \(grouped.concerns?.count ?? 0) concerns"
         )
