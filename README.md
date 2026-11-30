@@ -55,7 +55,7 @@ Set `delegate` to a `FlowDeltaReviewViewDelegate` to observe rendered state thro
 
 The review view draws Snow Leopard chrome in fixed light colors, so it adopts the Aqua appearance even inside a Dark Mode window. A host that sets `appearance` itself replaces this.
 
-Node context menus offer Show Source, Forward or Backward Slice from Here and Clear Slice (delta presentation only), Copy Label and Copy Location, and Review Function for call nodes. In the focused graph, the arrow keys, Home and End move between nodes, Return shows the selected node's source, Space toggles its slice, and Escape clears the slice. Tab moves from the triage list to the graph and then the source.
+Node context menus offer Show Source, Forward or Backward Slice from Here and Clear Slice (delta presentation only), Copy Label and Copy Location, and Review Function for call nodes. An armed slice pauses during a walkthrough. Choosing Forward or Backward Slice from Here ends the walkthrough and draws the slice immediately. In the focused graph, the arrow keys, Home and End move between nodes, Return shows the selected node's source, Space toggles its slice, and Escape clears the slice. Tab moves from the triage list to the graph and then the source.
 
 Accessibility identifiers:
 

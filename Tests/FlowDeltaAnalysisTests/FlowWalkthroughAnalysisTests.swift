@@ -89,6 +89,52 @@ final class FlowWalkthroughAnalysisTests: XCTestCase {
         }
     }
 
+    func testLoopLabelsPreserveKeywordsAndOnlyTheExecutableDelimiters() throws {
+        let fixtures: [(String, SourceLanguage, String, (String, String, String, String))] = [
+            (
+                "loops.py",
+                .python,
+                "def run(items):\n    for v in items:\n        use(v)\n",
+                ("v in items", "v in sorted(items)", "loop for v in items", "loop for v in sorted(items)")
+            ),
+            (
+                "loops.py",
+                .python,
+                "def run(x):\n    while x:\n        x = step(x)\n",
+                ("while x:", "while x > 0:", "loop while x", "loop while x > 0")
+            ),
+            (
+                "loops.js",
+                .javascript,
+                "function run(x) { do { work(x); } while (x); }",
+                ("while (x)", "while (x > 0)", "loop do … while (x)", "loop do … while (x > 0)")
+            ),
+            (
+                "loops.js",
+                .javascript,
+                "function run() { for (let i = 0; i < 4; i++) use(i); }",
+                ("i = 0", "i = 1", "loop for (let i = 0; i < 4; i++)", "loop for (let i = 1; i < 4; i++)")
+            )
+        ]
+        for (path, language, old, (from, to, before, after)) in fixtures {
+            let edited = old.replacingOccurrences(of: from, with: to)
+            let report = try analyze(path: path, language: language, old: old, new: edited)
+            let condition = try XCTUnwrap(report.functionDeltas.first?.nodes.first { $0.new?.kind == .condition })
+            XCTAssertEqual(condition.old?.label, before)
+            XCTAssertEqual(condition.new?.label, after)
+            let step = try XCTUnwrap(FlowWalkthrough.steps(for: report, policy: .showAll).first {
+                $0.nodeIDs.contains(condition.id)
+            })
+            XCTAssertTrue(step.narration.hasPrefix("Changes `\(before)` to `\(after)`"), step.narration)
+            if before.hasPrefix("loop do") {
+                let ranges = try XCTUnwrap(condition.new?.sourceRanges)
+                XCTAssertEqual(ranges.count, 2)
+                let trailing = try XCTUnwrap(ranges.first)
+                XCTAssertEqual((edited as NSString).substring(with: NSRange(trailing.utf16Range)), "while (x > 0);")
+            }
+        }
+    }
+
     func testRetainedDataEdgesIgnoreCosmeticChangesAndReportRealDefinitions() throws {
         let old = """
         function f(a, b) {

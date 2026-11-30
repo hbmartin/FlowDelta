@@ -6,22 +6,35 @@ import OSLog
 /// Groups a revision's entity changes by concern, using calls, name references and shared types as evidence.
 public struct HeuristicConcernGrouper: Sendable {
     private static let logger = Logger(subsystem: "com.flowdelta", category: "Concerns")
+    private let typeScopes: TypeScopeCache
 
-    public init() {}
+    public init() {
+        self.init(parseTarget: { try SourceSyntaxParser().parse($0) })
+    }
+
+    init(parseTarget: @escaping @Sendable (SourceSnapshot) throws -> SyntaxTree) {
+        typeScopes = TypeScopeCache(parse: parseTarget)
+    }
 
     public func concerns(for report: RevisionFlowDeltaReport) -> [FlowConcern] {
-        var targetRoots: [String: SyntaxNode] = [:]
-        for file in report.files {
-            guard let snapshot = file.comparison.new, snapshot.language == .typescript,
-                  targetRoots[snapshot.path] == nil
-            else { continue }
-            targetRoots[snapshot.path] = (try? SourceSyntaxParser().parse(snapshot))?.root
-        }
-        return concerns(for: report, targetRoots: targetRoots)
+        concerns(
+            for: report,
+            resolvedScopes: TypeScopeRequest.forChangedTargets(in: report).mapValues(typeScopes.resolve)
+        )
     }
 
     func concerns(for report: RevisionFlowDeltaReport, targetRoots: [String: SyntaxNode]) -> [FlowConcern] {
-        let members = Self.members(of: report, targetRoots: targetRoots)
+        let scopes = TypeScopeRequest.forChangedTargets(in: report).mapValues {
+            $0.resolve(in: targetRoots[$0.snapshot.path])
+        }
+        return concerns(for: report, resolvedScopes: scopes)
+    }
+
+    private func concerns(
+        for report: RevisionFlowDeltaReport,
+        resolvedScopes: [String: TypeScopesByBody]
+    ) -> [FlowConcern] {
+        let members = Self.members(of: report, resolvedScopes: resolvedScopes)
         guard !members.isEmpty else { return [] }
         var groups = UnionFind(count: members.count)
         var links: [FlowConcernLink] = []
@@ -193,12 +206,11 @@ public struct HeuristicConcernGrouper: Sendable {
         }
     }
 
-    static func members(of report: RevisionFlowDeltaReport, targetRoots: [String: SyntaxNode]) -> [Member] {
+    static func members(of report: RevisionFlowDeltaReport, resolvedScopes: [String: TypeScopesByBody]) -> [Member] {
         var members: [(order: (String, Int, String), member: Member)] = []
         for file in report.files {
             let functions = file.functionDeltas
             let entities = file.entityChanges
-            let inherited = inheritedTypeParameters(for: file, targetRoots: targetRoots)
             for change in entities where change.kind != .unchanged {
                 guard let entity = change.new ?? change.old, let id = change.entityID else { continue }
                 let kind = classify(change, function: functions.first { $0.entityChange == change }, in: entities)
@@ -217,23 +229,13 @@ public struct HeuristicConcernGrouper: Sendable {
                             of: change,
                             isType: isType,
                             in: entities,
-                            typeParameters: inherited[entity.body.id, default: []]
+                            typeParameters: resolvedScopes[entity.path]?[entity.body.id]
                         )
                     )
                 ))
             }
         }
         return members.sorted { $0.order < $1.order }.map(\.member)
-    }
-
-    private static func inheritedTypeParameters(
-        for file: FileFlowDelta, targetRoots: [String: SyntaxNode]
-    ) -> [StableID: Set<String>] {
-        guard let target = file.comparison.new, target.language == .typescript,
-              let root = targetRoots[target.path]
-        else { return [:] }
-        let bodies = Set(file.entityChanges.filter { $0.kind != .unchanged }.compactMap { $0.new?.body.id })
-        return TypeScriptTypeScope.enclosingParameters(for: bodies, in: root)
     }
 
     /// The parameter clause of a qualified name, which a pure rename or move leaves unchanged.
@@ -301,7 +303,7 @@ public struct HeuristicConcernGrouper: Sendable {
         of change: EntityChange,
         isType: Bool,
         in entities: [EntityChange],
-        typeParameters: Set<String>
+        typeParameters: Set<String>?
     ) -> Set<String> {
         guard let new = change.new, let language = SourceLanguage(path: new.path) else { return [] }
         let profile = LanguageProfile.profile(for: language)
@@ -310,7 +312,7 @@ public struct HeuristicConcernGrouper: Sendable {
         var tokens: [String] = []
         var identifiers: Set<Int> = []
         var typeIdentifiers: Set<Int> = []
-        func visit(_ node: SyntaxNode, parent: SyntaxNode?, bound: Set<String>) {
+        func visit(_ node: SyntaxNode, parent: SyntaxNode?, bound: Set<String>?) {
             if rules.commentKinds.contains(node.kind)
                 || inner.contains(where: { $0.start <= node.range.start && node.range.end <= $0.end })
             {
@@ -325,7 +327,7 @@ public struct HeuristicConcernGrouper: Sendable {
             } else if node.children.isEmpty {
                 let bindingName = parent.map { Self.isBinding(node, in: $0, language: language) } == true
                 let isTypeReference = Self.isTypeReference(node, language: language)
-                if node.isNamed, isTypeReference, !bindingName, !bound.contains(node.text) {
+                if node.isNamed, isTypeReference, !bindingName, bound?.contains(node.text) == false {
                     typeIdentifiers.insert(tokens.count)
                     identifiers.insert(tokens.count)
                 } else if node.isNamed, !isTypeReference, profile.identifierKinds.contains(node.kind), !bindingName {
@@ -333,10 +335,11 @@ public struct HeuristicConcernGrouper: Sendable {
                 }
                 tokens.append(node.text)
             } else {
-                let enclosing = language == .typescript ? bound.union(TypeScriptTypeScope.parameters(of: node)) : bound
+                let enclosing = bound.map { $0.union(TypeParameterScope.parameters(of: node, language: language)) }
                 for child in node.children {
-                    let childScope = language == .typescript
-                        ? TypeScriptTypeScope.parameters(for: child, in: node, inheriting: enclosing) : enclosing
+                    let childScope = enclosing.map {
+                        TypeParameterScope.parameters(for: child, in: node, inheriting: $0, language: language)
+                    }
                     visit(child, parent: node, bound: childScope)
                 }
             }
@@ -347,11 +350,12 @@ public struct HeuristicConcernGrouper: Sendable {
     }
 
     private static func isBinding(_ node: SyntaxNode, in parent: SyntaxNode, language: SourceLanguage) -> Bool {
-        if language == .typescript, TypeScriptTypeScope.isBinding(node, in: parent) {
+        if TypeParameterScope.isBinding(node, in: parent, language: language) {
             return true
         }
         return node.fieldName == "name" && (parent.kind.hasSuffix("_declaration") ||
-            parent.kind.hasSuffix("_definition") || parent.kind == "variable_declarator" || parent.kind == "type_spec")
+            parent.kind.hasSuffix("_definition") || parent.kind == "variable_declarator" ||
+            parent.kind == "type_spec" || parent.kind == "type_alias")
     }
 
     private static func isTypeReference(_ node: SyntaxNode, language: SourceLanguage) -> Bool {

@@ -45,6 +45,10 @@ extension FlowDeltaReviewView {
         presentation == .delta && currentFunction != nil
     }
 
+    var sliceControlsAvailable: Bool {
+        canSlice && walkthroughIndex == nil
+    }
+
     var preferredSliceDirection: FlowSliceDirection {
         FlowSliceDirection(rawValue: sliceDirectionControl.selectedSegment) ?? .forward
     }

@@ -293,30 +293,16 @@ struct GenericControlFlowBuilder {
     }
 
     private func loopHeader(of statement: SyntaxNode) -> (label: String, ranges: [SourceRange]) {
-        let segments = statement.flowLoopHeader(in: profile)
-        let ranges = segments.compactMap { segment -> SourceRange? in
-            guard let first = segment.first, let last = segment.last else { return nil }
-            return SourceRange(start: first.range.start, end: last.range.end)
-        }
-        let source = statement.text as NSString
-        let offset = statement.range.start.utf16Offset
-        let pieces = ranges.map {
-            source.substring(with: NSRange(location: $0.start.utf16Offset - offset, length: $0.utf16Range.count))
-        }
-        var header = pieces.joined(separator: " ")
-        if profile.language == .python, header.hasPrefix("for ") {
-            header = String(header.dropFirst(4))
-        }
-        if profile.language == .go, !statement.children.contains(where: {
-            $0.kind == "for_clause" || $0.kind == "range_clause"
-        }), header.hasPrefix("for") {
-            header = String(header.dropFirst(3))
-        }
-        if statement.kind == "do_statement", ranges.count > 1 {
-            return ("loop \(compact(header))", Array(ranges.reversed()))
+        let segments = statement.flowLoopHeaderSource(in: profile)
+        let ranges = segments.map(\.range)
+        let isDoWhile = statement.kind == "do_statement"
+        var header = segments.map(\.text).joined(separator: isDoWhile ? " … " : " ")
+        if (profile.language == .python && header.last == ":") || (isDoWhile && header.last == ";") {
+            header.removeLast()
         }
         let label = compact(header)
-        return (label.isEmpty ? "loop" : "loop \(label)", ranges)
+        // A do/while jumps to its trailing condition when the review highlights the header.
+        return (label.isEmpty ? "loop" : "loop \(label)", isDoWhile ? Array(ranges.reversed()) : ranges)
     }
 
     mutating func lowerSwitch(

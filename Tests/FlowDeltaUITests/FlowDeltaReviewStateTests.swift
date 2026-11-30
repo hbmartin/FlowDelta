@@ -6,6 +6,84 @@ import XCTest
 /// The review's reported state names what is on screen: the source of a call, the slice and the selection.
 @MainActor
 final class FlowDeltaReviewStateTests: XCTestCase {
+    func testWalkthroughPausesAnArmedSliceUntilItEnds() throws {
+        let view = FlowDeltaReviewView()
+        let recorder = ReviewStateRecorder()
+        view.delegate = recorder
+        try view.display(makeShippingReport())
+        view.setSlice(.backward)
+        view.startWalkthrough()
+
+        XCTAssertNotNil(view.state.walkthroughStep)
+        XCTAssertEqual(view.armedSliceDirection, .backward)
+        XCTAssertEqual(view.sliceButton.state, .off)
+        XCTAssertFalse(view.sliceButton.isEnabled)
+        XCTAssertFalse(view.sliceDirectionControl.isEnabled)
+        XCTAssertNil(view.state.slice)
+        XCTAssertFalse(view.flowGraphView(view.graphView, perform: .toggleSlice))
+
+        let node = try XCTUnwrap(view.sourceBackedNodeStableIDs.first)
+        view.selectGraphNode(withStableID: node)
+        view.endWalkthrough()
+        XCTAssertEqual(view.sliceButton.state, .on)
+        XCTAssertTrue(view.sliceButton.isEnabled)
+        XCTAssertTrue(view.sliceDirectionControl.isEnabled)
+        XCTAssertEqual(view.state.slice, .backward)
+        XCTAssertEqual(recorder.preferences, [])
+    }
+
+    func testDirectionalMenuCommandsEndTheWalkthroughAndPublishTheVisibleSlice() throws {
+        let fixtures: [(FlowSliceDirection, String)] = [
+            (.forward, "Forward Slice from Here"), (.backward, "Backward Slice from Here")
+        ]
+        for (direction, title) in fixtures {
+            let view = FlowDeltaReviewView()
+            let recorder = ReviewStateRecorder()
+            view.delegate = recorder
+            try view.display(makeShippingReport())
+            view.startWalkthrough()
+            XCTAssertNotNil(view.state.walkthroughStep)
+            let node = try XCTUnwrap(view.sourceBackedNodeStableIDs.last)
+            let menu = try XCTUnwrap(view.contextMenu(forNodeWithStableID: node))
+            let command = try XCTUnwrap(menu.items.first { $0.title == title })
+            recorder.events = []
+
+            menu.performActionForItem(at: menu.index(of: command))
+
+            XCTAssertNil(view.state.walkthroughStep)
+            XCTAssertTrue(view.walkthroughBar.isHidden)
+            XCTAssertEqual(view.state.selectedNodeStableID, node)
+            XCTAssertEqual(view.state.slice, direction)
+            let projection = try XCTUnwrap(view.currentProjection)
+            let origin = StableID(rawValue: node)
+            let expected = direction == .forward ? projection.forwardSlice(from: origin) : projection
+                .backwardSlice(from: origin)
+            XCTAssertEqual(view.emphasizedGraphNodeStableIDs, Set(expected.map(\.rawValue)))
+            XCTAssertEqual(recorder.events, [.state(view.state, .user), .preference(.slice(direction))])
+        }
+    }
+
+    func testUnresolvedSelectionInCallsPreservesTheArmForDelta() throws {
+        let view = FlowDeltaReviewView()
+        let recorder = ReviewStateRecorder()
+        view.delegate = recorder
+        try view.display(makeShippingReport())
+        let node = try XCTUnwrap(view.sourceBackedNodeStableIDs.first)
+        view.setSlice(.backward)
+        view.setPresentation(.calls)
+        view.selectGraphNode(withStableID: node)
+        XCTAssertNil(view.state.selectedNodeStableID)
+        XCTAssertNil(view.state.slice)
+
+        view.setPresentation(.delta)
+        view.selectGraphNode(withStableID: node)
+        XCTAssertEqual(view.state.slice, .backward)
+        XCTAssertEqual(recorder.preferences, [])
+        view.selectGraphNode(withStableID: "unknown")
+        XCTAssertNil(view.state.slice)
+        XCTAssertEqual(view.sliceButton.state, .on, "The arm waits for a new selection.")
+    }
+
     func testReentrantPreferenceCallbackPreservesTheUsersStateAndCause() throws {
         let view = FlowDeltaReviewView()
         let recorder = ReviewStateRecorder()

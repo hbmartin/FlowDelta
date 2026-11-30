@@ -27,7 +27,7 @@ public struct DefUseBuilder: Sendable {
             if let syntaxFacts {
                 return (node.id, syntaxFacts.facts(for: node))
             }
-            let source = sourceText(for: node, syntaxByID: syntaxByID)
+            let source = sourceText(for: node, syntaxByID: syntaxByID, profile: profile)
             return (node.id, lexicalFacts(in: source, language: language))
         })
         let predecessors = Dictionary(grouping: graph.edges, by: \.target)
@@ -124,17 +124,31 @@ public struct DefUseBuilder: Sendable {
         return LexicalFacts(definitions: definitions, uses: uses)
     }
 
-    private func sourceText(for node: FlowNode, syntaxByID: [StableID: SyntaxNode]) -> String {
+    private func sourceText(
+        for node: FlowNode, syntaxByID: [StableID: SyntaxNode], profile: LanguageProfile
+    ) -> String {
         if node.kind == .switchCase || node.kind == .deferBlock {
             return node.label
         }
         if node.kind == .catchBlock {
             return node.label.split(separator: "{", maxSplits: 1).first.map(String.init) ?? node.label
         }
-        let candidates = node.syntaxIDs.compactMap { syntaxByID[$0] }
-        return candidates.max { lhs, rhs in
+        let root = node.syntaxIDs.compactMap { syntaxByID[$0] }.max { lhs, rhs in
             lhs.range.utf16Range.count < rhs.range.utf16Range.count
-        }?.text ?? node.label
+        }
+        guard let root else { return node.label }
+        if profile.loopKinds.contains(root.kind) {
+            switch node.kind {
+            case .condition:
+                return root.flowLoopHeaderSource(in: profile).map(\.text).joined(separator: "\n")
+            case .basicBlock:
+                // A loop join uses the statement as a navigation anchor but executes no code.
+                return ""
+            default:
+                break
+            }
+        }
+        return root.text
     }
 
     private func mergeDefinitions(
