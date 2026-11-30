@@ -19,20 +19,13 @@ public struct HeuristicConcernGrouper: Sendable {
     public func concerns(for report: RevisionFlowDeltaReport) -> [FlowConcern] {
         concerns(
             for: report,
-            resolvedScopes: TypeScopeRequest.forChangedTargets(in: report).mapValues(typeScopes.resolve)
+            resolvedScopes: report.concernTypeScopes ?? typeScopes.resolve(TypeScopeInputs(files: report.files))
         )
-    }
-
-    func concerns(for report: RevisionFlowDeltaReport, targetRoots: [String: SyntaxNode]) -> [FlowConcern] {
-        let scopes = TypeScopeRequest.forChangedTargets(in: report).mapValues {
-            $0.resolve(in: targetRoots[$0.snapshot.path])
-        }
-        return concerns(for: report, resolvedScopes: scopes)
     }
 
     private func concerns(
         for report: RevisionFlowDeltaReport,
-        resolvedScopes: [String: TypeScopesByBody]
+        resolvedScopes: ConcernTypeScopes
     ) -> [FlowConcern] {
         let members = Self.members(of: report, resolvedScopes: resolvedScopes)
         guard !members.isEmpty else { return [] }
@@ -206,7 +199,7 @@ public struct HeuristicConcernGrouper: Sendable {
         }
     }
 
-    static func members(of report: RevisionFlowDeltaReport, resolvedScopes: [String: TypeScopesByBody]) -> [Member] {
+    static func members(of report: RevisionFlowDeltaReport, resolvedScopes: ConcernTypeScopes) -> [Member] {
         var members: [(order: (String, Int, String), member: Member)] = []
         for file in report.files {
             let functions = file.functionDeltas
@@ -229,7 +222,7 @@ public struct HeuristicConcernGrouper: Sendable {
                             of: change,
                             isType: isType,
                             in: entities,
-                            typeParameters: resolvedScopes[entity.path]?[entity.body.id]
+                            typeParameters: resolvedScopes[entity.path]?[entity.body.id.rawValue].map(Set.init)
                         )
                     )
                 ))
@@ -330,7 +323,9 @@ public struct HeuristicConcernGrouper: Sendable {
                 if node.isNamed, isTypeReference, !bindingName, bound?.contains(node.text) == false {
                     typeIdentifiers.insert(tokens.count)
                     identifiers.insert(tokens.count)
-                } else if node.isNamed, !isTypeReference, profile.identifierKinds.contains(node.kind), !bindingName {
+                } else if node.isNamed, !isTypeReference, profile.identifierKinds.contains(node.kind), !bindingName,
+                          language == .typescript || bound?.contains(node.text) != true
+                {
                     identifiers.insert(tokens.count)
                 }
                 tokens.append(node.text)

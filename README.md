@@ -41,6 +41,8 @@ Matching confidence is part of the model and exports. Nodes labeled `affected` c
 
 Analysis has hard changed-file, blob, syntax-node, flow-node, and flow-edge limits. A file or function can degrade to diagnostics while the remainder of the report stays usable. Only an exceeded limit is reported as `resourceLimit`; any other failure to analyze a file is `internalInvariant`.
 
+Analyzed reports save `concernTypeScopes` so `HeuristicConcernGrouper` can reuse the original type scopes after a JSON round trip. Older reports still decode and recover available scopes using the default parser limits.
+
 Analysis and revision loading are cancellable. Cancelling the task that runs `FlowDeltaAnalyzer.analyze` stops it at the next file, entity, or function, and cancelling `GitCLIRevisionProvider.comparison` terminates the running `git` process, killing it if it is still running two seconds after SIGTERM. Both then throw `CancellationError`, so hosts should treat that error as "superseded" rather than as a failure.
 
 See [PLAN.md](PLAN.md) for the current architecture, milestone status, and release gate. Implementation decisions and validation evidence are recorded in [notes](notes/).
@@ -55,7 +57,7 @@ Set `delegate` to a `FlowDeltaReviewViewDelegate` to observe rendered state thro
 
 The review view draws Snow Leopard chrome in fixed light colors, so it adopts the Aqua appearance even inside a Dark Mode window. A host that sets `appearance` itself replaces this.
 
-Node context menus offer Show Source, Forward or Backward Slice from Here and Clear Slice (delta presentation only), Copy Label and Copy Location, and Review Function for call nodes. An armed slice pauses during a walkthrough. Choosing Forward or Backward Slice from Here ends the walkthrough and draws the slice immediately. In the focused graph, the arrow keys, Home and End move between nodes, Return shows the selected node's source, Space toggles its slice, and Escape clears the slice. Tab moves from the triage list to the graph and then the source.
+Node context menus offer Show Source, Forward or Backward Slice from Here and Clear Slice (delta presentation only), Copy Label and Copy Location, and Review Function for call nodes. An armed slice pauses during a walkthrough and resumes when the review shows its original function in Delta after Done. Done leaves the last function visible. Choosing Forward or Backward Slice from Here ends the walkthrough and draws the requested slice immediately. In the focused graph, the arrow keys, Home and End move between nodes, and Return shows the selected node's source. When Slice controls are available, Space toggles the slice and Escape clears it. Tab moves from the triage list to the graph and then the source.
 
 Accessibility identifiers:
 

@@ -11,8 +11,8 @@ extension FlowDeltaReviewView {
             currentFunction?.id == $0.id && currentFunction?.entityChange.entityID == $0.entityChange.entityID
         } ?? false
         let selection = sameFunction && presentation == .delta ? graphView.selectedStableID : nil
-        if !sameFunction {
-            armedSliceDirection = nil
+        if !sameFunction, case .current? = sliceArm?.selection {
+            sliceArm = nil
         }
         currentFile = row.file
         currentFunction = row.function.map { FlowNoiseFilter.apply(noisePolicy, to: $0).function }
@@ -28,13 +28,10 @@ extension FlowDeltaReviewView {
         let classifications = function.classifications.map(\.reviewLabel).joined(separator: ", ")
         functionLabel.stringValue = function.displayName
             + (classifications.isEmpty ? "" : " — \(classifications)")
-        renderCurrentMode(animated: currentProjection != nil && !ReviewViewComponents.prefersReducedMotion)
-        if let selection, graphView.containsNode(withStableID: selection) {
-            withoutReportingChanges {
-                graphView.selectNode(withStableID: selection)
-                flowGraphView(graphView, didSelectNodeWithStableID: selection)
-            }
-        }
+        renderCurrentMode(
+            animated: currentProjection != nil && !ReviewViewComponents.prefersReducedMotion,
+            restoring: selection
+        )
     }
 
     @objc func reviewModeChanged(_ sender: NSSegmentedControl) {
@@ -89,7 +86,7 @@ extension FlowDeltaReviewView {
         graphView.emphasizeNodes(withStableIDs: Set(slice.map(\.rawValue)))
     }
 
-    func renderCurrentMode(animated: Bool) {
+    func renderCurrentMode(animated: Bool, restoring selection: String? = nil) {
         if presentation != .delta {
             endWalkthroughSilently()
         }
@@ -110,9 +107,34 @@ extension FlowDeltaReviewView {
             renderDelta(function, animated: animated)
         }
         restoreCurrentFunctionSource()
+        if !restorePausedSlice(), let selection, graphView.containsNode(withStableID: selection) {
+            restoreGraphSelection(selection)
+        }
         updateSliceFocus()
         if transferFocus {
             window?.makeFirstResponder(graphView)
+        }
+    }
+
+    @discardableResult
+    func restorePausedSlice() -> Bool {
+        guard sliceControlsAvailable, armedSliceDirection != nil,
+              case let .paused(selection)? = sliceArm?.selection
+        else { return false }
+        sliceArm?.selection = .current
+        restoreGraphSelection(selection)
+        if graphView.selectedStableID == nil {
+            restoreCurrentFunctionSource()
+        }
+        return true
+    }
+
+    private func restoreGraphSelection(_ selection: String?) {
+        withoutReportingChanges {
+            graphView.selectNode(withStableID: selection)
+            if let stableID = graphView.selectedStableID {
+                flowGraphView(graphView, didSelectNodeWithStableID: stableID)
+            }
         }
     }
 
@@ -284,7 +306,7 @@ extension FlowDeltaReviewView {
         currentProjection = nil
         callNodesByID = [:]
         functionLabel.stringValue = ""
-        armedSliceDirection = nil
+        sliceArm = nil
         displayPlaceholder("No changes in this revision")
         sourceView.display(nil, title: "Source")
         updateSliceFocus()

@@ -104,12 +104,11 @@ public struct FlowDeltaAnalyzer: Sendable {
             target: comparison.target,
             files: files,
             callGraph: callGraphBuilder.build(from: triage.changes),
-            diagnostics: reportDiagnostics
+            diagnostics: reportDiagnostics,
+            concerns: nil,
+            concernTypeScopes: TypeScopeInputs(files: files).resolve(in: newAnalyses.mapValues(\.tree.root))
         )
-        let grouped = report.with(concerns: HeuristicConcernGrouper().concerns(
-            for: report,
-            targetRoots: newAnalyses.mapValues(\.tree.root)
-        ))
+        let grouped = report.with(concerns: HeuristicConcernGrouper().concerns(for: report))
         Self.logger.notice(
             "Analyzed revision delta: \(grouped.files.count) files, \(grouped.entityChanges.count) entities, \(grouped.functionDeltas.count) functions, \(grouped.concerns?.count ?? 0) concerns"
         )

@@ -2,6 +2,22 @@ import AppKit
 import FlowDeltaCore
 import OSLog
 
+struct ReviewSliceArm {
+    enum Selection {
+        case current
+        case paused(String?)
+    }
+
+    let functionID: StableID
+    let entityID: StableID?
+    let direction: FlowSliceDirection
+    var selection: Selection
+
+    func belongs(to function: FunctionFlowDelta?) -> Bool {
+        function?.id == functionID && function?.entityChange.entityID == entityID
+    }
+}
+
 /// The typed host API: the review's observable state, its setters and change reporting.
 public extension FlowDeltaReviewView {
     var presentation: FlowReviewPresentation {
@@ -49,16 +65,43 @@ extension FlowDeltaReviewView {
         canSlice && walkthroughIndex == nil
     }
 
+    var armedSliceDirection: FlowSliceDirection? {
+        guard let sliceArm, sliceArm.belongs(to: currentFunction) else { return nil }
+        return sliceArm.direction
+    }
+
     var preferredSliceDirection: FlowSliceDirection {
         FlowSliceDirection(rawValue: sliceDirectionControl.selectedSegment) ?? .forward
     }
 
     func applySlice(_ direction: FlowSliceDirection?) {
-        armedSliceDirection = currentFunction == nil ? nil : direction
         if let direction {
             sliceDirectionControl.selectedSegment = direction.rawValue
         }
+        if let currentFunction, let direction {
+            let selection: ReviewSliceArm.Selection = walkthroughIndex == nil
+                ? .current
+                : .paused(graphView.selectedStableID)
+            sliceArm = ReviewSliceArm(
+                functionID: currentFunction.id,
+                entityID: currentFunction.entityChange.entityID,
+                direction: direction,
+                selection: selection
+            )
+        } else {
+            sliceArm = nil
+        }
         updateSliceFocus()
+    }
+
+    func pauseSliceForWalkthrough() {
+        guard armedSliceDirection != nil, case .current? = sliceArm?.selection else { return }
+        sliceArm?.selection = .paused(presentation == .delta ? graphView.selectedStableID : nil)
+    }
+
+    func recordPausedSliceSelection(_ stableID: String) {
+        guard walkthroughIndex != nil, armedSliceDirection != nil else { return }
+        sliceArm?.selection = .paused(stableID)
     }
 
     func reportUserPreference(_ preference: FlowReviewPreferenceChange) {

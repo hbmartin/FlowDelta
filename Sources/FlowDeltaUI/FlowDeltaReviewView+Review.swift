@@ -208,6 +208,9 @@ extension FlowDeltaReviewView {
     }
 
     private func renderWalkthroughStep(at index: Int) {
+        if walkthroughIndex == nil {
+            pauseSliceForWalkthrough()
+        }
         walkthroughIndex = index
         let step = walkthroughSteps[index]
         if presentation != .delta {
@@ -279,6 +282,7 @@ extension FlowDeltaReviewView {
         if wasRunning {
             Self.logger.info("Ended the walkthrough")
             graphView.emphasizeNodes(withStableIDs: nil)
+            restorePausedSlice()
             updateSliceFocus()
         }
     }
