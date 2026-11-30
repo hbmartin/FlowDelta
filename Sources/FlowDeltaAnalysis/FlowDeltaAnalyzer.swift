@@ -26,6 +26,19 @@ public struct FlowDeltaAnalyzer: Sendable {
         _ comparison: RevisionComparison,
         limits: AnalysisLimits = .default
     ) throws -> RevisionFlowDeltaReport {
+        try analyze(
+            comparison,
+            limits: limits,
+            swiftExtensionScopes: SwiftExtensionScopeContext(targetRevision: comparison.target, bindings: [])
+        )
+    }
+
+    /// Analyzes a comparison with optional compiler-resolved Swift extension bindings for its target revision.
+    public func analyze(
+        _ comparison: RevisionComparison,
+        limits: AnalysisLimits = .default,
+        swiftExtensionScopes: SwiftExtensionScopeContext
+    ) throws -> RevisionFlowDeltaReport {
         var analyzedFiles: [AnalyzedFile] = []
         var oldEntities: [SourceEntity] = []
         var newEntities: [SourceEntity] = []
@@ -99,14 +112,41 @@ public struct FlowDeltaAnalyzer: Sendable {
             ))
             reportDiagnostics.append(contentsOf: diagnostics.filter { $0.severity == .error })
         }
+        return try makeReport(
+            comparison,
+            files: files,
+            diagnostics: reportDiagnostics,
+            changes: triage.changes,
+            targetAnalyses: newAnalyses,
+            context: swiftExtensionScopes,
+            limits: limits
+        )
+    }
+
+    private func makeReport(
+        _ comparison: RevisionComparison,
+        files: [FileFlowDelta],
+        diagnostics: [AnalysisDiagnostic],
+        changes: [EntityChange],
+        targetAnalyses: [String: SourceFileAnalysis],
+        context: SwiftExtensionScopeContext,
+        limits: AnalysisLimits
+    ) throws -> RevisionFlowDeltaReport {
+        let scopes = try context.resolve(
+            for: files,
+            target: comparison.target,
+            analyses: targetAnalyses,
+            limits: limits
+        )
         let report = RevisionFlowDeltaReport(
             base: comparison.base,
             target: comparison.target,
             files: files,
-            callGraph: callGraphBuilder.build(from: triage.changes),
-            diagnostics: reportDiagnostics,
+            callGraph: callGraphBuilder.build(from: changes),
+            diagnostics: diagnostics,
             concerns: nil,
-            concernTypeScopes: TypeScopeInputs(files: files).resolve(in: newAnalyses.mapValues(\.tree.root))
+            concernTypeScopes: scopes,
+            concernScopeVersion: currentConcernScopeVersion
         )
         let grouped = report.with(concerns: HeuristicConcernGrouper().concerns(for: report))
         Self.logger.notice(

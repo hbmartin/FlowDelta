@@ -1,146 +1,212 @@
+import CryptoKit
 import FlowDeltaCore
 import FlowDeltaParse
 import Foundation
 import OSLog
 import Synchronization
 
-struct TypeScopeInputs: Equatable {
+struct TypeScopeInputs {
     fileprivate static let logger = Logger(subsystem: "com.flowdelta", category: "Concerns")
 
-    let snapshots: [String: SourceSnapshot]
-    private let bodies: [String: Set<StableID>]
-    private let swiftNominals: [String: SwiftNominal]
+    struct Request {
+        let snapshot: SourceSnapshot
+        let bodies: Set<StableID>
 
-    init(files: [FileFlowDelta]) {
-        var targets: [String: SourceSnapshot] = [:]
-        var bodies: [String: Set<StableID>] = [:]
-        var extensions: Set<String> = []
-        var nominals: [String: [SwiftNominal]] = [:]
-        for file in files {
-            guard let snapshot = file.comparison.new, TypeParameterScope.supports(snapshot.language) else { continue }
-            targets[snapshot.path] = snapshot
-            let changed = file.entityChanges.filter { $0.kind != .unchanged }.compactMap(\.new)
-            if !changed.isEmpty {
-                bodies[snapshot.path, default: []].formUnion(changed.map(\.body.id))
-            }
-            guard snapshot.language == .swift else { continue }
-            for change in file.entityChanges {
-                guard let entity = change.new else { continue }
-                switch entity.kind {
-                case .type:
-                    let name = TypeParameterScope.swiftQualifiedName(entity.qualifiedName)
-                    nominals[name, default: []].append(SwiftNominal(path: snapshot.path, body: entity.body.id))
-                case .typeExtension:
-                    if changed.contains(where: {
-                        entity.range.start <= $0.range.start && $0.range.end <= entity.range.end
-                    }) {
-                        extensions.insert(TypeParameterScope.swiftQualifiedName(entity.qualifiedName))
-                    }
-                default:
-                    break
-                }
-            }
+        func collect(in root: SyntaxNode) -> TypeScopeFacts {
+            TypeScopeFacts(in: root, language: snapshot.language, requestedBodies: bodies)
         }
-        let swiftNominals = nominals.compactMapValues { candidates in
-            candidates.count == 1 ? candidates.first : nil
-        }.filter { extensions.contains($0.key) }
-        let needed = Set(bodies.keys).union(swiftNominals.values.map(\.path))
-        snapshots = targets.filter { needed.contains($0.key) }
-        self.bodies = bodies
-        self.swiftNominals = swiftNominals
     }
 
-    func resolve(in roots: [String: SyntaxNode]) -> ConcernTypeScopes {
-        let swiftExtensionParameters = extensionParameters(in: roots)
-        return bodies.reduce(into: [:]) { scopesByPath, entry in
-            let (path, ids) = entry
-            guard let snapshot = snapshots[path] else { return }
-            let scopes = roots[path].map {
-                TypeParameterScope.enclosingParameters(
-                    for: ids, in: $0, language: snapshot.language, swiftExtensionParameters: swiftExtensionParameters
-                )
-            } ?? [:]
-            if scopes.count < ids.count {
+    let requests: [String: Request]
+
+    init(files: [FileFlowDelta], swiftExtensionsOnly: Bool = false) {
+        requests = files.reduce(into: [:]) { requests, file in
+            guard let snapshot = file.comparison.new, TypeParameterScope.supports(snapshot.language) else { return }
+            let targets = file.entityChanges.filter { $0.kind != .unchanged }.compactMap(\.new)
+            let bodies = Self.requestedBodies(targets, in: file, swiftExtensionsOnly: swiftExtensionsOnly)
+            if !bodies.isEmpty {
+                let previous = requests[snapshot.path]?.bodies ?? []
+                requests[snapshot.path] = Request(snapshot: snapshot, bodies: bodies.union(previous))
+            }
+        }
+    }
+
+    func resolve(
+        in roots: [String: SyntaxNode],
+        bindings: [SwiftExtensionBinding],
+        verifiedPaths: Set<String>
+    ) -> ConcernTypeScopes {
+        let bindingPaths = Set(bindings.flatMap { [$0.extensionLocation.path, $0.nominalDeclaration.path] })
+        var facts: [String: TypeScopeFacts] = [:]
+        for (path, root) in roots {
+            if let request = requests[path] {
+                facts[path] = request.collect(in: root)
+            } else if bindingPaths.contains(path), verifiedPaths.contains(path) {
+                facts[path] = TypeScopeFacts(in: root, language: .swift, requestedBodies: [])
+            }
+        }
+        return resolve(facts: facts, bindings: bindings, verifiedPaths: verifiedPaths)
+    }
+
+    func resolve(
+        facts: [String: TypeScopeFacts],
+        bindings: [SwiftExtensionBinding] = [],
+        verifiedPaths: Set<String> = []
+    ) -> ConcernTypeScopes {
+        var resolver = SwiftExtensionScopes(files: facts, bindings: bindings, verifiedPaths: verifiedPaths)
+        return requests.reduce(into: [:]) { resolved, entry in
+            let (path, request) = entry
+            let scopes = facts[path]?.bodies ?? [:]
+            if scopes.count < request.bodies.count {
                 Self.logger.debug(
-                    "Type scope unavailable for \(ids.count - scopes.count) declarations in \(Self.logPath(path), privacy: .public)"
+                    "Type scope unavailable for \(request.bodies.count - scopes.count) declarations in \(Self.logPath(path), privacy: .public)"
                 )
             }
-            scopesByPath[path] = Dictionary(uniqueKeysWithValues: scopes.map { ($0.key.rawValue, $0.value.sorted()) })
+            resolved[path] = Dictionary(uniqueKeysWithValues: scopes.map { id, scope in
+                (id.rawValue, resolver.parameters(for: scope, in: path).sorted())
+            })
         }
     }
 
-    static func == (lhs: TypeScopeInputs, rhs: TypeScopeInputs) -> Bool {
-        guard lhs.bodies == rhs.bodies, lhs.swiftNominals == rhs.swiftNominals,
-              lhs.snapshots.count == rhs.snapshots.count
-        else { return false }
-        return lhs.snapshots.allSatisfy { path, snapshot in
-            guard let other = rhs.snapshots[path] else { return false }
-            return snapshot.revision == other.revision && snapshot.language == other.language
-                && snapshot.text.utf8.elementsEqual(other.text.utf8)
-        }
-    }
-
-    fileprivate static func logPath(_ path: String) -> String {
-        path.hasPrefix("/") ? (path as NSString).lastPathComponent : path
-    }
-
-    private func extensionParameters(in roots: [String: SyntaxNode]) -> [String: Set<String>] {
-        let byPath = Dictionary(grouping: swiftNominals, by: { $0.value.path })
-        var parameters: [String: Set<String>] = [:]
-        for (path, entries) in byPath {
-            guard let root = roots[path] else { continue }
-            let scopes = TypeParameterScope.enclosingParameters(
-                for: Set(entries.map(\.value.body)), in: root, language: .swift
-            )
-            for (name, nominal) in entries {
-                parameters[name] = scopes[nominal.body]
+    func replacingScopes(in stored: ConcernTypeScopes, with recovered: ConcernTypeScopes) -> ConcernTypeScopes {
+        var result = stored
+        for (path, request) in requests {
+            for body in request.bodies {
+                result[path, default: [:]][body.rawValue] = recovered[path]?[body.rawValue]
             }
         }
-        return parameters
+        return result
     }
 
-    private struct SwiftNominal: Equatable {
-        let path: String
-        let body: StableID
+    static func logFailure(_ error: any Error, path: String) {
+        let path = logPath(path)
+        if let error = error as? SourceSyntaxParserError {
+            logger
+                .warning(
+                    "Could not parse \(path, privacy: .public) for type scopes: \(String(describing: error), privacy: .public)"
+                )
+        } else {
+            logger
+                .warning(
+                    "Could not parse \(path, privacy: .public) for type scopes: \(String(describing: error), privacy: .private)"
+                )
+        }
+    }
+
+    private static func requestedBodies(
+        _ targets: [SourceEntity], in file: FileFlowDelta, swiftExtensionsOnly: Bool
+    ) -> Set<StableID> {
+        guard swiftExtensionsOnly else { return Set(targets.map(\.body.id)) }
+        guard file.comparison.new?.language == .swift else { return [] }
+        let extensions = file.entityChanges.compactMap(\.new).filter { $0.kind == .typeExtension }
+        return Set(targets.filter { target in
+            extensions.contains { $0.range.start <= target.range.start && target.range.end <= $0.range.end }
+        }.map(\.body.id))
+    }
+
+    private static func logPath(_ path: String) -> String {
+        path.hasPrefix("/") ? (path as NSString).lastPathComponent : path
     }
 }
 
-/// Keeps the most recent legacy report's scopes together so a pass cannot evict its own files.
+/// Bounded reuse of syntax-independent facts across legacy reports.
 final class TypeScopeCache: Sendable {
-    private let entry = Mutex<Entry?>(nil)
+    private let storage = Mutex(Storage())
     private let parse: @Sendable (SourceSnapshot) throws -> SyntaxTree
+    private let maximumEntries: Int
+    private let maximumCost: Int
 
-    init(parse: @escaping @Sendable (SourceSnapshot) throws -> SyntaxTree) {
+    init(
+        maximumEntries: Int = 1000,
+        maximumCost: Int = 8 * 1024 * 1024,
+        parse: @escaping @Sendable (SourceSnapshot) throws -> SyntaxTree
+    ) {
         self.parse = parse
+        self.maximumEntries = maximumEntries
+        self.maximumCost = maximumCost
     }
 
     func resolve(_ inputs: TypeScopeInputs) -> ConcernTypeScopes {
-        if let cached = entry.withLock({ $0 }), cached.inputs == inputs {
-            return cached.scopes
-        }
-        let roots = inputs.snapshots.compactMapValues(parseRoot)
-        let scopes = inputs.resolve(in: roots)
-        entry.withLock { $0 = Entry(inputs: inputs, scopes: scopes) }
-        return scopes
+        inputs.resolve(facts: inputs.requests.compactMapValues(facts(for:)))
     }
 
-    private func parseRoot(_ snapshot: SourceSnapshot) -> SyntaxNode? {
-        do {
-            return try parse(snapshot).root
-        } catch let error as SourceSyntaxParserError {
-            TypeScopeInputs.logger.warning(
-                "Could not parse \(TypeScopeInputs.logPath(snapshot.path), privacy: .public) for type scopes: \(String(describing: error), privacy: .public)"
-            )
-        } catch {
-            TypeScopeInputs.logger.warning(
-                "Could not parse \(TypeScopeInputs.logPath(snapshot.path), privacy: .public) for type scopes: \(String(describing: error), privacy: .private)"
-            )
+    private func facts(for request: TypeScopeInputs.Request) -> TypeScopeFacts? {
+        let key = Key(request)
+        if let cached = storage.withLock({ $0.access(key) }) {
+            return cached.facts
         }
-        return nil
+        let facts: TypeScopeFacts?
+        do {
+            facts = try request.collect(in: parse(request.snapshot).root)
+        } catch is CancellationError {
+            return nil
+        } catch {
+            TypeScopeInputs.logFailure(error, path: request.snapshot.path)
+            facts = nil
+        }
+        let cost = key.estimatedCost + (facts?.estimatedCost ?? 0)
+        if maximumEntries > 0, cost <= maximumCost {
+            let limits = (entries: maximumEntries, cost: maximumCost)
+            storage.withLock { $0.insert(key, facts: facts, cost: cost, limits: limits) }
+        }
+        return facts
+    }
+
+    private struct Key: Hashable {
+        let path: String
+        let language: SourceLanguage
+        let digest: SHA256.Digest
+        let bodies: Set<StableID>
+
+        init(_ request: TypeScopeInputs.Request) {
+            path = request.snapshot.path
+            language = request.snapshot.language
+            digest = SHA256.hash(data: Data(request.snapshot.text.utf8))
+            bodies = request.bodies
+        }
+
+        var estimatedCost: Int {
+            bodies.reduce(128 + path.utf8.count) { $0 + 32 + $1.rawValue.utf8.count }
+        }
     }
 
     private struct Entry {
-        let inputs: TypeScopeInputs
-        let scopes: ConcernTypeScopes
+        let facts: TypeScopeFacts?
+        let cost: Int
+        var generation: UInt64
+    }
+
+    private struct Storage {
+        private var entries: [Key: Entry] = [:]
+        private var cost = 0
+        private var generation: UInt64 = 0
+
+        mutating func access(_ key: Key) -> Entry? {
+            guard var entry = entries[key] else { return nil }
+            generation &+= 1
+            entry.generation = generation
+            entries[key] = entry
+            return entry
+        }
+
+        mutating func insert(
+            _ key: Key,
+            facts: TypeScopeFacts?,
+            cost addedCost: Int,
+            limits: (entries: Int, cost: Int)
+        ) {
+            if access(key) != nil {
+                return
+            }
+            while entries.count >= limits.entries || cost + addedCost > limits.cost {
+                guard let oldest = entries.min(by: { $0.value.generation < $1.value.generation })?.key,
+                      let removed = entries.removeValue(forKey: oldest)
+                else { break }
+                cost -= removed.cost
+            }
+            generation &+= 1
+            entries[key] = Entry(facts: facts, cost: addedCost, generation: generation)
+            cost += addedCost
+        }
     }
 }

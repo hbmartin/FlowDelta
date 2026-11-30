@@ -121,7 +121,7 @@ final class ConcernTypeScopeTests: XCTestCase {
         XCTAssertEqual(regrouped.flatMap(\.links), [FlowConcernLink(from: render, to: limit, reason: .reference)])
     }
 
-    func testRegroupingCachesWholeLegacyReportAndSkipsRecoveryForSavedScopes() throws {
+    func testRegroupingReusesLegacyFileFactsAndSkipsRecoveryForSavedScopes() throws {
         let before = "interface Config { amount: number }\nfunction render() { let item: Config; return 1; }"
         let after = before.replacingOccurrences(of: "amount: number", with: "amount: string")
             .replacingOccurrences(of: "return 1", with: "return 2")
@@ -150,7 +150,20 @@ final class ConcernTypeScopeTests: XCTestCase {
         let revision = comparison(changed[0], .typescript, before, after + "\n// cafe\u{301}\n")
         let updated = try analyze([revision] + Array(comparisons.dropFirst()) + [skipped])
         XCTAssertEqual(grouper.concerns(for: legacy(updated)), updated.concerns)
-        XCTAssertEqual(seen.withLock { $0.sorted() }, (changed + changed).sorted())
+        XCTAssertEqual(grouper.concerns(for: old), report.concerns)
+        XCTAssertEqual(grouper.concerns(for: legacy(updated)), updated.concerns)
+        XCTAssertEqual(seen.withLock { $0.sorted() }, (changed + [changed[0]]).sorted())
+
+        let nextRevision = RevisionIdentity("next")
+        let advanced = comparisons.compactMap { file -> FileComparison? in
+            guard let snapshot = file.new else { return nil }
+            return FileComparison(old: file.old, new: SourceSnapshot(
+                path: snapshot.path, revision: nextRevision, language: snapshot.language, text: snapshot.text
+            ))
+        }
+        let next = try analyze(advanced)
+        XCTAssertEqual(grouper.concerns(for: legacy(next)), next.concerns)
+        XCTAssertEqual(seen.withLock { $0.sorted() }, (changed + [changed[0]]).sorted())
     }
 
     func testRegroupingUsesEnrichedCallGraphWithSavedScopes() throws {
@@ -219,42 +232,37 @@ final class ConcernTypeScopeTests: XCTestCase {
         XCTAssertEqual(report.concerns?.flatMap(\.links), [link])
     }
 
-    func testSwiftExtensionResolvesUniqueNominalAcrossTargetFiles() throws {
-        let nominal = "struct Renderer<Item> {}"
-        let types = "struct Item { var cost: Int }\nstruct Config { var value: Int }\n"
-        let changedTypes = types.replacingOccurrences(of: "Int", with: "Int64")
-        let extensionBefore = """
-        extension Renderer {
-            func render(_ item: Item) -> Int {
-                let copy: Item = item
-                let config: Config = load()
-                return 1
-            }
+    func testLegacyFactCacheEvictsTheLeastRecentlyUsedFile() throws {
+        let inputs = try ["one.ts", "two.ts", "three.ts"].map { path in
+            let report = try analyze([comparison(path, .typescript, "let value = 1", "let value = 2")])
+            return TypeScopeInputs(files: report.files)
         }
-        """
-        let extensionAfter = extensionBefore.replacingOccurrences(of: "return 1", with: "return 2")
-        let sameFile = try analyze([comparison(
-            "Scope.swift",
-            .swift,
-            types + nominal + "\n" + extensionBefore,
-            changedTypes + nominal + "\n" + extensionAfter
-        )])
-        try assertReference(to: "Config", excluding: "Item", in: sameFile)
-        let files = [
-            comparison("Types.swift", .swift, types, changedTypes),
-            comparison("Renderer.swift", .swift, nominal, nominal),
-            comparison("Extension.swift", .swift, extensionBefore, extensionAfter)
-        ]
-        let crossFile = try analyze(files)
-        try assertReference(to: "Config", excluding: "Item", in: crossFile)
-        XCTAssertEqual(HeuristicConcernGrouper().concerns(for: legacy(crossFile)), crossFile.concerns)
+        let seen = Mutex<[String]>([])
+        let cache = TypeScopeCache(maximumEntries: 2) { snapshot in
+            seen.withLock { $0.append(snapshot.path) }
+            return try SourceSyntaxParser().parse(snapshot)
+        }
+        for index in [0, 1, 0, 2, 0, 1] {
+            _ = cache.resolve(inputs[index])
+        }
+        XCTAssertEqual(seen.withLock { $0 }, ["one.ts", "two.ts", "three.ts", "two.ts"])
 
-        let duplicate = "struct Renderer<Other> {}"
-        let ambiguous = try analyze(files + [comparison("Duplicate.swift", .swift, duplicate, duplicate)])
-        let link = try FlowConcernLink(
-            from: entityID("render", in: ambiguous), to: entityID("Item", in: ambiguous), reason: .reference
-        )
-        XCTAssertTrue(try XCTUnwrap(ambiguous.concerns).flatMap(\.links).contains(link))
+        let tooSmall = TypeScopeCache(maximumCost: 1) { snapshot in
+            seen.withLock { $0.append(snapshot.path) }
+            return try SourceSyntaxParser().parse(snapshot)
+        }
+        XCTAssertEqual(tooSmall.resolve(inputs[0]), tooSmall.resolve(inputs[0]))
+        XCTAssertEqual(seen.withLock { Array($0.suffix(2)) }, ["one.ts", "one.ts"])
+    }
+
+    func testReportEqualityUsesPublicFieldsAcrossScopeVersions() throws {
+        let report = try analyze([comparison("types.ts", .typescript, "let value = 1", "let value = 2")])
+        let decoded = try JSONDecoder().decode(RevisionFlowDeltaReport.self, from: JSONEncoder().encode(legacy(report)))
+        XCTAssertNotNil(report.concernScopeVersion)
+        XCTAssertNil(decoded.concernScopeVersion)
+        XCTAssertEqual(report, decoded)
+        XCTAssertEqual(Set([report, decoded]).count, 1)
+        XCTAssertNotEqual(report, report.with(concerns: nil))
     }
 
     private struct AddCall: CallGraphEnriching {

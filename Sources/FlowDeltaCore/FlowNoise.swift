@@ -98,7 +98,8 @@ public enum FlowNoiseFilter {
             callGraph: report.callGraph,
             diagnostics: report.diagnostics,
             concerns: report.concerns,
-            concernTypeScopes: report.concernTypeScopes
+            concernTypeScopes: report.concernTypeScopes,
+            concernScopeVersion: report.concernScopeVersion
         )
     }
 
