@@ -146,7 +146,7 @@ public struct FlowDeltaAnalyzer: Sendable {
             diagnostics: diagnostics,
             concerns: nil,
             concernTypeScopes: scopes,
-            concernScopeVersion: currentConcernScopeVersion
+            concernScopeVersion: RevisionFlowDeltaReport.currentConcernScopeVersion
         )
         let grouped = report.with(concerns: HeuristicConcernGrouper().concerns(for: report))
         Self.logger.notice(

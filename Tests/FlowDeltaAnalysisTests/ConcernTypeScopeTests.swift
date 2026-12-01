@@ -6,6 +6,11 @@ import Synchronization
 import XCTest
 
 final class ConcernTypeScopeTests: XCTestCase {
+    private let swiftExtension = """
+    struct Box<Item> {}
+    extension Box { func render(_ item: Item) -> Int { return 1 } }
+    """
+
     func testSwiftAndGoGenericScopesKeepExternalReferencesAndExcludeShadowedNames() throws {
         let fixtures: [(String, SourceLanguage, String)] = [
             ("scope.swift", .swift, """
@@ -311,13 +316,144 @@ final class ConcernTypeScopeTests: XCTestCase {
         XCTAssertEqual(parses.withLock { $0 }, 1)
     }
 
-    func testReportEqualityIgnoresScopeProvenance() throws {
+    func testLegacyRegroupCachesRejectedBundledGrammar() throws {
+        let report = try analyze([comparison("scope.ts", .typescript, "let value = 1", "let value = 2")])
+        let parses = Mutex(0)
+        let grouper = HeuristicConcernGrouper(parseTarget: { snapshot in
+            parses.withLock { $0 += 1 }
+            throw BundledGrammarSetupError.rejected(language: snapshot.language)
+        })
+        let previous = legacy(report)
+        let first = grouper.concerns(for: previous)
+        XCTAssertEqual(grouper.concerns(for: previous), first)
+        XCTAssertEqual(parses.withLock { $0 }, 1)
+    }
+
+    func testLegacyRecoveryReportsOneSummaryPerRegroupForManyFiles() throws {
+        let after = swiftExtension.replacingOccurrences(of: "return 1", with: "return 2")
+        let fileCount = 257
+        var files: [FileFlowDelta] = []
+        var stored: ConcernTypeScopes = [:]
+        for index in 0 ..< fileCount {
+            let path = "scope\(index).swift"
+            let report = try analyze([comparison(path, .swift, swiftExtension, after)])
+            files.append(contentsOf: report.files)
+            stored[path] = try XCTUnwrap(report.concernTypeScopes?[path])
+        }
+        let inputs = TypeScopeInputs(files: files, swiftExtensionsOnly: true)
+        let declarationCount = stored.values.reduce(0) { $0 + $1.count }
+        XCTAssertEqual(stored.count, fileCount)
+        let diagnostics = Mutex<[TypeScopeCache.FallbackDiagnostic]>([])
+        let cache = TypeScopeCache(
+            reportFallback: { diagnostic in diagnostics.withLock { $0.append(diagnostic) } },
+            parse: { _ in throw SourceSyntaxParserError.nodeLimitExceeded(limit: 2) }
+        )
+
+        for _ in 0 ..< 2 {
+            XCTAssertEqual(cache.resolve(inputs, retaining: stored), stored)
+            let messages = diagnostics.withLock { messages in
+                defer { messages.removeAll() }
+                return messages
+            }
+            XCTAssertEqual(messages.count, fileCount + 1)
+            XCTAssertEqual(messages.last, .summary(files: fileCount, declarations: declarationCount))
+            let files = messages.compactMap { diagnostic -> String? in
+                guard case let .file(path, _) = diagnostic else { return nil }
+                return path
+            }
+            XCTAssertEqual(Set(files), Set(stored.keys))
+        }
+    }
+
+    func testLegacyRecoveryReportsFallbacksForDifferentBodiesInSameSource() throws {
+        let path = "scope.swift"
+        let after = """
+        struct Box<Item> {}
+        extension Box {
+            func first(_ item: Item) -> Int { return 2 }
+            func second(_ item: Item) -> Int { return 3 }
+        }
+        """
+        let reports = try [2, 3].map { value in
+            let before = after.replacingOccurrences(of: "return \(value)", with: "return 1")
+            return try analyze([comparison(path, .swift, before, after)])
+        }
+        let inputs = reports.map { TypeScopeInputs(files: $0.files, swiftExtensionsOnly: true) }
+        XCTAssertNotEqual(inputs[0].requests[path]?.bodies, inputs[1].requests[path]?.bodies)
+        let diagnostics = Mutex<[TypeScopeCache.FallbackDiagnostic]>([])
+        let cache = TypeScopeCache(
+            reportFallback: { diagnostic in diagnostics.withLock { $0.append(diagnostic) } },
+            parse: { _ in throw SourceSyntaxParserError.nodeLimitExceeded(limit: 2) }
+        )
+
+        var expected: [TypeScopeCache.FallbackDiagnostic] = []
+        for (report, request) in zip(reports, inputs) {
+            let stored = try XCTUnwrap(report.concernTypeScopes)
+            let count = try XCTUnwrap(stored[path]?.count)
+            XCTAssertEqual(cache.resolve(request, retaining: stored), stored)
+            expected += [.file(path: path, declarations: count), .summary(files: 1, declarations: count)]
+        }
+        XCTAssertEqual(diagnostics.withLock { $0 }, expected)
+    }
+
+    func testCancelledLegacyRecoveryPreservesScopesAndReportsTheNextFailure() throws {
+        let cancelledPath = "Cancelled.swift"
+        let otherPath = "Other.swift"
+        let after = swiftExtension.replacingOccurrences(of: "return 1", with: "return 2")
+        let report = try analyze([cancelledPath, otherPath].map { comparison($0, .swift, swiftExtension, after) })
+        let inputs = TypeScopeInputs(files: report.files, swiftExtensionsOnly: true)
+        let stored = try XCTUnwrap(report.concernTypeScopes)
+        var previous = stored
+        previous[otherPath] = try XCTUnwrap(stored[otherPath]).mapValues { _ in ["Stale"] }
+        let attempts = Mutex(0)
+        let diagnostics = Mutex<[TypeScopeCache.FallbackDiagnostic]>([])
+        let cache = TypeScopeCache(
+            reportFallback: { diagnostic in diagnostics.withLock { $0.append(diagnostic) } },
+            parse: { snapshot in
+                guard snapshot.path == cancelledPath else { return try SourceSyntaxParser().parse(snapshot) }
+                let attempt = attempts.withLock {
+                    $0 += 1
+                    return $0
+                }
+                if attempt == 1 {
+                    throw CancellationError()
+                }
+                throw SourceSyntaxParserError.nodeLimitExceeded(limit: 2)
+            }
+        )
+
+        XCTAssertEqual(cache.resolve(inputs, retaining: previous), stored)
+        XCTAssertTrue(diagnostics.withLock { $0.isEmpty })
+        XCTAssertEqual(cache.resolve(inputs, retaining: previous), stored)
+        let count = try XCTUnwrap(stored[cancelledPath]?.count)
+        XCTAssertEqual(diagnostics.withLock { $0 }, [
+            .file(path: cancelledPath, declarations: count), .summary(files: 1, declarations: count)
+        ])
+        XCTAssertEqual(attempts.withLock { $0 }, 2)
+    }
+
+    func testReportEqualityIncludesScopeProvenance() throws {
         let report = try analyze([comparison("types.ts", .typescript, "let value = 1", "let value = 2")])
-        let decoded = try JSONDecoder().decode(RevisionFlowDeltaReport.self, from: JSONEncoder().encode(legacy(report)))
-        XCTAssertNotNil(report.concernScopeVersion)
-        XCTAssertNil(decoded.concernScopeVersion)
+        let older = RevisionFlowDeltaReport(
+            base: report.base,
+            target: report.target,
+            files: report.files,
+            callGraph: report.callGraph,
+            diagnostics: report.diagnostics,
+            concerns: report.concerns,
+            concernTypeScopes: report.concernTypeScopes,
+            concernScopeVersion: 1
+        )
+        let unversioned = legacy(report)
+        let decoded = try JSONDecoder().decode(RevisionFlowDeltaReport.self, from: JSONEncoder().encode(report))
+        XCTAssertEqual(report.concernScopeVersion, RevisionFlowDeltaReport.currentConcernScopeVersion)
+        XCTAssertEqual(older.concernScopeVersion, 1)
+        XCTAssertNil(unversioned.concernScopeVersion)
         XCTAssertEqual(report, decoded)
-        XCTAssertEqual(Set([report, decoded]).count, 1)
+        XCTAssertNotEqual(report, older)
+        XCTAssertNotEqual(report, unversioned)
+        XCTAssertNotEqual(older, unversioned)
+        XCTAssertEqual(Set([report, decoded, older, unversioned]).count, 3)
         XCTAssertNotEqual(report, report.with(concerns: nil))
     }
 

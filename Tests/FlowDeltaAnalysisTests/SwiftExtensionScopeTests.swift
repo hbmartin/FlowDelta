@@ -97,7 +97,9 @@ final class SwiftExtensionScopeTests: XCTestCase {
         )
         let report = try analyze(sources, context: context)
         XCTAssertEqual(report.files.map(\.path), ["Types.swift", "Use.swift"])
-        XCTAssertEqual(report.concernScopeVersion, 2)
+        let currentVersion = RevisionFlowDeltaReport.currentConcernScopeVersion
+        XCTAssertEqual(currentVersion, 2)
+        XCTAssertEqual(report.concernScopeVersion, currentVersion)
         try assertItemReference(in: report, expected: false)
         try assertReference(to: "Config", in: report, expected: true)
 
@@ -106,7 +108,7 @@ final class SwiftExtensionScopeTests: XCTestCase {
             XCTFail("Regrouping a report with versioned scopes should use the saved scopes")
             throw SourceSyntaxParserError.parserInitialization
         })
-        for version in [1, currentConcernScopeVersion, currentConcernScopeVersion + 1] {
+        for version in [1, currentVersion, currentVersion + 1] {
             let versioned = withStoredScopes(report, scopes: scopes, version: version)
             let restored = try JSONDecoder().decode(RevisionFlowDeltaReport.self, from: JSONEncoder().encode(versioned))
             XCTAssertEqual(restored.concernTypeScopes, scopes)
@@ -293,28 +295,34 @@ final class SwiftExtensionScopeTests: XCTestCase {
         }
     }
 
-    func testExhaustedSupplementalBudgetSkipsEveryDependency() throws {
+    func testSupplementalSkipReasonsPrioritizeSnapshotValidationOverBudget() throws {
         let sources = [file("Types.swift", type), file("Use.swift", implementation)]
         let duplicate = snapshot("DuplicateSnapshot.swift", nominal)
         let wrongRevision = SourceSnapshot(
             path: "WrongRevision.swift", revision: base, language: .swift, text: nominal
         )
         let oversized = snapshot("OversizedSnapshot.swift", nominal + "\n// " + String(repeating: "x", count: 512))
-        let dependencies: [(String, [SourceSnapshot])] = [
-            ("MissingSnapshot.swift", []),
-            (duplicate.path, [duplicate, duplicate]),
-            (wrongRevision.path, [wrongRevision]),
-            (oversized.path, [oversized]),
-            ("ValidSnapshot.swift", [snapshot("ValidSnapshot.swift", nominal)])
+        let valid = snapshot("ValidSnapshot.swift", nominal)
+        let dependencies: [(String, [SourceSnapshot]?, SwiftExtensionScopeContext.SupplementalSkipReason)] = [
+            ("MissingSnapshot.swift", nil, .missingSnapshot),
+            (duplicate.path, [duplicate, duplicate], .duplicateSnapshots),
+            (wrongRevision.path, [wrongRevision], .snapshotMismatch),
+            (oversized.path, [oversized], .oversizedSnapshot),
+            (valid.path, [valid], .exhaustedBudget)
         ]
         let limits = AnalysisLimits(maximumChangedFiles: 0, maximumBlobBytes: 256)
-        for (path, snapshots) in dependencies {
+        for (path, snapshots, reason) in dependencies {
             let binding = SwiftExtensionBinding(
                 extensionLocation: .init(path: "Use.swift", utf8Offset: "extension ".utf8.count),
                 nominalDeclaration: .init(path: path, utf8Offset: "struct ".utf8.count)
             )
             let context = SwiftExtensionScopeContext(
-                targetRevision: target, bindings: [binding], supplementalSources: snapshots
+                targetRevision: target, bindings: [binding], supplementalSources: snapshots ?? []
+            )
+            XCTAssertEqual(
+                context.supplementalSnapshot(from: snapshots, limits: limits, remaining: limits.maximumChangedFiles),
+                .failure(reason),
+                path
             )
             try assertItemReference(in: analyze(sources, context: context, limits: limits), expected: true)
         }
