@@ -149,6 +149,7 @@ public struct FlowDeltaAnalyzer: Sendable {
             concernScopeVersion: RevisionFlowDeltaReport.currentConcernScopeVersion
         )
         let grouped = report.with(concerns: HeuristicConcernGrouper().concerns(for: report))
+        try Task.checkCancellation()
         Self.logger.notice(
             "Analyzed revision delta: \(grouped.files.count) files, \(grouped.entityChanges.count) entities, \(grouped.functionDeltas.count) functions, \(grouped.concerns?.count ?? 0) concerns"
         )

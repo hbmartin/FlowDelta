@@ -106,12 +106,6 @@ public struct RevisionFlowDeltaReport: Codable, Hashable, Sendable {
         files.flatMap(\.entityChanges)
     }
 
-    public static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.base == rhs.base && lhs.target == rhs.target && lhs.files == rhs.files
-            && lhs.callGraph == rhs.callGraph && lhs.diagnostics == rhs.diagnostics && lhs.concerns == rhs.concerns
-            && lhs.concernScopeVersion == rhs.concernScopeVersion
-    }
-
     public func hash(into hasher: inout Hasher) {
         hasher.combine(base)
         hasher.combine(target)
@@ -120,6 +114,7 @@ public struct RevisionFlowDeltaReport: Codable, Hashable, Sendable {
         hasher.combine(diagnostics)
         hasher.combine(concerns)
         hasher.combine(concernScopeVersion)
+        hasher.combine(concernTypeScopes)
     }
 
     public var functionDeltas: [FunctionFlowDelta] {

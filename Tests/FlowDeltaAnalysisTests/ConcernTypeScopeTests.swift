@@ -319,9 +319,9 @@ final class ConcernTypeScopeTests: XCTestCase {
     func testLegacyRegroupCachesRejectedBundledGrammar() throws {
         let report = try analyze([comparison("scope.ts", .typescript, "let value = 1", "let value = 2")])
         let parses = Mutex(0)
-        let grouper = HeuristicConcernGrouper(parseTarget: { snapshot in
+        let grouper = HeuristicConcernGrouper(parseTarget: { _ in
             parses.withLock { $0 += 1 }
-            throw BundledGrammarSetupError.rejected(language: snapshot.language)
+            throw BundledGrammarSetupError.rejected(grammar: "typescript", detail: "languageFailure")
         })
         let previous = legacy(report)
         let first = grouper.concerns(for: previous)
@@ -394,6 +394,26 @@ final class ConcernTypeScopeTests: XCTestCase {
             expected += [.file(path: path, declarations: count), .summary(files: 1, declarations: count)]
         }
         XCTAssertEqual(diagnostics.withLock { $0 }, expected)
+    }
+
+    func testFallbackMessagesPluralizeScopesAndFilesIndependently() {
+        typealias Diagnostic = TypeScopeCache.FallbackDiagnostic
+        XCTAssertEqual(
+            Diagnostic.file(path: "/tmp/Use.swift", declarations: 1).message,
+            "Kept 1 saved type scope in Use.swift after legacy recovery could not verify it"
+        )
+        XCTAssertEqual(
+            Diagnostic.summary(files: 1, declarations: 1).message,
+            "Kept 1 saved type scope across 1 file after legacy recovery could not verify it"
+        )
+        XCTAssertEqual(
+            Diagnostic.summary(files: 1, declarations: 2).message,
+            "Kept 2 saved type scopes across 1 file after legacy recovery could not verify them"
+        )
+        XCTAssertEqual(
+            Diagnostic.summary(files: 2, declarations: 3).message,
+            "Kept 3 saved type scopes across 2 files after legacy recovery could not verify them"
+        )
     }
 
     func testCancelledLegacyRecoveryPreservesScopesAndReportsTheNextFailure() throws {

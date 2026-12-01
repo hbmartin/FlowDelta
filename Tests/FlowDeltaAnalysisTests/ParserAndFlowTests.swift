@@ -5,6 +5,24 @@ import FlowDeltaFlow
 import XCTest
 
 final class ParserAndFlowTests: XCTestCase {
+    func testBundledGrammarRejectionPreservesSelectedGrammarAndUpstreamDescription() {
+        enum RuntimeError: Error { case languageFailure }
+
+        for (path, grammar) in [("view.TSX", "tsx"), ("view.ts", "typescript")] {
+            let snapshot = SourceSnapshot(
+                path: path, revision: RevisionIdentity("target"), language: .typescript, text: ""
+            )
+            XCTAssertThrowsError(try SourceSyntaxParser().configureGrammar(for: snapshot) { _ in
+                throw RuntimeError.languageFailure
+            }) { error in
+                XCTAssertEqual(
+                    error as? BundledGrammarSetupError,
+                    .rejected(grammar: grammar, detail: "languageFailure")
+                )
+            }
+        }
+    }
+
     func testSourceIndexPreservesUTF8AndUTF16Coordinates() {
         let text = "a🙂\nβ"
         let index = SourceIndex(text)

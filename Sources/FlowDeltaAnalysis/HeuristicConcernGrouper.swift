@@ -16,8 +16,13 @@ public struct HeuristicConcernGrouper: Sendable {
         typeScopes = TypeScopeCache(parse: parseTarget)
     }
 
+    /// On task cancellation, returns the report's saved concerns or an empty list.
     public func concerns(for report: RevisionFlowDeltaReport) -> [FlowConcern] {
-        concerns(for: report, resolvedScopes: resolvedScopes(for: report))
+        guard !Task.isCancelled else { return report.concerns ?? [] }
+        let scopes = resolvedScopes(for: report)
+        guard !Task.isCancelled else { return report.concerns ?? [] }
+        let regrouped = concerns(for: report, resolvedScopes: scopes)
+        return Task.isCancelled ? (report.concerns ?? []) : regrouped
     }
 
     private func resolvedScopes(for report: RevisionFlowDeltaReport) -> ConcernTypeScopes {
