@@ -1,5 +1,6 @@
 import FlowDeltaCore
 import FlowDeltaParse
+import OSLog
 
 /// A compiler-resolved relationship between an extension and its nominal declaration.
 public struct SwiftExtensionBinding: Hashable, Sendable {
@@ -25,6 +26,7 @@ public struct SwiftExtensionBinding: Hashable, Sendable {
 
 /// Verified Swift bindings for the target revision. Supplemental sources only supply declaration scopes.
 public struct SwiftExtensionScopeContext: Sendable {
+    /// Must equal the comparison's target identity, including its exact revision spelling.
     public let targetRevision: RevisionIdentity
     public let bindings: [SwiftExtensionBinding]
     public let supplementalSources: [SourceSnapshot]
@@ -52,7 +54,13 @@ extension SwiftExtensionScopeContext {
         let facts = inputs.requests.compactMapValues { request in
             analyses[request.snapshot.path].map { request.collect(in: $0.tree.root) }
         }
-        let activeBindings = targetRevision == target ? bindings : []
+        let matchesTarget = targetRevision == target
+        if !matchesTarget, !bindings.isEmpty {
+            TypeScopeInputs.logger.notice(
+                "Ignored \(bindings.count) Swift extension bindings because the context revision differs from the comparison target"
+            )
+        }
+        let activeBindings = matchesTarget ? bindings : []
         let verifiedPaths: Set<String> = activeBindings.isEmpty ? [] : Set(analyses.values.compactMap { analysis in
             let snapshot = analysis.tree.snapshot
             return snapshot.language == .swift && snapshot.revision == target ? snapshot.path : nil
@@ -96,9 +104,11 @@ extension SwiftExtensionScopeContext {
                 if resolver.verifiedPaths.contains(path), let analysis = analyses[path] {
                     let facts = TypeScopeFacts(in: analysis.tree.root, language: .swift, requestedBodies: [])
                     resolver.addVerifiedFile(facts, at: path)
-                } else if !comparisonPaths.contains(path),
-                          let facts = supplementalFacts(from: sources[path], limits: limits, remaining: &remaining)
-                {
+                } else if comparisonPaths.contains(path) {
+                    Self.logSkippedDependency(path, reason: "comparison snapshot could not be verified")
+                } else if let facts = try supplementalFacts(
+                    at: path, from: sources[path], limits: limits, remaining: &remaining
+                ) {
                     resolver.addVerifiedFile(facts, at: path)
                 }
             }
@@ -109,19 +119,42 @@ extension SwiftExtensionScopeContext {
     }
 
     private func supplementalFacts(
-        from sources: [SourceSnapshot]?, limits: AnalysisLimits, remaining: inout Int
-    ) -> TypeScopeFacts? {
-        guard remaining > 0, let sources, sources.count == 1, let snapshot = sources.first,
-              snapshot.revision == targetRevision, snapshot.language == .swift,
-              snapshot.text.utf8.count <= limits.maximumBlobBytes
-        else { return nil }
+        at path: String, from sources: [SourceSnapshot]?, limits: AnalysisLimits, remaining: inout Int
+    ) throws -> TypeScopeFacts? {
+        guard remaining > 0 else {
+            Self.logSkippedDependency(path, reason: "supplemental parse budget exhausted")
+            return nil
+        }
+        guard let sources, let snapshot = sources.first else {
+            Self.logSkippedDependency(path, reason: "no supplemental snapshot supplied")
+            return nil
+        }
+        guard sources.count == 1 else {
+            Self.logSkippedDependency(path, reason: "multiple supplemental snapshots supplied")
+            return nil
+        }
+        guard snapshot.revision == targetRevision, snapshot.language == .swift else {
+            Self.logSkippedDependency(path, reason: "snapshot revision or language does not match the Swift target")
+            return nil
+        }
+        guard snapshot.text.utf8.count <= limits.maximumBlobBytes else {
+            Self.logSkippedDependency(path, reason: "snapshot exceeds the blob size limit")
+            return nil
+        }
         remaining -= 1
         do {
             let tree = try SourceSyntaxParser().parse(snapshot, limits: limits)
+            try Task.checkCancellation()
             return TypeScopeFacts(in: tree.root, language: .swift, requestedBodies: [])
-        } catch {
+        } catch let error where !(error is CancellationError) {
             TypeScopeInputs.logFailure(error, path: snapshot.path)
             return nil
         }
+    }
+
+    private static func logSkippedDependency(_ path: String, reason: String) {
+        TypeScopeInputs.logger.debug(
+            "Skipped Swift scope dependency \(TypeScopeInputs.logPath(path), privacy: .public): \(reason, privacy: .public)"
+        )
     }
 }

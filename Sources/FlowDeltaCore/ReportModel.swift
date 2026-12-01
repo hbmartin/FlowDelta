@@ -2,7 +2,7 @@ import Foundation
 
 /// Target paths and body IDs mapped to their known enclosing type parameter names.
 package typealias ConcernTypeScopes = [String: [String: [String]]]
-package let currentConcernScopeVersion = 1
+package let currentConcernScopeVersion = 2
 
 public struct FileFlowDelta: Codable, Hashable, Sendable, Identifiable {
     public let id: StableID
