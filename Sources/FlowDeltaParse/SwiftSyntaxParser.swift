@@ -15,6 +15,11 @@ public enum SourceSyntaxParserError: Error, Equatable {
     case languageMismatch(expected: SourceLanguage, actual: SourceLanguage)
 }
 
+/// The runtime rejected a grammar bundled with the package.
+package enum BundledGrammarSetupError: Error {
+    case rejected(language: SourceLanguage)
+}
+
 public typealias SwiftSyntaxParserError = SourceSyntaxParserError
 
 public struct SwiftSyntaxParser: Sendable {
@@ -42,7 +47,11 @@ public struct SourceSyntaxParser: Sendable {
     ) throws -> SyntaxTree {
         let parser = Parser()
         let language = language(for: snapshot)
-        try parser.setLanguage(language)
+        do {
+            try parser.setLanguage(language)
+        } catch {
+            throw BundledGrammarSetupError.rejected(language: snapshot.language)
+        }
         guard let mutableTree = parser.parse(snapshot.text), let root = mutableTree.rootNode else {
             throw SourceSyntaxParserError.parserInitialization
         }

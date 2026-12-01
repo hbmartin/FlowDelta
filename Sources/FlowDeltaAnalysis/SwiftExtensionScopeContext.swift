@@ -43,6 +43,15 @@ public struct SwiftExtensionScopeContext: Sendable {
 }
 
 extension SwiftExtensionScopeContext {
+    enum SupplementalSkipReason: String, Error {
+        case missingSnapshot = "no supplemental snapshot supplied"
+        case duplicateSnapshots = "multiple supplemental snapshots supplied"
+        case snapshotMismatch = "snapshot revision or language does not match the Swift target"
+        case oversizedSnapshot = "snapshot exceeds the blob size limit"
+        case exhaustedBudget = "supplemental parse budget exhausted"
+        case unverifiedComparisonSnapshot = "comparison snapshot could not be verified"
+    }
+
     func resolve(
         for files: [FileFlowDelta],
         target: RevisionIdentity,
@@ -105,7 +114,7 @@ extension SwiftExtensionScopeContext {
                     let facts = TypeScopeFacts(in: analysis.tree.root, language: .swift, requestedBodies: [])
                     resolver.addVerifiedFile(facts, at: path)
                 } else if comparisonPaths.contains(path) {
-                    Self.logSkippedDependency(path, reason: "comparison snapshot could not be verified")
+                    Self.logSkippedDependency(path, reason: .unverifiedComparisonSnapshot)
                 } else if let facts = try supplementalFacts(
                     at: path, from: sources[path], limits: limits, remaining: &remaining
                 ) {
@@ -121,24 +130,12 @@ extension SwiftExtensionScopeContext {
     private func supplementalFacts(
         at path: String, from sources: [SourceSnapshot]?, limits: AnalysisLimits, remaining: inout Int
     ) throws -> TypeScopeFacts? {
-        guard let sources, let snapshot = sources.first else {
-            Self.logSkippedDependency(path, reason: "no supplemental snapshot supplied")
-            return nil
-        }
-        guard sources.count == 1 else {
-            Self.logSkippedDependency(path, reason: "multiple supplemental snapshots supplied")
-            return nil
-        }
-        guard snapshot.revision == targetRevision, snapshot.language == .swift else {
-            Self.logSkippedDependency(path, reason: "snapshot revision or language does not match the Swift target")
-            return nil
-        }
-        guard snapshot.text.utf8.count <= limits.maximumBlobBytes else {
-            Self.logSkippedDependency(path, reason: "snapshot exceeds the blob size limit")
-            return nil
-        }
-        guard remaining > 0 else {
-            Self.logSkippedDependency(path, reason: "supplemental parse budget exhausted")
+        let snapshot: SourceSnapshot
+        switch supplementalSnapshot(from: sources, limits: limits, remaining: remaining) {
+        case let .success(eligible):
+            snapshot = eligible
+        case let .failure(reason):
+            Self.logSkippedDependency(path, reason: reason)
             return nil
         }
         remaining -= 1
@@ -152,9 +149,30 @@ extension SwiftExtensionScopeContext {
         }
     }
 
-    private static func logSkippedDependency(_ path: String, reason: String) {
+    func supplementalSnapshot(
+        from sources: [SourceSnapshot]?, limits: AnalysisLimits, remaining: Int
+    ) -> Result<SourceSnapshot, SupplementalSkipReason> {
+        guard let sources, let snapshot = sources.first else {
+            return .failure(.missingSnapshot)
+        }
+        guard sources.count == 1 else {
+            return .failure(.duplicateSnapshots)
+        }
+        guard snapshot.revision == targetRevision, snapshot.language == .swift else {
+            return .failure(.snapshotMismatch)
+        }
+        guard snapshot.text.utf8.count <= limits.maximumBlobBytes else {
+            return .failure(.oversizedSnapshot)
+        }
+        guard remaining > 0 else {
+            return .failure(.exhaustedBudget)
+        }
+        return .success(snapshot)
+    }
+
+    private static func logSkippedDependency(_ path: String, reason: SupplementalSkipReason) {
         TypeScopeInputs.logger.debug(
-            "Skipped Swift scope dependency \(TypeScopeInputs.logPath(path), privacy: .public): \(reason, privacy: .public)"
+            "Skipped Swift scope dependency \(TypeScopeInputs.logPath(path), privacy: .public): \(reason.rawValue, privacy: .public)"
         )
     }
 }

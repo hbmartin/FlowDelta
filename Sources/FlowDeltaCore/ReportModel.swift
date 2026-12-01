@@ -2,7 +2,6 @@ import Foundation
 
 /// Target paths and body IDs mapped to their known enclosing type parameter names.
 package typealias ConcernTypeScopes = [String: [String: [String]]]
-package let currentConcernScopeVersion = 2
 
 public struct FileFlowDelta: Codable, Hashable, Sendable, Identifiable {
     public let id: StableID
@@ -33,6 +32,9 @@ public struct FileFlowDelta: Codable, Hashable, Sendable, Identifiable {
 }
 
 public struct RevisionFlowDeltaReport: Codable, Hashable, Sendable {
+    /// The resolver version that new analyses write to `concernScopeVersion`.
+    public static let currentConcernScopeVersion = 2
+
     public let base: RevisionIdentity
     public let target: RevisionIdentity
     public let files: [FileFlowDelta]
@@ -107,6 +109,7 @@ public struct RevisionFlowDeltaReport: Codable, Hashable, Sendable {
     public static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.base == rhs.base && lhs.target == rhs.target && lhs.files == rhs.files
             && lhs.callGraph == rhs.callGraph && lhs.diagnostics == rhs.diagnostics && lhs.concerns == rhs.concerns
+            && lhs.concernScopeVersion == rhs.concernScopeVersion
     }
 
     public func hash(into hasher: inout Hasher) {
@@ -116,6 +119,7 @@ public struct RevisionFlowDeltaReport: Codable, Hashable, Sendable {
         hasher.combine(callGraph)
         hasher.combine(diagnostics)
         hasher.combine(concerns)
+        hasher.combine(concernScopeVersion)
     }
 
     public var functionDeltas: [FunctionFlowDelta] {
