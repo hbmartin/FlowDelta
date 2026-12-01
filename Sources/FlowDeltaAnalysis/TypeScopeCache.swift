@@ -31,32 +31,10 @@ struct TypeScopeInputs {
         }
     }
 
-    func resolve(
-        in roots: [String: SyntaxNode],
-        bindings: [SwiftExtensionBinding],
-        verifiedPaths: Set<String>
-    ) -> ConcernTypeScopes {
-        let bindingPaths = Set(bindings.flatMap { [$0.extensionLocation.path, $0.nominalDeclaration.path] })
-        var facts: [String: TypeScopeFacts] = [:]
-        for (path, root) in roots {
-            if let request = requests[path] {
-                facts[path] = request.collect(in: root)
-            } else if bindingPaths.contains(path), verifiedPaths.contains(path) {
-                facts[path] = TypeScopeFacts(in: root, language: .swift, requestedBodies: [])
-            }
-        }
-        return resolve(facts: facts, bindings: bindings, verifiedPaths: verifiedPaths)
-    }
-
-    func resolve(
-        facts: [String: TypeScopeFacts],
-        bindings: [SwiftExtensionBinding] = [],
-        verifiedPaths: Set<String> = []
-    ) -> ConcernTypeScopes {
-        var resolver = SwiftExtensionScopes(files: facts, bindings: bindings, verifiedPaths: verifiedPaths)
-        return requests.reduce(into: [:]) { resolved, entry in
+    func resolve(using resolver: inout SwiftExtensionScopes) -> ConcernTypeScopes {
+        requests.reduce(into: [:]) { resolved, entry in
             let (path, request) = entry
-            let scopes = facts[path]?.bodies ?? [:]
+            let scopes = resolver.files[path]?.bodies ?? [:]
             if scopes.count < request.bodies.count {
                 Self.logger.debug(
                     "Type scope unavailable for \(request.bodies.count - scopes.count) declarations in \(Self.logPath(path), privacy: .public)"
@@ -71,8 +49,18 @@ struct TypeScopeInputs {
     func replacingScopes(in stored: ConcernTypeScopes, with recovered: ConcernTypeScopes) -> ConcernTypeScopes {
         var result = stored
         for (path, request) in requests {
+            var retained = 0
             for body in request.bodies {
-                result[path, default: [:]][body.rawValue] = recovered[path]?[body.rawValue]
+                if let scope = recovered[path]?[body.rawValue] {
+                    result[path, default: [:]][body.rawValue] = scope
+                } else if stored[path]?[body.rawValue] != nil {
+                    retained += 1
+                }
+            }
+            if retained > 0 {
+                Self.logger.notice(
+                    "Kept \(retained) saved type scopes in \(Self.logPath(path), privacy: .public) after legacy recovery could not verify them"
+                )
             }
         }
         return result
@@ -127,7 +115,8 @@ final class TypeScopeCache: Sendable {
     }
 
     func resolve(_ inputs: TypeScopeInputs) -> ConcernTypeScopes {
-        inputs.resolve(facts: inputs.requests.compactMapValues(facts(for:)))
+        var resolver = SwiftExtensionScopes(files: inputs.requests.compactMapValues(facts(for:)))
+        return inputs.resolve(using: &resolver)
     }
 
     private func facts(for request: TypeScopeInputs.Request) -> TypeScopeFacts? {
