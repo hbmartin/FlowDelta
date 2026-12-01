@@ -47,41 +47,81 @@ extension SwiftExtensionScopeContext {
         analyses: [String: SourceFileAnalysis],
         limits: AnalysisLimits
     ) throws -> ConcernTypeScopes {
-        var roots = analyses.mapValues(\.tree.root)
-        var verifiedPaths: Set<String> = []
-        if targetRevision == target, !bindings.isEmpty {
-            verifiedPaths = Set(analyses.values.compactMap { analysis in
-                let snapshot = analysis.tree.snapshot
-                return snapshot.language == .swift && snapshot.revision == target ? snapshot.path : nil
-            })
+        try Task.checkCancellation()
+        let inputs = TypeScopeInputs(files: files)
+        let facts = inputs.requests.compactMapValues { request in
+            analyses[request.snapshot.path].map { request.collect(in: $0.tree.root) }
+        }
+        let activeBindings = targetRevision == target ? bindings : []
+        let verifiedPaths: Set<String> = activeBindings.isEmpty ? [] : Set(analyses.values.compactMap { analysis in
+            let snapshot = analysis.tree.snapshot
+            return snapshot.language == .swift && snapshot.revision == target ? snapshot.path : nil
+        })
+        var resolver = SwiftExtensionScopes(files: facts, bindings: activeBindings, verifiedPaths: verifiedPaths)
+        if !activeBindings.isEmpty {
             let comparisonPaths = Set(files.compactMap { $0.comparison.new?.path })
-            for snapshot in supplementalTargets(excluding: comparisonPaths, limits: limits) {
-                try Task.checkCancellation()
-                do {
-                    roots[snapshot.path] = try SourceSyntaxParser().parse(snapshot, limits: limits).root
-                    verifiedPaths.insert(snapshot.path)
-                } catch {
-                    TypeScopeInputs.logFailure(error, path: snapshot.path)
-                }
-            }
+            try loadReachableNominals(
+                using: &resolver,
+                analyses: analyses,
+                comparisonPaths: comparisonPaths,
+                limits: limits
+            )
         }
         try Task.checkCancellation()
-        return TypeScopeInputs(files: files).resolve(in: roots, bindings: bindings, verifiedPaths: verifiedPaths)
+        return inputs.resolve(using: &resolver)
     }
 
-    private func supplementalTargets(
-        excluding comparisonPaths: Set<String>,
+    private func loadReachableNominals(
+        using resolver: inout SwiftExtensionScopes,
+        analyses: [String: SourceFileAnalysis],
+        comparisonPaths: Set<String>,
         limits: AnalysisLimits
-    ) -> [SourceSnapshot] {
-        let needed = Set(bindings.flatMap { [$0.extensionLocation.path, $0.nominalDeclaration.path] })
-        let byPath = Dictionary(grouping: supplementalSources, by: \.path)
-        let targets = needed.subtracting(comparisonPaths).sorted().compactMap { path -> SourceSnapshot? in
-            guard let sources = byPath[path], sources.count == 1, let snapshot = sources.first,
-                  snapshot.revision == targetRevision, snapshot.language == .swift,
-                  snapshot.text.utf8.count <= limits.maximumBlobBytes
-            else { return nil }
-            return snapshot
+    ) throws {
+        var pending = resolver.changedBodyExtensions
+        guard !pending.isEmpty else { return }
+        let sources = Dictionary(grouping: supplementalSources, by: \.path)
+        var visited: Set<SwiftExtensionBinding.Location> = []
+        var attemptedPaths = Set(resolver.files.keys)
+        var remaining = max(0, limits.maximumChangedFiles)
+        var index = 0
+        while index < pending.count {
+            try Task.checkCancellation()
+            let occurrence = pending[index]
+            index += 1
+            guard visited.insert(occurrence).inserted, let nominal = resolver.nominalMatch(for: occurrence) else {
+                continue
+            }
+            let path = nominal.location.path
+            if attemptedPaths.insert(path).inserted {
+                if resolver.verifiedPaths.contains(path), let analysis = analyses[path] {
+                    let facts = TypeScopeFacts(in: analysis.tree.root, language: .swift, requestedBodies: [])
+                    resolver.addVerifiedFile(facts, at: path)
+                } else if !comparisonPaths.contains(path),
+                          let facts = supplementalFacts(from: sources[path], limits: limits, remaining: &remaining)
+                {
+                    resolver.addVerifiedFile(facts, at: path)
+                }
+            }
+            if let ancestor = resolver.enclosingExtension(for: nominal) {
+                pending.append(ancestor)
+            }
         }
-        return Array(targets.prefix(max(0, limits.maximumChangedFiles)))
+    }
+
+    private func supplementalFacts(
+        from sources: [SourceSnapshot]?, limits: AnalysisLimits, remaining: inout Int
+    ) -> TypeScopeFacts? {
+        guard remaining > 0, let sources, sources.count == 1, let snapshot = sources.first,
+              snapshot.revision == targetRevision, snapshot.language == .swift,
+              snapshot.text.utf8.count <= limits.maximumBlobBytes
+        else { return nil }
+        remaining -= 1
+        do {
+            let tree = try SourceSyntaxParser().parse(snapshot, limits: limits)
+            return TypeScopeFacts(in: tree.root, language: .swift, requestedBodies: [])
+        } catch {
+            TypeScopeInputs.logFailure(error, path: snapshot.path)
+            return nil
+        }
     }
 }
