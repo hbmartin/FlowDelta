@@ -141,9 +141,13 @@ final class TypeScopeCache: Sendable {
             return nil
         } catch {
             TypeScopeInputs.logFailure(error, path: request.snapshot.path)
-            // With fixed limits, the same source and request will fail this way again.
-            guard case .nodeLimitExceeded? = error as? SourceSyntaxParserError else { return nil }
-            facts = nil
+            // These failures recur for the same request with a fixed parser and limits.
+            switch error as? SourceSyntaxParserError {
+            case .nodeLimitExceeded?, .languageMismatch?:
+                facts = nil
+            default:
+                return nil
+            }
         }
         let cost = key.estimatedCost + (facts?.estimatedCost ?? 0)
         if maximumEntries > 0, cost <= maximumCost {

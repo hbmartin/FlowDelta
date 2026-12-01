@@ -115,7 +115,7 @@ final class FlowDeltaCommandTests: XCTestCase {
         )
         XCTAssertEqual(try FlowDeltaCommand.parse(["base"]).exportOptions, .default)
         XCTAssertThrowsError(try FlowDeltaCommand.parse(["--noise", "hide-everything", "base"]))
-        XCTAssertEqual(FlowDeltaCommand.configuration.version, "0.3.5")
+        XCTAssertEqual(FlowDeltaCommand.configuration.version, "0.3.6")
     }
 
     func testHelpShowsTheNoiseDefaultAsTheSpellingTheParserAccepts() throws {
