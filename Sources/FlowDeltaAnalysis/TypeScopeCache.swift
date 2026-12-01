@@ -6,7 +6,7 @@ import OSLog
 import Synchronization
 
 struct TypeScopeInputs {
-    fileprivate static let logger = Logger(subsystem: "com.flowdelta", category: "Concerns")
+    static let logger = Logger(subsystem: "com.flowdelta", category: "Concerns")
 
     struct Request {
         let snapshot: SourceSnapshot
@@ -58,7 +58,7 @@ struct TypeScopeInputs {
                 }
             }
             if retained > 0 {
-                Self.logger.notice(
+                Self.logger.debug(
                     "Kept \(retained) saved type scopes in \(Self.logPath(path), privacy: .public) after legacy recovery could not verify them"
                 )
             }
@@ -92,7 +92,7 @@ struct TypeScopeInputs {
         }.map(\.body.id))
     }
 
-    private static func logPath(_ path: String) -> String {
+    static func logPath(_ path: String) -> String {
         path.hasPrefix("/") ? (path as NSString).lastPathComponent : path
     }
 }
@@ -115,15 +115,25 @@ final class TypeScopeCache: Sendable {
     }
 
     func resolve(_ inputs: TypeScopeInputs) -> ConcernTypeScopes {
-        var resolver = SwiftExtensionScopes(files: inputs.requests.compactMapValues(facts(for:)))
+        var files: [String: TypeScopeFacts] = [:]
+        var misses: [(Key, TypeScopeInputs.Request)] = []
+        // Capture the hits before inserting misses can evict them.
+        for (path, request) in inputs.requests {
+            let key = Key(request)
+            if let cached = storage.withLock({ $0.access(key) }) {
+                files[path] = cached.facts
+            } else {
+                misses.append((key, request))
+            }
+        }
+        for (key, request) in misses {
+            files[key.path] = parseFacts(for: request, key: key)
+        }
+        var resolver = SwiftExtensionScopes(files: files)
         return inputs.resolve(using: &resolver)
     }
 
-    private func facts(for request: TypeScopeInputs.Request) -> TypeScopeFacts? {
-        let key = Key(request)
-        if let cached = storage.withLock({ $0.access(key) }) {
-            return cached.facts
-        }
+    private func parseFacts(for request: TypeScopeInputs.Request, key: Key) -> TypeScopeFacts? {
         let facts: TypeScopeFacts?
         do {
             facts = try request.collect(in: parse(request.snapshot).root)
@@ -131,6 +141,8 @@ final class TypeScopeCache: Sendable {
             return nil
         } catch {
             TypeScopeInputs.logFailure(error, path: request.snapshot.path)
+            // With fixed limits, the same source and request will fail this way again.
+            guard case .nodeLimitExceeded? = error as? SourceSyntaxParserError else { return nil }
             facts = nil
         }
         let cost = key.estimatedCost + (facts?.estimatedCost ?? 0)

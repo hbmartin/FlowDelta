@@ -24,7 +24,8 @@ public struct HeuristicConcernGrouper: Sendable {
         guard let saved = report.concernTypeScopes else {
             return typeScopes.resolve(TypeScopeInputs(files: report.files))
         }
-        if report.concernScopeVersion == currentConcernScopeVersion {
+        // Version 1 introduced resolved declaration scopes. Later versions use the same stored shape.
+        if let version = report.concernScopeVersion, version >= 1 {
             return saved
         }
 

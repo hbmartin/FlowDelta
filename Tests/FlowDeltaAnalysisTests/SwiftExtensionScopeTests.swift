@@ -32,7 +32,7 @@ final class SwiftExtensionScopeTests: XCTestCase {
         try assertItemReference(in: report, expected: false)
     }
 
-    func testSameFileLookupExcludesLocalAndConditionalDeclarations() throws {
+    func testSameFileLookupExcludesLocalAndPotentiallyAbsentDeclarations() throws {
         for declaration in [
             "func local() { struct Box<Item> {} }",
             "#if FEATURE\nstruct Box<Item> {}\n#endif",
@@ -43,8 +43,48 @@ final class SwiftExtensionScopeTests: XCTestCase {
         }
     }
 
+    func testSameFileLookupUsesCompilationBranches() throws {
+        let fixtures: [(name: String, text: String, hasReference: Bool)] = [
+            ("unconditional nominal", "\(nominal)\n#if DEBUG\n\(implementation)\n#endif", false),
+            ("entire file", "#if os(macOS)\n\(nominal)\n\(implementation)\n#endif", false),
+            ("nested arm", "#if DEBUG\n\(nominal)\n#if FEATURE\n\(implementation)\n#endif\n#endif", false),
+            ("elseif arm", "#if FIRST\nstruct Box {}\n#elseif SECOND\n\(nominal)\n\(implementation)\n#endif", false),
+            ("else arm", "#if FIRST\nstruct Box {}\n#else\n\(nominal)\n\(implementation)\n#endif", false),
+            ("exclusive arms", "#if DEBUG\n\(nominal)\n#else\n\(implementation)\n#endif", true),
+            (
+                "overlapping arms",
+                "#if FIRST\n\(nominal)\n\(implementation)\n#endif\n#if SECOND\nstruct Box {}\n#endif",
+                true
+            )
+        ]
+        for (name, text, hasReference) in fixtures {
+            let report = try analyze([file("Scope.swift", type), file("Use.swift", text)])
+            try assertReference(to: "Item", in: report, expected: hasReference, message: name)
+        }
+    }
+
+    func testLegacyRecoveryRetainsCorrectConditionalScope() throws {
+        let source = file("Use.swift", "\(nominal)\n#if DEBUG\n\(implementation)\n#endif")
+        let targetSource = try XCTUnwrap(source.new)
+        let context = try SwiftExtensionScopeContext(
+            targetRevision: target,
+            bindings: [SwiftExtensionBinding(
+                extensionLocation: location(of: "Box", after: "extension ", in: targetSource),
+                nominalDeclaration: location(of: "Box", after: "struct ", in: targetSource)
+            )]
+        )
+        let report = try analyze([file("Types.swift", type), source], context: context)
+        try assertItemReference(in: report, expected: false)
+        let previous = try withStoredScopes(report, scopes: XCTUnwrap(report.concernTypeScopes))
+        XCTAssertEqual(HeuristicConcernGrouper().concerns(for: previous), report.concerns)
+    }
+
     func testExplicitBindingUsesSupplementalFileAndSurvivesJSONRoundTrip() throws {
-        let sources = [file("Types.swift", type), file("Use.swift", implementation)]
+        let use = implementation.replacingOccurrences(
+            of: "_ = item",
+            with: "let config: Config? = nil\n        _ = (item, config)"
+        )
+        let sources = [file("Types.swift", type + "\nstruct Config { var value: Int }"), file("Use.swift", use)]
         let location = SwiftExtensionBinding.Location(path: "Use.swift", utf8Offset: "extension ".utf8.count)
         let binding = SwiftExtensionBinding(
             extensionLocation: location,
@@ -57,13 +97,26 @@ final class SwiftExtensionScopeTests: XCTestCase {
         )
         let report = try analyze(sources, context: context)
         XCTAssertEqual(report.files.map(\.path), ["Types.swift", "Use.swift"])
+        XCTAssertEqual(report.concernScopeVersion, 2)
         try assertItemReference(in: report, expected: false)
-        let restored = try JSONDecoder().decode(RevisionFlowDeltaReport.self, from: JSONEncoder().encode(report))
-        let regrouped = HeuristicConcernGrouper(parseTarget: { _ in
-            XCTFail("Regrouping a current report should use persisted scopes")
+        try assertReference(to: "Config", in: report, expected: true)
+
+        let scopes = try XCTUnwrap(report.concernTypeScopes)
+        let grouper = HeuristicConcernGrouper(parseTarget: { _ in
+            XCTFail("Regrouping a report with versioned scopes should use the saved scopes")
             throw SourceSyntaxParserError.parserInitialization
-        }).concerns(for: restored)
-        XCTAssertEqual(regrouped, report.concerns)
+        })
+        for version in [1, currentConcernScopeVersion, currentConcernScopeVersion + 1] {
+            let versioned = withStoredScopes(report, scopes: scopes, version: version)
+            let restored = try JSONDecoder().decode(RevisionFlowDeltaReport.self, from: JSONEncoder().encode(versioned))
+            XCTAssertEqual(restored.concernTypeScopes, scopes)
+            XCTAssertEqual(restored.concernScopeVersion, version)
+            let regrouped = grouper.concerns(for: restored)
+            XCTAssertEqual(regrouped, report.concerns)
+            let result = restored.with(concerns: regrouped)
+            try assertItemReference(in: result, expected: false)
+            try assertReference(to: "Config", in: result, expected: true)
+        }
     }
 
     func testExplicitNestedBindingFollowsTheDeclaringExtension() throws {
@@ -145,7 +198,7 @@ final class SwiftExtensionScopeTests: XCTestCase {
         let source = file("Use.swift", before + "\n" + type + "\nstruct Parent { var value: Int }")
         let cell = snapshot("Cell.swift", "extension Outer { struct Cell<Item> {} }")
         let outer = snapshot("AOuter.swift", "struct Outer<Parent> {}")
-        let context = SwiftExtensionScopeContext(
+        let context = try SwiftExtensionScopeContext(
             targetRevision: target,
             bindings: [
                 SwiftExtensionBinding(
@@ -170,7 +223,7 @@ final class SwiftExtensionScopeTests: XCTestCase {
         let before = implementation.replacingOccurrences(of: "extension Box", with: "extension Outer.Cell")
         let source = file("Use.swift", "extension Outer { struct Cell {} }\n" + before + "\n" + type)
         let nominal = snapshot("Outer.swift", "struct Outer<Item> {}")
-        let binding = SwiftExtensionBinding(
+        let binding = try SwiftExtensionBinding(
             extensionLocation: .init(path: source.path, utf8Offset: "extension ".utf8.count),
             nominalDeclaration: location(of: "Outer", in: nominal)
         )
@@ -181,6 +234,63 @@ final class SwiftExtensionScopeTests: XCTestCase {
         )
         try assertItemReference(in: analyze([source]), expected: true)
         try assertItemReference(in: analyze([source], context: context), expected: false)
+    }
+
+    func testSameFileNestedDeclarationKeepsOwnParametersWithoutAncestor() throws {
+        let before = implementation.replacingOccurrences(of: "extension Box", with: "extension Outer.Cell")
+        let source = file("Use.swift", "extension Outer { struct Cell<Item> {} }\n" + before)
+        try assertItemReference(in: analyze([file("Types.swift", type), source]), expected: false)
+    }
+
+    func testVerifiedNestedDeclarationKeepsOwnParametersOutsideAncestorCycle() throws {
+        let before = implementation.replacingOccurrences(of: "extension Box", with: "extension Outer.Cell")
+            .replacingOccurrences(of: "_ = item", with: "let ancestor: Ancestor? = nil\n        _ = (item, ancestor)")
+        let source = file("Use.swift", before)
+        let nominals = snapshot("Cells.swift", """
+        extension Outer { struct Cell<Item> {}; struct LoopA<Ancestor> {} }
+        extension LoopA { struct LoopB<Ancestor> {} }
+        """)
+        let context = try SwiftExtensionScopeContext(
+            targetRevision: target,
+            bindings: [
+                SwiftExtensionBinding(
+                    extensionLocation: location(of: "Outer.Cell", after: "extension ", in: XCTUnwrap(source.new)),
+                    nominalDeclaration: location(of: "Cell", after: "struct ", in: nominals)
+                ),
+                SwiftExtensionBinding(
+                    extensionLocation: location(of: "Outer", after: "extension ", in: nominals),
+                    nominalDeclaration: location(of: "LoopB", after: "struct ", in: nominals)
+                ),
+                SwiftExtensionBinding(
+                    extensionLocation: location(of: "LoopA", after: "extension ", in: nominals),
+                    nominalDeclaration: location(of: "LoopA", after: "struct ", in: nominals)
+                )
+            ],
+            supplementalSources: [nominals]
+        )
+        let report = try analyze(
+            [file("Types.swift", type + "\nstruct Ancestor { var value: Int }"), source],
+            context: context
+        )
+        try assertItemReference(in: report, expected: false)
+        try assertReference(to: "Ancestor", in: report, expected: true)
+    }
+
+    func testDuplicateAndOversizedSupplementalSourcesAreSkipped() throws {
+        let sources = [file("Types.swift", type), file("Use.swift", implementation)]
+        let binding = SwiftExtensionBinding(
+            extensionLocation: .init(path: "Use.swift", utf8Offset: "extension ".utf8.count),
+            nominalDeclaration: .init(path: "Box.swift", utf8Offset: "struct ".utf8.count)
+        )
+        let box = snapshot("Box.swift", nominal)
+        let oversized = snapshot("Box.swift", nominal + "\n// " + String(repeating: "x", count: 512))
+        let limits = AnalysisLimits(maximumBlobBytes: 256)
+        for (supplementalSources, hasReference) in [([box], false), ([box, box], true), ([oversized], true)] {
+            let context = SwiftExtensionScopeContext(
+                targetRevision: target, bindings: [binding], supplementalSources: supplementalSources
+            )
+            try assertItemReference(in: analyze(sources, context: context, limits: limits), expected: hasReference)
+        }
     }
 
     func testUnresolvableBindingsKeepOrdinaryTypeReferences() throws {
@@ -242,7 +352,7 @@ final class SwiftExtensionScopeTests: XCTestCase {
         let render = try XCTUnwrap(report.entityChanges.first { $0.new?.name == "render" }?.new)
         var staleScopes = try XCTUnwrap(report.concernTypeScopes)
         staleScopes[render.path]?[render.body.id.rawValue] = ["Item"]
-        let previous = unversioned(report, scopes: staleScopes)
+        let previous = withStoredScopes(report, scopes: staleScopes)
         let decoded = try JSONDecoder().decode(RevisionFlowDeltaReport.self, from: JSONEncoder().encode(previous))
         let seen = Mutex<[String]>([])
         let grouper = HeuristicConcernGrouper(parseTarget: { snapshot in
@@ -254,42 +364,46 @@ final class SwiftExtensionScopeTests: XCTestCase {
         try assertItemReference(in: decoded.with(concerns: grouper.concerns(for: decoded)), expected: true)
     }
 
-    func testLegacyRecoveryKeepsSavedScopeAboveDefaultSyntaxLimit() throws {
-        // Distribute comments across declarations to create nodes without a prohibitively wide syntax root.
-        let comments = String(repeating: "// filler\n", count: 500)
-        let padding = (0 ..< 200).map { "func filler\($0)() {\n\(comments)}\n" }.joined()
+    func testLegacyRecoveryKeepsSavedScopeWhenParserExceedsItsLimit() throws {
         let before = implementation.replacingOccurrences(of: "Item", with: "Config")
-        let source = file("Use.swift", "struct Box {}\nstruct Config { var value: Int }\n" + before + "\n" + padding)
-        let report = try analyze([source], limits: .init(maximumSyntaxNodesPerFile: 130_000))
+        let source = file("Use.swift", "struct Box {}\nstruct Config { var value: Int }\n" + before)
+        let report = try analyze([source])
         try assertReference(to: "Config", in: report, expected: true)
         let render = try XCTUnwrap(report.entityChanges.first { $0.new?.name == "render" }?.new)
         let saved = try XCTUnwrap(report.concernTypeScopes)
         XCTAssertEqual(saved[render.path]?[render.body.id.rawValue], [])
-        let hitLimit = Mutex(false)
+        let limits = AnalysisLimits(maximumSyntaxNodesPerFile: 16)
+        let failures = Mutex<[SourceSyntaxParserError]>([])
         let grouper = HeuristicConcernGrouper(parseTarget: { snapshot in
             do {
-                return try SourceSyntaxParser().parse(snapshot)
+                return try SourceSyntaxParser().parse(snapshot, limits: limits)
             } catch let error as SourceSyntaxParserError {
-                hitLimit.withLock { $0 = error == .nodeLimitExceeded(limit: 100_000) }
+                failures.withLock { $0.append(error) }
                 throw error
             }
         })
-        XCTAssertEqual(grouper.concerns(for: unversioned(report, scopes: saved)), report.concerns)
-        XCTAssertTrue(hitLimit.withLock { $0 })
+        let previous = withStoredScopes(report, scopes: saved)
+        XCTAssertEqual(grouper.concerns(for: previous), report.concerns)
+        XCTAssertEqual(grouper.concerns(for: previous), report.concerns)
+        XCTAssertEqual(failures.withLock { $0 }, [.nodeLimitExceeded(limit: limits.maximumSyntaxNodesPerFile)])
     }
 
     private func assertItemReference(in report: RevisionFlowDeltaReport, expected: Bool) throws {
         try assertReference(to: "Item", in: report, expected: expected)
     }
 
-    private func assertReference(to name: String, in report: RevisionFlowDeltaReport, expected: Bool) throws {
+    private func assertReference(
+        to name: String, in report: RevisionFlowDeltaReport, expected: Bool, message: String = ""
+    ) throws {
         let render = try XCTUnwrap(report.entityChanges.first { $0.new?.name == "render" }?.entityID)
         let type = try XCTUnwrap(report.entityChanges.first { $0.new?.name == name }?.entityID)
         let link = FlowConcernLink(from: render, to: type, reason: .reference)
-        XCTAssertEqual(try XCTUnwrap(report.concerns).flatMap(\.links).contains(link), expected)
+        XCTAssertEqual(try XCTUnwrap(report.concerns).flatMap(\.links).contains(link), expected, message)
     }
 
-    private func unversioned(_ report: RevisionFlowDeltaReport, scopes: ConcernTypeScopes) -> RevisionFlowDeltaReport {
+    private func withStoredScopes(
+        _ report: RevisionFlowDeltaReport, scopes: ConcernTypeScopes, version: Int? = nil
+    ) -> RevisionFlowDeltaReport {
         RevisionFlowDeltaReport(
             base: report.base,
             target: report.target,
@@ -298,12 +412,16 @@ final class SwiftExtensionScopeTests: XCTestCase {
             diagnostics: report.diagnostics,
             concerns: report.concerns,
             concernTypeScopes: scopes,
-            concernScopeVersion: nil
+            concernScopeVersion: version
         )
     }
 
-    private func location(of name: String, in snapshot: SourceSnapshot) -> SwiftExtensionBinding.Location {
-        let offset = snapshot.text.range(of: name).map { snapshot.text[..<$0.lowerBound].utf8.count } ?? -1
+    private func location(
+        of name: String, after prefix: String = "", in snapshot: SourceSnapshot
+    ) throws -> SwiftExtensionBinding.Location {
+        let marker = prefix + name
+        let range = try XCTUnwrap(snapshot.text.range(of: marker), "Missing '\(marker)' in \(snapshot.path)")
+        let offset = snapshot.text[..<range.lowerBound].utf8.count + prefix.utf8.count
         return .init(path: snapshot.path, utf8Offset: offset)
     }
 

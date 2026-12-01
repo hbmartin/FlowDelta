@@ -255,6 +255,49 @@ final class ConcernTypeScopeTests: XCTestCase {
         XCTAssertEqual(seen.withLock { Array($0.suffix(2)) }, ["one.ts", "one.ts"])
     }
 
+    func testOverCapacityRegroupUsesTheHitsItStartedWith() throws {
+        let comparisons = (0 ..< 3).map { index in
+            comparison("scope\(index).ts", .typescript, "let value\(index) = 1", "let value\(index) = 2")
+        }
+        let report = try analyze(comparisons)
+        let inputs = TypeScopeInputs(files: report.files)
+        XCTAssertEqual(inputs.requests.count, 3)
+        let parses = Mutex(0)
+        let cache = TypeScopeCache(maximumEntries: 2) { snapshot in
+            parses.withLock { $0 += 1 }
+            return try SourceSyntaxParser().parse(snapshot)
+        }
+        let expected = cache.resolve(inputs)
+        XCTAssertEqual(parses.withLock { $0 }, 3)
+        XCTAssertEqual(cache.resolve(inputs), expected)
+        XCTAssertEqual(parses.withLock { $0 }, 4)
+        XCTAssertEqual(cache.resolve(inputs), expected)
+        XCTAssertEqual(parses.withLock { $0 }, 5)
+    }
+
+    func testLegacyRegroupRetriesTransientParserFailure() throws {
+        let before = "interface Config { value: number }\nfunction render() { let config: Config; return 1; }"
+        let after = before.replacingOccurrences(of: ": number", with: ": string")
+            .replacingOccurrences(of: "return 1", with: "return 2")
+        let report = try analyze([comparison("scope.ts", .typescript, before, after)])
+        let parses = Mutex(0)
+        let grouper = HeuristicConcernGrouper(parseTarget: { snapshot in
+            let attempt = parses.withLock {
+                $0 += 1
+                return $0
+            }
+            if attempt == 1 {
+                throw SourceSyntaxParserError.parserInitialization
+            }
+            return try SourceSyntaxParser().parse(snapshot)
+        })
+        let previous = legacy(report)
+        XCTAssertNotEqual(grouper.concerns(for: previous), report.concerns)
+        XCTAssertEqual(grouper.concerns(for: previous), report.concerns)
+        XCTAssertEqual(grouper.concerns(for: previous), report.concerns)
+        XCTAssertEqual(parses.withLock { $0 }, 2)
+    }
+
     func testReportEqualityUsesPublicFieldsAcrossScopeVersions() throws {
         let report = try analyze([comparison("types.ts", .typescript, "let value = 1", "let value = 2")])
         let decoded = try JSONDecoder().decode(RevisionFlowDeltaReport.self, from: JSONEncoder().encode(legacy(report)))

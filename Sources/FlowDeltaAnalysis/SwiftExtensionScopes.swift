@@ -13,8 +13,8 @@ struct SwiftExtensionScopes {
     private var nominalOffsetsByName: [String: [String: [Int]]]
     private let bindings: [Location: Set<Location>]
     private(set) var verifiedPaths: Set<String>
-    private var resolving: Set<Location> = []
-    private var resolved: [Location: Inheritance] = [:]
+    private var resolved: [Location: Set<String>] = [:]
+    private var cyclicNominals: Set<Location> = []
 
     init(
         files: [String: TypeScopeFacts],
@@ -53,9 +53,15 @@ struct SwiftExtensionScopes {
             else { return nil }
             return NominalMatch(location: nominal, isExplicit: true)
         }
-        guard !occurrence.isConditional,
-              let offsets = nominalOffsetsByName[extensionLocation.path]?[occurrence.name],
-              offsets.count == 1, let offset = offsets.first, file.nominals[offset]?.isConditional == false
+        guard let offsets = nominalOffsetsByName[extensionLocation.path]?[occurrence.name] else { return nil }
+        let candidates = offsets.filter { offset in
+            guard let nominal = file.nominals[offset] else { return false }
+            let firstDifference = zip(nominal.branches, occurrence.branches).first { $0 != $1 }
+            // Divergent arms of the same directive cannot both be active.
+            return firstDifference.map { $0.directiveOffset != $1.directiveOffset } ?? true
+        }
+        guard candidates.count == 1, let offset = candidates.first,
+              let nominal = file.nominals[offset], occurrence.branches.starts(with: nominal.branches)
         else { return nil }
         return NominalMatch(location: Location(path: extensionLocation.path, utf8Offset: offset), isExplicit: false)
     }
@@ -66,32 +72,42 @@ struct SwiftExtensionScopes {
     }
 
     mutating func parameters(for scope: LexicalTypeScope, in path: String) -> Set<String> {
-        guard let offset = scope.enclosingExtension,
-              case let .parameters(inherited) = inheritedParameters(at: Location(path: path, utf8Offset: offset))
-        else { return scope.parameters }
-        return scope.parameters.union(inherited)
+        guard let offset = scope.enclosingExtension else { return scope.parameters }
+        return scope.parameters.union(inheritedParameters(at: Location(path: path, utf8Offset: offset)))
     }
 
-    private mutating func inheritedParameters(at location: Location) -> Inheritance {
-        if let cached = resolved[location] {
-            return cached
+    private mutating func inheritedParameters(at location: Location) -> Set<String> {
+        var chain: [InheritanceStep] = []
+        var positions: [Location: Int] = [:]
+        var next = location
+        while resolved[next] == nil {
+            if let cycleStart = positions[next] {
+                // A direct binding to a nominal on the cycle is also unusable.
+                for step in chain[cycleStart...] {
+                    cyclicNominals.insert(step.nominal)
+                    resolved[step.occurrence] = []
+                }
+                chain.removeSubrange(cycleStart...)
+                break
+            }
+            guard let nominal = nominalMatch(for: next), let scope = scope(for: nominal) else {
+                resolved[next] = []
+                break
+            }
+            guard let offset = scope.enclosingExtension else {
+                resolved[next] = scope.parameters
+                break
+            }
+            positions[next] = chain.count
+            chain.append(InheritanceStep(occurrence: next, nominal: nominal.location, parameters: scope.parameters))
+            next = Location(path: nominal.location.path, utf8Offset: offset)
         }
-        guard resolving.insert(location).inserted else { return .cycle }
-        let result = resolveInheritance(at: location)
-        resolving.remove(location)
-        resolved[location] = result
-        return result
-    }
-
-    private mutating func resolveInheritance(at location: Location) -> Inheritance {
-        guard let nominal = nominalMatch(for: location), let scope = scope(for: nominal) else { return .unavailable }
-        guard let offset = scope.enclosingExtension else { return .parameters(scope.parameters) }
-
-        switch inheritedParameters(at: Location(path: nominal.location.path, utf8Offset: offset)) {
-        case let .parameters(enclosing): return .parameters(scope.parameters.union(enclosing))
-        case .unavailable: return nominal.isExplicit ? .parameters(scope.parameters) : .unavailable
-        case .cycle: return .cycle
+        var inherited = resolved[next] ?? []
+        for step in chain.reversed() {
+            inherited = cyclicNominals.contains(step.nominal) ? [] : step.parameters.union(inherited)
+            resolved[step.occurrence] = inherited
         }
+        return inherited
     }
 
     private func scope(for nominal: NominalMatch) -> LexicalTypeScope? {
@@ -105,9 +121,9 @@ struct SwiftExtensionScopes {
         return Dictionary(grouping: facts.nominals, by: { $0.value.name }).mapValues { $0.map(\.key) }
     }
 
-    private enum Inheritance {
-        case parameters(Set<String>)
-        case unavailable
-        case cycle
+    private struct InheritanceStep {
+        let occurrence: Location
+        let nominal: Location
+        let parameters: Set<String>
     }
 }

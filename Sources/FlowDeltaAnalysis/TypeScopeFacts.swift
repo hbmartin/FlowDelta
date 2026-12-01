@@ -10,12 +10,17 @@ struct LexicalTypeScope: Sendable {
 }
 
 struct SwiftScopeDeclaration: Sendable {
+    struct CompilationBranch: Equatable, Sendable {
+        let directiveOffset: Int
+        let armOffset: Int
+    }
+
     let name: String
     let scope: LexicalTypeScope
-    let isConditional: Bool
+    let branches: [CompilationBranch]
 
     var estimatedCost: Int {
-        64 + name.utf8.count + scope.estimatedCost
+        64 + name.utf8.count + scope.estimatedCost + branches.count * MemoryLayout<CompilationBranch>.stride
     }
 }
 
@@ -38,12 +43,12 @@ struct TypeScopeFacts: Sendable {
             if language == .swift {
                 facts.collectSwiftDeclaration(node, in: context, children: &children)
             }
-            var conditionDepth = 0
+            var branches = children.branches
             for child in node.children {
                 var childContext = children
                 if language == .swift {
-                    conditionDepth = Self.compilationDepth(after: child, prior: conditionDepth)
-                    childContext.isConditional = children.isConditional || conditionDepth > 0
+                    Self.updateCompilationBranches(&branches, after: child, inheritedCount: children.branches.count)
+                    childContext.branches = branches
                     if !Self.swiftMemberContainers.contains(node.kind), child.fieldName != "body" {
                         childContext.swiftContainer = nil
                     }
@@ -82,31 +87,43 @@ struct TypeScopeFacts: Sendable {
             extensions[offset] = SwiftScopeDeclaration(
                 name: name,
                 scope: current.scope,
-                isConditional: current.isConditional
+                branches: current.branches
             )
             children.scope.enclosingExtension = offset
             children.swiftContainer = name
         } else {
             let qualified = container.isEmpty ? name : "\(container).\(name)"
             nominals[offset] = SwiftScopeDeclaration(
-                name: qualified, scope: children.scope, isConditional: current.isConditional
+                name: qualified, scope: children.scope, branches: current.branches
             )
             children.swiftContainer = qualified
         }
     }
 
-    private static func compilationDepth(after node: SyntaxNode, prior depth: Int) -> Int {
-        guard node.kind == "directive" else { return depth }
+    private static func updateCompilationBranches(
+        _ branches: inout [SwiftScopeDeclaration.CompilationBranch],
+        after node: SyntaxNode,
+        inheritedCount: Int
+    ) {
+        guard node.kind == "directive" else { return }
+        let offset = node.range.start.utf8Offset
         switch node.children.first?.kind {
-        case "#if": return depth + 1
-        case "#endif": return max(0, depth - 1)
-        default: return depth
+        case "#if":
+            branches.append(.init(directiveOffset: offset, armOffset: offset))
+        case "#elseif", "#else":
+            guard branches.count > inheritedCount else { return }
+            let index = branches.count - 1
+            branches[index] = .init(directiveOffset: branches[index].directiveOffset, armOffset: offset)
+        case "#endif" where branches.count > inheritedCount:
+            branches.removeLast()
+        default:
+            break
         }
     }
 
     private struct Context {
         var scope = LexicalTypeScope()
-        var isConditional = false
+        var branches: [SwiftScopeDeclaration.CompilationBranch] = []
         var swiftContainer: String?
     }
 }
