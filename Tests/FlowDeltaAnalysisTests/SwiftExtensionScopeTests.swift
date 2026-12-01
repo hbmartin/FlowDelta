@@ -293,6 +293,33 @@ final class SwiftExtensionScopeTests: XCTestCase {
         }
     }
 
+    func testExhaustedSupplementalBudgetSkipsEveryDependency() throws {
+        let sources = [file("Types.swift", type), file("Use.swift", implementation)]
+        let duplicate = snapshot("DuplicateSnapshot.swift", nominal)
+        let wrongRevision = SourceSnapshot(
+            path: "WrongRevision.swift", revision: base, language: .swift, text: nominal
+        )
+        let oversized = snapshot("OversizedSnapshot.swift", nominal + "\n// " + String(repeating: "x", count: 512))
+        let dependencies: [(String, [SourceSnapshot])] = [
+            ("MissingSnapshot.swift", []),
+            (duplicate.path, [duplicate, duplicate]),
+            (wrongRevision.path, [wrongRevision]),
+            (oversized.path, [oversized]),
+            ("ValidSnapshot.swift", [snapshot("ValidSnapshot.swift", nominal)])
+        ]
+        let limits = AnalysisLimits(maximumChangedFiles: 0, maximumBlobBytes: 256)
+        for (path, snapshots) in dependencies {
+            let binding = SwiftExtensionBinding(
+                extensionLocation: .init(path: "Use.swift", utf8Offset: "extension ".utf8.count),
+                nominalDeclaration: .init(path: path, utf8Offset: "struct ".utf8.count)
+            )
+            let context = SwiftExtensionScopeContext(
+                targetRevision: target, bindings: [binding], supplementalSources: snapshots
+            )
+            try assertItemReference(in: analyze(sources, context: context, limits: limits), expected: true)
+        }
+    }
+
     func testUnresolvableBindingsKeepOrdinaryTypeReferences() throws {
         let sources = [file("Types.swift", type), file("Use.swift", implementation)]
         let extensionLocation = SwiftExtensionBinding.Location(path: "Use.swift", utf8Offset: "extension ".utf8.count)

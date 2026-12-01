@@ -31,7 +31,7 @@ public struct HeuristicConcernGrouper: Sendable {
 
         // Reports written before scope versioning matched Swift extensions across files by name.
         let inputs = TypeScopeInputs(files: report.files, swiftExtensionsOnly: true)
-        return inputs.replacingScopes(in: saved, with: typeScopes.resolve(inputs))
+        return typeScopes.resolve(inputs, retaining: saved)
     }
 
     private func concerns(

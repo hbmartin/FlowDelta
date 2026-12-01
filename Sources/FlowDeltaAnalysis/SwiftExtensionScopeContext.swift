@@ -121,10 +121,6 @@ extension SwiftExtensionScopeContext {
     private func supplementalFacts(
         at path: String, from sources: [SourceSnapshot]?, limits: AnalysisLimits, remaining: inout Int
     ) throws -> TypeScopeFacts? {
-        guard remaining > 0 else {
-            Self.logSkippedDependency(path, reason: "supplemental parse budget exhausted")
-            return nil
-        }
         guard let sources, let snapshot = sources.first else {
             Self.logSkippedDependency(path, reason: "no supplemental snapshot supplied")
             return nil
@@ -139,6 +135,10 @@ extension SwiftExtensionScopeContext {
         }
         guard snapshot.text.utf8.count <= limits.maximumBlobBytes else {
             Self.logSkippedDependency(path, reason: "snapshot exceeds the blob size limit")
+            return nil
+        }
+        guard remaining > 0 else {
+            Self.logSkippedDependency(path, reason: "supplemental parse budget exhausted")
             return nil
         }
         remaining -= 1
