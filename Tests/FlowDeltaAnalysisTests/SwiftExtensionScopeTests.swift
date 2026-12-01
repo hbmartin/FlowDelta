@@ -121,6 +121,43 @@ final class SwiftExtensionScopeTests: XCTestCase {
         }
     }
 
+    func testReportEqualityDistinguishesScopesFromDifferentBindings() throws {
+        let source = file("Use.swift", implementation)
+        let declaration = snapshot("Box.swift", nominal)
+        let context = try SwiftExtensionScopeContext(
+            targetRevision: target,
+            bindings: [SwiftExtensionBinding(
+                extensionLocation: location(of: "Box", after: "extension ", in: XCTUnwrap(source.new)),
+                nominalDeclaration: location(of: "Box", after: "struct ", in: declaration)
+            )],
+            supplementalSources: [declaration]
+        )
+        let sources = [file("Types.swift", type), source]
+        let unbound = try analyze(sources).with(concerns: nil)
+        let bound = try analyze(sources, context: context).with(concerns: nil)
+        XCTAssertEqual(unbound.concernScopeVersion, bound.concernScopeVersion)
+        XCTAssertNotEqual(unbound, bound)
+        XCTAssertEqual(Set([unbound, bound]).count, 2)
+
+        let grouper = HeuristicConcernGrouper()
+        try assertItemReference(in: unbound.with(concerns: grouper.concerns(for: unbound)), expected: true)
+        try assertItemReference(in: bound.with(concerns: grouper.concerns(for: bound)), expected: false)
+        let decoded = try JSONDecoder().decode(RevisionFlowDeltaReport.self, from: JSONEncoder().encode(bound))
+        XCTAssertEqual(decoded, bound)
+        XCTAssertEqual(Set([decoded, bound]).count, 1)
+
+        let savedLegacy = try withStoredScopes(bound, scopes: XCTUnwrap(bound.concernTypeScopes))
+        let constructedLegacy = RevisionFlowDeltaReport(
+            base: bound.base,
+            target: bound.target,
+            files: bound.files,
+            callGraph: bound.callGraph,
+            diagnostics: bound.diagnostics
+        )
+        XCTAssertEqual(savedLegacy.concernScopeVersion, constructedLegacy.concernScopeVersion)
+        XCTAssertNotEqual(savedLegacy, constructedLegacy)
+    }
+
     func testExplicitNestedBindingFollowsTheDeclaringExtension() throws {
         let before = implementation.replacingOccurrences(of: "extension Box", with: "extension Outer.Cell")
         let nominal = "struct Outer<Item> {}\nextension Outer { struct "

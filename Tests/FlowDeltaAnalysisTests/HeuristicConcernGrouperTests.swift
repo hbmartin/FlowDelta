@@ -1,8 +1,55 @@
 @testable import FlowDeltaAnalysis
 import FlowDeltaCore
+import FlowDeltaParse
+import Synchronization
 import XCTest
 
 final class HeuristicConcernGrouperTests: XCTestCase {
+    func testCancelledPublicRegroupReturnsSavedConcernsOrEmptyList() async throws {
+        let report = try analyze([(
+            "Value.swift",
+            "func value() -> Int { return 1 }",
+            "func value() -> Int { return 2 }"
+        )])
+        let saved = unversioned(report)
+        XCTAssertFalse(try XCTUnwrap(saved.concerns).isEmpty)
+        XCTAssertFalse(HeuristicConcernGrouper().concerns(for: saved.with(concerns: nil)).isEmpty)
+        let cancelled = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            let grouper = HeuristicConcernGrouper()
+            return (grouper.concerns(for: saved), grouper.concerns(for: saved.with(concerns: nil)))
+        }
+        let (withSaved, withoutSaved) = await cancelled.value
+        XCTAssertEqual(withSaved, saved.concerns)
+        XCTAssertTrue(withoutSaved.isEmpty)
+    }
+
+    func testCancellationDuringRecoveryStopsNewParsesAndDiscardsInFlightFacts() async throws {
+        let report = try analyze([
+            ("First.swift", "func first() -> Int { return 1 }", "func first() -> Int { return 2 }"),
+            ("Second.swift", "func second() -> Int { return 1 }", "func second() -> Int { return 2 }")
+        ])
+        let previous = unversioned(report).with(concerns: nil)
+        let attempts = Mutex(0)
+        let grouper = HeuristicConcernGrouper(parseTarget: { snapshot in
+            let attempt = attempts.withLock {
+                $0 += 1
+                return $0
+            }
+            if attempt == 1 {
+                withUnsafeCurrentTask { $0?.cancel() }
+            }
+            return try SourceSyntaxParser().parse(snapshot)
+        })
+        let cancelled = Task { grouper.concerns(for: previous) }
+        let result = await cancelled.value
+        XCTAssertTrue(result.isEmpty)
+        XCTAssertEqual(attempts.withLock { $0 }, 1)
+
+        XCTAssertEqual(grouper.concerns(for: previous), report.concerns)
+        XCTAssertEqual(attempts.withLock { $0 }, 3)
+    }
+
     func testGoAndSwiftTypeReferencesJoinChanges() throws {
         let fixtures: [(String, SourceLanguage, String, String)] = [
             ("config.go", .go, """
@@ -373,5 +420,16 @@ final class HeuristicConcernGrouperTests: XCTestCase {
                 new: SourceSnapshot(path: file.path, revision: target, language: .swift, text: file.new)
             )
         }))
+    }
+
+    private func unversioned(_ report: RevisionFlowDeltaReport) -> RevisionFlowDeltaReport {
+        RevisionFlowDeltaReport(
+            base: report.base,
+            target: report.target,
+            files: report.files,
+            callGraph: report.callGraph,
+            diagnostics: report.diagnostics,
+            concerns: report.concerns
+        )
     }
 }

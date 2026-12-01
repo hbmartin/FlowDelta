@@ -82,6 +82,23 @@ final class TypeScopeCache: Sendable {
     enum FallbackDiagnostic: Equatable, Sendable {
         case file(path: String, declarations: Int)
         case summary(files: Int, declarations: Int)
+
+        var message: String {
+            let declarations: Int
+            let location: String
+            switch self {
+            case let .file(path, count):
+                declarations = count
+                location = "in \(TypeScopeInputs.logPath(path))"
+            case let .summary(files, count):
+                declarations = count
+                let noun = files == 1 ? "file" : "files"
+                location = "across \(files) \(noun)"
+            }
+            let noun = declarations == 1 ? "scope" : "scopes"
+            let pronoun = declarations == 1 ? "it" : "them"
+            return "Kept \(declarations) saved type \(noun) \(location) after legacy recovery could not verify \(pronoun)"
+        }
     }
 
     private let storage = Mutex(Storage())
@@ -107,6 +124,7 @@ final class TypeScopeCache: Sendable {
         var misses: [(Key, TypeScopeInputs.Request)] = []
         // Capture the hits before inserting misses can evict them.
         for (path, request) in inputs.requests {
+            guard !Task.isCancelled else { return stored ?? [:] }
             let key = Key(request)
             if let cached = storage.withLock({ $0.access(key) }) {
                 files[path] = cached.facts
@@ -116,6 +134,7 @@ final class TypeScopeCache: Sendable {
         }
         var cancelledPaths: Set<String> = []
         for (key, request) in misses {
+            guard !Task.isCancelled else { return stored ?? [:] }
             switch parseFacts(for: request, key: key) {
             case let .completed(facts):
                 files[key.path] = facts
@@ -123,13 +142,24 @@ final class TypeScopeCache: Sendable {
                 cancelledPaths.insert(key.path)
             }
         }
+        guard !Task.isCancelled else { return stored ?? [:] }
         var resolver = SwiftExtensionScopes(files: files)
         let recovered = inputs.resolve(using: &resolver, cancelledPaths: cancelledPaths)
         guard let stored else { return recovered }
+        return mergeRecovered(recovered, into: stored, for: inputs, cancelledPaths: cancelledPaths)
+    }
+
+    private func mergeRecovered(
+        _ recovered: ConcernTypeScopes,
+        into stored: ConcernTypeScopes,
+        for inputs: TypeScopeInputs,
+        cancelledPaths: Set<String>
+    ) -> ConcernTypeScopes {
         var result = stored
         var affectedFiles = 0
         var retainedDeclarations = 0
         for (path, request) in inputs.requests where !cancelledPaths.contains(path) {
+            guard !Task.isCancelled else { return stored }
             var retained = 0
             for body in request.bodies {
                 if let scope = recovered[path]?[body.rawValue] {
@@ -144,7 +174,7 @@ final class TypeScopeCache: Sendable {
                 reportFallback(.file(path: path, declarations: retained))
             }
         }
-        if affectedFiles > 0 {
+        if affectedFiles > 0, !Task.isCancelled {
             reportFallback(.summary(files: affectedFiles, declarations: retainedDeclarations))
         }
         return result
@@ -152,14 +182,10 @@ final class TypeScopeCache: Sendable {
 
     private static func logFallback(_ diagnostic: FallbackDiagnostic) {
         switch diagnostic {
-        case let .file(path, declarations):
-            TypeScopeInputs.logger.debug(
-                "Kept \(declarations) saved type scopes in \(TypeScopeInputs.logPath(path), privacy: .public) after legacy recovery could not verify them"
-            )
-        case let .summary(files, declarations):
-            TypeScopeInputs.logger.notice(
-                "Kept \(declarations) saved type scopes across \(files) files after legacy recovery could not verify them"
-            )
+        case .file:
+            TypeScopeInputs.logger.debug("\(diagnostic.message, privacy: .public)")
+        case .summary:
+            TypeScopeInputs.logger.notice("\(diagnostic.message, privacy: .public)")
         }
     }
 
@@ -171,8 +197,12 @@ final class TypeScopeCache: Sendable {
     private func parseFacts(for request: TypeScopeInputs.Request, key: Key) -> ParseOutcome {
         let facts: TypeScopeFacts?
         do {
-            facts = try request.collect(in: parse(request.snapshot).root)
-        } catch is CancellationError {
+            let tree = try parse(request.snapshot)
+            try Task.checkCancellation()
+            let collected = request.collect(in: tree.root)
+            try Task.checkCancellation()
+            facts = collected
+        } catch let error where error is CancellationError || Task.isCancelled {
             return .cancelled
         } catch {
             TypeScopeInputs.logFailure(error, path: request.snapshot.path)

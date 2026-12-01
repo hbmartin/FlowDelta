@@ -16,8 +16,9 @@ public enum SourceSyntaxParserError: Error, Equatable {
 }
 
 /// The runtime rejected a grammar bundled with the package.
-package enum BundledGrammarSetupError: Error {
-    case rejected(language: SourceLanguage)
+public enum BundledGrammarSetupError: Error, Equatable {
+    /// Includes the selected grammar identifier and the upstream error description.
+    case rejected(grammar: String, detail: String)
 }
 
 public typealias SwiftSyntaxParserError = SourceSyntaxParserError
@@ -46,12 +47,7 @@ public struct SourceSyntaxParser: Sendable {
         limits: AnalysisLimits = .default
     ) throws -> SyntaxTree {
         let parser = Parser()
-        let language = language(for: snapshot)
-        do {
-            try parser.setLanguage(language)
-        } catch {
-            throw BundledGrammarSetupError.rejected(language: snapshot.language)
-        }
+        try configureGrammar(for: snapshot, using: parser.setLanguage)
         guard let mutableTree = parser.parse(snapshot.text), let root = mutableTree.rootNode else {
             throw SourceSyntaxParserError.parserInitialization
         }
@@ -74,20 +70,29 @@ public struct SourceSyntaxParser: Sendable {
         return SyntaxTree(snapshot: snapshot, root: normalized, errorCount: errorCount)
     }
 
-    private func language(for snapshot: SourceSnapshot) -> Language {
+    package func configureGrammar(for snapshot: SourceSnapshot, using setLanguage: (Language) throws -> Void) throws {
+        let grammar = grammar(for: snapshot)
+        do {
+            try setLanguage(grammar.language)
+        } catch let error where !(error is CancellationError) {
+            throw BundledGrammarSetupError.rejected(grammar: grammar.name, detail: String(describing: error))
+        }
+    }
+
+    private func grammar(for snapshot: SourceSnapshot) -> (name: String, language: Language) {
         switch snapshot.language {
         case .swift:
-            Language(language: tree_sitter_swift())
+            ("swift", Language(language: tree_sitter_swift()))
         case .typescript where snapshot.path.lowercased().hasSuffix(".tsx"):
-            Language(language: tree_sitter_tsx())
+            ("tsx", Language(language: tree_sitter_tsx()))
         case .typescript:
-            Language(language: tree_sitter_typescript())
+            ("typescript", Language(language: tree_sitter_typescript()))
         case .javascript:
-            Language(language: tree_sitter_javascript())
+            ("javascript", Language(language: tree_sitter_javascript()))
         case .python:
-            Language(language: tree_sitter_python())
+            ("python", Language(language: tree_sitter_python()))
         case .go:
-            Language(language: tree_sitter_go())
+            ("go", Language(language: tree_sitter_go()))
         }
     }
 
