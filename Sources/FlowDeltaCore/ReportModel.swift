@@ -42,8 +42,9 @@ public struct RevisionFlowDeltaReport: Codable, Hashable, Sendable {
     public let concerns: [FlowConcern]?
     /// An empty list is a known scope without parameters. A missing body has no verified scope.
     package let concernTypeScopes: ConcernTypeScopes?
-    /// The algorithm used to resolve the stored scopes, absent before declaration-aware Swift bindings.
-    package let concernScopeVersion: Int?
+    /// The resolver version recorded when the report's concern scopes were computed.
+    /// `nil` for unversioned reports and reports created with the public initializer.
+    public let concernScopeVersion: Int?
 
     public init(
         base: RevisionIdentity,

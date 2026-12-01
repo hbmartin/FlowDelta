@@ -46,26 +46,6 @@ struct TypeScopeInputs {
         }
     }
 
-    func replacingScopes(in stored: ConcernTypeScopes, with recovered: ConcernTypeScopes) -> ConcernTypeScopes {
-        var result = stored
-        for (path, request) in requests {
-            var retained = 0
-            for body in request.bodies {
-                if let scope = recovered[path]?[body.rawValue] {
-                    result[path, default: [:]][body.rawValue] = scope
-                } else if stored[path]?[body.rawValue] != nil {
-                    retained += 1
-                }
-            }
-            if retained > 0 {
-                Self.logger.debug(
-                    "Kept \(retained) saved type scopes in \(Self.logPath(path), privacy: .public) after legacy recovery could not verify them"
-                )
-            }
-        }
-        return result
-    }
-
     static func logFailure(_ error: any Error, path: String) {
         let path = logPath(path)
         if let error = error as? SourceSyntaxParserError {
@@ -114,14 +94,14 @@ final class TypeScopeCache: Sendable {
         self.maximumCost = maximumCost
     }
 
-    func resolve(_ inputs: TypeScopeInputs) -> ConcernTypeScopes {
+    func resolve(_ inputs: TypeScopeInputs, retaining stored: ConcernTypeScopes? = nil) -> ConcernTypeScopes {
+        let requests = inputs.requests.values.map { (key: Key($0), request: $0) }
         var files: [String: TypeScopeFacts] = [:]
         var misses: [(Key, TypeScopeInputs.Request)] = []
         // Capture the hits before inserting misses can evict them.
-        for (path, request) in inputs.requests {
-            let key = Key(request)
+        for (key, request) in requests {
             if let cached = storage.withLock({ $0.access(key) }) {
-                files[path] = cached.facts
+                files[key.path] = cached.facts
             } else {
                 misses.append((key, request))
             }
@@ -130,7 +110,27 @@ final class TypeScopeCache: Sendable {
             files[key.path] = parseFacts(for: request, key: key)
         }
         var resolver = SwiftExtensionScopes(files: files)
-        return inputs.resolve(using: &resolver)
+        let recovered = inputs.resolve(using: &resolver)
+        guard let stored else { return recovered }
+        var result = stored
+        for (key, request) in requests {
+            var retained = 0
+            for body in request.bodies {
+                if let scope = recovered[key.path]?[body.rawValue] {
+                    result[key.path, default: [:]][body.rawValue] = scope
+                } else if stored[key.path]?[body.rawValue] != nil {
+                    retained += 1
+                }
+            }
+            if retained > 0 {
+                let level = storage.withLock { $0.fallbackLogLevel(for: key) }
+                TypeScopeInputs.logger.log(
+                    level: level,
+                    "Kept \(retained) saved type scopes in \(TypeScopeInputs.logPath(key.path), privacy: .public) after legacy recovery could not verify them"
+                )
+            }
+        }
+        return result
     }
 
     private func parseFacts(for request: TypeScopeInputs.Request, key: Key) -> TypeScopeFacts? {
@@ -141,9 +141,13 @@ final class TypeScopeCache: Sendable {
             return nil
         } catch {
             TypeScopeInputs.logFailure(error, path: request.snapshot.path)
-            // With fixed limits, the same source and request will fail this way again.
-            guard case .nodeLimitExceeded? = error as? SourceSyntaxParserError else { return nil }
-            facts = nil
+            // These failures recur for the same request with a fixed parser and limits.
+            switch error as? SourceSyntaxParserError {
+            case .nodeLimitExceeded?, .languageMismatch?:
+                facts = nil
+            default:
+                return nil
+            }
         }
         let cost = key.estimatedCost + (facts?.estimatedCost ?? 0)
         if maximumEntries > 0, cost <= maximumCost {
@@ -177,10 +181,29 @@ final class TypeScopeCache: Sendable {
         var generation: UInt64
     }
 
+    private struct Fallback: Equatable {
+        let path: String
+        let digest: SHA256.Digest
+    }
+
     private struct Storage {
         private var entries: [Key: Entry] = [:]
         private var cost = 0
         private var generation: UInt64 = 0
+        private var recentFallbacks: [Fallback] = []
+
+        mutating func fallbackLogLevel(for key: Key) -> OSLogType {
+            // Share a notice across requests for the same source, even after parse cache eviction.
+            let fallback = Fallback(path: key.path, digest: key.digest)
+            if recentFallbacks.contains(fallback) {
+                return .debug
+            }
+            if recentFallbacks.count == 256 {
+                recentFallbacks.removeFirst()
+            }
+            recentFallbacks.append(fallback)
+            return .default
+        }
 
         mutating func access(_ key: Key) -> Entry? {
             guard var entry = entries[key] else { return nil }

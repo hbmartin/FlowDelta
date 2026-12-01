@@ -298,7 +298,20 @@ final class ConcernTypeScopeTests: XCTestCase {
         XCTAssertEqual(parses.withLock { $0 }, 2)
     }
 
-    func testReportEqualityUsesPublicFieldsAcrossScopeVersions() throws {
+    func testLegacyRegroupCachesDeterministicLanguageMismatch() throws {
+        let report = try analyze([comparison("scope.ts", .typescript, "let value = 1", "let value = 2")])
+        let parses = Mutex(0)
+        let grouper = HeuristicConcernGrouper(parseTarget: { snapshot in
+            parses.withLock { $0 += 1 }
+            return try SwiftSyntaxParser().parse(snapshot)
+        })
+        let previous = legacy(report)
+        let first = grouper.concerns(for: previous)
+        XCTAssertEqual(grouper.concerns(for: previous), first)
+        XCTAssertEqual(parses.withLock { $0 }, 1)
+    }
+
+    func testReportEqualityIgnoresScopeProvenance() throws {
         let report = try analyze([comparison("types.ts", .typescript, "let value = 1", "let value = 2")])
         let decoded = try JSONDecoder().decode(RevisionFlowDeltaReport.self, from: JSONEncoder().encode(legacy(report)))
         XCTAssertNotNil(report.concernScopeVersion)
