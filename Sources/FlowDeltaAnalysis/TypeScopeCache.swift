@@ -163,7 +163,7 @@ final class TypeScopeCache: Sendable {
         checkCancellation: () throws(CancellationError) -> Void = checkRegroupCancellation
     ) throws(CancellationError) -> Resolution {
         var result = stored
-        var diagnostics: [FallbackDiagnostic] = []
+        var fallbackFiles: [(path: String, declarations: Int)] = []
         var retainedDeclarations = 0
         for (path, request) in inputs.requests where !cancelledPaths.contains(path) {
             try checkCancellation()
@@ -177,13 +177,16 @@ final class TypeScopeCache: Sendable {
             }
             if retained > 0 {
                 retainedDeclarations += retained
-                diagnostics.append(.file(path: path, declarations: retained))
+                fallbackFiles.append((path, retained))
             }
         }
         try checkCancellation()
+        fallbackFiles.sort { $0.path < $1.path }
+        var diagnostics = fallbackFiles.map { file in
+            FallbackDiagnostic.file(path: file.path, declarations: file.declarations)
+        }
         if !diagnostics.isEmpty {
-            let affectedFiles = diagnostics.count
-            diagnostics.append(.summary(files: affectedFiles, declarations: retainedDeclarations))
+            diagnostics.append(.summary(files: fallbackFiles.count, declarations: retainedDeclarations))
         }
         return Resolution(scopes: result, fallbackDiagnostics: diagnostics)
     }
