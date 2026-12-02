@@ -91,10 +91,14 @@ public struct FlowDeltaGate: Hashable, Sendable {
                 tripped.insert(.modified)
             }
             let changesNodes = function?.nodes.contains { [.added, .removed, .modified].contains($0.state) } == true
+            let changesEdges = function?.edges.contains { $0.state != .retained } == true
+                || function?.dataFlow?.edges.contains { $0.state != .retained } == true
             let changesHeader = change.old.flatMap { old in
                 change.new.map { !old.hasSameDeclarationHeader(as: $0) }
             } ?? false
-            if (change.kind == .modified && function == nil) || changesHeader || (changesNodes && level == nil) {
+            if (change.kind == .modified && function == nil) || changesHeader
+                || ((changesNodes || changesEdges) && level == nil)
+            {
                 tripped.insert(.behavioral)
             }
             return tripped

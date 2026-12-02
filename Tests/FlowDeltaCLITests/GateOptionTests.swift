@@ -12,6 +12,55 @@ import XCTest
 #endif
 
 final class GateOptionTests: XCTestCase {
+    func testTheBehavioralGateKeepsAnOptionalCallArgumentChangeVisible() throws {
+        let fixture = try temporaryGitFixture()
+        try fixture.write(
+            "function f(value, target) { const total = value + 1; return target?.(total); }\n",
+            to: "a.js"
+        )
+        try fixture.commit("base")
+        try fixture.write("function f(value, target) { return target?.(value + 1); }\n", to: "a.js")
+        try fixture.commit("target")
+        let harness = fixture.harness()
+        XCTAssertEqual(harness.run(["-C", fixture.directory.path, "--fail-on", "behavioral", "HEAD^"]), 2)
+        XCTAssertEqual(harness.standardError.text, "--fail-on tripped: behavioral\n")
+    }
+
+    func testAnalysisErrorsAreReportedAfterOutputAndTakePrecedenceOverTheGate() throws {
+        let saved = try savedChangeReport()
+        let report = RevisionFlowDeltaReport(
+            base: saved.report.base,
+            target: saved.report.target,
+            files: saved.report.files,
+            diagnostics: [.init(severity: .error, code: .resourceLimit, message: "File is too large.", path: "A.swift")]
+        )
+        let path = saved.directory.appending(path: "partial.json")
+        try FlowDeltaReportExporter().render(report, format: .json).write(to: path, atomically: true, encoding: .utf8)
+        let harness = saved.harness()
+        XCTAssertEqual(harness.run(["--report", path.path, "--format", "json", "--fail-on", "removed"]), 1)
+        XCTAssertTrue(harness.standardOutput.text.contains("File is too large."))
+        XCTAssertEqual(harness.standardError.text, "Analysis failed in A.swift: File is too large.\n")
+    }
+
+    func testSavedReportWithoutConcernsTripsOnControlEdgeChanges() throws {
+        let fixture = try temporaryGitFixture()
+        try fixture.write("function f() { log('one'); log('two'); }\n", to: "a.js")
+        try fixture.commit("base")
+        try fixture.write("function f() { log('two'); log('one'); }\n", to: "a.js")
+        try fixture.commit("target")
+        let live = fixture.harness()
+        XCTAssertEqual(live.run(["-C", fixture.directory.path, "--format", "json", "HEAD^"]), 0)
+        let decoded = try JSONDecoder().decode(FlowDeltaJSONDocument.self, from: Data(live.standardOutput.text.utf8))
+        let report = decoded.report
+        XCTAssertTrue(report.functionDeltas.flatMap(\.nodes).allSatisfy { $0.state == .retained })
+        let withoutConcerns = RevisionFlowDeltaReport(base: report.base, target: report.target, files: report.files)
+        let path = fixture.directory.appending(path: "saved.json")
+        try FlowDeltaReportExporter().render(withoutConcerns, format: .json)
+            .write(to: path, atomically: true, encoding: .utf8)
+        let saved = fixture.harness()
+        XCTAssertEqual(saved.run(["--report", path.path, "--fail-on", "behavioral"]), 2)
+    }
+
     func testParsesRepeatedConditions() throws {
         let command = try XCTUnwrap(
             FlowDeltaCommand.parseAsRoot(["--fail-on", "affected", "--fail-on", "modified", "base"]) as? AnalyzeCommand

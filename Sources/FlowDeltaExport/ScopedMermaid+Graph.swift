@@ -63,7 +63,8 @@ struct ScopedMermaidGraph {
     func positions(within hops: Int, of focus: [Int]) -> Set<Int> {
         var reached = Set(focus)
         var frontier = focus
-        for _ in 0 ..< max(hops, 0) where !frontier.isEmpty {
+        for _ in 0 ..< max(hops, 0) {
+            guard !frontier.isEmpty else { break }
             var next: [Int] = []
             for position in frontier {
                 for neighbor in neighbors[position] where reached.insert(neighbor).inserted {
