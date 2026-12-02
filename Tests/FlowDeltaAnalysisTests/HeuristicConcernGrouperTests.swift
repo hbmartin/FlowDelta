@@ -521,30 +521,36 @@ final class HeuristicConcernGrouperTests: XCTestCase {
 }
 
 extension HeuristicConcernGrouperTests {
-    func testFinalRegroupCancellationDiscardsPendingFallbackNotices() async throws {
+    func testPublicRegroupCancellationDiscardsPendingFallbackNotices() async throws {
         let report = try analyzeSwiftExtensions()
         let previous = try unversionedWithSavedScopes(report)
         let stored = try XCTUnwrap(previous.concernTypeScopes)
         let diagnostics = Mutex<[TypeScopeCache.FallbackDiagnostic]>([])
         let attempts = Mutex(0)
+        let completedGroupings = Mutex(0)
         let grouper = HeuristicConcernGrouper(
             parseTarget: { _ in
                 attempts.withLock { $0 += 1 }
                 throw SourceSyntaxParserError.nodeLimitExceeded(limit: 2)
             },
-            reportFallback: { diagnostic in diagnostics.withLock { $0.append(diagnostic) } }
-        )
-        let cancelled = Task {
-            try grouper.regroupedConcerns(for: previous) { () throws(CancellationError) in
-                withUnsafeCurrentTask { $0?.cancel() }
-                try checkRegroupCancellation()
+            reportFallback: { diagnostic in diagnostics.withLock { $0.append(diagnostic) } },
+            didGroupConcerns: {
+                let first = completedGroupings.withLock {
+                    $0 += 1
+                    return $0 == 1
+                }
+                if first {
+                    withUnsafeCurrentTask { $0?.cancel() }
+                }
             }
-        }
+        )
+        let cancelled = Task { try grouper.regroupedConcerns(for: previous) }
         do {
             _ = try await cancelled.value
             XCTFail("Expected cancellation after scope recovery to prevent returning concerns")
         } catch is CancellationError {}
         XCTAssertEqual(attempts.withLock { $0 }, 2)
+        XCTAssertEqual(completedGroupings.withLock { $0 }, 1)
         XCTAssertTrue(diagnostics.withLock { $0.isEmpty })
 
         XCTAssertEqual(try grouper.regroupedConcerns(for: previous), report.concerns)
