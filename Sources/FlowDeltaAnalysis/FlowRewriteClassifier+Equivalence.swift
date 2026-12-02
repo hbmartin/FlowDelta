@@ -10,7 +10,7 @@ import Foundation
 ///   as `b == a`;
 /// - `substitution` replaces a local with the expression it was bound to, alone or in parentheses.
 ///
-/// Comments are skipped; literals compare by their text. The comparison returns the rules it needed, so equal trees
+/// Comments are skipped; literals compare by their scalars. The comparison returns the rules it needed, so equal trees
 /// return an empty set and trees that differ otherwise return nil.
 struct RewriteEquivalence {
     struct Rules: OptionSet, Hashable {
@@ -40,8 +40,10 @@ struct RewriteEquivalence {
         }
         let rules = grammar.rules
         if rules.literalKinds.contains(old.kind) || rules.literalKinds.contains(new.kind) {
-            return old.kind == new.kind && FlowNoiseClassifier.literalToken(of: old)
-                == FlowNoiseClassifier.literalToken(of: new) ? [] : nil
+            // By scalars: `String` equality would take `é` and `e` followed by U+0301 for one value.
+            let before = FlowNoiseClassifier.literalToken(of: old).map { Array($0.unicodeScalars) }
+            let after = FlowNoiseClassifier.literalToken(of: new).map { Array($0.unicodeScalars) }
+            return old.kind == new.kind && before == after ? [] : nil
         }
         if old.children.isEmpty || new.children.isEmpty {
             return compareLeaves(old, new, variable: variable)
@@ -55,7 +57,7 @@ struct RewriteEquivalence {
     private func substitute(_ substitution: Substitution, _ old: SyntaxNode, _ new: SyntaxNode) -> Rules? {
         let local = substitution.isOld ? old : new
         guard local.children.isEmpty, grammar.variableKinds.contains(local.kind),
-              RewriteGrammar.nameKey(local.text) == substitution.name
+              grammar.nameKey(local.text) == substitution.name
         else { return nil }
         let other = substitution.isOld ? new : old
         for candidate in [other] + (grammar.parenthesized(other).map { [$0] } ?? []) {
@@ -72,8 +74,8 @@ struct RewriteEquivalence {
     private func compareLeaves(_ old: SyntaxNode, _ new: SyntaxNode, variable: Bool) -> Rules? {
         guard old.children.isEmpty, new.children.isEmpty, old.kind == new.kind else { return nil }
         // Keys compare by scalars; see `RewriteGrammar.nameKey`.
-        let oldKey = RewriteGrammar.nameKey(old.text)
-        let newKey = RewriteGrammar.nameKey(new.text)
+        let oldKey = grammar.nameKey(old.text)
+        let newKey = grammar.nameKey(new.text)
         guard variable, grammar.variableKinds.contains(old.kind) else {
             return oldKey == newKey ? [] : nil
         }

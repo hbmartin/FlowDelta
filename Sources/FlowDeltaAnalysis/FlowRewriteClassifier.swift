@@ -115,7 +115,8 @@ struct FlowRewriteClassifier {
             old: oldScan,
             new: newScan,
             mappings: mappings,
-            parameters: Self.parameterNames(of: old).union(Self.parameterNames(of: new))
+            parameters: Self.parameterNames(of: old, grammar: grammar)
+                .union(Self.parameterNames(of: new, grammar: grammar))
         )
         context = Context(
             grammar: grammar,
@@ -132,7 +133,7 @@ struct FlowRewriteClassifier {
     /// The entity's parameter names, and every word of the parameter clause in its qualified name, which covers
     /// the languages whose entities do not list their parameters, as name keys. Extra words only rule out more
     /// renames.
-    static func parameterNames(of entity: SourceEntity) -> Set<String> {
+    static func parameterNames(of entity: SourceEntity, grammar: RewriteGrammar) -> Set<String> {
         var result = entity.parameterNames ?? []
         let name = entity.qualifiedName
         if let opening = name.firstIndex(of: "("), let closing = name.lastIndex(of: ")"), opening < closing {
@@ -140,7 +141,7 @@ struct FlowRewriteClassifier {
             let words = clause.split { !($0.isLetter || $0.isNumber || $0 == "_" || $0 == "$") }
             result += words.map(String.init)
         }
-        return Set(result.map(RewriteGrammar.nameKey))
+        return Set(result.map(grammar.nameKey))
     }
 
     /// Sets `noise = .rewrite` on the drafts whose change is an equivalent rewrite.

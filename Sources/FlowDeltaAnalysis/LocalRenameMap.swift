@@ -14,6 +14,8 @@ import Foundation
 struct LocalRenameMap: Hashable, Sendable {
     /// Old name to new name, for the locals whose names changed, each as its `RewriteGrammar.nameKey`.
     private(set) var newNames: [String: String] = [:]
+    /// The language whose identifiers the names are, which says how they compare.
+    private(set) var language: SourceLanguage?
 
     static let empty = LocalRenameMap()
 
@@ -21,6 +23,7 @@ struct LocalRenameMap: Hashable, Sendable {
 
     /// `parameters` are name keys, as the scans' names are.
     init(old: RewriteBodyScan, new: RewriteBodyScan, mappings: [StableID: StableID], parameters: Set<String>) {
+        language = new.grammar.language
         var forward: [String: Set<String>] = [:]
         var backward: [String: Set<String>] = [:]
         var unmappedOld: Set<String> = []
@@ -51,24 +54,47 @@ struct LocalRenameMap: Hashable, Sendable {
         newNames.isEmpty
     }
 
-    /// Whether `newName` is what `oldName` is called in the new body. Names compare by Unicode scalars.
+    /// Whether `newName` is what `oldName` is called in the new body. Names compare as the language compares them.
     func maps(_ oldName: String, to newName: String) -> Bool {
-        let oldKey = RewriteGrammar.nameKey(oldName)
-        return (newNames[oldKey] ?? oldKey) == RewriteGrammar.nameKey(newName)
+        renamed(oldName) == RewriteGrammar.nameKey(newName, language: language)
+    }
+
+    /// The name key of what `oldName` is called in the new body.
+    func renamed(_ oldName: String) -> String {
+        let oldKey = RewriteGrammar.nameKey(oldName, language: language)
+        return newNames[oldKey] ?? oldKey
     }
 }
 
 /// The variables a function body names: where each is mentioned and declared, and how far each declaration reaches.
 /// Every name is a `RewriteGrammar.nameKey`.
 struct RewriteBodyScan {
-    /// Where a declaration's name can be used: from `start` to the end of `scope`, outside its own initializer.
+    /// Where a declaration's name can be used: from `start` to the end of `scope`, outside the `excluded` ranges,
+    /// such as its own initializer or the `else` of an `if let`.
     struct Binding {
         let start: Int
         let scope: Range<Int>
-        let initializer: Range<Int>?
+        let excluded: [Range<Int>]
 
         func covers(_ offset: Int) -> Bool {
-            offset >= start && scope.contains(offset) && initializer?.contains(offset) != true
+            offset >= start && scope.contains(offset) && !excluded.contains { $0.contains(offset) }
+        }
+    }
+
+    /// A declaration's place: the ranges of its scope its name does not reach, and whether its scope is the whole
+    /// function.
+    private struct Site {
+        var excluded: [Range<Int>] = []
+        var functionScoped = false
+
+        init(excluded: [Range<Int>] = [], functionScoped: Bool = false) {
+            self.excluded = excluded
+            self.functionScoped = functionScoped
+        }
+
+        init(initializer: SyntaxNode?, functionScoped: Bool = false) {
+            let excluded = initializer.map { [RewriteBodyScan.offsets($0.range)] } ?? []
+            self.init(excluded: excluded, functionScoped: functionScoped)
         }
     }
 
@@ -82,13 +108,14 @@ struct RewriteBodyScan {
     private(set) var uses: [String: [Int]] = [:]
     private(set) var bindings: [String: [Binding]] = [:]
 
-    private let grammar: RewriteGrammar
+    let grammar: RewriteGrammar
     private let body: Range<Int>
 
     init(body root: SyntaxNode, grammar: RewriteGrammar) {
         self.grammar = grammar
         body = Self.offsets(root.range)
-        walk(root, ancestors: [], variable: true, member: false)
+        var ancestors: [SyntaxNode] = []
+        walk(root, ancestors: &ancestors, variable: true, member: false)
     }
 
     /// How many times `name` occurs in a variable position, counting its declarations.
@@ -102,7 +129,8 @@ struct RewriteBodyScan {
         return uses[name, default: []].allSatisfy { offset in bindings.contains { $0.covers(offset) } }
     }
 
-    private mutating func walk(_ node: SyntaxNode, ancestors: [SyntaxNode], variable: Bool, member: Bool) {
+    /// Walks `node` with `ancestors` as the path to it, which it leaves as it found it.
+    private mutating func walk(_ node: SyntaxNode, ancestors: inout [SyntaxNode], variable: Bool, member: Bool) {
         if grammar.rules.commentKinds.contains(node.kind) {
             return
         }
@@ -112,25 +140,28 @@ struct RewriteBodyScan {
         }
         if node.kind == "global_statement" || node.kind == "nonlocal_statement" {
             let names = node.children.filter { grammar.variableKinds.contains($0.kind) }
-            nonLocalNames.formUnion(names.map { RewriteGrammar.nameKey($0.text) })
+            nonLocalNames.formUnion(names.map { grammar.nameKey($0.text) })
             return
         }
-        let path = ancestors + [node]
+        ancestors.append(node)
+        defer { ancestors.removeLast() }
         var previous: SyntaxNode?
         for child in node.children where !grammar.rules.commentKinds.contains(child.kind) {
             let isName = grammar.isNameContext(child, in: node, after: previous)
             let isMember = member || grammar.isMember(after: previous) || grammar.isLabel(child, in: node)
-            walk(child, ancestors: path, variable: variable && !isName, member: isMember)
+            walk(child, ancestors: &ancestors, variable: variable && !isName, member: isMember)
             previous = child
         }
     }
 
     private mutating func record(_ leaf: SyntaxNode, ancestors: [SyntaxNode], variable: Bool, member: Bool) {
-        let text = RewriteGrammar.nameKey(leaf.text)
+        let text = grammar.nameKey(leaf.text)
         if !member, !text.isEmpty {
             mentionedNames.insert(text)
         }
-        guard variable, grammar.variableKinds.contains(leaf.kind) else { return }
+        // A script's shorthand property `{ t }` reads the variable `t` as well as naming the key.
+        let isShorthand = leaf.kind == "shorthand_property_identifier"
+        guard variable, grammar.variableKinds.contains(leaf.kind) || isShorthand else { return }
         if let binding = binding(of: leaf, ancestors: ancestors) {
             bindingSites[leaf.id] = text
             bindings[text, default: []].append(binding)
@@ -145,90 +176,110 @@ struct RewriteBodyScan {
     private func binding(of leaf: SyntaxNode, ancestors: [SyntaxNode]) -> Binding? {
         guard let parent = ancestors.last else { return nil }
         let grandparent = ancestors.dropLast().last
-        let site: (initializer: SyntaxNode?, functionScoped: Bool)? = switch grammar.language {
-        case .swift: swiftDeclaration(of: leaf, parent: parent, grandparent: grandparent, ancestors: ancestors)
+        let site: Site? = switch grammar.language {
+        case .swift: swiftDeclaration(of: leaf, grandparent: grandparent, ancestors: ancestors)
         case .javascript, .typescript: scriptDeclaration(of: leaf, parent: parent, grandparent: grandparent)
         case .go: goDeclaration(of: leaf, parent: parent, grandparent: grandparent)
         case .python: pythonDeclaration(of: leaf, parent: parent, grandparent: grandparent)
         }
         guard let site else { return nil }
         if site.functionScoped || grammar.scopeKinds.isEmpty {
-            return Binding(start: body.lowerBound, scope: body, initializer: nil)
+            return Binding(start: body.lowerBound, scope: body, excluded: [])
         }
         let scope = ancestors.last { grammar.scopeKinds.contains($0.kind) }.map { Self.offsets($0.range) } ?? body
-        return Binding(
-            start: leaf.range.start.utf16Offset,
-            scope: scope,
-            initializer: site.initializer.map { Self.offsets($0.range) }
-        )
+        return Binding(start: leaf.range.start.utf16Offset, scope: scope, excluded: site.excluded)
     }
 
-    private func swiftDeclaration(
-        of leaf: SyntaxNode, parent: SyntaxNode, grandparent: SyntaxNode?, ancestors: [SyntaxNode]
-    ) -> (initializer: SyntaxNode?, functionScoped: Bool)? {
-        guard leaf.fieldName == "bound_identifier" else { return nil }
-        if ["if_statement", "guard_statement", "while_statement"].contains(parent.kind) {
-            // `if let x = value` binds `x`; the shorthand `if let x` reads the `x` it unwraps.
-            let children = grammar.significantChildren(of: parent)
-            guard let index = children.firstIndex(where: { $0.id == leaf.id }), index + 2 < children.count,
-                  !children[index + 1].isNamed, children[index + 1].text == "="
-            else { return nil }
-            return (children[index + 2], false)
+    private func swiftDeclaration(of leaf: SyntaxNode, grandparent: SyntaxNode?, ancestors: [SyntaxNode]) -> Site? {
+        // The statement whose condition holds the leaf, directly or in case patterns.
+        var index = ancestors.count - 1
+        while index >= 0, ancestors[index].kind == "pattern" {
+            index -= 1
         }
+        if index >= 0, ["if_statement", "guard_statement", "while_statement"].contains(ancestors[index].kind) {
+            let top = index + 1 < ancestors.count ? ancestors[index + 1] : leaf
+            return swiftConditionalBinding(of: leaf, in: ancestors[index], top: top)
+        }
+        guard leaf.fieldName == "bound_identifier" else { return nil }
         if grandparent?.kind == "property_declaration" {
-            return (grandparent?.firstChild(fieldName: "value"), false)
+            return Site(initializer: grandparent?.firstChild(fieldName: "value"))
         }
         let loop = ancestors.last { $0.kind == "for_statement" }
-        return (loop?.firstChild(fieldName: "collection"), false)
+        return Site(initializer: loop?.firstChild(fieldName: "collection"))
     }
 
-    private func scriptDeclaration(
-        of leaf: SyntaxNode, parent: SyntaxNode, grandparent: SyntaxNode?
-    ) -> (initializer: SyntaxNode?, functionScoped: Bool)? {
+    /// A name an `if`, `guard` or `while` condition binds: `x` in `let x = value`, or in a case pattern such as
+    /// `case let .some(x) = value` or `case .some(let x) = value`. The binding does not reach its own initializer,
+    /// nor the statement's `else`. `top` is the statement's child that holds the leaf.
+    private func swiftConditionalBinding(of leaf: SyntaxNode, in statement: SyntaxNode, top: SyntaxNode) -> Site? {
+        let children = grammar.significantChildren(of: statement)
+        guard let position = children.firstIndex(where: { $0.id == top.id }) else { return nil }
+        let isBinding: Bool = if leaf.fieldName == "bound_identifier" {
+            // The shorthand `if let x` reads the `x` it unwraps.
+            top.id != leaf.id || (position + 1 < children.count && children[position + 1].text == "=")
+        } else if top.kind == "pattern",
+                  let clause = children[..<position].lastIndex(where: { !$0.isNamed && $0.text == "case" })
+        {
+            // Without a `let` or `var`, `case .some(x)` compares with `x`.
+            children[clause ..< position].contains { $0.kind == "value_binding_pattern" }
+        } else {
+            false
+        }
+        guard isBinding, let equals = children[position...].firstIndex(where: { !$0.isNamed && $0.text == "=" }),
+              equals + 1 < children.count
+        else { return nil }
+        var excluded = [Self.offsets(children[equals + 1].range)]
+        if let otherwise = children.first(where: { $0.kind == "else" }) {
+            let start = otherwise.range.start.utf16Offset
+            excluded.append(start ..< max(start, statement.range.end.utf16Offset))
+        }
+        return Site(excluded: excluded)
+    }
+
+    private func scriptDeclaration(of leaf: SyntaxNode, parent: SyntaxNode, grandparent: SyntaxNode?) -> Site? {
         switch (parent.kind, leaf.fieldName) {
         case ("variable_declarator", "name"?):
-            return (parent.firstChild(fieldName: "value"), grandparent?.kind == "variable_declaration")
+            return Site(
+                initializer: parent.firstChild(fieldName: "value"),
+                functionScoped: grandparent?.kind == "variable_declaration"
+            )
         case ("for_in_statement", "left"?):
             guard let kind = parent.firstChild(fieldName: "kind") else { return nil }
-            return (parent.firstChild(fieldName: "right"), kind.text == "var")
+            return Site(initializer: parent.firstChild(fieldName: "right"), functionScoped: kind.text == "var")
         case ("catch_clause", "parameter"?):
-            return (nil, false)
+            return Site()
         default:
             return nil
         }
     }
 
-    private func goDeclaration(
-        of leaf: SyntaxNode, parent: SyntaxNode, grandparent: SyntaxNode?
-    ) -> (initializer: SyntaxNode?, functionScoped: Bool)? {
+    private func goDeclaration(of leaf: SyntaxNode, parent: SyntaxNode, grandparent: SyntaxNode?) -> Site? {
         if parent.kind == "expression_list", parent.fieldName == "left", let grandparent,
            grandparent.kind == "short_var_declaration"
            || (grandparent.kind == "range_clause" && grandparent.children.contains { $0.text == ":=" })
         {
-            return (grandparent.firstChild(fieldName: "right"), false)
+            return Site(initializer: grandparent.firstChild(fieldName: "right"))
         }
         if parent.kind == "var_spec" || parent.kind == "const_spec", leaf.fieldName == "name" {
-            return (parent.firstChild(fieldName: "value"), false)
+            return Site(initializer: parent.firstChild(fieldName: "value"))
         }
         return nil
     }
 
-    private func pythonDeclaration(
-        of leaf: SyntaxNode, parent: SyntaxNode, grandparent: SyntaxNode?
-    ) -> (initializer: SyntaxNode?, functionScoped: Bool)? {
+    private func pythonDeclaration(of leaf: SyntaxNode, parent: SyntaxNode, grandparent: SyntaxNode?) -> Site? {
         let targets: Set = ["assignment", "augmented_assignment", "for_statement"]
         if targets.contains(parent.kind), leaf.fieldName == "left" {
-            return (nil, true)
+            return Site(functionScoped: true)
         }
         if parent.kind == "pattern_list" || parent.kind == "tuple_pattern", parent.fieldName == "left",
            let grandparent, targets.contains(grandparent.kind)
         {
-            return (nil, true)
+            return Site(functionScoped: true)
         }
-        return parent.kind == "as_pattern_target" ? (nil, true) : nil
+        return parent.kind == "as_pattern_target" ? Site(functionScoped: true) : nil
     }
 
-    private static func offsets(_ range: SourceRange) -> Range<Int> {
+    fileprivate static func offsets(_ range: SourceRange) -> Range<Int> {
         range.start.utf16Offset ..< max(range.start.utf16Offset, range.end.utf16Offset)
     }
 }
