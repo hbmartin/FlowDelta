@@ -95,22 +95,187 @@ final class AffectedRangesTests: XCTestCase {
         XCTAssertEqual(ranges.files.map(\.ranges), [[.init(10, 13), .init(15, 15), .init(21, 22)]])
     }
 
-    func testFilesAreSortedByPathAndEmptyFilesAreLeftOut() {
-        func modified(_ name: String, _ path: String, _ state: DeltaState) -> (EntityChange, FunctionFlowDelta) {
+    func testFilesAreSortedByPathAndUnchangedFilesAreLeftOut() {
+        func function(_ name: String, _ path: String, _ state: DeltaState) -> (EntityChange, FunctionFlowDelta) {
             let change = Fixture.change(
                 old: Fixture.entity(name, path: path, lines: 0 ... 9),
-                new: Fixture.entity(name, path: path, lines: 0 ... 9)
+                new: Fixture.entity(name, path: path, lines: 0 ... 9),
+                kind: state == .retained ? .unchanged : nil
             )
             return (change, Fixture.function(change, nodes: [Fixture.node("\(name).s", state, line: 3)]))
         }
         let pairs = [
-            modified("z", "z/Z.swift", .modified),
-            modified("a", "a/A.swift", .added),
-            modified("m", "m/M.swift", .retained)
+            function("z", "z/Z.swift", .modified),
+            function("a", "a/A.swift", .added),
+            function("m", "m/M.swift", .retained)
         ]
         let report = Fixture.report(pairs.map(\.0), functions: pairs.map(\.1))
 
         XCTAssertEqual(AffectedRanges(report: report, scope: .changed).files.map(\.path), ["a/A.swift", "z/Z.swift"])
+    }
+
+    /// A changed signature or a removed statement leaves no changed target statement to point at, so the function's
+    /// declaration stands for it.
+    func testAChangedFunctionWithoutChangedLinesListsItsDeclaration() {
+        let change = Fixture.change(
+            old: Fixture.entity("signature", lines: 0 ... 9),
+            new: Fixture.entity("signature", lines: 20 ... 24)
+        )
+        let function = Fixture.function(change, nodes: [
+            Fixture.node("kept", .retained, line: 21, oldLine: 1),
+            Fixture.node("dropped", .removed, line: 5)
+        ])
+        let report = Fixture.report([change], functions: [function])
+
+        for scope in AffectedRangeScope.allCases {
+            XCTAssertEqual(
+                AffectedRanges(report: report, scope: scope).files,
+                [AffectedRanges.File(path: "Sources/A.swift", ranges: [.init(21, 25)])],
+                "\(scope)"
+            )
+        }
+    }
+
+    /// A Swift type whose own code changed around an unchanged method, and an added top-level binding: each lists
+    /// the lines no nested declaration covers.
+    func testTypeAndBindingChangesListTheirOwnLines() {
+        let path = "Sources/Box.swift"
+        let type = Fixture.change(
+            old: Fixture.entity("Box", path: path, lines: 0 ... 9, kind: .type),
+            new: Fixture.entity("Box", path: path, lines: 0 ... 10, kind: .type)
+        )
+        let method = Fixture.change(
+            old: Fixture.entity("size", path: path, lines: 3 ... 5),
+            new: Fixture.entity("size", path: path, lines: 4 ... 6),
+            kind: .unchanged
+        )
+        let binding = Fixture.change(
+            old: nil,
+            new: Fixture.entity("limit", path: path, lines: 12 ... 12, kind: .topLevelBinding)
+        )
+        let removed = Fixture.change(old: Fixture.entity("Old", path: path, lines: 20 ... 22, kind: .type), new: nil)
+        let file = Fixture.file(path, old: "struct Box {}", new: "struct Box { var x = 1 }", changes: [
+            type, method, binding, removed
+        ])
+        let report = RevisionFlowDeltaReport(base: .init("base"), target: .init("target"), files: [file])
+
+        for scope in AffectedRangeScope.allCases {
+            XCTAssertEqual(
+                AffectedRanges(report: report, scope: scope).files,
+                [AffectedRanges.File(path: path, ranges: [.init(1, 4), .init(8, 11), .init(13, 13)])],
+                "\(scope)"
+            )
+        }
+    }
+
+    /// Python module-level statements belong to no declaration, so the file changed although no entity did.
+    func testAChangedFileWithoutRangesIsListedWhole() {
+        let helper = Fixture.entity("helper", path: "pkg/mod.py", lines: 0 ... 1)
+        let module = Fixture.file(
+            "pkg/mod.py",
+            language: .python,
+            old: "def helper():\n    pass\nprint(1)\n",
+            new: "def helper():\n    pass\nprint(2)\n",
+            changes: [Fixture.change(old: helper, new: helper, kind: .unchanged)]
+        )
+        let sameText = Fixture.file("pkg/same.py", language: .python, old: "x = 1\n", new: "x = 1\n")
+        let deleted = Fixture.file("pkg/gone.py", language: .python, old: "x = 1\n", new: nil)
+        let report = RevisionFlowDeltaReport(
+            base: .init("base"),
+            target: .init("target"),
+            files: [module, sameText, deleted]
+        )
+
+        for scope in AffectedRangeScope.allCases {
+            XCTAssertEqual(
+                AffectedRanges(report: report, scope: scope).files,
+                [AffectedRanges.File(path: "pkg/mod.py", ranges: [.wholeFile])],
+                "\(scope)"
+            )
+        }
+    }
+
+    /// With the file's unified diff, changed lines outside every declaration, such as imports and module-level
+    /// statements, are listed beside the declarations' own.
+    func testDiffLinesOutsideDeclarationsAreListed() {
+        let path = "pkg/mod.py"
+        let change = Fixture.change(
+            old: Fixture.entity("run", path: path, lines: 2 ... 4),
+            new: Fixture.entity("run", path: path, lines: 3 ... 5)
+        )
+        let function = Fixture.function(change, nodes: [Fixture.node("call", .modified, line: 4, oldLine: 3)])
+        let diff = """
+        diff --git a/pkg/mod.py b/pkg/mod.py
+        --- a/pkg/mod.py
+        +++ b/pkg/mod.py
+        @@ -1,2 +1,3 @@
+         import os
+        +import sys
+         import re
+        @@ -4,2 +5,2 @@ def run():
+        -    call(1)
+        +    call(2)
+             return
+        @@ -9,3 +10,1 @@
+         x = 1
+        -y = 2
+        -z = 3
+        @@ -20,1 +18,0 @@
+        -print(x)
+        \\ No newline at end of file
+        """
+        let file = Fixture.file(path, language: .python, old: "a", new: "b", diff: diff, changes: [change], functions: [
+            function
+        ])
+        let report = RevisionFlowDeltaReport(base: .init("base"), target: .init("target"), files: [file])
+
+        XCTAssertEqual(AffectedRanges(report: report, scope: .changed).files, [
+            AffectedRanges.File(path: path, ranges: [.init(2, 2), .init(5, 5), .init(10, 10), .init(18, 18)])
+        ])
+        XCTAssertEqual(AffectedRanges(report: report, scope: .functions).files, [
+            AffectedRanges.File(path: path, ranges: [.init(2, 2), .init(4, 6), .init(10, 10), .init(18, 18)])
+        ])
+    }
+
+    func testAdditionalChangedPathsAreListedWholeUnlessTheReportListsThem() {
+        let ranges = AffectedRanges(
+            report: makeReport(),
+            scope: .changed,
+            additionalChangedPaths: ["docs/guide.md", "Sources/A.swift", "docs/guide.md", "Package.resolved"]
+        )
+
+        XCTAssertEqual(ranges.files, [
+            AffectedRanges.File(path: "Package.resolved", ranges: [.wholeFile]),
+            AffectedRanges.File(path: "Sources/A.swift", ranges: [.init(5, 6), .init(11, 11)]),
+            AffectedRanges.File(path: "docs/guide.md", ranges: [.wholeFile])
+        ])
+    }
+
+    func testOnlyARevisionWithoutChangedPathsHasNoFiles() {
+        let empty = RevisionFlowDeltaReport(base: .init("base"), target: .init("target"), files: [])
+
+        XCTAssertEqual(AffectedRanges(report: empty, scope: .impact).files, [])
+        XCTAssertEqual(
+            AffectedRanges(report: empty, scope: .impact, additionalChangedPaths: ["README.md"]).files,
+            [AffectedRanges.File(path: "README.md", ranges: [.wholeFile])]
+        )
+    }
+
+    func testAWholeFileRangeCoversTheFileAndCodesAsZeroZero() throws {
+        let ranges = AffectedRanges(base: "b", target: "t", scope: .changed, files: [
+            AffectedRanges.File(path: "a", ranges: [.init(3, 4)]),
+            AffectedRanges.File(path: "a", ranges: [.init(9, 9), .wholeFile])
+        ])
+
+        XCTAssertEqual(ranges.files, [AffectedRanges.File(path: "a", ranges: [.wholeFile])])
+        XCTAssertEqual(AffectedRanges.LineRange.wholeFile, .init(0, 0))
+        XCTAssertTrue(AffectedRanges.LineRange.wholeFile.isWholeFile)
+        XCTAssertFalse(AffectedRanges.LineRange(1, 1).isWholeFile)
+        let json = try ranges.json()
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+        let files = try XCTUnwrap(object["files"] as? [[String: Any]])
+        XCTAssertEqual(files.first?["ranges"] as? [[Int]], [[0, 0]])
+        XCTAssertEqual(try JSONDecoder().decode(AffectedRanges.self, from: Data(json.utf8)), ranges)
     }
 
     func testJSONHasTheDocumentedShapeAndRoundTrips() throws {
@@ -129,7 +294,7 @@ final class AffectedRangesTests: XCTestCase {
     }
 
     func testDecodingRejectsMalformedRanges() {
-        for ranges in ["[[0, 2]]", "[[5, 4]]", "[[1]]"] {
+        for ranges in ["[[0, 2]]", "[[-1, 0]]", "[[5, 4]]", "[[1]]", "[[1, 2, 3]]"] {
             let json = """
             {"schemaVersion":1,"base":"b","target":"t","scope":"changed","files":[{"path":"A","ranges":\(ranges)}]}
             """
