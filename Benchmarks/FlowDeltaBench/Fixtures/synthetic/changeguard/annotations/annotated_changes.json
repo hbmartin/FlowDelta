@@ -1,0 +1,50 @@
+[
+  {
+    "repo": "fixture",
+    "source": "change",
+    "sha": "0000000000000000000000000000000000000001",
+    "old_function": "def clamp(value, low, high):\n    if value < low:\n        return low\n    if value > high:\n        return high\n    return value\n",
+    "new_function": "def clamp(value, low, high):\n    if value <= low:\n        return low\n    if value > high:\n        return high\n    return value\n",
+    "annotation": "semantics_changing"
+  },
+  {
+    "repo": "fixture",
+    "source": "change",
+    "sha": "0000000000000000000000000000000000000002",
+    "old_function": "def total(items):\n    result = 0\n    for item in items:\n        result = result + item.price\n    return result\n",
+    "new_function": "def total(items):\n    result = 0\n    for item in items:\n        result = result + item.price\n    return result + 1\n",
+    "annotation": "semantics_changing"
+  },
+  {
+    "repo": "fixture",
+    "source": "change",
+    "sha": "0000000000000000000000000000000000000003",
+    "old_function": "def greet(name):\n    message = \"Hello, \" + name\n    print(message)\n    return message\n",
+    "new_function": "def greet(name):\n    message = \"Hi, \" + name\n    print(message)\n    return message\n",
+    "annotation": "semantics_changing"
+  },
+  {
+    "repo": "fixture",
+    "source": "refactor",
+    "sha": "0000000000000000000000000000000000000004",
+    "old_function": "def clamp(value, low, high):\n    if value < low:\n        return low\n    if value > high:\n        return high\n    return value\n",
+    "new_function": "def clamp(value, low, high):\n    if value < low:\n        return low\n    if value > high:\n        return high\n    # Already within bounds.\n    return value\n",
+    "annotation": "semantics_preserving"
+  },
+  {
+    "repo": "fixture",
+    "source": "refactor",
+    "sha": "0000000000000000000000000000000000000005",
+    "old_function": "def total(items):\n    result = 0\n    for item in items:\n        result = result + item.price\n    return result\n",
+    "new_function": "def total(items):\n    result = 0\n    for item in items:\n        result = result + (item.price)\n    return result\n",
+    "annotation": "semantics_preserving"
+  },
+  {
+    "repo": "fixture",
+    "source": "refactor",
+    "sha": "0000000000000000000000000000000000000006",
+    "old_function": "def greet(name):\n    message = \"Hello, \" + name\n    print(message)\n    return message\n",
+    "new_function": "def greet(name):\n    message = \"Hello, \" + name\n    print(message)  \n    return message\n",
+    "annotation": "unclear"
+  }
+]
