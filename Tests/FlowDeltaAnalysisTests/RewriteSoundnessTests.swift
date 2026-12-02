@@ -184,6 +184,34 @@ final class RewriteSoundnessTests: XCTestCase {
         XCTAssertFalse(rebuilt.nodes.contains { $0.noise == .rewrite }, "no data flow, no inline")
     }
 
+    // MARK: Compound assignment and comparison
+
+    /// Swift and Go may read the target after an impure value runs, and the value may change the target.
+    func testACompoundAssignmentOfAnImpureValueIsNotARewrite() throws {
+        // tree-sitter-swift reads `x + f()` as `(x + f)()`, so the Swift call is in parentheses.
+        for (language, expanded) in [(RewriteSample.swift, "x = x + (f())"), (.go, "x = x + f()")] {
+            try assertNoRewrite([RewritePair(
+                language,
+                language.function(expanded),
+                language.function("x += f()"),
+                "\(language)"
+            )])
+        }
+        let script = RewriteSample.javascript
+        try assertRewrite(RewritePair(
+            script,
+            script.function("x = x + f()"),
+            script.function("x += f()"),
+            "JavaScript reads x first either way"
+        ))
+    }
+
+    /// Python asks the left operand first: `a < b` calls `a.__lt__`, but `b > a` calls `b.__gt__`.
+    func testAPythonComparisonIsNotCommuted() throws {
+        let python = RewriteSample.python
+        try assertNoRewrite([RewritePair(python, python.condition("a < b"), python.condition("b > a"), "Python")])
+    }
+
     // MARK: Support
 
     private func assertNoRewrite(_ pairs: [RewritePair], file: StaticString = #filePath, line: UInt = #line) throws {

@@ -4,8 +4,10 @@ import Foundation
 /// Compares old and new syntax trees, allowing the rewrites that keep behavior. Two trees are equivalent when they
 /// have the same kinds, leaves and shape, except where
 /// - a local's name changes as `renames` says;
-/// - `x op= e` stands for `x = x op e` (or `x = x op (e)`), `x` being a variable or a member chain on one;
-/// - a comparison of two pure operands is written the other way round: `a < b` as `b > a`, `a == b` as `b == a`;
+/// - `x op= e` stands for `x = x op e` (or `x = x op (e)`), `x` being a variable or a member chain on one, and `e`
+///   pure in Swift and Go;
+/// - outside Python, a comparison of two pure operands is written the other way round: `a < b` as `b > a`, `a == b`
+///   as `b == a`;
 /// - `substitution` replaces a local with the expression it was bound to, alone or in parentheses.
 ///
 /// Comments are skipped; literals compare by their text. The comparison returns the rules it needed, so equal trees
@@ -116,7 +118,10 @@ struct RewriteEquivalence {
         compoundIsOld: Bool
     ) -> Rules? {
         let op = String(compound.op.dropLast())
+        // Swift and Go may read the target after the value runs, so an impure value could change what it reads.
+        let readsTargetFirst = grammar.language == .javascript || grammar.language == .typescript
         guard RewriteGrammar.compoundOperators.contains(op), grammar.isPlainTarget(compound.target),
+              readsTargetFirst || grammar.isPure(compound.value),
               let binary = grammar.binary(grammar.parenthesized(plain.value) ?? plain.value), binary.op == op
         else { return nil }
         func oriented(_ compoundSide: SyntaxNode, _ plainSide: SyntaxNode) -> Rules? {
@@ -133,7 +138,7 @@ struct RewriteEquivalence {
 
     /// `a < b` on one side and `b > a` on the other, or `==`/`!=` with its operands swapped.
     private func commutedComparison(_ old: SyntaxNode, _ new: SyntaxNode) -> Rules? {
-        guard let before = grammar.binary(old), let after = grammar.binary(new),
+        guard grammar.language != .python, let before = grammar.binary(old), let after = grammar.binary(new),
               RewriteGrammar.mirroredComparisons[before.op] == after.op,
               grammar.isPure(before.left), grammar.isPure(before.right),
               let left = compare(before.left, after.right), let right = compare(before.right, after.left)

@@ -85,7 +85,8 @@ final class RewriteClassifierTests: XCTestCase {
             ("a != b", "b != a"),
             ("a.count >= limit", "limit <= a.count")
         ]
-        for language in [RewriteSample.swift, .typescript, .javascript, .go, .python] {
+        // Python is left out; see `RewriteSoundnessTests.testAPythonComparisonIsNotCommuted`.
+        for language in [RewriteSample.swift, .typescript, .javascript, .go] {
             for (old, new) in pairs {
                 XCTAssertEqual(
                     try noise(language.condition(old), language.condition(new), language),

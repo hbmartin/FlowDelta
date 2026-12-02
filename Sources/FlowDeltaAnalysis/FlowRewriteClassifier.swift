@@ -9,9 +9,12 @@ import Foundation
 /// - **Compound assignment.** `x op= e` for `x = x op e`, for `+ - * / % & | ^ << >>`, where `x` is a variable or a
 ///   member chain on one (no call or subscript) and `e` is the same expression, alone or in parentheses. The
 ///   operand order stays as written, so `x = e - x` is not `x -= e`, and `x = e + x` is not `x += e` either,
-///   because `+` joins strings. Python is left out: `x += e` mutates a list in place.
+///   because `+` joins strings. In Swift and Go `e` must be pure, because `x op= e` may read `x` after `e` runs;
+///   JavaScript and TypeScript read `x` first either way. Python is left out: `x += e` mutates a list in place.
 /// - **Commuted comparison.** `a < b` for `b > a`, `<=` for `>=`, and `==`, `!=`, `===` or `!==` with its operands
 ///   swapped, when neither operand calls, assigns, awaits, tries, increments, constructs, yields or subscripts.
+///   Python is left out: `a < b` asks `a.__lt__` first and `b > a` asks `b.__gt__`, and either may be defined
+///   alone or differently.
 /// - **Consistent local rename.** Statements equal under the function's `LocalRenameMap`.
 /// - **Inlined or extracted local.** A declaration `t = e` of a pure `e` (Swift's `let`, not `var`) whose one use,
 ///   as data flow shows, is in the statement right after it (its only successor, which has no other predecessor)
@@ -21,6 +24,16 @@ import Foundation
 ///
 /// A modified node is a rewrite only when every pair of its compared syntax trees is equivalent under these rules
 /// and at least one rule was needed; anything else keeps its classification.
+///
+/// The rules read syntax, not types, so they assume operators keep their conventional meaning:
+/// - a Swift `op=` does what `op` and `=` do. A class can overload `+=` to mutate its instance in place while `+`
+///   makes a new one, and then `x = x + e` and `x += e` differ for other references to `x`;
+/// - a Swift or script comparison and its mirror agree: `a < b` is `b > a`, which holds for `Comparable`'s
+///   defaults and for numbers and strings, but not for a type that defines both operators inconsistently;
+/// - script operands convert without effects. `a < b` converts `a` first and `b > a` converts `b` first, which
+///   differs only when `valueOf` or `toString` acts;
+/// - a member read in an inlined value has no effect, so a getter runs the same either way. The use rules keep it
+///   at the same moment, but a getter that depends on the order of other reads in the statement could still tell.
 struct FlowRewriteClassifier {
     /// How the function's locals were renamed; data edges compare their symbols through it.
     let renames: LocalRenameMap
