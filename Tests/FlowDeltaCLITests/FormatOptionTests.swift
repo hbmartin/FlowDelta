@@ -99,6 +99,120 @@ final class FormatOptionTests: XCTestCase {
         )
     }
 
+    func testRangesOfASavedReportListChangedPathsFromTheRepository() throws {
+        let repository = try ChangeRepository(test: self)
+        let directory = try temporaryDirectory()
+        let saved = directory.appending(path: "report.json")
+        let save = repository.fixture.harness()
+        XCTAssertEqual(save.run(["-C", repository.path, "--format", "json", "-o", saved.path, "base"]), 0)
+        let report = try analyzedReport(repository)
+        let others = ["README.md", "assets/new.json", "config/new.yml"]
+        let expected = try AffectedRanges(report: report, scope: .impact, additionalChangedPaths: others).json()
+
+        let inside = repository.fixture.harness()
+        XCTAssertEqual(inside.run(["--report", saved.path, "--format", "ranges"]), 0, inside.standardError.text)
+        XCTAssertEqual(inside.standardOutput.text, expected)
+        XCTAssertEqual(inside.standardError.text, "")
+
+        let elsewhere = CommandHarness(environment: repository.fixture.environment, directory: directory)
+        let arguments = ["-C", repository.path, "--report", saved.path, "--format", "ranges"]
+        XCTAssertEqual(elsewhere.run(arguments), 0, elsewhere.standardError.text)
+        XCTAssertEqual(elsewhere.standardOutput.text, expected)
+        XCTAssertEqual(elsewhere.standardError.text, "")
+    }
+
+    func testRangesOfASavedReportWarnWhenGitCannotListChangedPaths() throws {
+        let saved = try savedChangeReport()
+        let outside = saved.harness()
+        XCTAssertEqual(outside.run(["--report", saved.path, "--format", "ranges"]), 0, outside.standardError.text)
+        XCTAssertEqual(outside.standardOutput.text, try AffectedRanges(report: saved.report, scope: .impact).json())
+        Self.assertOneWarning(outside.standardError.text, mentioning: "git could not list")
+
+        let fixture = try temporaryGitFixture()
+        try fixture.write("a\n", to: "a.txt")
+        try fixture.commit("base")
+        let worktree = saved.directory.appending(path: "worktree.json")
+        try Self.report(base: fixture.objectID("HEAD"), target: "WORKTREE")
+            .write(to: worktree, atomically: true, encoding: .utf8)
+        let working = fixture.harness()
+        XCTAssertEqual(working.run(["--report", worktree.path, "--format", "ranges"]), 0, working.standardError.text)
+        Self.assertOneWarning(working.standardError.text, mentioning: "the index or the working tree")
+    }
+
+    func testChangedPathsReadRevisionsThatLookLikeOptionsAsRevisions() throws {
+        let fixture = try temporaryGitFixture()
+        try fixture.write("a\n", to: "a.txt")
+        try fixture.commit("base")
+        try fixture.write("b\n", to: "a.txt")
+        try fixture.commit("target")
+        let directory = try temporaryDirectory()
+        let injected = directory.appending(path: "injected.txt")
+        let crafted = directory.appending(path: "crafted.json")
+        try Self.report(base: "--output=\(injected.path)", target: fixture.objectID("HEAD"))
+            .write(to: crafted, atomically: true, encoding: .utf8)
+        let harness = fixture.harness()
+        XCTAssertEqual(harness.run(["--report", crafted.path, "--format", "ranges"]), 0, harness.standardError.text)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: injected.path), "git took the revision as an option")
+        Self.assertOneWarning(harness.standardError.text, mentioning: "git could not list")
+    }
+
+    func testCodeQLRangesOfABareRepositoryNeedARootBeforeAnalysis() throws {
+        let repository = try ChangeRepository(test: self)
+        let bare = try temporaryDirectory().appending(path: "bare.git", directoryHint: .isDirectory)
+        try repository.fixture.git("clone", "-q", "--bare", repository.path, bare.path)
+        let loads = RecordedValues()
+        var harness = repository.fixture.harness()
+        let makeProvider = harness.context.makeRevisionProvider
+        harness.context.makeRevisionProvider = { environment in
+            loads.append(1)
+            return makeProvider(environment)
+        }
+        XCTAssertEqual(harness.run(["-C", bare.path, "--format", "codeql-ranges", "base"]), 64)
+        XCTAssertTrue(
+            harness.standardError.text.hasPrefix("Error: codeql-ranges needs --ranges-root"),
+            harness.standardError.text
+        )
+        XCTAssertEqual(loads.values, [], "The usage error comes before loading revisions")
+
+        let rooted = repository.fixture.harness()
+        let arguments = ["-C", bare.path, "--format", "codeql-ranges", "--ranges-root", "/src", "base"]
+        XCTAssertEqual(rooted.run(arguments), 0, rooted.standardError.text)
+        let others = ["README.md", "assets/new.json", "config/new.yml"]
+        XCTAssertEqual(
+            rooted.standardOutput.text,
+            try CodeQLExtensionExporter(sourceRoot: "/src")
+                .render(analyzedReport(repository), scope: .impact, additionalChangedPaths: others)
+        )
+    }
+
+    /// Asserts that `standardError` is one warning line that says what it leaves out and mentions `reason`.
+    private static func assertOneWarning(
+        _ standardError: String,
+        mentioning reason: String,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        let lines = standardError.split(separator: "\n")
+        XCTAssertEqual(lines.count, 1, standardError, file: file, line: line)
+        XCTAssertTrue(
+            standardError.hasPrefix("Warning: The ranges leave out changed files FlowDelta cannot parse"),
+            standardError,
+            file: file,
+            line: line
+        )
+        XCTAssertTrue(standardError.contains(reason), standardError, file: file, line: line)
+    }
+
+    /// A saved report without files that compares `base` with `target`.
+    private static func report(base: String, target: String) throws -> String {
+        let report = RevisionFlowDeltaReport(
+            base: RevisionIdentity(base),
+            target: RevisionIdentity(target),
+            files: []
+        )
+        return try FlowDeltaReportExporter().json(report)
+    }
+
     func testPullRequestCommentUsesTheMermaidOptions() throws {
         let saved = try savedChangeReport()
         let harness = saved.harness()
@@ -194,25 +308,41 @@ final class FormatOptionTests: XCTestCase {
     }
 
     func testInvalidFormatOptionsAreUsageErrors() {
-        let invalid: [[String]] = [
-            ["--format", "yaml", "main"],
-            ["--emit", "sarif", "main"],
-            ["--jobs", "0", "main"],
-            ["--width", "-3", "main"],
-            ["--mermaid-scope", "partial", "main"],
-            ["--mermaid-context", "-1", "main"],
-            ["--mermaid-label-limit", "0", "main"],
-            ["--range-scope", "everything", "main"],
-            ["--ranges-root", "", "main"]
+        let invalid: [(arguments: [String], message: String)] = [
+            (["--format", "yaml", "main"], "Error: "),
+            (["--emit", "sarif", "main"], "Error: "),
+            (["--mermaid-scope", "partial", "main"], "Error: "),
+            (["--range-scope", "everything", "main"], "Error: "),
+            (["--jobs", "0", "main"], "Error: --jobs must be at least 1."),
+            (["--jobs=-2", "main"], "Error: --jobs must be at least 1."),
+            (["--width=-3", "main"], "Error: --width must be 0 (no limit) or more."),
+            (["--mermaid-context=-1", "main"], "Error: --mermaid-context must be 0 or more."),
+            (["--mermaid-label-limit", "0", "main"], "Error: --mermaid-label-limit must be at least 1."),
+            (["--ranges-root", "", "main"], "Error: --ranges-root cannot be empty.")
         ]
-        for arguments in invalid {
+        for (arguments, message) in invalid {
             let harness = CommandHarness()
             XCTAssertEqual(harness.run(arguments), 64, "\(arguments)")
             XCTAssertTrue(
-                harness.standardError.text.hasPrefix("Error: "),
+                harness.standardError.text.hasPrefix(message),
                 "\(arguments): \(harness.standardError.text)"
             )
         }
+    }
+
+    func testJobsSetTheAnalysisConcurrency() throws {
+        let repository = try ChangeRepository(test: self)
+        let widths = RecordedValues()
+        for arguments in [["--jobs", "3"], []] {
+            var harness = repository.fixture.harness()
+            let start = harness.context.startAnalysis
+            harness.context.startAnalysis = { analyzer, comparison, maximumConcurrency in
+                widths.append(maximumConcurrency)
+                return start(analyzer, comparison, maximumConcurrency)
+            }
+            XCTAssertEqual(harness.run(["-C", repository.path, "--format", "json"] + arguments + ["base"]), 0)
+        }
+        XCTAssertEqual(widths.values, [3, ProcessInfo.processInfo.activeProcessorCount])
     }
 
     func testEveryAnalyzeOptionHasHelp() throws {
@@ -254,6 +384,8 @@ final class FormatOptionTests: XCTestCase {
         ] {
             XCTAssertTrue(help.contains(value), value)
         }
+        XCTAssertTrue(help.contains("top level as checked out where CodeQL runs"), help)
+        XCTAssertTrue(help.contains("monorepo"), help)
         let root = FlowDeltaCommand.helpMessage(columns: 200)
         XCTAssertTrue(root.contains("flowdelta analyze <revision>"), root)
     }
@@ -264,5 +396,23 @@ final class FormatOptionTests: XCTestCase {
         XCTAssertEqual(harness.run(["-C", repository.path, "--format", "json", "base"]), 0)
         return try JSONDecoder().decode(FlowDeltaJSONDocument.self, from: Data(harness.standardOutput.text.utf8))
             .report
+    }
+}
+
+/// Integers appended from any thread.
+private final class RecordedValues: @unchecked Sendable {
+    private let lock = NSLock()
+    private var recorded: [Int] = []
+
+    var values: [Int] {
+        lock.lock()
+        defer { lock.unlock() }
+        return recorded
+    }
+
+    func append(_ value: Int) {
+        lock.lock()
+        recorded.append(value)
+        lock.unlock()
     }
 }

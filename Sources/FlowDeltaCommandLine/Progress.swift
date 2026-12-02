@@ -1,4 +1,5 @@
 import FlowDeltaAnalysis
+import FlowDeltaExport
 
 /// The text of a progress line for a streamed analysis: files parsed and triaged, then function deltas done.
 struct AnalysisProgress {
@@ -44,8 +45,8 @@ struct AnalysisProgress {
 }
 
 /// One line of analysis progress on an interactive standard error, redrawn in place and erased by ``clear()``.
-/// Within a stage it is redrawn at most once per ``interval``. A write that fails is ignored: progress never ends a
-/// run.
+/// Within a stage it is redrawn at most once per ``interval``, and it is cut to fit the terminal so it never wraps.
+/// A write that fails is ignored: progress never ends a run.
 struct ProgressLine {
     /// Returns to the start of the line and erases it.
     static let clearSequence = "\r\u{1B}[K"
@@ -53,12 +54,15 @@ struct ProgressLine {
     static let interval = Duration.milliseconds(100)
 
     private let stream: CommandOutputStream
+    private let columns: Int
     private var progress = AnalysisProgress()
     private var lastDrawing: ContinuousClock.Instant?
     private var isDrawn = false
 
-    init(stream: CommandOutputStream) {
+    /// A line on `stream`, a terminal `columns` wide.
+    init(stream: CommandOutputStream, columns: Int) {
         self.stream = stream
+        self.columns = columns
     }
 
     /// Redraws the line for `event`, which arrived at `instant`, when its text changes and either its stage changed
@@ -70,7 +74,9 @@ struct ProgressLine {
             return
         }
         lastDrawing = instant
-        if (try? stream.write("\r" + text + "\u{1B}[K")) != nil {
+        // One column short of the width, so the line never reaches the last column and wraps.
+        let clipped = DisplayWidth.truncate(text, toWidth: max(columns - 1, 1))
+        if (try? stream.write("\r" + clipped + "\u{1B}[K")) != nil {
             isDrawn = true
         }
     }
