@@ -75,15 +75,17 @@ final class ConflictInsertionTests: XCTestCase {
         data: []
     )
 
-    /// The preview of `function` with `left` adding code and `right` modifying statements.
+    /// The preview of `function` with `left` adding code, moving the kept statements in `moved`, and `right`
+    /// modifying statements.
     private func preview(
         _ function: Fixture.Function,
         adding addition: Fixture.Addition,
+        moving moved: [String: ClosedRange<Int>] = [:],
         modifying modified: [String: String]
     ) throws -> FlowConflictPreview {
         try FlowConflictPreview.make(
             left: Fixture.report("left", functions: [
-                Fixture.delta(function, branch: "left", Fixture.Edit(added: [addition]))
+                Fixture.delta(function, branch: "left", Fixture.Edit(added: [addition], moved: moved))
             ]),
             right: Fixture.report("right", functions: [
                 Fixture.delta(function, branch: "right", Fixture.Edit(modified: modified))
@@ -134,6 +136,48 @@ final class ConflictInsertionTests: XCTestCase {
 
         XCTAssertEqual(result.findings.map(\.kind), [.textualOverlap])
         XCTAssertTrue(result.findings.first?.prompt.contains("line 24 of") == true, "\(result.findings)")
+    }
+
+    func testLinesAddedBeforeCodeAtTheEndOfALoopBodyKeepItInsideTheLoop() throws {
+        // The branch adds a blank line, a comment and `flush()` after `log(n)`, on lines 26–28, which moves the
+        // closing brace and `done()` down three lines.
+        let flush = Fixture.Addition(id: "b1", label: "flush()", after: "s4", line: 27)
+        let moved = ["s2": 22 ... 28, "s5": 29 ... 29]
+
+        let atDone = try preview(drain, adding: flush, moving: moved, modifying: ["s5": "done(1)"])
+        XCTAssertEqual(atDone.findings, [], "`done()` comes after the loop's closing brace.")
+
+        let atLastStatement = try preview(drain, adding: flush, moving: moved, modifying: ["s4": "log(n, level: 1)"])
+        XCTAssertEqual(atLastStatement.findings.map(\.kind), [.textualOverlap])
+        XCTAssertTrue(atLastStatement.findings.first?.prompt.contains("line 25 of") == true, "\(atLastStatement)")
+    }
+
+    func testLinesAddedBeforeCodeAtTheEndOfAFunctionKeepItInsideTheFunction() throws {
+        // The branch adds a blank line, a comment and `d()` after `c()`, on lines 38–40; in the base, `rate`
+        // follows the function on lines 39–40.
+        let added = Fixture.Addition(id: "b1", label: "d()", after: "s4", line: 39)
+        let rate = Fixture.entity(
+            "rate",
+            qualifiedName: "rate",
+            path: Fixture.cartPath,
+            container: [],
+            lines: 38 ... 39,
+            kind: .topLevelBinding
+        )
+        let afterFunction = try FlowConflictPreview.make(
+            left: Fixture.report(
+                "left",
+                functions: [Fixture.delta(pick, branch: "left", Fixture.Edit(added: [added]))]
+            ),
+            right: Fixture.report("right", functions: [], entities: [
+                EntityChange(kind: .modified, old: rate, new: rate, confidence: nil)
+            ])
+        )
+        XCTAssertEqual(afterFunction.findings, [], "`rate` comes after the function's closing brace.")
+
+        let atLastStatement = try preview(pick, adding: added, modifying: ["s4": "c(1)"])
+        XCTAssertEqual(atLastStatement.findings.map(\.kind), [.textualOverlap])
+        XCTAssertTrue(atLastStatement.findings.first?.prompt.contains("line 37 of") == true, "\(atLastStatement)")
     }
 
     // MARK: Unreachable code
