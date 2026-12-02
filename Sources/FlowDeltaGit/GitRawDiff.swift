@@ -3,10 +3,20 @@ import Foundation
 
 /// One changed path from `git diff --raw -z --no-abbrev`, or an untracked file.
 struct GitRawChange: Equatable, Sendable {
+    /// Where a change was found, which decides how its unified diff is made.
+    enum Origin: Equatable, Sendable {
+        /// Listed by `git diff --raw`, so `git diff` describes it.
+        case diff
+        /// An untracked file, compared with `/dev/null`.
+        case untracked
+        /// A file the base commit has and the index no longer tracks, still in the working tree. `git diff` reports
+        /// it deleted, so its blob is compared with the file on disk directly.
+        case untrackedOverDeletion
+    }
+
     /// The mode Git records for a submodule commit.
     static let gitlinkMode = "160000"
-    /// The mode Git records for a symbolic link.
-    static let symbolicLinkMode = "120000"
+    static let missingObjectID = String(repeating: "0", count: 40)
 
     let oldMode: String
     let newMode: String
@@ -14,8 +24,7 @@ struct GitRawChange: Equatable, Sendable {
     let newObjectID: String
     let oldPath: String?
     let newPath: String?
-    /// Whether the file is untracked, so no Git diff covers it.
-    var isUntracked = false
+    var origin = Origin.diff
 
     /// Whether either side is a submodule commit rather than a file.
     var isGitlink: Bool {
@@ -44,23 +53,58 @@ struct GitRawChange: Equatable, Sendable {
 
     /// An untracked file, which has no old side.
     static func untracked(_ path: String) -> GitRawChange {
-        let missing = String(repeating: "0", count: 40)
-        return GitRawChange(
+        GitRawChange(
             oldMode: "000000",
             newMode: "100644",
-            oldObjectID: missing,
-            newObjectID: missing,
+            oldObjectID: missingObjectID,
+            newObjectID: missingObjectID,
             oldPath: nil,
             newPath: path,
-            isUntracked: true
+            origin: .untracked
         )
     }
 }
 
 /// Reads the change list git prints for `diff --raw -z --no-abbrev`.
 enum GitRawDiff {
+    /// Options every `git diff` gets, so its output describes the raw blobs even when the repository configures an
+    /// external diff driver or a textconv filter.
+    static let rawContentOptions = ["--no-ext-diff", "--no-textconv"]
+
     /// The options that make `git diff` print the change list this type reads.
-    static let options = ["--raw", "-z", "--no-abbrev", "--find-renames", "--diff-filter=ACDMR"]
+    static let options = ["--raw", "-z", "--no-abbrev"] + rawContentOptions + ["--find-renames", "--diff-filter=ACDMR"]
+
+    /// Adds untracked files to a commit-to-working-tree change list.
+    ///
+    /// A path the commit has that the index no longer tracks, such as one left by `git rm --cached`, is listed as
+    /// deleted, and the file on disk as untracked. The two become one change from the commit's blob to the file, so
+    /// no path appears twice.
+    static func adding(untracked paths: [String], to changes: [GitRawChange]) -> [GitRawChange] {
+        var changes = changes
+        var deletions: [String: Int] = [:]
+        for (index, change) in changes.enumerated() {
+            if change.newPath == nil, let path = change.oldPath {
+                deletions[path] = index
+            }
+        }
+        for path in paths {
+            guard let index = deletions[path] else {
+                changes.append(.untracked(path))
+                continue
+            }
+            let deletion = changes[index]
+            changes[index] = GitRawChange(
+                oldMode: deletion.oldMode,
+                newMode: "100644",
+                oldObjectID: deletion.oldObjectID,
+                newObjectID: GitRawChange.missingObjectID,
+                oldPath: path,
+                newPath: path,
+                origin: .untrackedOverDeletion
+            )
+        }
+        return changes
+    }
 
     /// Parses records of the form `:<old mode> <new mode> <old object> <new object> <status>`, each followed by its
     /// path, or by the old and new paths for a rename or copy.

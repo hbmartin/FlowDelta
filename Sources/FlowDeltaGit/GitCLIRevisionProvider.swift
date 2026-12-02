@@ -12,6 +12,10 @@ public enum GitRevisionProviderError: Error, Equatable, Sendable, CustomStringCo
     case malformedNameStatus
     case changedFileLimitExceeded(limit: Int, actual: Int)
     case blobLimitExceeded(path: String, limit: Int, actual: Int)
+    /// Two revisions share no history, so a three-dot range has no merge base.
+    case noMergeBase(first: String, second: String)
+    /// A working tree file could not be read, typically because it changed after git listed it.
+    case workingTreeFileUnreadable(path: String, reason: String)
 
     public var description: String {
         switch self {
@@ -29,6 +33,10 @@ public enum GitRevisionProviderError: Error, Equatable, Sendable, CustomStringCo
             "Revision changes \(actual) files, exceeding the limit of \(limit)."
         case let .blobLimitExceeded(path, limit, actual):
             "Blob \(path) is \(actual) bytes, exceeding the limit of \(limit)."
+        case let .noMergeBase(first, second):
+            "There is no common ancestor between \(first) and \(second)."
+        case let .workingTreeFileUnreadable(path, reason):
+            "Could not read \(path) from the working tree: \(reason)"
         }
     }
 }
@@ -77,26 +85,14 @@ public struct GitCLIRevisionProvider: RevisionSpecProvider, Sendable {
         try Self.requireDirectory(repositoryURL)
         let runner = runner
         let plan = try await GitComparisonPlan.resolve(spec, runner: runner, repositoryURL: repositoryURL)
-        let changes = try await plan.changes(runner: runner, repositoryURL: repositoryURL)
+        let changes = try await plan.changes(runner: runner)
         guard changes.count <= limits.maximumChangedFiles else {
             throw GitRevisionProviderError.changedFileLimitExceeded(
                 limit: limits.maximumChangedFiles,
                 actual: changes.count
             )
         }
-        async let snapshots = plan.snapshots(
-            for: changes,
-            runner: runner,
-            repositoryURL: repositoryURL,
-            limit: limits.maximumBlobBytes
-        )
-        async let diffs = plan.unifiedDiffs(for: changes, runner: runner, repositoryURL: repositoryURL)
-        // Awaiting the snapshots first makes their error win; leaving the scope then cancels the diffs.
-        let sides = try await snapshots
-        let unifiedDiffs = try await diffs
-        let files = zip(sides, unifiedDiffs).map { side, diff in
-            FileComparison(old: side.old, new: side.new, unifiedDiff: diff)
-        }
+        let files = try await plan.fileComparisons(for: changes, runner: runner, limit: limits.maximumBlobBytes)
 
         let base = plan.base.identity.value
         let target = plan.target.identity.value

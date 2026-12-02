@@ -1,0 +1,165 @@
+/// Plans the order in which to land a revision's concerns as a stack of branches, bottom first.
+///
+/// Each concern is a slice. A report made before concerns, and changed entities that no concern holds, get one
+/// behavioral slice per file (see `FlowConcernEditing`), and a changed file without changed entities, such as one
+/// whose imports changed, gets a behavioral slice of its own.
+///
+/// Slices are ordered by the call graph and by name references:
+/// - A **required** edge puts a callee's slice before the slice of a caller that calls it in the target, and puts the
+///   slice of a caller that stops calling a removed function before the slice that removes it.
+/// - A **preferred** edge puts the slice of an entity that a concern's `reference` link names before the slice of
+///   the entity that names it. Preferred edges are kept in a fixed order while they leave the order acyclic.
+/// - Slices whose required edges form a cycle collapse into one slice, which records the dependencies that closed
+///   the cycle.
+///
+/// Among the slices that are ready to land, cosmetic slices go first, then refactorings, then behavior, then the
+/// slice whose first member comes first by path and offset, then the smaller ID.
+public enum FlowStackPlanner {
+    public static func plan(
+        _ report: RevisionFlowDeltaReport,
+        alignment: FlowStackAlignment = .files
+    ) -> FlowStackPlan {
+        let index = StackEntityIndex(report: report)
+        let files = StackFile.files(of: report, index: index)
+        let units = StackUnit.units(
+            concerns: FlowConcern.stackConcerns(of: report, index: index),
+            files: files,
+            index: index
+        )
+        let dependencies = dependencies(in: report, index: index)
+        let graph = StackGraph(units: units, dependencies: dependencies)
+        let division = StackAlignment(files: files, graph: graph, index: index, alignment: alignment)
+        let slices = graph.order.map { slice in
+            let draft = graph.slices[slice]
+            return FlowStackSlice(
+                id: draft.id,
+                kind: draft.kind,
+                title: draft.title,
+                concernIDs: draft.units.compactMap { units[$0].concernID },
+                members: index.sorted(draft.units.flatMap { units[$0].members })
+                    .compactMap { index.entries[$0]?.member },
+                files: division.sliceFiles[slice],
+                hunks: division.sliceHunks[slice],
+                cycle: draft.cycle
+            )
+        }
+        return FlowStackPlan(
+            base: report.base,
+            target: report.target,
+            alignment: alignment,
+            slices: slices,
+            edges: graph.edges,
+            sharedFiles: division.sharedFiles,
+            sharedHunks: division.sharedHunks,
+            diagnostics: division.diagnostics
+        )
+    }
+
+    /// The call and reference dependencies between changed entities, sorted by prerequisite, dependent and reason.
+    static func dependencies(in report: RevisionFlowDeltaReport, index: StackEntityIndex) -> [FlowStackDependency] {
+        var entityOfCallNode: [StableID: StableID] = [:]
+        for id in index.order {
+            if let change = index.entries[id]?.change {
+                entityOfCallNode[CallGraphNode.stableID(for: change)] = id
+            }
+        }
+        var found: Set<FlowStackDependency> = []
+        for edge in report.callGraph?.edges ?? [] {
+            guard let caller = entityOfCallNode[edge.caller], let callee = entityOfCallNode[edge.callee],
+                  caller != callee
+            else { continue }
+            if edge.state != .removed {
+                found.insert(FlowStackDependency(prerequisite: callee, dependent: caller, reason: .call))
+            } else if index.entries[callee]?.change.kind == .removed {
+                found.insert(FlowStackDependency(prerequisite: caller, dependent: callee, reason: .removedCall))
+            }
+        }
+        for link in (report.concerns ?? []).flatMap(\.links) where link.reason == .reference {
+            guard link.from != link.to, index.entries[link.from] != nil, index.entries[link.to] != nil else { continue }
+            found.insert(FlowStackDependency(prerequisite: link.to, dependent: link.from, reason: .reference))
+        }
+        return found.sorted(by: FlowStackDependency.precedes)
+    }
+}
+
+extension FlowStackDependency {
+    static func precedes(_ lhs: FlowStackDependency, _ rhs: FlowStackDependency) -> Bool {
+        (lhs.prerequisite, lhs.dependent, lhs.reason.rawValue) < (rhs.prerequisite, rhs.dependent, rhs.reason.rawValue)
+    }
+}
+
+/// A changed file and the changed entities on either of its sides.
+struct StackFile {
+    let comparison: FileComparison
+    /// The changed entities whose base side is in the file's base path or whose target side is in its target path,
+    /// in path and source order.
+    let entityIDs: [StableID]
+
+    var path: String {
+        comparison.path
+    }
+
+    static func files(of report: RevisionFlowDeltaReport, index: StackEntityIndex) -> [StackFile] {
+        var byOldPath: [String: [StableID]] = [:]
+        var byNewPath: [String: [StableID]] = [:]
+        for id in index.order {
+            guard let change = index.entries[id]?.change else { continue }
+            if let path = change.old?.path {
+                byOldPath[path, default: []].append(id)
+            }
+            if let path = change.new?.path {
+                byNewPath[path, default: []].append(id)
+            }
+        }
+        return report.files.compactMap { file in
+            let comparison = file.comparison
+            let old = comparison.old.map { byOldPath[$0.path] ?? [] } ?? []
+            let new = comparison.new.map { byNewPath[$0.path] ?? [] } ?? []
+            let entityIDs = index.sorted(old + new)
+            let isChanged = comparison.old?.path != comparison.new?.path || comparison.old?.text != comparison.new?.text
+            guard isChanged || !entityIDs.isEmpty else { return nil }
+            return StackFile(comparison: comparison, entityIDs: entityIDs)
+        }
+    }
+}
+
+/// A concern, or a changed file without changed entities: what a slice is made of.
+struct StackUnit {
+    let id: StableID
+    let kind: FlowConcernKind
+    let title: String
+    let concernID: StableID?
+    /// Entity IDs in path and source order.
+    let members: [StableID]
+    let position: StackPosition
+    /// The path of a file without changed entities.
+    let filePath: String?
+
+    /// The units in position order, then ID order.
+    static func units(concerns: [FlowConcern], files: [StackFile], index: StackEntityIndex) -> [StackUnit] {
+        let concernUnits = concerns.compactMap { concern -> StackUnit? in
+            guard let first = concern.memberIDs.first, let entry = index.entries[first] else { return nil }
+            return StackUnit(
+                id: concern.id,
+                kind: concern.kind,
+                title: concern.title,
+                concernID: concern.id,
+                members: concern.memberIDs,
+                position: entry.position,
+                filePath: nil
+            )
+        }
+        let fileUnits = files.filter(\.entityIDs.isEmpty).map { file in
+            StackUnit(
+                id: StableID(namespace: "stack-file", components: [file.path]),
+                kind: .behavioral,
+                title: "Changes outside declarations in `\(file.path)`",
+                concernID: nil,
+                members: [],
+                position: StackPosition(path: file.path, offset: 0),
+                filePath: file.path
+            )
+        }
+        return (concernUnits + fileUnits).sorted { ($0.position, $0.id) < ($1.position, $1.id) }
+    }
+}

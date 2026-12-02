@@ -33,6 +33,8 @@ public final class FlowGraphView: NSView {
     private var activeNodeIDs: Set<StableID> = []
     private var pendingRemoval: [StableID: UUID] = [:]
     private var currentLayout: GraphLayoutResult?
+    /// A node to reveal once the view has a visible size.
+    private var pendingRevealID: String?
     private var nodeStates: [StableID: DeltaState] = [:]
     private var edgeStates: [StableID: DeltaState] = [:]
     private var selectedNode: StableID?
@@ -456,6 +458,28 @@ private final class FlowNodeView: NSView {
 // MARK: Keyboard
 
 public extension FlowGraphView {
+    /// Replays a reveal requested before the enclosing clip view had a size.
+    override func resize(withOldSuperviewSize oldSize: NSSize) {
+        super.resize(withOldSuperviewSize: oldSize)
+        if let pendingRevealID {
+            revealNode(withStableID: pendingRevealID)
+        }
+    }
+
+    /// Scrolls so a node is centered horizontally and near the top, as when a function is first shown. Before the view
+    /// has a visible size, the reveal waits for its next layout.
+    func revealNode(withStableID stableID: String) {
+        guard let frame = currentLayout?.nodeFrames[StableID(rawValue: stableID)] else { return }
+        let visible = visibleRect
+        guard visible.width > 0, visible.height > 0 else {
+            pendingRevealID = stableID
+            return
+        }
+        pendingRevealID = nil
+        let origin = CGPoint(x: frame.midX - visible.width / 2, y: frame.minY - 24)
+        scrollToVisible(CGRect(origin: origin, size: visible.size))
+    }
+
     /// Scrolls a node into view, with a margin so its neighbors show too.
     func scrollNode(withStableIDToVisible stableID: String) {
         guard let frame = currentLayout?.nodeFrames[StableID(rawValue: stableID)] else { return }

@@ -3,6 +3,21 @@ import FlowDeltaParse
 import Foundation
 
 extension MatchedFlowDeltaBuilder {
+    /// Pairs old and new flow nodes one-to-one, by a ladder of steps. Each step pairs only nodes that the earlier
+    /// steps left unpaired, so stronger evidence always wins:
+    ///
+    /// 1. The entry, exit and error exit pair with their counterparts.
+    /// 2. Statements that a rearranged statement list proves moved pair (`reorderedStatementPairs`).
+    /// 3. Nodes that the GumTree syntax mapping links pair, counting every syntax node below each node's roots, such
+    ///    as a header's subexpressions (`SyntaxOwnership`, `SyntaxProjection`). Competing candidates resolve by
+    ///    optimal assignment: first on mappings between the nodes' own roots, then on the amount of mapped syntax.
+    /// 4. Nodes with equal IDs pair, unless the syntax mapping links either to another node (or, for synthesized
+    ///    nodes, maps either owner to another statement).
+    /// 5. Synthesized (structural) nodes pair when their roles are equal and their owning statements map, or else
+    ///    when the owners' header nodes paired.
+    /// 6. Statement nodes pair by label when each is the only unpaired node of its kind and label on its side.
+    ///
+    /// The result depends only on the graphs, the entity bodies and the mapping, never on hashing order.
     func nodePairs(
         oldGraph: ControlFlowGraph?,
         newGraph: ControlFlowGraph?,
@@ -11,80 +26,24 @@ extension MatchedFlowDeltaBuilder {
         noise: FlowNoiseClassifier
     ) -> [NodePair] {
         guard let oldGraph, let newGraph else { return [] }
-        let oldByID = Dictionary(uniqueKeysWithValues: oldGraph.nodes.map { ($0.id, $0) })
-        let newByID = Dictionary(uniqueKeysWithValues: newGraph.nodes.map { ($0.id, $0) })
-        let syntaxMap = Dictionary(uniqueKeysWithValues: (editScript?.mappings ?? []).map { ($0.oldID, $0) })
+        let mappings = editScript?.mappings ?? []
+        let syntaxMap = SyntaxMap(mappings)
+        var pairing = NodePairing(old: oldGraph, new: newGraph)
+        pairing.pairTerminals()
         let reordered = reorderedStatementPairs(
-            oldGraph: oldGraph, newGraph: newGraph, change: change, noise: noise, syntaxMap: syntaxMap
+            oldGraph: oldGraph, newGraph: newGraph, change: change, noise: noise, syntaxMap: syntaxMap.byOld
         )
-        var oldToNew = Dictionary(uniqueKeysWithValues: reordered.map { ($0.0.id, $0.1.id) })
-        var usedNew = Set(oldToNew.values)
-        var pairConfidence = Dictionary(uniqueKeysWithValues: reordered.map {
-            ($0.0.id, MatchConfidence(tier: .structuralHash, score: 1))
-        })
-
-        func install(_ oldID: StableID, _ newID: StableID) {
-            guard oldToNew[oldID] == nil, usedNew.insert(newID).inserted else { return }
-            oldToNew[oldID] = newID
+        for (old, new) in reordered.sorted(by: { ($0.0.sourceOrder, $0.0.id) < ($1.0.sourceOrder, $1.0.id) }) {
+            pairing.install(old: old.id, new: new.id, confidence: MatchConfidence(tier: .structuralHash, score: 1))
         }
-
-        for (oldID, newID) in [
-            (oldGraph.entryID, newGraph.entryID),
-            (oldGraph.exitID, newGraph.exitID),
-            (oldGraph.errorExitID, newGraph.errorExitID)
-        ] {
-            install(oldID, newID)
-        }
-        for old in oldGraph.nodes where newByID[old.id] != nil {
-            install(old.id, old.id)
-        }
-
-        var candidates: [(FlowNode, FlowNode, Int, Double)] = []
-        for old in oldGraph.nodes where oldToNew[old.id] == nil {
-            let projected = old.syntaxIDs.compactMap { syntaxMap[$0] }
-            let projectedIDs = Set(projected.map(\.newID))
-            for new in newGraph.nodes where !usedNew.contains(new.id) && old.kind == new.kind {
-                let overlap = new.syntaxIDs.count { projectedIDs.contains($0) }
-                guard overlap > 0 else { continue }
-                let score = projected
-                    .filter { new.syntaxIDs.contains($0.newID) }
-                    .map(\.confidence.score)
-                    .max() ?? 0.5
-                candidates.append((old, new, overlap, score))
-            }
-        }
-        candidates.sort {
-            if $0.2 != $1.2 {
-                return $0.2 > $1.2
-            }
-            if $0.3 != $1.3 {
-                return $0.3 > $1.3
-            }
-            return ($0.0.sourceOrder, $0.1.sourceOrder, $0.0.id, $0.1.id)
-                < ($1.0.sourceOrder, $1.1.sourceOrder, $1.0.id, $1.1.id)
-        }
-        for (old, new, _, score) in candidates where oldToNew[old.id] == nil && !usedNew.contains(new.id) {
-            install(old.id, new.id)
-            pairConfidence[old.id] = MatchConfidence(tier: .gumTree, score: score)
-        }
-
-        let unmatchedOld = oldGraph.nodes.filter { oldToNew[$0.id] == nil }
-        let unmatchedNew = newGraph.nodes.filter { !usedNew.contains($0.id) }
-        for old in unmatchedOld {
-            let matches = unmatchedNew.filter {
-                !usedNew.contains($0.id) && $0.kind == old.kind && $0.label == old.label
-            }
-            guard matches.count == 1, let new = matches.first else { continue }
-            install(old.id, new.id)
-            pairConfidence[old.id] = MatchConfidence(tier: .fuzzyTokens, score: 0.8)
-        }
-
-        return oldToNew.compactMap { oldID, newID in
-            guard let old = oldByID[oldID], let new = newByID[newID] else { return nil }
-            let confidence = pairConfidence[oldID]
-                ?? MatchConfidence(tier: .exactName, score: oldID == newID ? 1 : 0.95)
-            return NodePair(old: old, new: new, confidence: confidence)
-        }.sorted { ($0.old.sourceOrder, $0.new.sourceOrder) < ($1.old.sourceOrder, $1.new.sourceOrder) }
+        let oldOwnership = SyntaxOwnership(graph: oldGraph, body: change.old?.body)
+        let newOwnership = SyntaxOwnership(graph: newGraph, body: change.new?.body)
+        let projection = SyntaxProjection(mappings: mappings, old: oldOwnership, new: newOwnership)
+        pairing.pairBySyntaxProjection(projection)
+        pairing.pairByEqualIDs(projection, syntaxMap: syntaxMap)
+        pairing.pairStructuralNodes(syntaxMap: syntaxMap, oldOwnership: oldOwnership, newOwnership: newOwnership)
+        pairing.pairByUniqueLabels()
+        return pairing.pairs
     }
 
     private struct StatementIdentity: Hashable {

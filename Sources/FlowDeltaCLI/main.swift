@@ -1,3 +1,5 @@
 import FlowDeltaCommandLine
+import Foundation
 
-FlowDeltaCommand.main()
+BrokenPipeSignal.ignore()
+exit(CommandRunner(context: .live()).run(Array(CommandLine.arguments.dropFirst())))

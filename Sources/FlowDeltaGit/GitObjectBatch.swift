@@ -17,14 +17,14 @@ struct GitObjectBatch: Sendable {
     /// Returns each blob's UTF-8 text in request order.
     ///
     /// The blob limit is checked against each object's header before its body is read, and git is terminated as soon
-    /// as one blob is too large. The first problem in request order is the one reported. Blobs are read raw, without
-    /// textconv or other filters.
+    /// as one blob is too large. The first problem in request order is the one reported, ahead of git's own error
+    /// when git also fails. Blobs are read raw, without textconv or other filters.
     func texts(for requests: [GitBlobRequest], limit: Int) async throws -> [String] {
         guard !requests.isEmpty else { return [] }
         let parser = CatFileBatchParser(requests: requests, limit: limit)
         let input = Data(requests.map { "\($0.objectID)\n" }.joined().utf8)
-        _ = try await runner.run(Self.arguments, in: repositoryURL, input: input, consumer: parser.consume)
-        return try parser.finish()
+        let result = try await runner.execute(Self.arguments, in: repositoryURL, input: input, consumer: parser.consume)
+        return try parser.finish(result)
     }
 }
 
@@ -65,11 +65,16 @@ final class CatFileBatchParser: @unchecked Sendable {
         }
     }
 
-    /// Returns the texts once git has exited, or the first problem the output had.
-    func finish() throws -> [String] {
+    /// Returns the texts once git has exited. Throws the first problem the output had, with git's exit status, then
+    /// git's own failure, then output that ended early.
+    func finish(_ result: GitProcessResult) throws -> [String] {
+        if case let .gitFailed(arguments, _, message)? = problem {
+            throw GitRevisionProviderError.gitFailed(arguments: arguments, status: result.status, message: message)
+        }
         if let problem {
             throw problem
         }
+        _ = try result.requireSuccess(GitObjectBatch.arguments)
         guard texts.count == requests.count else {
             throw failure("Output ended before \(requests[texts.count].path)")
         }
@@ -114,7 +119,7 @@ final class CatFileBatchParser: @unchecked Sendable {
         return size
     }
 
-    /// A batch that exits successfully but answers wrongly reports status 0.
+    /// Output that does not answer the requests. `finish` replaces the status with git's exit status.
     private func failure(_ message: String) -> GitRevisionProviderError {
         .gitFailed(arguments: GitObjectBatch.arguments, status: 0, message: message)
     }

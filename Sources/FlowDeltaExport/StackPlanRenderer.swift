@@ -1,0 +1,152 @@
+import FlowDeltaCore
+import Foundation
+
+/// Renders a stack plan as plain text or JSON.
+///
+/// The text says that only the source files FlowDelta analyzed are planned, then lists the slices in landing order
+/// with their members, whole files and hunks, the cycle a collapsed slice records, and the slices each must or should
+/// land after. Files that several slices change follow, each with a `git add -p` hint that names the file literally
+/// and its hunks labeled by slice, then the plan's diagnostics.
+public struct FlowStackPlanRenderer: Sendable {
+    public init() {}
+
+    public func text(_ plan: FlowStackPlan) -> String {
+        let context = Context(plan: plan)
+        let shared = plan.sharedFiles.count
+        let alignment = plan.isFileAligned ? "yes" : "no (\(shared) shared file\(shared == 1 ? "" : "s"))"
+        var blocks = [[
+            "Stack plan for \(plan.base.value)..\(plan.target.value)",
+            "Slices: \(plan.slices.count) · Alignment: \(plan.alignment.rawValue) · File-aligned: \(alignment)",
+            "Only source files FlowDelta analyzed are planned; commit other changes, such as non-source files, "
+                + "yourself."
+        ]]
+        if plan.slices.isEmpty {
+            blocks.append(["No changes to stack."])
+        }
+        blocks += plan.slices.enumerated().map { index, slice in
+            sliceLines(slice, number: index + 1, context: context)
+        }
+        if !plan.sharedFiles.isEmpty {
+            blocks.append(sharedLines(plan, context: context))
+        }
+        if !plan.diagnostics.isEmpty {
+            blocks.append(["Notes:"] + plan.diagnostics.map { "  \($0.message)" })
+        }
+        return blocks.map { $0.joined(separator: "\n") }.joined(separator: "\n\n") + "\n"
+    }
+
+    /// Pretty-printed JSON with sorted keys, ending in a newline.
+    public func json(_ plan: FlowStackPlan) throws -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        guard let rendered = try String(data: encoder.encode(plan), encoding: .utf8) else {
+            throw FlowDeltaExportError.stringEncoding
+        }
+        return rendered + "\n"
+    }
+
+    /// Names and landing numbers by ID.
+    private struct Context {
+        let names: [StableID: String]
+        let numbers: [StableID: Int]
+        /// Edges by their later slice, in the landing order of their earlier slice.
+        let incoming: [StableID: [FlowStackEdge]]
+
+        init(plan: FlowStackPlan) {
+            var names: [StableID: String] = [:]
+            for member in plan.slices.flatMap(\.members) where names[member.id] == nil {
+                names[member.id] = member.qualifiedName
+            }
+            self.names = names
+            let numbers = Dictionary(
+                plan.slices.enumerated().map { ($1.id, $0 + 1) },
+                uniquingKeysWith: { first, _ in first }
+            )
+            self.numbers = numbers
+            incoming = Dictionary(grouping: plan.edges, by: \.later).mapValues { edges in
+                edges.sorted { (numbers[$0.earlier] ?? 0, $0.earlier) < (numbers[$1.earlier] ?? 0, $1.earlier) }
+            }
+        }
+
+        func name(_ id: StableID) -> String {
+            names[id] ?? id.rawValue
+        }
+
+        func number(_ id: StableID) -> String {
+            numbers[id].map(String.init) ?? id.rawValue
+        }
+
+        func slices(_ ids: [StableID]) -> String {
+            (ids.count == 1 ? "slice " : "slices ") + ids.map(number).joined(separator: ", ")
+        }
+
+        func phrase(_ dependency: FlowStackDependency) -> String {
+            let (prerequisite, dependent) = (name(dependency.prerequisite), name(dependency.dependent))
+            return switch dependency.reason {
+            case .call: "\(dependent) calls \(prerequisite)"
+            case .removedCall: "\(prerequisite) stops calling \(dependent), which this slice removes"
+            case .reference: "\(dependent) names \(prerequisite)"
+            }
+        }
+    }
+
+    private func sliceLines(_ slice: FlowStackSlice, number: Int, context: Context) -> [String] {
+        var lines = ["\(number). \(slice.title) [\(slice.kind.rawValue)]"]
+        let kinds = slice.members.map { $0.change.rawValue.uppercased() }
+        let kindWidth = kinds.map(\.count).max() ?? 0
+        let nameWidth = slice.members.map(\.qualifiedName.count).max() ?? 0
+        for (member, kind) in zip(slice.members, kinds) {
+            lines.append(
+                "   \(pad(kind, kindWidth))  \(pad(member.qualifiedName, nameWidth))  \(member.path):\(member.line + 1)"
+            )
+        }
+        if !slice.files.isEmpty {
+            lines.append("   Files: " + slice.files.map(describe).joined(separator: ", "))
+        }
+        if !slice.hunks.isEmpty {
+            lines.append("   Hunks:")
+            lines += slice.hunks.map { "     \($0.path) \($0.header)" }
+        }
+        if !slice.cycle.isEmpty {
+            lines.append(
+                "   Cycle, so its concerns land together: " + slice.cycle.map(context.phrase).joined(separator: "; ")
+            )
+        }
+        for edge in context.incoming[slice.id] ?? [] {
+            let strength = edge.strength.rawValue + (edge.isHonored ? "" : ", not honored")
+            lines.append(
+                "   After \(context.number(edge.earlier)) (\(strength)): "
+                    + edge.dependencies.map(context.phrase).joined(separator: "; ")
+            )
+        }
+        return lines
+    }
+
+    private func sharedLines(_ plan: FlowStackPlan, context: Context) -> [String] {
+        var lines = ["Shared files — split each between its slices with `git add -p`:"]
+        let hunks = plan.slices.flatMap(\.hunks) + plan.sharedHunks
+        for file in plan.sharedFiles {
+            lines.append("  \(file.path) (\(context.slices(file.sliceIDs)))")
+            // The `literal` magic keeps Git from reading a name such as `[ab].swift` as a pattern.
+            lines.append("    git add -p -- \(ShellQuote.quote(":(literal)" + file.path))")
+            let inFile = hunks.filter { $0.path == file.path }.sorted {
+                ($0.newLines.start, $0.oldLines.start) < ($1.newLines.start, $1.oldLines.start)
+            }
+            lines += inFile.map { "    \($0.header)  \(context.slices($0.sliceIDs))" }
+        }
+        return lines
+    }
+
+    private func describe(_ file: FlowStackFile) -> String {
+        switch (file.oldPath, file.newPath) {
+        case let (old?, nil): "\(old) (removed)"
+        case let (nil, new?): "\(new) (added)"
+        case let (old?, new?) where old != new: "\(new) (from \(old))"
+        default: file.path
+        }
+    }
+
+    private func pad(_ text: String, _ width: Int) -> String {
+        text + String(repeating: " ", count: max(0, width - text.count))
+    }
+}

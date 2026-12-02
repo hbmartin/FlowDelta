@@ -60,6 +60,7 @@ final class GitRevisionSpecProviderTests: XCTestCase {
 
         XCTAssertEqual(comparison.base.value, head)
         XCTAssertEqual(comparison.target, .index)
+        assertPathsAreUnique(comparison)
         XCTAssertEqual(comparison.files.map(\.path), ["Gone.swift", "Staged.swift", "Value.swift"])
         let value = try XCTUnwrap(comparison.files.last)
         XCTAssertEqual(
@@ -97,6 +98,7 @@ final class GitRevisionSpecProviderTests: XCTestCase {
 
         XCTAssertEqual(comparison.base, .index)
         XCTAssertEqual(comparison.target, .workingTree)
+        assertPathsAreUnique(comparison)
         XCTAssertEqual(comparison.files.map(\.path), ["Link.swift", "Removed.swift", "Value.swift"])
         let value = try XCTUnwrap(comparison.files.last)
         XCTAssertEqual(value.old?.text, "// v2\n")
@@ -120,6 +122,7 @@ final class GitRevisionSpecProviderTests: XCTestCase {
         )
 
         XCTAssertEqual(comparison.target, .workingTree)
+        assertPathsAreUnique(comparison)
         XCTAssertEqual(comparison.files.map(\.path), [
             "Gone.swift", "Link.swift", "Nested/Deep Untracked.swift", "Removed.swift", "Staged.swift",
             "Untracked.swift", "Value.swift"
@@ -186,6 +189,25 @@ final class GitRevisionSpecProviderTests: XCTestCase {
         }
     }
 
+    func testThreeDotRangeWithoutCommonAncestorIsReported() async throws {
+        let repository = try TemporaryGitRepository()
+        try repository.write("// trunk\n", to: "Trunk.swift")
+        try repository.commit("trunk")
+        try repository.git(["branch", "trunk"])
+        try repository.git(["checkout", "-q", "--orphan", "orphan"])
+        try repository.commit("orphan")
+
+        do {
+            _ = try await GitCLIRevisionProvider().comparison(
+                repositoryURL: repository.url,
+                spec: XCTUnwrap(RevisionSpec.parseRange("trunk...orphan"))
+            )
+            XCTFail("Expected unrelated histories to fail")
+        } catch let error as GitRevisionProviderError {
+            XCTAssertEqual(error, .noMergeBase(first: "trunk", second: "orphan"))
+        }
+    }
+
     func testDashPrefixedRevisionIsNotAnOption() async throws {
         let repository = try TemporaryGitRepository()
         try repository.write("// base\n", to: "Value.swift")
@@ -229,6 +251,7 @@ final class GitRevisionSpecProviderTests: XCTestCase {
             target: "HEAD"
         )
 
+        assertPathsAreUnique(comparison)
         XCTAssertEqual(comparison.files.map(\.path), ["Value.swift"])
     }
 
