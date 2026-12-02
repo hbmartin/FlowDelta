@@ -1,0 +1,199 @@
+/// What two branches both touch, in severity order: the first case asks for the closest look.
+public enum FlowConflictKind: String, Codable, CaseIterable, Sendable {
+    /// Both branches modify or remove the same base statement, or both add code at the same place.
+    case sameStatement
+    /// One branch changes a definition, and the other changes a statement that reads it in the base.
+    case dataConfluence
+    /// One branch changes a decision, and the other changes a statement whose execution depends on it in the base.
+    case controlConfluence
+    /// One branch changes, renames or removes a function, and the other adds or changes a call to it.
+    case callInterference
+    /// Both branches add a declaration with the same qualified name in the same file and container.
+    case bothAdd
+    /// The base lines the two branches change overlap or touch.
+    case textualOverlap
+
+    /// The kind's rank: 0 for the most severe.
+    public var severity: Int {
+        Self.allCases.firstIndex(of: self) ?? Self.allCases.count
+    }
+
+    /// The kind in a few words, such as "same statement".
+    public var displayName: String {
+        switch self {
+        case .sameStatement: "same statement"
+        case .dataConfluence: "data confluence"
+        case .controlConfluence: "control confluence"
+        case .callInterference: "call interference"
+        case .bothAdd: "both add"
+        case .textualOverlap: "textual overlap"
+        }
+    }
+}
+
+/// How directly the analysis connects the two changes.
+public enum FlowConflictConfidence: String, Codable, CaseIterable, Sendable {
+    /// A direct link in the base: the same statement, one def-use edge, a direct control dependence, a call the call
+    /// graph resolves to the function.
+    case high
+    /// A longer or indirect link: several def-use edges, transitive control dependence, code one branch adds.
+    case medium
+    /// A link through names or nearby lines only.
+    case low
+
+    /// The confidence's rank: 0 for `high`.
+    public var rank: Int {
+        Self.allCases.firstIndex(of: self) ?? Self.allCases.count
+    }
+}
+
+/// Where one branch changes the code a finding is about.
+public struct FlowConflictLocation: Codable, Hashable, Sendable {
+    /// The file's path on that branch, or in the base for code the branch removed.
+    public let path: String
+    /// The code's range on that branch, or in the base for code the branch removed. Nil when the code has no range.
+    public let range: SourceRange?
+    /// What the code reads on that branch, or in the base for code the branch removed: a statement's label, or a
+    /// declaration's qualified name.
+    public let label: String
+    /// How the branch changed the code: added, removed or modified.
+    public let state: DeltaState
+
+    public init(path: String, range: SourceRange?, label: String, state: DeltaState) {
+        self.path = path
+        self.range = range
+        self.label = label
+        self.state = state
+    }
+}
+
+/// A place where the two branches' changes may interact: a prompt for review, not a merge result.
+public struct FlowConflictFinding: Codable, Hashable, Sendable, Identifiable {
+    public let id: StableID
+    public let kind: FlowConflictKind
+    public let confidence: FlowConflictConfidence
+    /// The file in the base, or on a branch for code the base does not have. A call interference is in the
+    /// calling function's file.
+    public let path: String
+    /// The qualified name of the function the finding is in, or of the declaration both branches add; nil outside
+    /// any function.
+    public let functionName: String?
+    /// The function's base entity ID, or nil for a function the base does not have or a finding outside any function.
+    public let functionID: StableID?
+    /// The base flow nodes involved, sorted. Added code stands at the base node it follows.
+    public let baseNodeIDs: [StableID]
+    /// The symbol a data confluence carries, or the function a call interference calls.
+    public let symbol: String?
+    public let left: FlowConflictLocation
+    public let right: FlowConflictLocation
+    /// What to check, in plain words.
+    public let prompt: String
+
+    public init(
+        id: StableID,
+        kind: FlowConflictKind,
+        confidence: FlowConflictConfidence,
+        path: String,
+        functionName: String? = nil,
+        functionID: StableID? = nil,
+        baseNodeIDs: [StableID] = [],
+        symbol: String? = nil,
+        left: FlowConflictLocation,
+        right: FlowConflictLocation,
+        prompt: String
+    ) {
+        self.id = id
+        self.kind = kind
+        self.confidence = confidence
+        self.path = path
+        self.functionName = functionName
+        self.functionID = functionID
+        self.baseNodeIDs = Array(Set(baseNodeIDs)).sorted()
+        self.symbol = symbol
+        self.left = left
+        self.right = right
+        self.prompt = prompt
+    }
+
+    /// Whether the finding comes before `other`: more severe kinds first, then higher confidence, then by path,
+    /// function name (none first) and ID.
+    public func ranks(before other: FlowConflictFinding) -> Bool {
+        if kind.severity != other.kind.severity {
+            return kind.severity < other.kind.severity
+        }
+        if confidence.rank != other.confidence.rank {
+            return confidence.rank < other.confidence.rank
+        }
+        if path != other.path {
+            return path < other.path
+        }
+        if functionName != other.functionName {
+            return (functionName ?? "") < (other.functionName ?? "")
+        }
+        return id < other.id
+    }
+}
+
+/// Limits for a conflict preview.
+public struct FlowConflictOptions: Codable, Hashable, Sendable {
+    /// The most findings a preview lists; the rest are counted in `omittedCount`.
+    public var maxFindings: Int
+    /// The most def-use edges a data confluence may follow from the changed definition to the changed use.
+    public var maxDataHops: Int
+
+    public init(maxFindings: Int = 50, maxDataHops: Int = 4) {
+        self.maxFindings = max(0, maxFindings)
+        self.maxDataHops = max(1, maxDataHops)
+    }
+}
+
+/// Why two reports cannot be previewed together.
+public enum FlowConflictPreviewError: Error, Equatable, Sendable, CustomStringConvertible {
+    /// The reports compare against different base revisions, so their base node IDs do not correspond.
+    case baseMismatch(left: RevisionIdentity, right: RevisionIdentity)
+
+    public var description: String {
+        switch self {
+        case let .baseMismatch(left, right):
+            "The two reports have different bases (\(left.value) and \(right.value)). Analyze both branches "
+                + "against their merge base."
+        }
+    }
+}
+
+/// The places where two branches' changes, each made against the same base, may interact. It is a document of its
+/// own, written beside the two branches' reports.
+///
+/// Findings are review prompts: they point at code to read together, and never decide how a merge turns out.
+public struct FlowConflictPreview: Codable, Hashable, Sendable {
+    /// The JSON schema version this build writes.
+    public static let currentSchemaVersion = 1
+
+    public let schemaVersion: Int
+    /// The revision both branches were compared against.
+    public let base: RevisionIdentity
+    /// The left branch's revision.
+    public let left: RevisionIdentity
+    /// The right branch's revision.
+    public let right: RevisionIdentity
+    /// The findings in rank order: see `FlowConflictFinding.ranks(before:)`.
+    public let findings: [FlowConflictFinding]
+    /// How many findings the `maxFindings` limit left out.
+    public let omittedCount: Int
+
+    /// Sorts `findings` in rank order.
+    public init(
+        base: RevisionIdentity,
+        left: RevisionIdentity,
+        right: RevisionIdentity,
+        findings: [FlowConflictFinding],
+        omittedCount: Int = 0
+    ) {
+        schemaVersion = Self.currentSchemaVersion
+        self.base = base
+        self.left = left
+        self.right = right
+        self.findings = findings.sorted { $0.ranks(before: $1) }
+        self.omittedCount = omittedCount
+    }
+}
