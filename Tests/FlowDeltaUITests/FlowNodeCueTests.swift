@@ -73,6 +73,20 @@ final class FlowNodeCueTests: XCTestCase {
         }
     }
 
+    /// Drawn, with its round caps, the low-confidence outline is a row of dots with gaps as wide as they are, unlike
+    /// the removed node's dashes and the data-dependency edges' short dashes.
+    func testTheLowConfidenceOutlineDrawsAsDots() throws {
+        let view = try makeView(appearance: .aqua)
+        let dots = try strokeRuns(of: node("guess", in: view))
+        let dashes = try strokeRuns(of: node("removed", in: view))
+
+        XCTAssertLessThanOrEqual(dots.on, 2.5, "Each dot is about as long as the line is wide: \(dots)")
+        XCTAssertGreaterThanOrEqual(dots.off, 0.75 * dots.on, "Gaps as wide as the dots: \(dots)")
+        XCTAssertGreaterThanOrEqual(dashes.on, 2.5 * dots.on, "Removed dashes \(dashes) vs dots \(dots)")
+        let dataDash = CGFloat(truncating: FlowGraphView.dataDependencyDashPattern[0]) + FlowGraphView.edgeLineWidth
+        XCTAssertGreaterThanOrEqual(dataDash, 1.5 * dots.on, "Data edges' round-capped dashes \(dataDash) vs dots")
+    }
+
     func testSelectionAddsARingWithoutReplacingTheCue() throws {
         let view = try makeView(appearance: .aqua)
         let removed = try node("removed", in: view)
@@ -379,6 +393,47 @@ final class FlowNodeCueTests: XCTestCase {
 
     private func relabel(_ node: FlowNode, _ label: String) -> FlowNode {
         FlowNode(id: node.id, kind: node.kind, label: label, sourceOrder: node.sourceOrder)
+    }
+
+    /// The median lengths, in points, of the drawn and the bare runs along a straight edge of a node's outline, as
+    /// rendered with its dash pattern and line caps.
+    private func strokeRuns(of nodeView: FlowNodeView) throws -> (on: CGFloat, off: CGFloat) {
+        let scale: CGFloat = 4
+        let margin: CGFloat = 4
+        let width = Int((nodeView.bounds.width + 2 * margin) * scale)
+        let height = Int((nodeView.bounds.height + 2 * margin) * scale)
+        let context = try XCTUnwrap(CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width * 4,
+            space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        context.scaleBy(x: scale, y: scale)
+        context.translateBy(x: margin, y: margin)
+        nodeView.outlineLayer.render(in: context)
+        let pixels = try XCTUnwrap(context.data).bindMemory(to: UInt8.self, capacity: width * height * 4)
+        // One straight edge of the outline lies `margin` points inside the bitmap, whichever way rows run.
+        let row = Int(margin * scale)
+        let inset = Int((margin + nodeView.cornerRadius + 2) * scale)
+        var runs: [(isOn: Bool, length: Int)] = []
+        for column in inset ..< width - inset {
+            let isOn = pixels[(row * width + column) * 4 + 3] >= 128
+            if runs.last?.isOn == isOn {
+                runs[runs.count - 1].length += 1
+            } else {
+                runs.append((isOn, 1))
+            }
+        }
+        let whole = runs.dropFirst().dropLast()
+        func median(_ isOn: Bool) throws -> CGFloat {
+            let lengths = whole.filter { $0.isOn == isOn }.map(\.length).sorted()
+            XCTAssertFalse(lengths.isEmpty, "No \(isOn ? "drawn" : "bare") runs in \(runs)")
+            return CGFloat(lengths.isEmpty ? 0 : lengths[lengths.count / 2]) / scale
+        }
+        return try (median(true), median(false))
     }
 
     private func node(_ id: String, in view: FlowGraphView) throws -> FlowNodeView {

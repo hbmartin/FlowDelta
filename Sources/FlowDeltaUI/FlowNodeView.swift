@@ -10,7 +10,8 @@ import FlowDeltaCore
 final class FlowNodeView: NSView {
     static let cornerRadius: CGFloat = 9
     static let dashedPattern: [NSNumber] = [6, 4]
-    static let dottedPattern: [NSNumber] = [1, 3]
+    /// Zero-length dashes, which the outline's round caps draw as dots as wide as the line, 4 points apart.
+    static let dottedPattern: [NSNumber] = [0, 4]
     private static let ringInset: CGFloat = 5
     private static let selectionInset: CGFloat = 2.5
     private static let stackOffset: CGFloat = 4

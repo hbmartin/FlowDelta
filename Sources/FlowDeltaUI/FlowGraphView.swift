@@ -27,6 +27,12 @@ public enum FlowGraphKeyCommand: Int {
 @MainActor
 @objc(FDFlowGraphView)
 public final class FlowGraphView: NSView {
+    /// The short dashes of a data-dependency edge, drawn with round caps.
+    static let dataDependencyDashPattern: [NSNumber] = [2, 3]
+    /// The dashes of a removed edge, drawn with round caps.
+    static let removedEdgeDashPattern: [NSNumber] = [5, 3]
+    /// The width of every edge but a back edge.
+    static let edgeLineWidth: CGFloat = 1.5
     private let canvasLayer = CALayer()
     private var edgeContainer = CALayer()
     private var nodeViews: [StableID: FlowNodeView] = [:]
@@ -305,13 +311,13 @@ public final class FlowGraphView: NSView {
             layer.fillColor = nil
             let state = edgeStates[edge.id]
             if edge.kind == .dataDependency {
-                layer.lineDashPattern = [2, 3]
+                layer.lineDashPattern = Self.dataDependencyDashPattern
             }
             if state == .removed {
-                layer.lineDashPattern = [5, 3]
+                layer.lineDashPattern = Self.removedEdgeDashPattern
             }
             layer.strokeColor = palette.edge(for: state, kind: edge.kind, isBackEdge: route.isBackEdge).cgColor
-            layer.lineWidth = route.isBackEdge ? 2 : 1.5
+            layer.lineWidth = route.isBackEdge ? 2 : Self.edgeLineWidth
             layer.lineJoin = .round
             layer.lineCap = .round
             container.addSublayer(layer)
