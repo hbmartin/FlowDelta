@@ -73,6 +73,31 @@ final class AdapterTests: XCTestCase {
         XCTAssertEqual(result.counts["unresolvedFunctions"], 0)
         XCTAssertEqual(try XCTUnwrap(result.metrics["control.f1"]).value, 1, accuracy: 1e-12)
         XCTAssertEqual(try XCTUnwrap(result.metrics["data.f1"]).value, 1, accuracy: 1e-12)
+        XCTAssertEqual(result.counts["unresolvedDataQueries"], 0)
+        XCTAssertEqual(result.metrics["data.resolutionRate"]?.value, 1)
+    }
+
+    func testCoReFollowsNamedOutputsInsteadOfEveryWriteOnTheSameLine() throws {
+        let directory = try TemporaryDirectory()
+        defer { directory.remove() }
+        _ = try directory.write("""
+        def classify(x, pair):
+            a, b = x, 0
+            c = a + 1
+            d, e = pair
+            return a + b + c
+        """, to: "raw_annotation/Python/code/probe.py")
+        let source = CoReEndpoint(name: "x", line: 1)
+        let query = CoReQuery(
+            codeFile: "probe.py", functionName: "classify", start: 1, end: 5,
+            source: source, destination: CoReEndpoint(name: "a", line: 2),
+            groundTruth: true, taskID: "probe"
+        )
+        let program = try XCTUnwrap(CoReProgram(query: query, root: directory.url, limits: .default))
+        XCTAssertEqual(program.flows(source, query.destination), true)
+        XCTAssertEqual(program.flows(source, CoReEndpoint(name: "b", line: 2)), false)
+        XCTAssertEqual(program.flows(source, CoReEndpoint(name: "c", line: 3)), true)
+        XCTAssertNil(program.flows(source, CoReEndpoint(name: "d", line: 4)))
     }
 
     func testCoReQueriesDecodeLinesAndVariableInstances() throws {

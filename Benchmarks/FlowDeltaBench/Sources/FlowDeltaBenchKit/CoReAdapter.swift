@@ -7,7 +7,7 @@ import Foundation
 /// CoRe asks whether one line has transitive control dependence over another, and whether one variable instance
 /// (a variable written on a line) has transitive data dependence over another, within one function. FlowDelta
 /// answers from the function's flow graph: control dependence through `FlowGraphAnalysis`, and data dependence by
-/// following def-use edges, where the first edge carries the source variable. A line stands for the flow nodes
+/// following def-use edges between named definitions. A line stands for the flow nodes
 /// whose first source range starts on it; structural nodes stand for no line, except that the function's first
 /// line also stands for the entry node, where FlowDelta defines the parameters.
 public struct CoReAdapter: DatasetAdapter {
@@ -21,6 +21,7 @@ public struct CoReAdapter: DatasetAdapter {
         var unresolved: Set<String> = []
         var controlCounts = BinaryCounts()
         var dataCounts = BinaryCounts()
+        var unresolvedData = 0
         var misses: [String] = []
         for (query, isControl) in control.map({ ($0, true) }) + data.map({ ($0, false) }) {
             try Task.checkCancellation()
@@ -32,11 +33,14 @@ public struct CoReAdapter: DatasetAdapter {
                     unresolved.insert(key)
                 }
             }
-            // A function FlowDelta cannot analyze answers no to every query, as a reviewer would see no dependence.
             let program = programs[key]
             let predicted = isControl
-                ? program?.controls(query.source, query.destination) ?? false
-                : program?.flows(query.source, query.destination) ?? false
+                ? (program?.controls(query.source, query.destination) ?? false)
+                : program?.flows(query.source, query.destination)
+            guard let predicted else {
+                unresolvedData += 1
+                continue
+            }
             if isControl {
                 controlCounts.record(predicted: predicted, actual: query.groundTruth)
             } else {
@@ -53,13 +57,20 @@ public struct CoReAdapter: DatasetAdapter {
         var metrics: [String: BenchMetric] = [:]
         Self.add(controlCounts, as: "control", to: &metrics)
         Self.add(dataCounts, as: "data", to: &metrics)
+        if !data.isEmpty {
+            metrics["data.resolutionRate"] = .rate(
+                Double(dataCounts.total) / Double(data.count), direction: .higherIsBetter
+            )
+        }
+        let noDataResolved = !data.isEmpty && dataCounts.total == 0
         return DatasetResult(
-            status: .completed,
-            message: nil,
+            status: noDataResolved ? .failed : .completed,
+            message: noDataResolved ? "No CoRe data query resolved to named definitions." : nil,
             metrics: metrics,
             counts: [
                 "controlQueries": control.count,
                 "dataQueries": data.count,
+                "unresolvedDataQueries": unresolvedData,
                 "functions": programs.count + unresolved.count,
                 "unresolvedFunctions": unresolved.count
             ]
@@ -175,6 +186,7 @@ struct CoReProgram {
     private let analysis: FlowGraphAnalysis
     private let nodesByLine: [Int: [StableID]]
     private let dataEdges: [StableID: [DataFlowEdge]]
+    private let definitions: CoReDefinitions
 
     /// Analyzes the query's code file and finds its function, or returns nil when FlowDelta has no graph for it.
     init?(query: CoReQuery, root: URL, limits: AnalysisLimits) {
@@ -202,6 +214,7 @@ struct CoReProgram {
         }
         nodesByLine = lines
         dataEdges = Dictionary(grouping: source.dataGraphs[entity.id]?.edges ?? [], by: \.definition)
+        definitions = CoReDefinitions(entity: entity, graph: graph)
     }
 
     /// Whether a node on the source line transitively controls a node on the destination line.
@@ -213,8 +226,18 @@ struct CoReProgram {
         }
     }
 
-    /// Whether def-use edges lead from the source variable's definition to a node on the destination line.
-    func flows(_ source: CoReEndpoint, _ destination: CoReEndpoint) -> Bool {
+    /// Follows named definitions through the inputs each destination variable reads.
+    func flows(_ source: CoReEndpoint, _ destination: CoReEndpoint) -> Bool? {
+        if let sourceName = source.name, let destinationName = destination.name {
+            return definitions.flows(
+                from: sourceName, at: nodesByLine[source.line] ?? [],
+                to: destinationName, at: nodesByLine[destination.line] ?? [],
+                edges: dataEdges
+            )
+        }
+        if source.name != nil || destination.name != nil {
+            return nil
+        }
         let targets = Set(nodesByLine[destination.line] ?? [])
         guard !targets.isEmpty else { return false }
         var pending: [StableID] = []
