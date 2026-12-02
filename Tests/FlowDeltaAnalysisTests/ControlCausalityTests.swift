@@ -159,6 +159,8 @@ final class ControlCausalityTests: XCTestCase {
 
         XCTAssertEqual(Probe.affected(function), ["log() [controlDependence]"])
         Probe.assertNoStructuralNodeIsAffected(function)
+        let doEntry = function.nodes.first { $0.new?.synthesis?.role == FlowNodeSynthesis.doEntry }
+        XCTAssertEqual(doEntry?.state, .retained, "a `do` entry is structural: never affected, never a trigger")
     }
 
     // MARK: R2: control context
