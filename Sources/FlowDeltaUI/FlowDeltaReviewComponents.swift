@@ -104,6 +104,8 @@ enum ReviewViewComponents {
 final class ReviewLegend: NSView {
     private static let spacing: CGFloat = 10
     private static let compactSpacing: CGFloat = 6
+    /// The color of the state names, at AA contrast on the function header in either appearance.
+    static let nameColor = FlowPalette.dynamic(\.secondaryText)
     private let items: [LegendItem]
 
     init(states: [DeltaState]) {
@@ -236,7 +238,7 @@ private final class LegendItem: NSView {
         name = NSTextField(labelWithString: title)
         super.init(frame: .zero)
         name.font = NSFont.systemFont(ofSize: 10)
-        name.textColor = .secondaryLabelColor
+        name.textColor = ReviewLegend.nameColor
         name.setAccessibilityElement(false)
         addSubview(swatch)
         addSubview(name)
@@ -288,6 +290,8 @@ private final class LegendItem: NSView {
 final class LegendSwatch: NSView {
     static let size = CGSize(width: 22, height: 14)
     let state: DeltaState
+    /// The appearance the swatch last drew itself in: Aqua or Dark Aqua.
+    private(set) var lastDrawnAppearance: NSAppearance.Name?
 
     init(state: DeltaState) {
         self.state = state
@@ -310,6 +314,7 @@ final class LegendSwatch: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         let palette = FlowPalette.resolved(for: effectiveAppearance)
+        lastDrawnAppearance = palette.variant == .dark ? .darkAqua : .aqua
         let cue = FlowStateCue(FlowNodeDecoration(state: state))
         let node = bounds.insetBy(dx: 3, dy: 3)
         let shape = NSBezierPath(roundedRect: node, xRadius: 3, yRadius: 3)
@@ -333,13 +338,19 @@ final class LegendSwatch: NSView {
             ring.lineWidth = 1.25
             ring.stroke()
         }
-        if let badge = cue.badges.first {
+        if let badge = cue.badges.first, let colors = Self.glyphColors(for: state, in: palette) {
             let glyph = NSAttributedString(string: badge.text, attributes: [
                 .font: NSFont.systemFont(ofSize: 10, weight: .bold),
-                .foregroundColor: palette.label
+                .foregroundColor: colors.text
             ])
             let size = glyph.size()
             glyph.draw(at: CGPoint(x: node.midX - size.width / 2, y: node.midY - size.height / 2))
         }
+    }
+
+    /// The color of a state's badge glyph in the swatch and the fill it is drawn on, or nil when the state has none.
+    static func glyphColors(for state: DeltaState, in palette: FlowPalette) -> (text: NSColor, background: NSColor)? {
+        guard !FlowStateCue(FlowNodeDecoration(state: state)).badges.isEmpty else { return nil }
+        return (palette.label, palette.fill(for: state, kind: .basicBlock))
     }
 }

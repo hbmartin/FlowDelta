@@ -27,6 +27,12 @@ public enum FlowGraphKeyCommand: Int {
 @MainActor
 @objc(FDFlowGraphView)
 public final class FlowGraphView: NSView {
+    /// The short dashes of a data-dependency edge, drawn with round caps.
+    static let dataDependencyDashPattern: [NSNumber] = [2, 3]
+    /// The dashes of a removed edge, drawn with round caps.
+    static let removedEdgeDashPattern: [NSNumber] = [5, 3]
+    /// The width of every edge but a back edge.
+    static let edgeLineWidth: CGFloat = 1.5
     private let canvasLayer = CALayer()
     private var edgeContainer = CALayer()
     private var nodeViews: [StableID: FlowNodeView] = [:]
@@ -40,6 +46,8 @@ public final class FlowGraphView: NSView {
     private var edgeStates: [StableID: DeltaState] = [:]
     private var selectedNode: StableID?
     private var emphasizedNodes: Set<StableID>?
+    /// Whether the graph has keyboard focus. In the key window, the system focus ring then marks the selected node.
+    private var hasKeyboardFocus = false
     var scheduleAnimationCleanup: (TimeInterval, @escaping @MainActor () -> Void) -> Void = { duration, cleanup in
         DispatchQueue.main.asyncAfter(deadline: .now() + duration) { cleanup() }
     }
@@ -118,26 +126,24 @@ public final class FlowGraphView: NSView {
             self.selectedNode = nil
             noteFocusRingMaskChanged()
         }
+        // Each node takes its frame before its style, so its label is laid out once, at its new size.
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         effectiveAppearance.performAsCurrentDrawingAppearance {
             let palette = FlowPalette.resolved(for: effectiveAppearance)
             for node in graph.nodes {
                 pendingRemoval.removeValue(forKey: node.id)
                 let nodeView = nodeViews[node.id] ?? makeNodeView(node)
+                if let frame = layout.nodeFrames[node.id] {
+                    nodeView.frame = frame
+                    nodeView.rootLayer.opacity = 1
+                }
                 nodeView.configure(node: node, decoration: nodeDecorations[node.id], palette: palette)
                 if nodeView.superview == nil {
                     addSubview(nodeView)
                 }
                 nodeViews[node.id] = nodeView
             }
-        }
-
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        for (id, nodeView) in nodeViews {
-            guard let frame = layout.nodeFrames[id] else { continue }
-            nodeView.frame = frame
-            nodeView.rootLayer.opacity = 1
-            nodeView.layoutLayers()
         }
         CATransaction.commit()
 
@@ -305,13 +311,13 @@ public final class FlowGraphView: NSView {
             layer.fillColor = nil
             let state = edgeStates[edge.id]
             if edge.kind == .dataDependency {
-                layer.lineDashPattern = [2, 3]
+                layer.lineDashPattern = Self.dataDependencyDashPattern
             }
             if state == .removed {
-                layer.lineDashPattern = [5, 3]
+                layer.lineDashPattern = Self.removedEdgeDashPattern
             }
             layer.strokeColor = palette.edge(for: state, kind: edge.kind, isBackEdge: route.isBackEdge).cgColor
-            layer.lineWidth = route.isBackEdge ? 2 : 1.5
+            layer.lineWidth = route.isBackEdge ? 2 : Self.edgeLineWidth
             layer.lineJoin = .round
             layer.lineCap = .round
             container.addSublayer(layer)
@@ -362,11 +368,19 @@ public final class FlowGraphView: NSView {
         new.add(fadeIn, forKey: "flowdelta.revealAddedEdges")
     }
 
+    /// Whether AppKit draws the focus ring: around the selected node while the graph has focus in the key window.
+    private var drawsFocusRing: Bool {
+        hasKeyboardFocus && focusRingType != .none && window?.isKeyWindow == true
+    }
+
     private func updateNodeEmphasis() {
+        let drawsFocusRing = drawsFocusRing
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         for (id, nodeView) in nodeViews {
             nodeView.isSelected = id == selectedNode
+            // The focus ring and the node's own ring would show as two rings, so the focus ring replaces it.
+            nodeView.showsFocusRing = drawsFocusRing && id == selectedNode
             nodeView.rootLayer.opacity = emphasizedNodes.map { $0.contains(id) ? 1 : 0.20 } ?? 1
         }
         CATransaction.commit()
@@ -432,17 +446,22 @@ public extension FlowGraphView {
 
     override func becomeFirstResponder() -> Bool {
         guard super.becomeFirstResponder() else { return false }
+        hasKeyboardFocus = true
         // A selection whose node left the graph counts as none.
         if selectedNode.flatMap({ currentLayout?.nodeFrames[$0] }) == nil {
             moveSelection(.first)
         }
         noteFocusRingMaskChanged()
+        updateNodeEmphasis()
         return true
     }
 
     override func resignFirstResponder() -> Bool {
+        guard super.resignFirstResponder() else { return false }
+        hasKeyboardFocus = false
         noteFocusRingMaskChanged()
-        return super.resignFirstResponder()
+        updateNodeEmphasis()
+        return true
     }
 
     /// The focus ring surrounds the selected node, like a focused icon in Finder.
@@ -450,8 +469,39 @@ public extension FlowGraphView {
         selectedNode.flatMap { currentLayout?.nodeFrames[$0] } ?? bounds
     }
 
+    /// The selected node's own shape, a capsule for a join, or the whole graph when nothing is selected.
     override func drawFocusRingMask() {
-        NSBezierPath(roundedRect: focusRingMaskBounds, xRadius: 9, yRadius: 9).fill()
+        if let nodeView = selectedNode.flatMap({ nodeViews[$0] }) {
+            nodeView.outlineInSuperview.fill()
+        } else {
+            NSBezierPath(roundedRect: focusRingMaskBounds, xRadius: 9, yRadius: 9).fill()
+        }
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
+            NotificationCenter.default.removeObserver(self, name: name, object: window)
+        }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard let window else { return }
+        for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
+            NotificationCenter.default.addObserver(
+                self,
+                selector: #selector(windowKeyStateDidChange(_:)),
+                name: name,
+                object: window
+            )
+        }
+        updateNodeEmphasis()
+    }
+
+    /// AppKit draws the focus ring only in the key window, so the node's own ring shows while the window is not key.
+    @objc private func windowKeyStateDidChange(_: Notification) {
+        updateNodeEmphasis()
     }
 
     override func keyDown(with event: NSEvent) {

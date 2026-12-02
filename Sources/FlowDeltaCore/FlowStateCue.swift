@@ -10,11 +10,13 @@ import Foundation
 /// | removed | a dashed outline and a "−" badge |
 /// | modified | a half fill: one half of the node in a stronger tint |
 /// | affected | an outer ring |
-/// | low-confidence pairing | a dotted outline, unless the node is removed or structural |
+/// | retained | none |
+/// | low-confidence pairing, in any state | a dotted outline, unless the node is removed or structural |
 /// | uncovered (or partly covered) added, modified or affected node | an "untested" (or "partly tested") badge |
-/// | summary of collapsed nodes | a stack of cards and an "N nodes" caption |
+/// | summary of collapsed nodes, in any state | a stack of cards and an "N nodes" caption |
 ///
-/// Retained nodes, and nodes of a plain graph, have no cue.
+/// A retained node has no state cue of its own, but it is dotted when it was paired with low confidence and stacked
+/// when it summarizes collapsed nodes. A node of a plain graph has no decoration and so no cue.
 public struct FlowStateCue: Hashable, Sendable {
     /// How the node's outline is stroked.
     public enum Outline: String, CaseIterable, Hashable, Sendable {
@@ -180,7 +182,7 @@ public extension FlowNodeDecoration {
     /// node reads as paired by its role and owner, without the score.
     func accessibilityHelp(for node: FlowNode? = nil) -> String {
         guard let state else { return "Control-flow node" }
-        var sentences = ["Flow node state: \(state.rawValue)."]
+        var sentences = ["Flow node state: \(Self.spokenName(of: state).lowercased())."]
         let cues = cue(for: node).descriptions
         if !cues.isEmpty {
             sentences.append("Cues: \(cues.joined(separator: ", ")).")
