@@ -159,9 +159,9 @@ public struct FlowConflictOptions: Codable, Hashable, Sendable {
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         let defaults = Self()
-        self.init(
-            maxFindings: try container.decodeIfPresent(Int.self, forKey: .maxFindings) ?? defaults.maxFindings,
-            maxDataHops: try container.decodeIfPresent(Int.self, forKey: .maxDataHops) ?? defaults.maxDataHops
+        try self.init(
+            maxFindings: container.decodeIfPresent(Int.self, forKey: .maxFindings) ?? defaults.maxFindings,
+            maxDataHops: container.decodeIfPresent(Int.self, forKey: .maxDataHops) ?? defaults.maxDataHops
         )
     }
 }

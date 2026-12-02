@@ -45,10 +45,24 @@ final class ConflictDeclarationTests: XCTestCase {
 
     func testBothBranchesRenamingATypeIsSameStatement() throws {
         func renamed(to name: String) -> EntityChange {
-            let type = Fixture.entity("Cart", qualifiedName: "Cart", path: Fixture.cartPath, container: [],
-                                      lines: 0 ... 50, kind: .type, header: ["struct"])
-            let new = Fixture.entity(name, qualifiedName: name, path: Fixture.cartPath, container: [],
-                                     lines: 0 ... 50, kind: .type, header: ["struct"])
+            let type = Fixture.entity(
+                "Cart",
+                qualifiedName: "Cart",
+                path: Fixture.cartPath,
+                container: [],
+                lines: 0 ... 50,
+                kind: .type,
+                header: ["struct"]
+            )
+            let new = Fixture.entity(
+                name,
+                qualifiedName: name,
+                path: Fixture.cartPath,
+                container: [],
+                lines: 0 ... 50,
+                kind: .type,
+                header: ["struct"]
+            )
             return EntityChange(kind: .renamed, old: type, new: new, confidence: nil)
         }
         let result = try FlowConflictPreview.make(

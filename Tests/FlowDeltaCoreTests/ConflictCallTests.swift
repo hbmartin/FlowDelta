@@ -70,7 +70,10 @@ final class ConflictCallTests: XCTestCase {
             "The left branch changes what `Cart.init()` does, and the right branch adds a call to it in `checkout`: "
                 + "`let cart = Cart(items: items)`. Check that the call still gets what it expects."
         )
-        XCTAssertEqual(try kinds(left: changing(cartInitializer), right: adding("let basket = Basket(items: items)")), [])
+        XCTAssertEqual(
+            try kinds(left: changing(cartInitializer), right: adding("let basket = Basket(items: items)")),
+            []
+        )
     }
 
     func testABareInitializerCallMatchesOnlyItsOwnType() throws {
@@ -134,7 +137,12 @@ final class ConflictCallTests: XCTestCase {
         let statementCount = 3000
         let library = (1 ... functionCount).map { index in
             Fixture.delta(
-                Fixture.straight("f\(index)", path: "Sources/Lib.swift", firstLine: index * 3, statements: ["return 0"]),
+                Fixture.straight(
+                    "f\(index)",
+                    path: "Sources/Lib.swift",
+                    firstLine: index * 3,
+                    statements: ["return 0"]
+                ),
                 branch: "left",
                 Fixture.Edit(modified: ["s1": "return \(index)"])
             )
@@ -146,7 +154,7 @@ final class ConflictCallTests: XCTestCase {
         )
         // Every hundredth statement also calls a changed function, while it exists.
         let modified = Dictionary(uniqueKeysWithValues: (1 ... statementCount).map { index in
-            let call = index % 100 == 0 ? " + f\(index)(1)" : ""
+            let call = index.isMultiple(of: 100) ? " + f\(index)(1)" : ""
             return ("s\(index)", "v\(index) = g\(index)(v\(index - 1), 2)\(call)")
         })
         let left = Fixture.report("left", functions: library)
@@ -161,6 +169,10 @@ final class ConflictCallTests: XCTestCase {
 
         XCTAssertEqual(preview?.findings.count, functionCount / 100)
         XCTAssertEqual(Set(preview?.findings.map(\.kind) ?? []), [.callInterference])
-        XCTAssertLessThan(elapsed, .seconds(2), "\(functionCount) functions and \(statementCount) calls took \(elapsed).")
+        XCTAssertLessThan(
+            elapsed,
+            .seconds(2),
+            "\(functionCount) functions and \(statementCount) calls took \(elapsed)."
+        )
     }
 }

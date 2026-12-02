@@ -264,26 +264,9 @@ enum ConflictFixture {
                 DataFlowEdge(symbol: $0.symbol, definition: newID($0.definition), use: newID(addition.id))
             }
         }
-        var change = EntityChange(kind: .modified, old: function.entity, new: function.entity, confidence: nil)
-        if edit.renamed != nil || edit.header != nil {
-            let entity = Self.entity(
-                edit.renamed?.name ?? function.name,
-                qualifiedName: edit.renamed?.qualifiedName ?? function.qualifiedName,
-                path: function.path,
-                container: function.container,
-                lines: function.lines,
-                header: edit.header ?? function.entity.declarationHeader ?? []
-            )
-            change = EntityChange(
-                kind: edit.renamed == nil ? .modified : .renamed,
-                old: function.entity,
-                new: entity,
-                confidence: nil
-            )
-        }
         return FunctionFlowDelta(
             id: StableID(rawValue: "function.\(branch).\(function.name)"),
-            entityChange: change,
+            entityChange: entityChange(function, edit),
             editScript: nil,
             oldGraph: baseGraph(function),
             newGraph: newGraph,
@@ -294,6 +277,28 @@ enum ConflictFixture {
                 newGraph: DataFlowGraph(entityID: function.entity.id, edges: dataEdges),
                 edges: []
             )
+        )
+    }
+
+    /// The function's entity change: modified, with a new name or header when the edit gives one.
+    private static func entityChange(_ function: Function, _ edit: Edit) -> EntityChange {
+        guard edit.renamed != nil || edit.header != nil else {
+            return EntityChange(kind: .modified, old: function.entity, new: function.entity, confidence: nil)
+        }
+        let entity = Self.entity(
+            edit.renamed?.name ?? function.name,
+            qualifiedName: edit.renamed?.qualifiedName ?? function.qualifiedName,
+            path: function.path,
+            container: function.container,
+            lines: function.lines,
+            kind: function.kind,
+            header: edit.header ?? function.entity.declarationHeader ?? []
+        )
+        return EntityChange(
+            kind: edit.renamed == nil ? .modified : .renamed,
+            old: function.entity,
+            new: entity,
+            confidence: nil
         )
     }
 
