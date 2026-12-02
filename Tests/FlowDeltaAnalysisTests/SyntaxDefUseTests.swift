@@ -197,7 +197,7 @@ final class SyntaxDefUseTests: XCTestCase {
         """)
         XCTAssertTrue(edges.contains { $0.matches("value", "case", "println(value)") })
         XCTAssertTrue(edges.contains { $0.matches("item", "item := <-ch", "println(item)") })
-        XCTAssertFalse(edges.contains { $0.matches("x", "Entry", "if x > 0") })
+        XCTAssertFalse(edges.contains { $0.matches("x", "Entry", "if x := 7; x > 0") })
         XCTAssertTrue(edges.contains { $0.matches("x", "Entry", "first :=") })
         XCTAssertTrue(edges.contains { $0.matches("x", "Entry", "second :=") })
         XCTAssertTrue(edges.contains { $0.matches("j", "Entry", "nested :=") })
@@ -295,9 +295,9 @@ final class SyntaxDefUseTests: XCTestCase {
             ("v", "loop for i, v := range xs", "total += v * i"),
             ("total", "total, _ := c.compute(ctx)", "total += v * i"),
             ("total", "total += v * i", "fn := func(k int)"),
-            ("xs", "Entry", "if n > x"),
-            ("x", "var x, y int = a, b", "if n > x"),
-            ("n", "if n > x", "y = n"),
+            ("xs", "Entry", "if n := len(xs); n > x"),
+            ("x", "var x, y int = a, b", "if n := len(xs); n > x"),
+            ("n", "if n := len(xs); n > x", "y = n"),
             ("y", "y = n", "item := Item{"),
             ("item", "item := Item{", "sum = fn(item.Count)"),
             ("fn", "fn := func(k int)", "sum = fn(item.Count)"),
@@ -384,7 +384,7 @@ final class SyntaxDefUseTests: XCTestCase {
         }
         """)
         for (symbol, definition, use) in [
-            ("x", "if x > 0", "first(x)"),
+            ("x", "if x := 1; x > 0", "first(x)"),
             ("x", "x := 2", "second(x)"),
             ("x", "x := i", "third(x)"),
             ("x", "switch x", "fourth(x)"),
@@ -393,7 +393,7 @@ final class SyntaxDefUseTests: XCTestCase {
         ] {
             XCTAssertTrue(edges.contains { $0.matches(symbol, definition, use) }, "\(symbol): \(definition) → \(use)")
         }
-        for definition in ["if x > 0", "x := 2", "x := i", "switch x", "loop"] {
+        for definition in ["if x := 1; x > 0", "x := 2", "x := i", "switch x", "loop"] {
             XCTAssertFalse(
                 edges.contains { $0.matches("x", definition, "return x") },
                 "The x declared at \(definition) ends with its statement or block"
