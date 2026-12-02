@@ -93,8 +93,20 @@ public struct CoReAdapter: DatasetAdapter {
         let text = try String(contentsOf: file, encoding: .utf8)
         let decoder = JSONDecoder()
         return try text.split(separator: "\n", omittingEmptySubsequences: true).map {
-            try decoder.decode(CoReQuery.self, from: Data($0.utf8))
+            let query = try decoder.decode(CoReQuery.self, from: Data($0.utf8))
+            guard isContained(query.codeFile) else {
+                throw ManifestError(problems: ["CoRe query \(query.taskID) names code_file '\(query.codeFile)', "
+                        + "which is not a relative path inside the dataset"])
+            }
+            return query
         }
+    }
+
+    /// Whether `path` is relative and has no `..` component, so it names a file under the code directory.
+    static func isContained(_ path: String) -> Bool {
+        let components = path.split(separator: "/", omittingEmptySubsequences: false)
+        return !path.isEmpty && !path.hasPrefix("/") && !path.contains("\\")
+            && !components.contains { $0 == ".." || $0.isEmpty }
     }
 
     private static func add(_ counts: BinaryCounts, as task: String, to metrics: inout [String: BenchMetric]) {

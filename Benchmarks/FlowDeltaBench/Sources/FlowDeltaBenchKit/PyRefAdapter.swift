@@ -15,7 +15,7 @@ public struct PyRefAdapter: DatasetAdapter {
     public func run(_ dataset: DatasetEntry, context: BenchContext) async throws -> DatasetResult {
         let oracle = try Self.oracle(dataset, context: context)
         let commits = context.limited(oracle.commits)
-        var recorder = AnalysisRecorder(limits: context.limits)
+        var recorder = AnalysisRecorder(context: context)
         var overall = BinaryCounts()
         var byKind: [PyRefRefactoring.Kind: BinaryCounts] = [:]
         var analyzed = 0

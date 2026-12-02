@@ -6,10 +6,15 @@ import Foundation
 /// any warning `tar` prints while listing. It extracts into a directory that must not exist yet, without restoring
 /// owners, and afterwards refuses any link or special file that appeared anyway. Nothing extracted is ever run.
 public struct ArchiveExtractor: Sendable {
-    public let tar: URL
+    /// Runs `tar` with arguments; tests replace it to feed listings real tools never print.
+    public typealias Runner = @Sendable (URL, [String]) throws -> ProcessResult
 
-    public init(tar: URL) {
+    public let tar: URL
+    private let runner: Runner
+
+    public init(tar: URL, runner: @escaping Runner = { try ProcessRunner.run($0, $1) }) {
         self.tar = tar
+        self.runner = runner
     }
 
     /// An extractor that uses the first `tar` on `PATH`.
@@ -30,10 +35,7 @@ public struct ArchiveExtractor: Sendable {
         }
         try manager.createDirectory(at: destination, withIntermediateDirectories: true)
         do {
-            let result = try ProcessRunner.run(
-                tar,
-                ["-x", "-z", "-f", archive.path, "-C", destination.path, "--no-same-owner"]
-            )
+            let result = try runner(tar, ["-x", "-z", "-f", archive.path, "-C", destination.path, "--no-same-owner"])
             guard result.status == 0 else {
                 throw FetchError.toolFailed(tool: "tar", status: result.status, message: result.standardErrorText)
             }
@@ -61,17 +63,26 @@ public struct ArchiveExtractor: Sendable {
         }
     }
 
+    /// The listing's lines. Output that is not UTF-8 or lists nothing is refused rather than read as no members,
+    /// which would let every check pass vacuously; so is any warning, whatever its encoding.
     private func list(_ archive: URL, verbose: Bool) throws -> [String] {
         let flags = verbose ? ["-t", "-v", "-z", "-f"] : ["-t", "-z", "-f"]
-        let result = try ProcessRunner.run(tar, flags + [archive.path])
+        let result = try runner(tar, flags + [archive.path])
         guard result.status == 0 else {
             throw FetchError.toolFailed(tool: "tar", status: result.status, message: result.standardErrorText)
         }
-        let warnings = result.standardErrorText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard warnings.isEmpty else {
+        guard result.standardError.allSatisfy({ $0 == 0x20 || (0x09 ... 0x0D).contains($0) }) else {
+            let warnings = result.standardErrorText.trimmingCharacters(in: .whitespacesAndNewlines)
             throw FetchError.unsafeArchive("tar warned while listing the archive: \(warnings)")
         }
-        return result.standardOutputText.split(separator: "\n", omittingEmptySubsequences: true).map(String.init)
+        guard let text = String(bytes: result.standardOutput, encoding: .utf8) else {
+            throw FetchError.unsafeArchive("tar listed member names that are not UTF-8")
+        }
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: true).map(String.init)
+        guard !lines.isEmpty else {
+            throw FetchError.unsafeArchive("tar listed no members")
+        }
+        return lines
     }
 
     /// Refuses any symbolic link, hard link or special file under `root`.

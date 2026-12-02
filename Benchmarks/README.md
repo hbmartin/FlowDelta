@@ -36,7 +36,8 @@ Fetched data is untrusted:
   checked again for links.
 - Repositories (PyRef's) are cloned bare over https only, with hooks disabled and the user's and system's git
   configuration ignored. Their oracle commits are pinned by SHA-1.
-- Nothing fetched is executed. Adapters only read files and ask git for blobs.
+- Nothing fetched is executed. Adapters only read files and ask git for blobs. A CoRe query whose `code_file` is
+  absolute or contains `..` fails the dataset.
 
 Running `fetch` again downloads only what is missing or was fetched at a different checksum.
 
@@ -48,9 +49,21 @@ Running `fetch` again downloads only what is missing or was fetched at a differe
 ```
 
 A dataset that is a stub, hasn't been fetched or lacks its repository history is recorded as `skipped`, with the
-reason, and doesn't stop the others. The `flowdelta-tangles` dataset reads this repository's own history. It needs a
-full clone (`fetch-depth: 0` in CI) and finds the repository from the manifest's location, unless you pass
-`--repository`.
+reason, and doesn't stop the others.
+
+`run` always writes its results, then fails on its own, with no baseline needed:
+
+- It exits **1** when a dataset failed (an adapter threw, or a tangle commit is missing) or a metric broke its own
+  limit. The limits are `noiseSafety.hiddenChangingRate` above 2% and `analysis.errorRate` above 1%.
+- It exits **2** when every dataset was skipped, so nothing was measured. Pass `--allow-skipped` to accept that
+  locally.
+
+A case FlowDelta fails to analyze counts against the dataset. In ChangeGuard it counts as the wrong answer, so a
+failed semantics-changing case counts as hidden. In every dataset that analyzes comparisons, it raises
+`analysis.errorRate`. The `flowdelta-tangles` dataset reads this repository's own history. Its commits are pinned only to
+history already on `origin/main`, so squash or rebase merges can't remove them. It needs a full clone
+(`fetch-depth: 0` in CI) and fails when a commit is missing. It finds the repository from the manifest's location,
+unless you pass `--repository`.
 
 | Dataset | Status | Measures | License |
 | --- | --- | --- | --- |
@@ -70,6 +83,7 @@ time (`analysis.meanMilliseconds`, `analysis.p95Milliseconds`).
 
 ```sh
 .build/release/flowdelta-bench compare baseline.json results.json --tolerance 0.02
+.build/release/flowdelta-bench compare baseline.json results.json --dataset core   # after `run --dataset core`
 ```
 
 `compare` prints one line per metric. It exits 1 when any of these hold:
@@ -77,7 +91,8 @@ time (`analysis.meanMilliseconds`, `analysis.p95Milliseconds`).
 - a rate (precision, recall, F1, ARI, noise safety) dropped by more than the tolerance, in absolute terms;
 - a deterministic size, such as edit-script length, grew by more than the tolerance as a share of the baseline;
 - a metric broke its own limit, such as `noiseSafety.hiddenChangingRate` above 0.02;
-- a gated metric in the baseline is missing from the results.
+- a gated metric in the baseline is missing from the results. Pass `--dataset` to compare only the dataset a
+  partial run produced.
 
 Wall-clock times are reported but never fail, because CI machines vary.
 

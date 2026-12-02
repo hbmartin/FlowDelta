@@ -81,6 +81,64 @@ final class CommandTests: XCTestCase {
         try await lenient.run()
     }
 
+    func testRunExitsWithItsOwnCodeWhenEveryDatasetIsSkipped() async throws {
+        let arguments = [
+            "run", "--manifest", TestPaths.manifest.path, "--data-dir", TestPaths.fixtures.path, "--dataset", "pyref"
+        ]
+        var strict = try XCTUnwrap(BenchCommand.parseAsRoot(arguments) as? RunCommand)
+        do {
+            try await strict.run()
+            XCTFail("a run where nothing ran must fail")
+        } catch {
+            XCTAssertEqual(BenchCommand.exitCode(for: error), ExitCode(RunVerdict.nothingRanExitCode))
+        }
+
+        var lenient = try XCTUnwrap(BenchCommand.parseAsRoot(arguments + ["--allow-skipped"]) as? RunCommand)
+        try await lenient.run()
+    }
+
+    func testCompareWithADatasetIgnoresTheOthersInTheBaseline() async throws {
+        let directory = try TemporaryDirectory()
+        defer { directory.remove() }
+        var both = results(f1: 0.9)
+        both = BenchResults(datasets: both.datasets.merging([
+            "changeguard": DatasetResult(
+                status: .completed,
+                message: nil,
+                metrics: ["noiseSafety.hiddenChangingRate": .rate(0, direction: .lowerIsBetter)],
+                counts: [:]
+            )
+        ]) { first, _ in first })
+        let baseline = try write(both, to: "baseline.json", in: directory)
+        let core = try write(results(f1: 0.9), to: "core.json", in: directory)
+
+        var everything = try XCTUnwrap(BenchCommand.parseAsRoot([
+            "compare",
+            baseline.path,
+            core.path
+        ]) as? CompareCommand)
+        do {
+            try await everything.run()
+            XCTFail("a dataset missing from the results must fail")
+        } catch {
+            XCTAssertEqual(BenchCommand.exitCode(for: error), .failure)
+        }
+        var limited = try XCTUnwrap(BenchCommand.parseAsRoot([
+            "compare", baseline.path, core.path, "--dataset", "core"
+        ]) as? CompareCommand)
+        try await limited.run()
+
+        var absent = try XCTUnwrap(BenchCommand.parseAsRoot([
+            "compare", baseline.path, core.path, "--dataset", "pyref"
+        ]) as? CompareCommand)
+        do {
+            try await absent.run()
+            XCTFail("comparing a dataset neither file has must fail")
+        } catch {
+            XCTAssertEqual(BenchCommand.exitCode(for: error), .failure)
+        }
+    }
+
     func testCompareRejectsANegativeTolerance() {
         XCTAssertThrowsError(try BenchCommand.parseAsRoot(["compare", "a.json", "b.json", "--tolerance", "-1"]))
     }

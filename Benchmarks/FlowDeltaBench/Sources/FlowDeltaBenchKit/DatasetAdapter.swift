@@ -4,6 +4,9 @@ import Foundation
 
 /// What adapters need to find their data and analyze it.
 public struct BenchContext: Sendable {
+    /// Analyzes one comparison; tests replace it to make analyses fail.
+    public typealias Analyze = @Sendable (RevisionComparison, AnalysisLimits) throws -> RevisionFlowDeltaReport
+
     /// The directory datasets were fetched into, or the fixture directory, which has the same layout.
     public let dataDirectory: URL
     /// The repository whose history `repository-history` datasets read, or nil when there is none.
@@ -12,19 +15,22 @@ public struct BenchContext: Sendable {
     /// The most cases each dataset scores, or nil for all of them.
     public let caseLimit: Int?
     public let log: @Sendable (String) -> Void
+    public let analyze: Analyze
 
     public init(
         dataDirectory: URL,
         repositoryRoot: URL? = nil,
         limits: AnalysisLimits = .default,
         caseLimit: Int? = nil,
-        log: @escaping @Sendable (String) -> Void = { _ in }
+        log: @escaping @Sendable (String) -> Void = { _ in },
+        analyze: @escaping Analyze = { try FlowDeltaAnalyzer().analyze($0, limits: $1) }
     ) {
         self.dataDirectory = dataDirectory
         self.repositoryRoot = repositoryRoot
         self.limits = limits
         self.caseLimit = caseLimit
         self.log = log
+        self.analyze = analyze
     }
 
     public func layout(for dataset: DatasetEntry) -> DatasetLayout {
@@ -60,18 +66,25 @@ public protocol DatasetAdapter: Sendable {
     func samples(_ dataset: DatasetEntry, context: BenchContext, limit: Int) async throws -> [BenchSample]
 }
 
-/// Analyzes comparisons and records the size of each function's edit script and the time each analysis took.
+/// Analyzes comparisons and records the size of each function's edit script, the time each analysis took and how
+/// many analyses failed.
 struct AnalysisRecorder {
+    /// The largest share of cases whose analysis may fail before the run fails: a failed case drops out of rates
+    /// that ignore it, so a crash must not pass for an improvement.
+    static let errorRateLimit = 0.01
+
     private(set) var editOperations: [Double] = []
     private(set) var milliseconds: [Double] = []
+    private(set) var attempts = 0
     private(set) var errors = 0
-    let limits: AnalysisLimits
+    let context: BenchContext
 
     /// The report for `comparison`, or nil after counting an error when it cannot be analyzed.
     mutating func analyze(_ comparison: RevisionComparison) -> RevisionFlowDeltaReport? {
         let clock = ContinuousClock()
         let start = clock.now
-        guard let report = try? FlowDeltaAnalyzer().analyze(comparison, limits: limits) else {
+        attempts += 1
+        guard let report = try? context.analyze(comparison, context.limits) else {
             errors += 1
             return nil
         }
@@ -90,6 +103,14 @@ struct AnalysisRecorder {
     /// are reported but never gated.
     func metrics() -> [String: BenchMetric] {
         var metrics: [String: BenchMetric] = [:]
+        if attempts > 0 {
+            metrics["analysis.errorRate"] = .rate(
+                Double(errors) / Double(attempts),
+                direction: .lowerIsBetter,
+                limit: Self.errorRateLimit,
+                summary: "share of cases FlowDelta failed to analyze"
+            )
+        }
         if let sizes = DistributionSummary(editOperations) {
             metrics["editScript.meanOperations"] = .relative(
                 sizes.mean,

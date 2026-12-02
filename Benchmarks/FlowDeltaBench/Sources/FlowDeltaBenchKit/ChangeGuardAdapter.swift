@@ -7,20 +7,24 @@ import Foundation
 /// Each labelled change is one function before and after. A change is hidden when FlowDelta, with cosmetic noise
 /// hidden, trips no gate condition at all (`FlowDeltaGate` with `.any`): a reviewer who hides noise would see
 /// nothing to review. Hiding a semantics-changing change is unsafe, and at most 2% of them may be hidden. Hiding a
-/// semantics-preserving change is the filter doing its job, measured as noise recall.
+/// semantics-preserving change is the filter doing its job, measured as noise recall. A case that fails to analyze
+/// counts as the wrong answer, and more than 1% of them fail the run through `analysis.errorRate`.
 public struct ChangeGuardAdapter: DatasetAdapter {
     public init() {}
 
     public func run(_ dataset: DatasetEntry, context: BenchContext) async throws -> DatasetResult {
         let cases = try loadCases(dataset, context: context)
-        var recorder = AnalysisRecorder(limits: context.limits)
+        var recorder = AnalysisRecorder(context: context)
         var hiding = BinaryCounts()
         var hiddenChanging: [String] = []
         let gate = FlowDeltaGate(conditions: [.any])
         let labelled = context.limited(cases.filter { $0.label != nil })
         for item in labelled {
-            guard let label = item.label, let report = recorder.analyze(item.comparison) else { continue }
-            let hidden = gate.evaluate(report, noise: .hideCosmetic).isEmpty
+            guard let label = item.label else { continue }
+            // A case FlowDelta fails to analyze counts as the wrong answer: a semantics-changing change as hidden,
+            // which counts against the safety limit, and a preserving one as shown.
+            let hidden = recorder.analyze(item.comparison).map { gate.evaluate($0, noise: .hideCosmetic).isEmpty }
+                ?? (label == .changing)
             hiding.record(predicted: hidden, actual: label == .preserving)
             if hidden, label == .changing {
                 hiddenChanging.append(item.id)
