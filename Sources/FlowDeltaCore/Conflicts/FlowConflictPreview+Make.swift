@@ -3,7 +3,8 @@ public extension FlowConflictPreview {
     ///
     /// Each report compares the base with one branch. Functions correspond when their base entity IDs are equal,
     /// and their base node IDs come from the same base graph, so the two branches' changes compare on base
-    /// coordinates. Added code stands at the nearest kept node before it in the branch's graph.
+    /// coordinates. Added code stands at the nearest kept node before it in the branch's graph, or in source order
+    /// when no kept node runs into it, and touches the base lines around where it stands in the text.
     ///
     /// Changes whose noise level is set (formatting, optional syntax or a rewrite) count only for textual overlap.
     /// Pass reports as analyzed, or after `FlowNoiseFilter.apply`; the preview reads `noise` either way.
@@ -26,7 +27,8 @@ public extension FlowConflictPreview {
         )
         finder.findAll()
         let ranked = finder.findings()
-        let kept = Array(ranked.prefix(options.maxFindings))
+        // The options' setters do not clamp, so a mutated limit can be negative.
+        let kept = Array(ranked.prefix(max(0, options.maxFindings)))
         return FlowConflictPreview(
             base: left.base,
             left: left.target,
@@ -121,6 +123,7 @@ struct ConflictFinder {
             findCallInterference(changedBy: branch)
         }
         findBothAdd()
+        findRenames()
         findTextualOverlap()
     }
 

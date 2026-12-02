@@ -4,10 +4,10 @@ import Foundation
 /// Renders a conflict preview as plain text, Markdown or JSON.
 ///
 /// Text and Markdown start with the base and both branches, then list the findings by file and, within a file, by
-/// function (findings outside any function last under "outside functions"). Files and functions appear in the order
-/// of their first finding, so the most severe come first, and each finding shows its kind, confidence, prompt and
-/// both branches' locations with 1-based lines. Text escapes control characters from the analyzed code; Markdown
-/// writes code as code spans.
+/// function. Files and functions appear in the order of their first finding, so the most severe come first, and
+/// findings outside any function come last in their file, under "outside functions". Each finding shows its kind,
+/// confidence, prompt and both branches' locations with 1-based lines. Both formats escape control characters from
+/// the analyzed code, and Markdown writes code as code spans.
 public struct ConflictPreviewRenderer: Sendable {
     /// The most terminal columns of a label a location shows; longer labels end in "…".
     static let labelLimit = 60
@@ -52,7 +52,7 @@ public struct ConflictPreviewRenderer: Sendable {
                 }
             }
         }
-        return lines.joined(separator: "\n") + "\n"
+        return lines.map(TextTable.escapingControlCharacters).joined(separator: "\n") + "\n"
     }
 
     /// Pretty-printed JSON with sorted keys, ending in a newline.
@@ -77,7 +77,8 @@ public struct ConflictPreviewRenderer: Sendable {
         var functions: [FunctionGroup]
     }
 
-    /// The findings by file, then function, each in the order of its first finding.
+    /// The findings by file, then function, each in the order of its first finding, with findings outside any
+    /// function last in their file.
     private func groups(_ preview: FlowConflictPreview) -> [FileGroup] {
         var files: [FileGroup] = []
         var fileIndex: [String: Int] = [:]
@@ -93,7 +94,11 @@ public struct ConflictPreviewRenderer: Sendable {
                 files[index].functions.append(FunctionGroup(name: finding.functionName, findings: [finding]))
             }
         }
-        return files
+        return files.map { file in
+            var file = file
+            file.functions = file.functions.filter { $0.name != nil } + file.functions.filter { $0.name == nil }
+            return file
+        }
     }
 
     private func summary(_ preview: FlowConflictPreview) -> String {

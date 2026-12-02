@@ -146,7 +146,7 @@ extension FlowDeltaReviewView {
 
     func renderDelta(_ function: FunctionFlowDelta, animated: Bool) {
         setComparisonGraphVisible(false)
-        let projection = FunctionDeltaProjection(function)
+        let projection = displayedProjection(for: function)
         let anchors = currentLayout.map { layout in
             Dictionary(uniqueKeysWithValues: layout.nodeFrames.map { (
                 $0.key,
@@ -158,7 +158,7 @@ extension FlowDeltaReviewView {
         graphView.display(
             graph: projection.graph,
             layout: layout,
-            nodeStates: projection.states,
+            decorations: decorations(for: projection),
             edgeStates: projection.edgeStates,
             animated: animated
         )

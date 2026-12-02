@@ -56,6 +56,8 @@ public final class FlowDeltaReviewView: NSView, NSTableViewDataSource, NSTableVi
     var currentReport: RevisionFlowDeltaReport?
     var currentFunction: FunctionFlowDelta?
     var currentProjection: FunctionDeltaProjection?
+    /// The overlays drawn on the Delta presentation.
+    var overlays = ReviewOverlayState()
     var currentLayout: GraphLayoutResult?
     var currentFile: FileFlowDelta?
     var callNodesByID: [StableID: CallGraphNode] = [:]
