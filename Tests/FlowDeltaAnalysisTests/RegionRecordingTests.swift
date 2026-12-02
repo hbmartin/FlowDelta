@@ -129,7 +129,138 @@ final class RegionRecordingTests: XCTestCase {
         XCTAssertEqual(first.graph.regions?.count, 2)
     }
 
+    func testEveryDoAndTryStatementRecordsARegionOwnedByTheStatement() throws {
+        let fixtures: [(String, SourceLanguage, String, Set<String>)] = [
+            ("run.swift", .swift, """
+            func run(seed: Int) throws -> Int {
+                do { try check(seed) } catch let error as RunError { log(error) } catch { return 0 }
+                do { log(seed) }
+                do {} catch { log(error) }
+                return seed
+            }
+            """, ["do_statement"]),
+            ("run.ts", .typescript, """
+            function run(seed: number): number {
+              try { check(seed); } catch (error) { log(error); }
+              try { check(seed); } finally { log(seed); }
+              try { check(seed); } catch { return 0; } finally { log(seed); }
+              return seed;
+            }
+            """, ["try_statement"]),
+            ("run.py", .python, """
+            def run(seed):
+                try:
+                    check(seed)
+                except ValueError as error:
+                    log(error)
+                try:
+                    check(seed)
+                finally:
+                    log(seed)
+                try:
+                    check(seed)
+                except* ValueError:
+                    return 0
+                return seed
+            """, ["try_statement"])
+        ]
+        for (path, language, text, ownerKinds) in fixtures {
+            let built = try build(path, language, text)
+            let regions = try verifiedRegions(built).filter { $0.kind == .try || $0.kind == .do }
+            XCTAssertEqual(regions.count, 3, path)
+            for region in regions {
+                let owner = try XCTUnwrap(built.syntaxByID[region.ownerSyntaxID], path)
+                XCTAssertTrue(ownerKinds.contains(owner.kind), "\(path): \(owner.kind)")
+                let entry = try XCTUnwrap(built.graph.nodes.first { $0.id == region.entryID }, path)
+                XCTAssertEqual(entry.synthesis?.ownerSyntaxID, owner.id, "\(path): the statement's own node enters it")
+                let structural = built.graph.nodes.filter { $0.synthesis?.ownerSyntaxID == owner.id }
+                XCTAssertTrue(structural.allSatisfy { region.nodeIDs.contains($0.id) }, path)
+            }
+        }
+    }
+
+    func testDoAndTryJoinsStayRetainedWhenTheirBodiesDoNotChange() throws {
+        let fixtures: [(String, SourceLanguage, String, [(String, String)])] = [
+            ("run.swift", .swift, """
+            func run(seed: Int) throws -> Int {
+                let base = seed
+                do {
+                    try check(base)
+                    log(base)
+                } catch let error as RunError {
+                    log(error)
+                } catch {
+                    return 0
+                }
+                return base
+            }
+            """, [
+                ("let base = seed", "let base = compute(seed, scale: 2)"),
+                ("return base", "return base + 1"),
+                ("log(error)", "report(error, base)")
+            ]),
+            ("run.ts", .typescript, """
+            function run(seed: number): number {
+              const base = seed;
+              try {
+                check(base);
+              } catch (error) {
+                log(error);
+              } finally {
+                done(base);
+              }
+              return base;
+            }
+            """, [
+                ("const base = seed;", "const base = compute(seed, 2);"),
+                ("return base;", "return base + 1;"),
+                ("log(error);", "report(error, base);")
+            ]),
+            ("run.py", .python, """
+            def run(seed):
+                base = seed
+                try:
+                    check(base)
+                except ValueError as error:
+                    log(error)
+                finally:
+                    done(base)
+                return base
+            """, [
+                ("base = seed", "base = compute(seed, 2)"),
+                ("return base", "return base + 1"),
+                ("log(error)", "report(error, base)")
+            ])
+        ]
+        for (path, language, old, edits) in fixtures {
+            for (before, after) in edits {
+                let new = old.replacingOccurrences(of: before, with: after)
+                let delta = try delta(path, language, old: old, new: new)
+                let structural = delta.nodes.filter { ($0.old ?? $0.new)?.synthesis != nil }
+                XCTAssertFalse(structural.isEmpty, path)
+                for node in structural {
+                    let label = (node.old ?? node.new)?.label ?? "?"
+                    XCTAssertEqual(node.state, .retained, "\(path) after `\(after)`: \(label)")
+                }
+            }
+        }
+    }
+
     // MARK: Helpers
+
+    private func delta(_ path: String, _ language: SourceLanguage, old: String, new: String) throws
+        -> FunctionFlowDelta
+    {
+        let base = RevisionIdentity("base")
+        let target = RevisionIdentity("target")
+        let report = try FlowDeltaAnalyzer().analyze(RevisionComparison(base: base, target: target, files: [
+            FileComparison(
+                old: SourceSnapshot(path: path, revision: base, language: language, text: old),
+                new: SourceSnapshot(path: path, revision: target, language: language, text: new)
+            )
+        ]))
+        return try XCTUnwrap(report.functionDeltas.first)
+    }
 
     private struct Built {
         let graph: ControlFlowGraph

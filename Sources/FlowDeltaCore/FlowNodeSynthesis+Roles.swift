@@ -22,6 +22,9 @@ public extension FlowNodeSynthesis {
     /// The join after a `switch`, `match` or `select` statement, which its cases leave to. Its owner is the statement.
     /// Labeled `after switch`.
     static let switchJoin = "switch-join"
+    /// The node a Swift `do` statement starts at, before its body runs, so the statement has a node of its own to
+    /// enter its region through. Its owner is the `do` statement. Labeled `do`.
+    static let doEntry = "do-entry"
     /// The join after a Swift `do` statement, which its body and its `catch` clauses complete to. Its owner is the
     /// `do` statement. Labeled `after do`.
     static let doJoin = "do-join"
@@ -46,8 +49,8 @@ public extension FlowNodeSynthesis {
 
     /// Every role a builder gives, in the order above.
     static let roles: [String] = [
-        loopExit, loopBody, switchJoin, doJoin, tryEntry, tryJoin, catchDispatch, exceptionGroupGate, finallyEntry,
-        deferCopy
+        loopExit, loopBody, switchJoin, doEntry, doJoin, tryEntry, tryJoin, catchDispatch, exceptionGroupGate,
+        finallyEntry, deferCopy
     ]
 
     /// Whether the node runs its owner's code, so that data flow reads it and its `syntaxIDs` are its owner's.

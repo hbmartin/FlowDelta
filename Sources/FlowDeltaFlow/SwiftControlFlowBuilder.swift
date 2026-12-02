@@ -374,6 +374,13 @@ struct SwiftFlowLowering {
         incoming: [SwiftPendingExit],
         context: SwiftFlowContext
     ) throws -> [SwiftPendingExit] {
+        let entry = try syntheticNode(
+            role: "do-entry",
+            synthesis: FlowNodeSynthesis.doEntry,
+            near: statement,
+            label: "do"
+        )
+        try connect(incoming, to: entry.id)
         let join = try syntheticNode(
             role: "do-exit",
             synthesis: FlowNodeSynthesis.doJoin,
@@ -394,7 +401,7 @@ struct SwiftFlowLowering {
         let bodyStatements = statement.children.first(where: { $0.kind == "statements" })
         var normalExits = try lowerSequence(
             bodyStatements.map(statements(in:)) ?? [],
-            incoming: incoming,
+            incoming: [.fallthrough(entry.id)],
             context: &bodyContext
         )
         normalExits = try appendDeferredExecutions(
