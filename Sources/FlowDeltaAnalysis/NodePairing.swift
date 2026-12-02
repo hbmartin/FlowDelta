@@ -8,13 +8,21 @@ import Foundation
 /// A node that repeats an earlier node's ID, which only a malformed or hand-edited report can hold, is taken from
 /// the start and never pairs, so the pairs stay one-to-one by ID as well as by node.
 struct NodePairing {
+    /// One incoming edge of a node: the node it comes from, by index, and the edge's kind and label. A copy of
+    /// deferred code has one incoming `.deferredFlow` edge, whose label names the way out it runs on.
+    struct Incoming: Hashable {
+        let source: Int
+        let kind: FlowEdgeKind
+        let label: String?
+    }
+
     let old: ControlFlowGraph
     let new: ControlFlowGraph
     let oldIndexByID: [StableID: Int]
     let newIndexByID: [StableID: Int]
-    /// The nodes each node's incoming edges come from, by node index.
-    let oldPredecessors: [[Int]]
-    let newPredecessors: [[Int]]
+    /// Each node's distinct incoming edges, by node index.
+    let oldIncoming: [[Incoming]]
+    let newIncoming: [[Incoming]]
     private let oldRepeats: Set<Int>
     private let newRepeats: Set<Int>
     private(set) var newByOld: [Int: Int] = [:]
@@ -26,8 +34,8 @@ struct NodePairing {
         self.new = new
         (oldIndexByID, oldRepeats) = Self.index(old)
         (newIndexByID, newRepeats) = Self.index(new)
-        oldPredecessors = Self.predecessors(in: old, indexByID: oldIndexByID)
-        newPredecessors = Self.predecessors(in: new, indexByID: newIndexByID)
+        oldIncoming = Self.incoming(in: old, indexByID: oldIndexByID)
+        newIncoming = Self.incoming(in: new, indexByID: newIndexByID)
     }
 
     /// Whether a builder could have made the two nodes from the same statement: they are of the same kind, and
@@ -86,13 +94,17 @@ struct NodePairing {
         return (byID, repeats)
     }
 
-    private static func predecessors(in graph: ControlFlowGraph, indexByID: [StableID: Int]) -> [[Int]] {
-        var result = Array(repeating: Set<Int>(), count: graph.nodes.count)
+    private static func incoming(in graph: ControlFlowGraph, indexByID: [StableID: Int]) -> [[Incoming]] {
+        var result = Array(repeating: [Incoming](), count: graph.nodes.count)
+        // The graph sorts its edges by source, target and kind, so each list comes out in a fixed order.
         for edge in graph.edges {
             guard let source = indexByID[edge.source], let target = indexByID[edge.target] else { continue }
-            result[target].insert(source)
+            let incoming = Incoming(source: source, kind: edge.kind, label: edge.label)
+            if !result[target].contains(incoming) {
+                result[target].append(incoming)
+            }
         }
-        return result.map { $0.sorted() }
+        return result
     }
 }
 

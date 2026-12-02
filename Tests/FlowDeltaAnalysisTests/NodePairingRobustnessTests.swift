@@ -50,6 +50,63 @@ final class NodePairingRobustnessTests: XCTestCase {
         ])
     }
 
+    /// `defer { cleanup() }; try work()` copies the `defer` body twice after `try work()`: once for its throw and
+    /// once for the function's normal end. The copies share their role, owner and predecessor and differ only by
+    /// their `.deferredFlow` edge's label, so they pair by that label: the error path with the error path, even when
+    /// a statement added before `try work()` changes every ID and the new graph lists the copies the other way round.
+    func testCopiesAfterOneStatementPairByTheirExitLabel() throws {
+        func copy(_ name: String, order: Int, owner: String) -> FlowNode {
+            Fixture.node(
+                name,
+                .deferBlock,
+                label: "defer { cleanup() }",
+                order: order,
+                syntax: [owner],
+                synthesis: (role: FlowNodeSynthesis.deferCopy, owner: owner)
+            )
+        }
+        func edges(_ suffix: String, first: String) -> [FlowEdge] {
+            [
+                Fixture.edge(first, "work\(suffix)", .fallthrough),
+                Fixture.edge("work\(suffix)", "throwing\(suffix)", .deferredFlow, "throwing-expression"),
+                Fixture.edge("work\(suffix)", "normal\(suffix)", .deferredFlow, "normal-exit"),
+                Fixture.edge("throwing\(suffix)", "error-exit", .throwFlow, "throws"),
+                Fixture.edge("normal\(suffix)", "exit", .fallthrough)
+            ]
+        }
+        var fixture = Fixture()
+        fixture.old.nodes = [
+            Fixture.node("register", .deferBlock, label: "register defer { cleanup() }", order: 0, syntax: ["defer"]),
+            Fixture.node("work", label: "try work()", order: 1, syntax: ["work"]),
+            copy("throwing", order: 2, owner: "defer"),
+            copy("normal", order: 3, owner: "defer")
+        ]
+        fixture.old.edges = [Fixture.edge("register", "work", .fallthrough)] + edges("", first: "register")
+        fixture.new.nodes = [
+            Fixture.node("register'", .deferBlock, label: "register defer { cleanup() }", order: 0, syntax: ["defer'"]),
+            Fixture.node("prepare'", label: "prepare()", order: 1, syntax: ["prepare'"]),
+            Fixture.node("work'", label: "try work()", order: 2, syntax: ["work'"]),
+            copy("normal'", order: 3, owner: "defer'"),
+            copy("throwing'", order: 4, owner: "defer'")
+        ]
+        fixture.new.edges = [Fixture.edge("register'", "prepare'", .fallthrough)] + edges("'", first: "prepare'")
+        fixture.mappings = [("defer", "defer'"), ("work", "work'")]
+
+        let delta = try fixture.build()
+
+        XCTAssertEqual(Fixture.statementSummary(delta), [
+            "normal→normal' retained",
+            "register→register' retained",
+            "throwing→throwing' retained",
+            "work→work' retained",
+            "–→prepare' added"
+        ])
+        XCTAssertEqual(Fixture.edgeSummary(delta).filter { $0.contains("throwing") }, [
+            "control throwing→error-exit throws ⇒ throwing'→error-exit throws retained",
+            "control work→throwing throwing-expression ⇒ work'→throwing' throwing-expression retained"
+        ])
+    }
+
     /// Copies that keep their IDs pair by ID, wherever a new copy appears among them.
     func testCopiesSharingARootPairByIDFirst() throws {
         var fixture = Fixture()
