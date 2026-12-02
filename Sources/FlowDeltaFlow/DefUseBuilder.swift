@@ -23,7 +23,7 @@ public struct DefUseBuilder: Sendable {
             (node.id, syntaxFacts?.facts(for: node) ?? lexicalFacts?.facts(for: node) ?? .empty)
         })
         let predecessors = Dictionary(grouping: graph.edges, by: \.target)
-        let edgeEffects = syntaxFacts?.edgeEffects(for: graph) ?? [:]
+        let edgeEffects = syntaxFacts?.edgeEffects(for: graph) ?? lexicalFacts?.edgeEffects(for: graph) ?? [:]
         let parameters = entity.parameterNames.map(Set.init) ?? parameterNames(in: entity, language: language)
         let scopes = syntaxFacts?.scopes(for: orderedNodes, function: entity.body.id)
             ?? BindingScopes(function: entity.body.id)
@@ -66,7 +66,12 @@ public struct DefUseBuilder: Sendable {
                 }
             }
         }
-        var kills = KillRecorder(scopes: scopes, parameters: parameterState.keys, language: language)
+        var kills = KillRecorder(
+            scopes: scopes,
+            parameters: parameterState.keys,
+            results: entity.resultNames ?? [],
+            language: language
+        )
         for node in orderedNodes where node.hasDataFacts {
             kills.declare(factsByNode[node.id, default: .empty], at: node.id)
         }
@@ -229,7 +234,8 @@ extension FlowNode {
 struct LexicalFacts {
     let definitions: Set<String>
     let uses: Set<String>
-    /// The definitions that declare a new name in the node's innermost scope instead of assigning one.
+    /// The names the node declares in its innermost scope instead of assigning: usually definitions, but a Swift
+    /// `var x: Int` declares a local without defining it.
     var declarations: Set<String> = []
     var possibleDefinitions: Set<String> = []
 

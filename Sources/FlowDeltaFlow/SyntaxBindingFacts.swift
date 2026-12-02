@@ -18,7 +18,8 @@ struct SyntaxBindingFacts {
         "case_clause", "expression_case", "default_case", "type_case", "communication_case", "elif_clause",
         "else_clause"
     ]
-    private static let caseFields: Set<String> = ["value", "communication", "guard", "pattern", "alias"]
+    /// The fields a case node reads. A Go `select` case's send or receive (`communication`) is a node of its own.
+    private static let caseFields: Set<String> = ["value", "guard", "pattern", "alias"]
 
     init(entity: SourceEntity, profile: LanguageProfile, rules: LanguageBindingRules) {
         self.rules = rules
@@ -126,8 +127,7 @@ struct SyntaxBindingFacts {
         {
             if child.kind == "case_pattern" {
                 walker.walkPattern(child)
-            } else if child.kind != "receive_statement" {
-                // A Go receive has its own executable node in the case.
+            } else {
                 walker.walk(child)
             }
         }

@@ -91,7 +91,7 @@ final class HeaderFactsTests: XCTestCase {
         XCTAssertEqual(go["expression_switch_statement"], [["y := x * 2", ";", "y"]])
         XCTAssertEqual(go["select_statement"], [["select"]], "A header without a subject keeps its keyword")
         XCTAssertEqual(go["expression_case"], [["case", "1, 2"]])
-        XCTAssertEqual(go["communication_case"], [["case", "v := <-ch"]])
+        XCTAssertEqual(go["communication_case"], [["case"]], "The receive is a node of its own")
     }
 
     // MARK: Decision nodes
@@ -244,6 +244,55 @@ final class HeaderFactsTests: XCTestCase {
             let node = try XCTUnwrap(function.nodes.first { $0.new?.label == label }, label)
             XCTAssertEqual(node.state, .modified, label)
         }
+    }
+
+    func testGoIfHeaderEndsAtItsBody() throws {
+        let old = """
+        package p
+        func run(x int) int {
+            if v := g(x); v > 0 {
+                x = v
+            }
+            return x
+        }
+        """
+        let new = old.replacingOccurrences(of: "x = v\n    }", with: "x = v\n    } else {\n        x = 0\n    }")
+        XCTAssertNotEqual(old, new)
+        let function = try delta(path: "run.go", language: .go, old: old, new: new)
+        let decision = try XCTUnwrap(function.nodes.first { $0.new?.kind == .condition })
+        XCTAssertEqual(decision.new?.label, "if v := g(x); v > 0")
+        XCTAssertEqual(decision.old?.label, "if v := g(x); v > 0")
+        XCTAssertEqual(decision.state, .retained, "Adding an `else` leaves the decision's header as it was")
+        XCTAssertEqual(try headerTexts(path: "run.go", language: .go, text: new)["if_statement"], [[
+            "v := g(x)", ";", "v > 0"
+        ]])
+    }
+
+    func testGoSelectIsNamedByItsKeywordAndItsCasesLeaveTheirCommunications() throws {
+        let built = try BuiltGraph(path: "run.go", language: .go, text: """
+        package p
+        func run(x int) {
+            select {
+            case v := <-ch:
+                use(v)
+            case ch <- x:
+                use(x)
+            }
+            switch {
+            case x > 0:
+                use(x)
+            }
+        }
+        """)
+        XCTAssertEqual(built.graph.nodes.filter { $0.kind == .condition }.map(\.label), ["select", "switch"])
+        let send = built.node("ch <- x")
+        let sendCase = built.node("case ch <- x")
+        XCTAssertTrue(Set(send.syntaxIDs).isDisjoint(with: sendCase.syntaxIDs), "One node owns the send")
+        let receive = built.node("v := <-ch")
+        XCTAssertTrue(Set(receive.syntaxIDs).isDisjoint(with: built.node("case v := <-ch").syntaxIDs))
+        let readers = try XCTUnwrap(built.dataGraph).edges.filter { $0.symbol == "x" }.map(\.use)
+        XCTAssertFalse(readers.contains(sendCase.id), "The send reads x, not its case")
+        XCTAssertTrue(readers.contains(send.id))
     }
 
     // MARK: Helpers
