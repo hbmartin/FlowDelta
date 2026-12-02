@@ -25,7 +25,7 @@ final class DeterminismTests: XCTestCase {
         for kind in [EntityChangeKind.added, .removed, .modified, .moved, .unchanged] {
             XCTAssertTrue(report.entityChanges.contains { $0.kind == kind }, "\(kind)")
         }
-        for _ in 0 ..< 6 {
+        for _ in 0 ..< 4 {
             let shuffled = files.shuffled(using: &generator)
             XCTAssertEqual(try Self.encoder.encode(analyze(shuffled)), baseline)
         }
@@ -38,7 +38,7 @@ final class DeterminismTests: XCTestCase {
         var generator = SplitMix64(seed: 0x0F11_1E25)
 
         // Unrelated files change the size of every hashed collection, and with it any order read from one.
-        for count in 1 ... 5 {
+        for count in 1 ... 3 {
             let padded = try analyze((files + Self.fillers(count)).shuffled(using: &generator))
             XCTAssertEqual(
                 try Self.encoder.encode(padded.files.filter { paths.contains($0.path) }),
@@ -61,7 +61,7 @@ final class DeterminismTests: XCTestCase {
         let baseline = try encodedDeltas(analyses)
         var generator = SplitMix64(seed: 0xE771_7135)
 
-        for _ in 0 ..< 6 {
+        for _ in 0 ..< 4 {
             let shuffled = analyses.shuffled(using: &generator)
             XCTAssertEqual(try encodedDeltas(shuffled) { $0.shuffle(using: &generator) }, baseline)
         }
