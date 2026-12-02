@@ -10,14 +10,6 @@ public enum RevisionEndpoint: Codable, Hashable, Sendable {
     case index
     /// The files on disk, including untracked files that are not ignored.
     case workingTree
-
-    /// Whether the endpoint names a commit.
-    public var isCommit: Bool {
-        switch self {
-        case .commit, .mergeBase: true
-        case .index, .workingTree: false
-        }
-    }
 }
 
 /// The reason a pair of endpoints cannot be compared.

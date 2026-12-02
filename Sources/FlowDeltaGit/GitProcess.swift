@@ -204,6 +204,8 @@ enum StandardInputWriter {
         thread.start()
     }
 
+    /// Writes until every byte is written or the write fails, retrying writes that a signal interrupts. `EPIPE`
+    /// means the child stopped reading, which its exit status and output report.
     private static func writeAll(_ data: Data, to descriptor: Int32) {
         data.withUnsafeBytes { buffer in
             guard let base = buffer.baseAddress else { return }
@@ -212,9 +214,7 @@ enum StandardInputWriter {
                 let written = write(descriptor, base + offset, buffer.count - offset)
                 if written > 0 {
                     offset += written
-                } else if written < 0, errno == EINTR {
-                    continue
-                } else {
+                } else if written == 0 || errno != EINTR {
                     return
                 }
             }

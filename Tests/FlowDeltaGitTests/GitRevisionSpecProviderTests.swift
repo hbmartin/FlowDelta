@@ -30,9 +30,22 @@ final class GitRevisionSpecProviderTests: XCTestCase {
         let provider = GitCLIRevisionProvider()
         let legacy = try await provider.comparison(repositoryURL: repository.url, base: "HEAD^", target: "HEAD")
         let spec = try await provider.comparison(repositoryURL: repository.url, spec: .commits("HEAD^", "HEAD"))
+        // Hosts that hold the provider as a protocol reach it through the protocols' default limits.
+        let existential: any RevisionSpecProvider = provider
+        let viaRevisionProvider = try await existential.comparison(
+            repositoryURL: repository.url,
+            base: "HEAD^",
+            target: "HEAD"
+        )
+        let viaSpecProvider = try await existential.comparison(
+            repositoryURL: repository.url,
+            spec: .commits("HEAD^", "HEAD")
+        )
 
         XCTAssertEqual(legacy.files.count, 15)
         XCTAssertEqual(spec, legacy)
+        XCTAssertEqual(viaRevisionProvider, legacy)
+        XCTAssertEqual(viaSpecProvider, legacy)
         XCTAssertEqual(legacy, try repository.nameStatusComparison(base: "HEAD^", target: "HEAD"))
     }
 

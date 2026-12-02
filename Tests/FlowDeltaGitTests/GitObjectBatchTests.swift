@@ -93,6 +93,28 @@ final class GitObjectBatchTests: XCTestCase {
         XCTAssertEqual(none, [])
     }
 
+    func testBatchSurvivesGitExitingBeforeReadingItsInput() async throws {
+        let repository = try TemporaryGitRepository()
+        // Exiting without reading leaves more input than a pipe holds unwritten, so the writer meets a broken pipe,
+        // which must not raise SIGPIPE in this process.
+        let executable = try repository.executable(named: "deaf-git", script: "#!/bin/sh\nexit 0\n")
+        let requests = (0 ..< 4000).map { GitBlobRequest(objectID: fakeObjectA, path: "Value\($0).swift") }
+        let batch = GitObjectBatch(
+            runner: GitCommandRunner(executableURL: executable, environment: nil),
+            repositoryURL: repository.url
+        )
+
+        do {
+            _ = try await batch.texts(for: requests, limit: 1024)
+            XCTFail("Expected the batch to end early")
+        } catch let error as GitRevisionProviderError {
+            XCTAssertEqual(
+                error,
+                .gitFailed(arguments: ["cat-file", "--batch"], status: 0, message: "Output ended before Value0.swift")
+            )
+        }
+    }
+
     func testBatchRejectsMissingTruncatedAndNonUTF8Objects() async throws {
         let repository = try TemporaryGitRepository()
         let cases: [(String, GitRevisionProviderError)] = [
