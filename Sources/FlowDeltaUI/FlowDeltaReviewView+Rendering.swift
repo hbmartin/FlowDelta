@@ -32,6 +32,9 @@ extension FlowDeltaReviewView {
             animated: currentProjection != nil && !ReviewViewComponents.prefersReducedMotion,
             restoring: selection
         )
+        if !sameFunction, presentation == .delta, let entry = currentProjection?.graph.entryID {
+            graphView.revealNode(withStableID: entry.rawValue)
+        }
     }
 
     @objc func reviewModeChanged(_ sender: NSSegmentedControl) {
