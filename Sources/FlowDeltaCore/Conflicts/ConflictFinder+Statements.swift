@@ -219,9 +219,10 @@ extension ConflictFinder {
         }
         let addedReads = Self.addedReads(uses)
         for definition in definitions.behavioral where definition.kind != .added {
-            let reads = base.reaches(from: definition.baseNodeID, maxHops: options.maxDataHops).compactMap { reach in
-                changedUses[reach.node].map { (use: $0, symbols: reach.symbols, hops: reach.hops) }
-            } + (addedReads[definition.baseNodeID] ?? []).map { (use: $0.use, symbols: [$0.symbol], hops: 0) }
+            let reads = base.reaches(from: definition.baseNodeID, maxHops: max(1, options.maxDataHops))
+                .compactMap { reach in
+                    changedUses[reach.node].map { (use: $0, symbols: reach.symbols, hops: reach.hops) }
+                } + (addedReads[definition.baseNodeID] ?? []).map { (use: $0.use, symbols: [$0.symbol], hops: 0) }
             for read in reads {
                 record(
                     .dataConfluence,

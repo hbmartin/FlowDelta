@@ -30,7 +30,8 @@ final class ConflictCallTests: XCTestCase {
         in name: String = "checkout",
         qualifiedName: String? = nil,
         container: [String] = [],
-        path: String = "Sources/Checkout.swift"
+        path: String = "Sources/Checkout.swift",
+        movingTo newContainer: [String]? = nil
     ) -> RevisionFlowDeltaReport {
         let straight = Fixture.straight(name, path: path, container: container, statements: ["prepare()"])
         let caller = Fixture.Function(
@@ -44,9 +45,10 @@ final class ConflictCallTests: XCTestCase {
             data: straight.data
         )
         return Fixture.report("right", functions: [
-            Fixture.delta(caller, branch: "right", Fixture.Edit(added: [
-                Fixture.Addition(id: "b1", label: call, before: "s1")
-            ]))
+            Fixture.delta(caller, branch: "right", Fixture.Edit(
+                added: [Fixture.Addition(id: "b1", label: call, before: "s1")],
+                container: newContainer
+            ))
         ])
     }
 
@@ -109,7 +111,58 @@ final class ConflictCallTests: XCTestCase {
         XCTAssertEqual(try kinds(left: left, right: adding("super().__init__(items)")), [])
     }
 
+    func testABareInitializerCallComparesContainersInTheBase() throws {
+        // The right branch renames the caller's type, but in the base its `self.init(` calls `Cart.init`.
+        let movedCaller = adding(
+            "self.init(items: [])",
+            in: "init",
+            qualifiedName: "Cart.init(empty:)",
+            container: ["Cart"],
+            path: Fixture.cartPath,
+            movingTo: ["Basket"]
+        )
+
+        XCTAssertEqual(try kinds(left: changing(cartInitializer), right: movedCaller), [.callInterference])
+    }
+
+    func testOnlyALanguagesConstructorNameInsideATypeIsAnInitializer() throws {
+        let topLevel = Fixture.straight("init", path: "setup.py", statements: ["configure()"])
+        XCTAssertEqual(try kinds(left: changing(topLevel), right: adding("init()")), [.callInterference])
+        XCTAssertEqual(try kinds(left: changing(topLevel), right: adding("app.init()")), [.callInterference])
+
+        let method = Fixture.straight("init", path: "cart.py", container: ["Cart"], statements: ["self.ready = True"])
+        XCTAssertEqual(try kinds(left: changing(method), right: adding("cart.init()")), [.callInterference])
+        XCTAssertEqual(
+            try kinds(left: changing(method), right: adding("cart = Cart()")),
+            [],
+            "A method, not `__init__`."
+        )
+
+        let constructor = Fixture.straight("constructor", path: "cart.ts", container: ["Cart"], statements: ["x()"])
+        XCTAssertEqual(try kinds(left: changing(constructor), right: adding("const cart = new Cart(items)")), [
+            .callInterference
+        ])
+    }
+
     // MARK: Declarations
+
+    func testAFunctionWhoseDeclarationAndBehaviorChangeIsDescribedByBoth() throws {
+        let changed = Fixture.delta(Fixture.shippingTotal, branch: "left", Fixture.Edit(
+            modified: ["s4": "if price > 20"],
+            header: ["func", "(", "items", ":", "[Item]", ",", "rate", ":", "Int", ")"]
+        ))
+        let result = try FlowConflictPreview.make(
+            left: Fixture.report("left", functions: [changed]),
+            right: adding("let total = cart.shippingTotal(items: items)")
+        )
+
+        XCTAssertEqual(
+            result.findings.first?.prompt,
+            "The left branch changes the declaration of `shippingTotal` and what it does, and the right branch adds "
+                + "a call to it in `checkout`: `let total = cart.shippingTotal(items: items)`. Check that the call "
+                + "matches the new declaration and still gets what it expects."
+        )
+    }
 
     func testCallingAFunctionWhoseDeclarationTheOtherBranchChangesIsCallInterference() throws {
         let redeclared = Fixture.delta(Fixture.shippingTotal, branch: "left", Fixture.Edit(

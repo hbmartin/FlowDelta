@@ -52,6 +52,8 @@ enum ConflictFixture {
         let edges: [Edge]
         let data: [Use]
         var kind = EntityKind.method
+        /// The body's lines and text, when it does not span the whole declaration.
+        var body: Body?
 
         func id(_ local: String) -> StableID {
             StableID(rawValue: "\(name).\(local)")
@@ -64,7 +66,8 @@ enum ConflictFixture {
                 path: path,
                 container: container,
                 lines: lines,
-                kind: kind
+                kind: kind,
+                body: body
             )
         }
     }
@@ -142,6 +145,13 @@ enum ConflictFixture {
         )
     }
 
+    /// A declaration's body: its lines and its text.
+    struct Body {
+        let lines: ClosedRange<Int>
+        let text: String
+    }
+
+    /// A declaration on `lines`, whose body spans them all unless `body` says otherwise.
     static func entity(
         _ name: String,
         qualifiedName: String,
@@ -149,7 +159,8 @@ enum ConflictFixture {
         container: [String],
         lines: ClosedRange<Int>,
         kind: EntityKind = .method,
-        header: [String] = ["func", "(", ")"]
+        header: [String] = ["func", "(", ")"],
+        body: Body? = nil
     ) -> SourceEntity {
         SourceEntity(
             id: StableID(rawValue: "entity.\(path).\(qualifiedName)"),
@@ -161,8 +172,8 @@ enum ConflictFixture {
             body: SyntaxNode(
                 id: StableID(rawValue: "body.\(qualifiedName)"),
                 kind: "block",
-                range: range(lines),
-                text: name
+                range: range(body?.lines ?? lines),
+                text: body?.text ?? name
             ),
             declarationHeader: header,
             containerPath: container
@@ -195,6 +206,10 @@ enum ConflictFixture {
         var renamed: (name: String, qualifiedName: String)?
         /// The function's new declaration header, such as one with another parameter.
         var header: [String]?
+        /// The function's new container path, as when its type is renamed.
+        var container: [String]?
+        /// New lines of kept statements that the branch's added lines move, by statement ID.
+        var moved: [String: ClosedRange<Int>] = [:]
     }
 
     // MARK: Deltas
@@ -209,7 +224,7 @@ enum ConflictFixture {
                 id: newID(local),
                 kind: node.kind,
                 label: edit.modified[local] ?? node.label,
-                sourceRanges: node.sourceRanges,
+                sourceRanges: edit.moved[local].map { [range($0)] } ?? node.sourceRanges,
                 sourceOrder: node.sourceOrder
             )
             order[local] = node.sourceOrder
@@ -282,17 +297,18 @@ enum ConflictFixture {
 
     /// The function's entity change: modified, with a new name or header when the edit gives one.
     private static func entityChange(_ function: Function, _ edit: Edit) -> EntityChange {
-        guard edit.renamed != nil || edit.header != nil else {
+        guard edit.renamed != nil || edit.header != nil || edit.container != nil else {
             return EntityChange(kind: .modified, old: function.entity, new: function.entity, confidence: nil)
         }
         let entity = Self.entity(
             edit.renamed?.name ?? function.name,
             qualifiedName: edit.renamed?.qualifiedName ?? function.qualifiedName,
             path: function.path,
-            container: function.container,
+            container: edit.container ?? function.container,
             lines: function.lines,
             kind: function.kind,
-            header: edit.header ?? function.entity.declarationHeader ?? []
+            header: edit.header ?? function.entity.declarationHeader ?? [],
+            body: function.body
         )
         return EntityChange(
             kind: edit.renamed == nil ? .modified : .renamed,
