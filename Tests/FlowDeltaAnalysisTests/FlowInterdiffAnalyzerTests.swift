@@ -62,6 +62,16 @@ final class FlowInterdiffAnalyzerTests: XCTestCase {
         let selection = try row("select", in: interdiff)
         XCTAssertEqual(selection.marker, .differs)
         XCTAssertTrue(selection.reasons.contains(.controlFlow))
+
+        let fullDelta = try XCTUnwrap(current.functionDeltas.first)
+        let controlOnlyDelta = MatchedFlowDeltaBuilder().build(
+            entityChange: fullDelta.entityChange,
+            editScript: fullDelta.editScript,
+            oldGraph: fullDelta.oldGraph,
+            newGraph: fullDelta.newGraph
+        )
+        XCTAssertNil(controlOnlyDelta.dataFlow)
+        XCTAssertTrue(controlOnlyDelta.edges.contains { $0.state == .modified && $0.new?.kind == .switchCase })
     }
 
     func testRowsMarkSameDifferingDroppedAndIntroducedChanges() async throws {
