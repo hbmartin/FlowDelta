@@ -33,6 +33,7 @@ public final class FlowGraphView: NSView {
     private var activeNodeIDs: Set<StableID> = []
     private var pendingRemoval: [StableID: UUID] = [:]
     private var currentLayout: GraphLayoutResult?
+    private var currentGraph: ControlFlowGraph?
     /// A node to reveal once the view has a visible size.
     private var pendingRevealID: String?
     private var nodeDecorations: [StableID: FlowNodeDecoration] = [:]
@@ -102,6 +103,7 @@ public final class FlowGraphView: NSView {
         self.edgeStates = edgeStates
         let previousLayout = currentLayout
         let previousEdges = edgeContainer
+        currentGraph = graph
         var nextEdges = CALayer()
         effectiveAppearance.performAsCurrentDrawingAppearance {
             nextEdges = makeEdgeContainer(graph: graph, layout: layout)
@@ -116,14 +118,17 @@ public final class FlowGraphView: NSView {
             self.selectedNode = nil
             noteFocusRingMaskChanged()
         }
-        for node in graph.nodes {
-            pendingRemoval.removeValue(forKey: node.id)
-            let nodeView = nodeViews[node.id] ?? makeNodeView(node)
-            update(nodeView, for: node, decoration: nodeDecorations[node.id])
-            if nodeView.superview == nil {
-                addSubview(nodeView)
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let palette = FlowPalette.resolved(for: effectiveAppearance)
+            for node in graph.nodes {
+                pendingRemoval.removeValue(forKey: node.id)
+                let nodeView = nodeViews[node.id] ?? makeNodeView(node)
+                nodeView.configure(node: node, decoration: nodeDecorations[node.id], palette: palette)
+                if nodeView.superview == nil {
+                    addSubview(nodeView)
+                }
+                nodeViews[node.id] = nodeView
             }
-            nodeViews[node.id] = nodeView
         }
 
         CATransaction.begin()
@@ -131,14 +136,8 @@ public final class FlowGraphView: NSView {
         for (id, nodeView) in nodeViews {
             guard let frame = layout.nodeFrames[id] else { continue }
             nodeView.frame = frame
-            nodeView.shapeLayer.opacity = 1
-            nodeView.shapeLayer.path = CGPath(
-                roundedRect: nodeView.bounds,
-                cornerWidth: 9,
-                cornerHeight: 9,
-                transform: nil
-            )
-            nodeView.updateTextGeometry()
+            nodeView.rootLayer.opacity = 1
+            nodeView.layoutLayers()
         }
         CATransaction.commit()
 
@@ -182,7 +181,22 @@ public final class FlowGraphView: NSView {
     }
 
     public func hasActiveNodeAnimations() -> Bool {
-        nodeViews.values.contains { $0.shapeLayer.animationKeys()?.isEmpty == false }
+        nodeViews.values.contains { $0.rootLayer.animationKeys()?.isEmpty == false }
+    }
+
+    /// The view drawing a node, if the graph shows it.
+    func nodeView(withStableID stableID: String) -> FlowNodeView? {
+        nodeViews[StableID(rawValue: stableID)]
+    }
+
+    /// Each edge layer's stroke color, by layer name.
+    var edgeStrokeColors: [String: CGColor] {
+        Dictionary(uniqueKeysWithValues: (edgeContainer.sublayers ?? []).compactMap { layer in
+            guard let shape = layer as? CAShapeLayer, let name = shape.name, let color = shape.strokeColor else {
+                return nil
+            }
+            return (name, color)
+        })
     }
 
     public var selectedStableID: String? {
@@ -236,7 +250,24 @@ public final class FlowGraphView: NSView {
     override public func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         updateCanvasColor()
+        recolor()
         updateNodeEmphasis()
+    }
+
+    /// Redraws nodes and edges in the palette of the view's new appearance.
+    private func recolor() {
+        guard let graph = currentGraph else { return }
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let palette = FlowPalette.resolved(for: effectiveAppearance)
+            for node in graph.nodes {
+                nodeViews[node.id]?.configure(node: node, decoration: nodeDecorations[node.id], palette: palette)
+            }
+            guard let currentLayout else { return }
+            let edges = makeEdgeContainer(graph: graph, layout: currentLayout)
+            edges.frame = canvasLayer.bounds
+            canvasLayer.replaceSublayer(edgeContainer, with: edges)
+            edgeContainer = edges
+        }
     }
 
     /// Layer colors are resolved once, so they are resolved for this view's appearance rather than the app's.
@@ -255,45 +286,11 @@ public final class FlowGraphView: NSView {
             guard let self, activeNodeIDs.contains(id) else { return nil }
             return menuForNode(withStableID: id.rawValue)
         }
-        update(nodeView, for: node, decoration: nodeDecorations[node.id])
         return nodeView
     }
 
-    private func update(_ nodeView: FlowNodeView, for node: FlowNode, decoration: FlowNodeDecoration?) {
-        let state = decoration?.state
-        let fill = switch state {
-        case .added:
-            NSColor(calibratedRed: 0.79, green: 0.91, blue: 0.75, alpha: 1)
-        case .removed:
-            NSColor(calibratedRed: 0.95, green: 0.77, blue: 0.72, alpha: 1)
-        case .modified:
-            NSColor(calibratedRed: 0.97, green: 0.88, blue: 0.57, alpha: 1)
-        case .affected:
-            NSColor(calibratedRed: 0.84, green: 0.78, blue: 0.93, alpha: 1)
-        case .retained:
-            NSColor(calibratedRed: 0.83, green: 0.89, blue: 0.95, alpha: 1)
-        case nil:
-            switch node.kind {
-            case .entry:
-                NSColor(calibratedRed: 0.82, green: 0.91, blue: 0.78, alpha: 1)
-            case .exit, .errorExit:
-                NSColor(calibratedRed: 0.94, green: 0.82, blue: 0.78, alpha: 1)
-            case .condition, .switchCase:
-                NSColor(calibratedRed: 0.98, green: 0.91, blue: 0.66, alpha: 1)
-            case .deferBlock, .catchBlock:
-                NSColor(calibratedRed: 0.86, green: 0.82, blue: 0.94, alpha: 1)
-            case .basicBlock:
-                NSColor(calibratedRed: 0.83, green: 0.89, blue: 0.95, alpha: 1)
-            }
-        }
-        nodeView.shapeLayer.fillColor = fill.cgColor
-        nodeView.shapeLayer.strokeColor = NSColor(calibratedWhite: 0.35, alpha: 0.8).cgColor
-        nodeView.labelLayer.string = node.label
-        nodeView.setAccessibilityLabel(node.label.replacingOccurrences(of: "\n", with: ", "))
-        nodeView.setAccessibilityHelp(state.map { "Flow node state: \($0.rawValue)" } ?? "Control-flow node")
-    }
-
     private func makeEdgeContainer(graph: ControlFlowGraph, layout: GraphLayoutResult) -> CALayer {
+        let palette = FlowPalette.resolved(for: effectiveAppearance)
         let container = CALayer()
         for edge in graph.edges {
             guard let route = layout.edgeRoutes[edge.id], let first = route.points.first else { continue }
@@ -310,23 +307,10 @@ public final class FlowGraphView: NSView {
             if edge.kind == .dataDependency {
                 layer.lineDashPattern = [2, 3]
             }
-            switch state {
-            case .added:
-                layer.strokeColor = NSColor.systemGreen.cgColor
-            case .removed:
-                layer.strokeColor = NSColor.systemRed.cgColor
+            if state == .removed {
                 layer.lineDashPattern = [5, 3]
-            case .modified:
-                layer.strokeColor = NSColor.systemOrange.cgColor
-            case .affected:
-                layer.strokeColor = NSColor.systemPurple.cgColor
-            case .retained, nil:
-                layer.strokeColor = edge.kind == .dataDependency
-                    ? NSColor.systemTeal.cgColor
-                    : route.isBackEdge
-                    ? NSColor.systemOrange.cgColor
-                    : NSColor(calibratedWhite: 0.35, alpha: 0.75).cgColor
             }
+            layer.strokeColor = palette.edge(for: state, kind: edge.kind, isBackEdge: route.isBackEdge).cgColor
             layer.lineWidth = route.isBackEdge ? 2 : 1.5
             layer.lineJoin = .round
             layer.lineCap = .round
@@ -360,7 +344,7 @@ public final class FlowGraphView: NSView {
             group.animations = [position, bounds, opacity]
             group.duration = duration
             group.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-            nodeView.shapeLayer.add(group, forKey: "flowdelta.stagedTransition")
+            nodeView.rootLayer.add(group, forKey: "flowdelta.stagedTransition")
         }
     }
 
@@ -381,97 +365,11 @@ public final class FlowGraphView: NSView {
     private func updateNodeEmphasis() {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            for (id, nodeView) in nodeViews {
-                let layer = nodeView.shapeLayer
-                let isSelected = id == selectedNode
-                layer.lineWidth = isSelected ? 3 : 1
-                layer.strokeColor = isSelected
-                    ? NSColor.keyboardFocusIndicatorColor.cgColor
-                    : NSColor(calibratedWhite: 0.35, alpha: 0.8).cgColor
-                layer.opacity = emphasizedNodes.map { $0.contains(id) ? 1 : 0.20 } ?? 1
-            }
+        for (id, nodeView) in nodeViews {
+            nodeView.isSelected = id == selectedNode
+            nodeView.rootLayer.opacity = emphasizedNodes.map { $0.contains(id) ? 1 : 0.20 } ?? 1
         }
         CATransaction.commit()
-    }
-}
-
-@MainActor
-private final class FlowNodeView: NSView {
-    let stableID: StableID
-    let shapeLayer = CAShapeLayer()
-    let labelLayer = CATextLayer()
-    var onSelect: ((StableID, Bool) -> Void)?
-    var menuProvider: ((StableID) -> NSMenu?)?
-
-    init(stableID: StableID) {
-        self.stableID = stableID
-        super.init(frame: .zero)
-        wantsLayer = true
-        layer = shapeLayer
-        shapeLayer.name = "node:\(stableID.rawValue)"
-        shapeLayer.lineWidth = 1
-        shapeLayer.shadowColor = NSColor.black.cgColor
-        shapeLayer.shadowOpacity = 0.16
-        shapeLayer.shadowRadius = 3
-        shapeLayer.shadowOffset = CGSize(width: 0, height: 1)
-        labelLayer.name = "label"
-        labelLayer.alignmentMode = .center
-        labelLayer.contentsScale = NSScreen.main?.backingScaleFactor ?? 2
-        labelLayer.font = NSFont.systemFont(ofSize: 12, weight: .medium)
-        labelLayer.fontSize = 12
-        // Node fills are fixed light colors, so their labels are a fixed dark color in every appearance.
-        labelLayer.foregroundColor = NSColor.black.withAlphaComponent(0.85).cgColor
-        labelLayer.isWrapped = true
-        shapeLayer.addSublayer(labelLayer)
-        setAccessibilityElement(true)
-        setAccessibilityRole(.button)
-        setAccessibilityIdentifier(stableID.rawValue)
-    }
-
-    required init?(coder: NSCoder) {
-        nil
-    }
-
-    override var isFlipped: Bool {
-        true
-    }
-
-    override func layout() {
-        super.layout()
-        shapeLayer.path = CGPath(
-            roundedRect: bounds,
-            cornerWidth: 9,
-            cornerHeight: 9,
-            transform: nil
-        )
-        updateTextGeometry()
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        onSelect?(stableID, true)
-    }
-
-    override func accessibilityPerformPress() -> Bool {
-        onSelect?(stableID, false)
-        return true
-    }
-
-    /// Like Finder, a secondary click selects the node before showing its menu.
-    override func menu(for event: NSEvent) -> NSMenu? {
-        onSelect?(stableID, false)
-        return menuProvider?(stableID)
-    }
-
-    override func accessibilityPerformShowMenu() -> Bool {
-        onSelect?(stableID, false)
-        guard let menu = menuProvider?(stableID) else { return false }
-        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: bounds.maxY), in: self)
-        return true
-    }
-
-    func updateTextGeometry() {
-        labelLayer.frame = bounds.insetBy(dx: 9, dy: 9)
     }
 }
 

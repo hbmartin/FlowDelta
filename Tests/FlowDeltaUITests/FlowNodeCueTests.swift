@@ -1,0 +1,268 @@
+import AppKit
+import FlowDeltaCore
+import FlowDeltaLayout
+@testable import FlowDeltaUI
+import XCTest
+
+/// Each node draws its state's cue as well as its color, in light and dark appearance, and selection adds a ring
+/// without hiding either.
+@MainActor
+final class FlowNodeCueTests: XCTestCase {
+    private let appearances: [NSAppearance.Name] = [.aqua, .darkAqua]
+
+    func testEachStateDrawsItsCueInBothAppearances() throws {
+        for name in appearances {
+            let view = try makeView(appearance: name)
+            let palette = FlowPalette.resolved(for: view.effectiveAppearance)
+
+            let added = try node("added", in: view)
+            XCTAssertEqual(added.badgeTexts, ["+"], "\(name)")
+            XCTAssertNil(added.outlineLayer.lineDashPattern)
+            XCTAssertTrue(added.ringLayer.isHidden)
+            XCTAssertTrue(added.halfFillLayer.isHidden)
+
+            let removed = try node("removed", in: view)
+            XCTAssertEqual(removed.badgeTexts, ["\u{2212}"], "\(name)")
+            XCTAssertEqual(removed.outlineLayer.lineDashPattern, FlowNodeView.dashedPattern)
+
+            let modified = try node("modified", in: view)
+            XCTAssertFalse(modified.halfFillLayer.isHidden, "\(name)")
+            assertColor(modified.halfFillLayer.fillColor, palette.halfFill(for: .modified), "\(name)")
+            XCTAssertEqual(modified.badgeTexts, [])
+
+            let affected = try node("affected", in: view)
+            XCTAssertFalse(affected.ringLayer.isHidden, "\(name)")
+            assertColor(affected.ringLayer.strokeColor, palette.stroke(for: .affected), "\(name)")
+
+            let retained = try node("retained", in: view)
+            XCTAssertEqual(retained.badgeTexts, [])
+            XCTAssertTrue(retained.ringLayer.isHidden)
+            XCTAssertTrue(retained.halfFillLayer.isHidden)
+            XCTAssertNil(retained.outlineLayer.lineDashPattern)
+
+            for state in DeltaState.allCases {
+                let nodeView = try node(state.rawValue, in: view)
+                assertColor(
+                    nodeView.fillLayer.fillColor,
+                    palette.fill(for: state, kind: .basicBlock),
+                    "\(name) \(state)"
+                )
+                assertColor(nodeView.outlineLayer.strokeColor, palette.stroke(for: state), "\(name) \(state)")
+                assertColor(nodeView.labelLayer.foregroundColor, palette.label, "\(name) \(state)")
+            }
+        }
+    }
+
+    func testLowConfidenceCoverageAndSummaryCuesAreDrawn() throws {
+        for name in appearances {
+            let view = try makeView(appearance: name)
+            let palette = FlowPalette.resolved(for: view.effectiveAppearance)
+
+            let guess = try node("guess", in: view)
+            XCTAssertEqual(guess.outlineLayer.lineDashPattern, FlowNodeView.dottedPattern, "\(name)")
+
+            let untested = try node("untested", in: view)
+            XCTAssertEqual(untested.badgeTexts, ["+", "untested"], "\(name)")
+            assertColor(untested.badgeLayers.last?.backgroundColor, palette.badgeFill(.untested), "\(name)")
+
+            let summary = try node("summary", in: view)
+            XCTAssertFalse(summary.stackLayer.isHidden, "\(name)")
+            XCTAssertEqual(summary.stackLayer.sublayers?.count, 2)
+            XCTAssertEqual(summary.badgeTexts, ["7 nodes"])
+            XCTAssertTrue(try node("retained", in: view).stackLayer.isHidden)
+        }
+    }
+
+    func testSelectionAddsARingWithoutReplacingTheCue() throws {
+        let view = try makeView(appearance: .aqua)
+        let removed = try node("removed", in: view)
+        let stroke = removed.outlineLayer.strokeColor
+        let fill = removed.fillLayer.fillColor
+        XCTAssertTrue(removed.selectionLayer.isHidden)
+
+        view.selectNode(withStableID: "removed")
+
+        XCTAssertFalse(removed.selectionLayer.isHidden)
+        XCTAssertEqual(removed.outlineLayer.lineDashPattern, FlowNodeView.dashedPattern)
+        XCTAssertEqual(removed.outlineLayer.strokeColor, stroke)
+        XCTAssertEqual(removed.fillLayer.fillColor, fill)
+        XCTAssertEqual(removed.badgeTexts, ["\u{2212}"])
+        let rootSublayers = removed.layer?.sublayers ?? []
+        XCTAssertGreaterThan(
+            rootSublayers.firstIndex { $0 === removed.selectionLayer } ?? -1,
+            rootSublayers.firstIndex { $0 === removed.outlineLayer } ?? .max,
+            "The selection ring is drawn over the outline"
+        )
+
+        view.selectNode(withStableID: nil)
+        XCTAssertTrue(removed.selectionLayer.isHidden)
+    }
+
+    func testChangingAppearanceRecolorsNodesAndEdges() throws {
+        let view = try makeView(appearance: .aqua)
+        let added = try node("added", in: view)
+        assertColor(added.fillLayer.fillColor, FlowPalette.light.fill(for: .added, kind: .basicBlock), "light")
+        let lightEdges = view.edgeStrokeColors
+
+        view.appearance = NSAppearance(named: .darkAqua)
+
+        assertColor(added.fillLayer.fillColor, FlowPalette.dark.fill(for: .added, kind: .basicBlock), "dark")
+        assertColor(added.labelLayer.foregroundColor, FlowPalette.dark.label, "dark")
+        XCTAssertNotEqual(view.edgeStrokeColors, lightEdges)
+    }
+
+    func testLabelsAreVerticallyCentered() throws {
+        let view = try makeView(appearance: .aqua)
+        for id in ["added", "summary", "long"] {
+            let nodeView = try node(id, in: view)
+            XCTAssertEqual(nodeView.labelLayer.frame.midY, nodeView.bounds.midY, accuracy: 0.5, id)
+            XCTAssertLessThan(nodeView.labelLayer.frame.height, nodeView.bounds.height, id)
+        }
+        let long = try node("long", in: view)
+        XCTAssertEqual((long.labelLayer.string as? String)?.split(separator: "\n").count, 3)
+    }
+
+    func testAccessibilityLabelsLeadWithTheStateAndHelpNamesTheCues() throws {
+        let view = try makeView(appearance: .aqua)
+
+        let added = try node("added", in: view)
+        XCTAssertEqual(added.accessibilityLabel(), "Added. guard !items.isEmpty")
+        XCTAssertEqual(added.accessibilityHelp(), "Flow node state: added. Cues: plus badge.")
+
+        let guess = try node("guess", in: view)
+        XCTAssertEqual(guess.accessibilityLabel(), "Modified. if item.requiresTax")
+        XCTAssertEqual(
+            guess.accessibilityHelp(),
+            "Flow node state: modified. Cues: half fill, low-confidence pairing. Paired by syntax mapping, score 0.55."
+        )
+
+        let plain = FlowGraphView(frame: CGRect(x: 0, y: 0, width: 400, height: 400))
+        let graph = makeGraph(ids: ["entry", "work"])
+        plain.display(graph: graph, layout: DominatorAnchoredLayout().layout(graph: graph))
+        let work = try XCTUnwrap(plain.nodeView(withStableID: "work"))
+        XCTAssertEqual(work.accessibilityLabel(), "work label")
+        XCTAssertEqual(work.accessibilityHelp(), "Control-flow node")
+    }
+
+    func testJoinNodesAreDrawnAsCapsules() throws {
+        let view = try makeView(appearance: .aqua)
+        let join = try node("join", in: view)
+        let statement = try node("retained", in: view)
+
+        XCTAssertEqual(join.cornerRadius, join.bounds.height / 2)
+        XCTAssertEqual(statement.cornerRadius, FlowNodeView.cornerRadius)
+    }
+
+    /// Renders every cue in both appearances. Set `FLOWDELTA_M7_CUE_SCREENSHOT_DIR` to keep the images.
+    func testCueSheetRendersInBothAppearances() throws {
+        for name in appearances {
+            let view = try makeView(appearance: name)
+            let representation = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            view.cacheDisplay(in: view.bounds, to: representation)
+            XCTAssertGreaterThan(representation.pixelsWide, 0)
+            if let directory = ProcessInfo.processInfo.environment["FLOWDELTA_M7_CUE_SCREENSHOT_DIR"],
+               let data = representation.representation(using: .png, properties: [:])
+            {
+                let url = URL(fileURLWithPath: directory).appendingPathComponent("cues-\(name.rawValue).png")
+                try data.write(to: url, options: .atomic)
+            }
+        }
+    }
+
+    // MARK: Fixture
+
+    private func makeView(appearance: NSAppearance.Name) throws -> FlowGraphView {
+        let ids = DeltaState.allCases.map(\.rawValue) + ["guess", "untested", "summary", "long", "join"]
+        var graph = makeGraph(ids: ids)
+        graph = ControlFlowGraph(
+            entityID: graph.entityID,
+            nodes: graph.nodes.map { node in
+                switch node.id.rawValue {
+                case "added": relabel(node, "guard !items.isEmpty")
+                case "guess": relabel(node, "if item.requiresTax")
+                case "long": relabel(node, Array(repeating: "total += item.price", count: 12).joined(separator: " "))
+                case "join":
+                    FlowNode(
+                        id: node.id,
+                        kind: .basicBlock,
+                        label: "after for",
+                        sourceOrder: node.sourceOrder,
+                        synthesis: FlowNodeSynthesis(role: FlowNodeSynthesis.loopExit, ownerSyntaxID: node.id)
+                    )
+                default: node
+                }
+            },
+            edges: graph.edges,
+            entryID: graph.entryID,
+            exitID: graph.exitID,
+            errorExitID: graph.errorExitID
+        )
+        var decorations: [StableID: FlowNodeDecoration] = [:]
+        for state in DeltaState.allCases {
+            decorations[StableID(rawValue: state.rawValue)] = FlowNodeDecoration(state: state)
+        }
+        decorations[StableID(rawValue: "guess")] = FlowNodeDecoration(
+            state: .modified,
+            confidence: MatchConfidence(tier: .gumTree, score: 0.55)
+        )
+        decorations[StableID(rawValue: "untested")] = FlowNodeDecoration(state: .added, coverage: .uncovered)
+        decorations[StableID(rawValue: "summary")] = FlowNodeDecoration(state: .retained, summaryCount: 7)
+        decorations[StableID(rawValue: "join")] = FlowNodeDecoration(state: .retained)
+
+        let view = FlowGraphView(frame: CGRect(x: 0, y: 0, width: 600, height: 1600))
+        view.appearance = NSAppearance(named: appearance)
+        let layout = DominatorAnchoredLayout().layout(
+            graph: graph,
+            nodeSizes: FlowNodeMetrics.shared.sizes(for: graph)
+        )
+        view.display(graph: graph, layout: layout, decorations: decorations, edgeStates: [
+            graph.edges[0].id: .added
+        ])
+        view.layoutSubtreeIfNeeded()
+        return view
+    }
+
+    private func makeGraph(ids: [String]) -> ControlFlowGraph {
+        let stableIDs = ids.map(StableID.init(rawValue:))
+        let nodes = ids.enumerated().map { offset, id in
+            FlowNode(id: stableIDs[offset], kind: .basicBlock, label: "\(id) label", sourceOrder: offset)
+        }
+        let edges = zip(stableIDs, stableIDs.dropFirst()).map {
+            FlowEdge(source: $0.0, target: $0.1, kind: .fallthrough)
+        }
+        return ControlFlowGraph(
+            entityID: StableID(rawValue: "cues"),
+            nodes: nodes,
+            edges: edges,
+            entryID: stableIDs[0],
+            exitID: stableIDs[stableIDs.count - 1],
+            errorExitID: stableIDs[stableIDs.count - 1]
+        )
+    }
+
+    private func relabel(_ node: FlowNode, _ label: String) -> FlowNode {
+        FlowNode(id: node.id, kind: node.kind, label: label, sourceOrder: node.sourceOrder)
+    }
+
+    private func node(_ id: String, in view: FlowGraphView) throws -> FlowNodeView {
+        try XCTUnwrap(view.nodeView(withStableID: id), id)
+    }
+
+    private func assertColor(
+        _ color: CGColor?,
+        _ expected: NSColor,
+        _ message: String,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        let actual = color.flatMap { NSColor(cgColor: $0)?.usingColorSpace(.sRGB) }
+        let wanted = expected.usingColorSpace(.sRGB)
+        XCTAssertNotNil(actual, message, file: file, line: line)
+        for (left, right) in zip(
+            [actual?.redComponent, actual?.greenComponent, actual?.blueComponent],
+            [wanted?.redComponent, wanted?.greenComponent, wanted?.blueComponent]
+        ) {
+            XCTAssertEqual(left ?? -1, right ?? -2, accuracy: 0.002, message, file: file, line: line)
+        }
+    }
+}
