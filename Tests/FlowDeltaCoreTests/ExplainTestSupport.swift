@@ -1,8 +1,10 @@
 import FlowDeltaCore
 import XCTest
 
-/// Hand-built function deltas for explanation tests. A node is a name; its state decides which sides it is on
-/// (added: new only, removed: old only, otherwise both). Lines are 1-based here and 0-based in the models.
+/// Hand-built function deltas for explanation tests, shaped like the analyzer's: decisions and loops have
+/// header-only ranges, closing braces have no node, and qualified names spell out their parameters. A node is a
+/// name; its state decides which sides it is on (added: new only, removed: old only, otherwise both). Lines are
+/// 1-based here and 0-based in the models.
 enum ExplainFixture {
     static let path = "Sources/Cart.swift"
 
@@ -27,8 +29,9 @@ enum ExplainFixture {
         var confidence: MatchConfidence?
         var causes: [Cause] = []
         var synthesized = false
-        /// The column the node's new range starts at, for two nodes on one line.
+        /// The columns the node's ranges start and end at, for nodes beside one another on a line.
         var startColumn = 4
+        var endColumn = 40
     }
 
     struct Edge {
@@ -80,9 +83,10 @@ enum ExplainFixture {
     /// edges by their endpoints; an edge on one side only is added or removed.
     static func function(
         _ key: String = "shippingTotal",
-        qualifiedName: String = "Cart.shippingTotal(items:)",
+        qualifiedName: String = "Cart.shippingTotal(items: [Item])",
         name: String = "shippingTotal",
         path: String = ExplainFixture.path,
+        oldPath: String? = nil,
         lines: ClosedRange<Int>? = 1 ... 11,
         oldLines: ClosedRange<Int>? = nil,
         nodes: [Node],
@@ -95,15 +99,15 @@ enum ExplainFixture {
         let newGraph = graph("new", all.filter { $0.state != .removed }, edges: edges, key: key)
         let changeKind = kind ?? (nodes.allSatisfy { $0.state == .added } ? .added
             : nodes.allSatisfy { $0.state == .removed } ? .removed : .modified)
-        let entity = { (lines: ClosedRange<Int>) in
+        let entity = { (path: String, lines: ClosedRange<Int>) in
             Self.entity(key, qualifiedName: qualifiedName, name: name, path: path, lines: lines)
         }
         return FunctionFlowDelta(
             id: StableID(rawValue: "\(key).function"),
             entityChange: EntityChange(
                 kind: changeKind,
-                old: changeKind == .added ? nil : (oldLines ?? lines).map(entity),
-                new: changeKind == .removed ? nil : lines.map(entity),
+                old: changeKind == .added ? nil : (oldLines ?? lines).map { entity(oldPath ?? path, $0) },
+                new: changeKind == .removed ? nil : lines.map { entity(path, $0) },
                 confidence: changeKind == .modified ? MatchConfidence(tier: .exactName, score: 1) : nil
             ),
             editScript: nil,
@@ -127,7 +131,7 @@ enum ExplainFixture {
                     kind: node.kind,
                     label: (isOld ? node.oldLabel : nil) ?? node.label ?? node.name,
                     sourceRanges: (isOld ? node.oldLines ?? node.lines : node.lines).map {
-                        [range($0, startColumn: isOld ? 4 : node.startColumn)]
+                        [range($0, startColumn: node.startColumn, endColumn: node.endColumn)]
                     } ?? [],
                     sourceOrder: order,
                     synthesis: node.synthesized
@@ -191,17 +195,19 @@ enum ExplainFixture {
         }
     }
 
-    private static func entity(
+    /// A declaration of `kind` on the 1-based `lines` of `path`.
+    static func entity(
         _ key: String,
+        kind: EntityKind = .method,
         qualifiedName: String,
         name: String,
-        path: String,
+        path: String = ExplainFixture.path,
         lines: ClosedRange<Int>
     ) -> SourceEntity {
         let range = range(lines, startColumn: 0, endColumn: 1)
         return SourceEntity(
             id: StableID(rawValue: "\(key).entity"),
-            kind: .method,
+            kind: kind,
             name: name,
             qualifiedName: qualifiedName,
             path: path,
@@ -210,18 +216,21 @@ enum ExplainFixture {
         )
     }
 
-    /// `Cart.shippingTotal(items:)` in the new file, with the old lines in brackets:
+    /// `Cart.shippingTotal(items: [Item])` in the new file, with the old lines in brackets. Decisions cover only
+    /// their headers, and closing braces have no node:
     ///
-    ///      2  guard !items.isEmpty else { return 0 }   g, r0 (added)
+    ///      1  func shippingTotal(items: [Item]) -> Int {   [1]
+    ///      2  guard !items.isEmpty else { return 0 }   g (header), r0 (added)
     ///      3  var total = 0               [2]          t
-    ///      4  for item in items {         [3]          f, lines 4–8 [3–7]
-    ///      5      if item.isTaxable {     [4]          i (modified), lines 5–7 [4–6]
+    ///      4  for item in items {         [3]          f (header)
+    ///      5      if item.isTaxable {     [4]          i (header, modified)
     ///      6          total += item.tax   [5]          x (affected: control ← i)
-    ///      7      }
-    ///      8  }
+    ///      7      }                       [6]
+    ///      8  }                           [7]
     ///      9  let fee = total + 10        [8]          fee (affected: data `total` ← x)
     ///         print(fee)                  [9]          p (removed)
     ///     10  return fee                  [10]         ret (affected: data `fee` ← fee, control ← g)
+    ///     11  }                           [11]
     static var shippingTotal: FunctionFlowDelta {
         shippingTotal()
     }
@@ -236,18 +245,25 @@ enum ExplainFixture {
         }
         return function(
             nodes: [
-                Node(name: "g", state: .added, kind: .condition, label: "guard !items.isEmpty", lines: 2 ... 2),
+                Node(
+                    name: "g",
+                    state: .added,
+                    kind: .condition,
+                    label: "guard !items.isEmpty",
+                    lines: 2 ... 2,
+                    endColumn: 24
+                ),
                 Node(name: "r0", state: .added, label: "return 0", lines: 2 ... 2, startColumn: 32),
                 Node(name: "t", label: "var total = 0", lines: 3 ... 3, oldLines: 2 ... 2),
-                Node(name: "f", kind: .condition, label: "for item in items", lines: 4 ... 8, oldLines: 3 ... 7),
+                Node(name: "f", kind: .condition, label: "for item in items", lines: 4 ... 4, oldLines: 3 ... 3),
                 Node(
                     name: "i",
                     state: .modified,
                     kind: .condition,
                     label: "if item.isTaxable",
                     oldLabel: "if item.taxable",
-                    lines: 5 ... 7,
-                    oldLines: 4 ... 6,
+                    lines: 5 ... 5,
+                    oldLines: 4 ... 4,
                     noise: conditionNoise,
                     confidence: MatchConfidence(tier: .gumTree, score: 0.75)
                 ),
@@ -281,11 +297,11 @@ enum ExplainFixture {
         )
     }
 
-    /// `Cart.legacyDiscount(_:)`, removed, on old lines 13–15.
+    /// `Cart.legacyDiscount(_ total: Int)`, removed, on old lines 13–15.
     static var legacyDiscount: FunctionFlowDelta {
         function(
             "legacyDiscount",
-            qualifiedName: "Cart.legacyDiscount(_:)",
+            qualifiedName: "Cart.legacyDiscount(_ total: Int)",
             name: "legacyDiscount",
             lines: nil,
             oldLines: 13 ... 15,
@@ -297,19 +313,22 @@ enum ExplainFixture {
     static let newText = (1 ... 11).map { "line \($0)" }.joined(separator: "\n")
     static let oldText = (1 ... 16).map { "old line \($0)" }.joined(separator: "\n")
 
+    /// A report filing each function under its path, with `entities` as further entity changes of their files.
     static func report(
         _ functions: [FunctionFlowDelta] = [shippingTotal, legacyDiscount],
+        entities: [EntityChange] = [],
         concerns: [FlowConcern]? = nil
     ) -> RevisionFlowDeltaReport {
-        let byPath = Dictionary(grouping: functions, by: \.path)
-        let files = byPath.keys.sorted().map { path in
-            let deltas = byPath[path] ?? []
+        let entityPath = { (change: EntityChange) in (change.new ?? change.old)?.path ?? "" }
+        let paths = Set(functions.map(\.path) + entities.map(entityPath)).sorted()
+        let files = paths.map { path in
+            let deltas = functions.filter { $0.path == path }
             let revision = { (name: String, text: String) in
                 SourceSnapshot(path: path, revision: RevisionIdentity(name), language: .swift, text: text)
             }
             return FileFlowDelta(
                 comparison: FileComparison(old: revision("base", oldText), new: revision("head", newText)),
-                entityChanges: deltas.map(\.entityChange),
+                entityChanges: deltas.map(\.entityChange) + entities.filter { entityPath($0) == path },
                 functionDeltas: deltas
             )
         }

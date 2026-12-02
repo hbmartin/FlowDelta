@@ -341,6 +341,35 @@ final class ExplanationRendererTests: XCTestCase {
         """), text)
     }
 
+    func testJSONIsTheExplanationWithSortedKeys() throws {
+        let explanation = explanation(node: node)
+        let json = try ExplanationRenderer().json(explanation)
+
+        XCTAssertTrue(json.hasPrefix("{\n  \"base\" : {\n"), json)
+        XCTAssertTrue(json.hasSuffix("}\n"))
+        XCTAssertTrue(json.contains("\"path\" : \"Sources/Cart.swift\""), "Slashes are not escaped")
+        XCTAssertTrue(json.contains("""
+          "query" : {
+            "node" : {
+              "id" : "d.ret"
+            }
+          },
+          "schemaVersion" : 1,
+          "target" : {
+        """), json)
+        let decoded = try JSONDecoder().decode(FlowExplanation.self, from: Data(json.utf8))
+        XCTAssertEqual(decoded, explanation)
+        XCTAssertEqual(try ExplanationRenderer().json(decoded), json)
+    }
+}
+
+/// Labels stay on one line within their width, nothing in them can restyle or reorder the terminal, and a line
+/// read in the base says so.
+final class ExplanationRendererLabelTests: XCTestCase {
+    private func id(_ name: String) -> StableID {
+        StableID(rawValue: "d.\(name)")
+    }
+
     func testLabelsAreCutToOneLineAndEscaped() {
         let long = String(repeating: "veryLongName", count: 8)
         let tricky = FlowNodeExplanation(
@@ -369,7 +398,8 @@ final class ExplanationRendererTests: XCTestCase {
             function: function,
             node: tricky
         )
-        let label = "`log(\"\\u{1B}[31m\", veryLongNameveryLongNameveryLongNameveryLongNam…`"
+        // The escape counts toward the label's 60 columns: 18 before the names, 41 of them, and "…".
+        let label = "`log(\"\\u{1B}[31m\", veryLongNameveryLongNameveryLongNameveryL…`"
 
         let text = ExplanationRenderer().text(explanation)
         XCTAssertTrue(text.hasPrefix("Explanation of \(label) for a..b (show-all)\n"), text)
@@ -385,24 +415,139 @@ final class ExplanationRendererTests: XCTestCase {
         XCTAssertTrue(markdown.contains("  - **Causes:** none\n"), markdown)
     }
 
-    func testJSONIsTheExplanationWithSortedKeys() throws {
-        let explanation = explanation(node: node)
-        let json = try ExplanationRenderer().json(explanation)
+    /// A node explanation of `label` in a function added at the top of `a.swift`.
+    private func explanation(labelled label: String) -> FlowExplanation {
+        FlowExplanation(
+            base: RevisionIdentity("a"),
+            target: RevisionIdentity("b"),
+            query: .node(id: id("n")),
+            noise: .showAll,
+            function: FlowFunctionExplanation(
+                id: StableID(rawValue: "f"),
+                name: "f()",
+                path: "a.swift",
+                change: FlowExplainEntityChange(kind: .added, entityKind: .function, newPath: "a.swift"),
+                counts: FlowExplainStateCounts(added: 1, removed: 0, modified: 0, affected: 0, retained: 0)
+            ),
+            node: FlowNodeExplanation(
+                id: id("n"),
+                kind: .basicBlock,
+                label: label,
+                state: .added,
+                reportedState: .added,
+                forwardSlice: FlowExplainSlice(nodeCount: 1, changedNodes: []),
+                backwardSlice: FlowExplainSlice(nodeCount: 1, changedNodes: [])
+            )
+        )
+    }
 
-        XCTAssertTrue(json.hasPrefix("{\n  \"base\" : {\n"), json)
-        XCTAssertTrue(json.hasSuffix("}\n"))
-        XCTAssertTrue(json.contains("\"path\" : \"Sources/Cart.swift\""), "Slashes are not escaped")
-        XCTAssertTrue(json.contains("""
-          "query" : {
-            "node" : {
-              "id" : "d.ret"
-            }
-          },
-          "schemaVersion" : 1,
-          "target" : {
-        """), json)
-        let decoded = try JSONDecoder().decode(FlowExplanation.self, from: Data(json.utf8))
-        XCTAssertEqual(decoded, explanation)
-        XCTAssertEqual(try ExplanationRenderer().json(decoded), json)
+    func testALabelIsCutBetweenEscapesNotInsideOne() {
+        let bells = String(repeating: "\u{7}", count: 20)
+        let text = ExplanationRenderer().text(explanation(labelled: bells))
+        let label = "`" + String(repeating: "\\u{7}", count: 11) + "…`"
+        XCTAssertTrue(text.hasPrefix("Explanation of \(label) for a..b (show-all)\n"), text)
+    }
+
+    func testBidirectionalControlsAreEscaped() {
+        let controls = ["\u{202E}", "\u{2066}", "\u{200F}", "\u{061C}"]
+        let label = "a" + controls.joined() + "b"
+        let escaped = "`a\\u{202E}\\u{2066}\\u{200F}\\u{61C}b`"
+
+        let text = ExplanationRenderer().text(explanation(labelled: label))
+        let markdown = ExplanationRenderer().markdown(explanation(labelled: label))
+        XCTAssertTrue(text.contains("└─ Node: \(escaped) (added)\n"), text)
+        XCTAssertTrue(markdown.contains("- **Node:** \(escaped) (added)\n"), markdown)
+        for output in [text, markdown] {
+            XCTAssertFalse(output.unicodeScalars.contains { controls.joined().unicodeScalars.contains($0) })
+        }
+    }
+
+    func testALocationReadInTheBaseSaysSo() {
+        // `explain Sources/Old.swift:4` fell back to the base, where `price` was before it moved to Pricing.swift.
+        let price = FlowFunctionExplanation(
+            id: StableID(rawValue: "price"),
+            name: "price(_ value: Int)",
+            path: "Sources/Pricing.swift",
+            change: FlowExplainEntityChange(
+                kind: .moved,
+                entityKind: .function,
+                oldName: "price(_ value: Int)",
+                newName: "price(_ value: Int)",
+                oldPath: "Sources/Old.swift",
+                newPath: "Sources/Pricing.swift",
+                oldLine: 2,
+                newLine: 5
+            ),
+            counts: FlowExplainStateCounts(added: 0, removed: 0, modified: 1, affected: 0, retained: 1)
+        )
+        let doubled = FlowNodeExplanation(
+            id: id("double"),
+            kind: .basicBlock,
+            label: "let doubled = value * 3",
+            oldLabel: "let doubled = value * 2",
+            oldLine: 3,
+            newLine: 6,
+            state: .modified,
+            reportedState: .modified,
+            forwardSlice: FlowExplainSlice(nodeCount: 2, changedNodes: []),
+            backwardSlice: FlowExplainSlice(nodeCount: 1, changedNodes: [])
+        )
+        let explanation = FlowExplanation(
+            base: RevisionIdentity("base"),
+            target: RevisionIdentity("head"),
+            query: .location(path: "Sources/Old.swift", line: 4),
+            noise: .showAll,
+            function: price,
+            node: doubled,
+            side: .base
+        )
+
+        XCTAssertEqual(ExplanationRenderer().text(explanation), """
+        Explanation of `let doubled = value * 3` for base..head (show-all)
+        ├─ Location: Sources/Old.swift:4 in the base, as no target function covers the line
+        ├─ Function: price(_ value: Int) at Sources/Old.swift:3 in the base
+        │  ├─ Change: moved from Sources/Old.swift
+        │  ├─ Nodes: 1 modified, 1 retained
+        │  └─ Triggers: none
+        └─ Node: `let doubled = value * 3` (modified, base line 4)
+           ├─ Was: `let doubled = value * 2`
+           ├─ Noise: none
+           ├─ Causes: none
+           ├─ Affects: no nodes
+           ├─ Forward slice: 2 nodes, no changes
+           ├─ Backward slice: 1 node, no changes
+           └─ Walkthrough: no step
+
+        """)
+        let markdown = ExplanationRenderer().markdown(explanation)
+        XCTAssertTrue(markdown.contains("""
+        - **Location:** `Sources/Old.swift:4` in the base, as no target function covers the line
+        - **Function:** `price(_ value: Int)` at `Sources/Old.swift:3` in the base
+
+        """), markdown)
+
+        let asked = FlowExplanation(
+            base: RevisionIdentity("base"),
+            target: RevisionIdentity("head"),
+            query: .location(path: "Sources/Old.swift", line: 4, side: .base),
+            noise: .showAll,
+            function: price,
+            side: .base
+        )
+        XCTAssertTrue(ExplanationRenderer().text(asked).contains("├─ Location: Sources/Old.swift:4 in the base\n"))
+
+        let target = FlowExplanation(
+            base: RevisionIdentity("base"),
+            target: RevisionIdentity("head"),
+            query: .location(path: "Sources/Pricing.swift", line: 7),
+            noise: .showAll,
+            function: price,
+            node: doubled,
+            side: .target
+        )
+        let targetText = ExplanationRenderer().text(target)
+        XCTAssertTrue(targetText.contains("├─ Location: Sources/Pricing.swift:7 in the target\n"), targetText)
+        XCTAssertTrue(targetText.contains("├─ Function: price(_ value: Int) at Sources/Pricing.swift:6\n"), targetText)
+        XCTAssertTrue(targetText.contains("└─ Node: `let doubled = value * 3` (modified, line 7)\n"), targetText)
     }
 }

@@ -123,6 +123,27 @@ final class TextTableTests: XCTestCase {
         XCTAssertEqual(ExportFixture.strippingANSI(lines.joined()), table.lines().joined(), "Only SGR escapes remain")
     }
 
+    func testBidirectionalControlsAreEscapedSoTextCannotReorderTheLine() {
+        let controls: [Unicode.Scalar] = [
+            "\u{061C}", "\u{200E}", "\u{200F}", "\u{202A}", "\u{202B}", "\u{202C}", "\u{202D}", "\u{202E}",
+            "\u{2066}", "\u{2067}", "\u{2068}", "\u{2069}"
+        ]
+        for control in controls {
+            let text = "admin" + String(Character(control)) + "txt.exe"
+            let hex = String(control.value, radix: 16, uppercase: true)
+            XCTAssertEqual(TextTable.escapingControlCharacters(text), "admin\\u{\(hex)}txt.exe", hex)
+        }
+        let table = TextTable(header: ["NAME"], sections: [TextTable.Section(rows: [["a\u{202E}b"]])])
+        XCTAssertEqual(table.lines(), ["NAME      ", "----------", #"a\u{202E}b"#], "Escapes are measured as written")
+
+        let kept = "e\u{301} \u{200D}\u{1F469} \u{2067}"
+        XCTAssertEqual(
+            TextTable.escapingControlCharacters(kept),
+            "e\u{301} \u{200D}\u{1F469} \\u{2067}",
+            "Other format characters, such as the zero-width joiner, are kept"
+        )
+    }
+
     func testMaximumWidthTruncatesWideTextWithoutSplittingClusters() {
         let table = TextTable(
             header: ["NAME", "PATH"],
