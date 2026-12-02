@@ -73,6 +73,19 @@ final class LocalRenameTests: XCTestCase {
         }
     }
 
+    /// Two edges between the same statements pair by their renamed symbols, not by their old ones.
+    func testDataEdgesBetweenTheSameStatementsPairThroughTheRenames() throws {
+        let old = "package run\n\nfunc run() int {\n\ta, b := f()\n\treturn g(a, b)\n}\n"
+        let new = "package run\n\nfunc run() int {\n\ty, x := f()\n\treturn g(y, x)\n}\n"
+        let function = try analyze(old, new, .go)
+        XCTAssertEqual(renames(in: function), ["a": "y", "b": "x"])
+        let edges = try XCTUnwrap(function.dataFlow).edges
+        XCTAssertEqual(
+            edges.map { "\($0.state) \($0.old?.symbol ?? "-") \($0.new?.symbol ?? "-")" }.sorted(),
+            ["retained a y", "retained b x"]
+        )
+    }
+
     func testLoopAndBlockLocalsRenameToo() throws {
         let old = "package run\n\nfunc Total(items []Item) int {\n\tn := 0\n\tfor _, it := range items {\n"
             + "\t\tn += it.Price\n\t}\n\treturn n\n}\n"

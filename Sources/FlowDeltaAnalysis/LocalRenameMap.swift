@@ -56,13 +56,18 @@ struct LocalRenameMap: Hashable, Sendable {
 
     /// Whether `newName` is what `oldName` is called in the new body. Names compare as the language compares them.
     func maps(_ oldName: String, to newName: String) -> Bool {
-        renamed(oldName) == RewriteGrammar.nameKey(newName, language: language)
+        renamed(oldName) == key(newName)
     }
 
-    /// The name key of what `oldName` is called in the new body.
+    /// The key of what `oldName` is called in the new body.
     func renamed(_ oldName: String) -> String {
-        let oldKey = RewriteGrammar.nameKey(oldName, language: language)
+        let oldKey = key(oldName)
         return newNames[oldKey] ?? oldKey
+    }
+
+    /// The key `name` compares by, as its language compares identifiers.
+    func key(_ name: String) -> String {
+        RewriteGrammar.nameKey(name, language: language)
     }
 }
 

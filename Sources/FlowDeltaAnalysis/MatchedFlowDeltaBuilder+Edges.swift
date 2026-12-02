@@ -39,8 +39,8 @@ extension MatchedFlowDeltaBuilder {
     }
 
     /// Pairs each old data edge with a new edge between the nodes its definition and use paired with. Edges that
-    /// also keep their symbol pair first; see `EdgePairing` for the order. A paired edge is retained when its old
-    /// symbol is renamed to its new one, as a consistently renamed local is.
+    /// also keep their symbol, read through `renames`, pair first; see `EdgePairing` for the order. A paired edge is
+    /// retained when its old symbol is renamed to its new one, as a consistently renamed local is.
     func buildDataEdgeDeltas(
         pairs: [NodePair],
         oldGraph: DataFlowGraph?,
@@ -56,7 +56,8 @@ extension MatchedFlowDeltaBuilder {
                 return EdgeEnds(source: definition, target: use, kind: "")
             },
             newKey: { EdgeEnds(source: $0.definition, target: $0.use, kind: "") },
-            detail: \.symbol,
+            oldDetail: { renames.renamed($0.symbol) },
+            newDetail: { renames.key($0.symbol) },
             id: \.id
         )
         var result = pairing.pairs.map { old, new in
@@ -96,6 +97,7 @@ struct EdgeEnds: Hashable {
 /// with, and its kind. Old edges are visited in order of their detail (a label or symbol, nil first) and then ID,
 /// and each takes the first free candidate in the same order. A first pass takes only candidates with an equal
 /// detail, so an edge that kept its label is never displaced by one that changed it; a second pass pairs the rest.
+/// An old edge's detail can be read as the new graph would spell it, so that a renamed symbol still counts as kept.
 enum EdgePairing {
     struct Result<Edge> {
         var pairs: [(old: Edge, new: Edge)] = []
@@ -111,17 +113,30 @@ enum EdgePairing {
         detail: (Edge) -> String?,
         id: (Edge) -> StableID
     ) -> Result<Edge> {
-        func precedes(_ lhs: Edge, _ rhs: Edge) -> Bool {
-            let left = (detail(lhs) == nil ? 0 : 1, detail(lhs) ?? "", id(lhs))
-            let right = (detail(rhs) == nil ? 0 : 1, detail(rhs) ?? "", id(rhs))
-            return left < right
+        pair(old: old, new: new, oldKey: oldKey, newKey: newKey, oldDetail: detail, newDetail: detail, id: id)
+    }
+
+    static func pair<Edge, Key: Hashable>(
+        old: [Edge],
+        new: [Edge],
+        oldKey: (Edge) -> Key?,
+        newKey: (Edge) -> Key,
+        oldDetail: (Edge) -> String?,
+        newDetail: (Edge) -> String?,
+        id: (Edge) -> StableID
+    ) -> Result<Edge> {
+        func order(_ edges: [Edge], _ details: [String?]) -> [Int] {
+            let ranks = edges.indices.map { (details[$0] == nil ? 0 : 1, details[$0] ?? "", id(edges[$0])) }
+            return edges.indices.sorted { ranks[$0] < ranks[$1] }
         }
-        let newOrder = new.indices.sorted { precedes(new[$0], new[$1]) }
+        let newDetails = new.map(newDetail)
+        let oldDetails = old.map(oldDetail)
+        let newOrder = order(new, newDetails)
         var candidates: [Key: [Int]] = [:]
         for index in newOrder {
             candidates[newKey(new[index]), default: []].append(index)
         }
-        let oldOrder = old.indices.sorted { precedes(old[$0], old[$1]) }
+        let oldOrder = order(old, oldDetails)
         let keys = old.map(oldKey)
         var taken = Array(repeating: false, count: new.count)
         var partner: [Int?] = Array(repeating: nil, count: old.count)
@@ -129,7 +144,7 @@ enum EdgePairing {
             for index in oldOrder where partner[index] == nil {
                 guard let key = keys[index], let list = candidates[key] else { continue }
                 let match = list.first { candidate in
-                    !taken[candidate] && (!keepsDetail || detail(new[candidate]) == detail(old[index]))
+                    !taken[candidate] && (!keepsDetail || newDetails[candidate] == oldDetails[index])
                 }
                 guard let match else { continue }
                 taken[match] = true
