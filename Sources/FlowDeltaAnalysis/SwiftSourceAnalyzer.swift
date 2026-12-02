@@ -60,6 +60,9 @@ public struct SourceAnalyzer: Sendable {
 
     /// Parses a snapshot, extracts its entities and builds flow graphs for every callable. A revision analysis
     /// builds graphs only for the callables that changed; this builds them all.
+    ///
+    /// A callable with more body syntax nodes than `limits.maximumSyntaxNodesPerEntity`, or a graph over a flow
+    /// limit, is skipped with a `.resourceLimit` warning.
     public func analyze(
         _ snapshot: SourceSnapshot,
         limits: AnalysisLimits = .default
@@ -70,6 +73,17 @@ public struct SourceAnalyzer: Sendable {
         var diagnostics = parsed.diagnostics
         for entity in parsed.entities where Self.buildsFlow(for: entity) {
             try Task.checkCancellation()
+            let size = Self.syntaxNodeCount(of: entity.body)
+            guard size <= limits.maximumSyntaxNodesPerEntity else {
+                diagnostics.append(AnalysisDiagnostic(
+                    severity: .warning,
+                    code: .resourceLimit,
+                    message: "Skipped flow graph for \(entity.qualifiedName): \(size) body syntax nodes exceed the limit of \(limits.maximumSyntaxNodesPerEntity).",
+                    path: entity.path,
+                    range: entity.range
+                ))
+                continue
+            }
             let flow = try flow(for: entity, language: snapshot.language, limits: limits)
             if let graph = flow.graph {
                 graphs[entity.id] = graph
@@ -104,6 +118,17 @@ public struct SourceAnalyzer: Sendable {
             ))
         }
         return SourceFileAnalysis(tree: tree, entities: entities, graphs: [:], diagnostics: diagnostics)
+    }
+
+    /// The number of nodes in the subtree at `root`, counting `root`.
+    static func syntaxNodeCount(of root: SyntaxNode) -> Int {
+        var count = 0
+        var pending = [root]
+        while let node = pending.popLast() {
+            count += 1
+            pending.append(contentsOf: node.children)
+        }
+        return count
     }
 
     /// Whether `entity` gets flow graphs: a callable with a body rather than a bare signature.
