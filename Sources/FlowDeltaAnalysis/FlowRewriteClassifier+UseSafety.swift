@@ -5,8 +5,8 @@ import Foundation
 ///
 /// Moving the local's value into this place, or out of it, keeps behavior only when the value runs at the same moment
 /// and means the same there. The use must
-/// - only read the local: not assign, update, take the address of or pass `inout` the local, and, in Swift and Go,
-///   where a local holds a copy of a value, not store into or call a member of it;
+/// - only read the local: not assign, update, delete, take the address of or pass `inout` the local, and, in Swift
+///   and Go, where a local holds a copy of a value, not store into or call a member of it;
 /// - not be deferred or conditional: not in a closure or comprehension, the right of `&&`, `||` or `??`, a branch of
 ///   a conditional expression, a later Swift condition, an optional chain, or the argument of an `assert`,
 ///   `precondition` or other standard Swift function that takes an autoclosure;
@@ -207,8 +207,10 @@ extension RewriteGrammar {
         "assignment_statement", "short_var_declaration", "for_in_statement", "for_statement", "range_clause"
     ]
 
-    /// Kinds that increment or decrement their operand.
-    static let updateKinds: Set<String> = ["update_expression", "inc_statement", "dec_statement"]
+    /// Kinds that increment, decrement or delete their operand, as Python's `del t` unbinds `t`.
+    static let updateKinds: Set<String> = [
+        "update_expression", "inc_statement", "dec_statement", "delete_statement"
+    ]
 
     /// Conditional expressions, whose branches run only on some paths.
     static let conditionalKinds: Set<String> = ["ternary_expression", "conditional_expression"]

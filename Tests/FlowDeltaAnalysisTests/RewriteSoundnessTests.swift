@@ -57,6 +57,18 @@ final class RewriteSoundnessTests: XCTestCase {
                 "function run() {\n  let t = this.n;\n  t++;\n  return 0;\n}\n",
                 "function run() {\n  this.n++;\n  return 0;\n}\n",
                 "an update of the copy"
+            ),
+            RewritePair(
+                .javascript,
+                "function run() {\n  let t = this.n;\n  [t] = [1];\n  return 0;\n}\n",
+                "function run() {\n  [this.n] = [1];\n  return 0;\n}\n",
+                "a destructuring assignment to the copy"
+            ),
+            RewritePair(
+                .python,
+                "def run(self):\n    t = self.n\n    del t\n    return 0\n",
+                "def run(self):\n    del self.n\n    return 0\n",
+                "a deletion of the copy"
             )
         ])
         try assertRewrite(RewritePair(
