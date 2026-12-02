@@ -78,11 +78,14 @@ public struct UnifiedDiffParser: Sendable {
         guard let match = expression.firstMatch(in: line, range: range), match.range.location != NSNotFound else {
             throw UnifiedDiffParserError.malformedHunkHeader(line)
         }
-        let string = line as NSString
-        func integer(_ group: Int, default defaultValue: Int? = nil) -> Int? {
+        func text(_ group: Int) -> String? {
             let range = match.range(at: group)
-            guard range.location != NSNotFound else { return defaultValue }
-            return Int(string.substring(with: range))
+            guard range.location != NSNotFound else { return nil }
+            return line.utf16Substring(range.location ..< range.location + range.length)
+        }
+        func integer(_ group: Int, default defaultValue: Int? = nil) -> Int? {
+            guard let digits = text(group) else { return defaultValue }
+            return Int(digits)
         }
         guard let oldStart = integer(1),
               let oldCount = integer(2, default: 1),
@@ -91,8 +94,7 @@ public struct UnifiedDiffParser: Sendable {
         else {
             throw UnifiedDiffParserError.malformedHunkHeader(line)
         }
-        let contextRange = match.range(at: 5)
-        let context = contextRange.location == NSNotFound ? "" : string.substring(with: contextRange)
+        let context = text(5) ?? ""
         return (
             DiffLineSpan(start: oldStart, count: oldCount),
             DiffLineSpan(start: newStart, count: newCount),
