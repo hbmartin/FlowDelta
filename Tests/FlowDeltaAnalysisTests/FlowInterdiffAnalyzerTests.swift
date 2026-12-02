@@ -185,17 +185,43 @@ final class FlowInterdiffAnalyzerTests: XCTestCase {
     func testSavedJSONReportsGiveTheSameInterdiff() throws {
         let previous = try iteration(base: base1, target: head1, revisions: ("base1", "head1"))
         let current = try iteration(base: base1, target: head2, revisions: ("base1", "head2"))
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("FlowDeltaInterdiffJSON-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
 
-        let saved = try [previous, current].map { report in
-            try JSONDecoder().decode(RevisionFlowDeltaReport.self, from: encoder.encode(report))
+        // Save each report in the bare shape `--emit json` writes: the report's keys plus `schemaVersion`.
+        let saved = try [previous, current].enumerated().map { index, report in
+            var object = try XCTUnwrap(
+                JSONSerialization.jsonObject(with: JSONEncoder().encode(report)) as? [String: Any]
+            )
+            object["schemaVersion"] = 1
+            let file = directory.appendingPathComponent("iteration-\(index).json")
+            try JSONSerialization.data(withJSONObject: object).write(to: file)
+            return try JSONDecoder().decode(RevisionFlowDeltaReport.self, from: Data(contentsOf: file))
         }
         let fromJSON = try FlowInterdiffAnalyzer().interdiff(previous: saved[0], current: saved[1])
         let fromAnalysis = try FlowInterdiffAnalyzer().interdiff(previous: previous, current: current)
 
         XCTAssertEqual(fromJSON, fromAnalysis)
         XCTAssertEqual(fromJSON.rows.count, 3)
+    }
+
+    func testACancelledTaskStopsComparingPairs() async throws {
+        let previous = try iteration(base: base1, target: head1, revisions: ("base1", "head1"))
+        let current = try iteration(base: base1, target: head2, revisions: ("base1", "head2"))
+
+        let task = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try FlowInterdiffAnalyzer().interdiff(previous: previous, current: current)
+        }
+
+        do {
+            _ = try await task.value
+            XCTFail("Expected cancellation")
+        } catch {
+            XCTAssertTrue(error is CancellationError, "\(error)")
+        }
     }
 
     func testInterdiffIsDeterministicUnderShuffledReportContents() throws {
