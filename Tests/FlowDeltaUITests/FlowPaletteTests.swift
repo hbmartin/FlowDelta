@@ -179,13 +179,16 @@ final class FlowPaletteTests: XCTestCase {
     }
 
     private func srgb(_ color: NSColor, in name: NSAppearance.Name) -> [CGFloat] {
-        var components: [CGFloat] = []
-        NSAppearance(named: name)?.performAsCurrentDrawingAppearance {
-            let converted = NSColor(cgColor: color.cgColor)?.usingColorSpace(.sRGB)
-            components = [
-                converted?.redComponent ?? -1, converted?.greenComponent ?? -1, converted?.blueComponent ?? -1
-            ].map { ($0 * 1000).rounded() / 1000 }
+        guard let appearance = NSAppearance(named: name) else { return [] }
+        var converted: NSColor?
+        appearance.performAsCurrentDrawingAppearance {
+            converted = NSColor(cgColor: color.cgColor)?.usingColorSpace(.sRGB)
         }
-        return components
+        let components: [CGFloat] = [
+            converted?.redComponent ?? -1,
+            converted?.greenComponent ?? -1,
+            converted?.blueComponent ?? -1
+        ]
+        return components.map { ($0 * 1000).rounded() / 1000 }
     }
 }
