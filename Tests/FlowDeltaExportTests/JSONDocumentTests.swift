@@ -43,6 +43,32 @@ final class JSONDocumentTests: XCTestCase {
         XCTAssertEqual(try encode(document), json, "Round trip")
     }
 
+    func testJSONFromANewerSchemaIsRejectedInEitherShape() throws {
+        let bare = try exporter.json(makeReport())
+        let document = try exporter.render(
+            makeReport(),
+            format: .json,
+            options: FlowDeltaExportOptions(includeWalkthrough: true)
+        )
+        for json in [bare, document] {
+            let newer = json.replacingOccurrences(of: "\"schemaVersion\" : 1", with: "\"schemaVersion\" : 2")
+            XCTAssertNotEqual(newer, json)
+            XCTAssertThrowsError(try JSONDecoder().decode(
+                FlowDeltaJSONDocument.self,
+                from: Data(newer.utf8)
+            )) { error in
+                guard case let DecodingError.dataCorrupted(context) = error else {
+                    return XCTFail("\(error)")
+                }
+                XCTAssertEqual(
+                    context.debugDescription,
+                    "The JSON declares schemaVersion 2, but this FlowDelta reads up to schemaVersion 1."
+                )
+                XCTAssertEqual(context.codingPath.map(\.stringValue), ["schemaVersion"])
+            }
+        }
+    }
+
     func testJSONWrittenBeforeSchemaVersionsDecodesInEitherShape() throws {
         let report = makeReport()
         let encoder = JSONEncoder()
