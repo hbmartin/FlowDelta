@@ -214,7 +214,7 @@ extension FlowDeltaReviewView {
         walkthroughIndex = index
         let step = walkthroughSteps[index]
         if presentation != .delta {
-            modeControl.selectedSegment = FlowReviewPresentation.delta.rawValue
+            modeControl.selectedSegment = FlowReviewPresentation.delta.segmentIndex
         }
         if !step.matches(currentFunction),
            let row = rows.firstIndex(where: { step.matches($0.entity?.function) })

@@ -203,7 +203,7 @@ extension FlowDeltaReviewView {
         detailHeader.addSubview(legend)
 
         modeControl.translatesAutoresizingMaskIntoConstraints = false
-        modeControl.selectedSegment = 0
+        modeControl.selectedSegment = FlowReviewPresentation.delta.segmentIndex
         modeControl.segmentStyle = .texturedSquare
         modeControl.target = self
         modeControl.action = #selector(reviewModeChanged(_:))
@@ -217,7 +217,7 @@ extension FlowDeltaReviewView {
         detailHeader.addSubview(sliceButton)
 
         sliceDirectionControl.translatesAutoresizingMaskIntoConstraints = false
-        sliceDirectionControl.selectedSegment = 0
+        sliceDirectionControl.selectedSegment = FlowSliceDirection.forward.segmentIndex
         sliceDirectionControl.segmentStyle = .texturedSquare
         sliceDirectionControl.target = self
         sliceDirectionControl.action = #selector(sliceDirectionChanged(_:))

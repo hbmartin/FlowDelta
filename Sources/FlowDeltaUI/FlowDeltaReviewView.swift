@@ -22,14 +22,14 @@ public final class FlowDeltaReviewView: NSView, NSTableViewDataSource, NSTableVi
     let sourceView = FlowSourceView()
     let functionLabel = NSTextField(labelWithString: "Select a function")
     let modeControl = NSSegmentedControl(
-        labels: ["Delta", "Before / After", "Calls"],
+        labels: FlowReviewPresentation.segmentLabels,
         trackingMode: .selectOne,
         target: nil,
         action: nil
     )
     let sliceButton = NSButton(checkboxWithTitle: "Slice", target: nil, action: nil)
     let sliceDirectionControl = NSSegmentedControl(
-        labels: ["Forward", "Backward"],
+        labels: FlowSliceDirection.segmentLabels,
         trackingMode: .selectOne,
         target: nil,
         action: nil
@@ -144,8 +144,9 @@ public final class FlowDeltaReviewView: NSView, NSTableViewDataSource, NSTableVi
         graphView.emphasizedStableIDs
     }
 
+    /// The presentation's raw value. Prefer `presentation`.
     public var reviewMode: Int {
-        modeControl.selectedSegment
+        presentation.rawValue
     }
 
     public var comparisonGraphNodeCount: Int {
@@ -225,7 +226,7 @@ public final class FlowDeltaReviewView: NSView, NSTableViewDataSource, NSTableVi
 
     private func setSliceDirection(_ direction: FlowSliceDirection, enabled: Bool) {
         performHostChange {
-            sliceDirectionControl.selectedSegment = direction.rawValue
+            sliceDirectionControl.selectedSegment = direction.segmentIndex
             applySlice(enabled ? direction : nil)
         }
     }
@@ -302,7 +303,7 @@ public final class FlowDeltaReviewView: NSView, NSTableViewDataSource, NSTableVi
             ?? currentProjection.nodeDeltas.values.first { $0.old?.id == id || $0.new?.id == id }
         guard let nodeDelta else { return }
         let usesTarget = view === comparisonGraphView ||
-            (view === graphView && modeControl.selectedSegment != 1 && nodeDelta.new != nil)
+            (view === graphView && presentation != .beforeAfter && nodeDelta.new != nil)
         let snapshot = usesTarget ? currentFile.comparison.new : currentFile.comparison.old
         sourceView.display(snapshot, title: usesTarget ? "Target source" : "Base source")
         sourceView.highlight((usesTarget ? nodeDelta.new : nodeDelta.old)?.sourceRanges.first
