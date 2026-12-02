@@ -20,8 +20,12 @@ extension EntityMatcher.Run {
 
     /// Bodies shorter than this match across containers only by name, because many unrelated stubs share them.
     static let minimumSharedBodyTokens = 12
-    /// The weakest signature pair an ambiguous group may assign.
+    /// The weakest signature pair the tier accepts.
     static let signatureWeightFloor = 0.35
+    /// The body Dice a lone signature candidate needs when it shares a parameter label.
+    static let signatureBodyWithLabels = 0.2
+    /// The body Dice a lone signature candidate needs when it shares no parameter label.
+    static let signatureBodyAlone = 0.5
 
     // MARK: Exact names
 
@@ -67,11 +71,13 @@ extension EntityMatcher.Run {
                 let newIndex = group.new[0]
                 let body = old.bag(oldIndex).dice(new.bag(newIndex))
                 let labels = EntityMatcher.tokenDice(old.labels(oldIndex), new.labels(newIndex))
-                // A lone candidate needs some shared body or some shared label.
-                guard body >= 0.2 || labels > 0 else { continue }
-                record(old: oldIndex, new: newIndex, tier: .signature, score: Self.signatureScore(
-                    0.5 * body + 0.3 * labels + 0.2
-                ))
+                let weight = 0.5 * body + 0.3 * labels + 0.2
+                // Punctuation and keywords alone give unrelated bodies a Dice near 0.4, so a lone candidate needs
+                // a shared label as well, or most of its body.
+                guard labels > 0 && body >= Self.signatureBodyWithLabels || body >= Self.signatureBodyAlone,
+                      weight >= Self.signatureWeightFloor
+                else { continue }
+                record(old: oldIndex, new: newIndex, tier: .signature, score: Self.signatureScore(weight))
                 continue
             }
             let weights = group.old.enumerated().map { row, oldIndex in

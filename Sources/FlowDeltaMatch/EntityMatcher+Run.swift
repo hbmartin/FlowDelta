@@ -83,16 +83,46 @@ extension EntityMatcher {
             return groups.filter { !$0.new.isEmpty }
         }
 
-        /// The pairs of a maximum-weight assignment over weights in 0…1, where nil forbids a pair. A group too large
-        /// for an optimal assignment takes the heaviest pairs first.
+        /// Pairs a group by weights in 0…1, where nil forbids a pair, by row.
+        ///
+        /// Pairs whose members are each other's heaviest candidate are kept first, so a clearly best match is never
+        /// traded for two weaker ones with a higher sum. The rest solve a maximum-weight assignment, or, in a group
+        /// too large for one, take the heaviest pairs first.
         static func assign(_ weights: [[Double?]]) -> [(row: Int, column: Int)] {
             // Every allowed pair weighs at least 1, so even a zero weight beats leaving both unmatched.
             let scaled = weights.map { row in row.map { weight in weight.map { 1 + Int(($0 * 10000).rounded()) } } }
-            let columns = scaled.first?.count ?? 0
-            if scaled.count <= assignmentLimit, columns <= assignmentLimit {
-                return OptimalAssignment.maximumWeightPairs(scaled)
+            let mutual = mutualBestPairs(scaled)
+            let pairedRows = Set(mutual.map(\.row))
+            let pairedColumns = Set(mutual.map(\.column))
+            let rows = scaled.indices.filter { !pairedRows.contains($0) }
+            let columns = (0 ..< (scaled.first?.count ?? 0)).filter { !pairedColumns.contains($0) }
+            let remainder = rows.map { row in columns.map { scaled[row][$0] } }
+            let solved = rows.count <= assignmentLimit && columns.count <= assignmentLimit
+                ? OptimalAssignment.maximumWeightPairs(remainder)
+                : greedyPairs(remainder)
+            let rest = solved.map { (row: rows[$0.row], column: columns[$0.column]) }
+            return (mutual + rest).sorted { $0.row < $1.row }
+        }
+
+        /// The pairs whose row and column each weigh the other heaviest, the lower index winning a tie.
+        static func mutualBestPairs(_ weights: [[Int?]]) -> [(row: Int, column: Int)] {
+            let columnCount = weights.first?.count ?? 0
+            let bestRows = (0 ..< columnCount).map { column in heaviest(weights.map { $0[column] }) }
+            return weights.indices.compactMap { row in
+                guard let column = heaviest(weights[row]), bestRows[column] == row else { return nil }
+                return (row, column)
             }
-            return greedyPairs(scaled)
+        }
+
+        /// The index of the largest weight, the first one on a tie; nil when every weight is nil.
+        private static func heaviest(_ weights: [Int?]) -> Int? {
+            var best: (index: Int, weight: Int)?
+            for (index, weight) in weights.enumerated() {
+                if let weight, weight > best?.weight ?? Int.min {
+                    best = (index, weight)
+                }
+            }
+            return best?.index
         }
 
         /// Heaviest first, then by row and column, skipping pairs whose row or column is taken.
