@@ -66,21 +66,34 @@ public struct DefUseBuilder: Sendable {
                 }
             }
         }
+        var kills = KillRecorder(scopes: scopes, parameters: parameterState.keys, language: language)
         for node in orderedNodes where node.hasDataFacts {
-            recordUses(
-                factsByNode[node.id, default: .empty].uses,
-                at: node.id,
-                from: incomingByNode[node.id, default: [:]]
-            )
+            kills.declare(factsByNode[node.id, default: .empty], at: node.id)
+        }
+        for edge in graph.edges {
+            for transfer in edgeEffects[edge.id]?.transfers ?? [] {
+                kills.declare(transfer.facts, at: transfer.origin)
+            }
+        }
+        for node in orderedNodes where node.hasDataFacts {
+            let facts = factsByNode[node.id, default: .empty]
+            let incoming = incomingByNode[node.id, default: [:]]
+            recordUses(facts.uses, at: node.id, from: incoming)
+            kills.record(facts, at: node.id, from: incoming)
         }
         for edge in graph.edges {
             if let effect = edgeEffects[edge.id] {
                 _ = applying(effect, to: outgoingByNode[edge.source, default: [:]], scopes: scopes) { transfer, state in
                     recordUses(transfer.facts.uses, at: transfer.origin, from: state)
+                    kills.record(transfer.facts, at: transfer.origin, from: state)
                 }
             }
         }
-        let result = DataFlowGraph(entityID: entity.id, edges: Array(edges))
+        let result = DataFlowGraph(
+            entityID: entity.id,
+            edges: Array(edges),
+            kills: kills.sortedKills(nodeCount: graph.nodes.count)
+        )
         Self.logger.debug(
             "Built \(language.displayName, privacy: .public) def-use graph for \(entity.qualifiedName, privacy: .public): \(result.edges.count) edges"
         )
@@ -124,9 +137,7 @@ public struct DefUseBuilder: Sendable {
     ) -> DefinitionState {
         var outgoing = incoming
         for name in facts.definitions.union(facts.possibleDefinitions) {
-            let key = facts.declarations.contains(name)
-                ? BindingKey(name: name, scope: scopes.declaringScope(of: origin))
-                : scopes.innermost(name, in: incoming) ?? BindingKey(name: name, scope: scopes.function)
+            let key = scopes.key(for: name, definedBy: facts, at: origin, in: incoming)
             if facts.definitions.contains(name) {
                 outgoing[key] = [origin]
             } else {
