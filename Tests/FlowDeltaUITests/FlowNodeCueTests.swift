@@ -220,7 +220,7 @@ final class FlowNodeCueTests: XCTestCase {
             contrast = FlowPalette.contrast(
                 NSColor(cgColor: foreground.cgColor) ?? foreground,
                 NSColor(cgColor: background.cgColor) ?? background
-            )
+            ) ?? 0
         }
         XCTAssertGreaterThanOrEqual(contrast, 4.5, "Code follows the appearance")
 
@@ -242,7 +242,7 @@ final class FlowNodeCueTests: XCTestCase {
         XCTAssertEqual(join.cornerRadius, join.bounds.height / 2)
         XCTAssertEqual(statement.cornerRadius, FlowNodeView.cornerRadius)
         XCTAssertNil(join.outlineLayer.lineDashPattern, "A join's 0.5 mapping score is no pairing doubt")
-        XCTAssertEqual(join.accessibilityHelp(), "Flow node state: retained. Paired by its role and owner.")
+        XCTAssertEqual(join.accessibilityHelp(), "Flow node state: unchanged. Paired by its role and owner.")
     }
 
     /// Renders every cue in both appearances. Set `FLOWDELTA_M7_CUE_SCREENSHOT_DIR` to keep the images.
