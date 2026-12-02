@@ -3,18 +3,25 @@ import FlowDeltaParse
 import Foundation
 
 public struct FlowDeltaAnalyzer: Sendable {
-    private let groupConcerns: @Sendable (RevisionFlowDeltaReport) throws -> [FlowConcern]
+    private let stages: AnalysisStages
 
     public init() {
-        self.init(groupConcerns: { try HeuristicConcernGrouper().regroupedConcerns(for: $0) })
+        self.init(stages: AnalysisStages())
     }
 
     init(groupConcerns: @escaping @Sendable (RevisionFlowDeltaReport) throws -> [FlowConcern]) {
-        self.groupConcerns = groupConcerns
+        self.init(stages: AnalysisStages(groupConcerns: groupConcerns))
+    }
+
+    init(stages: AnalysisStages) {
+        self.stages = stages
     }
 
     /// Analyzes every file in `comparison`. When the calling task is cancelled, analysis stops at the next file,
     /// entity or function and throws `CancellationError`.
+    ///
+    /// A pair of old and new paths that the comparison lists more than once is analyzed once, and its file delta
+    /// warns about the repeats.
     public func analyze(
         _ comparison: RevisionComparison,
         limits: AnalysisLimits = .default
@@ -34,15 +41,16 @@ public struct FlowDeltaAnalyzer: Sendable {
     ) throws -> RevisionFlowDeltaReport {
         let pipeline = pipeline(for: comparison, limits: limits, swiftExtensionScopes: swiftExtensionScopes)
         var files: [ParsedFile] = []
-        for file in comparison.files {
+        for file in pipeline.distinctFiles(of: comparison) {
             try Task.checkCancellation()
             try files.append(ParsedFile(
-                comparison: file,
-                old: pipeline.parse(file.old),
-                new: pipeline.parse(file.new)
+                comparison: file.comparison,
+                old: pipeline.parse(file.comparison.old),
+                new: pipeline.parse(file.comparison.new),
+                ignoredRepeats: file.ignoredRepeats
             ))
         }
-        let revision = pipeline.triage(comparison, files: files)
+        let revision = try pipeline.triage(comparison, files: files)
         var flows: [ChangeFlow] = []
         for request in revision.flowRequests {
             try flows.append(pipeline.flow(for: request, in: revision))
@@ -64,7 +72,7 @@ public struct FlowDeltaAnalyzer: Sendable {
             limits: limits,
             swiftExtensionScopes: swiftExtensionScopes
                 ?? SwiftExtensionScopeContext(targetRevision: comparison.target, bindings: []),
-            groupConcerns: groupConcerns
+            stages: stages
         )
     }
 
@@ -75,5 +83,21 @@ public struct FlowDeltaAnalyzer: Sendable {
             return .resourceLimit
         }
         return .internalInvariant
+    }
+}
+
+/// The work behind the stages that tests replace: grouping concerns, building one callable's flow graphs, and
+/// building the call graph.
+struct AnalysisStages: Sendable {
+    var groupConcerns: @Sendable (RevisionFlowDeltaReport) throws -> [FlowConcern] = {
+        try HeuristicConcernGrouper().regroupedConcerns(for: $0)
+    }
+
+    var buildFlow: @Sendable (SourceEntity, SourceLanguage, AnalysisLimits) throws -> EntityFlow = {
+        try SourceAnalyzer().flow(for: $0, language: $1, limits: $2)
+    }
+
+    var buildCallGraph: @Sendable ([EntityChange]) -> CallGraph = {
+        CallGraphBuilder().build(from: $0)
     }
 }

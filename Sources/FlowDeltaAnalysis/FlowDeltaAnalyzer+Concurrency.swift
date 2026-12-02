@@ -66,14 +66,20 @@ extension FlowDeltaAnalyzer {
         let pipeline = pipeline(for: comparison, limits: limits, swiftExtensionScopes: swiftExtensionScopes)
         let width = max(1, maximumConcurrency)
         try Task.checkCancellation()
-        emit(.started(fileCount: comparison.files.count))
+        let distinct = pipeline.distinctFiles(of: comparison)
+        emit(.started(fileCount: distinct.count))
 
-        let sides = comparison.files.flatMap { [$0.old, $0.new] }
+        let sides = distinct.flatMap { [$0.comparison.old, $0.comparison.new] }
         let parsed = try await orderedConcurrentMap(sides, maximumConcurrency: width) { try pipeline.parse($0) }
-        let files = comparison.files.enumerated().map { index, file in
-            ParsedFile(comparison: file, old: parsed[2 * index], new: parsed[2 * index + 1])
+        let files = distinct.enumerated().map { index, file in
+            ParsedFile(
+                comparison: file.comparison,
+                old: parsed[2 * index],
+                new: parsed[2 * index + 1],
+                ignoredRepeats: file.ignoredRepeats
+            )
         }
-        let revision = pipeline.triage(comparison, files: files)
+        let revision = try pipeline.triage(comparison, files: files)
         for (file, changes) in zip(revision.files, revision.fileChanges) {
             emit(.fileTriaged(path: file.comparison.path, changes: changes))
         }
@@ -89,7 +95,7 @@ extension FlowDeltaAnalyzer {
             },
             transform: { try pipeline.flow(for: $0, in: revision) }
         )
-        let graph = await callGraph
+        let graph = try await callGraph
         emit(.callGraph(graph))
 
         let report = try pipeline.report(
