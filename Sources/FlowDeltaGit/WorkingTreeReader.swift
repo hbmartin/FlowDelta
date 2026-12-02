@@ -22,10 +22,15 @@ struct WorkingTreeReader: Sendable {
         let url = rootURL.appendingPathComponent(path, isDirectory: false)
         let data: Data
         do {
-            let values = try url.resourceValues(forKeys: [.isSymbolicLinkKey, .fileSizeKey])
+            let values = try url.resourceValues(forKeys: [.isSymbolicLinkKey, .isRegularFileKey, .fileSizeKey])
             if values.isSymbolicLink == true {
                 data = try Data(FileManager.default.destinationOfSymbolicLink(atPath: url.path).utf8)
             } else {
+                guard values.isRegularFile == true else {
+                    throw GitRevisionProviderError.workingTreeFileUnreadable(
+                        path: path, reason: "Expected a regular file or symbolic link."
+                    )
+                }
                 try Self.checkSize(values.fileSize ?? 0, path: path, limit: limit)
                 data = try Data(contentsOf: url)
             }
