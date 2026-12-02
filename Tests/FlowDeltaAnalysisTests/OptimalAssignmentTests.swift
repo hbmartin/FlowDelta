@@ -21,6 +21,8 @@ final class OptimalAssignmentTests: XCTestCase {
         XCTAssertEqual(OptimalAssignment.minimumCostAssignment([[7, 1, 9, 3], [2, 8, 4, 6]]), [1, 0])
         XCTAssertEqual(OptimalAssignment.minimumCostAssignment([[7, 2], [1, 8], [9, 4], [3, 6]]), [1, 0, nil, nil])
         XCTAssertEqual(OptimalAssignment.minimumCostAssignment([[-5, 0], [0, -5]]), [0, 1])
+        // Costs too large to scale for the tie-break still solve exactly.
+        XCTAssertEqual(OptimalAssignment.minimumCostAssignment([[Int.max / 8, 0], [0, Int.max / 8]]), [1, 0])
         XCTAssertEqual(OptimalAssignment.minimumCostAssignment([]), [])
         XCTAssertEqual(OptimalAssignment.minimumCostAssignment([[], []]), [nil, nil])
 
