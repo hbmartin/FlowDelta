@@ -3,7 +3,15 @@ import Foundation
 /// A JSON value of any shape, so a document can carry JSON whose Swift type this module does not know, such as an
 /// export appendix (``FlowDeltaExportAppendix``).
 ///
-/// Decoding reads a whole number that fits in `Int` as ``integer(_:)`` and any other number as ``number(_:)``.
+/// Numbers follow their value, not their literal. JSON has one number type and `Decoder` does not expose the text
+/// of a number, so decoding reads any number that is whole and fits in `Int` as ``integer(_:)``, however it is
+/// written (`1`, `1.0` and `1e0` alike), and every other number as ``number(_:)``. Two limits follow, on every
+/// platform:
+///
+/// - A whole ``number(_:)`` comes back as ``integer(_:)`` with the same value; `JSONEncoder` writes `2.0` as `2`.
+/// - A number beyond `Int`, such as a `UInt64` above `Int.max`, is a `Double` and keeps only 53 significant bits.
+///   Write such values as strings when every digit matters.
+///
 /// Objects are dictionaries, so write them with `JSONEncoder.OutputFormatting.sortedKeys` for output that does not
 /// depend on hashing.
 public enum FlowDeltaJSONValue: Codable, Hashable, Sendable {
