@@ -46,7 +46,8 @@ public struct MatchedFlowDeltaBuilder: Sendable {
         let dataEdgeDeltas = buildDataEdgeDeltas(
             pairs: pairs,
             oldGraph: oldDataGraph,
-            newGraph: newDataGraph
+            newGraph: newDataGraph,
+            renames: rewrites.renames
         )
         nodeDeltas = applyingDataCausality(dataEdgeDeltas, to: nodeDeltas)
         let dataFlow: FunctionDataFlowDelta? = if oldDataGraph != nil || newDataGraph != nil {
