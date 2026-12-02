@@ -3,8 +3,10 @@ import FlowDeltaMatch
 import Foundation
 
 extension NodePairing {
-    /// The largest number of competing old or new nodes paired by optimal assignment; larger groups pair greedily.
+    /// The largest number of competing old or new classes paired by optimal assignment; larger groups pair greedily.
     static let assignmentLimit = 64
+    /// The largest source-order distance the tie-break tells apart.
+    private static let distanceCap = 1 << 20
 
     /// Step 1: the entry, exit and error exit pair with their counterparts.
     mutating func pairTerminals() {
@@ -21,45 +23,49 @@ extension NodePairing {
         }
     }
 
-    /// Step 3: nodes pair when the syntax mapping links them. Each group of nodes that compete for one another
-    /// pairs so that the pairs share the most root links in total, then the most mapped syntax; equal totals
-    /// prefer pairs closest in source order, then the lower ID.
-    mutating func pairBySyntaxProjection(_ projection: SyntaxProjection) {
-        let links = projection.links.filter { link in
-            !isPaired(old: link.old) && !isPaired(new: link.new)
-                && Self.canPair(old.nodes[link.old], new.nodes[link.new])
+    /// Step 3: nodes pair when the syntax mapping links their root classes (`SyntaxProjection`). Each group of
+    /// classes that compete for one another pairs by `heaviestPairs`, and the nodes of two paired classes pair by
+    /// `pairMembers`. Classes left with unpaired nodes compete again until no linked pair of classes has an unpaired
+    /// node on both sides. Returns the links that step 4 counts as evidence.
+    mutating func pairBySyntaxProjection(_ projection: SyntaxProjection) -> ProjectionCandidates {
+        let considered = projection.links.filter { link in
+            isOpen(link, projection: projection)
+                && Self.canPair(
+                    old.nodes[projection.old.members[link.old][0]],
+                    new.nodes[projection.new.members[link.new][0]]
+                )
         }
-        // Old node i is element i and new node j is element old.nodes.count + j of one union-find forest.
-        var parent = Array(0 ..< old.nodes.count + new.nodes.count)
-        func root(_ element: Int) -> Int {
-            var element = element
-            while parent[element] != element {
-                parent[element] = parent[parent[element]]
-                element = parent[element]
+        var open = considered
+        while !open.isEmpty {
+            let pairs = Self.groups(open, oldClassCount: projection.old.members.count).flatMap { group in
+                heaviestPairs(group, projection: projection)
             }
-            return element
-        }
-        for link in links {
-            let (oldRoot, newRoot) = (root(link.old), root(old.nodes.count + link.new))
-            parent[max(oldRoot, newRoot)] = min(oldRoot, newRoot)
-        }
-        let components = Dictionary(grouping: links) { root($0.old) }
-        for (_, component) in components.sorted(by: { $0.key < $1.key }) {
-            for link in Self.heaviestPairs(component, projection: projection) {
-                let score = projection.scores[link] ?? 0.5
-                install(old: link.old, new: link.new, confidence: MatchConfidence(tier: .gumTree, score: score))
+            // Pairs of single nodes go first, so that copies can follow the exits they were made for.
+            let ordered = pairs.map { link in
+                let isSingle = openMembers(old: link.old, projection).count == 1
+                    && openMembers(new: link.new, projection).count == 1
+                return (rank: isSingle ? 0 : 1, link: link)
+            }.sorted { ($0.rank, $0.link) < ($1.rank, $1.link) }
+            for (_, link) in ordered {
+                pairMembers(
+                    old: openMembers(old: link.old, projection),
+                    new: openMembers(new: link.new, projection),
+                    confidence: MatchConfidence(tier: .gumTree, score: projection.scores[link] ?? 0.5)
+                )
             }
+            open = open.filter { isOpen($0, projection: projection) }
         }
+        return ProjectionCandidates(considered, old: projection.old, new: projection.new)
     }
 
-    /// Step 4: nodes with equal IDs pair, unless the syntax mapping links either to another node, or, for
-    /// synthesized nodes, maps either's owning statement to another statement.
-    mutating func pairByEqualIDs(_ projection: SyntaxProjection, syntaxMap: SyntaxMap) {
-        for (index, node) in old.nodes.enumerated() where !isPaired(old: index) {
-            guard let match = newIndexByID[node.id], !isPaired(new: match) else { continue }
+    /// Step 4: nodes with equal IDs pair, unless a link projection could act on joins either's class to another
+    /// class, or, for synthesized nodes, the syntax mapping maps either's owning statement to another statement.
+    mutating func pairByEqualIDs(_ candidates: ProjectionCandidates, syntaxMap: SyntaxMap) {
+        for (index, node) in old.nodes.enumerated() where !isTaken(old: index) {
+            guard let match = newIndexByID[node.id], !isTaken(new: match) else { continue }
             let candidate = new.nodes[match]
             guard Self.canPair(node, candidate),
-                  !projection.contradicts(old: index, new: match),
+                  !candidates.contradicts(old: index, new: match),
                   !syntaxMap.contradicts(old: node.synthesis?.ownerSyntaxID, new: candidate.synthesis?.ownerSyntaxID)
             else { continue }
             install(old: index, new: match, confidence: MatchConfidence(tier: .exactName, score: 1))
@@ -73,43 +79,140 @@ extension NodePairing {
             let kind: FlowNodeKind
             let label: String
         }
-        func groups(_ graph: ControlFlowGraph, isPaired: (Int) -> Bool) -> [Key: [Int]] {
+        func groups(_ graph: ControlFlowGraph, isTaken: (Int) -> Bool) -> [Key: [Int]] {
             var result: [Key: [Int]] = [:]
-            for (index, node) in graph.nodes.enumerated() where !isPaired(index) && node.synthesis == nil {
+            for (index, node) in graph.nodes.enumerated() where !isTaken(index) && node.synthesis == nil {
                 result[Key(kind: node.kind, label: node.label), default: []].append(index)
             }
             return result
         }
-        let oldGroups = groups(old) { isPaired(old: $0) }
-        let newGroups = groups(new) { isPaired(new: $0) }
+        let oldGroups = groups(old) { isTaken(old: $0) }
+        let newGroups = groups(new) { isTaken(new: $0) }
         for (key, members) in oldGroups.sorted(by: { $0.value[0] < $1.value[0] }) {
             guard members.count == 1, let matches = newGroups[key], matches.count == 1 else { continue }
             install(old: members[0], new: matches[0], confidence: MatchConfidence(tier: .fuzzyTokens, score: 0.8))
         }
     }
 
-    /// The pairs of one group of competing links with the most root links in total, then the most mapped syntax.
-    private static func heaviestPairs(
+    private func openMembers(old number: Int, _ projection: SyntaxProjection) -> [Int] {
+        projection.old.members[number].filter { !isTaken(old: $0) }
+    }
+
+    private func openMembers(new number: Int, _ projection: SyntaxProjection) -> [Int] {
+        projection.new.members[number].filter { !isTaken(new: $0) }
+    }
+
+    /// Whether both classes of a link still have an unpaired node.
+    private func isOpen(_ link: SyntaxProjection.Link, projection: SyntaxProjection) -> Bool {
+        projection.old.members[link.old].contains { !isTaken(old: $0) }
+            && projection.new.members[link.new].contains { !isTaken(new: $0) }
+    }
+
+    /// Splits links into groups that compete for the same classes, in the order of each group's lowest old class.
+    private static func groups(_ links: [SyntaxProjection.Link], oldClassCount: Int) -> [[SyntaxProjection.Link]] {
+        // Old class i is element i and new class j is element oldClassCount + j of one union-find forest.
+        var parent = Array(0 ... oldClassCount + (links.map(\.new).max() ?? 0))
+        func root(_ element: Int) -> Int {
+            var element = element
+            while parent[element] != element {
+                parent[element] = parent[parent[element]]
+                element = parent[element]
+            }
+            return element
+        }
+        for link in links {
+            let (oldRoot, newRoot) = (root(link.old), root(oldClassCount + link.new))
+            parent[max(oldRoot, newRoot)] = min(oldRoot, newRoot)
+        }
+        return Dictionary(grouping: links) { root($0.old) }.sorted { $0.key < $1.key }.map(\.value)
+    }
+
+    /// The class pairs of one group of competing links with the most root links in total, then the most mapped
+    /// syntax, then the most pairs of classes that share a node ID. Equal totals prefer pairs closer in source
+    /// order; a tie left after that goes to the lower IDs. Each class stands in for its first unpaired node.
+    private func heaviestPairs(
         _ links: [SyntaxProjection.Link],
         projection: SyntaxProjection
     ) -> [SyntaxProjection.Link] {
         guard links.count > 1 else { return links }
-        let rows = Set(links.map(\.old)).sorted()
-        let columns = Set(links.map(\.new)).sorted()
+        var oldOpen: [Int: [Int]] = [:]
+        var newOpen: [Int: [Int]] = [:]
+        for link in links {
+            oldOpen[link.old] = oldOpen[link.old] ?? openMembers(old: link.old, projection)
+            newOpen[link.new] = newOpen[link.new] ?? openMembers(new: link.new, projection)
+        }
+        func first(old number: Int) -> FlowNode {
+            old.nodes[oldOpen[number]?.first ?? projection.old.members[number][0]]
+        }
+        func first(new number: Int) -> FlowNode {
+            new.nodes[newOpen[number]?.first ?? projection.new.members[number][0]]
+        }
+        func distance(_ link: SyntaxProjection.Link) -> Int {
+            Self.distance(first(old: link.old).sourceOrder, first(new: link.new).sourceOrder)
+        }
+        func sharesID(_ link: SyntaxProjection.Link) -> Bool {
+            let ids = Set((newOpen[link.new] ?? []).map { new.nodes[$0].id })
+            return (oldOpen[link.old] ?? []).contains { ids.contains(old.nodes[$0].id) }
+        }
+        // Rows and columns in ID order, so that the assignment's own tie-break favors the lower IDs.
+        let rows = oldOpen.keys.sorted { first(old: $0).id < first(old: $1).id }
+        let columns = newOpen.keys.sorted { first(new: $0).id < first(new: $1).id }
         let allowed = Set(links)
+        let farthest = links.map(distance).max() ?? 0
         // One root link outweighs all the syntax the group's links share.
         let scale = 1 + links.reduce(0) { $0 + (projection.weights[$1] ?? 0) }
         let matrix = rows.map { row in
             columns.map { column -> Int? in
                 let link = SyntaxProjection.Link(old: row, new: column)
                 guard allowed.contains(link), let weight = projection.weights[link] else { return nil }
-                return (projection.rootLinks[link] ?? 0) * scale + weight
+                let syntax = (projection.rootLinks[link] ?? 0) * scale + weight
+                return (syntax * 2 + (sharesID(link) ? 1 : 0)) * (farthest + 1) + farthest - distance(link)
             }
         }
-        let solved = rows.count <= assignmentLimit && columns.count <= assignmentLimit
+        let solved = rows.count <= Self.assignmentLimit && columns.count <= Self.assignmentLimit
             ? OptimalAssignment.maximumWeightPairs(matrix)
-            : greedyPairs(matrix)
+            : Self.greedyPairs(matrix)
         return solved.map { SyntaxProjection.Link(old: rows[$0.row], new: columns[$0.column]) }
+    }
+
+    /// Pairs the unpaired nodes of two linked classes: nodes with equal IDs first, then copies whose predecessors
+    /// paired with each other, such as the copies of a `defer` body made for exits that paired, then the rest in
+    /// source order.
+    private mutating func pairMembers(old oldMembers: [Int], new newMembers: [Int], confidence: MatchConfidence) {
+        let newByID = Dictionary(newMembers.map { (new.nodes[$0].id, $0) }) { first, _ in first }
+        for oldIndex in oldMembers {
+            if let match = newByID[old.nodes[oldIndex].id] {
+                install(old: oldIndex, new: match, confidence: confidence)
+            }
+        }
+        var membersByPredecessor: [Int: [Int]] = [:]
+        for newIndex in newMembers where !isTaken(new: newIndex) {
+            for predecessor in newPredecessors[newIndex] {
+                membersByPredecessor[predecessor, default: []].append(newIndex)
+            }
+        }
+        var shared: [SyntaxProjection.Link: Int] = [:]
+        for oldIndex in oldMembers where !isTaken(old: oldIndex) {
+            for predecessor in oldPredecessors[oldIndex] {
+                guard let partner = newByOld[predecessor] else { continue }
+                for newIndex in membersByPredecessor[partner] ?? [] {
+                    shared[SyntaxProjection.Link(old: oldIndex, new: newIndex), default: 0] += 1
+                }
+            }
+        }
+        for (link, _) in shared.sorted(by: { ($1.value, $0.key) < ($0.value, $1.key) }) {
+            install(old: link.old, new: link.new, confidence: confidence)
+        }
+        let rest = zip(oldMembers.filter { !isTaken(old: $0) }, newMembers.filter { !isTaken(new: $0) })
+        for (oldIndex, newIndex) in Array(rest) {
+            install(old: oldIndex, new: newIndex, confidence: confidence)
+        }
+    }
+
+    /// How far apart two source orders are, capped so that no graph can overflow the weights built from it.
+    private static func distance(_ lhs: Int, _ rhs: Int) -> Int {
+        let (difference, overflow) = lhs.subtractingReportingOverflow(rhs)
+        return overflow ? distanceCap : Int(min(difference.magnitude, UInt(distanceCap)))
     }
 
     /// Pairs heaviest first, the lower row and then column winning a tie.

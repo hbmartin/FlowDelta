@@ -24,8 +24,8 @@ public struct MatchedFlowDeltaBuilder: Sendable {
         )
         var nodeDeltas = buildNodeDeltas(
             pairs: pairs,
-            oldGraph: oldGraph,
-            newGraph: newGraph,
+            oldGraph: oldGraph.map(Self.firstNodeOfEachID),
+            newGraph: newGraph.map(Self.firstNodeOfEachID),
             noise: noise
         )
         let edgeDeltas = buildEdgeDeltas(
@@ -67,6 +67,23 @@ public struct MatchedFlowDeltaBuilder: Sendable {
             "Built delta for \(delta.displayName, privacy: .public): \(delta.nodes.count) nodes, \(delta.edges.count) edges"
         )
         return delta
+    }
+
+    /// The graph with only the first node of each ID. Builders never repeat a node ID, but a graph decoded from a
+    /// report can, and a delta addresses its nodes by ID.
+    static func firstNodeOfEachID(_ graph: ControlFlowGraph) -> ControlFlowGraph {
+        var seen: Set<StableID> = []
+        let nodes = graph.nodes.filter { seen.insert($0.id).inserted }
+        guard nodes.count < graph.nodes.count else { return graph }
+        return ControlFlowGraph(
+            entityID: graph.entityID,
+            nodes: nodes,
+            edges: graph.edges,
+            entryID: graph.entryID,
+            exitID: graph.exitID,
+            errorExitID: graph.errorExitID,
+            regions: graph.regions
+        )
     }
 
     func classifications(

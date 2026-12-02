@@ -9,7 +9,7 @@ extension MatchedFlowDeltaBuilder {
         oldGraph: ControlFlowGraph?,
         newGraph: ControlFlowGraph?
     ) -> [FlowEdgeDelta] {
-        let oldToNew = Dictionary(uniqueKeysWithValues: pairs.map { ($0.old.id, $0.new.id) })
+        let oldToNew = Self.partners(pairs)
         let pairing = EdgePairing.pair(
             old: oldGraph?.edges ?? [],
             new: newGraph?.edges ?? [],
@@ -45,7 +45,7 @@ extension MatchedFlowDeltaBuilder {
         oldGraph: DataFlowGraph?,
         newGraph: DataFlowGraph?
     ) -> [DataFlowEdgeDelta] {
-        let oldToNew = Dictionary(uniqueKeysWithValues: pairs.map { ($0.old.id, $0.new.id) })
+        let oldToNew = Self.partners(pairs)
         let pairing = EdgePairing.pair(
             old: oldGraph?.edges ?? [],
             new: newGraph?.edges ?? [],
@@ -72,6 +72,12 @@ extension MatchedFlowDeltaBuilder {
             DataFlowEdgeDelta(id: deltaDataEdgeID(old: nil, new: $0.id), old: nil, new: $0, state: .added)
         }
         return result.sorted { $0.id < $1.id }
+    }
+
+    /// The new node ID each old node ID paired with. Pairs are one-to-one by ID; should a caller's pairs repeat an
+    /// old ID anyway, the first pair wins.
+    private static func partners(_ pairs: [NodePair]) -> [StableID: StableID] {
+        Dictionary(pairs.map { ($0.old.id, $0.new.id) }) { first, _ in first }
     }
 }
 
