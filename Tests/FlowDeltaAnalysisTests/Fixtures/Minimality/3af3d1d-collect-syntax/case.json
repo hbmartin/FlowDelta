@@ -1,0 +1,14 @@
+{
+  "id": "3af3d1d-collect-syntax",
+  "language": "swift",
+  "path": "Sources/FlowDeltaAnalysis/FlowNoiseClassifier.swift",
+  "summary": "collectSyntax gains parameters and a body rewrite but keeps its name and type: one modified entity matched by signature, not a removal plus an addition.",
+  "source": "3af3d1d",
+  "pending": [],
+  "entities": [
+    { "name": "FlowNoiseClassifier.collectSyntax", "change": "modified", "tier": "signature" },
+    { "name": "FlowNoiseClassifier.isOptionalSeparator", "change": "added" },
+    { "name": "FlowNoiseClassifier.singleIfArm", "change": "added" }
+  ],
+  "functions": []
+}

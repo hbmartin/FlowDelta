@@ -1,0 +1,30 @@
+{
+  "id": "go-cosmetic-inline-comment",
+  "language": "go",
+  "path": "internal/geometry/area.go",
+  "summary": "gofmt spacing plus a comment inside an expression: the statements' tokens are unchanged, so the change is formatting noise that hide-cosmetic shows as no change.",
+  "source": "synthetic",
+  "pending": [],
+  "entities": [
+    {
+      "name": "Area",
+      "change": "modified",
+      "tier": "exactName"
+    }
+  ],
+  "functions": [
+    {
+      "name": "Area",
+      "policy": "hide-cosmetic",
+      "nodes": {
+        "added": [],
+        "removed": [],
+        "modified": [],
+        "affected": []
+      },
+      "classifications": [],
+      "noiseLevel": "formatting",
+      "concern": "cosmetic"
+    }
+  ]
+}

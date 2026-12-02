@@ -1,0 +1,49 @@
+{
+  "id": "swift-behavior-guard-inserted",
+  "language": "swift",
+  "path": "Sources/Average.swift",
+  "summary": "Inserts a guard with an early return: the guard and its return are added, and every later statement now depends on the guard.",
+  "source": "synthetic",
+  "pending": [],
+  "entities": [
+    {
+      "name": "average",
+      "change": "modified",
+      "tier": "exactName"
+    }
+  ],
+  "functions": [
+    {
+      "name": "average",
+      "nodes": {
+        "added": [
+          "guard !values.isEmpty",
+          "return 0"
+        ],
+        "removed": [],
+        "modified": [],
+        "affected": [
+          {
+            "label": "let total = values.reduce(0, +)",
+            "basis": "control"
+          },
+          {
+            "label": "let count = Double(values.count)",
+            "basis": "control"
+          },
+          {
+            "label": "return total / count",
+            "basis": "control"
+          }
+        ]
+      },
+      "classifications": [
+        "branchAdded",
+        "earlyReturnAdded",
+        "guardInserted"
+      ],
+      "noiseLevel": null,
+      "concern": "behavioral"
+    }
+  ]
+}

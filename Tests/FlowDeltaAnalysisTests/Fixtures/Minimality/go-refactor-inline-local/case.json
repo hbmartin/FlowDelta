@@ -1,0 +1,36 @@
+{
+  "id": "go-refactor-inline-local",
+  "language": "go",
+  "path": "internal/pricing/pricing.go",
+  "summary": "Inlines a pure single-use local into the return: the removed declaration and the return are a rewrite, and nothing else changes.",
+  "source": "synthetic",
+  "pending": [
+    "A7"
+  ],
+  "entities": [
+    {
+      "name": "Discounted",
+      "change": "modified",
+      "tier": "exactName"
+    }
+  ],
+  "functions": [
+    {
+      "name": "Discounted",
+      "policy": "hide-cosmetic",
+      "nodes": {
+        "added": [],
+        "removed": [
+          "discount := price * rate"
+        ],
+        "modified": [
+          "return price - price*rate"
+        ],
+        "affected": []
+      },
+      "classifications": [],
+      "noiseLevel": "rewrite",
+      "concern": "refactoring"
+    }
+  ]
+}

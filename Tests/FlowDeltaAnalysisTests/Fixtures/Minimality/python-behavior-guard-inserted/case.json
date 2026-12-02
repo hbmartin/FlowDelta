@@ -1,0 +1,44 @@
+{
+  "id": "python-behavior-guard-inserted",
+  "language": "python",
+  "path": "app/stats.py",
+  "summary": "Inserts a guard clause that returns early: the if and its return are added, and every later statement now depends on it.",
+  "source": "synthetic",
+  "pending": [],
+  "entities": [
+    {
+      "name": "average",
+      "change": "modified",
+      "tier": "exactName"
+    }
+  ],
+  "functions": [
+    {
+      "name": "average",
+      "nodes": {
+        "added": [
+          "if not values",
+          "return 0.0"
+        ],
+        "removed": [],
+        "modified": [],
+        "affected": [
+          {
+            "label": "total = sum(values)",
+            "basis": "control"
+          },
+          {
+            "label": "return total / len(values)",
+            "basis": "control"
+          }
+        ]
+      },
+      "classifications": [
+        "branchAdded",
+        "earlyReturnAdded"
+      ],
+      "noiseLevel": null,
+      "concern": "behavioral"
+    }
+  ]
+}

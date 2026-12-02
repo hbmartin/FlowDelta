@@ -1,0 +1,29 @@
+{
+  "id": "swift-cosmetic-reformat",
+  "language": "swift",
+  "path": "Sources/Layout.swift",
+  "summary": "Only spacing around operators and commas changes: the entity is unchanged and has no flow delta.",
+  "source": "synthetic",
+  "pending": [],
+  "entities": [
+    {
+      "name": "frame",
+      "change": "unchanged",
+      "tier": "exactName"
+    }
+  ],
+  "functions": [
+    {
+      "name": "frame",
+      "policy": "hide-cosmetic",
+      "nodes": {
+        "added": [],
+        "removed": [],
+        "modified": [],
+        "affected": []
+      },
+      "classifications": [],
+      "noiseLevel": null
+    }
+  ]
+}

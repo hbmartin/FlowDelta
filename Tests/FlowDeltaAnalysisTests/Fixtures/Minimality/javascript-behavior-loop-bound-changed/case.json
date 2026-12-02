@@ -1,0 +1,45 @@
+{
+  "id": "javascript-behavior-loop-bound-changed",
+  "language": "javascript",
+  "path": "src/retry.js",
+  "summary": "Changes a while bound: the header is modified and the body is affected by control; the return after the loop is not control dependent on the header.",
+  "source": "synthetic",
+  "pending": [
+    "A8"
+  ],
+  "entities": [
+    {
+      "name": "retry",
+      "change": "modified",
+      "tier": "exactName"
+    }
+  ],
+  "functions": [
+    {
+      "name": "retry",
+      "nodes": {
+        "added": [],
+        "removed": [],
+        "modified": [
+          "loop while (attempt <= attempts)"
+        ],
+        "affected": [
+          {
+            "label": "attempt += 1;",
+            "basis": "control"
+          },
+          {
+            "label": "task.run(attempt);",
+            "basis": "control"
+          }
+        ]
+      },
+      "classifications": [
+        "conditionChanged",
+        "loopChanged"
+      ],
+      "noiseLevel": null,
+      "concern": "behavioral"
+    }
+  ]
+}

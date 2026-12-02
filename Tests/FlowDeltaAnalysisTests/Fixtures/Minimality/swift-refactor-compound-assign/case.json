@@ -1,0 +1,34 @@
+{
+  "id": "swift-refactor-compound-assign",
+  "language": "swift",
+  "path": "Sources/Meter.swift",
+  "summary": "Rewrites total = total + x as total += x: one rewritten statement, and the return that reads total is not affected.",
+  "source": "synthetic",
+  "pending": [
+    "A7"
+  ],
+  "entities": [
+    {
+      "name": "accumulate",
+      "change": "modified",
+      "tier": "exactName"
+    }
+  ],
+  "functions": [
+    {
+      "name": "accumulate",
+      "policy": "hide-cosmetic",
+      "nodes": {
+        "added": [],
+        "removed": [],
+        "modified": [
+          "total += reading * scale"
+        ],
+        "affected": []
+      },
+      "classifications": [],
+      "noiseLevel": "rewrite",
+      "concern": "refactoring"
+    }
+  ]
+}
