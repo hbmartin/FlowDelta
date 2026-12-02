@@ -1,3 +1,3 @@
 import FlowDeltaBenchCommands
 
-await BenchCommand.main()
+await BenchCommand.runMain()
