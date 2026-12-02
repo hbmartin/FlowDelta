@@ -50,6 +50,7 @@ struct SwiftFlowLowering {
     var nodes: [FlowNode] = []
     var edges: [FlowEdge] = []
     var sourceOrder = 0
+    var regions = FlowRegionRecorder()
     let entryID: StableID
     let exitID: StableID
     let errorExitID: StableID
@@ -73,7 +74,7 @@ struct SwiftFlowLowering {
         try connect(open, to: exitID)
         try appendNode(FlowNode(id: errorExitID, kind: .errorExit, label: "Error Exit", sourceOrder: nextOrder()))
 
-        return ControlFlowGraph(
+        let graph = ControlFlowGraph(
             entityID: entity.id,
             nodes: nodes,
             edges: edges,
@@ -81,6 +82,7 @@ struct SwiftFlowLowering {
             exitID: exitID,
             errorExitID: errorExitID
         )
+        return regions.recording(into: graph, nodes: nodes)
     }
 
     mutating func lowerSequence(
@@ -95,7 +97,21 @@ struct SwiftFlowLowering {
         return open
     }
 
+    /// Lowers one statement, recording the region a compound statement lowers to.
     mutating func lower(
+        _ statement: SyntaxNode,
+        incoming: [SwiftPendingExit],
+        context: inout SwiftFlowContext
+    ) throws -> [SwiftPendingExit] {
+        guard let kind = FlowRegionRecorder.swiftKind(of: statement) else {
+            return try lowerStatement(statement, incoming: incoming, context: &context)
+        }
+        regions.begin(kind, owner: statement, firstNode: nodes.count)
+        defer { regions.end(nextNode: nodes.count) }
+        return try lowerStatement(statement, incoming: incoming, context: &context)
+    }
+
+    private mutating func lowerStatement(
         _ statement: SyntaxNode,
         incoming: [SwiftPendingExit],
         context: inout SwiftFlowContext

@@ -89,6 +89,7 @@ struct GenericControlFlowBuilder {
     var nodes: [FlowNode] = []
     var edges: [FlowEdge] = []
     var sourceOrder = 0
+    var regions = FlowRegionRecorder()
 
     init(entity: SourceEntity, profile: LanguageProfile, limits: AnalysisLimits) {
         self.entity = entity
@@ -108,7 +109,7 @@ struct GenericControlFlowBuilder {
         )
         let open = try lowerSequence(statements(in: entity.body), incoming: [.open(entryID)], context: &context)
         try connect(open, to: exitID)
-        return ControlFlowGraph(
+        let graph = ControlFlowGraph(
             entityID: entity.id,
             nodes: nodes,
             edges: edges,
@@ -116,6 +117,7 @@ struct GenericControlFlowBuilder {
             exitID: exitID,
             errorExitID: errorExitID
         )
+        return regions.recording(into: graph, nodes: nodes)
     }
 
     mutating func lowerSequence(
@@ -130,7 +132,21 @@ struct GenericControlFlowBuilder {
         return open
     }
 
+    /// Lowers one statement, recording the region a compound statement lowers to.
     mutating func lower(
+        _ statement: SyntaxNode,
+        incoming: [GenericPendingExit],
+        context: inout GenericFlowContext
+    ) throws -> [GenericPendingExit] {
+        guard let kind = FlowRegionRecorder.kind(of: statement, profile: profile) else {
+            return try lowerStatement(statement, incoming: incoming, context: &context)
+        }
+        regions.begin(kind, owner: statement, firstNode: nodes.count)
+        defer { regions.end(nextNode: nodes.count) }
+        return try lowerStatement(statement, incoming: incoming, context: &context)
+    }
+
+    private mutating func lowerStatement(
         _ statement: SyntaxNode,
         incoming: [GenericPendingExit],
         context: inout GenericFlowContext
