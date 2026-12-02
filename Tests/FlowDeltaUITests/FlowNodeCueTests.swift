@@ -98,6 +98,39 @@ final class FlowNodeCueTests: XCTestCase {
         XCTAssertTrue(removed.selectionLayer.isHidden)
     }
 
+    func testRestylingANodeChangesItAtOnce() throws {
+        let window = NSWindow(
+            contentRect: CGRect(x: 0, y: 0, width: 600, height: 1600),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        let view = try makeView(appearance: .aqua)
+        window.contentView?.addSubview(view)
+        window.orderFront(nil)
+        CATransaction.flush()
+        let removed = try node("removed", in: view)
+        let graph = ControlFlowGraph(
+            entityID: StableID(rawValue: "restyle"),
+            nodes: [FlowNode(id: removed.stableID, kind: .basicBlock, label: "now added", sourceOrder: 0)],
+            edges: [],
+            entryID: removed.stableID,
+            exitID: removed.stableID,
+            errorExitID: removed.stableID
+        )
+        let layout = DominatorAnchoredLayout().layout(graph: graph)
+
+        view.display(graph: graph, layout: layout, decorations: [removed.stableID: FlowNodeDecoration(state: .added)])
+        view.selectNode(withStableID: removed.stableID.rawValue)
+
+        let layers = [removed.fillLayer, removed.outlineLayer, removed.labelLayer, removed.selectionLayer]
+        for layer in layers {
+            XCTAssertNil(layer.animationKeys(), layer.name ?? "")
+        }
+        window.close()
+    }
+
     func testChangingAppearanceRecolorsNodesAndEdges() throws {
         let view = try makeView(appearance: .aqua)
         let added = try node("added", in: view)

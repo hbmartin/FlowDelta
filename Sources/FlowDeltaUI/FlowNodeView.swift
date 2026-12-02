@@ -37,7 +37,7 @@ final class FlowNodeView: NSView {
     private var isJoin = false
 
     var isSelected = false {
-        didSet { selectionLayer.isHidden = !isSelected }
+        didSet { Self.withoutAnimation { selectionLayer.isHidden = !isSelected } }
     }
 
     /// The corner radius of the node's outline: a capsule for a synthesized join.
@@ -113,7 +113,10 @@ final class FlowNodeView: NSView {
     /// Shows `node` with its decoration's state and cue in the palette's colors. Call it with the view's appearance
     /// current, because layer colors are resolved once.
     func configure(node: FlowNode, decoration: FlowNodeDecoration?, palette: FlowPalette) {
-        let decoration = decoration ?? FlowNodeDecoration()
+        Self.withoutAnimation { apply(node: node, decoration: decoration ?? FlowNodeDecoration(), palette: palette) }
+    }
+
+    private func apply(node: FlowNode, decoration: FlowNodeDecoration, palette: FlowPalette) {
         let cue = decoration.cue
         let state = decoration.state
         label = node.label
@@ -200,6 +203,10 @@ final class FlowNodeView: NSView {
 
     /// Fits every layer to the view's bounds.
     func layoutLayers() {
+        Self.withoutAnimation(fitLayers)
+    }
+
+    private func fitLayers() {
         let radius = cornerRadius
         let path = Self.roundedPath(bounds, radius: radius)
         fillLayer.path = path
@@ -247,6 +254,14 @@ final class FlowNodeView: NSView {
                 trailingBottom -= size.width + 4
             }
         }
+    }
+
+    /// Applies layer changes at once. The node's sublayers have no view to turn their implicit animations off.
+    private static func withoutAnimation(_ changes: () -> Void) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        changes()
+        CATransaction.commit()
     }
 
     private static func roundedPath(_ rect: CGRect, radius: CGFloat) -> CGPath {
