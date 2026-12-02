@@ -3,9 +3,9 @@ import FlowDeltaCore
 
 /// One node of a `FlowGraphView`: its fill, its outline, its state's cue, its label and its selection ring.
 ///
-/// Layers, back to front: summary cards, the affected ring, the fill (with its shadow), the half fill, the outline,
-/// the label, the selection ring and the badges. Selection only shows its ring, so the state's fill, outline and
-/// badges stay visible under it. Joins a builder synthesized are drawn as capsules.
+/// Layers, back to front: a backdrop holding the summary cards and the affected ring, the fill (with its shadow), the
+/// half fill, the outline, the label, the selection ring and the badges. Selection only shows its ring, so the
+/// state's fill, outline and badges stay visible under it. Joins a builder synthesized are drawn as capsules.
 @MainActor
 final class FlowNodeView: NSView {
     static let cornerRadius: CGFloat = 9
@@ -93,11 +93,17 @@ final class FlowNodeView: NSView {
         labelLayer.font = metrics.font
         labelLayer.fontSize = metrics.font.pointSize
         labelLayer.isWrapped = false
-        let names = ["stack", "ring", "fill", "half-fill", "outline", "label", "selection", "badges"]
-        let layers = [
-            stackLayer, ringLayer, fillLayer, halfFillLayer, outlineLayer, labelLayer, selectionLayer,
-            badgeContainer
-        ]
+        // What is drawn outside the node shares one backdrop layer, so the fill is the first shape a reader of the
+        // layer tree finds.
+        let backdrop = CALayer()
+        backdrop.name = "backdrop"
+        stackLayer.name = "stack"
+        ringLayer.name = "ring"
+        backdrop.addSublayer(stackLayer)
+        backdrop.addSublayer(ringLayer)
+        rootLayer.addSublayer(backdrop)
+        let names = ["fill", "half-fill", "outline", "label", "selection", "badges"]
+        let layers = [fillLayer, halfFillLayer, outlineLayer, labelLayer, selectionLayer, badgeContainer]
         for (name, layer) in zip(names, layers) {
             layer.name = name
             rootLayer.addSublayer(layer)

@@ -144,6 +144,37 @@ final class FlowNodeCueTests: XCTestCase {
         XCTAssertEqual(work.accessibilityHelp(), "Control-flow node")
     }
 
+    /// The review forces Aqua, but a host may choose Dark Aqua, before or after it shows a report. Set
+    /// `FLOWDELTA_M7_CUE_SCREENSHOT_DIR` to keep an image of the dark review.
+    func testTheReviewDrawsItsGraphAndLegendInDarkWhenTheHostAllowsIt() throws {
+        let view = FlowDeltaReviewView(frame: CGRect(x: 0, y: 0, width: 1280, height: 820))
+        try view.display(makeShippingReport())
+        view.appearance = NSAppearance(named: .darkAqua)
+        view.layoutSubtreeIfNeeded()
+
+        let projection = try XCTUnwrap(view.currentProjection)
+        for node in projection.graph.nodes {
+            let nodeView = try XCTUnwrap(view.graphView.nodeView(withStableID: node.id.rawValue), node.label)
+            let fill = FlowPalette.dark.fill(for: projection.states[node.id], kind: node.kind)
+            assertColor(nodeView.fillLayer.fillColor, fill, node.label)
+            assertColor(nodeView.labelLayer.foregroundColor, FlowPalette.dark.label, node.label)
+        }
+        let swatches = view.descendants(of: LegendSwatch.self)
+        XCTAssertEqual(swatches.map(\.state), [.added, .removed, .modified, .affected])
+        for swatch in swatches {
+            XCTAssertEqual(FlowPalette.resolved(for: swatch.effectiveAppearance), .dark)
+        }
+
+        if let directory = ProcessInfo.processInfo.environment["FLOWDELTA_M7_CUE_SCREENSHOT_DIR"],
+           let representation = view.bitmapImageRepForCachingDisplay(in: view.bounds)
+        {
+            view.cacheDisplay(in: view.bounds, to: representation)
+            if let data = representation.representation(using: .png, properties: [:]) {
+                try data.write(to: URL(fileURLWithPath: directory).appendingPathComponent("review-dark.png"))
+            }
+        }
+    }
+
     func testJoinNodesAreDrawnAsCapsules() throws {
         let view = try makeView(appearance: .aqua)
         let join = try node("join", in: view)

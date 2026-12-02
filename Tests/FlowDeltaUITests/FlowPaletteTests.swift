@@ -85,6 +85,17 @@ final class FlowPaletteTests: XCTestCase {
         }
     }
 
+    func testHeaderAndInfoBarKeepTheirLabelsLegibleInBothAppearances() {
+        for (name, palette, appearance) in variants {
+            let label = resolved(.labelColor, in: appearance)
+            let secondary = resolved(.secondaryLabelColor, in: appearance)
+            for background in palette.headerGradient + palette.infoBarGradient {
+                assertContrast(composited(label, over: background), background, "\(name) label")
+                assertContrast(composited(secondary, over: background), background, "\(name) secondary", minimum: 3)
+            }
+        }
+    }
+
     func testThePaletteFollowsTheAppearance() {
         XCTAssertEqual(FlowPalette.resolved(for: NSAppearance(named: .aqua)), .light)
         XCTAssertEqual(FlowPalette.resolved(for: NSAppearance(named: .darkAqua)), .dark)
@@ -116,6 +127,20 @@ final class FlowPaletteTests: XCTestCase {
     ) {
         let ratio = FlowPalette.contrast(foreground, background)
         XCTAssertGreaterThanOrEqual(ratio, minimum, "\(message): \(ratio)", file: file, line: line)
+    }
+
+    /// A translucent color as it shows over an opaque one.
+    private func composited(_ color: NSColor, over background: NSColor) -> NSColor {
+        guard let top = color.usingColorSpace(.sRGB), let bottom = background.usingColorSpace(.sRGB) else {
+            return color
+        }
+        let alpha = top.alphaComponent
+        return NSColor(
+            srgbRed: alpha * top.redComponent + (1 - alpha) * bottom.redComponent,
+            green: alpha * top.greenComponent + (1 - alpha) * bottom.greenComponent,
+            blue: alpha * top.blueComponent + (1 - alpha) * bottom.blueComponent,
+            alpha: 1
+        )
     }
 
     private func resolved(_ color: NSColor, in name: NSAppearance.Name) -> NSColor {

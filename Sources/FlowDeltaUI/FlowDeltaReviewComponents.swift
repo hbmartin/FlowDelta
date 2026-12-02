@@ -104,13 +104,15 @@ enum ReviewViewComponents {
 @MainActor
 final class SnowLeopardHeaderView: NSView {
     override func draw(_ dirtyRect: NSRect) {
-        let colors = [
-            NSColor(calibratedWhite: 0.96, alpha: 1),
-            NSColor(calibratedWhite: 0.79, alpha: 1)
-        ]
-        NSGradient(colors: colors)?.draw(in: bounds, angle: -90)
-        NSColor(calibratedWhite: 0.62, alpha: 1).setFill()
+        let palette = FlowPalette.resolved(for: effectiveAppearance)
+        NSGradient(colors: palette.headerGradient)?.draw(in: bounds, angle: -90)
+        palette.headerRule.setFill()
         NSBezierPath(rect: NSRect(x: bounds.minX, y: bounds.minY, width: bounds.width, height: 1)).fill()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
     }
 }
 
@@ -156,13 +158,15 @@ final class ReviewInfoBar: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        let colors = [
-            NSColor(calibratedRed: 1.00, green: 0.97, blue: 0.82, alpha: 1),
-            NSColor(calibratedRed: 0.96, green: 0.90, blue: 0.66, alpha: 1)
-        ]
-        NSGradient(colors: colors)?.draw(in: bounds, angle: -90)
-        NSColor(calibratedRed: 0.72, green: 0.64, blue: 0.40, alpha: 1).setFill()
+        let palette = FlowPalette.resolved(for: effectiveAppearance)
+        NSGradient(colors: palette.infoBarGradient)?.draw(in: bounds, angle: -90)
+        palette.infoBarRule.setFill()
         NSBezierPath(rect: NSRect(x: bounds.minX, y: bounds.minY, width: bounds.width, height: 1)).fill()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
     }
 }
 
@@ -220,6 +224,11 @@ final class LegendSwatch: NSView {
 
     override var intrinsicContentSize: NSSize {
         Self.size
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
     }
 
     override func draw(_ dirtyRect: NSRect) {

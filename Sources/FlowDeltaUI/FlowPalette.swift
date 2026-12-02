@@ -197,6 +197,38 @@ struct FlowPalette: Hashable, Sendable {
 }
 
 extension FlowPalette {
+    /// The Snow Leopard header's gradient, top to bottom. Its labels use the system label colors.
+    var headerGradient: [NSColor] {
+        switch variant {
+        case .light: [NSColor(calibratedWhite: 0.96, alpha: 1), NSColor(calibratedWhite: 0.79, alpha: 1)]
+        case .dark: [RGB(hex: 0x3A3A3A).color, RGB(hex: 0x2A2A2A).color]
+        }
+    }
+
+    /// The rule under the header.
+    var headerRule: NSColor {
+        variant == .light ? NSColor(calibratedWhite: 0.62, alpha: 1) : RGB(hex: 0x141414).color
+    }
+
+    /// The info bar's amber gradient, top to bottom.
+    var infoBarGradient: [NSColor] {
+        switch variant {
+        case .light:
+            [
+                NSColor(calibratedRed: 1.00, green: 0.97, blue: 0.82, alpha: 1),
+                NSColor(calibratedRed: 0.96, green: 0.90, blue: 0.66, alpha: 1)
+            ]
+        case .dark: [RGB(hex: 0x4A4022).color, RGB(hex: 0x3A3219).color]
+        }
+    }
+
+    /// The rule under the info bar.
+    var infoBarRule: NSColor {
+        variant == .light ? NSColor(calibratedRed: 0.72, green: 0.64, blue: 0.40, alpha: 1) : RGB(hex: 0x1C180C).color
+    }
+}
+
+extension FlowPalette {
     /// The WCAG contrast ratio of two opaque colors, from 1 to 21.
     static func contrast(_ first: NSColor, _ second: NSColor) -> Double {
         let luminances = [relativeLuminance(first), relativeLuminance(second)].sorted()
