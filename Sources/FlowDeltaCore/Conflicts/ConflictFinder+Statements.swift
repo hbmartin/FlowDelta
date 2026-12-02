@@ -148,17 +148,21 @@ extension ConflictFinder {
             return
         }
         let remover: ConflictBranch = leftRemoves ? .left : .right
-        let changes = (remover == .left ? right : left).behavioral.sorted {
+        let other = remover == .left ? right : left
+        let changes = other.behavioral.sorted {
             ($0.lines?.lowerBound ?? Int.max, $0.key) < ($1.lines?.lowerBound ?? Int.max, $1.key)
         }
-        // With no behavioral change on the other branch, textual overlap still pairs the edits.
-        guard let first = changes.first else { return }
+        // With neither a behavioral change nor a new name or header on the other branch, textual overlap still
+        // pairs the edits.
+        guard let changed = changes.first?.location
+            ?? ConflictDeclaration.headerChange(other.function.entityChange)?.location
+        else { return }
         let removed = removal(remover == .left ? left : right)
         record(
             .sameStatement,
             .high,
             scope: scope,
-            pair: ConflictPair(remover, removed, ConflictEnd(key: key, location: first.location)),
+            pair: ConflictPair(remover, removed, ConflictEnd(key: key, location: changed)),
             baseNodeIDs: changes.map(\.baseNodeID),
             prompt: ConflictPrompt.removedFunction(by: remover, function: name)
         )

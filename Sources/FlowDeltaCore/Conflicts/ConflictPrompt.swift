@@ -32,6 +32,15 @@ enum ConflictPrompt {
         }
     }
 
+    /// Describes both branches renaming the declaration `name`, to `left` and `right`.
+    static func bothRename(_ name: String, left: String, right: String) -> String {
+        guard left != right else {
+            return "Both branches rename \(code(name)) to \(code(left)). Check the combined result."
+        }
+        return "Both branches rename \(code(name)): to \(code(left)) on the left and \(code(right)) on the right. "
+            + "Check which name to keep."
+    }
+
     static func removedFunction(by remover: ConflictBranch?, function: String) -> String {
         guard let remover else {
             return "Both branches remove \(code(function)). Check the combined result."
@@ -97,6 +106,9 @@ enum ConflictPrompt {
         case .removed:
             return "\(capitalized(branch.phrase)) removes \(code(callee.name)), and \(other) \(action) a call to it "
                 + "\(site). Check where the call should go."
+        case .redeclared:
+            return "\(capitalized(branch.phrase)) changes the declaration of \(code(callee.name)), and \(other) "
+                + "\(action) a call to it \(site). Check that the call matches the new declaration."
         case let .renamed(newName):
             return "\(capitalized(branch.phrase)) renames \(code(callee.name)) to \(code(newName)), and \(other) "
                 + "\(action) a call to \(code(callee.name)) \(site). Check which name the call uses."

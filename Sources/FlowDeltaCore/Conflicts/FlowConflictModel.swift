@@ -128,7 +128,8 @@ public struct FlowConflictFinding: Codable, Hashable, Sendable, Identifiable {
             return path < other.path
         }
         if functionName != other.functionName {
-            return (functionName ?? "") < (other.functionName ?? "")
+            return (functionName == nil ? 0 : 1, functionName ?? "")
+                < (other.functionName == nil ? 0 : 1, other.functionName ?? "")
         }
         return id < other.id
     }
@@ -136,14 +137,32 @@ public struct FlowConflictFinding: Codable, Hashable, Sendable, Identifiable {
 
 /// Limits for a conflict preview.
 public struct FlowConflictOptions: Codable, Hashable, Sendable {
-    /// The most findings a preview lists; the rest are counted in `omittedCount`.
+    /// The most findings a preview lists, at least 0; the rest are counted in `omittedCount`.
     public var maxFindings: Int
-    /// The most def-use edges a data confluence may follow from the changed definition to the changed use.
+    /// The most def-use edges a data confluence may follow from the changed definition to the changed use, at
+    /// least 1.
     public var maxDataHops: Int
 
+    private enum CodingKeys: String, CodingKey {
+        case maxFindings
+        case maxDataHops
+    }
+
+    /// Raises limits below their minimum to it.
     public init(maxFindings: Int = 50, maxDataHops: Int = 4) {
         self.maxFindings = max(0, maxFindings)
         self.maxDataHops = max(1, maxDataHops)
+    }
+
+    /// Decodes the limits as `init(maxFindings:maxDataHops:)` takes them: a missing limit takes its default, and
+    /// one below its minimum is raised to it.
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let defaults = Self()
+        try self.init(
+            maxFindings: container.decodeIfPresent(Int.self, forKey: .maxFindings) ?? defaults.maxFindings,
+            maxDataHops: container.decodeIfPresent(Int.self, forKey: .maxDataHops) ?? defaults.maxDataHops
+        )
     }
 }
 

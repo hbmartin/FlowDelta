@@ -51,13 +51,21 @@ enum ConflictFixture {
         /// Control edges between statement IDs, `entry` and `exit`.
         let edges: [Edge]
         let data: [Use]
+        var kind = EntityKind.method
 
         func id(_ local: String) -> StableID {
             StableID(rawValue: "\(name).\(local)")
         }
 
         var entity: SourceEntity {
-            ConflictFixture.entity(name, qualifiedName: qualifiedName, path: path, container: container, lines: lines)
+            ConflictFixture.entity(
+                name,
+                qualifiedName: qualifiedName,
+                path: path,
+                container: container,
+                lines: lines,
+                kind: kind
+            )
         }
     }
 
@@ -140,7 +148,8 @@ enum ConflictFixture {
         path: String,
         container: [String],
         lines: ClosedRange<Int>,
-        kind: EntityKind = .method
+        kind: EntityKind = .method,
+        header: [String] = ["func", "(", ")"]
     ) -> SourceEntity {
         SourceEntity(
             id: StableID(rawValue: "entity.\(path).\(qualifiedName)"),
@@ -155,16 +164,24 @@ enum ConflictFixture {
                 range: range(lines),
                 text: name
             ),
+            declarationHeader: header,
             containerPath: container
         )
     }
 
-    /// A statement a branch adds right before the base or added statement `before`, reading `reads` as
-    /// (symbol, defining statement) pairs.
+    /// A statement a branch adds, reading `reads` as (symbol, defining statement) pairs.
     struct Addition {
         let id: String
         let label: String
-        let before: String
+        /// The base or added statement the addition runs into: every edge into it enters the addition instead.
+        var before: String?
+        /// The statement the addition runs after, when `before` is nil: every edge out of it leaves the addition
+        /// instead.
+        var after: String?
+        /// The addition's line on the branch; by default the first line of `before`.
+        var line: Int?
+        /// Whether nothing runs into the addition, as with code after a `return`. It runs into the exit.
+        var detached = false
         var reads: [(symbol: String, definition: String)] = []
     }
 
@@ -176,6 +193,8 @@ enum ConflictFixture {
         var noise: [String: FlowNoiseLevel] = [:]
         /// The new base name and qualified name of a renamed function.
         var renamed: (name: String, qualifiedName: String)?
+        /// The function's new declaration header, such as one with another parameter.
+        var header: [String]?
     }
 
     // MARK: Deltas
@@ -200,18 +219,21 @@ enum ConflictFixture {
             return (edge.source, survivor(of: edge.target, in: function, removed: edit.removed), edge.kind)
         }
         for addition in edit.added {
-            let target = newNodes[addition.before]
-            let sourceOrder = (order[addition.before] ?? 0) - 5 + edit.added.count { $0.before == addition.before }
+            let line = addition.line ?? addition.before.flatMap { newNodes[$0]?.sourceRanges.first?.start.line }
+            let sourceOrder = if let before = addition.before {
+                (order[before] ?? 0) - 5 + edit.added.count { $0.before == before }
+            } else {
+                (order[addition.after ?? ""] ?? 0) + edit.added.count { $0.after == addition.after }
+            }
             newNodes[addition.id] = FlowNode(
                 id: newID(addition.id),
                 kind: .basicBlock,
                 label: addition.label,
-                sourceRanges: target?.sourceRanges.first.map { [range($0.start.line ... $0.start.line)] } ?? [],
+                sourceRanges: line.map { [range($0 ... $0)] } ?? [],
                 sourceOrder: sourceOrder
             )
             order[addition.id] = sourceOrder
-            edges = edges.map { $0.1 == addition.before ? ($0.0, addition.id, $0.2) : $0 }
-            edges.append((addition.id, addition.before, .fallthrough))
+            edges = insert(addition, into: edges)
         }
         var nodes = base.sorted { $0.key < $1.key }.map { local, old -> FlowNodeDelta in
             let state: DeltaState = edit.removed.contains(local) ? .removed
@@ -242,20 +264,9 @@ enum ConflictFixture {
                 DataFlowEdge(symbol: $0.symbol, definition: newID($0.definition), use: newID(addition.id))
             }
         }
-        var change = EntityChange(kind: .modified, old: function.entity, new: function.entity, confidence: nil)
-        if let renamed = edit.renamed {
-            let entity = Self.entity(
-                renamed.name,
-                qualifiedName: renamed.qualifiedName,
-                path: function.path,
-                container: function.container,
-                lines: function.lines
-            )
-            change = EntityChange(kind: .renamed, old: function.entity, new: entity, confidence: nil)
-        }
         return FunctionFlowDelta(
             id: StableID(rawValue: "function.\(branch).\(function.name)"),
-            entityChange: change,
+            entityChange: entityChange(function, edit),
             editScript: nil,
             oldGraph: baseGraph(function),
             newGraph: newGraph,
@@ -267,6 +278,43 @@ enum ConflictFixture {
                 edges: []
             )
         )
+    }
+
+    /// The function's entity change: modified, with a new name or header when the edit gives one.
+    private static func entityChange(_ function: Function, _ edit: Edit) -> EntityChange {
+        guard edit.renamed != nil || edit.header != nil else {
+            return EntityChange(kind: .modified, old: function.entity, new: function.entity, confidence: nil)
+        }
+        let entity = Self.entity(
+            edit.renamed?.name ?? function.name,
+            qualifiedName: edit.renamed?.qualifiedName ?? function.qualifiedName,
+            path: function.path,
+            container: function.container,
+            lines: function.lines,
+            kind: function.kind,
+            header: edit.header ?? function.entity.declarationHeader ?? []
+        )
+        return EntityChange(
+            kind: edit.renamed == nil ? .modified : .renamed,
+            old: function.entity,
+            new: entity,
+            confidence: nil
+        )
+    }
+
+    /// `edges` with `addition` inserted before or after its statement, or running into the exit when detached.
+    private static func insert(
+        _ addition: Addition,
+        into edges: [(String, String, FlowEdgeKind)]
+    ) -> [(String, String, FlowEdgeKind)] {
+        if addition.detached {
+            return edges + [(addition.id, "exit", .fallthrough)]
+        }
+        if let before = addition.before {
+            return edges.map { $0.1 == before ? ($0.0, addition.id, $0.2) : $0 } + [(addition.id, before, .fallthrough)]
+        }
+        guard let after = addition.after else { return edges }
+        return edges.map { $0.0 == after ? (addition.id, $0.1, $0.2) : $0 } + [(after, addition.id, .fallthrough)]
     }
 
     /// The delta of a branch that removes the whole function.
