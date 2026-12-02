@@ -6,18 +6,21 @@ import Foundation
 /// the previous iteration (base1..head1) compares with its change in the new one (base2..head2).
 ///
 /// 1. **Pairing.** Every changed callable of each report is a candidate, with its function delta when the report
-///    has one. `EntityMatcher` pairs the candidates' targets (head1 against head2) with the tiers of triage, then
-///    pairs the rest by their bases, which pairs functions both iterations remove. A previous candidate left over
-///    is `<` (dropped); a new one is `>` (introduced).
+///    has one. Candidates pair only when their identity says they are one function: the same base entity (by ID,
+///    then by kind, path and qualified name), then the same target declaration (kind, path and qualified name).
+///    Functions both iterations add, without a base, may pair across files when `EntityMatcher` over every callable
+///    of both iterations' changed files matches them under the same kind and qualified name. A previous candidate
+///    left over is `<` (dropped); a new one is `>` (introduced).
 /// 2. **Targets.** A pair's targets are compared node by node: GumTree maps head1's body to head2's, and
 ///    `MatchedFlowDeltaBuilder` builds the iteration delta from the flow graphs the reports embed. Targets with the
-///    same body need no comparison. When a body has more syntax nodes than `maximumSyntaxNodesPerEntity`, or a
-///    report has no flow graph for a target, the bodies are compared by structural hash instead, with a diagnostic.
-/// 3. **Bases.** When a pair's bases differ, as after a rebase, the two bases are compared the same way, so a
-///    statement the author left alone in both iterations and the base changed is marked `rebased` rather than
-///    attributed to the author.
+///    same body need no comparison. When a body has more syntax nodes than the whole-body limit, or a report has no
+///    flow graph for a target, the bodies are compared by structural hash instead, with a diagnostic.
+/// 3. **Bases.** When a pair's bases differ, as after a rebase, and some differing statement was left alone by both
+///    authors, the two bases are compared the same way, so a statement only the base changed is marked `rebased`
+///    rather than attributed to the author.
 ///
-/// The result depends only on the reports' contents, not on the order of their changes or deltas.
+/// The result depends only on the reports' contents, not on the order of their changes or deltas or on how many
+/// pairs are compared at once.
 public struct FlowInterdiffAnalyzer: Sendable {
     let entityMatcher = EntityMatcher()
     let syntaxMatcher = GumTreeMatcher()
@@ -25,32 +28,46 @@ public struct FlowInterdiffAnalyzer: Sendable {
 
     public init() {}
 
-    /// Compares two saved or analyzed reports without running Git. Throws only `CancellationError`, when the
-    /// calling task is cancelled.
+    /// Compares two saved or analyzed reports without running Git, up to `maximumConcurrency` pairs at once.
+    ///
+    /// The whole-body limit is `options.maximumSyntaxNodesPerEntity`, or `limits.maximumSyntaxNodesPerEntity` when
+    /// the options leave it nil. Throws only `CancellationError`, when the calling task is cancelled.
     public func interdiff(
         previous: RevisionFlowDeltaReport,
         current: RevisionFlowDeltaReport,
-        options: FlowInterdiffOptions = .init()
-    ) throws -> FlowInterdiff {
+        limits: AnalysisLimits = .default,
+        options: FlowInterdiffOptions = .init(),
+        maximumConcurrency: Int = ProcessInfo.processInfo.activeProcessorCount
+    ) async throws -> FlowInterdiff {
+        try Task.checkCancellation()
         let previousSources = Self.sources(of: previous)
         let currentSources = Self.sources(of: current)
-        let pairing = pair(previousSources, currentSources)
+        let pairing = pair(
+            previousSources,
+            currentSources,
+            callables: (
+                Self.callables(of: previous, sources: previousSources),
+                Self.callables(of: current, sources: currentSources)
+            )
+        )
         var rows = pairing.dropped.map { FlowInterdiffRow.unpaired(previousSources[$0], from: .previous) }
         rows += pairing.introduced.map { FlowInterdiffRow.unpaired(currentSources[$0], from: .current) }
-        var diagnostics: [AnalysisDiagnostic] = []
-        for (previousIndex, currentIndex) in pairing.pairs {
-            try Task.checkCancellation()
-            let compared = compare(previousSources[previousIndex], currentSources[currentIndex], options: options)
-            rows.append(compared.row)
-            diagnostics += compared.diagnostics
-        }
+        let compared = try await compareConcurrently(
+            pairing.pairs.map { (previousSources[$0.previous], currentSources[$0.current]) },
+            limits: ComparisonLimits(
+                syntaxNodes: options.maximumSyntaxNodesPerEntity ?? limits.maximumSyntaxNodesPerEntity,
+                nodesPerRow: options.maximumNodesPerRow
+            ),
+            maximumConcurrency: maximumConcurrency
+        )
+        rows += compared.map(\.row)
         let unchangedCount = rows.count { $0.marker == .same }
         return FlowInterdiff(
             previous: FlowInterdiffRange(base: previous.base, target: previous.target),
             current: FlowInterdiffRange(base: current.base, target: current.target),
             rows: options.includeUnchanged ? rows : rows.filter { $0.marker != .same },
             unchangedCount: unchangedCount,
-            diagnostics: diagnostics
+            diagnostics: compared.flatMap(\.diagnostics)
         )
     }
 
@@ -65,7 +82,8 @@ public struct FlowInterdiffAnalyzer: Sendable {
     /// }
     /// ```
     ///
-    /// Each analysis runs up to `maximumConcurrency` file parses or function deltas at once and groups no concerns.
+    /// Each analysis runs up to `maximumConcurrency` file parses or function deltas at once and groups no concerns;
+    /// the comparison of the reports runs up to `maximumConcurrency` pairs at once.
     public func interdiff(
         previous: RevisionSpec,
         current: RevisionSpec,
@@ -85,7 +103,13 @@ public struct FlowInterdiffAnalyzer: Sendable {
                 maximumConcurrency: maximumConcurrency
             ))
         }
-        return try interdiff(previous: reports[0], current: reports[1], options: options)
+        return try await interdiff(
+            previous: reports[0],
+            current: reports[1],
+            limits: limits,
+            options: options,
+            maximumConcurrency: maximumConcurrency
+        )
     }
 
     /// Every changed callable of `report` with its function delta, in file order, then any function delta whose
@@ -111,46 +135,43 @@ public struct FlowInterdiffAnalyzer: Sendable {
         return sources
     }
 
-    /// Candidates paired by index, and the indices left unpaired on each side, in index order.
-    struct Pairing {
-        var pairs: [(previous: Int, current: Int)] = []
-        var dropped: [Int]
-        var introduced: [Int]
+    /// Every callable on the target side of `report`'s files, changed or not, and the targets of `sources`.
+    static func callables(of report: RevisionFlowDeltaReport, sources: [FlowInterdiffSource]) -> [SourceEntity] {
+        var seen: Set<StableID> = []
+        let targets = report.entityChanges.compactMap(\.new) + sources.compactMap(\.change.new)
+        return targets.filter { SourceAnalyzer.supportsFlow($0.kind) && seen.insert($0.id).inserted }
     }
 
-    /// Pairs the candidates by their targets, then the rest by their bases.
-    func pair(_ previous: [FlowInterdiffSource], _ current: [FlowInterdiffSource]) -> Pairing {
-        var pairing = Pairing(dropped: Array(previous.indices), introduced: Array(current.indices))
-        for side in [\EntityChange.new, \EntityChange.old] {
-            let matched = match(
-                pairing.dropped.compactMap { index in previous[index].change[keyPath: side].map { (index, $0) } },
-                pairing.introduced.compactMap { index in current[index].change[keyPath: side].map { (index, $0) } }
-            )
-            pairing.pairs += matched
-            let pairedPrevious = Set(matched.map(\.previous))
-            let pairedCurrent = Set(matched.map(\.current))
-            pairing.dropped.removeAll(where: pairedPrevious.contains)
-            pairing.introduced.removeAll(where: pairedCurrent.contains)
-        }
-        pairing.pairs.sort { ($0.previous, $0.current) < ($1.previous, $1.current) }
-        return pairing
+    /// The limits one pair's comparison keeps to.
+    struct ComparisonLimits: Sendable {
+        /// The most syntax nodes a body may have to be compared node by node.
+        let syntaxNodes: Int
+        /// The most differing statements a row lists.
+        let nodesPerRow: Int
     }
 
-    /// The candidate pairs whose entities `EntityMatcher` matches.
-    private func match(
-        _ previous: [(index: Int, entity: SourceEntity)],
-        _ current: [(index: Int, entity: SourceEntity)]
-    ) -> [(previous: Int, current: Int)] {
-        guard !previous.isEmpty, !current.isEmpty else { return [] }
-        let previousIndex = Dictionary(
-            previous.map { ($0.entity.id, $0.index) },
-            uniquingKeysWith: { first, _ in first }
-        )
-        let currentIndex = Dictionary(current.map { ($0.entity.id, $0.index) }, uniquingKeysWith: { first, _ in first })
-        let triage = entityMatcher.triage(old: previous.map(\.entity), new: current.map(\.entity))
-        return triage.matches.compactMap { match in
-            guard let old = previousIndex[match.old.id], let new = currentIndex[match.new.id] else { return nil }
-            return (old, new)
+    /// Compares each pair, up to `maximumConcurrency` at once, and returns the results in pair order.
+    private func compareConcurrently(
+        _ pairs: [(previous: FlowInterdiffSource, current: FlowInterdiffSource)],
+        limits: ComparisonLimits,
+        maximumConcurrency: Int
+    ) async throws -> [PairComparison] {
+        let width = max(1, maximumConcurrency)
+        return try await withThrowingTaskGroup(of: (Int, PairComparison).self) { group in
+            var results = [PairComparison?](repeating: nil, count: pairs.count)
+            for (index, pair) in pairs.enumerated() {
+                if index >= width, let (finished, result) = try await group.next() {
+                    results[finished] = result
+                }
+                group.addTask {
+                    try Task.checkCancellation()
+                    return (index, compare(pair.previous, pair.current, limits: limits))
+                }
+            }
+            while let (finished, result) = try await group.next() {
+                results[finished] = result
+            }
+            return results.compactMap(\.self)
         }
     }
 }

@@ -244,13 +244,14 @@ public struct FlowInterdiffOptions: Hashable, Sendable {
     /// The most differing statements a row lists; the row still counts the rest.
     public var maximumNodesPerRow: Int
     /// A function whose body has more syntax nodes than this, in either iteration, is compared as a whole body
-    /// instead of node by node.
-    public var maximumSyntaxNodesPerEntity: Int
+    /// instead of node by node. Nil uses the analysis limits' `maximumSyntaxNodesPerEntity`, so raising that limit
+    /// raises this one too.
+    public var maximumSyntaxNodesPerEntity: Int?
 
     public init(
         includeUnchanged: Bool = false,
         maximumNodesPerRow: Int = 50,
-        maximumSyntaxNodesPerEntity: Int = AnalysisLimits.default.maximumSyntaxNodesPerEntity
+        maximumSyntaxNodesPerEntity: Int? = nil
     ) {
         self.includeUnchanged = includeUnchanged
         self.maximumNodesPerRow = maximumNodesPerRow
