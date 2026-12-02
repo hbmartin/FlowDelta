@@ -15,8 +15,8 @@ public final class FlowDeltaReviewView: NSView, NSTableViewDataSource, NSTableVi
     let detailSplit = NSSplitView()
     let graphHostSplit = NSSplitView()
     let tableView = NSTableView()
-    let graphScrollView = NSScrollView()
-    let comparisonGraphScrollView = NSScrollView()
+    let graphScrollView = ReviewGraphScrollView()
+    let comparisonGraphScrollView = ReviewGraphScrollView()
     let graphView = FlowGraphView()
     let comparisonGraphView = FlowGraphView()
     let sourceView = FlowSourceView()
@@ -68,6 +68,10 @@ public final class FlowDeltaReviewView: NSView, NSTableViewDataSource, NSTableVi
     /// While above zero, state changes are reported once by whoever raised it, not as each update happens.
     var reportingSuspensionDepth = 0
     var lastReportedState: FlowReviewState?
+    /// Whether the detail pane's divider has been given its initial place; after that the panes hold their widths.
+    var hasPlacedDetailDivider = false
+    /// Whether the target graph was just shown and its pane still has to take half of the graph pane.
+    var comparisonPaneNeedsEvenSplit = false
 
     override public init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
