@@ -76,6 +76,6 @@ public struct FlowConflictAnalyzer: Sendable {
     ) async throws -> RevisionFlowDeltaReport {
         let comparison = try await loadComparison(spec)
         try Task.checkCancellation()
-        return try analyzer.analyze(comparison, limits: limits)
+        return try await analyzer.analyzeConcurrently(comparison, limits: limits)
     }
 }
