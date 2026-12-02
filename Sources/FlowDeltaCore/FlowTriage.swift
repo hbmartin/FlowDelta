@@ -21,12 +21,9 @@ public enum FlowTriage {
     /// concerns. Changes no concern holds follow as Other Changes, and unchanged entities come last.
     public static func sections(for report: RevisionFlowDeltaReport, groupsByConcern: Bool) -> [FlowTriageSection] {
         let entries = report.files.flatMap { file in
-            file.entityChanges.map { change in
-                FlowTriageEntry(
-                    file: file,
-                    change: change,
-                    function: file.functionDeltas.first { $0.entityChange == change }
-                )
+            let functions = FunctionDeltaLookup(file.functionDeltas)
+            return file.entityChanges.map { change in
+                FlowTriageEntry(file: file, change: change, function: functions.function(for: change))
             }
         }
         guard groupsByConcern, let concerns = report.concerns else {
