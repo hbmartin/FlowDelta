@@ -83,7 +83,7 @@ final class FlowNodeMetrics {
             return size
         }
         let natural = label.split(separator: "\n", omittingEmptySubsequences: false)
-            .map { width(of: String($0)) }
+            .map { self.width(of: String($0)) }
             .max() ?? 0
         let width = clamp(
             (natural + 2 * Self.horizontalPadding).rounded(.up),
