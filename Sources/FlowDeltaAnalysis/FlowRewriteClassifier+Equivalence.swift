@@ -29,6 +29,8 @@ struct RewriteEquivalence {
 
     let grammar: RewriteGrammar
     let renames: LocalRenameMap
+    let oldLocal: (SyntaxNode) -> Bool
+    let newLocal: (SyntaxNode) -> Bool
     var substitution: Substitution?
 
     /// The rules that make `old` equivalent to `new`, or nil when they are not equivalent.
@@ -119,6 +121,13 @@ struct RewriteEquivalence {
         guard RewriteGrammar.compoundOperators.contains(op), grammar.isPlainTarget(compound.target),
               let binary = grammar.binary(grammar.parenthesized(plain.value) ?? plain.value), binary.op == op
         else { return nil }
+        if grammar.isScript {
+            let compoundLocal = compoundIsOld ? oldLocal : newLocal
+            let plainLocal = compoundIsOld ? newLocal : oldLocal
+            guard compound.target.kind == "identifier", plain.target.kind == "identifier",
+                  compoundLocal(compound.target), plainLocal(plain.target)
+            else { return nil }
+        }
         func oriented(_ compoundSide: SyntaxNode, _ plainSide: SyntaxNode) -> Rules? {
             compoundIsOld ? compare(compoundSide, plainSide) : compare(plainSide, compoundSide)
         }
@@ -135,9 +144,23 @@ struct RewriteEquivalence {
     private func commutedComparison(_ old: SyntaxNode, _ new: SyntaxNode) -> Rules? {
         guard let before = grammar.binary(old), let after = grammar.binary(new),
               RewriteGrammar.mirroredComparisons[before.op] == after.op,
-              grammar.isPure(before.left), grammar.isPure(before.right),
+              allowsComparison(before, isLocal: oldLocal), allowsComparison(after, isLocal: newLocal),
               let left = compare(before.left, after.right), let right = compare(before.right, after.left)
         else { return nil }
         return left.union(right).union(.commutedComparison)
+    }
+
+    private func allowsComparison(_ comparison: RewriteGrammar.Binary, isLocal: (SyntaxNode) -> Bool) -> Bool {
+        let operands = [comparison.left, comparison.right]
+        guard operands.allSatisfy(grammar.isPure) else { return false }
+        guard grammar.isScript || grammar.language == .python else { return true }
+        if grammar.isScript, comparison.op == "===" || comparison.op == "!==" {
+            return operands.allSatisfy { operand in
+                let node = grammar.parenthesized(operand) ?? operand
+                return grammar.scalarKind(node) != nil || node.kind == "identifier" && isLocal(node)
+            }
+        }
+        guard let kind = grammar.scalarKind(comparison.left) else { return false }
+        return grammar.scalarKind(comparison.right) == kind
     }
 }

@@ -147,6 +147,9 @@ struct LexicalWalker {
 
     /// Walks a construct met inside another node's syntax, such as an `if` in a closure: its header, then its bodies.
     mutating func walkConstruct(_ construct: SyntaxNode) {
+        if !isSwift, walkNestedScriptConstruct(construct) {
+            return
+        }
         let roots = FlowHeaderSyntax.roots(of: construct, language: language)
         walkHeader(of: construct, roots: roots)
         let header = Set(roots.map(\.id))
@@ -192,6 +195,22 @@ struct LexicalWalker {
         if !definitions.contains(name) {
             possibleDefinitions.insert(name)
         }
+    }
+
+    /// Block bindings hide the outer variables, including before initialization, and leave their facts on exit.
+    mutating func withScriptBindings(_ names: Set<String>, _ body: (inout LexicalWalker) -> Void) {
+        let outerDefinitions = definitions.intersection(names)
+        let outerPossible = possibleDefinitions.intersection(names)
+        let outerDeclarations = declarations.intersection(names)
+        definitions.formUnion(names)
+        possibleDefinitions.subtract(names)
+        body(&self)
+        definitions.subtract(names)
+        definitions.formUnion(outerDefinitions)
+        possibleDefinitions.subtract(names)
+        possibleDefinitions.formUnion(outerPossible)
+        declarations.subtract(names)
+        declarations.formUnion(outerDeclarations)
     }
 
     /// Walks alternative arms, one of which runs when `exhaustive` (the arms of `c ? a : b`) and at most one of which

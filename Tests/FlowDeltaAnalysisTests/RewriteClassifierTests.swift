@@ -37,18 +37,16 @@ final class RewriteClassifierTests: XCTestCase {
         XCTAssertFalse(moved.nodes.contains { $0.noise == .rewrite }, "a replacement elsewhere")
     }
 
-    func testCompoundAssignmentKeepsItsValueAndMemberTargets() throws {
+    func testCompoundAssignmentKeepsItsValueAndChecksMemberTargets() throws {
         let swift = RewriteSample.swift
         XCTAssertEqual(try noise(swift.function("x = x - (a + b)"), swift.function("x -= a + b"), swift), .rewrite)
         XCTAssertEqual(try noise(swift.function("x = x * (b)"), swift.function("x *= b"), swift), .rewrite)
         let script = RewriteSample.javascript
-        XCTAssertEqual(
-            try noise(script.function("this.count = this.count + 1"), script.function("this.count += 1"), script),
-            .rewrite
+        XCTAssertNil(
+            try noise(script.function("this.count = this.count + 1"), script.function("this.count += 1"), script)
         )
-        XCTAssertEqual(
-            try noise(script.function("o.p.q = o.p.q << 2"), script.function("o.p.q <<= 2"), script),
-            .rewrite
+        XCTAssertNil(
+            try noise(script.function("o.p.q = o.p.q << 2"), script.function("o.p.q <<= 2"), script)
         )
         let go = RewriteSample.go
         XCTAssertEqual(try noise(go.function("s.n = s.n + b"), go.function("s.n += b"), go), .rewrite)
@@ -85,7 +83,7 @@ final class RewriteClassifierTests: XCTestCase {
             ("a != b", "b != a"),
             ("a.count >= limit", "limit <= a.count")
         ]
-        for language in [RewriteSample.swift, .typescript, .javascript, .go, .python] {
+        for language in [RewriteSample.swift, .go] {
             for (old, new) in pairs {
                 XCTAssertEqual(
                     try noise(language.condition(old), language.condition(new), language),
@@ -94,11 +92,17 @@ final class RewriteClassifierTests: XCTestCase {
                 )
             }
         }
+        for language in [RewriteSample.typescript, .javascript, .python] {
+            for (old, new) in pairs {
+                XCTAssertNil(try noise(language.condition(old), language.condition(new), language))
+            }
+            XCTAssertEqual(try noise(language.condition("1 < 2"), language.condition("2 > 1"), language), .rewrite)
+        }
         let script = RewriteSample.typescript
         XCTAssertEqual(try noise(script.condition("a === b"), script.condition("b === a"), script), .rewrite)
         XCTAssertEqual(try noise(script.condition("a !== b"), script.condition("b !== a"), script), .rewrite)
         XCTAssertEqual(
-            try noise(script.condition("ok && a < b"), script.condition("ok && b > a"), script),
+            try noise(script.condition("ok && 1 < 2"), script.condition("ok && 2 > 1"), script),
             .rewrite,
             "a commuted comparison inside a larger condition"
         )
@@ -136,11 +140,11 @@ final class RewriteClassifierTests: XCTestCase {
 
         let script = RewriteSample.typescript
         let extracted = try analyze(
-            script.body("return a.b * c * (1 + r);"), script.body("const t = a.b * c;\n  return t * (1 + r);"), script
+            script.body("return a * c * (1 + r);"), script.body("const t = a * c;\n  return t * (1 + r);"), script
         )
         XCTAssertEqual(
             changes(in: extracted),
-            ["added rewrite const t = a.b * c;", "modified rewrite return t * (1 + r);"]
+            ["added rewrite const t = a * c;", "modified rewrite return t * (1 + r);"]
         )
         XCTAssertEqual(FlowNoiseFilter.noiseLevel(of: extracted), .rewrite)
 
@@ -152,6 +156,38 @@ final class RewriteClassifierTests: XCTestCase {
         let python = RewriteSample.python
         let call = try analyze(python.body("t = a * b\n    return f(t)"), python.body("return f(a * b)"), python)
         XCTAssertEqual(FlowNoiseFilter.noiseLevel(of: call), .rewrite, "the call runs after its argument")
+    }
+
+    func testScriptInliningKeepsReceiverAndConditionalArgumentsBehavioral() throws {
+        for language in [RewriteSample.javascript, .typescript] {
+            let cases = [
+                ("const t = obj.method;\n  return t();", "return obj.method();"),
+                ("const t = eval;\n  return t(code);", "return eval(code);"),
+                ("const t = x + 1;\n  return target?.(t);", "return target?.(x + 1);"),
+                ("const t = x + 1;\n  return target?.method(t);", "return target?.method(x + 1);"),
+                ("const t = x + 1;\n  return target?.[t];", "return target?.[x + 1];")
+            ]
+            for (old, new) in cases {
+                XCTAssertNil(try noise(language.body(old), language.body(new), language))
+                XCTAssertNil(try noise(language.body(new), language.body(old), language))
+            }
+        }
+    }
+
+    func testParallelDataEdgesFollowRenamedSymbols() throws {
+        let script = RewriteSample.javascript
+        let function = try analyze(
+            script.body("let left = a, right = b;\n  return left - right;"),
+            script.body("let z = a, q = b;\n  return z - q;"),
+            script
+        )
+        let edges = try XCTUnwrap(function.dataFlow).edges.filter { ["left", "right"].contains($0.old?.symbol ?? "") }
+        XCTAssertEqual(edges.count, 2)
+        XCTAssertEqual(Set(edges.map(\.state)), [.retained])
+        XCTAssertEqual(
+            Set(edges.map { "\($0.old?.symbol ?? "") → \($0.new?.symbol ?? "")" }),
+            ["left → z", "right → q"]
+        )
     }
 
     func testMovingALocalThatChangesWhenItsValueRunsIsARealChange() throws {
