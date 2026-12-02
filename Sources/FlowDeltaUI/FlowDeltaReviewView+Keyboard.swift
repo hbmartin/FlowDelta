@@ -57,7 +57,10 @@ extension FlowDeltaReviewView {
             (walkthroughStepLabel, "FlowDelta.Review.Walkthrough.Step"),
             (walkthroughBar.messageLabel, "FlowDelta.Review.Walkthrough.Narration"),
             (walkthroughDoneButton, "FlowDelta.Review.Walkthrough.Done"),
-            (fitButton, "FlowDelta.Review.Fit")
+            (fitButton, "FlowDelta.Review.Fit"),
+            (collapseUnchangedButton, "FlowDelta.Review.CollapseUnchanged"),
+            (pathsPopUp, "FlowDelta.Review.Paths"),
+            (coverageButton, "FlowDelta.Review.Coverage")
         ]
         for (view, identifier) in identified {
             view.setAccessibilityIdentifier(identifier)

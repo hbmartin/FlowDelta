@@ -184,10 +184,6 @@ extension FlowDeltaReviewView {
     func configureDetail() -> NSView {
         let container = NSView()
         container.translatesAutoresizingMaskIntoConstraints = false
-        let detailHeader = NSView()
-        detailHeader.translatesAutoresizingMaskIntoConstraints = false
-        detailHeader.wantsLayer = true
-        detailHeader.layer?.backgroundColor = NSColor(calibratedWhite: 0.93, alpha: 1).cgColor
         container.addSubview(detailHeader)
 
         functionLabel.translatesAutoresizingMaskIntoConstraints = false

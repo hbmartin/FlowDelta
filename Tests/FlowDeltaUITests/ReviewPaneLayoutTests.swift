@@ -4,7 +4,7 @@ import FlowDeltaCore
 import XCTest
 
 /// The graph gets the room: it starts with about 62% of the detail pane and takes the width a growing window adds,
-/// while the triage list and the source pane keep theirs.
+/// while the triage list and the source pane keep theirs. The detail chrome draws in system colors.
 @MainActor
 final class ReviewPaneLayoutTests: XCTestCase {
     func testTheGraphStartsWithAboutSixtyTwoPercentOfTheDetailPane() throws {
@@ -84,6 +84,40 @@ final class ReviewPaneLayoutTests: XCTestCase {
         view.setPresentation(.delta)
         window.layoutIfNeeded()
         XCTAssertEqual(view.graphScrollView.frame.width, pane, accuracy: 1)
+    }
+
+    func testTheDetailChromeDrawsInSystemColorsForEitherAppearance() throws {
+        for name in [NSAppearance.Name.aqua, .darkAqua] {
+            let view = FlowDeltaReviewView(frame: CGRect(x: 0, y: 0, width: 1280, height: 820))
+            view.appearance = NSAppearance(named: name)
+            try view.display(makeShippingReport())
+            view.layoutSubtreeIfNeeded()
+            let bar = try XCTUnwrap(view.fitButton.superview?.superview)
+
+            for chrome in [view.detailHeader, bar] {
+                let drawn = try XCTUnwrap(centerColor(of: chrome))
+                let expected = try XCTUnwrap(Self.windowBackground(in: name))
+                XCTAssertEqual(drawn.redComponent, expected.redComponent, accuracy: 0.02, "\(name.rawValue)")
+                XCTAssertEqual(drawn.greenComponent, expected.greenComponent, accuracy: 0.02, "\(name.rawValue)")
+                XCTAssertEqual(drawn.blueComponent, expected.blueComponent, accuracy: 0.02, "\(name.rawValue)")
+            }
+        }
+    }
+
+    private func centerColor(of view: NSView) -> NSColor? {
+        let area = CGRect(x: view.bounds.midX - 2, y: view.bounds.midY - 2, width: 4, height: 4)
+        guard let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return nil }
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        let scale = CGFloat(bitmap.pixelsWide) / view.bounds.width
+        return bitmap.colorAt(x: Int(area.midX * scale), y: Int(area.midY * scale))?.usingColorSpace(.sRGB)
+    }
+
+    private static func windowBackground(in name: NSAppearance.Name) -> NSColor? {
+        var color: NSColor?
+        NSAppearance(named: name)?.performAsCurrentDrawingAppearance {
+            color = NSColor.windowBackgroundColor.usingColorSpace(.sRGB)
+        }
+        return color
     }
 
     /// The graph's share of the width the graph and source panes divide.

@@ -116,6 +116,17 @@ public extension FlowDeltaReviewView {
     func setSlice(_ direction: FlowSliceDirection?) {
         performHostChange { applySlice(direction) }
     }
+
+    /// Collapses the fully unchanged regions of the Delta graph into summary nodes, or expands them again.
+    func setCollapsesUnchanged(_ collapses: Bool) {
+        performHostChange { applyCollapsesUnchanged(collapses) }
+    }
+
+    /// Marks untested changes on the Delta graph. The choice holds while the review has no coverage, and takes
+    /// effect once it has some.
+    func setShowsCoverage(_ shows: Bool) {
+        performHostChange { applyShowsCoverage(shows) }
+    }
 }
 
 extension FlowDeltaReviewView {
