@@ -62,7 +62,10 @@ final class CoverageParserTests: XCTestCase {
         DA:3,0
         DA:5,1
         BRDA:2,0,0,1
+        BRDA:3,0,1,2
         end_of_record
+        SF:a.ts
+        BRDA:3,0,1,5
         """)
         XCTAssertEqual(data.files.count, 1)
         XCTAssertEqual(data.files.first?.lines, [
@@ -70,7 +73,10 @@ final class CoverageParserTests: XCTestCase {
             LineCoverage(line: 2, hits: 0),
             LineCoverage(line: 4, hits: 1)
         ])
-        XCTAssertEqual(data.files.first?.branches, [BranchCoverage(line: 1, block: "0", branch: "0", taken: 1)])
+        XCTAssertEqual(data.files.first?.branches, [
+            BranchCoverage(line: 1, block: "0", branch: "0", taken: 1),
+            BranchCoverage(line: 2, block: "0", branch: "1", taken: 7)
+        ])
     }
 
     func testLCOVFinishesTheLastFileWithoutEndOfRecordAndAcceptsCRLF() throws {

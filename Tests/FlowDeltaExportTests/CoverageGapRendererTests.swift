@@ -112,7 +112,8 @@ final class CoverageGapRendererTests: XCTestCase {
             target: RevisionIdentity("target"),
             functions: [FunctionCoverage(id: StableID(rawValue: "f"), name: "`tick`", path: "a.js", nodes: [
                 node("n1", "let s = `a`", line: 0, .uncovered),
-                node("n2", long, line: 1, .uncovered)
+                node("n2", long, line: 1, .uncovered),
+                node("n3", String(repeating: "漢", count: 40), line: 2, .uncovered)
             ])]
         )
         let markdown = CoverageGapRenderer().markdown(report)
@@ -120,6 +121,7 @@ final class CoverageGapRendererTests: XCTestCase {
         XCTAssertTrue(markdown.contains("`` let s = `a` ``"), markdown)
         let text = CoverageGapRenderer().text(report)
         XCTAssertTrue(text.contains("  a.js:2  \(String(repeating: "x", count: 59))…  [added, uncovered]"), text)
+        XCTAssertTrue(text.contains("  a.js:3  \(String(repeating: "漢", count: 29))…  [added, uncovered]"), text)
     }
 
     func testInterleavedFunctionsGroupByFirstUntestedLine() {

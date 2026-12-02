@@ -4,7 +4,7 @@ import FlowDeltaCore
 /// the untested changes grouped by function with a 1-based `path:line`, how many changes have unknown coverage,
 /// and the coverage diagnostics.
 public struct CoverageGapRenderer: Sendable {
-    /// The most characters of a node label a line shows; longer labels end in "…".
+    /// The most terminal columns of a node label a line shows; longer labels end in "…".
     static let labelLimit = 60
 
     public init() {}
@@ -87,23 +87,15 @@ public struct CoverageGapRenderer: Sendable {
         "\(count) \(noun)\(count == 1 ? "" : "s")"
     }
 
-    /// The label on one line, with runs of whitespace as one space, cut to `labelLimit` characters.
+    /// The label on one line, with runs of whitespace as one space, cut to `labelLimit` terminal columns.
     private func label(_ text: String) -> String {
-        let collapsed = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        guard collapsed.count > Self.labelLimit else { return collapsed }
-        return collapsed.prefix(Self.labelLimit - 1) + "…"
+        DisplayWidth.truncate(
+            text.split(whereSeparator: \.isWhitespace).joined(separator: " "),
+            toWidth: Self.labelLimit
+        )
     }
 
-    /// A Markdown code span whose fence is longer than any run of backticks inside it.
     private func code(_ text: String) -> String {
-        var longest = 0
-        var run = 0
-        for character in text {
-            run = character == "`" ? run + 1 : 0
-            longest = max(longest, run)
-        }
-        let fence = String(repeating: "`", count: longest + 1)
-        let padded = text.hasPrefix("`") || text.hasSuffix("`") ? " \(text) " : text
-        return fence + padded + fence
+        FlowWalkthrough.code(text)
     }
 }
