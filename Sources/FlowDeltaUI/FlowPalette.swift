@@ -227,6 +227,12 @@ extension FlowPalette {
         variant == .light ? NSColor(calibratedRed: 0.72, green: 0.64, blue: 0.40, alpha: 1) : RGB(hex: 0x1C180C).color
     }
 
+    /// Small secondary text on the window background, such as the legend's names: quieter than a label, but at AA
+    /// contrast where the system's secondary label color is not.
+    var secondaryText: NSColor {
+        variant == .light ? RGB(hex: 0x5C5C5C).color : RGB(hex: 0xA8A8A8).color
+    }
+
     /// The source pane's title area, behind its secondary-label title.
     var sourceHeader: NSColor {
         variant == .light ? NSColor(calibratedWhite: 0.97, alpha: 1) : Self.darkBase.color
@@ -234,15 +240,19 @@ extension FlowPalette {
 }
 
 extension FlowPalette {
-    /// The WCAG contrast ratio of two opaque colors, from 1 to 21.
-    static func contrast(_ first: NSColor, _ second: NSColor) -> Double {
-        let luminances = [relativeLuminance(first), relativeLuminance(second)].sorted()
+    /// The WCAG contrast ratio of two opaque colors, from 1 to 21, or nil when either has no sRGB form.
+    static func contrast(_ first: NSColor, _ second: NSColor) -> Double? {
+        guard let firstLuminance = relativeLuminance(first), let secondLuminance = relativeLuminance(second) else {
+            return nil
+        }
+        let luminances = [firstLuminance, secondLuminance].sorted()
         return (luminances[1] + 0.05) / (luminances[0] + 0.05)
     }
 
-    /// The WCAG relative luminance of a color, after converting it to sRGB.
-    static func relativeLuminance(_ color: NSColor) -> Double {
-        guard let srgb = color.usingColorSpace(.sRGB) else { return 0 }
+    /// The WCAG relative luminance of a color, after converting it to sRGB, or nil when it has no sRGB form (a pattern,
+    /// say).
+    static func relativeLuminance(_ color: NSColor) -> Double? {
+        guard let srgb = color.usingColorSpace(.sRGB) else { return nil }
         func linear(_ component: CGFloat) -> Double {
             let value = Double(component)
             return value <= 0.039_28 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
