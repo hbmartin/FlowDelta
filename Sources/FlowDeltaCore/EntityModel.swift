@@ -30,6 +30,10 @@ public struct SourceEntity: Codable, Hashable, Sendable, Identifiable {
     /// modifiers, parameters, results and inheritance. A rename keeps them. Empty when the declaration is its own
     /// body, and nil in reports made before 0.3.2.
     public let declarationHeader: [String]?
+    /// The names of the declarations that contain this one, outermost first, such as `["Outer", "Inner"]` for a
+    /// method of `Outer.Inner` or `["Service"]` for a Go method with a `*Service` receiver. Nil in reports made
+    /// before 0.4; `resolvedContainerPath` then reads the qualified name.
+    public let containerPath: [String]?
 
     public init(
         id: StableID,
@@ -41,7 +45,8 @@ public struct SourceEntity: Codable, Hashable, Sendable, Identifiable {
         body: SyntaxNode,
         parameterNames: [String]? = nil,
         resultNames: [String]? = nil,
-        declarationHeader: [String]? = nil
+        declarationHeader: [String]? = nil,
+        containerPath: [String]? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -53,6 +58,55 @@ public struct SourceEntity: Codable, Hashable, Sendable, Identifiable {
         self.parameterNames = parameterNames
         self.resultNames = resultNames
         self.declarationHeader = declarationHeader
+        self.containerPath = containerPath
+    }
+
+    /// The container path, or for reports made before 0.4 the qualified name's dot-separated prefix before the
+    /// base name. A derived path splits a dotted extension name such as `Outer.Inner` into its parts.
+    public var resolvedContainerPath: [String] {
+        containerPath ?? Self.derivedContainerPath(qualifiedName: qualifiedName, name: name)
+    }
+
+    private static func derivedContainerPath(qualifiedName: String, name: String) -> [String] {
+        let head = qualifiedName.firstIndex(of: "(").map { qualifiedName[..<$0] } ?? Substring(qualifiedName)
+        let prefix: Substring = if head == name {
+            ""
+        } else if head.hasSuffix("." + name) {
+            head.dropLast(name.count + 1)
+        } else {
+            head.lastIndex(of: ".").map { head[..<$0] } ?? ""
+        }
+        guard !prefix.isEmpty else { return [] }
+        return topLevelComponents(of: prefix).map { component in
+            // A Go receiver reads `*Map[K, V]` in the qualified name and `Map` in the container path.
+            var type = component.drop { $0 == "*" || $0 == "(" }
+            if let bracket = type.firstIndex(of: "[") {
+                type = type[..<bracket]
+            }
+            return String(type)
+        }
+    }
+
+    /// The dot-separated parts of a name, leaving dots inside type arguments such as `[K, pkg.V]` alone.
+    private static func topLevelComponents(of name: Substring) -> [Substring] {
+        var components: [Substring] = []
+        var depth = 0
+        var start = name.startIndex
+        for index in name.indices {
+            switch name[index] {
+            case "[", "<":
+                depth += 1
+            case "]", ">":
+                depth = max(depth - 1, 0)
+            case "." where depth == 0:
+                components.append(name[start ..< index])
+                start = name.index(after: index)
+            default:
+                break
+            }
+        }
+        components.append(name[start...])
+        return components
     }
 
     /// Whether `other` declares the same header, or either header is unknown.
@@ -62,8 +116,12 @@ public struct SourceEntity: Codable, Hashable, Sendable, Identifiable {
     }
 }
 
+/// How an entity or syntax match was found. The entity tiers run in the order they are declared; `gumTree` maps
+/// syntax nodes inside matched entities.
 public enum MatchTier: String, Codable, CaseIterable, Sendable {
     case exactName
+    /// The same kind, file, container and name with a different parameter clause. Added in 0.4.
+    case signature
     case structuralHash
     case fuzzyTokens
     case gumTree

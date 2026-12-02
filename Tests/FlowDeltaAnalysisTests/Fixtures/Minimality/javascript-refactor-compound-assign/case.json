@@ -1,0 +1,32 @@
+{
+  "id": "javascript-refactor-compound-assign",
+  "language": "javascript",
+  "path": "src/count.js",
+  "summary": "Rewrites count = count + 1 as count += 1: one rewritten statement, and the return that reads count is not affected.",
+  "source": "synthetic",
+  "pending": [],
+  "entities": [
+    {
+      "name": "countMatches",
+      "change": "modified",
+      "tier": "exactName"
+    }
+  ],
+  "functions": [
+    {
+      "name": "countMatches",
+      "policy": "hide-cosmetic",
+      "nodes": {
+        "added": [],
+        "removed": [],
+        "modified": [
+          "count += 1;"
+        ],
+        "affected": []
+      },
+      "classifications": [],
+      "noiseLevel": "rewrite",
+      "concern": "refactoring"
+    }
+  ]
+}

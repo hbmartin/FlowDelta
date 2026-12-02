@@ -1,4 +1,5 @@
 import FlowDeltaCore
+import FlowDeltaFlow
 import FlowDeltaParse
 import Foundation
 
@@ -15,11 +16,15 @@ struct FlowNoiseClassifier {
         let text: String
         let kind: String?
         let role: TokenRole
+        /// A parenthesis of a group that a condition can drop: one around a whole header, or around nothing but
+        /// another group. It takes no part in equality.
+        let isOptionalParenthesis: Bool
 
-        init(_ text: String, kind: String? = nil, role: TokenRole = .syntax) {
+        init(_ text: String, kind: String? = nil, role: TokenRole = .syntax, isOptionalParenthesis: Bool = false) {
             self.text = text
             self.kind = kind
             self.role = role
+            self.isOptionalParenthesis = isOptionalParenthesis
         }
 
         var syntaxText: String? {
@@ -73,11 +78,36 @@ struct FlowNoiseClassifier {
         }
     }
 
+    /// A body's syntax by ID, with each node's parent.
+    struct SyntaxIndex {
+        private(set) var nodes: [StableID: SyntaxNode] = [:]
+        private(set) var parents: [StableID: StableID] = [:]
+
+        init(_ body: SyntaxNode?) {
+            guard let body else { return }
+            var pending = [body]
+            nodes[body.id] = body
+            while let node = pending.popLast() {
+                for child in node.children where nodes[child.id] == nil {
+                    nodes[child.id] = child
+                    parents[child.id] = node.id
+                    pending.append(child)
+                }
+            }
+        }
+    }
+
+    /// A syntax subtree that a node compares, with the parent it is read under (nil for a root the node lists).
+    struct ComparedSyntax {
+        let node: SyntaxNode
+        let parent: SyntaxNode?
+    }
+
     private let rules: LanguageNoiseRules?
     private let language: SourceLanguage?
     private let profile: LanguageProfile?
-    private let oldSyntax: [StableID: SyntaxNode]
-    private let newSyntax: [StableID: SyntaxNode]
+    private let oldSyntax: SyntaxIndex
+    private let newSyntax: SyntaxIndex
 
     init(entityChange: EntityChange) {
         let path = entityChange.new?.path ?? entityChange.old?.path
@@ -85,8 +115,8 @@ struct FlowNoiseClassifier {
         rules = profile?.noise
         language = profile?.language
         self.profile = profile
-        oldSyntax = Self.index(entityChange.old?.body)
-        newSyntax = Self.index(entityChange.new?.body)
+        oldSyntax = SyntaxIndex(entityChange.old?.body)
+        newSyntax = SyntaxIndex(entityChange.new?.body)
     }
 
     func classify(old: FlowNode, new: FlowNode) -> (state: DeltaState, noise: FlowNoiseLevel?) {
@@ -148,7 +178,8 @@ struct FlowNoiseClassifier {
     /// The token for a comma that makes a one-element tuple. It never equals an optional `,`.
     static let tupleComma = ",(one-element tuple)"
 
-    /// Drops optional tokens, optional receivers, trailing commas and one pair of parentheses around a condition.
+    /// Drops optional tokens, optional receivers, trailing commas and every pair of parentheses around a whole
+    /// condition.
     /// A comma right after an opening bracket or another comma is an array hole and stays.
     static func withoutOptionalSyntax(_ tokens: [Token], rules: LanguageNoiseRules, isCondition: Bool) -> [Token] {
         significantIndices(tokens, rules: rules, isCondition: isCondition).map { tokens[$0] }
@@ -173,6 +204,9 @@ struct FlowNoiseClassifier {
             if token.role == .statementTerminator, rules.optionalTokens.contains(syntax) {
                 continue
             }
+            if isCondition, token.isOptionalParenthesis {
+                continue
+            }
             // `self.value` is `value`, but `other.self.value` keeps its `self`.
             if rules.optionalReceivers.contains(syntax), next == ".", previous != "." {
                 index += 1
@@ -185,9 +219,10 @@ struct FlowNoiseClassifier {
             }
             result.append(index)
         }
-        if isCondition, let first = result.first, let last = result.last,
-           tokens[first].syntaxText == "(", tokens[last].syntaxText == ")",
-           closingIndex(ofOpeningAt: 0, in: result.map { tokens[$0].syntaxText }) == result.count - 1
+        // Grouping a whole condition changes nothing, however many times it is grouped: `if ((a))` is `if (a)`.
+        while isCondition, let first = result.first, let last = result.last,
+              tokens[first].syntaxText == "(", tokens[last].syntaxText == ")",
+              closingIndex(ofOpeningAt: 0, in: result.map { tokens[$0].syntaxText }) == result.count - 1
         {
             result = Array(result.dropFirst().dropLast())
         }
@@ -212,38 +247,69 @@ struct FlowNoiseClassifier {
     /// The node's syntax in source order, or nil when any of its syntax is missing.
     private func nodeSyntax(
         of node: FlowNode,
-        in syntax: [StableID: SyntaxNode],
+        in syntax: SyntaxIndex,
         rules: LanguageNoiseRules
     ) -> NodeSyntax? {
-        var roots: [SyntaxNode] = []
-        for id in node.syntaxIDs {
-            guard let root = syntax[id] else { return nil }
-            roots.append(root)
-        }
-        let outermost = roots.filter { root in
-            !roots.contains { other in other.id != root.id && Self.contains(other.range, root.range) }
-        }
+        guard let compared = comparedSyntax(of: node, in: syntax) else { return nil }
         var result = NodeSyntax()
         let options = CollectionOptions(rules: rules, language: language)
+        for item in compared {
+            Self.collectSyntax(of: item.node, parent: item.parent, options: options, into: &result)
+        }
+        return result
+    }
+
+    /// The subtrees a node compares, in source order, or nil when any of its syntax is missing.
+    ///
+    /// A node's roots are the syntax it lists whose parent it does not list; a root can share its range with its
+    /// only child, so containment is read from the tree, not from ranges. A decision, case or catch node compares
+    /// only its header: a loop's decision reads its loop header, and a node that lists its whole `if`, `switch`,
+    /// case or catch construct, as graphs made before 0.4 do, reads that construct's header. A loop's join lists
+    /// its loop for navigation but compares nothing.
+    func comparedSyntax(of node: FlowNode, onTarget: Bool) -> [ComparedSyntax]? {
+        comparedSyntax(of: node, in: onTarget ? newSyntax : oldSyntax)
+    }
+
+    private func comparedSyntax(of node: FlowNode, in syntax: SyntaxIndex) -> [ComparedSyntax]? {
+        var listed: Set<StableID> = []
+        var roots: [SyntaxNode] = []
+        for id in node.syntaxIDs {
+            guard let root = syntax.nodes[id] else { return nil }
+            roots.append(root)
+            listed.insert(id)
+        }
+        var seen: Set<StableID> = []
+        let outermost = roots.filter { root in
+            syntax.parents[root.id].map { listed.contains($0) } != true && seen.insert(root.id).inserted
+        }
+        var result: [ComparedSyntax] = []
         for root in outermost
             .sorted(by: { ($0.range.start.utf16Offset, $0.id) < ($1.range.start.utf16Offset, $1.id) })
         {
             if let profile, profile.loopKinds.contains(root.kind) {
                 // Loop joins carry the loop's range for navigation, but execute none of its syntax.
                 if node.kind == .condition {
-                    for child in root.flowLoopHeader(in: profile).joined() {
-                        Self.collectSyntax(of: child, parent: root, options: options, into: &result)
-                    }
+                    result += root.flowLoopHeader(in: profile).joined().map { ComparedSyntax(node: $0, parent: root) }
                 }
             } else if node.kind == .switchCase, let header = root.flowCaseHeader {
-                for child in header {
-                    Self.collectSyntax(of: child, parent: root, options: options, into: &result)
-                }
+                result += header.map { ComparedSyntax(node: $0, parent: root) }
+            } else if let header = constructHeader(of: root, node: node) {
+                result += header.map { ComparedSyntax(node: $0, parent: nil) }
             } else {
-                Self.collectSyntax(of: root, parent: nil, options: options, into: &result)
+                result.append(ComparedSyntax(node: root, parent: nil))
             }
         }
         return result
+    }
+
+    /// The header of a construct that a decision, case or catch node lists as its only syntax, or nil when the node
+    /// lists something else. A node made since 0.4 lists its header's roots and their descendants instead.
+    private func constructHeader(of root: SyntaxNode, node: FlowNode) -> [SyntaxNode]? {
+        guard let language, node.syntaxIDs == [root.id], !root.children.isEmpty,
+              node.kind == .condition || node.kind == .switchCase || node.kind == .catchBlock
+        else { return nil }
+        let header = FlowHeaderSyntax.roots(of: root, language: language)
+        return header.isEmpty ? nil : header
     }
 
     func statementIdentity(of node: FlowNode, onTarget: Bool) -> NodeSyntax? {
@@ -252,10 +318,6 @@ struct FlowNoiseClassifier {
               !syntax.tokens.isEmpty
         else { return nil }
         return syntax.keepingTokens(at: Self.significantIndices(syntax.tokens, rules: rules, isCondition: false))
-    }
-
-    private static func contains(_ outer: SourceRange, _ inner: SourceRange) -> Bool {
-        outer.start <= inner.start && inner.end <= outer.end
     }
 
     static func tokens(of node: SyntaxNode, rules: LanguageNoiseRules) -> [Token] {
@@ -350,11 +412,16 @@ struct FlowNoiseClassifier {
             return
         }
         let tupleComma = singletonTupleComma(in: node, rules: rules)
+        let hasOptionalParentheses = isOptionalGroup(node, parent: parent, rules: rules)
         var previous: SyntaxNode?
         for index in node.children.indices {
             let child = node.children[index]
             if index == tupleComma {
                 result.tokens.append(Token(Self.tupleComma, kind: ","))
+            } else if hasOptionalParentheses, child.children.isEmpty, !child.isNamed,
+                      child.text == "(" || child.text == ")"
+            {
+                result.tokens.append(Token(child.text, kind: child.kind, isOptionalParenthesis: true))
             } else {
                 collectSyntax(
                     of: child,
@@ -370,6 +437,22 @@ struct FlowNoiseClassifier {
                 previous = child
             }
         }
+    }
+
+    /// Whether `node` only groups one expression: `(e)`, or Swift's one-element tuple without a label.
+    private static func isGroup(_ node: SyntaxNode, rules: LanguageNoiseRules) -> Bool {
+        guard node.kind == "parenthesized_expression" || node.kind == "tuple_expression" else { return false }
+        let children = node.children.filter { !rules.commentKinds.contains($0.kind) }
+        return children.count == 3 && children[0].text == "(" && children[2].text == ")"
+            && children[1].fieldName != "name"
+    }
+
+    /// Whether `node` is a group a condition can drop: a header root a node lists, a statement's direct child such
+    /// as a loop's condition, or the only content of another group. Grouping a whole expression never changes it.
+    private static func isOptionalGroup(_ node: SyntaxNode, parent: SyntaxNode?, rules: LanguageNoiseRules) -> Bool {
+        guard isGroup(node, rules: rules) else { return false }
+        guard let parent else { return true }
+        return parent.kind.hasSuffix("_statement") || isGroup(parent, rules: rules)
     }
 
     private static func isOptionalSeparator(
@@ -444,10 +527,5 @@ struct FlowNoiseClassifier {
               [")", "]"].contains(node.children[significant[position + 1]].text)
         else { return nil }
         return comma
-    }
-
-    private static func index(_ body: SyntaxNode?) -> [StableID: SyntaxNode] {
-        guard let body else { return [:] }
-        return Dictionary(([body] + body.descendants).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
     }
 }

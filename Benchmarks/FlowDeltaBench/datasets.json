@@ -1,0 +1,183 @@
+{
+  "schemaVersion": 1,
+  "datasets": [
+    {
+      "id": "changeguard",
+      "name": "ChangeGuard manually annotated code changes",
+      "status": "active",
+      "kind": "download",
+      "languages": ["python"],
+      "metrics": [
+        "noise-filter safety: share of semantics-changing changes FlowDelta hides as noise (at most 2%)",
+        "noise precision and recall on semantics-preserving changes",
+        "edit-script size and analysis time"
+      ],
+      "source": "https://github.com/sola-st/ChangeGuard",
+      "version": "058c40fc1b4e12a968180a004f65100504b7205a",
+      "license": {
+        "spdx": "MIT",
+        "name": "MIT License",
+        "url": "https://github.com/sola-st/ChangeGuard/blob/058c40fc1b4e12a968180a004f65100504b7205a/LICENSE",
+        "notes": "Checked 2026-12-02 in the repository's LICENSE. The annotated functions are excerpts of ten open-source Python projects under their own licenses (apache/airflow, psf/black, httpie/cli, tiangolo/fastapi, pallets/flask, pandas-dev/pandas, python-poetry/poetry, TheAlgorithms/Python, scikit-learn/scikit-learn, scrapy/scrapy); the benchmark reads them locally and never redistributes them."
+      },
+      "citation": "Lars Gröninger, Beatriz Souza, Michael Pradel. ChangeGuard: Validating Code Changes via Pairwise Learning-Guided Execution. FSE 2025.",
+      "notes": "299 changes; 224 are labelled semantics_preserving or semantics_changing, and the 75 labelled unclear are not scored.",
+      "artifacts": [
+        {
+          "name": "annotations",
+          "url": "https://raw.githubusercontent.com/sola-st/ChangeGuard/058c40fc1b4e12a968180a004f65100504b7205a/LExecutorCC/annotated_changes.json",
+          "sha256": "d85c57e477104790509e7249c5c34bc1719ea3d36ee6484bb012f6b4146226d1",
+          "format": "file",
+          "fileName": "annotated_changes.json"
+        }
+      ]
+    },
+    {
+      "id": "core",
+      "name": "CoRe static-analysis reasoning benchmark (Python subset)",
+      "status": "active",
+      "kind": "download",
+      "languages": ["python"],
+      "metrics": [
+        "control-dependence F1 on CoRe's pairwise control queries",
+        "data-dependence F1 on CoRe's pairwise data queries"
+      ],
+      "source": "https://github.com/CoReBench/CoRe",
+      "version": "90a01305935a6fd7d5d62e9b06187139b1173374",
+      "license": {
+        "spdx": "Apache-2.0",
+        "name": "Apache License 2.0",
+        "url": "https://github.com/CoReBench/CoRe/blob/90a01305935a6fd7d5d62e9b06187139b1173374/LICENSE",
+        "notes": "Checked 2026-12-02 in the repository's LICENSE; the Hugging Face dataset card (lt-asset/CoRe) also declares apache-2.0. The programs come from Project CodeNet and Google Code Jam submissions."
+      },
+      "citation": "Danning Xie et al. CoRe: Benchmarking LLMs' Code Reasoning Capabilities through Static Analysis Tasks. NeurIPS 2025 Datasets and Benchmarks.",
+      "notes": "Only the Python trace prompts are scored: 1243 control and 1598 data queries over 61 programs. Dependences are transitive and intraprocedural; lines are one-based.",
+      "artifacts": [
+        {
+          "name": "archive",
+          "url": "https://codeload.github.com/CoReBench/CoRe/tar.gz/90a01305935a6fd7d5d62e9b06187139b1173374",
+          "sha256": "3523686cb48cfd6312660ea524e2026be1e905580f0947baefeebde1e3fc948e",
+          "format": "tar.gz"
+        }
+      ]
+    },
+    {
+      "id": "pyref",
+      "name": "PyRef refactoring oracle",
+      "status": "active",
+      "kind": "download-with-repositories",
+      "languages": ["python"],
+      "metrics": [
+        "rename, move and parameter-change detection recall against the oracle's true positives",
+        "detection precision against the oracle's validated true and false positives"
+      ],
+      "source": "https://github.com/PyRef/PyRef",
+      "version": "c9aa2aa5af0ca74f2e3c2405ebc7d6f23e6f6d40",
+      "license": {
+        "spdx": "MIT",
+        "name": "MIT License",
+        "url": "https://github.com/PyRef/PyRef/blob/c9aa2aa5af0ca74f2e3c2405ebc7d6f23e6f6d40/LICENSE",
+        "notes": "Checked 2026-12-02 in the repository's LICENSE. The oracle's commits come from dit/dit (BSD-3-Clause, LICENSE.txt), asyml/texar (Apache-2.0) and kkroening/ffmpeg-python (Apache-2.0); fetch clones them without checking out a working tree."
+      },
+      "citation": "Hassan Atwi, Bin Lin, Nikolaos Tsantalis, Yutaro Kashiwa, Yasutaka Kamei, Naoyasu Ubayashi, Gabriele Bavota, Michele Lanza. PyRef: Refactoring Detection in Python Projects. SCAM 2021.",
+      "notes": "573 oracle rows over 234 commits; Extract, Inline, Pull Up and Push Down Method rows are counted but not scored, because FlowDelta does not report them.",
+      "artifacts": [
+        {
+          "name": "oracle",
+          "url": "https://raw.githubusercontent.com/PyRef/PyRef/c9aa2aa5af0ca74f2e3c2405ebc7d6f23e6f6d40/data/dataset.csv",
+          "sha256": "145a792de9f1ee12bc1863c97a13d544991bd9b6e6e2e7a3227179d1bd51d9f7",
+          "format": "file",
+          "fileName": "dataset.csv"
+        }
+      ],
+      "repositories": [
+        {"name": "dit", "url": "https://github.com/dit/dit.git"},
+        {"name": "texar", "url": "https://github.com/asyml/texar.git"},
+        {"name": "ffmpeg-python", "url": "https://github.com/kkroening/ffmpeg-python.git"}
+      ]
+    },
+    {
+      "id": "flowdelta-tangles",
+      "name": "Synthetic tangles of FlowDelta's own atomic commits",
+      "status": "active",
+      "kind": "repository-history",
+      "languages": ["swift"],
+      "metrics": ["concern-grouping adjusted Rand index against the commit each changed entity came from"],
+      "source": "https://github.com/hbmartin/FlowDelta",
+      "version": "4c18584",
+      "license": {
+        "spdx": "LGPL-3.0",
+        "name": "GNU Lesser General Public License v3.0 (this repository's license)",
+        "url": "https://github.com/hbmartin/FlowDelta/blob/main/LICENSE.txt",
+        "notes": "The commits are this repository's own history, so nothing is downloaded."
+      },
+      "notes": "Each pair combines two non-merge commits that modify disjoint Swift files: every file is compared between its own commit and that commit's parent. Needs a full clone (fetch-depth 0).",
+      "tangles": [
+        ["4741e1c3fa10ce06872d373940cb47bc67631ecb", "e183511854e6124a63217c976828933804cb8634"],
+        ["d382e971e6ac8354b755366b526fb166a8904252", "c7a44c16db8024ab2a64f437e5c961dcda59d616"],
+        ["020d358c415d62ff96c5526c365b5a7b132da8a2", "e5b1f0981d0660b1bc588528a9be764a3fc4ffb6"],
+        ["cb8258879c4e5f2aadc1532f47124608d51e95ca", "bfb36b48e77f10405130e46bae18464e84aaa1a8"],
+        ["47446a0a670d4ff22e14100fddb6cf4102992b1c", "69395e495082cea7bae8aedaedfe700b8c7b95c8"],
+        ["050dfdf97b03a22fc85a6931c022c46a529f4a55", "42870b12ec0cce51c2f494ead2b64afae0a91cd2"],
+        ["17ff82b7b3556d024559a3ad2b42493ed12eb774", "eb026117dd98417ad0726ea4856b2e3573584911"],
+        ["b2cb225c0b459adea656ebbc661b030f6aa1c639", "b620b2a94e6189fb07138887433e371828dd8504"],
+        ["f71e593973c5b26fce8a09f0af534cbeef43e03c", "bfc60bdb45ae22c627a53959864d64b62e0ba6bc"],
+        ["51f5510c787b3e0ff141f09b26191f76f39003cf", "209037e5885a8b3e5a5fca1e650b2d27689b5606"],
+        ["e5bca142ea7507e133941ae47fe99a2134bfdb1f", "5da4d8879b5af2c38e1d194d14b6a49c50e05124"],
+        ["12de6d8e55dd1b413fc4281f78623eb84f2bf2b9", "2e04149294302b736eecc481894deaf426b081e2"]
+      ]
+    },
+    {
+      "id": "atomiccommitbench",
+      "name": "AtomicCommitBench",
+      "status": "stub",
+      "kind": "download-with-repositories",
+      "languages": ["python"],
+      "metrics": ["concern-grouping adjusted Rand index against developer commit boundaries"],
+      "source": "https://github.com/mathieu0905/AtomicCommit",
+      "version": "d01029eba493e36fcd9f42089307ad9440baf35f",
+      "license": {
+        "spdx": "MIT",
+        "name": "MIT License",
+        "url": "https://github.com/mathieu0905/AtomicCommit/blob/d01029eba493e36fcd9f42089307ad9440baf35f/LICENSE",
+        "notes": "Checked 2026-12-02 in the repository's LICENSE."
+      },
+      "citation": "Zhihao Lin, Mingyi Zhou, Li Li. AtomicCommitBench: Can Coding Agents Reconstruct Commit Histories from Squashed Patches? arXiv:2607.03332.",
+      "notes": "The dataset is artifact_parts/current/dataset/atomiccommitbench-dataset.tar.zst.part-000 to part-006 (zstd tar, SHA-256 11f260a4eb04261cc6de8d50a582b9a6efaaf822a78289c08851a55cff309c3a once joined): 800 episodes from ten Python projects, each with its commits, a squashed diff and one gold commit label per hunk.",
+      "skipReason": "The episodes hold squashed diffs and hunk labels but no file contents, while FlowDelta analyzes whole files. Scoring them needs clones of ten third-party repositories (pytest, pydantic, requests, black, rich, httpx, fastapi, flask, click, typer) and a hunk-to-concern mapping, which this package does not have yet; flowdelta-tangles measures concern ARI instead."
+    },
+    {
+      "id": "refdiff-js",
+      "name": "RefDiff 2.0 JavaScript refactoring oracle",
+      "status": "stub",
+      "kind": "download-with-repositories",
+      "languages": ["javascript"],
+      "metrics": ["refactoring detection precision and recall"],
+      "source": "https://github.com/aserg-ufmg/RefDiff",
+      "version": "889b0bfbf2c18726d44f077371966606232cca0b",
+      "license": {
+        "spdx": "MIT",
+        "name": "MIT License",
+        "url": "https://github.com/aserg-ufmg/RefDiff/blob/889b0bfbf2c18726d44f077371966606232cca0b/LICENSE",
+        "notes": "Checked 2026-12-02 in the repository's LICENSE."
+      },
+      "citation": "Danilo Silva, João Paulo da Silva, Gustavo Santos, Ricardo Terra, Marco Tulio Valente. RefDiff 2.0: A Multi-language Refactoring Detection Tool. IEEE TSE 2021.",
+      "skipReason": "The JavaScript oracle is published only as a Google Sheets spreadsheet linked from the README, not as a versioned file, so it cannot be pinned by SHA-256; its cases also need clones of the JavaScript subject repositories. PyRef covers refactoring detection meanwhile."
+    },
+    {
+      "id": "gumtree-pairs",
+      "name": "GumTree diff datasets (Python before/after file pairs)",
+      "status": "stub",
+      "kind": "download",
+      "languages": ["python"],
+      "metrics": ["edit-script size and analysis time"],
+      "source": "https://github.com/GumTreeDiff/datasets",
+      "version": "main (last pushed 2023-08-31)",
+      "license": {
+        "name": "None declared",
+        "notes": "Checked 2026-12-02: the repository has no LICENSE file, its README states no license, and the hosting API reports no license. The pairs are third-party files from ten Python projects and BugsInPy; there is no JavaScript set."
+      },
+      "skipReason": "No license grants use of the collected file pairs. Edit-script size and analysis time are measured on every pair the other datasets analyze instead."
+    }
+  ]
+}

@@ -1,0 +1,46 @@
+{
+  "id": "swift-behavior-early-return-added",
+  "language": "swift",
+  "path": "Sources/Settle.swift",
+  "summary": "Adds a return under an unchanged if: the statements after the if now run only when it is false, so they are affected by control; the if body's existing call is not.",
+  "source": "synthetic",
+  "pending": [],
+  "entities": [
+    {
+      "name": "settle",
+      "change": "modified",
+      "tier": "exactName"
+    }
+  ],
+  "functions": [
+    {
+      "name": "settle",
+      "nodes": {
+        "added": [
+          "return 0"
+        ],
+        "removed": [],
+        "modified": [],
+        "affected": [
+          {
+            "label": "let total = order.total",
+            "basis": "control"
+          },
+          {
+            "label": "ledger.record(total)",
+            "basis": "control"
+          },
+          {
+            "label": "return total",
+            "basis": "control"
+          }
+        ]
+      },
+      "classifications": [
+        "earlyReturnAdded"
+      ],
+      "noiseLevel": null,
+      "concern": "behavioral"
+    }
+  ]
+}

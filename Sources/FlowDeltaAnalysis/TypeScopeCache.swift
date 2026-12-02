@@ -1,8 +1,8 @@
-import CryptoKit
 import FlowDeltaCore
 import FlowDeltaParse
-import Foundation
-import OSLog
+#if canImport(OSLog)
+    import OSLog
+#endif
 import Synchronization
 
 struct TypeScopeInputs {
@@ -48,14 +48,15 @@ struct TypeScopeInputs {
 
     static func logFailure(_ error: any Error, path: String) {
         let path = logPath(path)
+        // os.Logger writes warnings at its error level, which the portable logger also provides.
         if error is SourceSyntaxParserError || error is BundledGrammarSetupError {
             logger
-                .warning(
+                .error(
                     "Could not parse \(path, privacy: .public) for type scopes: \(String(describing: error), privacy: .public)"
                 )
         } else {
             logger
-                .warning(
+                .error(
                     "Could not parse \(path, privacy: .public) for type scopes: \(String(describing: error), privacy: .private)"
                 )
         }
@@ -72,8 +73,11 @@ struct TypeScopeInputs {
         }.map(\.body.id))
     }
 
+    /// The last component of an absolute path, as `NSString.lastPathComponent` gives it; relative paths are kept.
     static func logPath(_ path: String) -> String {
-        path.hasPrefix("/") ? (path as NSString).lastPathComponent : path
+        guard path.hasPrefix("/") else { return path }
+        // Splitting scalars, not Characters, keeps a combining mark after a slash in the next component.
+        return path.unicodeScalars.split(separator: "/").last.map { String(Substring($0)) } ?? "/"
     }
 }
 
@@ -228,16 +232,17 @@ final class TypeScopeCache: Sendable {
         return .completed(facts)
     }
 
-    private struct Key: Hashable {
+    /// Identifies a request by path, language, requested bodies and the SHA-256 of the UTF-8 text.
+    struct Key: Hashable {
         let path: String
         let language: SourceLanguage
-        let digest: SHA256.Digest
+        let digest: [UInt8]
         let bodies: Set<StableID>
 
         init(_ request: TypeScopeInputs.Request) {
             path = request.snapshot.path
             language = request.snapshot.language
-            digest = SHA256.hash(data: Data(request.snapshot.text.utf8))
+            digest = SHA256.digest(request.snapshot.text.utf8)
             bodies = request.bodies
         }
 

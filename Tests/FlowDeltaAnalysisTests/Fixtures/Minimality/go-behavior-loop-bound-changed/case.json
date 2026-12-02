@@ -1,0 +1,42 @@
+{
+  "id": "go-behavior-loop-bound-changed",
+  "language": "go",
+  "path": "internal/sum/prefix.go",
+  "summary": "Changes a for-clause bound: the header is modified and the body depends on it by control and through i; the return after the loop is not control dependent on the header.",
+  "source": "synthetic",
+  "pending": [],
+  "entities": [
+    {
+      "name": "Prefix",
+      "change": "modified",
+      "tier": "exactName"
+    }
+  ],
+  "functions": [
+    {
+      "name": "Prefix",
+      "nodes": {
+        "added": [],
+        "removed": [],
+        "modified": [
+          "loop for i := 0; i < n-1; i++"
+        ],
+        "affected": [
+          {
+            "label": "total += values[i]",
+            "basis": [
+              "control",
+              "data"
+            ]
+          }
+        ]
+      },
+      "classifications": [
+        "conditionChanged",
+        "loopChanged"
+      ],
+      "noiseLevel": null,
+      "concern": "behavioral"
+    }
+  ]
+}

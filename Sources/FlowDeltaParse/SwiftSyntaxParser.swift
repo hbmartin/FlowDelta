@@ -1,6 +1,8 @@
 import FlowDeltaCore
 import Foundation
-import OSLog
+#if canImport(OSLog)
+    import OSLog
+#endif
 import SwiftTreeSitter
 import TreeSitterGo
 import TreeSitterJavaScript

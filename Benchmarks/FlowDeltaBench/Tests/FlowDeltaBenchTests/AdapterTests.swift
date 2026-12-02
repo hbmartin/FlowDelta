@@ -1,0 +1,130 @@
+@testable import FlowDeltaBenchKit
+import FlowDeltaCore
+import Foundation
+import XCTest
+
+final class AdapterTests: XCTestCase {
+    func testChangeGuardScoresLabelledChangesAndSkipsUnclearOnes() async throws {
+        let result = try await ChangeGuardAdapter().run(dataset("changeguard"), context: fixtureContext())
+
+        XCTAssertEqual(result.status, .completed)
+        XCTAssertEqual(result.counts["semanticsChanging"], 3)
+        XCTAssertEqual(result.counts["semanticsPreserving"], 2)
+        XCTAssertEqual(result.counts["unclear"], 1)
+        XCTAssertEqual(result.counts["analysisErrors"], 0)
+        let hidden = try XCTUnwrap(result.metrics["noiseSafety.hiddenChangingRate"])
+        XCTAssertEqual(hidden.value, 0)
+        XCTAssertEqual(hidden.limit, 0.02)
+        XCTAssertEqual(hidden.direction, .lowerIsBetter)
+        XCTAssertNotNil(result.metrics["noise.recall"])
+        XCTAssertNotNil(result.metrics["editScript.meanOperations"])
+        XCTAssertEqual(result.metrics["analysis.meanMilliseconds"]?.gate, BenchMetric.Gate.none)
+    }
+
+    func testChangeGuardSamplesAreStableAndLabelled() async throws {
+        let adapter = ChangeGuardAdapter()
+        let first = try await adapter.samples(dataset("changeguard"), context: fixtureContext(), limit: 3)
+        let second = try await adapter.samples(dataset("changeguard"), context: fixtureContext(), limit: 3)
+        XCTAssertEqual(first.map(\.id), second.map(\.id))
+        XCTAssertEqual(first.count, 3)
+        XCTAssertEqual(first.first?.comparison.files.first?.language, .python)
+    }
+
+    func testCoReScoresControlAndDataQueries() async throws {
+        let result = try await CoReAdapter().run(dataset("core"), context: fixtureContext())
+
+        XCTAssertEqual(result.status, .completed)
+        XCTAssertEqual(result.counts["controlQueries"], 6)
+        XCTAssertEqual(result.counts["dataQueries"], 7)
+        XCTAssertEqual(result.counts["functions"], 1)
+        XCTAssertEqual(result.counts["unresolvedFunctions"], 0)
+        XCTAssertEqual(try XCTUnwrap(result.metrics["control.f1"]).value, 1, accuracy: 1e-12)
+        XCTAssertEqual(try XCTUnwrap(result.metrics["data.f1"]).value, 1, accuracy: 1e-12)
+    }
+
+    func testCoReQueriesDecodeLinesAndVariableInstances() throws {
+        let control = try JSONDecoder().decode(CoReQuery.self, from: Data("""
+        {"code_file": "a.py", "funname": "f", "start": 1, "end": 4, "src": 2, "dst": 3, "groundtruth": true,
+         "task_id": "control_a"}
+        """.utf8))
+        XCTAssertEqual(control.source, CoReEndpoint(name: nil, line: 2))
+        let data = try JSONDecoder().decode(CoReQuery.self, from: Data("""
+        {"code_file": "a.py", "funname": "f", "start": 1, "end": 4, "src": ["x", 2], "dst": ["y", 3],
+         "groundtruth": false, "task_id": "data_a"}
+        """.utf8))
+        XCTAssertEqual(data.source, CoReEndpoint(name: "x", line: 2))
+        XCTAssertEqual(data.destination, CoReEndpoint(name: "y", line: 3))
+        XCTAssertFalse(data.groundTruth)
+    }
+
+    func testTanglesScoreConcernsAgainstTheirCommits() async throws {
+        let repository = try TemporaryDirectory()
+        defer { repository.remove() }
+        let commits = try GitFixture.tangleRepository(at: repository)
+        let entry = DatasetEntry(
+            id: "flowdelta-tangles",
+            name: "Tangles",
+            status: .active,
+            kind: .repositoryHistory,
+            languages: ["swift"],
+            metrics: [],
+            source: "https://example.com",
+            version: nil,
+            license: DatasetLicense(spdx: "MIT", name: "MIT", url: "https://example.com/LICENSE", notes: nil),
+            citation: nil,
+            notes: nil,
+            skipReason: nil,
+            artifacts: nil,
+            repositories: nil,
+            tangles: [[commits.first, commits.second]]
+        )
+
+        let result = try await TangleAdapter().run(entry, context: fixtureContext(repositoryRoot: repository.url))
+
+        XCTAssertEqual(result.status, .completed, result.message ?? "")
+        XCTAssertEqual(result.counts["tangles"], 1)
+        XCTAssertEqual(result.counts["scoredTangles"], 1)
+        XCTAssertEqual(try XCTUnwrap(result.metrics["concerns.meanARI"]).value, 1, accuracy: 1e-12)
+    }
+
+    func testTanglesWithoutTheirCommitsAreSkipped() async throws {
+        let empty = try TemporaryDirectory()
+        defer { empty.remove() }
+        let result = try await TangleAdapter().run(
+            dataset("flowdelta-tangles"),
+            context: fixtureContext(repositoryRoot: empty.url)
+        )
+        XCTAssertEqual(result.status, .skipped)
+        XCTAssertTrue(result.message?.contains("fetch-depth") == true, result.message ?? "")
+    }
+
+    func testRunnerCompletesFixtureDatasetsAndExplainsEverySkip() async throws {
+        let manifest = try BenchManifest.load(from: TestPaths.manifest)
+        let results = await BenchRunner(manifest: manifest, context: fixtureContext()).run(datasetID: nil)
+
+        XCTAssertEqual(results.datasets["changeguard"]?.status, .completed)
+        XCTAssertEqual(results.datasets["core"]?.status, .completed)
+        XCTAssertEqual(results.datasets["pyref"]?.status, .skipped)
+        XCTAssertEqual(results.datasets["gumtree-pairs"]?.status, .skipped)
+        XCTAssertTrue(results.datasets["gumtree-pairs"]?.message?.contains("license") == true)
+        XCTAssertEqual(results.datasets["flowdelta-tangles"]?.status, .skipped)
+        for (id, result) in results.datasets where result.status == .skipped {
+            XCTAssertFalse(result.message?.isEmpty ?? true, id)
+        }
+        XCTAssertEqual(Set(results.datasets.keys), Set(manifest.datasets.map(\.id)))
+    }
+
+    func testRunnerRunsOneDatasetWhenAsked() async throws {
+        let manifest = try BenchManifest.load(from: TestPaths.manifest)
+        let results = await BenchRunner(manifest: manifest, context: fixtureContext()).run(datasetID: "core")
+        XCTAssertEqual(Array(results.datasets.keys), ["core"])
+    }
+
+    private func dataset(_ id: String) throws -> DatasetEntry {
+        try XCTUnwrap(BenchManifest.load(from: TestPaths.manifest).datasets(matching: id).first)
+    }
+
+    private func fixtureContext(repositoryRoot: URL? = nil) -> BenchContext {
+        BenchContext(dataDirectory: TestPaths.fixtures, repositoryRoot: repositoryRoot)
+    }
+}

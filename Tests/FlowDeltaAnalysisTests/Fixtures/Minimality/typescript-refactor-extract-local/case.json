@@ -1,0 +1,34 @@
+{
+  "id": "typescript-refactor-extract-local",
+  "language": "typescript",
+  "path": "src/cart.ts",
+  "summary": "Extracts a pure single-use local from the return expression: the new declaration and the return are a rewrite, and nothing else changes.",
+  "source": "synthetic",
+  "pending": [],
+  "entities": [
+    {
+      "name": "lineTotal",
+      "change": "modified",
+      "tier": "exactName"
+    }
+  ],
+  "functions": [
+    {
+      "name": "lineTotal",
+      "policy": "hide-cosmetic",
+      "nodes": {
+        "added": [
+          "const subtotal = item.price * item.quantity;"
+        ],
+        "removed": [],
+        "modified": [
+          "return subtotal * (1 + taxRate);"
+        ],
+        "affected": []
+      },
+      "classifications": [],
+      "noiseLevel": "rewrite",
+      "concern": "refactoring"
+    }
+  ]
+}

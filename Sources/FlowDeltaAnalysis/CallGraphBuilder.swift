@@ -1,13 +1,17 @@
 import FlowDeltaCore
 import FlowDeltaParse
 import Foundation
-import OSLog
+#if canImport(OSLog)
+    import OSLog
+#endif
 
 public struct CallGraphBuilder: Sendable {
     private static let logger = Logger(subsystem: "com.hbmartin.FlowDelta", category: "CallGraph")
 
     public init() {}
 
+    /// Builds the call graph of the callables among `changes`. When the task is cancelled, stops at the next change
+    /// and returns an empty graph, so a caller that can be cancelled checks for cancellation before using it.
     public func build(from changes: [EntityChange]) -> CallGraph {
         let callableChanges = changes.filter { Self.isCallable($0.old?.kind ?? $0.new?.kind) }
         var nodes: [StableID: CallGraphNode] = [:]
@@ -17,6 +21,7 @@ public struct CallGraphBuilder: Sendable {
         var newNodesByName: [String: [StableID]] = [:]
 
         for change in callableChanges {
+            guard !Task.isCancelled else { return CallGraph(nodes: [], edges: []) }
             let id = CallGraphNode.stableID(for: change)
             let entity = change.new ?? change.old
             guard let entity else { continue }
@@ -45,11 +50,13 @@ public struct CallGraphBuilder: Sendable {
             newNodesByName: newNodesByName,
             nodes: &nodes
         )
+        guard let edges else { return CallGraph(nodes: [], edges: []) }
         let graph = CallGraph(nodes: Array(nodes.values), edges: edges)
         Self.logger.notice("Built call-graph delta with \(graph.nodes.count) nodes and \(graph.edges.count) edges")
         return graph
     }
 
+    /// The call edges among `changes`, or nil when the task is cancelled before every change is read.
     private func buildEdges(
         changes: [EntityChange],
         oldNodeByEntity: [StableID: StableID],
@@ -57,11 +64,12 @@ public struct CallGraphBuilder: Sendable {
         oldNodesByName: [String: [StableID]],
         newNodesByName: [String: [StableID]],
         nodes: inout [StableID: CallGraphNode]
-    ) -> [CallGraphEdge] {
+    ) -> [CallGraphEdge]? {
         var externalNodes: [String: StableID] = [:]
         var oldPairs: Set<CallPair> = []
         var newPairs: Set<CallPair> = []
         for change in changes {
+            guard !Task.isCancelled else { return nil }
             if let old = change.old, let caller = oldNodeByEntity[old.id] {
                 let profile = LanguageProfile.profile(for: SourceLanguage(path: old.path) ?? .swift)
                 for calledName in calledNames(in: old.body, profile: profile) {

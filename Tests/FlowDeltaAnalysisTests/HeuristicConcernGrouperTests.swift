@@ -315,7 +315,7 @@ final class HeuristicConcernGrouperTests: XCTestCase {
             (
                 "B.swift",
                 "func bump(x: Int) -> Int {\n    var y = x\n    y = y + 1\n    return y\n}\n",
-                "func bump(x: Int) -> Int {\n    var y = x\n    y += 1\n    return y\n}\n"
+                "func bump(x: Int) -> Int {\n    var y = x\n    y += 2\n    return y\n}\n"
             ),
             ("C.swift", "func before() -> Int {\n    return 42\n}\n", "func after() -> Int {\n    return 42\n}\n"),
             (
@@ -358,7 +358,8 @@ final class HeuristicConcernGrouperTests: XCTestCase {
         ))
         let price = try XCTUnwrap(report.entityChanges.first { $0.new?.name == "price" })
         let title = try XCTUnwrap(report.entityChanges.first { $0.new?.name == "title" })
-        XCTAssertEqual(price.kind, .renamed, "A changed parameter clause changes the qualified name")
+        XCTAssertEqual(price.kind, .modified, "A changed parameter clause in place edits the declaration")
+        XCTAssertEqual(price.confidence?.tier, .signature)
         XCTAssertEqual(HeuristicConcernGrouper.classify(price, function: nil, in: []), .behavioral)
         XCTAssertEqual(HeuristicConcernGrouper.classify(title, function: nil, in: []), .refactoring)
         XCTAssertEqual(report.concern(containing: price)?.kind, .behavioral)

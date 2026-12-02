@@ -1,0 +1,42 @@
+{
+  "id": "swift-behavior-loop-bound-changed",
+  "language": "swift",
+  "path": "Sources/Checksum.swift",
+  "summary": "Changes a loop bound: the header is modified and the body depends on it by control and through index; the return after the loop is not control dependent on the header.",
+  "source": "synthetic",
+  "pending": [],
+  "entities": [
+    {
+      "name": "checksum",
+      "change": "modified",
+      "tier": "exactName"
+    }
+  ],
+  "functions": [
+    {
+      "name": "checksum",
+      "nodes": {
+        "added": [],
+        "removed": [],
+        "modified": [
+          "for 0 ..< count - 1"
+        ],
+        "affected": [
+          {
+            "label": "sum = (sum + Int(bytes[index])) % 255",
+            "basis": [
+              "control",
+              "data"
+            ]
+          }
+        ]
+      },
+      "classifications": [
+        "conditionChanged",
+        "loopChanged"
+      ],
+      "noiseLevel": null,
+      "concern": "behavioral"
+    }
+  ]
+}

@@ -77,9 +77,9 @@ final class FlowWalkthroughAnalysisTests: XCTestCase {
             XCTAssertEqual(node.state, .modified, new)
             XCTAssertNil(node.noise)
             let range = try XCTUnwrap(node.new?.sourceRanges.first)
-            let source = new as NSString
-            XCTAssertTrue(source.substring(with: NSRange(range.utf16Range)).contains(to))
-            XCTAssertFalse(source.substring(with: NSRange(range.utf16Range)).contains("use("))
+            let source = new.utf16Substring(range.utf16Range)
+            XCTAssertTrue(source.contains(to))
+            XCTAssertFalse(source.contains("use("))
             XCTAssertFalse(function.nodes.contains { $0.new?.label == "after loop" && $0.state == .modified })
             for policy in [FlowNoisePolicy.showAll, .hideCosmetic] {
                 XCTAssertTrue(FlowWalkthrough.steps(for: report, policy: policy).contains {
@@ -130,7 +130,7 @@ final class FlowWalkthroughAnalysisTests: XCTestCase {
                 let ranges = try XCTUnwrap(condition.new?.sourceRanges)
                 XCTAssertEqual(ranges.count, 2)
                 let trailing = try XCTUnwrap(ranges.first)
-                XCTAssertEqual((edited as NSString).substring(with: NSRange(trailing.utf16Range)), "while (x > 0);")
+                XCTAssertEqual(edited.utf16Substring(trailing.utf16Range), "while (x > 0);")
             }
         }
     }

@@ -1,0 +1,14 @@
+{
+  "id": "3af3d1d-walkthrough-steps",
+  "language": "swift",
+  "path": "Sources/FlowDeltaCore/FlowWalkthrough.swift",
+  "summary": "The private steps(for:disambiguate:) overload gains a policy parameter: it stays one modified entity matched by signature, and its public siblings stay matched by name.",
+  "source": "3af3d1d",
+  "pending": [],
+  "entities": [
+    { "name": "FlowWalkthrough.steps(for:disambiguate:policy:)", "change": "modified", "tier": "signature" },
+    { "name": "FlowWalkthrough.steps(for:policy:)", "change": "modified", "tier": "exactName" },
+    { "name": "FlowWalkthrough.steps(for:)", "change": "modified", "tier": "exactName" }
+  ],
+  "functions": []
+}

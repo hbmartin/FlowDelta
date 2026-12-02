@@ -32,6 +32,9 @@ extension FlowDeltaReviewView {
             animated: currentProjection != nil && !ReviewViewComponents.prefersReducedMotion,
             restoring: selection
         )
+        if !sameFunction, presentation == .delta, let entry = currentProjection?.graph.entryID {
+            graphView.revealNode(withStableID: entry.rawValue)
+        }
     }
 
     @objc func reviewModeChanged(_ sender: NSSegmentedControl) {
@@ -73,7 +76,7 @@ extension FlowDeltaReviewView {
         sliceButton.state = sliceControlsAvailable && armedSliceDirection != nil ? .on : .off
         sliceButton.toolTip = walkthroughIndex == nil ? nil : "Slice is paused during the walkthrough."
         if let armedSliceDirection {
-            sliceDirectionControl.selectedSegment = armedSliceDirection.rawValue
+            sliceDirectionControl.selectedSegment = armedSliceDirection.segmentIndex
         }
         guard let id = sliceOrigin, let currentProjection, let armedSliceDirection else {
             graphView.emphasizeNodes(withStableIDs: currentWalkthroughEmphasis)
@@ -98,12 +101,12 @@ extension FlowDeltaReviewView {
         callNodesByID = [:]
         graphView.emphasizeNodes(withStableIDs: nil)
         comparisonGraphView.emphasizeNodes(withStableIDs: nil)
-        switch modeControl.selectedSegment {
-        case 1:
+        switch presentation {
+        case .beforeAfter:
             renderJuxtaposed(function)
-        case 2:
+        case .calls:
             renderCallGraph(for: function)
-        default:
+        case .delta:
             renderDelta(function, animated: animated)
         }
         restoreCurrentFunctionSource()
@@ -143,19 +146,23 @@ extension FlowDeltaReviewView {
 
     func renderDelta(_ function: FunctionFlowDelta, animated: Bool) {
         setComparisonGraphVisible(false)
-        let projection = FunctionDeltaProjection(function)
+        let projection = displayedProjection(for: function)
         let anchors = currentLayout.map { layout in
             Dictionary(uniqueKeysWithValues: layout.nodeFrames.map { (
                 $0.key,
                 CGPoint(x: $0.value.midX, y: $0.value.midY)
             ) })
         } ?? [:]
-        let layout = layoutEngine.layout(graph: projection.graph, anchors: anchors)
+        let layout = layoutEngine.layout(
+            graph: projection.graph,
+            nodeSizes: FlowNodeMetrics.shared.sizes(for: projection.graph),
+            anchors: anchors
+        )
         graphView.selectNode(withStableID: nil)
         graphView.display(
             graph: projection.graph,
             layout: layout,
-            nodeStates: projection.states,
+            decorations: decorations(for: projection),
             edgeStates: projection.edgeStates,
             animated: animated
         )
@@ -169,19 +176,19 @@ extension FlowDeltaReviewView {
     func renderJuxtaposed(_ function: FunctionFlowDelta) {
         setComparisonGraphVisible(true)
         currentProjection = FunctionDeltaProjection(function)
-        let oldStates = Dictionary(uniqueKeysWithValues: function.nodes.compactMap { delta in
-            delta.old.map { ($0.id, delta.state) }
+        let oldDecorations = Dictionary(uniqueKeysWithValues: function.nodes.compactMap { delta in
+            delta.old.map { ($0.id, FlowNodeDecoration(state: delta.state, confidence: delta.confidence)) }
         })
-        let newStates = Dictionary(uniqueKeysWithValues: function.nodes.compactMap { delta in
-            delta.new.map { ($0.id, delta.state) }
+        let newDecorations = Dictionary(uniqueKeysWithValues: function.nodes.compactMap { delta in
+            delta.new.map { ($0.id, FlowNodeDecoration(state: delta.state, confidence: delta.confidence)) }
         })
         if let old = function.oldGraph {
-            display(old, in: graphView, states: oldStates)
+            display(old, in: graphView, decorations: oldDecorations)
         } else {
             displayPlaceholder("Added function", in: graphView)
         }
         if let new = function.newGraph {
-            display(new, in: comparisonGraphView, states: newStates)
+            display(new, in: comparisonGraphView, decorations: newDecorations)
         } else {
             displayPlaceholder("Removed function", in: comparisonGraphView)
         }
@@ -251,11 +258,26 @@ extension FlowDeltaReviewView {
         states: [StableID: DeltaState] = [:],
         edgeStates: [StableID: DeltaState] = [:]
     ) {
+        display(
+            graph,
+            in: view,
+            decorations: states.mapValues { FlowNodeDecoration(state: $0) },
+            edgeStates: edgeStates
+        )
+    }
+
+    /// Lays `graph` out with its nodes sized to their labels and shows it in `view`.
+    func display(
+        _ graph: ControlFlowGraph,
+        in view: FlowGraphView,
+        decorations: [StableID: FlowNodeDecoration],
+        edgeStates: [StableID: DeltaState] = [:]
+    ) {
         view.selectNode(withStableID: nil)
         view.display(
             graph: graph,
-            layout: layoutEngine.layout(graph: graph),
-            nodeStates: states,
+            layout: layoutEngine.layout(graph: graph, nodeSizes: FlowNodeMetrics.shared.sizes(for: graph)),
+            decorations: decorations,
             edgeStates: edgeStates
         )
     }

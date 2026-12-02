@@ -1,0 +1,25 @@
+{
+  "id": "3af3d1d-graph-view-choose",
+  "language": "swift",
+  "path": "Sources/FlowDeltaUI/FlowGraphView.swift",
+  "summary": "choose gains a takeFocus parameter and an if around makeFirstResponder: one signature-matched entity whose only changes are the new branch; the delegate call after the if runs either way.",
+  "source": "3af3d1d",
+  "pending": [],
+  "entities": [
+    { "name": "FlowGraphView.choose", "change": "modified", "tier": "signature" }
+  ],
+  "functions": [
+    {
+      "name": "FlowGraphView.choose",
+      "nodes": {
+        "added": ["if takeFocus", "window?.makeFirstResponder(self)"],
+        "removed": [],
+        "modified": [],
+        "affected": []
+      },
+      "classifications": ["branchAdded"],
+      "noiseLevel": null,
+      "concern": "behavioral"
+    }
+  ]
+}

@@ -17,14 +17,34 @@ public struct DataFlowEdge: Codable, Hashable, Sendable, Identifiable {
     }
 }
 
+/// A definition that another definition of the same symbol replaces on some path.
+public struct DataFlowKill: Codable, Hashable, Sendable {
+    public let symbol: String
+    /// The node whose definition is replaced.
+    public let definition: StableID
+    /// The node whose definition replaces it.
+    public let killer: StableID
+
+    public init(symbol: String, definition: StableID, killer: StableID) {
+        self.symbol = symbol
+        self.definition = definition
+        self.killer = killer
+    }
+}
+
 public struct DataFlowGraph: Codable, Hashable, Sendable {
     public let entityID: StableID
     public let edges: [DataFlowEdge]
+    /// Definitions replaced by later definitions, sorted, or nil when the builder did not record them (before 0.4).
+    public let kills: [DataFlowKill]?
 
-    public init(entityID: StableID, edges: [DataFlowEdge]) {
+    public init(entityID: StableID, edges: [DataFlowEdge], kills: [DataFlowKill]? = nil) {
         self.entityID = entityID
         self.edges = edges.sorted {
             ($0.definition, $0.use, $0.symbol) < ($1.definition, $1.use, $1.symbol)
+        }
+        self.kills = kills?.sorted {
+            ($0.definition, $0.killer, $0.symbol) < ($1.definition, $1.killer, $1.symbol)
         }
     }
 }

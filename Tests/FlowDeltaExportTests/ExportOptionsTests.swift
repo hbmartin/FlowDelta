@@ -161,7 +161,137 @@ final class ExportOptionsTests: XCTestCase {
         XCTAssertEqual(FlowDeltaExportOptions.default, FlowDeltaExportOptions())
     }
 
+    func testDefaultOptionsSpellOutEveryFieldAndKeepTheLegacyInitializer() {
+        let legacy: (FlowNoisePolicy, Bool, Bool) -> FlowDeltaExportOptions =
+            FlowDeltaExportOptions.init(noise:groupByConcern:includeWalkthrough:)
+        let full = FlowDeltaExportOptions(
+            noise: .showAll,
+            groupByConcern: false,
+            includeWalkthrough: false,
+            listsUnchangedEntities: true,
+            maximumWidth: nil,
+            style: .plain
+        )
+        XCTAssertEqual(FlowDeltaExportOptions.default, full)
+        XCTAssertEqual(legacy(.showAll, false, false), full)
+        XCTAssertEqual(FlowDeltaExportOptions(maximumWidth: 80).maximumWidth, 80)
+    }
+
+    func testHidingUnchangedEntitiesOmitsTheirRowsButKeepsTheSummary() throws {
+        let report = makeReport(concerns: nil)
+        let hidden = FlowDeltaExportOptions(listsUnchangedEntities: false)
+        let shown = try exporter.render(report, format: .table)
+        let table = try exporter.render(report, format: .table, options: hidden)
+        XCTAssertTrue(shown.contains("UNCHANGED  gamma()"), shown)
+        XCTAssertFalse(table.contains("gamma()"), table)
+        XCTAssertTrue(table.contains("MODIFIED  alpha()"), "Widths come from the rows shown")
+        XCTAssertEqual(summaryLine(table), summaryLine(shown))
+        XCTAssertEqual(
+            summaryLine(table),
+            "Summary: 1 source file(s), 0 added, 0 removed, 2 modified, 0 moved, 0 renamed."
+        )
+
+        let markdown = try exporter.render(report, format: .markdown, options: hidden)
+        XCTAssertFalse(markdown.contains("gamma()"), markdown)
+        XCTAssertTrue(markdown.contains("| modified | `alpha()` |"), markdown)
+        XCTAssertEqual(summaryLine(markdown), summaryLine(shown))
+        for format in [FlowDeltaExportFormat.json, .mermaid] {
+            let rendered = try exporter.render(report, format: format, options: hidden)
+            XCTAssertEqual(rendered, try exporter.render(report, format: format), format.rawValue)
+        }
+
+        let concerns = [FlowConcern(
+            id: StableID(rawValue: "c.alpha"),
+            kind: .behavioral,
+            title: "alpha",
+            memberIDs: [entityID("alpha"), entityID("beta")],
+            links: []
+        )]
+        var grouped = hidden
+        grouped.groupByConcern = true
+        let groupedTable = try exporter.render(makeReport(concerns: concerns), format: .table, options: grouped)
+        XCTAssertTrue(groupedTable.contains("▸ alpha — behavioral"), groupedTable)
+        XCTAssertFalse(groupedTable.contains("Unchanged"), "An emptied section loses its heading")
+        let groupedMarkdown = try exporter.render(makeReport(concerns: concerns), format: .markdown, options: grouped)
+        XCTAssertTrue(groupedMarkdown.contains("### alpha — behavioral"), groupedMarkdown)
+        XCTAssertFalse(groupedMarkdown.contains("Unchanged"), groupedMarkdown)
+
+        let onlyUnchanged = try exporter.render(
+            ExportFixture.report([ExportFixture.change(.unchanged, "gamma")]),
+            format: .markdown,
+            options: hidden
+        )
+        XCTAssertTrue(
+            onlyUnchanged.contains("| Change | Entity | Path | Confidence |\n| --- | --- | --- | --- |\n\n"),
+            "The ungrouped list keeps its header, as for a report without entities"
+        )
+    }
+
+    func testMaximumWidthAndStyleShapeOnlyTheTable() throws {
+        let report = makeReport(concerns: nil, path: "Sources/Very/Long/Directory/Structure/A.swift")
+        let options = FlowDeltaExportOptions(maximumWidth: 50, style: .ansi)
+        let table = try exporter.render(report, format: .table, options: options)
+        let lines = table.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        XCTAssertEqual(lines[0], "CHANGE     ENTITY   PATH                CONFIDENCE")
+        XCTAssertEqual(lines[2], "\u{1B}[33mMODIFIED\u{1B}[0m   alpha()  Sources/Very/Long…  —         ")
+        XCTAssertEqual(lines[4], "\u{1B}[2mUNCHANGED\u{1B}[0m  gamma()  Sources/Very/Long…  —         ")
+        let widths = lines[0 ... 4].map { DisplayWidth.columns(of: ExportFixture.strippingANSI($0)) }
+        XCTAssertEqual(widths, [50, 50, 50, 50, 50])
+        XCTAssertFalse(lines[5...].joined().contains("\u{1B}"), "Only CHANGE cells are colored")
+        XCTAssertTrue(table.contains("• alpha(): 0 added"), "Lines outside the table are not truncated")
+
+        for format in [FlowDeltaExportFormat.json, .mermaid, .markdown] {
+            XCTAssertEqual(
+                try exporter.render(report, format: format, options: options),
+                try exporter.render(report, format: format),
+                format.rawValue
+            )
+        }
+    }
+
+    func testNonPositiveMaximumWidthMeansNoLimit() throws {
+        XCTAssertNil(FlowDeltaExportOptions(maximumWidth: 0).maximumWidth)
+        XCTAssertEqual(FlowDeltaExportOptions(maximumWidth: -4), .default)
+        var options = FlowDeltaExportOptions(maximumWidth: 40)
+        options.maximumWidth = 0
+        XCTAssertEqual(options, .default)
+
+        let report = makeReport(concerns: nil, path: "Sources/Very/Long/Directory/Structure/A.swift")
+        let zero = try exporter.render(report, format: .table, options: FlowDeltaExportOptions(maximumWidth: 0))
+        XCTAssertEqual(zero, try exporter.render(report, format: .table))
+    }
+
+    func testTableFormatEscapesControlCharactersInEveryLine() throws {
+        let name = "evil\u{1B}[2J\u{1B}]0;title\u{7}()"
+        let escaped = #"evil\u{1B}[2J\u{1B}]0;title\u{7}()"#
+        let change = ExportFixture.change(.modified, "evil", qualifiedName: name)
+        let function = ExportFixture.function(change, nodes: [ExportFixture.node("statement", .modified)])
+        let report = ExportFixture.report([change], functions: [function])
+        let plain = try exporter.render(
+            report,
+            format: .table,
+            options: FlowDeltaExportOptions(includeWalkthrough: true)
+        )
+
+        XCTAssertFalse(plain.contains("\u{1B}"), plain)
+        XCTAssertFalse(plain.contains("\u{7}"), plain)
+        XCTAssertTrue(plain.contains("MODIFIED  \(escaped)"), plain)
+        XCTAssertTrue(plain.contains("• \(escaped): 0 added"), plain)
+        XCTAssertTrue(plain.contains("  1. \(escaped): "), plain)
+
+        let ansi = try exporter.render(
+            report,
+            format: .table,
+            options: FlowDeltaExportOptions(includeWalkthrough: true, style: .ansi)
+        )
+        XCTAssertEqual(ExportFixture.strippingANSI(ansi), plain, "Only the style's own escapes reach the terminal")
+    }
+
     // MARK: Fixture
+
+    private func summaryLine(_ output: String) -> String? {
+        output.split(separator: "\n").first { $0.hasPrefix("Summary:") }.map(String.init)
+    }
 
     private func entityID(_ name: String) -> StableID {
         StableID(rawValue: "entity.\(name)")
@@ -169,7 +299,7 @@ final class ExportOptionsTests: XCTestCase {
 
     /// `alpha` changes a comment inside a statement that controls one node; `beta` changes nothing in its body;
     /// `gamma` is unchanged.
-    private func makeReport(concerns: [FlowConcern]?) -> RevisionFlowDeltaReport {
+    private func makeReport(concerns: [FlowConcern]?, path: String = "A.swift") -> RevisionFlowDeltaReport {
         let location = SourceLocation(utf8Offset: 0, utf16Offset: 0, line: 0, utf16Column: 0)
         let range = SourceRange(start: location, end: location)
         func entity(_ name: String) -> SourceEntity {
@@ -178,7 +308,7 @@ final class ExportOptionsTests: XCTestCase {
                 kind: .function,
                 name: name,
                 qualifiedName: "\(name)()",
-                path: "A.swift",
+                path: path,
                 range: range,
                 body: SyntaxNode(id: StableID(rawValue: "body.\(name)"), kind: "statements", range: range, text: "")
             )

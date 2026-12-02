@@ -39,3 +39,51 @@ jobs:
         run: swift build -c release
       - name: Release build IndexStore extension
         run: swift build --package-path Extensions/FlowDeltaIndexStore -c release
+
+  linux:
+    name: linux (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    container: swift:6.2-noble
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install Python
+        # The Swift image ships libpython for LLDB but no interpreter; the coverage check and the smoke test need one.
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: apt-get update && apt-get install -y --no-install-recommends python3
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Trust the checkout
+        # The job runs as root in the container, while the runner's user owns the mounted workspace.
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - name: Build
+        run: swift build --build-tests
+      - name: Test
+        run: swift test --enable-code-coverage
+      - name: Coverage
+        # The macOS xccov check stays the per-file gate; Linux enforces only its overall floor.
+        run: |
+          coverage_json=$(swift test --show-codecov-path | tail -n 1)
+          scripts/check_coverage.py --llvm-cov-json "$coverage_json" --baseline scripts/coverage-baseline-linux.json
+      - name: Release build
+        run: swift build -c release --product flowdelta
+      - name: Smoke test
+        run: |
+          .build/release/flowdelta -C . HEAD~1 HEAD --format json -o /tmp/flowdelta.json
+          python3 - /tmp/flowdelta.json <<'PYTHON'
+          import json
+          import sys
+
+          with open(sys.argv[1], encoding="utf-8") as handle:
+              report = json.load(handle)
+          if not isinstance(report, dict) or not isinstance(report.get("files"), list):
+              sys.exit("flowdelta wrote JSON without a files list")
+          print(f"flowdelta JSON parsed: {len(report['files'])} files")
+          PYTHON

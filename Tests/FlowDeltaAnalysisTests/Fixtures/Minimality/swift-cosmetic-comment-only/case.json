@@ -1,0 +1,30 @@
+{
+  "id": "swift-cosmetic-comment-only",
+  "language": "swift",
+  "path": "Sources/Retry.swift",
+  "summary": "Only comments are added between statements: no node changes, and the change is cosmetic.",
+  "source": "synthetic",
+  "pending": [],
+  "entities": [
+    {
+      "name": "retryDelay",
+      "change": "modified",
+      "tier": "exactName"
+    }
+  ],
+  "functions": [
+    {
+      "name": "retryDelay",
+      "policy": "hide-cosmetic",
+      "nodes": {
+        "added": [],
+        "removed": [],
+        "modified": [],
+        "affected": []
+      },
+      "classifications": [],
+      "noiseLevel": null,
+      "concern": "cosmetic"
+    }
+  ]
+}

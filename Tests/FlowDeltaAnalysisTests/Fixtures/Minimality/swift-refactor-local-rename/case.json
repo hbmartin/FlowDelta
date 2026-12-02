@@ -1,0 +1,34 @@
+{
+  "id": "swift-refactor-local-rename",
+  "language": "swift",
+  "path": "Sources/Summary.swift",
+  "summary": "Renames the local size to itemCount everywhere: each statement that names it is a rewrite, and nothing it reaches is affected.",
+  "source": "synthetic",
+  "pending": [],
+  "entities": [
+    {
+      "name": "summarize",
+      "change": "modified",
+      "tier": "exactName"
+    }
+  ],
+  "functions": [
+    {
+      "name": "summarize",
+      "policy": "hide-cosmetic",
+      "nodes": {
+        "added": [],
+        "removed": [],
+        "modified": [
+          "let itemCount = values.count",
+          "let label = \"items: \" + String(itemCount)",
+          "if itemCount > limit"
+        ],
+        "affected": []
+      },
+      "classifications": [],
+      "noiseLevel": "rewrite",
+      "concern": "refactoring"
+    }
+  ]
+}

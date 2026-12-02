@@ -29,8 +29,7 @@ public struct FlowDeltaReportExporter: Sendable {
         case .table:
             return table(context)
         case .json:
-            guard let walkthrough = context.walkthrough else { return try json(context.report) }
-            return try encode(FlowDeltaExportDocument(report: context.report, walkthrough: walkthrough))
+            return try encode(FlowDeltaJSONDocument(report: context.report, walkthrough: context.walkthrough))
         case .mermaid:
             return mermaid(context.report)
         case .markdown:
@@ -38,11 +37,13 @@ public struct FlowDeltaReportExporter: Sendable {
         }
     }
 
+    /// The bare report as JSON, with `schemaVersion` at its top level.
     public func json(_ report: RevisionFlowDeltaReport) throws -> String {
-        try encode(report)
+        try encode(FlowDeltaJSONDocument(report: report))
     }
 
-    private func encode(_ value: some Encodable) throws -> String {
+    /// `value` as pretty-printed JSON with sorted keys, ending in a newline.
+    func encode(_ value: some Encodable) throws -> String {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         let data = try encoder.encode(value)
@@ -58,59 +59,43 @@ public struct FlowDeltaReportExporter: Sendable {
 
     func table(_ context: ExportContext) -> String {
         let report = context.report
-        let header = ["CHANGE", "ENTITY", "PATH", "CONFIDENCE"]
-        var rows: [[String]] = [header]
-        var headings: [Int: String] = [:]
-        for section in context.sections {
-            if let heading = section.heading {
-                headings[rows.count] = heading
-            }
-            for entry in section.entries {
-                let (file, change) = (entry.file, entry.change)
-                let entity = change.new ?? change.old
-                rows.append([
-                    change.kind.rawValue.uppercased(),
-                    entity?.qualifiedName ?? "<unknown>",
-                    entity?.path ?? file.path,
-                    confidenceLabel(change.confidence)
-                ])
-            }
+        let kinds = context.sections.map { $0.entries.map(\.change.kind) }
+        let table = TextTable(
+            header: ["CHANGE", "ENTITY", "PATH", "CONFIDENCE"],
+            sections: context.sections.map { section in
+                TextTable.Section(heading: section.heading, rows: section.entries.map { entry in
+                    let entity = entry.change.new ?? entry.change.old
+                    return [
+                        entry.change.kind.rawValue.uppercased(),
+                        entity?.qualifiedName ?? "<unknown>",
+                        entity?.path ?? entry.file.path,
+                        confidenceLabel(entry.change.confidence)
+                    ]
+                })
+            },
+            maximumWidth: context.options.maximumWidth,
+            truncationOrder: [2, 1]
+        )
+        let lines = table.lines { cell in
+            cell.column == 0 ? context.options.style.paint(cell.text, for: kinds[cell.section][cell.row]) : cell.text
         }
-        let widths = rows[0].indices.map { column in
-            rows.map { $0[column].count }.max() ?? 0
-        }
-        var lines: [String] = []
-        for (index, row) in rows.enumerated() {
-            if let heading = headings[index] {
-                lines.append("▸ \(heading)")
-            }
-            let rendered = row.enumerated().map { column, value in
-                value.padding(toLength: widths[column], withPad: " ", startingAt: 0)
-            }.joined(separator: "  ")
-            if index == 0 {
-                lines.append(rendered + "\n" + widths.map { String(repeating: "-", count: $0) }.joined(separator: "  "))
-            } else {
-                lines.append(rendered)
-            }
-        }
-        lines.append("")
-        lines.append(summary(report))
-        lines.append(contentsOf: context.notes)
+        var trailer = ["", summary(report)] + context.notes
         for function in context.functions where function.nodes.contains(where: { $0.state != .retained }) {
             let classifications = function.classifications.map(\.humanReadable).joined(separator: ", ")
-            lines.append(
+            trailer.append(
                 "• \(function.displayName): "
                     + stateSummary(function)
                     + (classifications.isEmpty ? "" : " • \(classifications)")
             )
         }
         if let walkthrough = context.walkthrough {
-            lines.append("")
-            lines.append("Walkthrough:")
-            lines
+            trailer.append("")
+            trailer.append("Walkthrough:")
+            trailer
                 .append(contentsOf: walkthrough.enumerated().map { "  \($0 + 1). \($1.functionName): \($1.narration)" })
         }
-        return lines.joined(separator: "\n") + "\n"
+        // Names and labels reach the terminal below the table too, so they get the table's escaping.
+        return (lines + trailer.map(TextTable.escapingControlCharacters)).joined(separator: "\n") + "\n"
     }
 
     public func mermaid(_ report: RevisionFlowDeltaReport) -> String {
@@ -151,7 +136,7 @@ public struct FlowDeltaReportExporter: Sendable {
         var lines = [
             "# FlowDelta report",
             "",
-            "`\(report.base.value)` → `\(report.target.value)`",
+            "\(FlowWalkthrough.code(report.base.value)) → \(FlowWalkthrough.code(report.target.value))",
             "",
             summary(report),
             ""
@@ -169,7 +154,7 @@ public struct FlowDeltaReportExporter: Sendable {
                 let (file, change) = (entry.file, entry.change)
                 let entity = change.new ?? change.old
                 lines.append(
-                    "| \(change.kind.rawValue) | `\(escapeMarkdown(entity?.qualifiedName ?? "<unknown>"))` | `\(escapeMarkdown(entity?.path ?? file.path))` | \(confidenceLabel(change.confidence)) |"
+                    "| \(change.kind.rawValue) | \(tableCode(entity?.qualifiedName ?? "<unknown>")) | \(tableCode(entity?.path ?? file.path)) | \(confidenceLabel(change.confidence)) |"
                 )
             }
         }
@@ -187,7 +172,7 @@ public struct FlowDeltaReportExporter: Sendable {
         if let walkthrough = context.walkthrough {
             lines.append(contentsOf: ["## Walkthrough", ""])
             lines.append(contentsOf: walkthrough.enumerated().map { index, step in
-                "\(index + 1). **`\(escapeMarkdown(step.functionName))`** — \(step.narration)"
+                "\(index + 1). **\(FlowWalkthrough.code(step.functionName))** — \(step.narration)"
             })
             lines.append("")
         }
@@ -217,11 +202,14 @@ public struct FlowDeltaReportExporter: Sendable {
         value
             .replacingOccurrences(of: "&", with: "&amp;")
             .replacingOccurrences(of: "\"", with: "&quot;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
             .replacingOccurrences(of: "\n", with: " ")
     }
 
-    private func escapeMarkdown(_ value: String) -> String {
-        value.replacingOccurrences(of: "|", with: "\\|").replacingOccurrences(of: "`", with: "\\`")
+    /// A code span for a table cell, whose pipes are escaped even inside the span.
+    private func tableCode(_ text: String) -> String {
+        FlowWalkthrough.code(text).replacingOccurrences(of: "|", with: "\\|")
     }
 }
 

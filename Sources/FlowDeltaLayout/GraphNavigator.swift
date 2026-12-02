@@ -1,5 +1,8 @@
-import CoreGraphics
+#if canImport(CoreGraphics)
+    import CoreGraphics
+#endif
 import FlowDeltaCore
+import Foundation
 
 /// A keyboard move between graph nodes.
 public enum GraphNavigationMove: CaseIterable, Sendable {

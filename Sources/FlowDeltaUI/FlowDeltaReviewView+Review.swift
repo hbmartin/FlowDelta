@@ -214,7 +214,7 @@ extension FlowDeltaReviewView {
         walkthroughIndex = index
         let step = walkthroughSteps[index]
         if presentation != .delta {
-            modeControl.selectedSegment = FlowReviewPresentation.delta.rawValue
+            modeControl.selectedSegment = FlowReviewPresentation.delta.segmentIndex
         }
         if !step.matches(currentFunction),
            let row = rows.firstIndex(where: { step.matches($0.entity?.function) })
@@ -270,7 +270,7 @@ extension FlowDeltaReviewView {
         guard let ids = step.edgeIDs, let graph = currentProjection?.graph else { return [] }
         let edgeIDs = Set(ids)
         let endpoints = Set(graph.edges.filter { edgeIDs.contains($0.id) }.flatMap { [$0.source, $0.target] })
-        return graph.nodes.filter { !$0.isSynthetic && endpoints.contains($0.id) }
+        return graph.nodes.filter { !$0.isStructural && endpoints.contains($0.id) }
     }
 
     /// Ends any walkthrough without reporting a state change.

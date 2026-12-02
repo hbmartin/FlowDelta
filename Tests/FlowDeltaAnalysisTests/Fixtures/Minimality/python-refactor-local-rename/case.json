@@ -1,0 +1,34 @@
+{
+  "id": "python-refactor-local-rename",
+  "language": "python",
+  "path": "app/report.py",
+  "summary": "Renames the local result to names everywhere: each statement that names it is a rewrite, its data edges are kept, and nothing is affected.",
+  "source": "synthetic",
+  "pending": [],
+  "entities": [
+    {
+      "name": "summarize",
+      "change": "modified",
+      "tier": "exactName"
+    }
+  ],
+  "functions": [
+    {
+      "name": "summarize",
+      "policy": "hide-cosmetic",
+      "nodes": {
+        "added": [],
+        "removed": [],
+        "modified": [
+          "names = []",
+          "names.append(row.name)",
+          "return \", \".join(names)"
+        ],
+        "affected": []
+      },
+      "classifications": [],
+      "noiseLevel": "rewrite",
+      "concern": "refactoring"
+    }
+  ]
+}

@@ -65,7 +65,7 @@ public enum FlowWalkthrough {
     ) -> [FlowWalkthroughStep] {
         let entityID = function.entityChange.entityID
         let prefix = disambiguate ? "\(function.id.rawValue)#\(entityID?.rawValue ?? "")" : function.id.rawValue
-        let statements = function.nodes.filter { ($0.new ?? $0.old)?.isSynthetic == false }
+        let statements = function.nodes.filter { ($0.new ?? $0.old)?.isStructural == false }
         let reorder = FlowNoiseFilter.reordering(in: function)
         let changed = statements.filter {
             $0.state == .added || $0.state == .removed ||
@@ -211,9 +211,11 @@ public enum FlowWalkthrough {
     }
 
     /// A Markdown code span whose backtick fence is longer than any backtick run in the label, padded when the label
-    /// starts or ends with a backtick, as CommonMark requires.
-    static func code(_ label: String?) -> String {
-        let text = (label ?? "").replacingOccurrences(of: "\n", with: " ")
+    /// starts or ends with a backtick, as CommonMark requires. Every newline (LF, CR, CRLF, U+2028 and the like)
+    /// becomes a space, and an empty or missing label is written as `` `""` ``, since an empty span is not a span.
+    package static func code(_ label: String?) -> String {
+        let text = String((label ?? "").map { $0.isNewline ? " " : $0 })
+        guard !text.isEmpty else { return "`\"\"`" }
         var longest = 0
         var run = 0
         for character in text {

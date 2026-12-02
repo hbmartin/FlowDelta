@@ -1,11 +1,16 @@
-import CoreGraphics
+#if canImport(CoreGraphics)
+    import CoreGraphics
+#endif
 import FlowDeltaCore
 import Foundation
-import OSLog
+#if canImport(OSLog)
+    import OSLog
+#endif
 
 public struct GraphLayoutConfiguration: Sendable, Hashable {
     public var horizontalSpacing: CGFloat
     public var verticalSpacing: CGFloat
+    /// The distance between back-edge lanes, and between a waypoint and its neighbors in a rank.
     public var backEdgeLaneSpacing: CGFloat
     public var contentInsets: CGFloat
     public var defaultNodeSize: CGSize
@@ -27,7 +32,10 @@ public struct GraphLayoutConfiguration: Sendable, Hashable {
 
 public struct EdgeRoute: Sendable, Hashable, Identifiable {
     public let id: StableID
+    /// The route's corners in order, from the source to the target. Control-edge routes are orthogonal.
     public let points: [CGPoint]
+    /// Whether the edge closes a cycle and is drawn against the flow: a loop's back edge, an edge into a cycle with
+    /// more than one entry, an edge that closes a cycle among unreachable nodes, or a self-loop.
     public let isBackEdge: Bool
 
     public init(id: StableID, points: [CGPoint], isBackEdge: Bool) {
@@ -56,8 +64,28 @@ public struct GraphLayoutResult: Sendable, Hashable {
     }
 }
 
+/// A layered layout for control-flow graphs.
+///
+/// 1. **Cycles.** Loop back edges come from `LoopForest`; irreducible edges and cycles among unreachable nodes are
+///    broken too (see `LayoutGraph`). These edges are drawn against the flow, in lanes left of the nodes.
+/// 2. **Ranks.** Longest-path ranks, with unreachable nodes moved next to their successors. Each rank's row starts
+///    `verticalSpacing` below the previous row's tallest node, and nodes are centered vertically in their row.
+/// 3. **Order.** A forward edge that spans several ranks gets a waypoint in each rank it passes. Layers start in
+///    seed order (source order, then ID) and median sweeps reorder them to reduce crossings, keeping the order with
+///    the fewest crossings seen. When that order lists anchored nodes against their anchors' left-to-right order,
+///    the sweeps run again seeded by the anchors, and anchored nodes keep the anchors' order in every layer.
+/// 4. **Placement.** Medians of placed neighbors, then an order-preserving compaction (see `horizontalCenters`).
+///    The result is shifted so the leftmost node or waypoint starts at the content inset plus one
+///    `backEdgeLaneSpacing` per lane. With anchors, anchored nodes keep their anchored centers and the layout only
+///    shifts right, as far as it must to keep that margin. Laying a graph out again with its own centers as anchors
+///    therefore keeps every frame, and repeated anchored layouts do not drift.
+/// 5. **Routes.** Orthogonal, through the waypoints, with lanes nested by span; see `EdgeRouter`.
+///
+/// Data-dependency edges take no part in ranking or ordering; they keep the 0.3 elbow between their nodes. The
+/// output depends only on the graph's content, not on the order of its arrays.
 public struct DominatorAnchoredLayout: Sendable {
     private static let logger = Logger(subsystem: "com.hbmartin.FlowDelta", category: "Layout")
+    static let crossingReductionRounds = 4
     public let configuration: GraphLayoutConfiguration
 
     public init(configuration: GraphLayoutConfiguration = .init()) {
@@ -69,72 +97,137 @@ public struct DominatorAnchoredLayout: Sendable {
         nodeSizes: [StableID: CGSize] = [:],
         anchors: [StableID: CGPoint] = [:]
     ) -> GraphLayoutResult {
-        let controlEdges = graph.edges.filter { $0.kind != .dataDependency }
-        let dominators = computeDominators(graph: graph, edges: controlEdges)
-        let backEdgeIDs = Set(controlEdges.compactMap { edge in
-            dominators[edge.source]?.contains(edge.target) == true ? edge.id : nil
-        })
-        let leftAllowance = CGFloat(backEdgeIDs.count) * configuration.backEdgeLaneSpacing
-        let ranks = computeRanks(graph: graph, edges: controlEdges, excluding: backEdgeIDs)
-        let rankedNodes = Dictionary(grouping: graph.nodes, by: { ranks[$0.id, default: 0] })
-        var frames: [StableID: CGRect] = [:]
-        var maximumX = configuration.contentInsets + leftAllowance
+        let prepared = LayoutGraph(
+            graph,
+            nodeSizes: nodeSizes,
+            defaultSize: configuration.defaultNodeSize,
+            anchors: anchors
+        )
+        guard prepared.nodeCount > 0 else {
+            let side = 2 * configuration.contentInsets
+            return GraphLayoutResult(
+                nodeFrames: [:],
+                edgeRoutes: [:],
+                contentSize: CGSize(width: side, height: side),
+                ranks: [:]
+            )
+        }
+        let layered = orderedLayers(prepared)
+        let lanes = BackEdgeLanes(prepared)
+        let centers = placedCenters(prepared, layered, laneCount: lanes.count)
+        let rows = rows(prepared)
+        let frames = prepared.nodeIDs.indices.map { node in
+            let size = prepared.sizes[node]
+            let rank = prepared.ranks[node]
+            return CGRect(
+                x: centers[node] - size.width / 2,
+                y: rows.tops[rank] + (rows.bottoms[rank] - rows.tops[rank] - size.height) / 2,
+                width: size.width,
+                height: size.height
+            )
+        }
+        let router = EdgeRouter(
+            graph: prepared,
+            layered: layered,
+            lanes: lanes,
+            configuration: configuration,
+            centers: centers,
+            frames: frames,
+            rowTops: rows.tops,
+            rowBottoms: rows.bottoms
+        )
+        let result = assemble(graph, prepared, frames: frames, router: router, laneCount: lanes.count)
+        Self.logger.debug(
+            "Laid out \(prepared.nodeCount) nodes, \(layered.itemCount - prepared.nodeCount) waypoints, \(rows.tops.count) ranks"
+        )
+        return result
+    }
+
+    /// The layers after crossing reduction. The order found without anchors is kept when it already lists anchored
+    /// nodes in their anchors' order, as it does for a graph re-laid out with its own centers; otherwise the sweeps
+    /// run again, seeded by the anchors and keeping their order.
+    private func orderedLayers(_ prepared: LayoutGraph) -> LayeredGraph {
+        var layered = LayeredGraph(prepared, respectingAnchors: false)
+        layered.reduceCrossings(rounds: Self.crossingReductionRounds)
+        guard prepared.anchorX.contains(where: { $0 != nil }), !layered.agrees(withAnchors: prepared.anchorX) else {
+            return layered
+        }
+        var anchored = LayeredGraph(prepared, respectingAnchors: true)
+        anchored.reduceCrossings(rounds: Self.crossingReductionRounds)
+        return anchored
+    }
+
+    /// Item centers, shifted so the leftmost item starts at the inset plus the lane allowance. With anchors, the
+    /// layout only shifts right.
+    private func placedCenters(_ prepared: LayoutGraph, _ layered: LayeredGraph, laneCount: Int) -> [CGFloat] {
+        let centers = layered.horizontalCenters(
+            nodeSpacing: configuration.horizontalSpacing,
+            edgeSpacing: configuration.backEdgeLaneSpacing,
+            anchorX: prepared.anchorX
+        )
+        let margin = configuration.contentInsets + CGFloat(laneCount) * configuration.backEdgeLaneSpacing
+        let leftmost = zip(centers, layered.widths).map { $0 - $1 / 2 }.min() ?? margin
+        let shift = prepared.anchorX.contains { $0 != nil } ? max(0, margin - leftmost) : margin - leftmost
+        return shift == 0 ? centers : centers.map { $0 + shift }
+    }
+
+    /// Each rank's row: it starts `verticalSpacing` below the previous row's tallest node.
+    private func rows(_ prepared: LayoutGraph) -> (tops: [CGFloat], bottoms: [CGFloat]) {
+        var heights = [CGFloat](repeating: 0, count: (prepared.ranks.max() ?? 0) + 1)
+        for (node, rank) in prepared.ranks.enumerated() {
+            heights[rank] = max(heights[rank], prepared.sizes[node].height)
+        }
+        var tops: [CGFloat] = []
+        var bottoms: [CGFloat] = []
+        var top = configuration.contentInsets
+        for height in heights {
+            tops.append(top)
+            bottoms.append(top + height)
+            top += height + configuration.verticalSpacing
+        }
+        return (tops, bottoms)
+    }
+
+    private func assemble(
+        _ graph: ControlFlowGraph,
+        _ prepared: LayoutGraph,
+        frames: [CGRect],
+        router: EdgeRouter,
+        laneCount: Int
+    ) -> GraphLayoutResult {
+        var nodeFrames: [StableID: CGRect] = [:]
+        var ranks: [StableID: Int] = [:]
+        nodeFrames.reserveCapacity(frames.count)
+        ranks.reserveCapacity(frames.count)
+        for (node, id) in prepared.nodeIDs.enumerated() {
+            nodeFrames[id] = frames[node]
+            ranks[id] = prepared.ranks[node]
+        }
+        var maximumX = configuration.contentInsets + CGFloat(laneCount) * configuration.backEdgeLaneSpacing
         var maximumY = configuration.contentInsets
-
-        for rank in rankedNodes.keys.sorted() {
-            let ordered = rankedNodes[rank, default: []].sorted {
-                let leftAnchor = anchors[$0.id]?.x
-                let rightAnchor = anchors[$1.id]?.x
-                if leftAnchor != nil || rightAnchor != nil {
-                    return (leftAnchor ?? .greatestFiniteMagnitude, $0.sourceOrder, $0.id)
-                        < (rightAnchor ?? .greatestFiniteMagnitude, $1.sourceOrder, $1.id)
-                }
-                return ($0.sourceOrder, $0.id) < ($1.sourceOrder, $1.id)
-            }
-            var x = configuration.contentInsets + leftAllowance
-            let height = ordered.map { nodeSizes[$0.id, default: configuration.defaultNodeSize].height }.max() ?? 0
-            let y = configuration.contentInsets + CGFloat(rank) * (height + configuration.verticalSpacing)
-            for node in ordered {
-                let size = nodeSizes[node.id, default: configuration.defaultNodeSize]
-                let preferredX = anchors[node.id].map { max(x, $0.x - size.width / 2) } ?? x
-                let frame = CGRect(origin: CGPoint(x: preferredX, y: y), size: size)
-                frames[node.id] = frame
-                x = frame.maxX + configuration.horizontalSpacing
-                maximumX = max(maximumX, frame.maxX)
-                maximumY = max(maximumY, frame.maxY)
-            }
+        for frame in frames {
+            maximumX = max(maximumX, frame.maxX)
+            maximumY = max(maximumY, frame.maxY)
         }
-
         var routes: [StableID: EdgeRoute] = [:]
-        var backLane = 0
-        for edge in graph.edges {
-            guard let source = frames[edge.source], let target = frames[edge.target] else { continue }
-            let isBackEdge = backEdgeIDs.contains(edge.id)
-            let points: [CGPoint]
-            if isBackEdge {
-                let laneX = min(source.minX, target.minX)
-                    - configuration.backEdgeLaneSpacing * CGFloat(backLane + 1)
-                backLane += 1
-                points = [
-                    CGPoint(x: source.midX, y: source.maxY),
-                    CGPoint(x: laneX, y: source.maxY + configuration.verticalSpacing / 3),
-                    CGPoint(x: laneX, y: target.minY - configuration.verticalSpacing / 3),
-                    CGPoint(x: target.midX, y: target.minY)
-                ]
-            } else {
-                let middleY = (source.maxY + target.minY) / 2
-                points = [
-                    CGPoint(x: source.midX, y: source.maxY),
-                    CGPoint(x: source.midX, y: middleY),
-                    CGPoint(x: target.midX, y: middleY),
-                    CGPoint(x: target.midX, y: target.minY)
-                ]
+        for (edge, flowEdge) in prepared.edges.enumerated() {
+            let points = router.route(edge)
+            for point in points {
+                maximumX = max(maximumX, point.x)
+                maximumY = max(maximumY, point.y)
             }
-            routes[edge.id] = EdgeRoute(id: edge.id, points: points, isBackEdge: isBackEdge)
+            routes[flowEdge.id] = EdgeRoute(id: flowEdge.id, points: points, isBackEdge: prepared.isReversed[edge])
         }
-
-        let result = GraphLayoutResult(
-            nodeFrames: frames,
+        for edge in graph.edges where edge.kind == .dataDependency {
+            guard let source = nodeFrames[edge.source], let target = nodeFrames[edge.target] else { continue }
+            routes[edge.id] = EdgeRoute(
+                id: edge.id,
+                points: EdgeRouter.dataRoute(from: source, to: target),
+                isBackEdge: false
+            )
+        }
+        return GraphLayoutResult(
+            nodeFrames: nodeFrames,
             edgeRoutes: routes,
             contentSize: CGSize(
                 width: maximumX + configuration.contentInsets,
@@ -142,57 +235,5 @@ public struct DominatorAnchoredLayout: Sendable {
             ),
             ranks: ranks
         )
-        Self.logger.debug("Laid out \(graph.nodes.count) nodes in \(rankedNodes.count) ranks")
-        return result
-    }
-
-    private func computeDominators(
-        graph: ControlFlowGraph,
-        edges: [FlowEdge]
-    ) -> [StableID: Set<StableID>] {
-        let all = Set(graph.nodes.map(\.id))
-        var dominators = Dictionary(uniqueKeysWithValues: graph.nodes.map { ($0.id, all) })
-        dominators[graph.entryID] = [graph.entryID]
-        var changed = true
-        while changed {
-            changed = false
-            for node in graph.nodes where node.id != graph.entryID {
-                let predecessors = edges.filter { $0.target == node.id }.map(\.source)
-                var next = predecessors.first.map { dominators[$0, default: all] } ?? []
-                for predecessor in predecessors.dropFirst() {
-                    next.formIntersection(dominators[predecessor, default: all])
-                }
-                next.insert(node.id)
-                if next != dominators[node.id] {
-                    dominators[node.id] = next
-                    changed = true
-                }
-            }
-        }
-        return dominators
-    }
-
-    private func computeRanks(
-        graph: ControlFlowGraph,
-        edges: [FlowEdge],
-        excluding backEdges: Set<StableID>
-    ) -> [StableID: Int] {
-        var ranks = Dictionary(uniqueKeysWithValues: graph.nodes.map { ($0.id, 0) })
-        let forward = edges.filter { !backEdges.contains($0.id) }
-        let maximumPasses = max(1, graph.nodes.count)
-        for _ in 0 ..< maximumPasses {
-            var changed = false
-            for edge in forward {
-                let candidate = ranks[edge.source, default: 0] + 1
-                if candidate > ranks[edge.target, default: 0] {
-                    ranks[edge.target] = candidate
-                    changed = true
-                }
-            }
-            if !changed {
-                break
-            }
-        }
-        return ranks
     }
 }

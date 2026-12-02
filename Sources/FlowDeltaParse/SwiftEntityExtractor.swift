@@ -1,6 +1,8 @@
 import FlowDeltaCore
 import Foundation
-import OSLog
+#if canImport(OSLog)
+    import OSLog
+#endif
 
 public struct SwiftEntityExtractor: Sendable {
     private static let logger = Logger(subsystem: "com.hbmartin.FlowDelta", category: "Triage")
@@ -120,7 +122,8 @@ public struct SwiftEntityExtractor: Sendable {
                 name: node.firstChild(fieldName: "name"),
                 body: body,
                 rules: LanguageProfile.profile(for: .swift).noise
-            )
+            ),
+            containerPath: containers
         )
         return (entity, childContainers)
     }

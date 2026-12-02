@@ -21,7 +21,7 @@
     "commit": "5654fcb6cdae10454b16100ebde315a89396040b",
     "path": "Sources/SwiftParser/IncrementalParseTransition.swift",
     "symbol": "IncrementalParseTransition.init(previousIncrementalParseResult:edits:reusedNodeCallback:compactArenaThreshold:)",
-    "expectation": "modified/fuzzyTokens; signature gains threshold parameter"
+    "expectation": "modified/signature; signature gains threshold parameter"
   },
   {
     "id": "swift-syntax-04",

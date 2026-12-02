@@ -25,6 +25,11 @@ extension FlowDeltaReviewView {
         return true
     }
 
+    /// Zoom shortcuts come first, so ⌘+, ⌘− and ⌘0 zoom the graph wherever focus is inside the review.
+    override public func performKeyEquivalent(with event: NSEvent) -> Bool {
+        performZoomKeyEquivalent(event) || super.performKeyEquivalent(with: event)
+    }
+
     /// Stable identifiers hosts and UI tests can query; see README "Embedding".
     func assignAccessibilityIdentifiers() {
         let identified: [(NSView, String)] = [
@@ -51,7 +56,11 @@ extension FlowDeltaReviewView {
             (walkthroughNextButton, "FlowDelta.Review.Walkthrough.Next"),
             (walkthroughStepLabel, "FlowDelta.Review.Walkthrough.Step"),
             (walkthroughBar.messageLabel, "FlowDelta.Review.Walkthrough.Narration"),
-            (walkthroughDoneButton, "FlowDelta.Review.Walkthrough.Done")
+            (walkthroughDoneButton, "FlowDelta.Review.Walkthrough.Done"),
+            (fitButton, "FlowDelta.Review.Fit"),
+            (collapseUnchangedButton, "FlowDelta.Review.CollapseUnchanged"),
+            (pathsPopUp, "FlowDelta.Review.Paths"),
+            (coverageButton, "FlowDelta.Review.Coverage")
         ]
         for (view, identifier) in identified {
             view.setAccessibilityIdentifier(identifier)

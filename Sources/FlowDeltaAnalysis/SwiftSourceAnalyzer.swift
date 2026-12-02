@@ -2,7 +2,9 @@ import FlowDeltaCore
 import FlowDeltaFlow
 import FlowDeltaParse
 import Foundation
-import OSLog
+#if canImport(OSLog)
+    import OSLog
+#endif
 
 public struct SourceFileAnalysis: Sendable, Hashable {
     public let tree: SyntaxTree
@@ -56,14 +58,56 @@ public struct SourceAnalyzer: Sendable {
         defUseBuilder = DefUseBuilder()
     }
 
+    /// Parses a snapshot, extracts its entities and builds flow graphs for every callable. A revision analysis
+    /// builds graphs only for the callables that changed; this builds them all.
+    ///
+    /// A callable with more body syntax nodes than `limits.maximumSyntaxNodesPerEntity`, or a graph over a flow
+    /// limit, is skipped with a `.resourceLimit` warning.
     public func analyze(
         _ snapshot: SourceSnapshot,
         limits: AnalysisLimits = .default
     ) throws -> SourceFileAnalysis {
-        let tree = try parser.parse(snapshot, limits: limits)
-        let entities = extractor.entities(in: tree)
+        let parsed = try parse(snapshot, limits: limits)
         var graphs: [StableID: ControlFlowGraph] = [:]
         var dataGraphs: [StableID: DataFlowGraph] = [:]
+        var diagnostics = parsed.diagnostics
+        for entity in parsed.entities where Self.buildsFlow(for: entity) {
+            try Task.checkCancellation()
+            let size = Self.syntaxNodeCount(of: entity.body)
+            guard size <= limits.maximumSyntaxNodesPerEntity else {
+                diagnostics.append(AnalysisDiagnostic(
+                    severity: .warning,
+                    code: .resourceLimit,
+                    message: "Skipped flow graph for \(entity.qualifiedName): \(size) body syntax nodes exceed the limit of \(limits.maximumSyntaxNodesPerEntity).",
+                    path: entity.path,
+                    range: entity.range
+                ))
+                continue
+            }
+            let flow = try flow(for: entity, language: snapshot.language, limits: limits)
+            if let graph = flow.graph {
+                graphs[entity.id] = graph
+                dataGraphs[entity.id] = flow.dataGraph
+            }
+            if let diagnostic = flow.diagnostic {
+                diagnostics.append(diagnostic)
+            }
+        }
+        Self.logger.debug("Completed source analysis for \(snapshot.path, privacy: .public)")
+        return SourceFileAnalysis(
+            tree: parsed.tree,
+            entities: parsed.entities,
+            graphs: graphs,
+            dataGraphs: dataGraphs,
+            diagnostics: diagnostics
+        )
+    }
+
+    /// Parses a snapshot and extracts its entities without building any flow graph. The analysis has no graphs;
+    /// its diagnostics report a partial parse.
+    func parse(_ snapshot: SourceSnapshot, limits: AnalysisLimits) throws -> SourceFileAnalysis {
+        let tree = try parser.parse(snapshot, limits: limits)
+        let entities = extractor.entities(in: tree)
         var diagnostics: [AnalysisDiagnostic] = []
         if tree.errorCount > 0 {
             diagnostics.append(AnalysisDiagnostic(
@@ -73,47 +117,57 @@ public struct SourceAnalyzer: Sendable {
                 path: snapshot.path
             ))
         }
-
-        for entity in entities where Self.supportsFlow(entity.kind) && entity.body.kind != "method_signature" {
-            try Task.checkCancellation()
-            do {
-                let graph = try flowBuilder.build(
-                    for: entity,
-                    language: snapshot.language,
-                    limits: limits
-                )
-                graphs[entity.id] = graph
-                dataGraphs[entity.id] = defUseBuilder.build(
-                    for: entity,
-                    graph: graph,
-                    language: snapshot.language
-                )
-            } catch let error as ControlFlowBuilderError {
-                diagnostics.append(AnalysisDiagnostic(
-                    severity: .warning,
-                    code: .resourceLimit,
-                    message: "Skipped flow graph for \(entity.qualifiedName): \(String(describing: error)).",
-                    path: entity.path,
-                    range: entity.range
-                ))
-            }
-        }
-        Self.logger.debug("Completed source analysis for \(snapshot.path, privacy: .public)")
-        return SourceFileAnalysis(
-            tree: tree,
-            entities: entities,
-            graphs: graphs,
-            dataGraphs: dataGraphs,
-            diagnostics: diagnostics
-        )
+        return SourceFileAnalysis(tree: tree, entities: entities, graphs: [:], diagnostics: diagnostics)
     }
 
-    private static func supportsFlow(_ kind: EntityKind) -> Bool {
+    /// The number of nodes in the subtree at `root`, counting `root`.
+    static func syntaxNodeCount(of root: SyntaxNode) -> Int {
+        var count = 0
+        var pending = [root]
+        while let node = pending.popLast() {
+            count += 1
+            pending.append(contentsOf: node.children)
+        }
+        return count
+    }
+
+    /// Whether `entity` gets flow graphs: a callable with a body rather than a bare signature.
+    static func buildsFlow(for entity: SourceEntity) -> Bool {
+        supportsFlow(entity.kind) && entity.body.kind != "method_signature"
+    }
+
+    /// Builds an entity's control flow graph and the def-use graph over it. A graph over a flow limit is skipped
+    /// with a `.resourceLimit` warning instead.
+    func flow(for entity: SourceEntity, language: SourceLanguage, limits: AnalysisLimits) throws -> EntityFlow {
+        do {
+            let graph = try flowBuilder.build(for: entity, language: language, limits: limits)
+            let dataGraph = defUseBuilder.build(for: entity, graph: graph, language: language)
+            return EntityFlow(graph: graph, dataGraph: dataGraph, diagnostic: nil)
+        } catch let error as ControlFlowBuilderError {
+            return EntityFlow(graph: nil, dataGraph: nil, diagnostic: AnalysisDiagnostic(
+                severity: .warning,
+                code: .resourceLimit,
+                message: "Skipped flow graph for \(entity.qualifiedName): \(String(describing: error)).",
+                path: entity.path,
+                range: entity.range
+            ))
+        }
+    }
+
+    /// Whether entities of this kind are callables, which have flow graphs and function deltas.
+    static func supportsFlow(_ kind: EntityKind?) -> Bool {
         switch kind {
         case .function, .method, .initializer, .deinitializer, .subscriptDeclaration, .operatorDeclaration:
             true
-        case .type, .typeExtension, .topLevelBinding:
+        case .type, .typeExtension, .topLevelBinding, nil:
             false
         }
     }
+}
+
+/// An entity's flow graphs, or the diagnostic that explains why it has none.
+struct EntityFlow: Sendable {
+    let graph: ControlFlowGraph?
+    let dataGraph: DataFlowGraph?
+    let diagnostic: AnalysisDiagnostic?
 }

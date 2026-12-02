@@ -35,9 +35,12 @@ final class FlowDeltaCommandTests: XCTestCase {
         }
         try fixture.git("commit", "-qam", "target")
         let json = directory.appending(path: "report.json")
-        try FlowDeltaCommand.parse([
-            "-C", directory.path, "--format", "json", "--walkthrough", "--output", json.path, "HEAD^"
-        ]).run(gitEnvironment: fixture.environment)
+        let harness = fixture.harness()
+        XCTAssertEqual(
+            harness.run(["-C", directory.path, "--format", "json", "--walkthrough", "--output", json.path, "HEAD^"]),
+            0,
+            harness.standardError.text
+        )
         let document = try JSONDecoder().decode(FlowDeltaExportDocument.self, from: Data(contentsOf: json))
         let report = document.report
         XCTAssertEqual(report.files.map(\.path), ["ModuleA/Box.swift", "ModuleB/Item.swift", "ModuleB/Use.swift"])
@@ -63,9 +66,12 @@ final class FlowDeltaCommandTests: XCTestCase {
         try fixture.git("commit", "-qam", "target")
 
         let json = directory.appending(path: "report.json")
-        try FlowDeltaCommand.parse([
-            "-C", directory.path, "--format", "json", "--walkthrough", "--output", json.path, "HEAD^"
-        ]).run(gitEnvironment: fixture.environment)
+        let harness = fixture.harness()
+        XCTAssertEqual(
+            harness.run(["-C", directory.path, "--format", "json", "--walkthrough", "--output", json.path, "HEAD^"]),
+            0,
+            harness.standardError.text
+        )
         let document = try JSONDecoder().decode(FlowDeltaExportDocument.self, from: Data(contentsOf: json))
         let nodes = try XCTUnwrap(document.report.functionDeltas.first?.newGraph?.nodes)
         let loop = try XCTUnwrap(nodes.first { $0.kind == .condition })
@@ -76,33 +82,32 @@ final class FlowDeltaCommandTests: XCTestCase {
     }
 
     func testParsesRepositoryFormatOutputAndRevisions() throws {
-        let command = try FlowDeltaCommand.parse([
+        let command = try analyze([
             "-C", "/tmp/repository",
             "--format", "markdown",
             "--output", "/tmp/report.md",
             "base", "target"
         ])
 
-        XCTAssertEqual(command.repository, "/tmp/repository")
-        XCTAssertEqual(command.format, .markdown)
-        XCTAssertEqual(command.output, "/tmp/report.md")
-        XCTAssertEqual(command.base, "base")
-        XCTAssertEqual(command.target, "target")
+        XCTAssertEqual(command.repository.repository, "/tmp/repository")
+        XCTAssertEqual(command.output.format, .markdown)
+        XCTAssertEqual(command.output.output, "/tmp/report.md")
+        XCTAssertEqual(try command.revisions.spec(), .commits("base", "target"))
     }
 
     func testTargetDefaultsToHead() throws {
-        let command = try FlowDeltaCommand.parse(["base"])
+        let command = try analyze(["base"])
 
-        XCTAssertEqual(command.target, "HEAD")
-        XCTAssertEqual(command.format, .table)
+        XCTAssertEqual(try command.revisions.spec(), .commits("base", "HEAD"))
+        XCTAssertEqual(command.output.format, .table)
     }
 
     func testRejectsUnknownFormat() {
-        XCTAssertThrowsError(try FlowDeltaCommand.parse(["--format", "xml", "base"]))
+        XCTAssertThrowsError(try analyze(["--format", "xml", "base"]))
     }
 
     func testParsesNoiseGroupingAndWalkthroughIntoExportOptions() throws {
-        let command = try FlowDeltaCommand.parse([
+        let command = try analyze([
             "--noise",
             "hide-cosmetic",
             "--group-by-concern",
@@ -110,18 +115,31 @@ final class FlowDeltaCommandTests: XCTestCase {
             "base"
         ])
         XCTAssertEqual(
-            command.exportOptions,
-            FlowDeltaExportOptions(noise: .hideCosmetic, groupByConcern: true, includeWalkthrough: true)
+            command.output.exportOptions,
+            FlowDeltaExportOptions(
+                noise: .hideCosmetic,
+                groupByConcern: true,
+                includeWalkthrough: true,
+                listsUnchangedEntities: false
+            )
         )
-        XCTAssertEqual(try FlowDeltaCommand.parse(["base"]).exportOptions, .default)
-        XCTAssertThrowsError(try FlowDeltaCommand.parse(["--noise", "hide-everything", "base"]))
-        XCTAssertEqual(FlowDeltaCommand.configuration.version, "0.3.6")
+        // The command line hides unchanged rows unless --show-unchanged restores the library default.
+        XCTAssertEqual(
+            try analyze(["base"]).output.exportOptions,
+            FlowDeltaExportOptions(listsUnchangedEntities: false)
+        )
+        XCTAssertEqual(try analyze(["--show-unchanged", "base"]).output.exportOptions, .default)
+        XCTAssertThrowsError(try analyze(["--noise", "hide-everything", "base"]))
+        XCTAssertEqual(FlowDeltaCommand.configuration.version, "0.4.0-dev")
     }
 
     func testHelpShowsTheNoiseDefaultAsTheSpellingTheParserAccepts() throws {
-        let help = FlowDeltaCommand.helpMessage(columns: 1000)
+        let help = FlowDeltaCommand.helpMessage(for: AnalyzeCommand.self, columns: 1000)
         XCTAssertTrue(help.contains("(default: show-all)"), help)
-        XCTAssertEqual(try FlowDeltaCommand.parse(["--noise", "show-all", "base"]).exportOptions, .default)
+        XCTAssertEqual(
+            try analyze(["--noise", "show-all", "--show-unchanged", "base"]).output.exportOptions,
+            .default
+        )
     }
 
     func testHideCosmeticKeepsBehavioralPunctuationInTheExport() throws {
@@ -167,11 +185,12 @@ final class FlowDeltaCommandTests: XCTestCase {
         try fixture.git("commit", "-qam", "target")
 
         let output = directory.appending(path: "report.json")
-        let command = try FlowDeltaCommand.parse([
+        let harness = fixture.harness()
+        let status = harness.run([
             "-C", fixture.directory.path, "--format", "json", "--output", output.path,
             "--noise", "hide-cosmetic", "--group-by-concern", "--walkthrough", "HEAD^"
         ])
-        try command.run(gitEnvironment: fixture.environment)
+        XCTAssertEqual(status, 0, harness.standardError.text)
         let document = try JSONDecoder().decode(FlowDeltaExportDocument.self, from: Data(contentsOf: output))
         XCTAssertEqual(document.report.files.map(\.path), ["view.jsx"])
         XCTAssertEqual(document.report.concerns?.map(\.kind), [.behavioral, .behavioral, .behavioral])
@@ -188,46 +207,10 @@ final class FlowDeltaCommandTests: XCTestCase {
         XCTAssertEqual(try unrelated.git("rev-parse", "HEAD"), unrelatedHead)
         XCTAssertEqual(try unrelated.git("ls-files", "--stage"), unrelatedIndex)
     }
-}
 
-private struct GitFixture {
-    let directory: URL
-    let environment: [String: String]
-
-    init(_ directory: URL, inheriting inherited: [String: String] = ProcessInfo.processInfo.environment) throws {
-        self.directory = directory
-        var environment = inherited.filter { $0.key == "PATH" || $0.key == "TMPDIR" }
-        environment["GIT_CONFIG_NOSYSTEM"] = "1"
-        environment["GIT_CONFIG_GLOBAL"] = "/dev/null"
-        self.environment = environment
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try git("init", "-q", "--template=")
-    }
-
-    @discardableResult
-    func git(_ arguments: String...) throws -> String {
-        let process = Process()
-        let output = Pipe()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
-        process.currentDirectoryURL = directory
-        process.environment = environment
-        process.arguments = [
-            "-c", "user.name=FlowDelta", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false",
-            "-c", "core.hooksPath=/dev/null"
-        ] + arguments
-        process.standardOutput = output
-        process.standardError = output
-        try process.run()
-        let data = output.fileHandleForReading.readDataToEndOfFile()
-        let message = String(bytes: data, encoding: .utf8) ?? "Git returned non-UTF-8 output"
-        process.waitUntilExit()
-        guard process.terminationStatus == 0 else {
-            throw NSError(
-                domain: "GitFixture",
-                code: Int(process.terminationStatus),
-                userInfo: [NSLocalizedDescriptionKey: "git \(arguments.joined(separator: " ")): \(message)"]
-            )
-        }
-        return message
+    /// Parses `arguments` as the root command does and returns the `analyze` command it selects.
+    private func analyze(_ arguments: [String]) throws -> AnalyzeCommand {
+        let command = try FlowDeltaCommand.parseAsRoot(arguments)
+        return try XCTUnwrap(command as? AnalyzeCommand)
     }
 }

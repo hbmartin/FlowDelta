@@ -1,7 +1,9 @@
 {
   "files": {
     "Sources/FlowDeltaAnalysis/FlowDeltaAnalyzer.swift": 98.84,
-    "Sources/FlowDeltaAnalysis/MatchedFlowDeltaBuilder.swift": 97.79,
+    "Sources/FlowDeltaAnalysis/MatchedFlowDeltaBuilder+Causality.swift": 99.07,
+    "Sources/FlowDeltaAnalysis/MatchedFlowDeltaBuilder+Pairing.swift": 98.56,
+    "Sources/FlowDeltaAnalysis/MatchedFlowDeltaBuilder.swift": 97.20,
     "Sources/FlowDeltaGit/GitCLIRevisionProvider.swift": 98.54,
     "Sources/FlowDeltaUI/FlowDeltaReviewView.swift": 98.53
   },

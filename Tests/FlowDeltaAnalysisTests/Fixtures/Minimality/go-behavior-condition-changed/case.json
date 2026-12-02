@@ -1,0 +1,38 @@
+{
+  "id": "go-behavior-condition-changed",
+  "language": "go",
+  "path": "internal/retry/backoff.go",
+  "summary": "Changes > to >= in an if: the condition is modified and its body is affected by control; the statements after the if run either way and are not affected.",
+  "source": "synthetic",
+  "pending": [],
+  "entities": [
+    {
+      "name": "Backoff",
+      "change": "modified",
+      "tier": "exactName"
+    }
+  ],
+  "functions": [
+    {
+      "name": "Backoff",
+      "nodes": {
+        "added": [],
+        "removed": [],
+        "modified": [
+          "if attempt >= 3"
+        ],
+        "affected": [
+          {
+            "label": "delay = base * 4",
+            "basis": "control"
+          }
+        ]
+      },
+      "classifications": [
+        "conditionChanged"
+      ],
+      "noiseLevel": null,
+      "concern": "behavioral"
+    }
+  ]
+}

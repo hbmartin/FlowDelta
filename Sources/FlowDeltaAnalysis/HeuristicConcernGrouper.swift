@@ -1,7 +1,9 @@
 import FlowDeltaCore
 import FlowDeltaParse
 import Foundation
-import OSLog
+#if canImport(OSLog)
+    import OSLog
+#endif
 
 func checkRegroupCancellation() throws(CancellationError) {
     if Task.isCancelled {
@@ -252,11 +254,11 @@ public struct HeuristicConcernGrouper: Sendable {
     static func members(of report: RevisionFlowDeltaReport, resolvedScopes: ConcernTypeScopes) -> [Member] {
         var members: [(order: (String, Int, String), member: Member)] = []
         for file in report.files {
-            let functions = file.functionDeltas
+            let functions = FunctionDeltaLookup(file.functionDeltas)
             let entities = file.entityChanges
             for change in entities where change.kind != .unchanged {
                 guard let entity = change.new ?? change.old, let id = change.entityID else { continue }
-                let kind = classify(change, function: functions.first { $0.entityChange == change }, in: entities)
+                let kind = classify(change, function: functions.function(for: change), in: entities)
                 let isType = entity.kind == .type || entity.kind == .typeExtension
                 members.append((
                     (entity.path, entity.range.start.utf16Offset, entity.qualifiedName),

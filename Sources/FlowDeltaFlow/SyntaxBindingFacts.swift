@@ -18,7 +18,8 @@ struct SyntaxBindingFacts {
         "case_clause", "expression_case", "default_case", "type_case", "communication_case", "elif_clause",
         "else_clause"
     ]
-    private static let caseFields: Set<String> = ["value", "communication", "guard", "pattern", "alias"]
+    /// The fields a case node reads. A Go `select` case's send or receive (`communication`) is a node of its own.
+    private static let caseFields: Set<String> = ["value", "guard", "pattern", "alias"]
 
     init(entity: SourceEntity, profile: LanguageProfile, rules: LanguageBindingRules) {
         self.rules = rules
@@ -50,12 +51,12 @@ struct SyntaxBindingFacts {
     }
 
     func facts(for node: FlowNode) -> LexicalFacts {
-        guard !node.isSynthetic else { return .empty }
+        guard node.hasDataFacts else { return .empty }
         var walker = BindingWalker(rules: rules)
-        for root in node.syntaxIDs.compactMap({ syntaxByID[$0] }) {
+        for root in factRoots(of: node) {
             switch node.kind {
             case .condition:
-                walkCondition(header(containing: root), with: &walker)
+                walkCondition(root, with: &walker)
             case .switchCase:
                 walkCase(root, with: &walker)
             case .catchBlock:
@@ -71,9 +72,6 @@ struct SyntaxBindingFacts {
                 if let alias = handlerAlias(in: root) {
                     walker.bind(alias, alsoUse: false)
                 }
-            case .basicBlock where profile.loopKinds.contains(root.kind):
-                // The node after a loop carries the loop's syntax but runs none of it.
-                continue
             default:
                 walker.walk(root)
                 if rules.bareReturnKinds.contains(root.kind), !root.children.contains(where: \.isNamed) {
@@ -83,6 +81,25 @@ struct SyntaxBindingFacts {
             }
         }
         return lexicalFacts(from: walker)
+    }
+
+    /// The syntax a node's facts are read from, once each: the construct whose header a decision, case or catch node
+    /// lists, and any other node's own syntax.
+    private func factRoots(of node: FlowNode) -> [SyntaxNode] {
+        var seen: Set<StableID> = []
+        let roots = FlowHeaderSyntax.outermost(node.syntaxIDs, syntaxByID: syntaxByID, parentByID: parentByID)
+        return roots.compactMap { root -> SyntaxNode? in
+            let construct: SyntaxNode = switch node.kind {
+            case .condition:
+                header(containing: root)
+            case .switchCase, .catchBlock:
+                root.flowCaseHeader != nil || root.kind == "switch_entry" || profile.catchKinds.contains(root.kind)
+                    ? root : parentByID[root.id] ?? root
+            default:
+                root
+            }
+            return seen.insert(construct.id).inserted ? construct : nil
+        }
     }
 
     private func walkCondition(_ statement: SyntaxNode, with walker: inout BindingWalker) {
@@ -110,8 +127,7 @@ struct SyntaxBindingFacts {
         {
             if child.kind == "case_pattern" {
                 walker.walkPattern(child)
-            } else if child.kind != "receive_statement" {
-                // A Go receive has its own executable node in the case.
+            } else {
                 walker.walk(child)
             }
         }
@@ -131,13 +147,12 @@ struct SyntaxBindingFacts {
     func edgeEffects(for graph: ControlFlowGraph) -> [StableID: EdgeBindingEffects] {
         var loopEffects: [StableID: LoopBindingEffects] = [:]
         var handlers: [StableID: [StableID: Set<String>]] = [:]
-        let handlerAnchors = profile.language == .python ? handlerSyntaxAnchors(entity: graph.entityID) : [:]
         for node in graph.nodes {
             let syntax = node.syntaxIDs.first.flatMap { syntaxByID[$0] }
             if node.kind == .condition, let syntax, let loop = loopHeader(header(containing: syntax)) {
                 loopEffects[node.id] = effects(for: loop)
             }
-            if profile.language == .python, let anchor = syntax ?? handlerAnchors[node.id] {
+            if profile.language == .python, let anchor = syntax ?? handlerAnchor(of: node) {
                 let aliases = enclosingHandlerAliases(at: anchor)
                 if !aliases.isEmpty {
                     handlers[node.id] = aliases
@@ -211,25 +226,11 @@ struct SyntaxBindingFacts {
         )
     }
 
-    private func handlerSyntaxAnchors(entity: StableID) -> [StableID: SyntaxNode] {
-        var anchors: [StableID: SyntaxNode] = [:]
-        for syntax in syntaxByID.values {
-            let roles: [SyntheticFlowRole]
-            if profile.tryKinds.contains(syntax.kind) {
-                roles = [.tryEntry, .tryExit, .catchDispatch]
-            } else if profile.switchKinds.contains(syntax.kind) {
-                roles = [.switchExit]
-            } else if syntax.kind == "except_group_clause", let statement = parentByID[syntax.id] {
-                anchors[SyntheticFlowRole.nextExceptionGroup.nodeID(entity: entity, syntax: syntax.id)] = statement
-                continue
-            } else {
-                continue
-            }
-            for role in roles {
-                anchors[role.nodeID(entity: entity, syntax: syntax.id)] = syntax
-            }
-        }
-        return anchors
+    /// Where a synthesized node sits among exception handlers: at its owner, except that the gate after an `except*`
+    /// clause is outside that clause's handler.
+    private func handlerAnchor(of node: FlowNode) -> SyntaxNode? {
+        guard let synthesis = node.synthesis, let owner = syntaxByID[synthesis.ownerSyntaxID] else { return nil }
+        return synthesis.role == FlowNodeSynthesis.exceptionGroupGate ? parentByID[owner.id] : owner
     }
 
     private func enclosingHandlerAliases(at node: SyntaxNode) -> [StableID: Set<String>] {
@@ -262,12 +263,10 @@ struct SyntaxBindingFacts {
         var enclosing: [StableID: Set<StableID>] = [:]
         var declaring: [StableID: StableID] = [:]
         var depth: [StableID: Int] = [:]
-        for node in nodes where !node.isSynthetic {
+        for node in nodes where node.hasDataFacts {
             guard let root = node.syntaxIDs.lazy.compactMap({ syntaxByID[$0] }).first else { continue }
-            // The node after a loop runs none of the loop, so it is outside the loop's scope.
-            let isAfterLoop = node.kind == .basicBlock && profile.loopKinds.contains(root.kind)
             var chain: [SyntaxNode] = []
-            var current: SyntaxNode? = isAfterLoop ? parentByID[root.id] : root
+            var current: SyntaxNode? = root
             while let syntax = current, syntax.id != function {
                 if rules.blockScopeKinds.contains(syntax.kind) {
                     chain.append(syntax)

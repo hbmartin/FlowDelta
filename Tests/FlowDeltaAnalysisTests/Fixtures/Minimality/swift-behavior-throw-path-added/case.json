@@ -1,0 +1,44 @@
+{
+  "id": "swift-behavior-throw-path-added",
+  "language": "swift",
+  "path": "Sources/Port.swift",
+  "summary": "Adds an if that throws for negative values: a new branch and a genuinely new throw edge; the later statements now depend on the new condition.",
+  "source": "synthetic",
+  "pending": [],
+  "entities": [
+    {
+      "name": "parsePort",
+      "change": "modified",
+      "tier": "exactName"
+    }
+  ],
+  "functions": [
+    {
+      "name": "parsePort",
+      "nodes": {
+        "added": [
+          "if value < 0",
+          "throw PortError.negative(value)"
+        ],
+        "removed": [],
+        "modified": [],
+        "affected": [
+          {
+            "label": "let port = value % 65536",
+            "basis": "control"
+          },
+          {
+            "label": "return port",
+            "basis": "control"
+          }
+        ]
+      },
+      "classifications": [
+        "branchAdded",
+        "errorPathAdded"
+      ],
+      "noiseLevel": null,
+      "concern": "behavioral"
+    }
+  ]
+}

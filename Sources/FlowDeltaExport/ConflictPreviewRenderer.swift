@@ -1,0 +1,143 @@
+import FlowDeltaCore
+import Foundation
+
+/// Renders a conflict preview as plain text, Markdown or JSON.
+///
+/// Text and Markdown start with the base and both branches, then list the findings by file and, within a file, by
+/// function. Files and functions appear in the order of their first finding, so the most severe come first, and
+/// findings outside any function come last in their file, under "outside functions". Each finding shows its kind,
+/// confidence, prompt and both branches' locations with 1-based lines. Both formats escape control characters from
+/// the analyzed code, and Markdown writes code as code spans.
+public struct ConflictPreviewRenderer: Sendable {
+    /// The most terminal columns of a label a location shows; longer labels end in "…".
+    static let labelLimit = 60
+
+    public init() {}
+
+    /// Plain text, ending in a newline.
+    public func text(_ preview: FlowConflictPreview) -> String {
+        let header = "Merge review prompts: base \(escaped(preview.base.value)), left \(escaped(preview.left.value)), "
+            + "right \(escaped(preview.right.value))"
+        var blocks = [[header, summary(preview)]]
+        for file in groups(preview) {
+            var lines = [escaped(file.path)]
+            for function in file.functions {
+                lines.append("  " + (function.name.map(escaped) ?? "(outside functions)"))
+                for finding in function.findings {
+                    let kind = "[\(finding.kind.displayName), \(finding.confidence.rawValue)]"
+                    lines.append("    \(kind) \(escaped(finding.prompt))")
+                    lines.append("      left:  \(textLocation(finding.left))")
+                    lines.append("      right: \(textLocation(finding.right))")
+                }
+            }
+            blocks.append(lines)
+        }
+        return blocks.map { $0.joined(separator: "\n") }.joined(separator: "\n\n") + "\n"
+    }
+
+    /// A Markdown section headed `## Merge review prompts`, ending in a newline.
+    public func markdown(_ preview: FlowConflictPreview) -> String {
+        let revisions = "Base \(code(preview.base.value)), left \(code(preview.left.value)), right "
+            + "\(code(preview.right.value))."
+        var lines = ["## Merge review prompts", "", "\(revisions) \(summary(preview))"]
+        for file in groups(preview) {
+            lines += ["", "### \(code(file.path))"]
+            for function in file.functions {
+                lines += ["", "#### " + (function.name.map(code) ?? "Outside functions"), ""]
+                for finding in function.findings {
+                    let kind = finding.kind.displayName.prefix(1).uppercased() + finding.kind.displayName.dropFirst()
+                    lines.append("- **\(kind)** (\(finding.confidence.rawValue) confidence): \(finding.prompt)")
+                    lines.append("  - Left: \(markdownLocation(finding.left))")
+                    lines.append("  - Right: \(markdownLocation(finding.right))")
+                }
+            }
+        }
+        return lines.map(TextTable.escapingControlCharacters).joined(separator: "\n") + "\n"
+    }
+
+    /// Pretty-printed JSON with sorted keys, ending in a newline.
+    public func json(_ preview: FlowConflictPreview) throws -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        guard let rendered = try String(data: encoder.encode(preview), encoding: .utf8) else {
+            throw FlowDeltaExportError.stringEncoding
+        }
+        return rendered + "\n"
+    }
+
+    // MARK: Parts
+
+    private struct FunctionGroup {
+        let name: String?
+        var findings: [FlowConflictFinding]
+    }
+
+    private struct FileGroup {
+        let path: String
+        var functions: [FunctionGroup]
+    }
+
+    /// The findings by file, then function, each in the order of its first finding, with findings outside any
+    /// function last in their file.
+    private func groups(_ preview: FlowConflictPreview) -> [FileGroup] {
+        var files: [FileGroup] = []
+        var fileIndex: [String: Int] = [:]
+        for finding in preview.findings {
+            let index = fileIndex[finding.path] ?? files.count
+            if index == files.count {
+                fileIndex[finding.path] = index
+                files.append(FileGroup(path: finding.path, functions: []))
+            }
+            if let function = files[index].functions.firstIndex(where: { $0.name == finding.functionName }) {
+                files[index].functions[function].findings.append(finding)
+            } else {
+                files[index].functions.append(FunctionGroup(name: finding.functionName, findings: [finding]))
+            }
+        }
+        return files.map { file in
+            var file = file
+            file.functions = file.functions.filter { $0.name != nil } + file.functions.filter { $0.name == nil }
+            return file
+        }
+    }
+
+    private func summary(_ preview: FlowConflictPreview) -> String {
+        guard !preview.findings.isEmpty || preview.omittedCount > 0 else {
+            return "No findings: the analysis sees no statement, data, decision, call, declaration or line that both "
+                + "branches change."
+        }
+        let count = preview.findings.count
+        let omitted = preview.omittedCount > 0 ? " (\(preview.omittedCount) more not shown)" : ""
+        return "\(count) finding\(count == 1 ? "" : "s")\(omitted). They point at code to read together; they do "
+            + "not predict the merge."
+    }
+
+    private func textLocation(_ location: FlowConflictLocation) -> String {
+        "\(location.state.rawValue) at \(escaped(place(location)))  \(escaped(label(location.label)))"
+    }
+
+    private func markdownLocation(_ location: FlowConflictLocation) -> String {
+        "\(location.state.rawValue) at \(code(place(location))): \(code(label(location.label)))"
+    }
+
+    /// The path, with the 1-based line the range starts on when there is one.
+    private func place(_ location: FlowConflictLocation) -> String {
+        location.range.map { "\(location.path):\($0.start.line + 1)" } ?? location.path
+    }
+
+    /// The label on one line, with runs of whitespace as one space, cut to `labelLimit` terminal columns.
+    private func label(_ text: String) -> String {
+        DisplayWidth.truncate(
+            text.split(whereSeparator: \.isWhitespace).joined(separator: " "),
+            toWidth: Self.labelLimit
+        )
+    }
+
+    private func escaped(_ text: String) -> String {
+        TextTable.escapingControlCharacters(text)
+    }
+
+    private func code(_ text: String) -> String {
+        FlowWalkthrough.code(text)
+    }
+}

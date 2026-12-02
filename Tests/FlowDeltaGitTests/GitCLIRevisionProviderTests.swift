@@ -155,10 +155,11 @@ final class GitCLIRevisionProviderTests: XCTestCase {
     func testRejectsNonUTF8NameStatus() async throws {
         let repository = try TemporaryGitRepository()
         let executable = repository.url.appendingPathComponent("fake-git")
+        let header = ":100644 100644 \(fakeObjectA) \(fakeObjectB) M"
         let script = """
         #!/bin/sh
         for argument in "$@"; do
-            if [ "$argument" = "--name-status" ]; then printf '\\377\\000Value.swift\\000'; exit 0; fi
+            if [ "$argument" = "--raw" ]; then printf '\(header)\\000\\377\\000'; exit 0; fi
         done
         echo 0123456789abcdef0123456789abcdef01234567
         """
@@ -448,72 +449,13 @@ final class GitCLIRevisionProviderTests: XCTestCase {
             (.unsupportedSourcePath("notes.txt"), "notes.txt"),
             (.malformedNameStatus, "name-status"),
             (.changedFileLimitExceeded(limit: 2, actual: 3), "exceeding the limit of 2"),
-            (.blobLimitExceeded(path: "Large.swift", limit: 4, actual: 9), "Large.swift")
+            (.blobLimitExceeded(path: "Large.swift", limit: 4, actual: 9), "Large.swift"),
+            (.noMergeBase(first: "main", second: "orphan"), "no common ancestor between main and orphan"),
+            (.workingTreeFileUnreadable(path: "Gone.swift", reason: "No such file"), "Gone.swift")
         ]
 
         for (error, expected) in errors {
             XCTAssertTrue(error.description.contains(expected), error.description)
-        }
-    }
-}
-
-private final class TemporaryGitRepository: @unchecked Sendable {
-    let url: URL
-
-    init() throws {
-        url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("FlowDeltaGitTests-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-        try git(["init", "-q"])
-        try git(["config", "user.name", "FlowDelta Tests"])
-        try git(["config", "user.email", "flowdelta@example.invalid"])
-    }
-
-    deinit { try? FileManager.default.removeItem(at: url) }
-
-    func write(_ value: String, to path: String) throws {
-        try write(Data(value.utf8), to: path)
-    }
-
-    func write(_ value: Data, to path: String) throws {
-        let file = url.appendingPathComponent(path)
-        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try value.write(to: file, options: .atomic)
-    }
-
-    func move(_ path: String, to destination: String) throws {
-        let target = url.appendingPathComponent(destination)
-        try FileManager.default.createDirectory(
-            at: target.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        try FileManager.default.moveItem(at: url.appendingPathComponent(path), to: target)
-    }
-
-    func remove(_ path: String) throws {
-        try FileManager.default.removeItem(at: url.appendingPathComponent(path))
-    }
-
-    func commit(_ message: String) throws {
-        try git(["add", "-A"])
-        try git(["commit", "-q", "-m", message])
-    }
-
-    private func git(_ arguments: [String]) throws {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
-        process.arguments = ["-C", url.path] + arguments
-        let error = Pipe()
-        process.standardError = error
-        try process.run()
-        process.waitUntilExit()
-        if process.terminationStatus != 0 {
-            let message = String(data: error.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-            throw NSError(
-                domain: "TemporaryGitRepository",
-                code: Int(process.terminationStatus),
-                userInfo: [NSLocalizedDescriptionKey: message]
-            )
         }
     }
 }

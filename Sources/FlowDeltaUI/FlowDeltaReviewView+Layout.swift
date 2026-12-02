@@ -37,6 +37,7 @@ extension FlowDeltaReviewView {
         let detail = configureDetail()
         mainSplit.addArrangedSubview(sidebar)
         mainSplit.addArrangedSubview(detail)
+        configurePaneHolding()
         let sidebarWidth = sidebar.widthAnchor.constraint(equalToConstant: 300)
         sidebarWidth.priority = PaneWidthPriority.triagePreferred
         let sidebarMinimum = sidebar.widthAnchor.constraint(greaterThanOrEqualToConstant: 180)
@@ -183,10 +184,6 @@ extension FlowDeltaReviewView {
     func configureDetail() -> NSView {
         let container = NSView()
         container.translatesAutoresizingMaskIntoConstraints = false
-        let detailHeader = NSView()
-        detailHeader.translatesAutoresizingMaskIntoConstraints = false
-        detailHeader.wantsLayer = true
-        detailHeader.layer?.backgroundColor = NSColor(calibratedWhite: 0.93, alpha: 1).cgColor
         container.addSubview(detailHeader)
 
         functionLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -203,7 +200,7 @@ extension FlowDeltaReviewView {
         detailHeader.addSubview(legend)
 
         modeControl.translatesAutoresizingMaskIntoConstraints = false
-        modeControl.selectedSegment = 0
+        modeControl.selectedSegment = FlowReviewPresentation.delta.segmentIndex
         modeControl.segmentStyle = .texturedSquare
         modeControl.target = self
         modeControl.action = #selector(reviewModeChanged(_:))
@@ -217,7 +214,7 @@ extension FlowDeltaReviewView {
         detailHeader.addSubview(sliceButton)
 
         sliceDirectionControl.translatesAutoresizingMaskIntoConstraints = false
-        sliceDirectionControl.selectedSegment = 0
+        sliceDirectionControl.selectedSegment = FlowSliceDirection.forward.segmentIndex
         sliceDirectionControl.segmentStyle = .texturedSquare
         sliceDirectionControl.target = self
         sliceDirectionControl.action = #selector(sliceDirectionChanged(_:))
@@ -229,18 +226,12 @@ extension FlowDeltaReviewView {
         detailSplit.dividerStyle = .thin
         container.addSubview(detailSplit)
 
-        configureGraphScrollView(graphScrollView, graph: graphView)
-        configureGraphScrollView(comparisonGraphScrollView, graph: comparisonGraphView)
-        graphView.delegate = self
-        comparisonGraphView.delegate = self
-        graphHostSplit.isVertical = true
-        graphHostSplit.dividerStyle = .thin
-        graphHostSplit.addArrangedSubview(graphScrollView)
-        detailSplit.addArrangedSubview(graphHostSplit)
+        let graphPane = configureGraphPane()
+        detailSplit.addArrangedSubview(graphPane)
         detailSplit.addArrangedSubview(sourceView)
-        let graphMinimum = graphHostSplit.widthAnchor.constraint(greaterThanOrEqualToConstant: 360)
+        let graphMinimum = graphPane.widthAnchor.constraint(greaterThanOrEqualToConstant: PaneWidth.graphMinimum)
         graphMinimum.priority = PaneWidthPriority.graphMinimum
-        let sourceMinimum = sourceView.widthAnchor.constraint(greaterThanOrEqualToConstant: 360)
+        let sourceMinimum = sourceView.widthAnchor.constraint(greaterThanOrEqualToConstant: PaneWidth.sourceMinimum)
         sourceMinimum.priority = PaneWidthPriority.sourceMinimum
         NSLayoutConstraint.activate([graphMinimum, sourceMinimum])
         let functionLegendGap = functionLabel.trailingAnchor.constraint(
@@ -279,12 +270,74 @@ extension FlowDeltaReviewView {
         return container
     }
 
-    func configureGraphScrollView(_ scrollView: NSScrollView, graph: FlowGraphView) {
-        scrollView.hasVerticalScroller = true
-        scrollView.hasHorizontalScroller = true
-        scrollView.autohidesScrollers = true
-        scrollView.borderType = .noBorder
-        scrollView.documentView = graph
+    /// The graph pane: the delta or base graph, and in Before / After the target graph beside it.
+    func configureGraphPane() -> NSView {
+        configureGraphScrollView(graphScrollView, graph: graphView)
+        configureGraphScrollView(comparisonGraphScrollView, graph: comparisonGraphView)
+        graphView.delegate = self
+        comparisonGraphView.delegate = self
+        graphHostSplit.isVertical = true
+        graphHostSplit.dividerStyle = .thin
+        graphHostSplit.addArrangedSubview(graphScrollView)
+        comparisonGraphScrollView.onSuperviewChange = { [weak self] in
+            self?.comparisonPaneDidMove()
+        }
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(graphPaneDidResizeSubviews(_:)),
+            name: NSSplitView.didResizeSubviewsNotification,
+            object: graphHostSplit
+        )
+        let pane = NSStackView(views: [configureGraphBar(), graphHostSplit])
+        pane.orientation = .vertical
+        pane.spacing = 0
+        pane.translatesAutoresizingMaskIntoConstraints = false
+        for view in pane.arrangedSubviews {
+            view.widthAnchor.constraint(equalTo: pane.widthAnchor).isActive = true
+        }
+        return pane
+    }
+
+    /// The graph pane takes the width the window gains or loses, while the triage list and the source pane hold
+    /// theirs. A divider the reviewer drags moves the held width with it.
+    func configurePaneHolding() {
+        mainSplit.setHoldingPriority(PaneWidthPriority.holding, forSubviewAt: 0)
+        mainSplit.setHoldingPriority(PaneWidthPriority.yielding, forSubviewAt: 1)
+        detailSplit.setHoldingPriority(PaneWidthPriority.yielding, forSubviewAt: 0)
+        detailSplit.setHoldingPriority(PaneWidthPriority.holding, forSubviewAt: 1)
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(detailSplitDidResizeSubviews(_:)),
+            name: NSSplitView.didResizeSubviewsNotification,
+            object: detailSplit
+        )
+    }
+
+    @objc func detailSplitDidResizeSubviews(_: Notification) {
+        placeDetailDividerIfNeeded()
+    }
+
+    /// Gives the graph its initial share of the detail pane, once the pane is wide enough for both minimums. Later
+    /// layouts keep the widths the panes hold, so a divider the reviewer moved stays put.
+    func placeDetailDividerIfNeeded() {
+        let width = detailSplit.bounds.width - detailSplit.dividerThickness
+        guard !hasPlacedDetailDivider, width >= PaneWidth.graphMinimum + PaneWidth.sourceMinimum,
+              detailSplit.arrangedSubviews.allSatisfy({ $0.frame.width > 0 })
+        else { return }
+        hasPlacedDetailDivider = true
+        detailSplit.setPosition((width * PaneWidth.initialGraphShare).rounded(), ofDividerAt: 0)
+    }
+
+    /// Before / After shows the base and target graphs at equal widths each time the target graph appears.
+    @objc func graphPaneDidResizeSubviews(_: Notification) {
+        let width = graphHostSplit.bounds.width - graphHostSplit.dividerThickness
+        guard comparisonPaneNeedsEvenSplit, comparisonGraphIsVisible, width > 0 else { return }
+        comparisonPaneNeedsEvenSplit = false
+        graphHostSplit.setPosition((width / 2).rounded(), ofDividerAt: 0)
+    }
+
+    func configureGraphScrollView(_ scrollView: ReviewGraphScrollView, graph: FlowGraphView) {
+        scrollView.configure(document: graph)
     }
 
     /// Layer colors are resolved once, so they are resolved for this view's appearance rather than the app's.
@@ -297,12 +350,24 @@ extension FlowDeltaReviewView {
 
 /// The panes' widths yield to the host window. Each ranks below `windowSizeStayPut`, so a window narrower than the
 /// preferred widths keeps its size instead of growing past the screen, and above `dragThatCannotResizeWindow`, so a
-/// divider drag cannot squeeze a pane past them. When the window is too narrow for every preferred width, the triage
-/// sidebar gives way first, down to its minimum, then the source pane, then the function name.
+/// divider drag cannot squeeze a pane past them. As the window narrows, the graph pane gives way first, down to its
+/// minimum, then the source pane down to its minimum. When the window is too narrow for every preferred width, the
+/// triage sidebar gives way next, down to its minimum, then the source pane, then the function name.
 enum PaneWidthPriority {
     static let triageMinimum = NSLayoutConstraint.Priority(499)
     static let graphMinimum = NSLayoutConstraint.Priority(498)
     static let sourceMinimum = NSLayoutConstraint.Priority(497)
     static let triagePreferred = NSLayoutConstraint.Priority(496)
     static let functionLabelMinimum = NSLayoutConstraint.Priority(495)
+    /// The split-view holding priority of a pane that keeps its width as the window resizes.
+    static let holding = NSLayoutConstraint.Priority(260)
+    /// The split-view holding priority of the pane that takes the width the window gains or loses.
+    static let yielding = NSLayoutConstraint.Priority.defaultLow
+}
+
+enum PaneWidth {
+    static let graphMinimum: CGFloat = 360
+    static let sourceMinimum: CGFloat = 360
+    /// The graph's share of the detail pane until the reviewer moves the divider.
+    static let initialGraphShare: CGFloat = 0.62
 }

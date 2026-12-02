@@ -1,0 +1,171 @@
+{
+  "$schema" : "https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json",
+  "runs" : [
+    {
+      "columnKind" : "utf16CodeUnits",
+      "properties" : {
+        "base" : "base",
+        "noise" : "show-all",
+        "target" : "target"
+      },
+      "results" : [
+        {
+          "codeFlows" : [
+            {
+              "message" : {
+                "text" : "Entry affects 1 node."
+              },
+              "threadFlows" : [
+                {
+                  "locations" : [
+                    {
+                      "location" : {
+                        "message" : {
+                          "text" : "retained: Entry"
+                        },
+                        "physicalLocation" : {
+                          "artifactLocation" : {
+                            "uri" : "Review.swift",
+                            "uriBaseId" : "%SRCROOT%"
+                          },
+                          "region" : {
+                            "endColumn" : 6,
+                            "endLine" : 1,
+                            "startColumn" : 1,
+                            "startLine" : 1
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "location" : {
+                        "message" : {
+                          "text" : "affected (control + data): return value"
+                        },
+                        "physicalLocation" : {
+                          "artifactLocation" : {
+                            "uri" : "Review.swift",
+                            "uriBaseId" : "%SRCROOT%"
+                          },
+                          "region" : {
+                            "endColumn" : 6,
+                            "endLine" : 1,
+                            "startColumn" : 1,
+                            "startLine" : 1
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          ],
+          "level" : "note",
+          "locations" : [
+            {
+              "logicalLocations" : [
+                {
+                  "fullyQualifiedName" : "review(\"quoted\")",
+                  "kind" : "function",
+                  "name" : "review"
+                }
+              ],
+              "physicalLocation" : {
+                "artifactLocation" : {
+                  "uri" : "Review.swift",
+                  "uriBaseId" : "%SRCROOT%"
+                },
+                "region" : {
+                  "endColumn" : 6,
+                  "endLine" : 1,
+                  "startColumn" : 1,
+                  "startLine" : 1
+                }
+              }
+            }
+          ],
+          "message" : {
+            "text" : "Statements affected in review(\"quoted\"): 1 affected (control + data context)."
+          },
+          "partialFingerprints" : {
+            "flowDelta/v1" : "c41c2e1fc791ee4c"
+          },
+          "properties" : {
+            "change" : "modified"
+          },
+          "relatedLocations" : [
+            {
+              "id" : 1,
+              "message" : {
+                "text" : "affected (control + data): return value"
+              },
+              "physicalLocation" : {
+                "artifactLocation" : {
+                  "uri" : "Review.swift",
+                  "uriBaseId" : "%SRCROOT%"
+                },
+                "region" : {
+                  "endColumn" : 6,
+                  "endLine" : 1,
+                  "startColumn" : 1,
+                  "startLine" : 1
+                }
+              }
+            }
+          ],
+          "ruleId" : "FD1002",
+          "ruleIndex" : 1
+        }
+      ],
+      "tool" : {
+        "driver" : {
+          "informationUri" : "https://github.com/hbmartin/FlowDelta",
+          "name" : "FlowDelta",
+          "rules" : [
+            {
+              "defaultConfiguration" : {
+                "level" : "note"
+              },
+              "fullDescription" : {
+                "text" : "Statements were added to, removed from or changed in the function's control-flow graph."
+              },
+              "id" : "FD1001",
+              "name" : "ControlFlowChanged",
+              "shortDescription" : {
+                "text" : "Control flow changed"
+              }
+            },
+            {
+              "defaultConfiguration" : {
+                "level" : "note"
+              },
+              "fullDescription" : {
+                "text" : "Statements whose own text did not change now run under a changed decision or read a changed definition."
+              },
+              "id" : "FD1002",
+              "name" : "AffectedByChange",
+              "shortDescription" : {
+                "text" : "Statements affected by a change"
+              }
+            },
+            {
+              "defaultConfiguration" : {
+                "level" : "note"
+              },
+              "fullDescription" : {
+                "text" : "The revision mixes two or more behavioral concerns, which are easier to review as separate changes."
+              },
+              "id" : "FD1003",
+              "name" : "TangledRevision",
+              "shortDescription" : {
+                "text" : "Tangled revision"
+              }
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "version" : "2.1.0"
+}

@@ -1,0 +1,48 @@
+{
+  "id": "python-behavior-throw-path-added",
+  "language": "python",
+  "path": "app/payments.py",
+  "summary": "Adds an if that raises for non-positive amounts: a new branch and a genuinely new error path; the later statements now depend on the new condition.",
+  "source": "synthetic",
+  "pending": [],
+  "entities": [
+    {
+      "name": "charge",
+      "change": "modified",
+      "tier": "exactName"
+    }
+  ],
+  "functions": [
+    {
+      "name": "charge",
+      "nodes": {
+        "added": [
+          "if amount <= 0",
+          "raise ValueError(\"amount must be positive\")"
+        ],
+        "removed": [],
+        "modified": [],
+        "affected": [
+          {
+            "label": "fee = amount * 0.02",
+            "basis": "control"
+          },
+          {
+            "label": "account.debit(amount + fee)",
+            "basis": "control"
+          },
+          {
+            "label": "return fee",
+            "basis": "control"
+          }
+        ]
+      },
+      "classifications": [
+        "branchAdded",
+        "errorPathAdded"
+      ],
+      "noiseLevel": null,
+      "concern": "behavioral"
+    }
+  ]
+}

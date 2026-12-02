@@ -1,0 +1,30 @@
+{
+  "id": "python-cosmetic-redundant-parens",
+  "language": "python",
+  "path": "app/limits.py",
+  "summary": "Drops redundant parentheses around two if conditions: optional syntax that hide-cosmetic shows as no change, and no condition change is classified.",
+  "source": "synthetic",
+  "pending": [],
+  "entities": [
+    {
+      "name": "clamp",
+      "change": "modified",
+      "tier": "exactName"
+    }
+  ],
+  "functions": [
+    {
+      "name": "clamp",
+      "policy": "hide-cosmetic",
+      "nodes": {
+        "added": [],
+        "removed": [],
+        "modified": [],
+        "affected": []
+      },
+      "classifications": [],
+      "noiseLevel": "optionalSyntax",
+      "concern": "cosmetic"
+    }
+  ]
+}

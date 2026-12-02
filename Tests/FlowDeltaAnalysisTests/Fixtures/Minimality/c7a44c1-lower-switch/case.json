@@ -1,0 +1,30 @@
+{
+  "id": "c7a44c1-lower-switch",
+  "language": "swift",
+  "path": "Sources/FlowDeltaFlow/SourceControlFlowBuilder.swift",
+  "summary": "Inlines the local label into the case node and its edge: only those two statements and the append that reads caseNode change; the unchanged loops keep their joins.",
+  "source": "c7a44c1",
+  "pending": [],
+  "entities": [
+    { "name": "GenericControlFlowBuilder.lowerSwitch", "change": "modified", "tier": "exactName" }
+  ],
+  "functions": [
+    {
+      "name": "lowerSwitch",
+      "nodes": {
+        "added": [],
+        "removed": ["let label = branch.flowCaseLabel(rules: profile.noise)"],
+        "modified": [
+          "let caseNode = try sourceNode(branch, kind: .switchCase, label: compact(branch.flowCaseSourceHeader))",
+          "try appendEdge( source: decision.id, target: caseNode.id, kind: .switchCase, label: branch.flowCaseLabel…"
+        ],
+        "affected": [
+          { "label": "caseNodes.append(caseNode)", "basis": "data" }
+        ]
+      },
+      "classifications": [],
+      "noiseLevel": null,
+      "concern": "behavioral"
+    }
+  ]
+}
