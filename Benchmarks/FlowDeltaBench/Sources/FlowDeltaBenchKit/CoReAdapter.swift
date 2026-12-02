@@ -62,10 +62,16 @@ public struct CoReAdapter: DatasetAdapter {
                 Double(dataCounts.total) / Double(data.count), direction: .higherIsBetter
             )
         }
-        let noDataResolved = !data.isEmpty && dataCounts.total == 0
+        let failure: String? = if control.isEmpty, data.isEmpty {
+            "No CoRe queries to score."
+        } else if !data.isEmpty, dataCounts.total == 0 {
+            "No CoRe data query resolved to named definitions."
+        } else {
+            nil
+        }
         return DatasetResult(
-            status: noDataResolved ? .failed : .completed,
-            message: noDataResolved ? "No CoRe data query resolved to named definitions." : nil,
+            status: failure == nil ? .completed : .failed,
+            message: failure,
             metrics: metrics,
             counts: [
                 "controlQueries": control.count,
@@ -228,32 +234,11 @@ struct CoReProgram {
 
     /// Follows named definitions through the inputs each destination variable reads.
     func flows(_ source: CoReEndpoint, _ destination: CoReEndpoint) -> Bool? {
-        if let sourceName = source.name, let destinationName = destination.name {
-            return definitions.flows(
-                from: sourceName, at: nodesByLine[source.line] ?? [],
-                to: destinationName, at: nodesByLine[destination.line] ?? [],
-                edges: dataEdges
-            )
-        }
-        if source.name != nil || destination.name != nil {
-            return nil
-        }
-        let targets = Set(nodesByLine[destination.line] ?? [])
-        guard !targets.isEmpty else { return false }
-        var pending: [StableID] = []
-        for definition in nodesByLine[source.line] ?? [] {
-            for edge in dataEdges[definition] ?? [] where source.name == nil || edge.symbol == source.name {
-                pending.append(edge.use)
-            }
-        }
-        var visited: Set<StableID> = []
-        while let node = pending.popLast() {
-            guard visited.insert(node).inserted else { continue }
-            if targets.contains(node) {
-                return true
-            }
-            pending += (dataEdges[node] ?? []).map(\.use)
-        }
-        return false
+        guard let sourceName = source.name, let destinationName = destination.name else { return nil }
+        return definitions.flows(
+            from: sourceName, at: nodesByLine[source.line] ?? [],
+            to: destinationName, at: nodesByLine[destination.line] ?? [],
+            edges: dataEdges
+        )
     }
 }

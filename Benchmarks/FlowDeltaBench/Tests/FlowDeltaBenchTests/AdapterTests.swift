@@ -77,6 +77,18 @@ final class AdapterTests: XCTestCase {
         XCTAssertEqual(result.metrics["data.resolutionRate"]?.value, 1)
     }
 
+    func testCoReRejectsAnEmptyQueryCorpus() async throws {
+        let directory = try TemporaryDirectory()
+        defer { directory.remove() }
+        _ = try directory.write("", to: "core/archive/prompts/control_Python_trace.jsonl")
+        _ = try directory.write("", to: "core/archive/prompts/data_Python_trace.jsonl")
+
+        let result = try await CoReAdapter().run(dataset("core"), context: BenchContext(dataDirectory: directory.url))
+
+        XCTAssertEqual(result.status, .failed)
+        XCTAssertEqual(result.message, "No CoRe queries to score.")
+    }
+
     func testCoReFollowsNamedOutputsInsteadOfEveryWriteOnTheSameLine() throws {
         let directory = try TemporaryDirectory()
         defer { directory.remove() }
@@ -98,6 +110,7 @@ final class AdapterTests: XCTestCase {
         XCTAssertEqual(program.flows(source, CoReEndpoint(name: "b", line: 2)), false)
         XCTAssertEqual(program.flows(source, CoReEndpoint(name: "c", line: 3)), true)
         XCTAssertNil(program.flows(source, CoReEndpoint(name: "d", line: 4)))
+        XCTAssertNil(program.flows(CoReEndpoint(name: nil, line: 1), CoReEndpoint(name: nil, line: 2)))
     }
 
     func testCoReQueriesDecodeLinesAndVariableInstances() throws {
