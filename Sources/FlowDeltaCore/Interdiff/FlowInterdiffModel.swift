@@ -42,6 +42,8 @@ public enum FlowInterdiffReason: String, Codable, CaseIterable, Sendable {
     case body
     /// The declaration differs outside its body: its name, parameters, modifiers or kind.
     case declaration
+    /// The function is in a different file in the two iterations' targets.
+    case location
     /// The function's base side differs between the iterations, as after a rebase.
     case baseMoved
 }
@@ -144,6 +146,9 @@ public struct FlowInterdiffRow: Codable, Hashable, Sendable, Identifiable {
     public let nodes: [FlowInterdiffNode]
     /// The number of differing statements, including any that `nodes` leaves out.
     public let differingNodeCount: Int
+    /// The number of differing statements whose difference comes only from the base moving, including any that
+    /// `nodes` leaves out.
+    public let rebasedNodeCount: Int
 
     public init(
         id: StableID,
@@ -155,7 +160,8 @@ public struct FlowInterdiffRow: Codable, Hashable, Sendable, Identifiable {
         comparison: FlowInterdiffComparison?,
         reasons: [FlowInterdiffReason] = [],
         nodes: [FlowInterdiffNode] = [],
-        differingNodeCount: Int? = nil
+        differingNodeCount: Int? = nil,
+        rebasedNodeCount: Int? = nil
     ) {
         self.id = id
         self.marker = marker
@@ -167,11 +173,7 @@ public struct FlowInterdiffRow: Codable, Hashable, Sendable, Identifiable {
         self.reasons = FlowInterdiffReason.allCases.filter(Set(reasons).contains)
         self.nodes = nodes
         self.differingNodeCount = differingNodeCount ?? nodes.count
-    }
-
-    /// The number of listed statements whose difference comes only from the base moving.
-    public var rebasedNodeCount: Int {
-        nodes.count(where: \.rebased)
+        self.rebasedNodeCount = rebasedNodeCount ?? nodes.count(where: \.rebased)
     }
 }
 

@@ -294,4 +294,150 @@ final class InterdiffRowTests: XCTestCase {
         XCTAssertEqual(introduced.qualifiedName, "audit()")
         XCTAssertNotEqual(dropped.id, introduced.id)
     }
+
+    // MARK: Review fixes
+
+    func testARewriteBetweenIterationsDiffersAndIsNeverRebasedWhenTheAuthorMadeIt() throws {
+        let rewritten = Fixture.node("h2.x", label: "x += 1", line: 1)
+        let (previous, current) = sources(
+            previous: [Fixture.delta(b1x, h1x, .retained)],
+            current: [Fixture.delta(b2x, rewritten, .modified, noise: .rewrite)]
+        )
+        let iteration = Fixture.function(
+            Fixture.modified(head1, head2),
+            nodes: [Fixture.delta(h1x, rewritten, .modified, noise: .rewrite)]
+        )
+        let base = Fixture.function(Fixture.modified(base1, base2), nodes: [Fixture.delta(b1x, b2x, .modified)])
+
+        let row = FlowInterdiffRow.paired(
+            previous: previous,
+            current: current,
+            heads: .flow(iteration),
+            base: base,
+            baseMoved: true,
+            maximumNodes: 50
+        )
+
+        XCTAssertEqual(row.marker, .differs)
+        XCTAssertEqual(row.reasons, [.statements, .baseMoved])
+        let node = try XCTUnwrap(row.nodes.first)
+        XCTAssertEqual(node.currentLabel, "x += 1")
+        XCTAssertFalse(node.rebased)
+        XCTAssertFalse(FlowInterdiffRow.hasRebaseCandidates(iteration, previous: previous, current: current))
+    }
+
+    func testCosmeticNoiseByAnAuthorStillLeavesAStatementAsTheBaseHadIt() {
+        let reformatted = Fixture.node("h2.x", label: "x = 2", line: 1)
+        let (previous, current) = sources(
+            previous: [Fixture.delta(b1x, h1x, .retained)],
+            current: [Fixture.delta(b2x, reformatted, .modified, noise: .optionalSyntax)]
+        )
+        let iteration = Fixture.function(
+            Fixture.modified(head1, head2),
+            nodes: [Fixture.delta(h1x, reformatted, .modified)]
+        )
+        let base = Fixture.function(Fixture.modified(base1, base2), nodes: [Fixture.delta(b1x, b2x, .modified)])
+
+        let row = FlowInterdiffRow.paired(
+            previous: previous,
+            current: current,
+            heads: .flow(iteration),
+            base: base,
+            baseMoved: true,
+            maximumNodes: 50
+        )
+
+        XCTAssertEqual(row.nodes.map(\.rebased), [true])
+        XCTAssertTrue(FlowInterdiffRow.hasRebaseCandidates(iteration, previous: previous, current: current))
+    }
+
+    func testOnlyStatementsBothAuthorsLeftAloneAreRebaseCandidates() {
+        let edited = Fixture.node("h2.log", label: "log(x)", line: 2)
+        let (previous, current) = sources(
+            previous: [Fixture.delta(b1x, h1x, .retained), Fixture.delta(nil, h1log, .added)],
+            current: [Fixture.delta(b2x, h2x, .retained), Fixture.delta(nil, edited, .added)]
+        )
+        let authorOnly = Fixture.function(
+            Fixture.modified(head1, head2),
+            nodes: [Fixture.delta(h1x, h2x, .retained), Fixture.delta(h1log, edited, .modified)]
+        )
+        let withBaseStatement = Fixture.function(
+            Fixture.modified(head1, head2),
+            nodes: [Fixture.delta(h1x, h2x, .modified), Fixture.delta(h1log, edited, .modified)]
+        )
+
+        XCTAssertFalse(FlowInterdiffRow.hasRebaseCandidates(authorOnly, previous: previous, current: current))
+        XCTAssertTrue(FlowInterdiffRow.hasRebaseCandidates(withBaseStatement, previous: previous, current: current))
+    }
+
+    func testAFunctionInADifferentFileDiffersInLocation() {
+        let moved = Fixture.entity("total", revision: "head2", path: "Sources/Other.swift")
+        let previous = Fixture.source(Fixture.modified(base1, head1))
+        let current = Fixture.source(Fixture.modified(base2, moved))
+
+        let row = FlowInterdiffRow.paired(
+            previous: previous,
+            current: current,
+            heads: .flow(nil),
+            base: nil,
+            baseMoved: false,
+            maximumNodes: 50
+        )
+
+        XCTAssertEqual(row.marker, .differs)
+        XCTAssertEqual(row.reasons, [.location])
+        XCTAssertEqual(row.path, "Sources/Other.swift")
+        XCTAssertEqual(row.previous?.path, "Sources/Cart.swift")
+    }
+
+    func testARowNamesTheNewBaseWhenTheNewIterationRemovesTheFunction() {
+        let renamedHead = Fixture.entity("total", revision: "head1", path: "Sources/Old.swift")
+        let newBase = Fixture.entity("grandTotal", revision: "base2", path: "Sources/New.swift")
+        let previous = Fixture.source(Fixture.modified(base1, renamedHead))
+        let current = Fixture.source(Fixture.modified(newBase, nil))
+
+        let row = FlowInterdiffRow.paired(
+            previous: previous,
+            current: current,
+            heads: .body(differ: true),
+            base: nil,
+            baseMoved: true,
+            maximumNodes: 50
+        )
+
+        XCTAssertEqual(row.path, "Sources/New.swift")
+        XCTAssertEqual(row.qualifiedName, "grandTotal()")
+    }
+
+    func testTheRebasedCountCoversStatementsTheRowDoesNotList() {
+        let b1y = Fixture.node("b1.y", label: "y = 1", line: 2)
+        let b2y = Fixture.node("b2.y", label: "y = 2", line: 2)
+        let h1y = Fixture.node("h1.y", label: "y = 1", line: 2)
+        let h2y = Fixture.node("h2.y", label: "y = 2", line: 2)
+        let (previous, current) = sources(
+            previous: [Fixture.delta(b1x, h1x, .retained), Fixture.delta(b1y, h1y, .retained)],
+            current: [Fixture.delta(b2x, h2x, .retained), Fixture.delta(b2y, h2y, .retained)]
+        )
+        let iteration = Fixture.function(
+            Fixture.modified(head1, head2),
+            nodes: [Fixture.delta(h1x, h2x, .modified), Fixture.delta(h1y, h2y, .modified)]
+        )
+        let base = Fixture.function(
+            Fixture.modified(base1, base2),
+            nodes: [Fixture.delta(b1x, b2x, .modified), Fixture.delta(b1y, b2y, .modified)]
+        )
+
+        let row = FlowInterdiffRow.paired(
+            previous: previous,
+            current: current,
+            heads: .flow(iteration),
+            base: base,
+            baseMoved: true,
+            maximumNodes: 1
+        )
+
+        XCTAssertEqual(row.nodes.count, 1)
+        XCTAssertEqual(row.differingNodeCount, 2)
+        XCTAssertEqual(row.rebasedNodeCount, 2)
+    }
 }

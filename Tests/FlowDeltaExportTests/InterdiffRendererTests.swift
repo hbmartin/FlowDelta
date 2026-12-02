@@ -218,6 +218,71 @@ final class InterdiffRendererTests: XCTestCase {
             .contains("``print(`x`) \\u{1B}[2J``"))
     }
 
+    func testALocationDifferenceNamesThePreviousFile() {
+        let moved = FlowInterdiffRow(
+            id: StableID(rawValue: "row.moved"),
+            marker: .differs,
+            path: "Sources/C.swift",
+            qualifiedName: "discount()",
+            previous: change(.moved, "discount()", path: "Sources/B.swift"),
+            current: change(.moved, "discount()", path: "Sources/C.swift"),
+            comparison: .flow,
+            reasons: [.location]
+        )
+        let range = FlowInterdiffRange(base: RevisionIdentity("b"), target: RevisionIdentity("h"))
+        let interdiff = FlowInterdiff(previous: range, current: range, rows: [moved], unchangedCount: 0)
+
+        XCTAssertTrue(
+            InterdiffRenderer().text(interdiff).contains("  1: ! discount() (file differs, was Sources/B.swift)\n")
+        )
+        XCTAssertTrue(
+            InterdiffRenderer().markdown(interdiff).contains("`discount()` — file differs, was `Sources/B.swift`\n")
+        )
+    }
+
+    func testRebasedWordingCountsStatementsATruncatedRowDoesNotList() {
+        let path = "a.swift"
+        let truncated = FlowInterdiffRow(
+            id: StableID(rawValue: "row.t"),
+            marker: .differs,
+            path: path,
+            qualifiedName: "t()",
+            previous: change(.modified, "t()", path: path),
+            current: change(.modified, "t()", path: path),
+            comparison: .flow,
+            reasons: [.statements, .baseMoved],
+            nodes: [node("x", .modified, previous: "x = 1", current: "x = 2", rebased: true)],
+            differingNodeCount: 3,
+            rebasedNodeCount: 3
+        )
+        let range = FlowInterdiffRange(base: RevisionIdentity("b"), target: RevisionIdentity("h"))
+        let interdiff = FlowInterdiff(previous: range, current: range, rows: [truncated], unchangedCount: 0)
+
+        XCTAssertTrue(
+            InterdiffRenderer().text(interdiff).contains("(3 nodes differ, 1 listed, all from the base move)\n")
+        )
+    }
+
+    func testLongStatementsAreCutAfterTheirControlCharactersAreEscaped() throws {
+        let label = String(repeating: "a", count: 56) + "\u{1B}\u{1B}"
+        let range = FlowInterdiffRange(base: RevisionIdentity("b"), target: RevisionIdentity("h"))
+        let interdiff = FlowInterdiff(
+            previous: range,
+            current: range,
+            rows: [row("f()", path: "a.swift", marker: .differs, reasons: [.statements], nodes: [
+                node("n", .added, current: label)
+            ])],
+            unchangedCount: 0
+        )
+
+        let line = try XCTUnwrap(InterdiffRenderer().text(interdiff).split(separator: "\n")
+            .first { $0.contains("+ `") })
+        let span = line.drop { $0 != "`" }.dropFirst().dropLast()
+
+        XCTAssertEqual(DisplayWidth.columns(of: span), 60)
+        XCTAssertTrue(span.hasSuffix("…"), String(span))
+    }
+
     func testJSONRoundTripsWithSortedKeysAndATrailingNewline() throws {
         let json = try InterdiffRenderer().json(interdiff)
 
