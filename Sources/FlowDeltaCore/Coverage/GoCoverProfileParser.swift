@@ -5,14 +5,18 @@
 /// A line in several blocks is fully covered when every block ran, partially covered when some did, and uncovered
 /// when none did; its hits are the largest block count. Repeated blocks merge as `go tool cover` merges them: by
 /// adding counts, or in `set` mode by keeping the larger. Later `mode:` lines, as in concatenated profiles, are
-/// skipped.
+/// skipped. A block that ends before it starts, or spans more than `maximumBlockLines` lines, is malformed.
 public enum GoCoverProfileParser {
+    /// The most lines one block may span. Go blocks cover a statement run within one function, so a longer block
+    /// comes from a damaged profile, and expanding it line by line would exhaust memory.
+    public static let maximumBlockLines = 100_000
+
     public static func parse(_ text: String) throws -> CoverageData {
         var mode: Substring?
         var counts: [Block: Int] = [:]
         for (number, line) in CoverageText.lines(text) where !line.isEmpty {
             if line.hasPrefix("mode:") {
-                mode = mode ?? line.dropFirst("mode:".count).drop { $0 == " " }
+                mode = mode ?? CoverageText.trimmed(line.dropFirst("mode:".count))
                 continue
             }
             guard mode != nil else {
@@ -73,7 +77,8 @@ public enum GoCoverProfileParser {
         guard let colon = location.lastIndex(of: ":") else { return nil }
         let ends = location[location.index(after: colon)...].split(separator: ",", omittingEmptySubsequences: false)
         guard ends.count == 2, let start = position(ends[0]), let end = position(ends[1]),
-              start.line >= 1, (start.line, start.column) <= (end.line, end.column)
+              start.line >= 1, (start.line, start.column) <= (end.line, end.column),
+              end.line - start.line < maximumBlockLines
         else { return nil }
         let path = String(location[..<colon])
         guard !path.isEmpty else { return nil }
