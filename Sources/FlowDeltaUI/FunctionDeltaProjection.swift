@@ -9,6 +9,24 @@ struct FunctionDeltaProjection {
     private let oldToDelta: [StableID: StableID]
     private let newToDelta: [StableID: StableID]
 
+    /// The delta node drawn with its delta ID, labeled with the basis when it is affected.
+    private static func projectedNode(for nodeDelta: FlowNodeDelta) -> FlowNode? {
+        guard let node = nodeDelta.new ?? nodeDelta.old else { return nil }
+        let bases = Set(nodeDelta.causality.map(\.basis)).sorted { $0.rawValue < $1.rawValue }
+        let suffix = nodeDelta.state == .affected
+            ? "\nAffected • \(bases.map(\.rawValue).joined(separator: "+")) context"
+            : ""
+        return FlowNode(
+            id: nodeDelta.id,
+            kind: node.kind,
+            label: node.label + suffix,
+            sourceRanges: node.sourceRanges,
+            syntaxIDs: node.syntaxIDs,
+            sourceOrder: node.sourceOrder,
+            synthesis: node.synthesis
+        )
+    }
+
     init(_ delta: FunctionFlowDelta) {
         var oldToDelta: [StableID: StableID] = [:]
         var newToDelta: [StableID: StableID] = [:]
@@ -22,19 +40,8 @@ struct FunctionDeltaProjection {
             if let new = nodeDelta.new {
                 newToDelta[new.id] = nodeDelta.id
             }
-            guard let node = nodeDelta.new ?? nodeDelta.old else { continue }
-            let bases = Set(nodeDelta.causality.map(\.basis)).sorted { $0.rawValue < $1.rawValue }
-            let suffix = nodeDelta.state == .affected
-                ? "\nAffected • \(bases.map(\.rawValue).joined(separator: "+")) context"
-                : ""
-            projectedNodes.append(FlowNode(
-                id: nodeDelta.id,
-                kind: node.kind,
-                label: node.label + suffix,
-                sourceRanges: node.sourceRanges,
-                syntaxIDs: node.syntaxIDs,
-                sourceOrder: node.sourceOrder
-            ))
+            guard let node = Self.projectedNode(for: nodeDelta) else { continue }
+            projectedNodes.append(node)
             states[nodeDelta.id] = nodeDelta.state
             nodeDeltas[nodeDelta.id] = nodeDelta
         }

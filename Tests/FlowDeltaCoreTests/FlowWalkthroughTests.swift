@@ -6,7 +6,8 @@ final class FlowWalkthroughTests: XCTestCase {
     private func function(
         states: [String: DeltaState],
         noise: [String: FlowNoiseLevel] = [:],
-        causality: [String: [(trigger: String, basis: AffectedBasis)]] = [:]
+        causality: [String: [(trigger: String, basis: AffectedBasis)]] = [:],
+        synthesized: Set<String> = []
     ) -> FunctionFlowDelta {
         let newOrder = ["entry", "a", "b", "c", "d", "exit"]
         let oldOrder = ["entry", "a", "b", "gone", "c", "d", "exit"]
@@ -16,7 +17,10 @@ final class FlowWalkthroughTests: XCTestCase {
                     id: StableID(rawValue: prefix + name),
                     kind: kind(of: name),
                     label: "\(name)()",
-                    sourceOrder: index
+                    sourceOrder: index,
+                    synthesis: synthesized.contains(name)
+                        ? FlowNodeSynthesis(role: "join", ownerSyntaxID: StableID(rawValue: "owner"))
+                        : nil
                 )
             }
             let edges = zip(order, order.dropFirst()).map { source, target in
@@ -95,6 +99,14 @@ final class FlowWalkthroughTests: XCTestCase {
         XCTAssertEqual(steps[1].narration, "Changes `d()` to `d()`")
         XCTAssertEqual(steps[0].id, "\(delta.id.rawValue)#a")
         XCTAssertEqual(Set(steps.map(\.functionID)), [delta.id])
+    }
+
+    func testSynthesizedNodesAreNotNarrated() {
+        let delta = function(states: ["a": .added, "gone": .removed], synthesized: ["gone"])
+
+        let steps = FlowWalkthrough.steps(for: delta)
+
+        XCTAssertEqual(steps.map { $0.nodeIDs.map(\.rawValue) }, [["a"]])
     }
 
     func testCodeSpansOutlastTheBackticksInTheirLabel() {

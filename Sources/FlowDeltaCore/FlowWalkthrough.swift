@@ -65,7 +65,7 @@ public enum FlowWalkthrough {
     ) -> [FlowWalkthroughStep] {
         let entityID = function.entityChange.entityID
         let prefix = disambiguate ? "\(function.id.rawValue)#\(entityID?.rawValue ?? "")" : function.id.rawValue
-        let statements = function.nodes.filter { ($0.new ?? $0.old)?.isSynthetic == false }
+        let statements = function.nodes.filter { ($0.new ?? $0.old)?.isStructural == false }
         let reorder = FlowNoiseFilter.reordering(in: function)
         let changed = statements.filter {
             $0.state == .added || $0.state == .removed ||
