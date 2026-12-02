@@ -49,6 +49,38 @@ final class ReportExporterTests: XCTestCase {
         XCTAssertFalse(value.contains("** context**"))
     }
 
+    func testMarkdownFencesCodeSpansAndEscapesPipesOnlyInTables() throws {
+        let name = "pick(_: `default` | other)"
+        let change = ExportFixture.change(.modified, "pick", path: "`dir`/A.swift", qualifiedName: name)
+        let function = ExportFixture.function(change, nodes: [ExportFixture.node("value", .modified)])
+        let fixture = ExportFixture.report([change], functions: [function])
+        let report = RevisionFlowDeltaReport(
+            base: RevisionIdentity("main`1"),
+            target: fixture.target,
+            files: fixture.files
+        )
+        let value = try FlowDeltaReportExporter().render(
+            report,
+            format: .markdown,
+            options: FlowDeltaExportOptions(includeWalkthrough: true)
+        )
+
+        XCTAssertTrue(value.contains("``main`1`` → `target`"), value)
+        let row = "| modified | ``pick(_: `default` \\| other)`` | `` `dir`/A.swift `` | — |"
+        XCTAssertTrue(value.contains(row), value)
+        XCTAssertTrue(value.contains("1. **``pick(_: `default` | other)``** — "), value)
+    }
+
+    func testMermaidEscapesAngleBracketsInLabels() {
+        let change = ExportFixture.change(.modified, "map", qualifiedName: "map<T>(_: (Int) -> T)")
+        let function = ExportFixture.function(change, nodes: [ExportFixture.node("if a < b && c > d", .modified)])
+        let value = FlowDeltaReportExporter().mermaid(ExportFixture.report([change], functions: [function]))
+
+        XCTAssertTrue(value.contains("[\"map&lt;T&gt;(_: (Int) -&gt; T)\"]"), value)
+        XCTAssertTrue(value.contains("[\"if a &lt; b &amp;&amp; c &gt; d\"]:::modified"), value)
+        XCTAssertFalse(value.contains("<"), value)
+    }
+
     func testTableContainsTriageBeforeFunctionSummary() throws {
         let value = FlowDeltaReportExporter().table(makeReport())
 

@@ -104,7 +104,7 @@ final class TextTableTests: XCTestCase {
             "\u{1B}[32mADDED\u{1B}[0m    alpha ",
             "\u{1B}[31mREMOVED\u{1B}[0m  beta  "
         ])
-        XCTAssertEqual(styled.map(stripANSI), table.lines(), "Escapes never change the layout")
+        XCTAssertEqual(styled.map(ExportFixture.strippingANSI), table.lines(), "Escapes never change the layout")
         XCTAssertEqual(table.lines { TerminalStyle.plain.paint($0.text, for: .added) }, table.lines())
     }
 
@@ -121,20 +121,5 @@ final class TextTableTests: XCTestCase {
         let plain = EntityChangeKind.allCases.map { TerminalStyle.plain.paint("x", for: $0) }
         XCTAssertEqual(plain, ["x", "x", "x", "x", "x", "x"])
         XCTAssertEqual(TerminalStyle.ansi.paint("", for: .added), "", "Nothing to color")
-    }
-
-    private func stripANSI(_ line: String) -> String {
-        var result = ""
-        var escaping = false
-        for scalar in line.unicodeScalars {
-            if scalar == "\u{1B}" {
-                escaping = true
-            } else if escaping {
-                escaping = scalar != "m"
-            } else {
-                result.unicodeScalars.append(scalar)
-            }
-        }
-        return result
     }
 }

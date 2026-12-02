@@ -7,23 +7,29 @@ enum ExportFixture {
         end: SourceLocation(utf8Offset: 0, utf16Offset: 0, line: 0, utf16Column: 0)
     )
 
-    static func entity(_ name: String, path: String = "A.swift") -> SourceEntity {
+    static func entity(_ name: String, path: String = "A.swift", qualifiedName: String? = nil) -> SourceEntity {
         SourceEntity(
             id: StableID(rawValue: "entity.\(name)"),
             kind: .function,
             name: name,
-            qualifiedName: "\(name)()",
+            qualifiedName: qualifiedName ?? "\(name)()",
             path: path,
             range: range,
             body: SyntaxNode(id: StableID(rawValue: "body.\(name)"), kind: "statements", range: range, text: "")
         )
     }
 
-    static func change(_ kind: EntityChangeKind, _ name: String, path: String = "A.swift") -> EntityChange {
-        EntityChange(
+    static func change(
+        _ kind: EntityChangeKind,
+        _ name: String,
+        path: String = "A.swift",
+        qualifiedName: String? = nil
+    ) -> EntityChange {
+        let entity = entity(name, path: path, qualifiedName: qualifiedName)
+        return EntityChange(
             kind: kind,
-            old: kind == .added ? nil : entity(name, path: path),
-            new: kind == .removed ? nil : entity(name, path: path),
+            old: kind == .added ? nil : entity,
+            new: kind == .removed ? nil : entity,
             confidence: nil
         )
     }
@@ -96,5 +102,21 @@ enum ExportFixture {
             memberIDs: names.map { StableID(rawValue: "entity.\($0)") },
             links: []
         )
+    }
+
+    /// `text` without ANSI SGR escape sequences.
+    static func strippingANSI(_ text: String) -> String {
+        var result = ""
+        var escaping = false
+        for scalar in text.unicodeScalars {
+            if scalar == "\u{1B}" {
+                escaping = true
+            } else if escaping {
+                escaping = scalar != "m"
+            } else {
+                result.unicodeScalars.append(scalar)
+            }
+        }
+        return result
     }
 }
