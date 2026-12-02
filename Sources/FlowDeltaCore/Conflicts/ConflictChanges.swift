@@ -17,8 +17,8 @@ struct ConflictUnit {
     /// The statement as the base reads it, or for added code its first new statement.
     let label: String
     let location: FlowConflictLocation
-    /// The base lines the change touches. Added code touches the line before the base statement it precedes and
-    /// that statement's first line.
+    /// The base lines the change touches. Added code touches the lines on either side of the place it is added in
+    /// the text: see `ConflictInsertionPlaces`.
     let lines: ClosedRange<Int>?
     /// The delta nodes: one for a modified or removed statement, every added node of a block, in source order.
     let nodes: [FlowNodeDelta]
@@ -98,7 +98,8 @@ struct ConflictFunctionChanges {
     // MARK: Added code
 
     /// Groups added statements by the place they are added: the nearest kept node before them in the new graph and
-    /// the edge leaving it.
+    /// the edge leaving it, or, for code no kept node runs into, such as code after a `return`, the nearest kept node
+    /// before it in source order.
     private static func addedUnits(
         _ function: FunctionFlowDelta,
         newGraph: ControlFlowGraph,
@@ -107,8 +108,10 @@ struct ConflictFunctionChanges {
         let added = function.nodes.filter { $0.state == .added && $0.new?.isStructural == false }
         guard !added.isEmpty else { return [] }
         let index = FlowGraphIndex(newGraph)
-        let anchors = anchors(index, baseIDByNewID: baseIDByNewID)
-        let following = followingLines(index, function: function, baseIDByNewID: baseIDByNewID)
+        var anchors = anchors(index, baseIDByNewID: baseIDByNewID)
+        let unanchored = added.compactMap(\.new).filter { anchors[$0.id] == nil }
+        anchors.merge(sourceOrderAnchors(unanchored, index: index, baseIDByNewID: baseIDByNewID)) { graph, _ in graph }
+        let places = ConflictInsertionPlaces(function)
         var baseLines: [StableID: ClosedRange<Int>] = [:]
         for node in function.oldGraph?.nodes ?? [] {
             baseLines[node.id] = lines(of: node.sourceRanges)
@@ -122,9 +125,8 @@ struct ConflictFunctionChanges {
             guard let group = groups[key] else { return nil }
             let nodes = group.nodes.sorted { ($0.new?.sourceOrder ?? 0, $0.id) < ($1.new?.sourceOrder ?? 0, $1.id) }
             guard let first = nodes.first, let new = first.new else { return nil }
-            // Added code sits between the line before the statement it runs into and that statement's first line,
-            // or else right after the statement it follows.
-            var lines = following[new.id].map { max(0, $0 - 1) ... $0 }
+            // Added code without a range stands right after the statement it is anchored at.
+            var lines = span(new.sourceRanges).flatMap(places.lines(at:))
             if lines == nil, let anchorLines = baseLines[group.anchor.baseID] {
                 lines = anchorLines.upperBound ... (anchorLines.upperBound + 1)
             }
@@ -189,42 +191,34 @@ struct ConflictFunctionChanges {
         return anchors
     }
 
-    /// The first base line of the nearest kept statement each added node runs into: a breadth-first search back
-    /// from every kept node with a range, through added nodes and kept nodes without one.
-    private static func followingLines(
-        _ index: FlowGraphIndex,
-        function: FunctionFlowDelta,
+    /// Anchors for added nodes no kept node runs into, such as code after a `return`, a `defer` the graph leaves
+    /// unconnected, or blocks only such code reaches: the last kept node at or before each in source order, or the
+    /// first kept node when none comes before. Exits are left out, since code never follows them.
+    private static func sourceOrderAnchors(
+        _ nodes: [FlowNode],
+        index: FlowGraphIndex,
         baseIDByNewID: [StableID: StableID]
-    ) -> [StableID: Int] {
-        var baseLines: [StableID: Int] = [:]
-        for node in function.nodes {
-            if let old = node.old, let new = node.new, let lines = lines(of: old.sourceRanges) {
-                baseLines[new.id] = lines.lowerBound
-            }
-        }
-        let sources = index.nodes.filter { baseLines[$0.id] != nil }
+    ) -> [StableID: Anchor] {
+        let kept = index.nodes.filter { baseIDByNewID[$0.id] != nil && $0.kind != .exit && $0.kind != .errorExit }
             .sorted { ($0.sourceOrder, $0.id) < ($1.sourceOrder, $1.id) }
-        var result: [StableID: Int] = [:]
-        var reached: Set<StableID> = Set(sources.map(\.id))
-        var frontier = sources.map(\.id)
-        while !frontier.isEmpty {
-            var next: [StableID] = []
-            for id in frontier {
-                guard let line = baseLines[id] ?? result[id] else { continue }
-                for predecessor in index.predecessors(of: id) where !reached.contains(predecessor) {
-                    reached.insert(predecessor)
-                    if baseIDByNewID[predecessor] == nil {
-                        result[predecessor] = line
-                        next.append(predecessor)
-                    } else if baseLines[predecessor] == nil {
-                        baseLines[predecessor] = line
-                        next.append(predecessor)
-                    }
+        guard let firstKept = kept.first else { return [:] }
+        var anchors: [StableID: Anchor] = [:]
+        for node in nodes {
+            var low = 0
+            var high = kept.count
+            while low < high {
+                let middle = (low + high) / 2
+                if kept[middle].sourceOrder <= node.sourceOrder {
+                    low = middle + 1
+                } else {
+                    high = middle
                 }
             }
-            frontier = next
+            let anchorNode = low > 0 ? kept[low - 1] : firstKept
+            guard let baseID = baseIDByNewID[anchorNode.id] else { continue }
+            anchors[node.id] = Anchor(baseID: baseID, key: "\(baseID.rawValue)|sourceOrder|")
         }
-        return result
+        return anchors
     }
 
     // MARK: Ranges

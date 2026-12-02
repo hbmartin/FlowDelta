@@ -159,12 +159,19 @@ enum ConflictFixture {
         )
     }
 
-    /// A statement a branch adds right before the base or added statement `before`, reading `reads` as
-    /// (symbol, defining statement) pairs.
+    /// A statement a branch adds, reading `reads` as (symbol, defining statement) pairs.
     struct Addition {
         let id: String
         let label: String
-        let before: String
+        /// The base or added statement the addition runs into: every edge into it enters the addition instead.
+        var before: String?
+        /// The statement the addition runs after, when `before` is nil: every edge out of it leaves the addition
+        /// instead.
+        var after: String?
+        /// The addition's line on the branch; by default the first line of `before`.
+        var line: Int?
+        /// Whether nothing runs into the addition, as with code after a `return`. It runs into the exit.
+        var detached = false
         var reads: [(symbol: String, definition: String)] = []
     }
 
@@ -200,18 +207,21 @@ enum ConflictFixture {
             return (edge.source, survivor(of: edge.target, in: function, removed: edit.removed), edge.kind)
         }
         for addition in edit.added {
-            let target = newNodes[addition.before]
-            let sourceOrder = (order[addition.before] ?? 0) - 5 + edit.added.count { $0.before == addition.before }
+            let line = addition.line ?? addition.before.flatMap { newNodes[$0]?.sourceRanges.first?.start.line }
+            let sourceOrder = if let before = addition.before {
+                (order[before] ?? 0) - 5 + edit.added.count { $0.before == before }
+            } else {
+                (order[addition.after ?? ""] ?? 0) + edit.added.count { $0.after == addition.after }
+            }
             newNodes[addition.id] = FlowNode(
                 id: newID(addition.id),
                 kind: .basicBlock,
                 label: addition.label,
-                sourceRanges: target?.sourceRanges.first.map { [range($0.start.line ... $0.start.line)] } ?? [],
+                sourceRanges: line.map { [range($0 ... $0)] } ?? [],
                 sourceOrder: sourceOrder
             )
             order[addition.id] = sourceOrder
-            edges = edges.map { $0.1 == addition.before ? ($0.0, addition.id, $0.2) : $0 }
-            edges.append((addition.id, addition.before, .fallthrough))
+            edges = insert(addition, into: edges)
         }
         var nodes = base.sorted { $0.key < $1.key }.map { local, old -> FlowNodeDelta in
             let state: DeltaState = edit.removed.contains(local) ? .removed
@@ -267,6 +277,21 @@ enum ConflictFixture {
                 edges: []
             )
         )
+    }
+
+    /// `edges` with `addition` inserted before or after its statement, or running into the exit when detached.
+    private static func insert(
+        _ addition: Addition,
+        into edges: [(String, String, FlowEdgeKind)]
+    ) -> [(String, String, FlowEdgeKind)] {
+        if addition.detached {
+            return edges + [(addition.id, "exit", .fallthrough)]
+        }
+        if let before = addition.before {
+            return edges.map { $0.1 == before ? ($0.0, addition.id, $0.2) : $0 } + [(addition.id, before, .fallthrough)]
+        }
+        guard let after = addition.after else { return edges }
+        return edges.map { $0.0 == after ? (addition.id, $0.1, $0.2) : $0 } + [(after, addition.id, .fallthrough)]
     }
 
     /// The delta of a branch that removes the whole function.
