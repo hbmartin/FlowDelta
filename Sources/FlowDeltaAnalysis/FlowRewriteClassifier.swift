@@ -13,12 +13,11 @@ import Foundation
 /// - **Commuted comparison.** `a < b` for `b > a`, `<=` for `>=`, and `==`, `!=`, `===` or `!==` with its operands
 ///   swapped, when neither operand calls, assigns, awaits, tries, increments, constructs, yields or subscripts.
 /// - **Consistent local rename.** Statements equal under the function's `LocalRenameMap`.
-/// - **Inlined or extracted local.** A declaration `t = e` of a pure `e` whose one use is in the statement right
-///   after it (its only successor, which has no other predecessor) is removed and `t` replaced there by `e` or
-///   `(e)`, or the reverse. Both the declaration and the use are rewrites. The use must not move `e` past an
-///   effect: nothing before `t` in the statement (anything at all in Go, which leaves operand order open) may call,
-///   assign or otherwise act, and `t` may not sit in a closure, a comprehension, the right of `&&`, `||` or `??`, or
-///   a branch of a conditional expression.
+/// - **Inlined or extracted local.** A declaration `t = e` of a pure `e` (Swift's `let`, not `var`) whose one use,
+///   as data flow shows, is in the statement right after it (its only successor, which has no other predecessor)
+///   is removed and `t` replaced there by `e` or `(e)`, or the reverse. Both the declaration and the use are
+///   rewrites. The use must only read `t`, run exactly when the declaration would have, after nothing that acts,
+///   where `e`'s names mean the same; `LocalUse` lists the conditions.
 ///
 /// A modified node is a rewrite only when every pair of its compared syntax trees is equivalent under these rules
 /// and at least one rule was needed; anything else keeps its classification.
@@ -31,14 +30,14 @@ struct FlowRewriteClassifier {
     struct Context {
         let grammar: RewriteGrammar
         let noise: FlowNoiseClassifier
-        let oldGraph: ControlFlowGraph
-        let newGraph: ControlFlowGraph
+        let oldGraph: GraphIndex
+        let newGraph: GraphIndex
         let oldData: DataFlowGraph?
         let newData: DataFlowGraph?
         let oldScan: RewriteBodyScan
         let newScan: RewriteBodyScan
 
-        func graph(onTarget: Bool) -> ControlFlowGraph {
+        func graph(onTarget: Bool) -> GraphIndex {
             onTarget ? newGraph : oldGraph
         }
 
@@ -48,6 +47,31 @@ struct FlowRewriteClassifier {
 
         func data(onTarget: Bool) -> DataFlowGraph? {
             onTarget ? newData : oldData
+        }
+    }
+
+    /// A flow graph's nodes and edges by node ID, built once so each rule reads a node's neighbors in constant time.
+    struct GraphIndex {
+        private(set) var nodes: [StableID: FlowNode] = [:]
+        private(set) var outgoing: [StableID: [FlowEdge]] = [:]
+        private(set) var incoming: [StableID: [FlowEdge]] = [:]
+
+        init(_ graph: ControlFlowGraph) {
+            for node in graph.nodes where nodes[node.id] == nil {
+                nodes[node.id] = node
+            }
+            for edge in graph.edges {
+                outgoing[edge.source, default: []].append(edge)
+                incoming[edge.target, default: []].append(edge)
+            }
+        }
+
+        func outgoing(from id: StableID) -> [FlowEdge] {
+            outgoing[id] ?? []
+        }
+
+        func incoming(to id: StableID) -> [FlowEdge] {
+            incoming[id] ?? []
         }
     }
 
@@ -83,8 +107,8 @@ struct FlowRewriteClassifier {
         context = Context(
             grammar: grammar,
             noise: noise,
-            oldGraph: oldGraph,
-            newGraph: newGraph,
+            oldGraph: GraphIndex(oldGraph),
+            newGraph: GraphIndex(newGraph),
             oldData: oldDataGraph,
             newData: newDataGraph,
             oldScan: oldScan,

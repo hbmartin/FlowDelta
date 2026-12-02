@@ -78,6 +78,11 @@ struct RewriteGrammar {
         }
     }
 
+    /// The identifier `text` as a key that compares as the language compares identifiers.
+    func nameKey(_ text: String) -> String {
+        Self.nameKey(text)
+    }
+
     /// The identifier `text` as a key that compares by Unicode scalars, as compilers compare identifiers: trimmed,
     /// with each non-ASCII scalar spelled `\u{hex}`. Swift's `String` equality is canonical equivalence, under which
     /// `é` and `e` followed by U+0301 are one name, though most languages read them as two.
