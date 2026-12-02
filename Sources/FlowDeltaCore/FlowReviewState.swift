@@ -29,6 +29,13 @@ public struct FlowReviewState: Hashable, Codable, Sendable {
     public var groupsByConcern: Bool
     /// The index of the walkthrough step on screen, or nil when no walkthrough is running.
     public var walkthroughStep: Int?
+    /// Whether unchanged regions are collapsed into summary nodes. Nil, like false, shows every node; state saved
+    /// before 0.4 decodes as nil.
+    public var collapsesUnchanged: Bool?
+    /// Whether the graph marks untested changes, when the review has coverage. Nil, like false, hides the marks.
+    public var showsCoverage: Bool?
+    /// The ID of the execution path highlighted from the Paths overlay, or nil when none is.
+    public var highlightedPathID: String?
 
     public init(
         presentation: FlowReviewPresentation = .delta,
@@ -37,7 +44,10 @@ public struct FlowReviewState: Hashable, Codable, Sendable {
         selectedNodeStableID: String? = nil,
         noise: FlowNoisePolicy = .showAll,
         groupsByConcern: Bool = false,
-        walkthroughStep: Int? = nil
+        walkthroughStep: Int? = nil,
+        collapsesUnchanged: Bool? = nil,
+        showsCoverage: Bool? = nil,
+        highlightedPathID: String? = nil
     ) {
         self.presentation = presentation
         self.slice = slice
@@ -46,6 +56,9 @@ public struct FlowReviewState: Hashable, Codable, Sendable {
         self.noise = noise
         self.groupsByConcern = groupsByConcern
         self.walkthroughStep = walkthroughStep
+        self.collapsesUnchanged = collapsesUnchanged
+        self.showsCoverage = showsCoverage
+        self.highlightedPathID = highlightedPathID
     }
 }
 
@@ -64,4 +77,8 @@ public enum FlowReviewPreferenceChange: Equatable, Sendable {
     case slice(FlowSliceDirection?)
     case noise(FlowNoisePolicy)
     case groupByConcern(Bool)
+    /// Added in 0.4: Collapse Unchanged was turned on or off.
+    case collapseUnchanged(Bool)
+    /// Added in 0.4: the coverage overlay was turned on or off.
+    case showCoverage(Bool)
 }

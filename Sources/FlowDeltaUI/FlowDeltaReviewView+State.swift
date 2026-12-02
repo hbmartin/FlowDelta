@@ -39,7 +39,10 @@ public extension FlowDeltaReviewView {
                 ?? (comparisonGraphIsVisible ? comparisonGraphView.selectedStableID : nil),
             noise: noisePolicy,
             groupsByConcern: groupsByConcernEnabled,
-            walkthroughStep: walkthroughIndex
+            walkthroughStep: walkthroughIndex,
+            collapsesUnchanged: overlays.collapsesUnchanged ? true : nil,
+            showsCoverage: overlays.showsCoverage ? true : nil,
+            highlightedPathID: overlays.highlightedPathID
         )
     }
 
