@@ -56,29 +56,36 @@ public struct FlowInterdiffAnalyzer: Sendable {
 
     /// Loads and analyzes both iterations' comparisons, previous first, then compares their reports.
     ///
-    /// `comparison` loads a spec's comparison, typically from a revision provider:
-    /// `{ try await provider.comparison(repositoryURL: url, spec: $0, limits: limits) }`. Each analysis runs up to
-    /// `maximumConcurrency` file parses or function deltas at once and groups no concerns.
+    /// `loadComparison` loads the comparison a spec names, so any revision source works. With FlowDeltaGit:
+    ///
+    /// ```swift
+    /// let provider = GitCLIRevisionProvider()
+    /// let interdiff = try await FlowInterdiffAnalyzer().interdiff(previous: first, current: second) { spec in
+    ///     try await provider.comparison(repositoryURL: repository, spec: spec, limits: limits)
+    /// }
+    /// ```
+    ///
+    /// Each analysis runs up to `maximumConcurrency` file parses or function deltas at once and groups no concerns.
     public func interdiff(
         previous: RevisionSpec,
         current: RevisionSpec,
         limits: AnalysisLimits = .default,
         options: FlowInterdiffOptions = .init(),
         maximumConcurrency: Int = ProcessInfo.processInfo.activeProcessorCount,
-        comparison: (RevisionSpec) async throws -> RevisionComparison
+        loadComparison: (RevisionSpec) async throws -> RevisionComparison
     ) async throws -> FlowInterdiff {
         let analyzer = FlowDeltaAnalyzer(groupConcerns: { _ in [] })
-        let previousReport = try await analyzer.analyzeConcurrently(
-            comparison(previous),
-            limits: limits,
-            maximumConcurrency: maximumConcurrency
-        )
-        let currentReport = try await analyzer.analyzeConcurrently(
-            comparison(current),
-            limits: limits,
-            maximumConcurrency: maximumConcurrency
-        )
-        return try interdiff(previous: previousReport, current: currentReport, options: options)
+        var reports: [RevisionFlowDeltaReport] = []
+        for spec in [previous, current] {
+            let comparison = try await loadComparison(spec)
+            try Task.checkCancellation()
+            try await reports.append(analyzer.analyzeConcurrently(
+                comparison,
+                limits: limits,
+                maximumConcurrency: maximumConcurrency
+            ))
+        }
+        return try interdiff(previous: reports[0], current: reports[1], options: options)
     }
 
     /// Every changed callable of `report` with its function delta, in file order, then any function delta whose
