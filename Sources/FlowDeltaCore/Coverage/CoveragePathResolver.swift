@@ -27,7 +27,7 @@ public struct CoveragePathMatch: Codable, Hashable, Sendable {
 public struct CoveragePathResolution: Hashable, Sendable {
     /// One match per resolved path, sorted by path.
     public let matches: [CoveragePathMatch]
-    /// One diagnostic per unresolved path, sorted by path and code.
+    /// One diagnostic per unresolved path, sorted by path and ID.
     public let diagnostics: [CoverageDiagnostic]
 
     public func match(for path: String) -> CoveragePathMatch? {
@@ -39,10 +39,10 @@ public struct CoveragePathResolution: Hashable, Sendable {
 /// directory, or Go import paths.
 ///
 /// Each path tries, in order: the same path; the coverage path with `root` removed from its front; and a unique
-/// suffix match on path components, where the shorter path's components end the longer one's. A coverage path
-/// that suffix-matches several changed files counts only for those it shares the most components with. Paths
-/// compare after `\` becomes `/` and empty and `.` components are dropped. A coverage path matches at most one
-/// changed file, and a path left with no match or several becomes a diagnostic.
+/// suffix match on path components, where the shorter path's components end the longer one's. A suffix pair counts
+/// only when neither path shares more components with another candidate, so `a/x.go` takes `/r/a/x.go` and leaves
+/// `/r/x.go` to `x.go`. Paths compare after `\` becomes `/` and empty and `.` components are dropped. A coverage
+/// path matches at most one changed file, and a path left with no match or several becomes a diagnostic.
 public struct CoveragePathResolver: Hashable, Sendable {
     /// A prefix coverage paths carry before the repository-relative path, such as the checkout's absolute path or
     /// a Go module path.

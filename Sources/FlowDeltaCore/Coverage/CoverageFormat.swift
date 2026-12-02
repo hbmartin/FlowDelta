@@ -98,15 +98,14 @@ public struct CoverageFileProvider: CoverageProviding {
 
     /// Every file's coverage merged, whatever `paths` asks for.
     public func coverage(for _: [String]) throws -> CoverageData {
-        try files.reduce(CoverageData(files: [])) { merged, url in
+        try CoverageData(files: files.flatMap { url in
             let text = try String(contentsOf: url, encoding: .utf8)
             do {
-                let data = try format.map { try $0.parse(text) } ?? CoverageFormat.parse(detecting: text)
-                return merged.merging(data)
+                return try (format.map { try $0.parse(text) } ?? CoverageFormat.parse(detecting: text)).files
             } catch let error as CoverageParseError {
                 throw error.reading(url.path)
             }
-        }
+        })
     }
 }
 
