@@ -144,6 +144,27 @@ final class FetcherTests: XCTestCase {
         }
     }
 
+    func testListingsThatAreNotUTF8OrEmptyOrWarnAreRefused() throws {
+        let directory = try TemporaryDirectory()
+        defer { directory.remove() }
+        let archive = try directory.write("not read by the fake tar", to: "a.tar.gz")
+        let outputs: [(String, Data, Data)] = [
+            ("non-UTF-8 names", Data([0x62, 0xFF, 0xFE, 0x0A]), Data()),
+            ("an empty listing", Data(), Data()),
+            ("a non-UTF-8 warning", Data("bench-1/a.py\n".utf8), Data([0xFF, 0x0A]))
+        ]
+        for (name, output, warning) in outputs {
+            let extractor = ArchiveExtractor(tar: URL(fileURLWithPath: "/usr/bin/tar")) { _, _ in
+                ProcessResult(status: 0, standardOutput: output, standardError: warning)
+            }
+            XCTAssertThrowsError(try extractor.validateListing(of: archive), name) { error in
+                guard case FetchError.unsafeArchive = error else {
+                    return XCTFail("\(name): unexpected error \(error)")
+                }
+            }
+        }
+    }
+
     private func fileDataset(sha256: String) -> DatasetEntry {
         DatasetEntry.sample(artifacts: [DatasetArtifact(
             name: "annotations",

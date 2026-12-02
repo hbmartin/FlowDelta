@@ -23,6 +23,9 @@ struct CompareCommand: AsyncParsableCommand {
     @Option(help: "The largest allowed drop.")
     var tolerance = 0.02
 
+    @Option(help: "Compare only this dataset, as after `run --dataset`.")
+    var dataset: String?
+
     func validate() throws {
         guard tolerance >= 0, tolerance.isFinite else {
             throw ValidationError("--tolerance must be a non-negative number")
@@ -32,7 +35,16 @@ struct CompareCommand: AsyncParsableCommand {
     func run() async throws {
         let baseline = try BenchResults.decode(from: Data(contentsOf: URL(fileURLWithPath: baseline)))
         let current = try BenchResults.decode(from: Data(contentsOf: URL(fileURLWithPath: results)))
-        let comparison = BenchComparator.compare(baseline: baseline, current: current, tolerance: tolerance)
+        let comparison = BenchComparator.compare(
+            baseline: baseline,
+            current: current,
+            tolerance: tolerance,
+            datasets: dataset.map { [$0] }
+        )
+        if let dataset, comparison.verdicts.isEmpty {
+            StandardError.print("FAILED: neither file has metrics for dataset \(dataset)")
+            throw ExitCode.failure
+        }
         print(comparison.report(), terminator: "")
         if comparison.failed {
             throw ExitCode.failure

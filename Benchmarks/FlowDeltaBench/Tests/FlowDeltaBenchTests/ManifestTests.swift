@@ -67,6 +67,41 @@ final class ManifestTests: XCTestCase {
         }
     }
 
+    func testValidationRejectsUnsafeRepositoryAndStoredFileNames() throws {
+        let manifest = try decode("""
+        {"schemaVersion": 1, "datasets": [
+          {"id": "unsafe", "name": "x", "status": "active", "kind": "download-with-repositories", "languages": [],
+           "metrics": [], "source": "https://example.com",
+           "license": {"spdx": "MIT", "name": "MIT", "url": "https://example.com/LICENSE"},
+           "artifacts": [{"name": "a", "url": "https://example.com/.hidden", "format": "file",
+                          "sha256": "\(String(repeating: "0", count: 64))"}],
+           "repositories": [{"name": "../escape", "url": "https://example.com/r.git"},
+                            {"name": ".git", "url": "https://example.com/s.git"}]}
+        ]}
+        """)
+        XCTAssertThrowsError(try manifest.validate()) { error in
+            let problems = (error as? ManifestError)?.problems ?? []
+            XCTAssertTrue(problems.contains { $0.contains("'../escape'") && $0.contains("plain") }, "\(problems)")
+            XCTAssertTrue(problems.contains { $0.contains("'.git'") && $0.contains("plain") }, "\(problems)")
+            XCTAssertTrue(problems.contains { $0.contains(".hidden") && $0.contains("file name") }, "\(problems)")
+        }
+    }
+
+    /// Tangles must survive a squash or rebase merge, so they may only name commits already on main.
+    func testTangleCommitsAreReachableFromOriginMain() throws {
+        let git = try XCTUnwrapTool("git")
+        let root = TestPaths.repositoryRoot.path
+        let main = try ProcessRunner.run(git, ["-C", root, "rev-parse", "--verify", "--quiet", "origin/main^{commit}"])
+        try XCTSkipIf(main.status != 0, "no origin/main in this clone")
+        let manifest = try BenchManifest.load(from: TestPaths.manifest)
+        let commits = manifest.datasets.flatMap { ($0.tangles ?? []).flatMap(\.self) }
+        XCTAssertFalse(commits.isEmpty)
+        for commit in commits {
+            let result = try ProcessRunner.run(git, ["-C", root, "merge-base", "--is-ancestor", commit, "origin/main"])
+            XCTAssertEqual(result.status, 0, "\(commit) is not reachable from origin/main")
+        }
+    }
+
     private func decode(_ text: String) throws -> BenchManifest {
         try JSONDecoder().decode(BenchManifest.self, from: Data(text.utf8))
     }

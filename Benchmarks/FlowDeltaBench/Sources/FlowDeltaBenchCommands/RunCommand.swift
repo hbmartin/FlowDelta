@@ -10,6 +10,10 @@ struct RunCommand: AsyncParsableCommand {
         discussion: """
         A dataset that is a stub, was not fetched, or whose repository history is missing is recorded as skipped \
         with the reason. Point --data-dir at Fixtures/synthetic to run the committed synthetic dataset offline.
+
+        The results are written in every case. The command then exits 1 when a dataset failed or a metric broke \
+        its own limit (such as the 2% noise-safety limit), and 2 when every dataset was skipped, unless \
+        --allow-skipped is passed.
         """
     )
 
@@ -21,6 +25,9 @@ struct RunCommand: AsyncParsableCommand {
 
     @Option(help: "Score at most this many cases per dataset, for a quick run.")
     var limit: Int?
+
+    @Flag(help: "Exit 0 even when every dataset was skipped, as on a machine without fetched data.")
+    var allowSkipped = false
 
     @OptionGroup var locations: LocationOptions
 
@@ -43,6 +50,19 @@ struct RunCommand: AsyncParsableCommand {
             FileHandle.standardOutput.write(data)
         }
         StandardError.print(ResultsSummary.text(results))
+
+        let verdict = RunVerdict(results)
+        for failure in verdict.failures {
+            StandardError.print("FAILED: \(failure)")
+        }
+        let code = verdict.exitCode(allowSkipped: allowSkipped)
+        if code == RunVerdict.nothingRanExitCode {
+            StandardError.print("FAILED: every dataset was skipped, so nothing was measured; fetch the datasets, or "
+                + "pass --allow-skipped")
+        }
+        if code != 0 {
+            throw ExitCode(code)
+        }
     }
 }
 
