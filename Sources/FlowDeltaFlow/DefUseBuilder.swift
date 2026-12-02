@@ -23,7 +23,7 @@ public struct DefUseBuilder: Sendable {
         let profile = LanguageProfile.profile(for: language)
         let syntaxFacts = profile.binding.map { SyntaxBindingFacts(entity: entity, profile: profile, rules: $0) }
         let factsByNode = Dictionary(uniqueKeysWithValues: orderedNodes.map { node in
-            if node.isStructural {
+            if !node.hasDataFacts {
                 return (node.id, LexicalFacts.empty)
             }
             if let syntaxFacts {
@@ -76,7 +76,7 @@ public struct DefUseBuilder: Sendable {
                 }
             }
         }
-        for node in orderedNodes where !node.isStructural {
+        for node in orderedNodes where node.hasDataFacts {
             recordUses(
                 factsByNode[node.id, default: .empty].uses,
                 at: node.id,
@@ -337,6 +337,14 @@ public struct DefUseBuilder: Sendable {
         case .python, .go:
             return shared
         }
+    }
+}
+
+extension FlowNode {
+    /// Whether data flow reads the node: a statement, or a synthesized node that runs its owner's code, such as a
+    /// copy of a `defer` body. Entries, exits, joins and dispatchers define and use nothing.
+    var hasDataFacts: Bool {
+        synthesis.map(\.executesOwner) ?? !isSynthetic
     }
 }
 

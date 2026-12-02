@@ -53,13 +53,26 @@ struct GenericTransferTarget {
     let finalizerDepth: Int
 }
 
-/// Roles whose source syntax provides a scope anchor without being executed by the node.
+/// The nodes the generic builder synthesizes. A raw value is part of its node's ID; `synthesis` is its role in the
+/// shared vocabulary.
 enum SyntheticFlowRole: String {
+    case loopExit = "after-loop"
     case switchExit = "switch-exit"
     case tryEntry = "try-entry"
     case tryExit = "try-exit"
     case catchDispatch = "catch-dispatch"
     case nextExceptionGroup = "next-exception-group"
+
+    var synthesis: String {
+        switch self {
+        case .loopExit: FlowNodeSynthesis.loopExit
+        case .switchExit: FlowNodeSynthesis.switchJoin
+        case .tryEntry: FlowNodeSynthesis.tryEntry
+        case .tryExit: FlowNodeSynthesis.tryJoin
+        case .catchDispatch: FlowNodeSynthesis.catchDispatch
+        case .nextExceptionGroup: FlowNodeSynthesis.exceptionGroupGate
+        }
+    }
 
     func nodeID(entity: StableID, syntax: StableID) -> StableID {
         StableID(namespace: "flow", components: [entity.rawValue, syntax.rawValue, rawValue])
@@ -261,7 +274,7 @@ struct GenericControlFlowBuilder {
             ranges: header.ranges
         )
         try connect(incoming, to: condition.id)
-        let afterID = StableID(namespace: "flow", components: [statement.id.rawValue, "after-loop"])
+        let afterID = SyntheticFlowRole.loopExit.nodeID(entity: entity.id, syntax: statement.id)
         let body = statement.firstChild(fieldName: "body")
             ?? statement.children.first { profile.statementContainers.contains($0.kind) }
         var loopContext = context
@@ -281,15 +294,13 @@ struct GenericControlFlowBuilder {
         for bodyExit in bodyExits {
             try appendEdge(source: bodyExit.nodeID, target: condition.id, kind: .loopBack, label: "next")
         }
-        let after = FlowNode(
-            id: afterID,
-            kind: .basicBlock,
+        // The join keeps the loop's range so a review can navigate to it, but it runs none of the loop.
+        let after = try syntheticNode(
+            role: .loopExit,
+            near: statement,
             label: "after loop",
-            sourceRanges: [statement.range],
-            syntaxIDs: [statement.id],
-            sourceOrder: nextOrder()
+            ranges: [statement.range]
         )
-        try appendNode(after)
         try appendEdge(source: condition.id, target: after.id, kind: .conditionFalse, label: "done")
         return [.open(after.id)]
     }
@@ -403,7 +414,19 @@ struct GenericControlFlowBuilder {
         context: GenericFlowContext
     ) throws -> [GenericPendingExit] {
         guard let finalizer, !incoming.isEmpty else { return incoming }
-        let node = try sourceNode(finalizer, kind: .deferBlock, label: "finally")
+        // The clause's statements follow as their own nodes, so this entry runs none of them.
+        let node = FlowNode(
+            id: StableID(
+                namespace: "flow",
+                components: [entity.id.rawValue, finalizer.id.rawValue, FlowNodeKind.deferBlock.rawValue]
+            ),
+            kind: .deferBlock,
+            label: "finally",
+            sourceRanges: [finalizer.range],
+            sourceOrder: nextOrder(),
+            synthesis: FlowNodeSynthesis(role: FlowNodeSynthesis.finallyEntry, ownerSyntaxID: finalizer.id)
+        )
+        try appendNode(node)
         let deferred = incoming.map {
             GenericPendingExit(nodeID: $0.nodeID, edgeKind: .deferredFlow, label: "finally")
         }
@@ -436,7 +459,8 @@ struct GenericControlFlowBuilder {
                     label: "finally \(compact(finalizer.text))",
                     sourceRanges: [finalizer.range],
                     syntaxIDs: [finalizer.id],
-                    sourceOrder: nextOrder()
+                    sourceOrder: nextOrder(),
+                    synthesis: FlowNodeSynthesis(role: FlowNodeSynthesis.deferCopy, ownerSyntaxID: finalizer.id)
                 )
                 try appendNode(node)
                 try appendEdge(
@@ -525,12 +549,20 @@ struct GenericControlFlowBuilder {
         return node
     }
 
-    mutating func syntheticNode(role: SyntheticFlowRole, near syntax: SyntaxNode, label: String) throws -> FlowNode {
+    /// A node `syntax` needs that holds no statement of its own, optionally with ranges a review navigates to.
+    mutating func syntheticNode(
+        role: SyntheticFlowRole,
+        near syntax: SyntaxNode,
+        label: String,
+        ranges: [SourceRange] = []
+    ) throws -> FlowNode {
         let node = FlowNode(
             id: role.nodeID(entity: entity.id, syntax: syntax.id),
             kind: .basicBlock,
             label: label,
-            sourceOrder: nextOrder()
+            sourceRanges: ranges,
+            sourceOrder: nextOrder(),
+            synthesis: FlowNodeSynthesis(role: role.synthesis, ownerSyntaxID: syntax.id)
         )
         try appendNode(node)
         return node
