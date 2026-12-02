@@ -13,7 +13,7 @@ final class ExplainNodeTests: XCTestCase {
         report: RevisionFlowDeltaReport = ExplainFixture.report(),
         options: FlowExplainOptions = .default
     ) throws -> FlowExplanation {
-        try FlowExplainer(report: report, options: options).explain(.node(deltaID(name)))
+        try FlowExplainer(report: report, options: options).explain(.node(id: deltaID(name)))
     }
 
     func testNodeReportsItsStateMatchAndLocation() throws {
@@ -204,11 +204,13 @@ final class ExplainNodeTests: XCTestCase {
         let guardStep = try XCTUnwrap(steps.first { $0.nodeIDs.contains(deltaID("g")) })
         XCTAssertEqual(try explain("ret", report: report).node?.steps.map(\.id), [guardStep.id])
         XCTAssertEqual(try explain("t", report: report).node?.steps, [])
-        XCTAssertNil(try FlowExplainer(report: ExplainFixture.report()).explain(.node(deltaID("x"))).function.concern)
+        let explainer = FlowExplainer(report: ExplainFixture.report())
+        XCTAssertNil(try explainer.explain(.node(id: deltaID("x"))).function.concern)
     }
 
     func testFunctionSummarizesItsChangeCountsAndTriggers() throws {
-        let function = try FlowExplainer(report: ExplainFixture.report()).explain(.function("shippingTotal")).function
+        let explainer = FlowExplainer(report: ExplainFixture.report())
+        let function = try explainer.explain(.function(name: "shippingTotal")).function
 
         XCTAssertEqual(function.id, StableID(rawValue: "shippingTotal.function"))
         XCTAssertEqual(function.path, ExplainFixture.path)
@@ -241,7 +243,7 @@ final class ExplainNodeTests: XCTestCase {
         ))
 
         let top = try FlowExplainer(report: ExplainFixture.report(), options: FlowExplainOptions(maximumTriggers: 2))
-            .explain(.function("shippingTotal")).function
+            .explain(.function(name: "shippingTotal")).function
         XCTAssertEqual(top.triggers.map(\.nodeID), [deltaID("g"), deltaID("i")])
         XCTAssertEqual(top.triggerCount, 4)
     }
@@ -259,7 +261,7 @@ final class ExplainNodeTests: XCTestCase {
             ExplainFixture.edge("a", "b"), ExplainFixture.edge("b", "exit")
         ], classifications: [.conditionChanged])
         let explained = try FlowExplainer(report: ExplainFixture.report([function]))
-            .explain(.function("shippingTotal")).function
+            .explain(.function(name: "shippingTotal")).function
 
         XCTAssertEqual(explained.classifications, [.conditionChanged])
         XCTAssertEqual(explained.triggers.map(\.nodeID), [deltaID("s"), deltaID("c")])
@@ -281,7 +283,7 @@ final class ExplainNodeTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode(FlowExplanation.self, from: data), explanation)
         let json = try XCTUnwrap(String(data: data, encoding: .utf8))
         XCTAssertTrue(json.hasPrefix("{\"base\":{\"value\":\"base\"},"), json)
-        XCTAssertTrue(json.contains("\"schemaVersion\":1"))
+        XCTAssertTrue(json.contains(#""query":{"node":{"id":"shippingTotal.d.ret"}},"schemaVersion":1,"#), json)
         XCTAssertFalse(json.contains("\"end\":null"), "Absent fields are not encoded")
     }
 

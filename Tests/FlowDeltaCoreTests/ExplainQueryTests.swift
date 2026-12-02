@@ -15,23 +15,23 @@ final class ExplainQueryTests: XCTestCase {
     func testNodeQueryTakesTheDeltaIDOrEitherSideID() throws {
         let ids = [deltaID("x"), ExplainFixture.graphID("old", "x"), ExplainFixture.graphID("new", "x")]
         for id in ids {
-            let explanation = try explainer.explain(.node(id))
+            let explanation = try explainer.explain(.node(id: id))
             XCTAssertEqual(explanation.node?.id, deltaID("x"), "\(id)")
             XCTAssertEqual(explanation.function.id, StableID(rawValue: "shippingTotal.function"))
-            XCTAssertEqual(explanation.query, .node(id))
+            XCTAssertEqual(explanation.query, .node(id: id))
         }
-        let removed = try explainer.explain(.node(ExplainFixture.graphID("old", "p")))
+        let removed = try explainer.explain(.node(id: ExplainFixture.graphID("old", "p")))
         XCTAssertEqual(removed.node?.id, deltaID("p"))
         XCTAssertNil(removed.node?.newNodeID)
     }
 
     func testFunctionQueryTakesQualifiedThenShorterNames() throws {
         for name in ["Cart.shippingTotal(items:)", "Cart.shippingTotal", "shippingTotal(items:)", "shippingTotal"] {
-            let explanation = try explainer.explain(.function(name))
+            let explanation = try explainer.explain(.function(name: name))
             XCTAssertEqual(explanation.function.name, "Cart.shippingTotal(items:)", name)
             XCTAssertNil(explanation.node, name)
         }
-        let removed = try explainer.explain(.function("legacyDiscount"))
+        let removed = try explainer.explain(.function(name: "legacyDiscount"))
         XCTAssertEqual(removed.function.name, "Cart.legacyDiscount(_:)")
         XCTAssertEqual(removed.function.path, ExplainFixture.path)
     }
@@ -52,11 +52,11 @@ final class ExplainQueryTests: XCTestCase {
         )
         let explainer = FlowExplainer(report: ExplainFixture.report([first, second]))
 
-        XCTAssertThrowsError(try explainer.explain(.function("total"))) { error in
+        XCTAssertThrowsError(try explainer.explain(.function(name: "total"))) { error in
             guard case let FlowExplainError.ambiguous(query, candidates) = error else {
                 return XCTFail("Expected an ambiguous query, got \(error)")
             }
-            XCTAssertEqual(query, .function("total"))
+            XCTAssertEqual(query, .function(name: "total"))
             XCTAssertEqual(candidates.map(\.functionName), ["Fee.total()", "Tax.total()"])
             XCTAssertEqual(candidates.map(\.path), ["Sources/Fee.swift", "Sources/Tax.swift"])
             XCTAssertEqual(candidates.map(\.line), [0, 0])
@@ -65,7 +65,7 @@ final class ExplainQueryTests: XCTestCase {
                 "`total` matches 2 functions: Fee.total() in Sources/Fee.swift:1, Tax.total() in Sources/Tax.swift:1."
             )
         }
-        XCTAssertEqual(try explainer.explain(.function("Tax.total()")).function.path, "Sources/Tax.swift")
+        XCTAssertEqual(try explainer.explain(.function(name: "Tax.total()")).function.path, "Sources/Tax.swift")
     }
 
     func testAmbiguousNodeIDListsEveryNode() throws {
@@ -93,7 +93,7 @@ final class ExplainQueryTests: XCTestCase {
             ]
         )
 
-        XCTAssertThrowsError(try FlowExplainer(report: report).explain(.node(deltaID("x")))) { error in
+        XCTAssertThrowsError(try FlowExplainer(report: report).explain(.node(id: deltaID("x")))) { error in
             guard case let FlowExplainError.ambiguous(_, candidates) = error else {
                 return XCTFail("Expected an ambiguous query, got \(error)")
             }
@@ -138,9 +138,9 @@ final class ExplainQueryTests: XCTestCase {
 
     func testUnknownQueriesAreNotFound() {
         let queries: [FlowExplainQuery] = [
-            .node(StableID(rawValue: "missing")),
-            .function("missing"),
-            .function(""),
+            .node(id: StableID(rawValue: "missing")),
+            .function(name: "missing"),
+            .function(name: ""),
             .location(path: ExplainFixture.path, line: 12),
             .location(path: ExplainFixture.path, line: 0),
             .location(path: "Sources/Other.swift", line: 2)
@@ -153,8 +153,8 @@ final class ExplainQueryTests: XCTestCase {
     }
 
     func testQueriesAndErrorsDescribeThemselves() {
-        XCTAssertEqual(FlowExplainQuery.node(StableID(rawValue: "n:1")).description, "node n:1")
-        XCTAssertEqual(FlowExplainQuery.function("Cart.total()").description, "`Cart.total()`")
+        XCTAssertEqual(FlowExplainQuery.node(id: StableID(rawValue: "n:1")).description, "node n:1")
+        XCTAssertEqual(FlowExplainQuery.function(name: "Cart.total()").description, "`Cart.total()`")
         XCTAssertEqual(FlowExplainQuery.location(path: "a.swift", line: 3).description, "a.swift:3")
         XCTAssertEqual(
             FlowExplainError.notFound(.location(path: "a.swift", line: 3)).description,
@@ -162,11 +162,18 @@ final class ExplainQueryTests: XCTestCase {
         )
     }
 
-    func testQueriesRoundTripThroughJSON() throws {
+    func testQueriesRoundTripThroughJSONWithLabelledValues() throws {
         let queries: [FlowExplainQuery] = [
-            .node(StableID(rawValue: "n")), .function("f"), .location(path: "a.swift", line: 3)
+            .node(id: StableID(rawValue: "n")), .function(name: "f"), .location(path: "a.swift", line: 3)
         ]
-        let data = try JSONEncoder().encode(queries)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let data = try encoder.encode(queries)
+
+        XCTAssertEqual(
+            String(data: data, encoding: .utf8),
+            #"[{"node":{"id":"n"}},{"function":{"name":"f"}},{"location":{"line":3,"path":"a.swift"}}]"#
+        )
         XCTAssertEqual(try JSONDecoder().decode([FlowExplainQuery].self, from: data), queries)
     }
 }

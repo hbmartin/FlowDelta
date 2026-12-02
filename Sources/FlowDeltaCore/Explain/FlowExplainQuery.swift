@@ -1,11 +1,13 @@
 /// What to explain: one node, one function, or the code on one line.
+///
+/// It encodes as `{"node":{"id":…}}`, `{"function":{"name":…}}` or `{"location":{"path":…,"line":…}}`.
 public enum FlowExplainQuery: Codable, Hashable, Sendable, CustomStringConvertible {
     /// A node delta's ID, or the ID of its node in the old or new graph. A node delta ID wins over a graph node ID.
-    case node(StableID)
+    case node(id: StableID)
     /// A function's qualified name as the report records it, such as `Cart.total(items: [Item])`. Without an exact
     /// match, the name also matches the qualified name without its parameter clause (`Cart.total`), a trailing part
     /// of either after a dot (`total(items: [Item])`, `total`), or the declaration's own name.
-    case function(String)
+    case function(name: String)
     /// A 1-based line of the file at the repository-relative `path` in the target, or in the base when no target
     /// declaration covers the line, as in code a revision removed. It resolves to the innermost node whose source
     /// range covers the line, otherwise to the innermost function whose declaration does.

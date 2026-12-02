@@ -140,7 +140,7 @@ final class ExplanationRendererTests: XCTestCase {
         FlowExplanation(
             base: RevisionIdentity("base"),
             target: RevisionIdentity("head"),
-            query: node.map { .node($0.id) } ?? .function("shippingTotal"),
+            query: node.map { .node(id: $0.id) } ?? .function(name: "shippingTotal"),
             noise: noise,
             function: function,
             node: node
@@ -238,7 +238,7 @@ final class ExplanationRendererTests: XCTestCase {
         let explanation = FlowExplanation(
             base: RevisionIdentity("base"),
             target: RevisionIdentity("head"),
-            query: .function("total"),
+            query: .function(name: "total"),
             noise: .hideCosmetic,
             function: renamed
         )
@@ -364,7 +364,7 @@ final class ExplanationRendererTests: XCTestCase {
         let explanation = FlowExplanation(
             base: RevisionIdentity("a"),
             target: RevisionIdentity("b"),
-            query: .node(id("n")),
+            query: .node(id: id("n")),
             noise: .showAll,
             function: function,
             node: tricky
@@ -392,6 +392,15 @@ final class ExplanationRendererTests: XCTestCase {
         XCTAssertTrue(json.hasPrefix("{\n  \"base\" : {\n"), json)
         XCTAssertTrue(json.hasSuffix("}\n"))
         XCTAssertTrue(json.contains("\"path\" : \"Sources/Cart.swift\""), "Slashes are not escaped")
+        XCTAssertTrue(json.contains("""
+          "query" : {
+            "node" : {
+              "id" : "d.ret"
+            }
+          },
+          "schemaVersion" : 1,
+          "target" : {
+        """), json)
         let decoded = try JSONDecoder().decode(FlowExplanation.self, from: Data(json.utf8))
         XCTAssertEqual(decoded, explanation)
         XCTAssertEqual(try ExplanationRenderer().json(decoded), json)

@@ -88,7 +88,7 @@ final class ExplainAnalysisTests: XCTestCase {
         XCTAssertFalse(affected.isEmpty, "The changed guard and conditions affect later statements")
 
         for node in affected {
-            let explanation = try explainer.explain(.node(node.id))
+            let explanation = try explainer.explain(.node(id: node.id))
             let explained = try XCTUnwrap(explanation.node)
             XCTAssertEqual(explanation.function.id, function.id)
             XCTAssertEqual(explained.state, .affected)
@@ -112,9 +112,9 @@ final class ExplainAnalysisTests: XCTestCase {
         XCTAssertNotEqual(node.state, .retained)
         XCTAssertFalse(node.steps.isEmpty, "A walkthrough step covers the changed line")
 
-        let function = try explainer.explain(.function("shippingTotal")).function
+        let function = try explainer.explain(.function(name: "shippingTotal")).function
         XCTAssertEqual(
-            try explainer.explain(.function("shippingTotal(_ items: [Item],priority: Bool)")).function,
+            try explainer.explain(.function(name: "shippingTotal(_ items: [Item],priority: Bool)")).function,
             function
         )
         XCTAssertEqual(function.change.kind, .modified)
@@ -123,12 +123,12 @@ final class ExplainAnalysisTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(function.triggerCount, function.triggers.count)
 
         // `legacyDiscount` exists only in the base, after the target's last declaration ends.
-        let removed = try explainer.explain(.function("legacyDiscount"))
+        let removed = try explainer.explain(.function(name: "legacyDiscount"))
         XCTAssertEqual(removed.function.change.kind, .removed)
         XCTAssertNil(removed.function.change.newName)
 
-        XCTAssertThrowsError(try explainer.explain(.function("ShippingPolicy"))) { error in
-            XCTAssertEqual(error as? FlowExplainError, .notFound(.function("ShippingPolicy")))
+        XCTAssertThrowsError(try explainer.explain(.function(name: "ShippingPolicy"))) { error in
+            XCTAssertEqual(error as? FlowExplainError, .notFound(.function(name: "ShippingPolicy")))
         }
     }
 
@@ -137,7 +137,7 @@ final class ExplainAnalysisTests: XCTestCase {
         let explainer = FlowExplainer(report: report)
         let function = try XCTUnwrap(report.functionDeltas.first { $0.displayName.hasPrefix("shippingTotal") })
         for node in function.nodes {
-            let explanation = try explainer.explain(.node(node.id))
+            let explanation = try explainer.explain(.node(id: node.id))
             let data = try JSONEncoder().encode(explanation)
             XCTAssertEqual(try JSONDecoder().decode(FlowExplanation.self, from: data), explanation)
         }

@@ -29,7 +29,7 @@ final class ExplainCausalityTests: XCTestCase {
     ) throws -> FlowNodeExplanation {
         let explainer = FlowExplainer(report: ExplainFixture.report([function]), options: options)
         let key = function.id.rawValue.replacingOccurrences(of: ".function", with: "")
-        return try XCTUnwrap(explainer.explain(.node(deltaID(name, in: key))).node)
+        return try XCTUnwrap(explainer.explain(.node(id: deltaID(name, in: key))).node)
     }
 
     /// Each cause as `name (end)` or `name`, indented two spaces per level.
@@ -169,11 +169,11 @@ final class ExplainCausalityTests: XCTestCase {
 
     func testAChangedNodeHasNoCausesButNamesWhatItAffects() throws {
         let explainer = FlowExplainer(report: ExplainFixture.report())
-        let condition = try XCTUnwrap(explainer.explain(.node(deltaID("i"))).node)
+        let condition = try XCTUnwrap(explainer.explain(.node(id: deltaID("i"))).node)
         XCTAssertEqual(condition.causes, [])
         XCTAssertEqual(condition.affectedNodes.map(\.id), [deltaID("x")])
 
-        let guardNode = try XCTUnwrap(explainer.explain(.node(deltaID("g"))).node)
+        let guardNode = try XCTUnwrap(explainer.explain(.node(id: deltaID("g"))).node)
         XCTAssertEqual(guardNode.affectedNodes.map(\.id), [deltaID("ret")])
     }
 }
