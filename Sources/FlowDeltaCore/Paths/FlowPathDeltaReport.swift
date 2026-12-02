@@ -7,7 +7,8 @@ public struct FlowPathDeltaReport: Codable, Hashable, Sendable {
     /// The version new documents write to `schemaVersion`.
     public static let currentSchemaVersion = 1
     /// What every rendering of paths says once: they are read from syntax, not run.
-    public static let feasibilityNote = "Paths come from the code's syntax alone, so some may never run."
+    public static let feasibilityNote =
+        "Paths come from the code's syntax alone, so some may be infeasible at run time."
 
     public let schemaVersion: Int
     public let base: RevisionIdentity

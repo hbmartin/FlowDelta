@@ -154,7 +154,8 @@ struct FlowPathSearch {
                     nodeID: graph.deltaIDs[index.edgeSources[edge]],
                     branch: FlowPathBranch(kind: index.edges[edge].kind, label: index.edges[edge].label)
                 )
-            }
+            },
+            startsAtEntry: index.nodeIDs[path.start] == index.entryID
         )
     }
 }

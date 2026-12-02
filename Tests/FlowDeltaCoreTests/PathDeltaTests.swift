@@ -35,6 +35,7 @@ final class PathDeltaTests: XCTestCase {
         XCTAssertEqual(delta.paths.map(\.kind), [.added, .modified])
         let added = try XCTUnwrap(delta.changes(.added).first)
         XCTAssertEqual(added.signature.start, Fixture.deltaID("entry"))
+        XCTAssertTrue(added.signature.startsAtEntry)
         XCTAssertEqual(added.signature.described, ["g:else"])
         XCTAssertEqual(added.terminal, FlowPathTerminal(kind: .exit, lastStatementID: Fixture.deltaID("r0")))
         XCTAssertNil(added.oldSignature)
@@ -134,6 +135,7 @@ final class PathDeltaTests: XCTestCase {
 
         XCTAssertEqual(delta.paths.map(\.kind), [.modified, .modified])
         XCTAssertEqual(delta.paths.map(\.signature.start), [Fixture.deltaID("entry"), Fixture.deltaID("h")])
+        XCTAssertEqual(delta.paths.map(\.signature.startsAtEntry), [true, false])
         for change in delta.paths {
             XCTAssertEqual(change.signature.described, ["h:next"])
             XCTAssertEqual(

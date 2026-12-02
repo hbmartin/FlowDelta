@@ -53,10 +53,14 @@ public struct FlowPathDecision: Codable, Hashable, Sendable {
 public struct FlowPathSignature: Codable, Hashable, Sendable {
     /// The `FlowNodeDelta` ID of the entry or loop header the path starts at.
     public let start: StableID
+    /// Whether `start` is the entry rather than a loop header, so the path runs from the function's start rather than
+    /// from a later iteration.
+    public let startsAtEntry: Bool
     public let decisions: [FlowPathDecision]
 
-    public init(start: StableID, decisions: [FlowPathDecision]) {
+    public init(start: StableID, decisions: [FlowPathDecision], startsAtEntry: Bool = true) {
         self.start = start
+        self.startsAtEntry = startsAtEntry
         self.decisions = decisions
     }
 }
