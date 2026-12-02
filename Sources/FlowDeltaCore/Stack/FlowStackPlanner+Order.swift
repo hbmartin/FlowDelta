@@ -13,8 +13,6 @@ struct StackGraph {
 
     /// Slices in the order of their first unit.
     let slices: [Slice]
-    /// The slice of each unit.
-    let sliceOfUnit: [Int]
     /// The slice of each changed entity.
     let sliceOfEntity: [StableID: Int]
     /// The slice of each changed file without changed entities, by path.
@@ -70,7 +68,6 @@ struct StackGraph {
         let ordering = Self.landingOrder(slices: slices, pairs: pairs)
         let landing = ordering.landing
         self.slices = slices
-        self.sliceOfUnit = sliceOfUnit
         self.sliceOfFile = sliceOfFile
         sliceOfEntity = unitOfEntity.mapValues { sliceOfUnit[$0] }
         order = ordering.order

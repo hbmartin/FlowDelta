@@ -143,7 +143,8 @@ public struct FlowStackHunk: Codable, Hashable, Sendable {
 
 /// One branch of a stack: the changes of one concern, or of several concerns whose calls form a cycle.
 public struct FlowStackSlice: Codable, Hashable, Sendable, Identifiable {
-    /// The concern's ID for a one-concern slice; otherwise derived from the sorted IDs of the concerns it holds.
+    /// The ID of the slice's concern, or of its file when it holds a file without changed entities. A slice of
+    /// several concerns derives its ID from their sorted IDs.
     public let id: StableID
     /// The most significant kind of its concerns.
     public let kind: FlowConcernKind
