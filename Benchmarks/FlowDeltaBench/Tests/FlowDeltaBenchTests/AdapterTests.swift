@@ -35,7 +35,7 @@ final class AdapterTests: XCTestCase {
 
         XCTAssertEqual(result.status, .completed)
         XCTAssertEqual(result.counts["controlQueries"], 6)
-        XCTAssertEqual(result.counts["dataQueries"], 6)
+        XCTAssertEqual(result.counts["dataQueries"], 7)
         XCTAssertEqual(result.counts["functions"], 1)
         XCTAssertEqual(result.counts["unresolvedFunctions"], 0)
         XCTAssertEqual(try XCTUnwrap(result.metrics["control.f1"]).value, 1, accuracy: 1e-12)

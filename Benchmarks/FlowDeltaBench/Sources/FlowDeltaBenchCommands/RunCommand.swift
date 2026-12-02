@@ -37,7 +37,7 @@ struct RunCommand: AsyncParsableCommand {
         let results = await runner.run(datasetID: dataset)
         let data = try results.encoded()
         if let output {
-            try data.write(to: URL(fileURLWithPath: output), options: .atomic)
+            try data.write(to: URL(fileURLWithPath: output))
             StandardError.print("Wrote \(output)")
         } else {
             FileHandle.standardOutput.write(data)

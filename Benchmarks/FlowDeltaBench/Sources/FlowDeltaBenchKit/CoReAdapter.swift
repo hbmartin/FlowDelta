@@ -8,7 +8,8 @@ import Foundation
 /// (a variable written on a line) has transitive data dependence over another, within one function. FlowDelta
 /// answers from the function's flow graph: control dependence through `FlowGraphAnalysis`, and data dependence by
 /// following def-use edges, where the first edge carries the source variable. A line stands for the flow nodes
-/// whose first source range starts on it; structural nodes stand for no line.
+/// whose first source range starts on it; structural nodes stand for no line, except that the function's first
+/// line also stands for the entry node, where FlowDelta defines the parameters.
 public struct CoReAdapter: DatasetAdapter {
     public init() {}
 
@@ -20,6 +21,7 @@ public struct CoReAdapter: DatasetAdapter {
         var unresolved: Set<String> = []
         var controlCounts = BinaryCounts()
         var dataCounts = BinaryCounts()
+        var misses: [String] = []
         for (query, isControl) in control.map({ ($0, true) }) + data.map({ ($0, false) }) {
             try Task.checkCancellation()
             let key = "\(query.codeFile)#\(query.functionName)@\(query.start)"
@@ -32,13 +34,21 @@ public struct CoReAdapter: DatasetAdapter {
             }
             // A function FlowDelta cannot analyze answers no to every query, as a reviewer would see no dependence.
             let program = programs[key]
+            let predicted = isControl
+                ? program?.controls(query.source, query.destination) ?? false
+                : program?.flows(query.source, query.destination) ?? false
             if isControl {
-                let predicted = program?.controls(query.source, query.destination) ?? false
                 controlCounts.record(predicted: predicted, actual: query.groundTruth)
             } else {
-                let predicted = program?.flows(query.source, query.destination) ?? false
                 dataCounts.record(predicted: predicted, actual: query.groundTruth)
             }
+            if predicted != query.groundTruth {
+                misses.append("\(predicted ? "false positive" : "false negative") \(query.taskID)")
+            }
+        }
+        if !misses.isEmpty {
+            context.log("core: \(misses.count) wrong answers, first \(min(misses.count, 10)): "
+                + misses.prefix(10).joined(separator: ", "))
         }
         var metrics: [String: BenchMetric] = [:]
         Self.add(controlCounts, as: "control", to: &metrics)
@@ -172,7 +182,8 @@ struct CoReProgram {
             return nil
         }
         analysis = FlowGraphAnalysis(graph)
-        var lines: [Int: [StableID]] = [:]
+        // FlowDelta defines parameters at the entry node, and CoRe at the function's first line.
+        var lines: [Int: [StableID]] = [query.start: [graph.entryID]]
         for node in graph.nodes where !node.isStructural {
             guard let first = node.sourceRanges.map(\.start.line).min() else { continue }
             lines[first + 1, default: []].append(node.id)
