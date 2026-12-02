@@ -38,6 +38,21 @@ final class MatcherTests: XCTestCase {
         XCTAssertEqual(triage.changes[0].kind, .renamed)
     }
 
+    func testDuplicateGroupsLargerThanTheAssignmentLimitPairInSourceOrder() throws {
+        func source(_ count: Int) -> String {
+            (0 ..< count).map { "extension Cache {\n    func entry\($0)() -> Int { \($0) }\n}" }.joined(separator: "\n")
+        }
+        let old = try entities(source(70))
+        let new = try entities("// Shifted by one line.\n" + source(71))
+        let triage = EntityMatcher().triage(old: old.reversed(), new: new.reversed())
+        let extensions = triage.matches.filter { $0.old.kind == .typeExtension }
+
+        XCTAssertEqual(extensions.count, 70)
+        XCTAssertTrue(extensions.allSatisfy { $0.new.range.start.line == $0.old.range.start.line + 1 })
+        XCTAssertEqual(triage.changes.filter { $0.kind == .added }.map { $0.new?.kind }, [.typeExtension, .method])
+        XCTAssertEqual(EntityMatcher().triage(old: old, new: new), triage)
+    }
+
     func testGumTreeProducesUpdateAndInsertOperations() throws {
         let old = try XCTUnwrap(try entities("func value() -> Int { return 1 }").first)
         let new = try XCTUnwrap(try entities("func value() -> Int { audit(); return 2 }").first)

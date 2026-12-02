@@ -22,6 +22,18 @@ public struct EntityTriage: Sendable, Hashable {
     }
 }
 
+/// Pairs the entities of two revisions and classifies each pair, then lists the rest as added or removed.
+///
+/// The tiers run in order, and each sees only the entities the earlier tiers left unmatched:
+/// 1. `exactName`: the same kind and qualified name.
+/// 2. `signature`: the same kind, file, container and name with a different parameter clause, such as a method
+///    whose parameter list grew. Because exact names go first, a new overload whose old sibling remains stays added.
+/// 3. `structuralHash`: the same kind and body, when the body has at least 12 tokens or both share a container.
+/// 4. `fuzzyTokens`: the same kind and body tokens whose Dice coefficient reaches the configured threshold, under the
+///    same size-or-container rule.
+///
+/// A tier that finds several candidates for one entity solves an optimal assignment, and every order comes from the
+/// entities' path, start and ID, so the result does not depend on the order of the input arrays.
 public struct EntityMatcher: Sendable {
     private static let logger = Logger(subsystem: "com.hbmartin.FlowDelta", category: "Match")
     public let configuration: EntityMatcherConfiguration
@@ -31,151 +43,91 @@ public struct EntityMatcher: Sendable {
     }
 
     public func triage(old oldEntities: [SourceEntity], new newEntities: [SourceEntity]) -> EntityTriage {
-        var unmatchedOld = Dictionary(uniqueKeysWithValues: oldEntities.map { ($0.id, $0) })
-        var unmatchedNew = Dictionary(uniqueKeysWithValues: newEntities.map { ($0.id, $0) })
-        var matches: [EntityMatch] = []
+        let run = Run(old: oldEntities, new: newEntities, configuration: configuration)
+        run.matchExactNames()
+        run.matchSignatures()
+        run.matchStructuralHashes()
+        run.matchFuzzyTokens()
 
-        matchExactNames(old: &unmatchedOld, new: &unmatchedNew, matches: &matches)
-        matchStructuralHashes(old: &unmatchedOld, new: &unmatchedNew, matches: &matches)
-        matchFuzzyTokens(old: &unmatchedOld, new: &unmatchedNew, matches: &matches)
-
-        var changes = matches.map(change(for:))
-        changes.append(contentsOf: unmatchedOld.values.map {
-            EntityChange(kind: .removed, old: $0, new: nil, confidence: nil)
-        })
-        changes.append(contentsOf: unmatchedNew.values.map {
-            EntityChange(kind: .added, old: nil, new: $0, confidence: nil)
-        })
-        changes.sort(by: changeOrder)
+        let matches = run.matches.sorted(by: Self.matchOrder)
+        let removed = run.old.unmatched.map { run.old.entities[$0] }
+        let added = run.new.unmatched.map { run.new.entities[$0] }
+        var changes = run.changes()
+        changes += removed.map { EntityChange(kind: .removed, old: $0, new: nil, confidence: nil) }
+        changes += added.map { EntityChange(kind: .added, old: nil, new: $0, confidence: nil) }
+        changes.sort(by: Self.changeOrder)
         Self.logger.debug(
-            "Triaged entities: \(matches.count) matched, \(unmatchedOld.count) removed, \(unmatchedNew.count) added"
+            "Triaged entities: \(matches.count) matched, \(removed.count) removed, \(added.count) added"
         )
-        return EntityTriage(matches: matches.sorted(by: matchOrder), changes: changes)
+        return EntityTriage(matches: matches, changes: changes)
     }
 
-    private func matchExactNames(
-        old: inout [StableID: SourceEntity],
-        new: inout [StableID: SourceEntity],
-        matches: inout [EntityMatch]
-    ) {
-        let candidates = candidatePairs(old: old.values, new: new.values) {
-            $0.kind == $1.kind && $0.qualifiedName == $1.qualifiedName
+    /// Whether a matched pair is a rename, a move, an edit or neither. Only a different name or container is a
+    /// rename; a different parameter clause in the same place is an edit of the declaration.
+    static func changeKind(of match: EntityMatch, bodiesDiffer: Bool) -> EntityChangeKind {
+        let old = match.old
+        let new = match.new
+        if old.name != new.name || containerKey(of: old) != containerKey(of: new) {
+            return .renamed
         }
-        consumeUnique(candidates, tier: .exactName, score: 1, old: &old, new: &new, matches: &matches)
+        if old.path != new.path {
+            return .moved
+        }
+        // Adding `async`, a modifier or a conformance changes the declaration even when its body stays.
+        if bodiesDiffer || old.qualifiedName != new.qualifiedName || !old.hasSameDeclarationHeader(as: new) {
+            return .modified
+        }
+        return .unchanged
     }
 
-    private func matchStructuralHashes(
-        old: inout [StableID: SourceEntity],
-        new: inout [StableID: SourceEntity],
-        matches: inout [EntityMatch]
-    ) {
-        let candidates = candidatePairs(old: old.values, new: new.values) {
-            $0.kind == $1.kind && $0.body.structuralDigest == $1.body.structuralDigest
-        }
-        consumeUnique(candidates, tier: .structuralHash, score: 0.95, old: &old, new: &new, matches: &matches)
+    /// The container path as one string, which reads the same whether a dotted extension name was split or not.
+    static func containerKey(of entity: SourceEntity) -> String {
+        entity.resolvedContainerPath.joined(separator: ".")
     }
 
-    private func matchFuzzyTokens(
-        old: inout [StableID: SourceEntity],
-        new: inout [StableID: SourceEntity],
-        matches: inout [EntityMatch]
-    ) {
-        var scored: [(SourceEntity, SourceEntity, Double)] = []
-        for oldEntity in old.values {
-            for newEntity in new.values where oldEntity.kind == newEntity.kind {
-                let score = Self.tokenDice(oldEntity.body.normalizedTokens, newEntity.body.normalizedTokens)
-                if score >= configuration.fuzzyTokenThreshold {
-                    scored.append((oldEntity, newEntity, score))
-                }
-            }
+    /// The total order of one revision's entities: path, start, then ID.
+    static func entityOrder(_ lhs: SourceEntity, _ rhs: SourceEntity) -> Bool {
+        if lhs.path != rhs.path {
+            return lhs.path < rhs.path
         }
-        scored.sort {
-            if $0.2 != $1.2 {
-                return $0.2 > $1.2
-            }
-            return ($0.0.path, $0.0.qualifiedName, $0.1.path, $0.1.qualifiedName)
-                < ($1.0.path, $1.0.qualifiedName, $1.1.path, $1.1.qualifiedName)
+        if lhs.range.start != rhs.range.start {
+            return lhs.range.start < rhs.range.start
         }
-        for (oldEntity, newEntity, score) in scored {
-            guard old.removeValue(forKey: oldEntity.id) != nil,
-                  new.removeValue(forKey: newEntity.id) != nil
-            else { continue }
-            matches.append(EntityMatch(
-                old: oldEntity,
-                new: newEntity,
-                confidence: MatchConfidence(tier: .fuzzyTokens, score: score)
-            ))
-        }
+        return lhs.id < rhs.id
     }
 
-    private func candidatePairs(
-        old: some Collection<SourceEntity>,
-        new: some Collection<SourceEntity>,
-        predicate: (SourceEntity, SourceEntity) -> Bool
-    ) -> [(SourceEntity, SourceEntity)] {
-        var candidates: [(SourceEntity, SourceEntity)] = []
-        for oldEntity in old {
-            for newEntity in new where predicate(oldEntity, newEntity) {
-                candidates.append((oldEntity, newEntity))
-            }
+    private static func matchOrder(_ lhs: EntityMatch, _ rhs: EntityMatch) -> Bool {
+        if let order = displayOrder(lhs.new, rhs.new) {
+            return order
         }
-        return candidates.sorted {
-            let leftSamePath = $0.0.path == $0.1.path
-            let rightSamePath = $1.0.path == $1.1.path
-            if leftSamePath != rightSamePath {
-                return leftSamePath
-            }
-            return ($0.0.path, $0.0.qualifiedName, $0.1.path, $0.1.qualifiedName)
-                < ($1.0.path, $1.0.qualifiedName, $1.1.path, $1.1.qualifiedName)
-        }
+        return lhs.old.id < rhs.old.id
     }
 
-    private func consumeUnique(
-        _ candidates: [(SourceEntity, SourceEntity)],
-        tier: MatchTier,
-        score: Double,
-        old: inout [StableID: SourceEntity],
-        new: inout [StableID: SourceEntity],
-        matches: inout [EntityMatch]
-    ) {
-        for (oldEntity, newEntity) in candidates {
-            guard old.removeValue(forKey: oldEntity.id) != nil,
-                  new.removeValue(forKey: newEntity.id) != nil
-            else { continue }
-            matches.append(EntityMatch(
-                old: oldEntity,
-                new: newEntity,
-                confidence: MatchConfidence(tier: tier, score: score)
-            ))
+    private static func changeOrder(_ lhs: EntityChange, _ rhs: EntityChange) -> Bool {
+        guard let left = lhs.new ?? lhs.old, let right = rhs.new ?? rhs.old else {
+            return (lhs.new ?? lhs.old) == nil && (rhs.new ?? rhs.old) != nil
         }
-    }
-
-    private func change(for match: EntityMatch) -> EntityChange {
-        let kind: EntityChangeKind = if match.old.qualifiedName != match.new.qualifiedName {
-            .renamed
-        } else if match.old.path != match.new.path {
-            .moved
-        } else if match.old.body.structuralDigest != match.new.body.structuralDigest
-            || !match.old.hasSameDeclarationHeader(as: match.new)
-        {
-            // Adding `async`, a modifier or a conformance changes the declaration even when its body stays.
-            .modified
-        } else {
-            .unchanged
+        if let order = displayOrder(left, right) {
+            return order
         }
-        return EntityChange(kind: kind, old: match.old, new: match.new, confidence: match.confidence)
+        if lhs.kind != rhs.kind {
+            return lhs.kind.rawValue < rhs.kind.rawValue
+        }
+        return (lhs.old?.id.rawValue ?? "") < (rhs.old?.id.rawValue ?? "")
     }
 
-    private func matchOrder(_ lhs: EntityMatch, _ rhs: EntityMatch) -> Bool {
-        (lhs.new.path, lhs.new.range.start, lhs.new.qualifiedName)
-            < (rhs.new.path, rhs.new.range.start, rhs.new.qualifiedName)
-    }
-
-    private func changeOrder(_ lhs: EntityChange, _ rhs: EntityChange) -> Bool {
-        let left = lhs.new ?? lhs.old!
-        let right = rhs.new ?? rhs.old!
-        return (left.path, left.range.start, left.qualifiedName)
-            < (right.path, right.range.start, right.qualifiedName)
+    /// Path, start, qualified name, then ID; nil when the two are the same entity.
+    private static func displayOrder(_ lhs: SourceEntity, _ rhs: SourceEntity) -> Bool? {
+        if lhs.path != rhs.path {
+            return lhs.path < rhs.path
+        }
+        if lhs.range.start != rhs.range.start {
+            return lhs.range.start < rhs.range.start
+        }
+        if lhs.qualifiedName != rhs.qualifiedName {
+            return lhs.qualifiedName < rhs.qualifiedName
+        }
+        return lhs.id == rhs.id ? nil : lhs.id < rhs.id
     }
 
     static func tokenDice(_ lhs: [String], _ rhs: [String]) -> Double {
