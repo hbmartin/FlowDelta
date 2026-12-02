@@ -6,187 +6,8 @@ import XCTest
 /// Switch, case and catch nodes compare only their headers: an edit inside a body never changes them, and a
 /// formatting or optional-syntax edit inside a header is that noise.
 final class HeaderNoiseTests: XCTestCase {
-    private struct Sample {
-        let path: String
-        let language: SourceLanguage
-        let old: String
-        let new: String
-    }
-
     func testBodyEditsLeaveSwitchCaseAndCatchNodesRetained() throws {
-        let samples = [
-            Sample(
-                path: "run.swift",
-                language: .swift,
-                old: """
-                func run(x: Int) -> Int {
-                    switch x {
-                    case 1:
-                        sink(1)
-                    default:
-                        sink(0)
-                    }
-                    do {
-                        try work()
-                    } catch let error as Failure {
-                        log(error)
-                    } catch {
-                        log(2)
-                    }
-                    return x
-                }
-                """,
-                new: """
-                func run(x: Int) -> Int {
-                    switch x {
-                    case 1:
-                        sink(10)
-                    default:
-                        sink(20)
-                    }
-                    do {
-                        try work()
-                    } catch let error as Failure {
-                        report(error)
-                    } catch {
-                        log(3)
-                    }
-                    return x
-                }
-                """
-            ),
-            Sample(
-                path: "run.ts",
-                language: .typescript,
-                old: """
-                function run(x: number): number {
-                  switch (x) {
-                    case 1:
-                      sink(1);
-                      break;
-                    default:
-                      sink(0);
-                  }
-                  try {
-                    work();
-                  } catch (error) {
-                    log(error);
-                  }
-                  return x;
-                }
-                """,
-                new: """
-                function run(x: number): number {
-                  switch (x) {
-                    case 1:
-                      sink(10);
-                      break;
-                    default:
-                      sink(20);
-                  }
-                  try {
-                    work();
-                  } catch (error) {
-                    report(error);
-                  }
-                  return x;
-                }
-                """
-            ),
-            Sample(
-                path: "run.js",
-                language: .javascript,
-                old: """
-                function run(x) {
-                  switch (x) {
-                    case 1:
-                      sink(1);
-                      break;
-                    default:
-                      sink(0);
-                  }
-                  try {
-                    work();
-                  } catch (error) {
-                    log(error);
-                  }
-                  return x;
-                }
-                """,
-                new: """
-                function run(x) {
-                  switch (x) {
-                    case 1:
-                      sink(10);
-                      break;
-                    default:
-                      sink(20);
-                  }
-                  try {
-                    work();
-                  } catch (error) {
-                    report(error);
-                  }
-                  return x;
-                }
-                """
-            ),
-            Sample(
-                path: "run.py",
-                language: .python,
-                old: """
-                def run(x):
-                    try:
-                        work()
-                    except ValueError as error:
-                        log(error)
-                    except KeyError:
-                        log(2)
-                    return x
-                """,
-                new: """
-                def run(x):
-                    try:
-                        work()
-                    except ValueError as error:
-                        report(error)
-                    except KeyError:
-                        log(3)
-                    return x
-                """
-            ),
-            Sample(
-                path: "run.go",
-                language: .go,
-                old: """
-                package run
-
-                func run(x int) int {
-                \tswitch y := x * 2; y {
-                \tcase 1:
-                \t\tsink(1)
-                \tdefault:
-                \t\tsink(0)
-                \t}
-                \treturn x
-                }
-                """,
-                new: """
-                package run
-
-                func run(x int) int {
-                \tswitch y := x * 2; y {
-                \tcase 1:
-                \t\tsink(10)
-                \tdefault:
-                \t\tsink(20)
-                \t}
-                \treturn x
-                }
-                """
-            )
-        ]
-        for sample in samples {
+        for sample in HeaderSamples.bodyEdits {
             let function = try onlyFunction(sample)
             let headers = headerNodes(in: function)
             XCTAssertFalse(headers.isEmpty, sample.path)
@@ -202,98 +23,7 @@ final class HeaderNoiseTests: XCTestCase {
     }
 
     func testHeaderFormattingIsFormattingNoise() throws {
-        let samples = [
-            Sample(
-                path: "run.swift",
-                language: .swift,
-                old: """
-                func run(x: Int) {
-                    switch x {
-                    case 1, 2:
-                        sink(1)
-                    default:
-                        sink(0)
-                    }
-                    do {
-                        try work()
-                    } catch let error as Failure {
-                        log(error)
-                    }
-                }
-                """,
-                new: """
-                func run(x: Int) {
-                    switch   x {
-                    case 1,  /* small */ 2:
-                        sink(1)
-                    default:
-                        sink(0)
-                    }
-                    do {
-                        try work()
-                    } catch  let error  as Failure {
-                        log(error)
-                    }
-                }
-                """
-            ),
-            Sample(
-                path: "run.ts",
-                language: .typescript,
-                old: """
-                function run(x: number) {
-                  switch (x) {
-                    case 1:
-                      sink(1);
-                  }
-                  try {
-                    work();
-                  } catch (error) {
-                    log(error);
-                  }
-                }
-                """,
-                new: """
-                function run(x: number) {
-                  switch ( x /* subject */ ) {
-                    case  1 /* one */ :
-                      sink(1);
-                  }
-                  try {
-                    work();
-                  } catch ( error /* any */ ) {
-                    log(error);
-                  }
-                }
-                """
-            ),
-            Sample(
-                path: "run.py",
-                language: .python,
-                old: """
-                def run(x):
-                    try:
-                        work()
-                    except (ValueError, KeyError) as error:
-                        log(error)
-                """,
-                new: """
-                def run(x):
-                    try:
-                        work()
-                    except (ValueError,  # bad input
-                            KeyError) as error:
-                        log(error)
-                """
-            ),
-            Sample(
-                path: "run.go",
-                language: .go,
-                old: "package run\n\nfunc run(x int) {\n\tswitch x {\n\tcase 1:\n\t\tsink(1)\n\t}\n}\n",
-                new: "package run\n\nfunc run(x int) {\n\tswitch  x /* subject */ {\n\tcase  1 /* one */ :\n\t\tsink(1)\n\t}\n}\n"
-            )
-        ]
-        for sample in samples {
+        for sample in HeaderSamples.headerFormatting {
             let function = try onlyFunction(sample)
             // Causality from a noisy trigger is pruned by the noise filter, not here.
             let changed = function.nodes.filter { $0.state != .retained && $0.state != .affected }
@@ -307,7 +37,7 @@ final class HeaderNoiseTests: XCTestCase {
     }
 
     func testOptionalSyntaxInAHeaderIsOptionalSyntax() throws {
-        let function = try onlyFunction(Sample(
+        let function = try onlyFunction(HeaderSample(
             path: "run.py",
             language: .python,
             old: "def run(x):\n    try:\n        work()\n    except (ValueError, KeyError):\n        log(x)\n",
@@ -321,20 +51,17 @@ final class HeaderNoiseTests: XCTestCase {
 
     /// Parentheses around a switch subject are optional; the decision nodes are classified once paired.
     func testOptionalParenthesesAroundASwitchSubjectAreOptionalSyntax() throws {
-        let samples = [
-            Sample(
-                path: "run.swift",
-                language: .swift,
-                old: "func run(x: Int) {\n    switch x {\n    case 1:\n        sink(1)\n    default:\n        break\n    }\n}\n",
-                new: "func run(x: Int) {\n    switch (x) {\n    case 1:\n        sink(1)\n    default:\n        break\n    }\n}\n"
-            ),
-            Sample(
-                path: "run.go",
-                language: .go,
-                old: "package run\n\nfunc run(x int) {\n\tswitch x {\n\tcase 1:\n\t\tsink(1)\n\t}\n}\n",
-                new: "package run\n\nfunc run(x int) {\n\tswitch (x) {\n\tcase 1:\n\t\tsink(1)\n\t}\n}\n"
+        let swift = "func run(x: Int) {\n    switch SUBJECT {\n    case 1:\n        sink(1)\n    default:\n"
+            + "        break\n    }\n}\n"
+        let go = "package run\n\nfunc run(x int) {\n\tswitch SUBJECT {\n\tcase 1:\n\t\tsink(1)\n\t}\n}\n"
+        let samples = [(swift, "run.swift", SourceLanguage.swift), (go, "run.go", .go)].map { text, path, language in
+            HeaderSample(
+                path: path,
+                language: language,
+                old: text.replacingOccurrences(of: "SUBJECT", with: "x"),
+                new: text.replacingOccurrences(of: "SUBJECT", with: "(x)")
             )
-        ]
+        }
         for sample in samples {
             let built = try BuiltSample(sample)
             let old = try XCTUnwrap(built.old.nodes.first { $0.label == "switch x" }, sample.path)
@@ -348,39 +75,11 @@ final class HeaderNoiseTests: XCTestCase {
     /// A graph decoded from a report made before 0.4 lists a case, catch or switch construct as the node's only
     /// syntax. The node still compares only its header.
     func testNodesThatListTheirWholeConstructCompareTheirHeaders() throws {
-        let built = try BuiltSample(Sample(
+        let built = try BuiltSample(HeaderSample(
             path: "run.swift",
             language: .swift,
-            old: """
-            func run(x: Int) {
-                switch x {
-                case 1:
-                    sink(1)
-                default:
-                    sink(0)
-                }
-                do {
-                    try work()
-                } catch let error as Failure {
-                    log(error)
-                }
-            }
-            """,
-            new: """
-            func run(x: Int) {
-                switch x {
-                case 1:
-                    sink(2)
-                default:
-                    sink(0)
-                }
-                do {
-                    try work()
-                } catch let error as Failure {
-                    report(error)
-                }
-            }
-            """
+            old: HeaderSamples.swiftSwitchAndCatch(value: "1", sink: "sink(1)", type: "Failure", handler: "log"),
+            new: HeaderSamples.swiftSwitchAndCatch(value: "1", sink: "sink(2)", type: "Failure", handler: "report")
         ))
         for kind in ["switch_statement", "switch_entry", "catch_block"] {
             let old = try built.wholeConstructNode(kind: kind, onTarget: false)
@@ -392,39 +91,11 @@ final class HeaderNoiseTests: XCTestCase {
     }
 
     func testACaseOrCatchHeaderEditIsARealChange() throws {
-        let function = try onlyFunction(Sample(
+        let function = try onlyFunction(HeaderSample(
             path: "run.swift",
             language: .swift,
-            old: """
-            func run(x: Int) {
-                switch x {
-                case 1:
-                    sink(1)
-                default:
-                    sink(0)
-                }
-                do {
-                    try work()
-                } catch let error as Failure {
-                    log(error)
-                }
-            }
-            """,
-            new: """
-            func run(x: Int) {
-                switch x {
-                case 2:
-                    sink(1)
-                default:
-                    sink(0)
-                }
-                do {
-                    try work()
-                } catch let error as Timeout {
-                    log(error)
-                }
-            }
-            """
+            old: HeaderSamples.swiftSwitchAndCatch(value: "1", sink: "sink(1)", type: "Failure", handler: "log"),
+            new: HeaderSamples.swiftSwitchAndCatch(value: "2", sink: "sink(1)", type: "Timeout", handler: "log")
         ))
         let changed = function.nodes.filter { $0.state == .modified }
         XCTAssertEqual(Set(changed.compactMap { $0.new?.kind }), [.switchCase, .catchBlock])
@@ -443,16 +114,20 @@ final class HeaderNoiseTests: XCTestCase {
             return 0
         }
         """
-        let formatted = try onlyFunction(Sample(
-            path: "run.swift", language: .swift, old: old,
+        let formatted = try onlyFunction(HeaderSample(
+            path: "run.swift",
+            language: .swift,
+            old: old,
             new: old.replacingOccurrences(of: "finish(x)", with: "finish(x /* last */)")
         ))
         let copies = formatted.nodes.filter { $0.new?.synthesis?.role == FlowNodeSynthesis.deferCopy }
         XCTAssertGreaterThan(copies.count, 1)
         XCTAssertTrue(copies.allSatisfy { $0.state == .modified && $0.noise == .formatting })
 
-        let edited = try onlyFunction(Sample(
-            path: "run.swift", language: .swift, old: old,
+        let edited = try onlyFunction(HeaderSample(
+            path: "run.swift",
+            language: .swift,
+            old: old,
             new: old.replacingOccurrences(of: "finish(x)", with: "finish(x + 1)")
         ))
         let editedCopies = edited.nodes.filter { $0.new?.synthesis?.role == FlowNodeSynthesis.deferCopy }
@@ -469,8 +144,8 @@ final class HeaderNoiseTests: XCTestCase {
         let new: ControlFlowGraph
         let classifier: FlowNoiseClassifier
 
-        init(_ sample: Sample) throws {
-            let function = try HeaderNoiseTests.analyze(sample)
+        init(_ sample: HeaderSample) throws {
+            let function = try XCTUnwrap(HeaderNoiseTests.analyze(sample).functionDeltas.first, sample.path)
             change = function.entityChange
             old = try XCTUnwrap(function.oldGraph)
             new = try XCTUnwrap(function.newGraph)
@@ -497,27 +172,19 @@ final class HeaderNoiseTests: XCTestCase {
         }
     }
 
-    private static func analyze(_ sample: Sample) throws -> FunctionFlowDelta {
+    private static func analyze(_ sample: HeaderSample) throws -> RevisionFlowDeltaReport {
         let base = RevisionIdentity("base")
         let target = RevisionIdentity("target")
-        let report = try FlowDeltaAnalyzer().analyze(RevisionComparison(base: base, target: target, files: [
+        return try FlowDeltaAnalyzer().analyze(RevisionComparison(base: base, target: target, files: [
             FileComparison(
                 old: SourceSnapshot(path: sample.path, revision: base, language: sample.language, text: sample.old),
                 new: SourceSnapshot(path: sample.path, revision: target, language: sample.language, text: sample.new)
             )
         ]))
-        return try XCTUnwrap(report.functionDeltas.first, sample.path)
     }
 
-    private func onlyFunction(_ sample: Sample) throws -> FunctionFlowDelta {
-        let base = RevisionIdentity("base")
-        let target = RevisionIdentity("target")
-        let report = try FlowDeltaAnalyzer().analyze(RevisionComparison(base: base, target: target, files: [
-            FileComparison(
-                old: SourceSnapshot(path: sample.path, revision: base, language: sample.language, text: sample.old),
-                new: SourceSnapshot(path: sample.path, revision: target, language: sample.language, text: sample.new)
-            )
-        ]))
+    private func onlyFunction(_ sample: HeaderSample) throws -> FunctionFlowDelta {
+        let report = try Self.analyze(sample)
         XCTAssertEqual(report.functionDeltas.count, 1, sample.path)
         return try XCTUnwrap(report.functionDeltas.first, sample.path)
     }
@@ -538,5 +205,270 @@ final class HeaderNoiseTests: XCTestCase {
 
     private func label(_ node: FlowNodeDelta) -> String {
         "\(node.state.rawValue) \((node.new ?? node.old)?.label ?? "?")"
+    }
+}
+
+/// A function before and after an edit, in one file.
+private struct HeaderSample {
+    let path: String
+    let language: SourceLanguage
+    let old: String
+    let new: String
+}
+
+/// The multi-language samples, kept apart from the tests so each test stays short.
+private enum HeaderSamples {
+    /// A Swift switch with one case and a default, and a `do` with one typed catch.
+    static func swiftSwitchAndCatch(value: String, sink: String, type: String, handler: String) -> String {
+        """
+        func run(x: Int) {
+            switch x {
+            case \(value):
+                \(sink)
+            default:
+                sink(0)
+            }
+            do {
+                try work()
+            } catch let error as \(type) {
+                \(handler)(error)
+            }
+        }
+        """
+    }
+
+    /// Edits inside case and catch bodies, with every header unchanged.
+    static let bodyEdits = [
+        HeaderSample(
+            path: "run.swift",
+            language: .swift,
+            old: """
+            func run(x: Int) -> Int {
+                switch x {
+                case 1:
+                    sink(1)
+                default:
+                    sink(0)
+                }
+                do {
+                    try work()
+                } catch let error as Failure {
+                    log(error)
+                } catch {
+                    log(2)
+                }
+                return x
+            }
+            """,
+            new: """
+            func run(x: Int) -> Int {
+                switch x {
+                case 1:
+                    sink(10)
+                default:
+                    sink(20)
+                }
+                do {
+                    try work()
+                } catch let error as Failure {
+                    report(error)
+                } catch {
+                    log(3)
+                }
+                return x
+            }
+            """
+        ),
+        HeaderSample(
+            path: "run.ts",
+            language: .typescript,
+            old: script(
+                signature: "function run(x: number): number",
+                first: "sink(1)",
+                second: "sink(0)",
+                handler: "log"
+            ),
+            new: script(
+                signature: "function run(x: number): number",
+                first: "sink(10)",
+                second: "sink(20)",
+                handler: "report"
+            )
+        ),
+        HeaderSample(
+            path: "run.js",
+            language: .javascript,
+            old: script(signature: "function run(x)", first: "sink(1)", second: "sink(0)", handler: "log"),
+            new: script(signature: "function run(x)", first: "sink(10)", second: "sink(20)", handler: "report")
+        ),
+        HeaderSample(
+            path: "run.py",
+            language: .python,
+            old: """
+            def run(x):
+                try:
+                    work()
+                except ValueError as error:
+                    log(error)
+                except KeyError:
+                    log(2)
+                return x
+            """,
+            new: """
+            def run(x):
+                try:
+                    work()
+                except ValueError as error:
+                    report(error)
+                except KeyError:
+                    log(3)
+                return x
+            """
+        ),
+        HeaderSample(
+            path: "run.go",
+            language: .go,
+            old: """
+            package run
+
+            func run(x int) int {
+            \tswitch y := x * 2; y {
+            \tcase 1:
+            \t\tsink(1)
+            \tdefault:
+            \t\tsink(0)
+            \t}
+            \treturn x
+            }
+            """,
+            new: """
+            package run
+
+            func run(x int) int {
+            \tswitch y := x * 2; y {
+            \tcase 1:
+            \t\tsink(10)
+            \tdefault:
+            \t\tsink(20)
+            \t}
+            \treturn x
+            }
+            """
+        )
+    ]
+
+    /// Whitespace and comments inside switch, case and catch headers.
+    static let headerFormatting = [
+        HeaderSample(
+            path: "run.swift",
+            language: .swift,
+            old: """
+            func run(x: Int) {
+                switch x {
+                case 1, 2:
+                    sink(1)
+                default:
+                    sink(0)
+                }
+                do {
+                    try work()
+                } catch let error as Failure {
+                    log(error)
+                }
+            }
+            """,
+            new: """
+            func run(x: Int) {
+                switch   x {
+                case 1,  /* small */ 2:
+                    sink(1)
+                default:
+                    sink(0)
+                }
+                do {
+                    try work()
+                } catch  let error  as Failure {
+                    log(error)
+                }
+            }
+            """
+        ),
+        HeaderSample(
+            path: "run.ts",
+            language: .typescript,
+            old: """
+            function run(x: number) {
+              switch (x) {
+                case 1:
+                  sink(1);
+              }
+              try {
+                work();
+              } catch (error) {
+                log(error);
+              }
+            }
+            """,
+            new: """
+            function run(x: number) {
+              switch ( x /* subject */ ) {
+                case  1 /* one */ :
+                  sink(1);
+              }
+              try {
+                work();
+              } catch ( error /* any */ ) {
+                log(error);
+              }
+            }
+            """
+        ),
+        HeaderSample(
+            path: "run.py",
+            language: .python,
+            old: """
+            def run(x):
+                try:
+                    work()
+                except (ValueError, KeyError) as error:
+                    log(error)
+            """,
+            new: """
+            def run(x):
+                try:
+                    work()
+                except (ValueError,  # bad input
+                        KeyError) as error:
+                    log(error)
+            """
+        ),
+        HeaderSample(
+            path: "run.go",
+            language: .go,
+            old: "package run\n\nfunc run(x int) {\n\tswitch x {\n\tcase 1:\n\t\tsink(1)\n\t}\n}\n",
+            new: "package run\n\nfunc run(x int) {\n\tswitch  x /* subject */ {\n\tcase  1 /* one */ :\n"
+                + "\t\tsink(1)\n\t}\n}\n"
+        )
+    ]
+
+    /// A script function with a two-case switch and a try with one catch.
+    private static func script(signature: String, first: String, second: String, handler: String) -> String {
+        """
+        \(signature) {
+          switch (x) {
+            case 1:
+              \(first);
+              break;
+            default:
+              \(second);
+          }
+          try {
+            work();
+          } catch (error) {
+            \(handler)(error);
+          }
+          return x;
+        }
+        """
     }
 }
