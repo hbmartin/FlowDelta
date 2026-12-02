@@ -1,5 +1,6 @@
 import FlowDeltaAnalysis
 import FlowDeltaCore
+import FlowDeltaFlow
 import XCTest
 
 /// `DataFlowGraph.kills`: which definitions of a local a later definite definition replaces.
@@ -81,6 +82,71 @@ final class DataFlowKillTests: XCTestCase {
 
         let empty = try graph(path: "run.swift", language: .swift, text: "func run() { work() }")
         XCTAssertEqual(empty.data.kills, [])
+    }
+
+    func testSwiftDeclarationsWithoutAValueMakeLocals() throws {
+        let kills = try kills(path: "run.swift", language: .swift, text: """
+        func run(flag: Bool) -> Int {
+            var x: Int
+            x = 1
+            x = 2
+            let r: Int
+            if flag { r = 10 } else { r = 20 }
+            var y: Int, z = 0
+            if flag { y = 1 } else { y = 2 }
+            y = r + x + z
+            return y
+        }
+        """)
+        XCTAssertEqual(kills, [
+            Kill("x", "x = 1", "x = 2"),
+            Kill("y", "y = 1", "y = r + x + z"),
+            Kill("y", "y = 2", "y = r + x + z")
+        ].sorted())
+    }
+
+    func testGoNamedResultsAreLocals() throws {
+        let text = """
+        package main
+
+        func run() (err error) {
+        \terr = a()
+        \terr = b()
+        \treturn
+        }
+        """
+        let kills = try kills(path: "run.go", language: .go, text: text)
+        XCTAssertEqual(kills, [Kill("err", "Entry", "err = a()"), Kill("err", "err = a()", "err = b()")])
+
+        // Named results are locals even for an entity that does not list them among its parameters.
+        let analysis = try SourceAnalyzer().analyze(SourceSnapshot(
+            path: "run.go",
+            revision: RevisionIdentity("r"),
+            language: .go,
+            text: text
+        ))
+        let extracted = try XCTUnwrap(analysis.entities.first { analysis.graphs[$0.id] != nil })
+        XCTAssertEqual(extracted.resultNames, ["err"])
+        let entity = SourceEntity(
+            id: extracted.id,
+            kind: extracted.kind,
+            name: extracted.name,
+            qualifiedName: extracted.qualifiedName,
+            path: extracted.path,
+            range: extracted.range,
+            body: extracted.body,
+            parameterNames: [],
+            resultNames: extracted.resultNames
+        )
+        let graph = try SourceControlFlowBuilder().build(for: entity, language: .go)
+        let data = try XCTUnwrap(DefUseBuilder().build(for: entity, graph: graph, language: .go))
+        let labels = Dictionary(uniqueKeysWithValues: graph.nodes.map { ($0.id, $0.label) })
+        XCTAssertEqual(
+            try XCTUnwrap(data.kills).map { Kill($0.symbol, labels[$0.definition] ?? "?", labels[$0.killer] ?? "?") },
+            [
+                Kill("err", "err = a()", "err = b()")
+            ]
+        )
     }
 
     // MARK: Helpers

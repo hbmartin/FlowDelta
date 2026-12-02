@@ -5,8 +5,9 @@ struct ConflictCallee {
         case changed
         case removed
         case renamed(String)
-        /// The declaration's header tokens changed, such as its parameters.
-        case redeclared
+        /// The declaration's header tokens changed, such as its parameters, and with them, when
+        /// `changesBehavior`, what the function does.
+        case redeclared(changesBehavior: Bool)
     }
 
     /// How prompts name the function: its base name, or an initializer's qualified name.
@@ -136,7 +137,7 @@ extension ConflictFinder {
         let callers = side(branch.other)
         for function in callers.functions {
             let changes = callers.changes(of: function)
-            let container = (function.entityChange.new ?? function.entityChange.old)?.resolvedContainerPath ?? []
+            let container = (function.entityChange.old ?? function.entityChange.new)?.resolvedContainerPath ?? []
             for node in function.nodes where node.noise == nil && (node.state == .added || node.state == .modified) {
                 guard let new = node.new, !new.isStructural else { continue }
                 for calleeIndex in index.callees(calledBy: new.label, from: container) {
@@ -191,14 +192,14 @@ extension ConflictFinder {
                 change = .renamed(new.name)
             } else if new == nil {
                 change = .removed
+            } else if ConflictDeclaration.headerChange(function.entityChange) != nil {
+                change = .redeclared(changesBehavior: function.changesBehavior)
             } else if function.changesBehavior {
                 change = .changed
-            } else if ConflictDeclaration.headerChange(function.entityChange) != nil {
-                change = .redeclared
             } else {
                 return nil
             }
-            let isInitializer = old.kind == .initializer || initializerNames.contains(old.name)
+            let isInitializer = old.kind == .initializer || isConstructorByName(old)
             let type = isInitializer ? old.resolvedContainerPath.last.flatMap { name in
                 ConflictCall.isIdentifier(name) ? name : nil
             } : nil
@@ -227,8 +228,21 @@ extension ConflictFinder {
         }
     }
 
-    /// The names languages give initializers that are not of the initializer kind, such as Python's `__init__`.
-    private static let initializerNames: Set<String> = ["init", "__init__", "constructor"]
+    /// Whether `entity` is a constructor by the name its language gives constructors, such as Python's `__init__`,
+    /// for extractors that report it as a method. Only a declaration inside a type can be one: a top-level
+    /// `def init():` is an ordinary function.
+    private static func isConstructorByName(_ entity: SourceEntity) -> Bool {
+        guard !entity.resolvedContainerPath.isEmpty, let language = SourceLanguage(path: entity.path) else {
+            return false
+        }
+        let name: String? = switch language {
+        case .swift: "init"
+        case .python: "__init__"
+        case .typescript, .javascript: "constructor"
+        case .go: nil
+        }
+        return entity.name == name
+    }
 
     private static func confidence(
         of callee: ConflictCallee,

@@ -106,9 +106,11 @@ enum ConflictPrompt {
         case .removed:
             return "\(capitalized(branch.phrase)) removes \(code(callee.name)), and \(other) \(action) a call to it "
                 + "\(site). Check where the call should go."
-        case .redeclared:
-            return "\(capitalized(branch.phrase)) changes the declaration of \(code(callee.name)), and \(other) "
-                + "\(action) a call to it \(site). Check that the call matches the new declaration."
+        case let .redeclared(changesBehavior):
+            let change = changesBehavior ? " and what it does" : ""
+            let expects = changesBehavior ? " and still gets what it expects" : ""
+            return "\(capitalized(branch.phrase)) changes the declaration of \(code(callee.name))\(change), and "
+                + "\(other) \(action) a call to it \(site). Check that the call matches the new declaration\(expects)."
         case let .renamed(newName):
             return "\(capitalized(branch.phrase)) renames \(code(callee.name)) to \(code(newName)), and \(other) "
                 + "\(action) a call to \(code(callee.name)) \(site). Check which name the call uses."

@@ -203,7 +203,11 @@ final class ConflictPreviewRendererTests: XCTestCase {
             right: RevisionIdentity("r"),
             findings: [outside, inside]
         )
-        XCTAssertEqual(preview.findings.map(\.id), [outside.id, inside.id], "The outside finding ranks first.")
+        XCTAssertEqual(
+            preview.findings.map(\.id),
+            [outside.id, inside.id],
+            "The outside finding ranks first by its confidence."
+        )
 
         let text = ConflictPreviewRenderer().text(preview)
         XCTAssertLessThan(
