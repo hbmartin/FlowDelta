@@ -6,7 +6,8 @@ extension MatchedFlowDeltaBuilder {
         pairs: [NodePair],
         oldGraph: ControlFlowGraph?,
         newGraph: ControlFlowGraph?,
-        noise: FlowNoiseClassifier
+        noise: FlowNoiseClassifier,
+        analyses: DeltaGraphAnalyses
     ) -> [FlowNodeDelta] {
         let oldPaired = Set(pairs.map(\.old.id))
         let newPaired = Set(pairs.map(\.new.id))
@@ -28,53 +29,7 @@ extension MatchedFlowDeltaBuilder {
             NodeDraft(id: deltaNodeID(old: nil, new: $0.id), old: nil, new: $0, state: .added, confidence: nil)
         })
 
-        let pairedByOld = Dictionary(uniqueKeysWithValues: pairs.map { ($0.old.id, $0.new.id) })
-        let draftIndexByOld = Dictionary(uniqueKeysWithValues: drafts.enumerated().compactMap { index, draft in
-            draft.old.map { ($0.id, index) }
-        })
-        let draftIndexByNew = Dictionary(uniqueKeysWithValues: drafts.enumerated().compactMap { index, draft in
-            draft.new.map { ($0.id, index) }
-        })
-
-        var linksByIndex: [Int: [CausalityLink]] = [:]
-        for (triggerIndex, trigger) in drafts.enumerated() {
-            guard trigger.old?.kind == .condition || trigger.new?.kind == .condition,
-                  trigger.state == .added || trigger.state == .removed || trigger.state == .modified
-            else { continue }
-            var affectedIndices: Set<Int> = []
-            if let newID = trigger.new?.id, let newGraph {
-                for reachable in reachableNodes(from: newID, graph: newGraph) {
-                    if let index = draftIndexByNew[reachable] {
-                        affectedIndices.insert(index)
-                    }
-                }
-            }
-            if let oldID = trigger.old?.id, let oldGraph {
-                for reachable in reachableNodes(from: oldID, graph: oldGraph) {
-                    if let mapped = pairedByOld[reachable], let index = draftIndexByNew[mapped] {
-                        affectedIndices.insert(index)
-                    } else if let index = draftIndexByOld[reachable] {
-                        affectedIndices.insert(index)
-                    }
-                }
-            }
-            affectedIndices.remove(triggerIndex)
-            for index in affectedIndices where drafts[index].state == .retained {
-                guard drafts[index].new?.isStructural != true, drafts[index].old?.isStructural != true else { continue }
-                let link = CausalityLink(
-                    triggerID: trigger.id,
-                    affectedID: drafts[index].id,
-                    basis: .control,
-                    explanation: "Control context changed downstream of \(trigger.new?.label ?? trigger.old?.label ?? "condition")."
-                )
-                linksByIndex[index, default: []].append(link)
-            }
-        }
-
-        for index in drafts.indices where linksByIndex[index]?.isEmpty == false {
-            drafts[index].state = .affected
-            drafts[index].causality = linksByIndex[index, default: []]
-        }
+        applyControlCausality(to: &drafts, analyses: analyses)
         return drafts.map { draft in
             FlowNodeDelta(
                 id: draft.id,
@@ -88,6 +43,17 @@ extension MatchedFlowDeltaBuilder {
         }
     }
 
+    /// Marks the retained drafts that a change of control affects; see `ControlCausality`.
+    func applyControlCausality(to drafts: inout [NodeDraft], analyses: DeltaGraphAnalyses) {
+        for (index, links) in ControlCausality(drafts: drafts, analyses: analyses).links() {
+            drafts[index].state = .affected
+            drafts[index].causality = links
+        }
+    }
+
+    /// Marks the retained statements whose inputs changed. A use is affected through each data edge that was added,
+    /// removed or changed its symbol, and through each retained edge whose definition was modified; a definition
+    /// whose change is noise affects nothing. Each link names its symbol and how the dependency changed.
     func applyingDataCausality(
         _ dataEdges: [DataFlowEdgeDelta],
         to nodes: [FlowNodeDelta]
@@ -107,7 +73,7 @@ extension MatchedFlowDeltaBuilder {
                 ?? edge.old.flatMap { indexByOld[$0.definition] }
             guard let targetIndex, let triggerIndex, targetIndex != triggerIndex else { continue }
             let trigger = nodes[triggerIndex]
-            guard edge.state != .retained || (trigger.state == .modified && trigger.noise == nil) else { continue }
+            guard trigger.noise == nil, edge.state != .retained || trigger.state == .modified else { continue }
             let target = nodes[targetIndex]
             guard target.state == .retained || target.state == .affected,
                   target.new?.isStructural != true,
@@ -119,7 +85,9 @@ extension MatchedFlowDeltaBuilder {
                 basis: .data,
                 explanation: edge.state == .retained
                     ? "The definition of \(value.symbol) changed."
-                    : "Data dependency for \(value.symbol) changed."
+                    : "Data dependency for \(value.symbol) changed.",
+                symbol: value.symbol,
+                mechanism: Self.dataMechanism(of: edge.state)
             ))
         }
         return nodes.enumerated().map { index, node in
@@ -131,19 +99,19 @@ extension MatchedFlowDeltaBuilder {
                 state: .affected,
                 confidence: node.confidence,
                 causality: node.causality + links,
-                noise: node.noise
+                noise: node.noise,
+                overwrittenDefinitions: node.overwrittenDefinitions
             )
         }
     }
 
-    func reachableNodes(from start: StableID, graph: ControlFlowGraph) -> Set<StableID> {
-        var result: Set<StableID> = [start]
-        var pending = [start]
-        while let current = pending.popLast() {
-            for edge in graph.outgoing(from: current) where result.insert(edge.target).inserted {
-                pending.append(edge.target)
-            }
+    /// How a data edge in `state` changes the dependency it carries.
+    static func dataMechanism(of state: DeltaState) -> CausalityMechanism {
+        switch state {
+        case .added: .dependencyAdded
+        case .removed: .dependencyRemoved
+        case .modified: .dependencyChanged
+        case .retained, .affected: .definitionChanged
         }
-        return result
     }
 }

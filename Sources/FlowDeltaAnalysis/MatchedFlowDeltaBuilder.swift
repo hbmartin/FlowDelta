@@ -22,11 +22,13 @@ public struct MatchedFlowDeltaBuilder: Sendable {
         let pairs = nodePairs(
             oldGraph: oldGraph, newGraph: newGraph, editScript: editScript, change: entityChange, noise: noise
         )
+        let analyses = DeltaGraphAnalyses(oldGraph: oldGraph, newGraph: newGraph)
         var nodeDeltas = buildNodeDeltas(
             pairs: pairs,
             oldGraph: oldGraph.map(Self.firstNodeOfEachID),
             newGraph: newGraph.map(Self.firstNodeOfEachID),
-            noise: noise
+            noise: noise,
+            analyses: analyses
         )
         let edgeDeltas = buildEdgeDeltas(
             pairs: pairs,
