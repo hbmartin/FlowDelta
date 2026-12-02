@@ -2,7 +2,7 @@
 /// analysis report, because `DiagnosticCode` is a closed set hosts switch over.
 public struct CoverageDiagnostic: Codable, Hashable, Sendable, Identifiable {
     public enum Code: String, Codable, CaseIterable, Sendable {
-        /// No coverage file matches the changed file.
+        /// No coverage file matches the changed file, or only by its file name, which `coveragePaths` then lists.
         case unmatchedFile
         /// More than one coverage file matches the changed file, or one coverage file matches it and another changed
         /// file equally well.
@@ -44,34 +44,47 @@ public struct CoverageDiagnostic: Codable, Hashable, Sendable, Identifiable {
     }
 
     static func ambiguous(_ path: String, coveragePaths: [String]) -> CoverageDiagnostic {
-        let list = coveragePaths.sorted().joined(separator: ", ")
-        return CoverageDiagnostic(
+        CoverageDiagnostic(
             code: .ambiguousFile,
             path: path,
             coveragePaths: coveragePaths,
-            message: "\(coveragePaths.count) coverage files match \(path) (\(list)), so its changes have unknown "
-                + "coverage. A coverage root can choose between them."
+            message: "\(coveragePaths.count) coverage files match \(path) (\(listed(coveragePaths))), so its changes "
+                + "have unknown coverage. A coverage root can choose between them."
         )
     }
 
-    static func ambiguous(_ path: String, coveragePath: String, otherPaths: [String]) -> CoverageDiagnostic {
+    static func ambiguous(_ path: String, coveragePaths: [String], otherPaths: [String]) -> CoverageDiagnostic {
         CoverageDiagnostic(
             code: .ambiguousFile,
             path: path,
-            coveragePaths: [coveragePath],
-            message: "Coverage file \(coveragePath) matches \(path) and \(otherPaths.sorted().joined(separator: ", ")) "
-                + "equally, so their changes have unknown coverage."
+            coveragePaths: coveragePaths,
+            message: "Coverage for \(listed(coveragePaths)) matches \(path) and \(listed(otherPaths)) equally, so "
+                + "their changes have unknown coverage."
         )
     }
 
-    static func stale(_ path: String, coveragePath: String, line: Int, lineCount: Int) -> CoverageDiagnostic {
+    static func nameOnly(_ path: String, coveragePaths: [String]) -> CoverageDiagnostic {
+        CoverageDiagnostic(
+            code: .unmatchedFile,
+            path: path,
+            coveragePaths: coveragePaths,
+            message: "Only the file name of \(path) matches coverage (\(listed(coveragePaths))), which is too little "
+                + "to tell files apart, so its changes have unknown coverage. A coverage root can match it."
+        )
+    }
+
+    static func stale(_ path: String, coveragePaths: [String], line: Int, lineCount: Int) -> CoverageDiagnostic {
         CoverageDiagnostic(
             code: .staleFile,
             path: path,
-            coveragePaths: [coveragePath],
-            message: "Coverage file \(coveragePath) records line \(line + 1), but \(path) has \(lineCount) "
-                + "line\(lineCount == 1 ? "" : "s") at the target revision. The coverage is stale, so the file's "
-                + "changes have unknown coverage."
+            coveragePaths: coveragePaths,
+            message: "Coverage for \(path) (\(listed(coveragePaths))) records line \(line + 1), but the file has "
+                + "\(lineCount) line\(lineCount == 1 ? "" : "s") at the target revision. The coverage is stale, so "
+                + "the file's changes have unknown coverage."
         )
+    }
+
+    private static func listed(_ paths: [String]) -> String {
+        paths.sorted().joined(separator: ", ")
     }
 }

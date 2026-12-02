@@ -38,7 +38,7 @@ public struct CoverageGapRenderer: Sendable {
         }
         for (index, diagnostic) in report.diagnostics.enumerated() {
             lines += (index == 0 ? [""] : [">"]) +
-                ["> **Coverage \(diagnostic.severity.rawValue):** \(diagnostic.message)"]
+                ["> **Coverage \(diagnostic.severity.rawValue):** \(escaped(diagnostic.message))"]
         }
         return lines.joined(separator: "\n") + "\n"
     }
@@ -97,5 +97,20 @@ public struct CoverageGapRenderer: Sendable {
 
     private func code(_ text: String) -> String {
         FlowWalkthrough.code(text)
+    }
+
+    private static let markdownPunctuation: Set<Character> = ["\\", "`", "*", "_", "[", "]", "<", ">", "~", "|", "&"]
+
+    /// `text` on one line with Markdown's inline punctuation escaped, so a path such as `my_file*.ts` reads as
+    /// written instead of turning into emphasis, a link or HTML.
+    private func escaped(_ text: String) -> String {
+        var result = ""
+        for character in text.split(whereSeparator: \.isNewline).joined(separator: " ") {
+            if Self.markdownPunctuation.contains(character) {
+                result.append("\\")
+            }
+            result.append(character)
+        }
+        return result
     }
 }

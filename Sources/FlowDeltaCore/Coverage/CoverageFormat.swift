@@ -27,8 +27,12 @@ public enum CoverageFormat: String, Codable, CaseIterable, Sendable {
         }
     }
 
-    /// Parses `text` in the format it appears to be in.
+    /// Parses `text` in the format it appears to be in. Text with no records, such as an empty file, holds no
+    /// coverage.
     public static func parse(detecting text: String) throws -> CoverageData {
+        if CoverageText.lines(text).allSatisfy(\.text.isEmpty) {
+            return CoverageData(files: [])
+        }
         guard let format = detect(text) else {
             throw CoverageParseError(reason: .unrecognizedFormat, line: 1)
         }
@@ -109,14 +113,23 @@ public struct CoverageFileProvider: CoverageProviding {
     }
 }
 
-/// Splits coverage text into lines, accepting `\n` and `\r\n` endings.
+/// Splits coverage text into lines, accepting `\n` and `\r\n` endings and a leading UTF-8 byte order mark.
 enum CoverageText {
-    /// Each line with its 1-based number, without its line ending.
+    private static let byteOrderMark: [UInt8] = [0xEF, 0xBB, 0xBF]
+
+    /// Each line with its 1-based number, without its line ending or surrounding whitespace.
     static func lines(_ text: String) -> [(number: Int, text: Substring)] {
-        text.utf8.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: false).enumerated().map {
-            let bytes = $0.element.last == UInt8(ascii: "\r") ? $0.element.dropLast() : $0.element
-            return ($0.offset + 1, Substring(bytes))
+        let bytes = text.utf8.starts(with: byteOrderMark) ? text.utf8.dropFirst(byteOrderMark.count) : text.utf8[...]
+        return bytes.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: false).enumerated().map {
+            ($0.offset + 1, trimmed(Substring($0.element)))
         }
+    }
+
+    /// `text` without leading or trailing whitespace.
+    static func trimmed(_ text: Substring) -> Substring {
+        let start = text.firstIndex { !$0.isWhitespace } ?? text.endIndex
+        let end = text.lastIndex { !$0.isWhitespace }.map(text.index(after:)) ?? start
+        return text[start ..< end]
     }
 
     /// The decimal integer `text` spells, with an optional leading `-` and no spaces. A number too large for

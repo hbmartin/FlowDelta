@@ -209,6 +209,43 @@ final class CoverageParserTests: XCTestCase {
         }
     }
 
+    func testCoverProfileRejectsBlocksSpanningTooManyLinesWithoutExpandingThem() {
+        let record = "x.go:1.1,2000000000.5 1 1"
+        let start = Date()
+        XCTAssertThrowsError(try GoCoverProfileParser.parse("mode: set\n\(record)\n")) { error in
+            XCTAssertEqual(
+                error as? CoverageParseError,
+                CoverageParseError(reason: .malformedRecord, line: 2, record: record)
+            )
+        }
+        XCTAssertLessThan(Date().timeIntervalSince(start), 1)
+        XCTAssertNoThrow(try GoCoverProfileParser.parse("mode: set\nx.go:1.1,100000.5 1 1\n"))
+    }
+
+    func testEmptyAndWhitespaceOnlyCoverageIsEmpty() throws {
+        for text in ["", "  \n\n\t\r\n", "\u{FEFF}", "\u{FEFF}\n  \n"] {
+            XCTAssertEqual(try CoverageFormat.parse(detecting: text), CoverageData(files: []), text.debugDescription)
+            XCTAssertEqual(try LCOVParser.parse(text), CoverageData(files: []), text.debugDescription)
+            XCTAssertEqual(try GoCoverProfileParser.parse(text), CoverageData(files: []), text.debugDescription)
+        }
+    }
+
+    func testParsersSkipAByteOrderMarkAndTrimEachLine() throws {
+        let lcov = "\u{FEFF}  TN:\n  SF:a.js  \n\tDA:1,1 \r\n BRDA:1,0,0,- \nend_of_record  \n"
+        XCTAssertEqual(CoverageFormat.detect(lcov), .lcov)
+        let lcovData = try CoverageFormat.parse(detecting: lcov)
+        XCTAssertEqual(lcovData.files.map(\.path), ["a.js"])
+        XCTAssertEqual(lcovData.file(at: "a.js")?.lines, [LineCoverage(line: 0, hits: 1)])
+        XCTAssertEqual(lcovData.file(at: "a.js")?.branches.map(\.taken), [nil])
+
+        // Both blocks ran once: `set` mode keeps the larger count, any other mode would add them.
+        let profile = "\u{FEFF} mode:  set \t\n p/a.go:1.1,1.9 1 1 \n\tp/a.go:1.1,1.9 1 1\r\n"
+        XCTAssertEqual(CoverageFormat.detect(profile), .goCoverProfile)
+        XCTAssertEqual(try CoverageFormat.parse(detecting: profile).file(at: "p/a.go")?.lines, [
+            LineCoverage(line: 0, hits: 1)
+        ])
+    }
+
     func testMergingCombinesFilesLinesAndPartialStates() {
         let first = CoverageData(files: [
             FileCoverage(path: "a.go", lines: [
@@ -259,11 +296,13 @@ final class CoverageParserTests: XCTestCase {
         let lcov = directory.appendingPathComponent("lcov.info")
         let profile = directory.appendingPathComponent("cover.out")
         let broken = directory.appendingPathComponent("broken.info")
+        let empty = directory.appendingPathComponent("empty.info")
+        try "".write(to: empty, atomically: true, encoding: .utf8)
         try "SF:a.js\nDA:1,1\nend_of_record\n".write(to: lcov, atomically: true, encoding: .utf8)
         try "mode: set\nb.go:2.1,2.9 1 0\n".write(to: profile, atomically: true, encoding: .utf8)
         try "SF:a.js\nDA:one,1\n".write(to: broken, atomically: true, encoding: .utf8)
 
-        let data = try CoverageFileProvider(files: [profile, lcov]).coverage(for: ["a.js"])
+        let data = try CoverageFileProvider(files: [profile, empty, lcov]).coverage(for: ["a.js"])
         XCTAssertEqual(data.files.map(\.path), ["a.js", "b.go"])
         XCTAssertThrowsError(try CoverageFileProvider(files: [profile], format: .lcov).coverage(for: [])) { error in
             XCTAssertEqual((error as? CoverageParseError)?.file, profile.path)
