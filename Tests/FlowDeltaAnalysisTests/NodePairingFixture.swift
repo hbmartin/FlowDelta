@@ -9,11 +9,14 @@ struct PairingFixture {
         var edges: [FlowEdge] = []
         var dataEdges: [DataFlowEdge] = []
         var body: SyntaxNode?
+        var regions: [FlowRegion]?
     }
 
     var old = Side()
     var new = Side()
     var mappings: [(old: String, new: String)] = []
+    /// Whether the builder reads the graphs back from JSON, as a host reading a saved report would.
+    var decodesGraphs = false
 
     static func flowID(_ name: String) -> StableID {
         StableID(rawValue: "flow:\(name)")
@@ -66,8 +69,8 @@ struct PairingFixture {
         )
     }
 
-    func build() -> FunctionFlowDelta {
-        MatchedFlowDeltaBuilder().build(
+    func build() throws -> FunctionFlowDelta {
+        try MatchedFlowDeltaBuilder().build(
             entityChange: EntityChange(
                 kind: .modified,
                 old: entity(old.body),
@@ -104,8 +107,8 @@ struct PairingFixture {
         )
     }
 
-    private func graph(_ side: Side) -> ControlFlowGraph {
-        ControlFlowGraph(
+    private func graph(_ side: Side) throws -> ControlFlowGraph {
+        let graph = ControlFlowGraph(
             entityID: Self.flowID("entity"),
             nodes: side.nodes + [
                 Self.node("entry", .entry, order: -1),
@@ -115,7 +118,21 @@ struct PairingFixture {
             edges: side.edges,
             entryID: Self.flowID("entry"),
             exitID: Self.flowID("exit"),
-            errorExitID: Self.flowID("error-exit")
+            errorExitID: Self.flowID("error-exit"),
+            regions: side.regions
+        )
+        guard decodesGraphs else { return graph }
+        return try JSONDecoder().decode(ControlFlowGraph.self, from: JSONEncoder().encode(graph))
+    }
+
+    /// A region of `kind` owned by the syntax node `owner` and entered through the flow node `entry`.
+    static func region(_ kind: FlowRegionKind, owner: String, entry: String, nodes: [String]) -> FlowRegion {
+        FlowRegion(
+            id: StableID(rawValue: "region:\(owner)"),
+            kind: kind,
+            ownerSyntaxID: syntaxID(owner),
+            entryID: flowID(entry),
+            nodeIDs: nodes.map(flowID)
         )
     }
 

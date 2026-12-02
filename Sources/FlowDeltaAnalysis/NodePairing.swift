@@ -4,11 +4,19 @@ import Foundation
 /// The one-to-one node pairs the pairing ladder in `MatchedFlowDeltaBuilder.nodePairs` has made so far, and how
 /// confident each is. Nodes are addressed by their index in their graph's `nodes`, which the graph sorts by source
 /// order and then ID, so index order is a total order that no hashing affects.
+///
+/// A node that repeats an earlier node's ID, which only a malformed or hand-edited report can hold, is taken from
+/// the start and never pairs, so the pairs stay one-to-one by ID as well as by node.
 struct NodePairing {
     let old: ControlFlowGraph
     let new: ControlFlowGraph
     let oldIndexByID: [StableID: Int]
     let newIndexByID: [StableID: Int]
+    /// The nodes each node's incoming edges come from, by node index.
+    let oldPredecessors: [[Int]]
+    let newPredecessors: [[Int]]
+    private let oldRepeats: Set<Int>
+    private let newRepeats: Set<Int>
     private(set) var newByOld: [Int: Int] = [:]
     private(set) var oldByNew: [Int: Int] = [:]
     private var confidenceByOld: [Int: MatchConfidence] = [:]
@@ -16,8 +24,10 @@ struct NodePairing {
     init(old: ControlFlowGraph, new: ControlFlowGraph) {
         self.old = old
         self.new = new
-        oldIndexByID = Self.indexByID(old)
-        newIndexByID = Self.indexByID(new)
+        (oldIndexByID, oldRepeats) = Self.index(old)
+        (newIndexByID, newRepeats) = Self.index(new)
+        oldPredecessors = Self.predecessors(in: old, indexByID: oldIndexByID)
+        newPredecessors = Self.predecessors(in: new, indexByID: newIndexByID)
     }
 
     /// Whether a builder could have made the two nodes from the same statement: they are of the same kind, and
@@ -26,27 +36,29 @@ struct NodePairing {
         old.kind == new.kind && old.synthesis?.role == new.synthesis?.role
     }
 
-    func isPaired(old index: Int) -> Bool {
-        newByOld[index] != nil
+    /// Whether the old node is paired or repeats an earlier ID, so that no step may pair it.
+    func isTaken(old index: Int) -> Bool {
+        newByOld[index] != nil || oldRepeats.contains(index)
     }
 
-    func isPaired(new index: Int) -> Bool {
-        oldByNew[index] != nil
+    /// Whether the new node is paired or repeats an earlier ID, so that no step may pair it.
+    func isTaken(new index: Int) -> Bool {
+        oldByNew[index] != nil || newRepeats.contains(index)
     }
 
     func confidence(ofOld index: Int) -> MatchConfidence? {
         confidenceByOld[index]
     }
 
-    /// Pairs two nodes by index unless either is already paired.
+    /// Pairs two nodes by index unless either is taken.
     mutating func install(old oldIndex: Int, new newIndex: Int, confidence: MatchConfidence) {
-        guard newByOld[oldIndex] == nil, oldByNew[newIndex] == nil else { return }
+        guard !isTaken(old: oldIndex), !isTaken(new: newIndex) else { return }
         newByOld[oldIndex] = newIndex
         oldByNew[newIndex] = oldIndex
         confidenceByOld[oldIndex] = confidence
     }
 
-    /// Pairs two nodes by ID unless either is missing or already paired.
+    /// Pairs the first nodes with the two IDs unless either is missing or taken.
     mutating func install(old oldID: StableID, new newID: StableID, confidence: MatchConfidence) {
         guard let oldIndex = oldIndexByID[oldID], let newIndex = newIndexByID[newID] else { return }
         install(old: oldIndex, new: newIndex, confidence: confidence)
@@ -60,148 +72,65 @@ struct NodePairing {
         }
     }
 
-    private static func indexByID(_ graph: ControlFlowGraph) -> [StableID: Int] {
-        var result: [StableID: Int] = [:]
-        for (index, node) in graph.nodes.enumerated() where result[node.id] == nil {
-            result[node.id] = index
-        }
-        return result
-    }
-}
-
-/// The flow nodes each syntax node of one side belongs to, for projecting syntax mappings onto flow nodes.
-///
-/// A flow node is rooted at its `syntaxIDs`. A syntax node belongs to the flow nodes rooted at it or, failing that,
-/// at its nearest ancestor that roots any, so the header of a decision node counts with everything below it, and a
-/// node that still spans its whole compound statement does not claim the statements lowered from its body.
-struct SyntaxOwnership {
-    /// Indices into the graph's nodes, ascending, by syntax ID.
-    let owners: [StableID: [Int]]
-    /// The syntax IDs some flow node is rooted at.
-    let roots: Set<StableID>
-    /// The owned syntax nodes that are named leaves, such as identifiers and literals, as opposed to keywords and
-    /// punctuation.
-    let namedLeaves: Set<StableID>
-    /// The parent of each syntax node in the entity's body.
-    let parents: [StableID: StableID]
-    /// The number of syntax nodes each flow node owns, by node index.
-    let sizes: [Int]
-
-    init(graph: ControlFlowGraph, body: SyntaxNode?) {
-        var roots: [StableID: [Int]] = [:]
+    /// The first index of each ID, and the indices of nodes that repeat an earlier ID.
+    private static func index(_ graph: ControlFlowGraph) -> (byID: [StableID: Int], repeats: Set<Int>) {
+        var byID: [StableID: Int] = [:]
+        var repeats: Set<Int> = []
         for (index, node) in graph.nodes.enumerated() {
-            for id in node.syntaxIDs where roots[id]?.last != index {
-                roots[id, default: []].append(index)
+            if byID[node.id] == nil {
+                byID[node.id] = index
+            } else {
+                repeats.insert(index)
             }
         }
-        var owners: [StableID: [Int]] = [:]
-        var namedLeaves: Set<StableID> = []
-        var parents: [StableID: StableID] = [:]
-        var sizes = Array(repeating: 0, count: graph.nodes.count)
-        var pending: [(syntax: SyntaxNode, inherited: [Int])] = body.map { [($0, [])] } ?? []
-        while let (syntax, inherited) = pending.popLast() {
-            let own = roots[syntax.id] ?? inherited
-            if !own.isEmpty {
-                owners[syntax.id] = own
-                for index in own {
-                    sizes[index] += 1
-                }
-                if syntax.isNamed, syntax.children.isEmpty {
-                    namedLeaves.insert(syntax.id)
-                }
-            }
-            for child in syntax.children {
-                parents[child.id] = syntax.id
-                pending.append((child, own))
-            }
+        return (byID, repeats)
+    }
+
+    private static func predecessors(in graph: ControlFlowGraph, indexByID: [StableID: Int]) -> [[Int]] {
+        var result = Array(repeating: Set<Int>(), count: graph.nodes.count)
+        for edge in graph.edges {
+            guard let source = indexByID[edge.source], let target = indexByID[edge.target] else { continue }
+            result[target].insert(source)
         }
-        // A root outside the body, as in a graph built without one, still belongs to its own nodes.
-        for (id, indices) in roots where owners[id] == nil {
-            owners[id] = indices
-            for index in indices {
-                sizes[index] += 1
-            }
-        }
-        self.owners = owners
-        self.parents = parents
-        self.namedLeaves = namedLeaves
-        self.roots = Set(roots.keys)
-        self.sizes = sizes
+        return result.map { $0.sorted() }
     }
 }
 
-/// Which old and new nodes a syntax mapping links, by node index, with how much syntax each linked pair shares.
+/// The nodes of one graph grouped by their syntax roots, kind and synthesized role.
 ///
-/// A mapping between the two nodes' own roots is a root link, and always links them. Without one, the mapped syntax
-/// must make up at least half of the two nodes' syntax together (a Dice coefficient of 0.5, GumTree's own bar for
-/// matching containers) and include a named leaf, such as an identifier or literal. That pairs a condition with the
-/// same condition without its parentheses, or a call with the same call wrapped in a closure, but not two statements
-/// that share one argument, or keywords such as `try` alone.
-struct SyntaxProjection {
-    struct Link: Hashable, Comparable {
-        let old: Int
-        let new: Int
-
-        static func < (lhs: Link, rhs: Link) -> Bool {
-            (lhs.old, lhs.new) < (rhs.old, rhs.new)
-        }
+/// A builder gives every copy of a `defer` or `finally` body, one per exit, the same roots. Projection links such a
+/// class once instead of linking every pair of copies, and pairs the copies of two linked classes among themselves.
+struct RootClasses {
+    private struct Key: Hashable {
+        let roots: [StableID]
+        let kind: FlowNodeKind
+        let role: String?
     }
 
-    /// The linked pairs, sorted.
-    let links: [Link]
-    /// The number of mapped syntax nodes each linked pair shares.
-    let weights: [Link: Int]
-    /// The number of those mappings that link the pair's roots.
-    let rootLinks: [Link: Int]
-    /// The highest confidence among the mappings that link each pair.
-    let scores: [Link: Double]
-    private let newByOld: [Int: Set<Int>]
-    private let oldByNew: [Int: Set<Int>]
+    /// The members of each class by node index, ascending; classes are numbered by their first member.
+    let members: [[Int]]
+    /// The class of each node index, or nil for a node without syntax roots or one that repeats an earlier ID.
+    let classOf: [Int?]
 
-    init(mappings: [SyntaxMapping], old: SyntaxOwnership, new: SyntaxOwnership) {
-        var weights: [Link: Int] = [:]
-        var rootLinks: [Link: Int] = [:]
-        var namedLeafLinks: Set<Link> = []
-        var scores: [Link: Double] = [:]
-        for mapping in mappings {
-            guard let oldOwners = old.owners[mapping.oldID], let newOwners = new.owners[mapping.newID] else { continue }
-            let linksRoots = old.roots.contains(mapping.oldID) && new.roots.contains(mapping.newID)
-            let linksNamedLeaf = old.namedLeaves.contains(mapping.oldID)
-            for oldIndex in oldOwners {
-                for newIndex in newOwners {
-                    let link = Link(old: oldIndex, new: newIndex)
-                    weights[link, default: 0] += 1
-                    if linksRoots {
-                        rootLinks[link, default: 0] += 1
-                    }
-                    if linksNamedLeaf {
-                        namedLeafLinks.insert(link)
-                    }
-                    scores[link] = max(scores[link] ?? 0, mapping.confidence.score)
-                }
+    init(graph: ControlFlowGraph) {
+        var numbers: [Key: Int] = [:]
+        var members: [[Int]] = []
+        var classOf: [Int?] = Array(repeating: nil, count: graph.nodes.count)
+        var seen: Set<StableID> = []
+        for (index, node) in graph.nodes.enumerated() where seen.insert(node.id).inserted && !node.syntaxIDs.isEmpty {
+            let key = Key(roots: Set(node.syntaxIDs).sorted(), kind: node.kind, role: node.synthesis?.role)
+            let number: Int
+            if let existing = numbers[key] {
+                number = existing
+            } else {
+                number = members.count
+                numbers[key] = number
+                members.append([])
             }
+            members[number].append(index)
+            classOf[index] = number
         }
-        links = weights.filter { link, weight in
-            // 2 × shared ÷ (old size + new size) ≥ 0.5, in integers.
-            rootLinks[link] != nil
-                || (namedLeafLinks.contains(link) && 4 * weight >= old.sizes[link.old] + new.sizes[link.new])
-        }.keys.sorted()
-        var newByOld: [Int: Set<Int>] = [:]
-        var oldByNew: [Int: Set<Int>] = [:]
-        for link in links {
-            newByOld[link.old, default: []].insert(link.new)
-            oldByNew[link.new, default: []].insert(link.old)
-        }
-        self.weights = weights
-        self.rootLinks = rootLinks
-        self.scores = scores
-        self.newByOld = newByOld
-        self.oldByNew = oldByNew
-    }
-
-    /// Whether the old node links to some other new node, or some other old node links to the new node.
-    func contradicts(old oldIndex: Int, new newIndex: Int) -> Bool {
-        newByOld[oldIndex, default: []].contains { $0 != newIndex }
-            || oldByNew[newIndex, default: []].contains { $0 != oldIndex }
+        self.members = members
+        self.classOf = classOf
     }
 }

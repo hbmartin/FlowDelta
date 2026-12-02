@@ -5,13 +5,13 @@ import XCTest
 /// Pins how `MatchedFlowDeltaBuilder` pairs old and new flow nodes and edges, on hand-built graphs whose IDs are
 /// readable names. The path has no language, so pairs compare by label and no statement-reorder evidence applies.
 final class NodePairingTests: XCTestCase {
-    func testEdgePairingIsIndependentOfDictionaryOrder() {
+    func testEdgePairingIsIndependentOfDictionaryOrder() throws {
         var generator = SplitMix64(seed: 0xED6E_5EED)
         var summaries: Set<[String]> = []
         // Each build hashes fresh dictionaries of a different size, holding the edges in a different order.
         for padding in 0 ..< 32 {
             let fixture = PairingFixture.ambiguousEdges(padding: padding % 8, generator: &generator)
-            let delta = fixture.build()
+            let delta = try fixture.build()
             let summary = PairingFixture.edgeSummary(delta).filter { !$0.contains("pad") }
             summaries.insert(summary)
             XCTAssertEqual(summary, [
@@ -28,7 +28,7 @@ final class NodePairingTests: XCTestCase {
 
     /// Two loops keep their headers and bodies while a statement before them is removed, which moves every syntax
     /// and flow ID after it. Their joins share a label, so only their roles and owners can pair them.
-    func testUnchangedLoopJoinsAreRetainedWhenAStatementInsideChanges() {
+    func testUnchangedLoopJoinsAreRetainedWhenAStatementInsideChanges() throws {
         typealias Fixture = PairingFixture
         var fixture = Fixture()
         func loop(_ suffix: String, _ index: Int, order: Int, body: String) -> [FlowNode] {
@@ -75,7 +75,7 @@ final class NodePairingTests: XCTestCase {
         fixture.new.body = Fixture.syntax("body'", [loopSyntax("'", 1), loopSyntax("'", 2)])
         fixture.mappings = ["body", "for1", "for1-head", "body1", "for2", "for2-head", "body2"].map { ($0, $0 + "'") }
 
-        let delta = fixture.build()
+        let delta = try fixture.build()
 
         XCTAssertEqual(Fixture.nodeSummary(delta), [
             "after1→after1' retained",
@@ -97,7 +97,7 @@ final class NodePairingTests: XCTestCase {
         XCTAssertFalse(delta.classifications.contains(.loopChanged))
     }
 
-    func testStructuralNodesPairByRoleAndOwner() {
+    func testStructuralNodesPairByRoleAndOwner() throws {
         typealias Fixture = PairingFixture
         var fixture = Fixture()
         func join(_ name: String, label: String = "after for", order: Int, role: String = "loop-exit", owner: String)
@@ -133,7 +133,7 @@ final class NodePairingTests: XCTestCase {
         ])
         fixture.mappings = [("loopA", "loopB'"), ("loopB", "loopA'"), ("loopC", "loopC'"), ("cond-d", "cond-d'")]
 
-        XCTAssertEqual(Fixture.statementSummary(fixture.build()), [
+        XCTAssertEqual(try Fixture.statementSummary(fixture.build()), [
             "a→b' retained",
             "b→a' retained",
             "c→– removed",
@@ -147,7 +147,7 @@ final class NodePairingTests: XCTestCase {
 
     /// Old A shares three mapped syntax nodes with X and two with Y; old B shares two with X only. Taking the
     /// heaviest link first would leave B unpaired; assignment pairs both, sharing four nodes instead of three.
-    func testAmbiguousProjectionUsesAssignment() {
+    func testAmbiguousProjectionUsesAssignment() throws {
         typealias Fixture = PairingFixture
         var fixture = Fixture()
         fixture.old.nodes = [
@@ -167,7 +167,7 @@ final class NodePairingTests: XCTestCase {
             ("c1", "q1"), ("c2", "p1")
         ]
 
-        let delta = fixture.build()
+        let delta = try fixture.build()
 
         XCTAssertEqual(Fixture.statementSummary(delta), [
             "a→y modified",
@@ -179,7 +179,7 @@ final class NodePairingTests: XCTestCase {
         XCTAssertEqual(confidence, MatchConfidence(tier: .gumTree, score: 1))
     }
 
-    func testIDEqualityYieldsToSyntaxMapping() {
+    func testIDEqualityYieldsToSyntaxMapping() throws {
         typealias Fixture = PairingFixture
         var fixture = Fixture()
         fixture.old.nodes = [
@@ -200,7 +200,7 @@ final class NodePairingTests: XCTestCase {
         ]
         fixture.mappings = [("s1", "t1"), ("u1", "v1"), ("u2", "v2"), ("s3", "v3")]
 
-        XCTAssertEqual(Fixture.statementSummary(fixture.build()), [
+        XCTAssertEqual(try Fixture.statementSummary(fixture.build()), [
             "p→r retained",
             "s→– removed",
             "u→t modified",
@@ -212,7 +212,7 @@ final class NodePairingTests: XCTestCase {
 
     /// A Python condition loses its redundant parentheses: the old root is the parenthesized expression, whose
     /// comparison maps to the new root.
-    func testProjectionCountsSyntaxBelowAHeaderRoot() {
+    func testProjectionCountsSyntaxBelowAHeaderRoot() throws {
         typealias Fixture = PairingFixture
         var fixture = Fixture()
         fixture.old.nodes = [Fixture.node("if", .condition, label: "if (value < low)", order: 0, syntax: ["paren"])]
@@ -229,12 +229,12 @@ final class NodePairingTests: XCTestCase {
         ])
         fixture.mappings = [("body", "body'")] + ["compare", "value", "<", "low"].map { ($0, $0 + "'") }
 
-        XCTAssertTrue(Fixture.nodeSummary(fixture.build()).contains("if→if' modified"))
+        XCTAssertTrue(try Fixture.nodeSummary(fixture.build()).contains("if→if' modified"))
     }
 
     /// A local is inlined into the return: the old declaration shares its whole initializer with the new return,
     /// but the return statements themselves map, and that root link wins.
-    func testRootLinksOutweighSharedDescendants() {
+    func testRootLinksOutweighSharedDescendants() throws {
         typealias Fixture = PairingFixture
         var fixture = Fixture()
         fixture.old.nodes = [
@@ -254,7 +254,7 @@ final class NodePairingTests: XCTestCase {
         ])
         fixture.mappings = ["body", "return", "product", "price", "*", "rate"].map { ($0, $0 + "'") }
 
-        XCTAssertEqual(Fixture.statementSummary(fixture.build()), [
+        XCTAssertEqual(try Fixture.statementSummary(fixture.build()), [
             "declare→– removed",
             "return→return' modified"
         ])
@@ -262,7 +262,7 @@ final class NodePairingTests: XCTestCase {
 
     /// Without a mapping between their roots, statements pair only when their mapped syntax makes up half their
     /// syntax and includes a named leaf: a recovered `try` keyword or one shared argument is not enough.
-    func testWeakDescendantLinksDoNotPairStatements() {
+    func testWeakDescendantLinksDoNotPairStatements() throws {
         typealias Fixture = PairingFixture
         func statement(_ name: String, try tryName: String, identifiers: [String]) -> SyntaxNode {
             Fixture.syntax(
@@ -291,7 +291,7 @@ final class NodePairingTests: XCTestCase {
         fixture.mappings = [("body", "body'")]
             + ["try1", "try-try1", "comparison", "try3", "try-try3", "label"].map { ($0, $0 + "'") }
 
-        XCTAssertEqual(Fixture.statementSummary(fixture.build()), [
+        XCTAssertEqual(try Fixture.statementSummary(fixture.build()), [
             "detach→– removed",
             "report→– removed",
             "store→save modified",
@@ -300,7 +300,7 @@ final class NodePairingTests: XCTestCase {
         ])
     }
 
-    func testLabelFallbackNeedsOneCandidateOnEachSide() {
+    func testLabelFallbackNeedsOneCandidateOnEachSide() throws {
         typealias Fixture = PairingFixture
         var fixture = Fixture()
         fixture.old.nodes = [
@@ -315,7 +315,7 @@ final class NodePairingTests: XCTestCase {
             Fixture.node("cond'", label: "ready", order: 2)
         ]
 
-        XCTAssertEqual(Fixture.statementSummary(fixture.build()), [
+        XCTAssertEqual(try Fixture.statementSummary(fixture.build()), [
             "cond→– removed",
             "log→log' retained",
             "retry1→– removed",

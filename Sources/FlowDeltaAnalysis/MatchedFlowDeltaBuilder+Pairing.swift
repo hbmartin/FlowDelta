@@ -9,12 +9,14 @@ extension MatchedFlowDeltaBuilder {
     /// 1. The entry, exit and error exit pair with their counterparts.
     /// 2. Statements that a rearranged statement list proves moved pair (`reorderedStatementPairs`).
     /// 3. Nodes that the GumTree syntax mapping links pair, counting every syntax node below each node's roots, such
-    ///    as a header's subexpressions (`SyntaxOwnership`, `SyntaxProjection`). Competing candidates resolve by
-    ///    optimal assignment: first on mappings between the nodes' own roots, then on the amount of mapped syntax.
-    /// 4. Nodes with equal IDs pair, unless the syntax mapping links either to another node (or, for synthesized
-    ///    nodes, maps either owner to another statement).
+    ///    as a header's subexpressions (`SyntaxOwnership`, `SyntaxProjection`). Nodes sharing their roots, kind and
+    ///    role, such as the copies of a `defer` body, link as one class. Competing classes resolve by optimal
+    ///    assignment: first on mappings between the classes' own roots, then on the amount of mapped syntax; the
+    ///    nodes of two paired classes pair by ID, then through paired predecessors, then in source order.
+    /// 4. Nodes with equal IDs pair, unless a link step 3 could act on joins either to another node (or, for
+    ///    synthesized nodes, the mapping maps either owner to another statement).
     /// 5. Synthesized (structural) nodes pair when their roles are equal and their owning statements map, or else
-    ///    when the owners' header nodes paired.
+    ///    when the owners' own header nodes paired and the mapping maps neither owner elsewhere.
     /// 6. Statement nodes pair by label when each is the only unpaired node of its kind and label on its side.
     ///
     /// The result depends only on the graphs, the entity bodies and the mapping, never on hashing order.
@@ -39,8 +41,8 @@ extension MatchedFlowDeltaBuilder {
         let oldOwnership = SyntaxOwnership(graph: oldGraph, body: change.old?.body)
         let newOwnership = SyntaxOwnership(graph: newGraph, body: change.new?.body)
         let projection = SyntaxProjection(mappings: mappings, old: oldOwnership, new: newOwnership)
-        pairing.pairBySyntaxProjection(projection)
-        pairing.pairByEqualIDs(projection, syntaxMap: syntaxMap)
+        let candidates = pairing.pairBySyntaxProjection(projection)
+        pairing.pairByEqualIDs(candidates, syntaxMap: syntaxMap)
         pairing.pairStructuralNodes(syntaxMap: syntaxMap, oldOwnership: oldOwnership, newOwnership: newOwnership)
         pairing.pairByUniqueLabels()
         return pairing.pairs
