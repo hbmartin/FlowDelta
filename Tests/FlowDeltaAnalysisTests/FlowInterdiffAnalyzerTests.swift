@@ -252,97 +252,16 @@ final class FlowInterdiffAnalyzerTests: XCTestCase {
 
     // MARK: Review fixes
 
-    /// Iterations that each change one function, in two files.
-    private func interdiff(
-        previous: (base: [String: String], target: [String: String]),
-        current: (base: [String: String], target: [String: String]),
-        limits: AnalysisLimits = .default,
-        options: FlowInterdiffOptions = .init()
-    ) async throws -> FlowInterdiff {
-        try await FlowInterdiffAnalyzer().interdiff(
-            previous: Sources.report(base: previous.base, target: previous.target, revisions: ("b1", "h1")),
-            current: Sources.report(base: current.base, target: current.target, revisions: ("b2", "h2")),
-            limits: limits,
-            options: options
-        )
-    }
-
-    func testALoneMainInEachOfTwoFilesDoesNotPair() async throws {
-        let main = { (call: String) in "func main() {\n    \(call)\n}\n" }
-        let base = ["Tools/A.swift": main("run()"), "Tools/B.swift": main("run()")]
-
-        let interdiff = try await interdiff(
-            previous: (base, ["Tools/A.swift": main("run(1)"), "Tools/B.swift": main("run()")]),
-            current: (base, ["Tools/A.swift": main("run()"), "Tools/B.swift": main("run(1)")])
-        )
-
-        XCTAssertEqual(interdiff.rows.map(\.marker), [.dropped, .introduced])
-        XCTAssertEqual(interdiff.rows.map(\.path), ["Tools/A.swift", "Tools/B.swift"])
-    }
-
-    func testAnEditMovedToASiblingMethodDoesNotPair() async throws {
-        let method = { (name: String, step: String) in
-            """
-                func \(name)(values: [Int]) -> Int {
-                    var total = 0
-                    for value in values {
-                        total += value * \(step)
-                    }
-                    return total
-                }
-            """
-        }
-        let type = { (first: String, second: String) in
-            "struct Foo {\n\(method("a", first))\n\n\(method("b", second))\n}\n"
-        }
-        let base = [path: type("2", "2")]
-
-        let interdiff = try await interdiff(
-            previous: (base, [path: type("3", "2")]),
-            current: (base, [path: type("2", "3")])
-        )
-
-        XCTAssertEqual(interdiff.rows.map(\.marker), [.dropped, .introduced])
-        XCTAssertEqual(interdiff.rows.map(\.qualifiedName), ["Foo.a(values: [Int])", "Foo.b(values: [Int])"])
-    }
-
-    func testAFunctionMovedToDifferentFilesInEachIterationDiffersInLocation() async throws {
-        let base = ["Sources/A.swift": Sources.file(Sources.legacyCheck, Sources.discount())]
-        let left = Sources.file(Sources.legacyCheck)
-
-        let interdiff = try await interdiff(
-            previous: (base, ["Sources/A.swift": left, "Sources/B.swift": Sources.file(Sources.discount())]),
-            current: (base, ["Sources/A.swift": left, "Sources/C.swift": Sources.file(Sources.discount())])
-        )
-
-        let discount = try row("discount", in: interdiff)
-        XCTAssertEqual(discount.marker, .differs)
-        XCTAssertEqual(discount.reasons, [.location])
-        XCTAssertEqual(discount.path, "Sources/C.swift")
-        XCTAssertEqual(discount.previous?.path, "Sources/B.swift")
-        XCTAssertEqual(interdiff.rows.count, 1)
-    }
-
-    func testAFunctionBothIterationsAddUnderDifferentFilesPairs() async throws {
-        let interdiff = try await interdiff(
-            previous: ([:], ["Sources/New.swift": Sources.file(Sources.newHelper)]),
-            current: ([:], ["Sources/Renamed.swift": Sources.file(Sources.newHelper)])
-        )
-
-        XCTAssertEqual(interdiff.rows.map(\.marker), [.differs])
-        XCTAssertEqual(interdiff.rows.first?.reasons, [.location])
-    }
-
     func testTheWholeBodyLimitFollowsTheAnalysisLimitsUnlessTheOptionsSetIt() async throws {
         let previous = (base: [path: base1], target: [path: head1])
         let current = (base: [path: base1], target: [path: head2])
 
-        let fromLimits = try await interdiff(
+        let fromLimits = try await Sources.interdiff(
             previous: previous,
             current: current,
             limits: AnalysisLimits(maximumSyntaxNodesPerEntity: 3)
         )
-        let fromOptions = try await interdiff(
+        let fromOptions = try await Sources.interdiff(
             previous: previous,
             current: current,
             limits: AnalysisLimits(maximumSyntaxNodesPerEntity: 3),

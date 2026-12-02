@@ -70,6 +70,15 @@ enum InterdiffSources {
         revisions: (base: String, target: String),
         limits: AnalysisLimits = .default
     ) throws -> RevisionFlowDeltaReport {
+        try FlowDeltaAnalyzer().analyze(comparison(base: base, target: target, revisions: revisions), limits: limits)
+    }
+
+    /// Compares every path in `base` and `target` whose text differs, without renames.
+    static func comparison(
+        base: [String: String],
+        target: [String: String],
+        revisions: (base: String, target: String)
+    ) -> RevisionComparison {
         let paths = Set(base.keys).union(target.keys).sorted()
         let files = paths.compactMap { path -> FileComparison? in
             guard base[path] != target[path] else { return nil }
@@ -78,12 +87,31 @@ enum InterdiffSources {
                 new: target[path].map { snapshot(path, revision: revisions.target, text: $0) }
             )
         }
-        let comparison = RevisionComparison(
+        return RevisionComparison(
             base: RevisionIdentity(revisions.base),
             target: RevisionIdentity(revisions.target),
             files: files
         )
-        return try FlowDeltaAnalyzer().analyze(comparison, limits: limits)
+    }
+
+    /// Compares iterations `b1..h1` and `b2..h2` of the given files, with the upstream change from `b1` to `b2` when
+    /// `withUpstream` is true.
+    static func interdiff(
+        previous: (base: [String: String], target: [String: String]),
+        current: (base: [String: String], target: [String: String]),
+        withUpstream: Bool = false,
+        limits: AnalysisLimits = .default,
+        options: FlowInterdiffOptions = .init()
+    ) async throws -> FlowInterdiff {
+        try await FlowInterdiffAnalyzer().interdiff(
+            previous: report(base: previous.base, target: previous.target, revisions: ("b1", "h1")),
+            current: report(base: current.base, target: current.target, revisions: ("b2", "h2")),
+            upstream: withUpstream
+                ? comparison(base: previous.base, target: current.base, revisions: ("b1", "b2"))
+                : nil,
+            limits: limits,
+            options: options
+        )
     }
 
     static func snapshot(_ path: String, revision: String, text: String) -> SourceSnapshot {
@@ -131,14 +159,15 @@ final class InterdiffGitRepository: @unchecked Sendable {
         try git("rev-parse", "--verify", revision).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// The comparison of two commits: every changed file's text on each side.
+    /// The comparison of two commits: every changed file's text on each side, a renamed file as a removal and an
+    /// addition.
     func comparison(_ spec: RevisionSpec) throws -> RevisionComparison {
         guard case let .commit(baseName) = spec.base, case let .commit(targetName) = spec.target else {
             throw NSError(domain: "InterdiffGitRepository", code: 1)
         }
         let base = try objectID(baseName)
         let target = try objectID(targetName)
-        let paths = try git("diff", "--name-only", base, target).split(separator: "\n").map(String.init)
+        let paths = try git("diff", "--name-only", "--no-renames", base, target).split(separator: "\n").map(String.init)
         let files = paths.map { path in
             FileComparison(
                 old: (try? git("show", "\(base):\(path)")).map {

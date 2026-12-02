@@ -7,9 +7,10 @@ import Foundation
 ///
 /// 1. **Pairing.** Every changed callable of each report is a candidate, with its function delta when the report
 ///    has one. Candidates pair only when their identity says they are one function: the same base entity (by ID,
-///    then by kind, path and qualified name), then the same target declaration (kind, path and qualified name).
-///    Functions both iterations add, without a base, may pair across files when `EntityMatcher` over every callable
-///    of both iterations' changed files matches them under the same kind and qualified name. A previous candidate
+///    then by kind, path and qualified name); after a rebase, bases that `EntityMatcher` matches across the upstream
+///    change, such as a function in a file renamed upstream; then the same target declaration (kind, path and
+///    qualified name). Functions both iterations add, without a base, also pair when `EntityMatcher` over every
+///    callable of both iterations' changed files matches them by exact name or by signature. A previous candidate
 ///    left over is `<` (dropped); a new one is `>` (introduced).
 /// 2. **Targets.** A pair's targets are compared node by node: GumTree maps head1's body to head2's, and
 ///    `MatchedFlowDeltaBuilder` builds the iteration delta from the flow graphs the reports embed. Targets with the
@@ -30,26 +31,58 @@ public struct FlowInterdiffAnalyzer: Sendable {
 
     /// Compares two saved or analyzed reports without running Git, up to `maximumConcurrency` pairs at once.
     ///
+    /// `upstream` is the comparison from the previous report's base to the new one's, the change a rebase brought in.
+    /// It pairs a function whose base it renamed, moved to another file or gave another signature. Without it, only
+    /// such changes inside files whose base both reports have are followed.
+    ///
     /// The whole-body limit is `options.maximumSyntaxNodesPerEntity`, or `limits.maximumSyntaxNodesPerEntity` when
     /// the options leave it nil. Throws only `CancellationError`, when the calling task is cancelled.
     public func interdiff(
         previous: RevisionFlowDeltaReport,
         current: RevisionFlowDeltaReport,
+        upstream: RevisionComparison? = nil,
         limits: AnalysisLimits = .default,
         options: FlowInterdiffOptions = .init(),
         maximumConcurrency: Int = ProcessInfo.processInfo.activeProcessorCount
     ) async throws -> FlowInterdiff {
+        try await interdiff(
+            previous: previous,
+            current: current,
+            limits: limits,
+            options: options,
+            maximumConcurrency: maximumConcurrency
+        ) { upstream }
+    }
+
+    /// Compares two reports, calling `loadUpstream` for the upstream change at most once, and only when the bases
+    /// differ and both sides have a function with a base left unpaired.
+    private func interdiff(
+        previous: RevisionFlowDeltaReport,
+        current: RevisionFlowDeltaReport,
+        limits: AnalysisLimits,
+        options: FlowInterdiffOptions,
+        maximumConcurrency: Int,
+        loadUpstream: () async throws -> RevisionComparison?
+    ) async throws -> FlowInterdiff {
         try Task.checkCancellation()
         let previousSources = Self.sources(of: previous)
         let currentSources = Self.sources(of: current)
-        let pairing = pair(
+        let pairing = try await pair(
             previousSources,
             currentSources,
             callables: (
                 Self.callables(of: previous, sources: previousSources),
                 Self.callables(of: current, sources: currentSources)
             )
-        )
+        ) {
+            guard previous.base != current.base else { return nil }
+            return try await Self.baseCallables(
+                previous: (previous, previousSources),
+                current: (current, currentSources),
+                upstream: loadUpstream(),
+                limits: limits
+            )
+        }
         var rows = pairing.dropped.map { FlowInterdiffRow.unpaired(previousSources[$0], from: .previous) }
         rows += pairing.introduced.map { FlowInterdiffRow.unpaired(currentSources[$0], from: .current) }
         let compared = try await compareConcurrently(
@@ -71,7 +104,9 @@ public struct FlowInterdiffAnalyzer: Sendable {
         )
     }
 
-    /// Loads and analyzes both iterations' comparisons, previous first, then compares their reports.
+    /// Loads and analyzes both iterations' comparisons, previous first, then compares their reports. When their
+    /// bases are two different commits and a function with a base is left unpaired on both sides, it also loads the
+    /// comparison of the two bases, the upstream change, to pair functions whose base it renamed or moved.
     ///
     /// `loadComparison` loads the comparison a spec names, so any revision source works. With FlowDeltaGit:
     ///
@@ -103,13 +138,18 @@ public struct FlowInterdiffAnalyzer: Sendable {
                 maximumConcurrency: maximumConcurrency
             ))
         }
+        let bases = (previous: reports[0].base, current: reports[1].base)
         return try await interdiff(
             previous: reports[0],
             current: reports[1],
             limits: limits,
             options: options,
             maximumConcurrency: maximumConcurrency
-        )
+        ) {
+            let commits = [bases.previous, bases.current].allSatisfy { ![.index, .workingTree].contains($0) }
+            guard commits, bases.previous != bases.current else { return nil }
+            return try await loadComparison(.commits(bases.previous.value, bases.current.value))
+        }
     }
 
     /// Every changed callable of `report` with its function delta, in file order, then any function delta whose
