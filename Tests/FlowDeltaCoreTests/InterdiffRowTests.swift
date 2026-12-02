@@ -297,30 +297,34 @@ final class InterdiffRowTests: XCTestCase {
 
     // MARK: Review fixes
 
-    func testARewriteBetweenIterationsDiffersAndIsNeverRebasedWhenTheAuthorMadeIt() throws {
+    /// FlowNoiseClassifier does not report rewrites yet, so no analysis produces this delta end to end.
+    func testAnEquivalentRewriteByOneAuthorDiffersAndIsNeverABaseCandidate() throws {
+        let base = Fixture.node("b.x", label: "x = x + 1", line: 1)
+        let kept = Fixture.node("h1.x", label: "x = x + 1", line: 1)
         let rewritten = Fixture.node("h2.x", label: "x += 1", line: 1)
-        let (previous, current) = sources(
-            previous: [Fixture.delta(b1x, h1x, .retained)],
-            current: [Fixture.delta(b2x, rewritten, .modified, noise: .rewrite)]
+        let previous = Fixture.source(Fixture.modified(base1, head1), nodes: [Fixture.delta(base, kept, .retained)])
+        let current = Fixture.source(
+            Fixture.modified(base1, head2),
+            nodes: [Fixture.delta(base, rewritten, .modified, noise: .rewrite)]
         )
         let iteration = Fixture.function(
             Fixture.modified(head1, head2),
-            nodes: [Fixture.delta(h1x, rewritten, .modified, noise: .rewrite)]
+            nodes: [Fixture.delta(kept, rewritten, .modified, noise: .rewrite)]
         )
-        let base = Fixture.function(Fixture.modified(base1, base2), nodes: [Fixture.delta(b1x, b2x, .modified)])
 
         let row = FlowInterdiffRow.paired(
             previous: previous,
             current: current,
             heads: .flow(iteration),
-            base: base,
-            baseMoved: true,
+            base: nil,
+            baseMoved: false,
             maximumNodes: 50
         )
 
         XCTAssertEqual(row.marker, .differs)
-        XCTAssertEqual(row.reasons, [.statements, .baseMoved])
+        XCTAssertEqual(row.reasons, [.statements])
         let node = try XCTUnwrap(row.nodes.first)
+        XCTAssertEqual(node.previousLabel, "x = x + 1")
         XCTAssertEqual(node.currentLabel, "x += 1")
         XCTAssertFalse(node.rebased)
         XCTAssertFalse(FlowInterdiffRow.hasRebaseCandidates(iteration, previous: previous, current: current))
@@ -390,11 +394,11 @@ final class InterdiffRowTests: XCTestCase {
         XCTAssertEqual(row.previous?.path, "Sources/Cart.swift")
     }
 
+    /// Upstream renamed Cart.swift to Basket.swift; the new iteration, rebased onto it, removes the function.
     func testARowNamesTheNewBaseWhenTheNewIterationRemovesTheFunction() {
-        let renamedHead = Fixture.entity("total", revision: "head1", path: "Sources/Old.swift")
-        let newBase = Fixture.entity("grandTotal", revision: "base2", path: "Sources/New.swift")
-        let previous = Fixture.source(Fixture.modified(base1, renamedHead))
-        let current = Fixture.source(Fixture.modified(newBase, nil))
+        let renamedBase = Fixture.entity("total", revision: "base2", path: "Sources/Basket.swift")
+        let previous = Fixture.source(Fixture.modified(base1, head1))
+        let current = Fixture.source(Fixture.modified(renamedBase, nil))
 
         let row = FlowInterdiffRow.paired(
             previous: previous,
@@ -405,8 +409,10 @@ final class InterdiffRowTests: XCTestCase {
             maximumNodes: 50
         )
 
-        XCTAssertEqual(row.path, "Sources/New.swift")
-        XCTAssertEqual(row.qualifiedName, "grandTotal()")
+        XCTAssertEqual(row.marker, .differs)
+        XCTAssertEqual(row.path, "Sources/Basket.swift")
+        XCTAssertEqual(row.previous?.path, "Sources/Cart.swift")
+        XCTAssertEqual(row.qualifiedName, "total()")
     }
 
     func testTheRebasedCountCoversStatementsTheRowDoesNotList() {

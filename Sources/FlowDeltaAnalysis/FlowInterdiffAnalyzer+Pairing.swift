@@ -15,6 +15,18 @@ extension FlowInterdiffAnalyzer {
             dropped.removeAll(where: pairedPrevious.contains)
             introduced.removeAll(where: pairedCurrent.contains)
         }
+
+        /// Whether both sides still have an unpaired candidate with a base, which matching the bases could pair.
+        func hasUnpairedBases(_ previous: [FlowInterdiffSource], _ current: [FlowInterdiffSource]) -> Bool {
+            dropped.contains { previous[$0].change.old != nil } && introduced.contains { current[$0].change.old != nil }
+        }
+    }
+
+    /// The callables of each iteration's base that `EntityMatcher` matches to follow a function the upstream change,
+    /// from the previous base to the new one, renamed or moved.
+    struct BaseCallables {
+        let previous: [SourceEntity]
+        let current: [SourceEntity]
     }
 
     /// A declaration's place: its kind, file and qualified name.
@@ -30,20 +42,30 @@ extension FlowInterdiffAnalyzer {
         }
     }
 
-    /// Pairs candidates that are one function: the same base entity by ID, then by declaration, then the same
-    /// target declaration, then functions both iterations add that `EntityMatcher` matches over `callables`, every
-    /// callable of each iteration's targets, under the same kind and qualified name.
+    /// Pairs candidates that are one function, in this order:
     ///
-    /// No other match pairs: a function with a different name or file pairs only through its base. Candidates with
-    /// the same key pair in source order.
+    /// 1. the same base entity, by ID and then by kind, path and qualified name;
+    /// 2. bases that `EntityMatcher` matches across `bases`, the callables the upstream change touches, so a function
+    ///    whose base was renamed, moved or given another signature upstream still pairs. `bases` is called only when
+    ///    both sides have an unpaired candidate with a base, and returns nil when the iterations share a base;
+    /// 3. the same target declaration: kind, path and qualified name;
+    /// 4. functions both iterations add that `EntityMatcher`, over `callables`, every callable of each iteration's
+    ///    targets, matches by exact name or by signature (the same kind, file, container and name).
+    ///
+    /// No other match pairs: two functions whose names or files differ pair only through their bases or as one
+    /// declaration whose parameters changed in place. Candidates with the same key pair in source order.
     func pair(
         _ previous: [FlowInterdiffSource],
         _ current: [FlowInterdiffSource],
-        callables: (previous: [SourceEntity], current: [SourceEntity])
-    ) -> Pairing {
+        callables: (previous: [SourceEntity], current: [SourceEntity]),
+        bases: () async throws -> BaseCallables?
+    ) async throws -> Pairing {
         var pairing = Pairing(dropped: Array(previous.indices), introduced: Array(current.indices))
         pairing.record(Self.matchByKey(previous, current, pairing: pairing, side: \.old) { $0.id })
         pairing.record(Self.matchByKey(previous, current, pairing: pairing, side: \.old, key: DeclarationKey.init))
+        if pairing.hasUnpairedBases(previous, current), let bases = try await bases() {
+            pairing.record(matchMovedBases(previous, current, pairing: pairing, bases: bases))
+        }
         pairing.record(Self.matchByKey(previous, current, pairing: pairing, side: \.new, key: DeclarationKey.init))
         pairing.record(matchAdditions(previous, current, pairing: pairing, callables: callables))
         pairing.pairs.sort { ($0.previous, $0.current) < ($1.previous, $1.current) }
@@ -86,35 +108,59 @@ extension FlowInterdiffAnalyzer {
         }
     }
 
+    /// The unpaired candidates whose bases `EntityMatcher` matches across the upstream change.
+    private func matchMovedBases(
+        _ previous: [FlowInterdiffSource],
+        _ current: [FlowInterdiffSource],
+        pairing: Pairing,
+        bases: BaseCallables
+    ) -> [(previous: Int, current: Int)] {
+        let previousByBase = Self.byEntity(pairing.dropped, of: previous, side: \.old)
+        let currentByBase = Self.byEntity(pairing.introduced, of: current, side: \.old)
+        guard !previousByBase.isEmpty, !currentByBase.isEmpty else { return [] }
+        return entityMatcher.triage(old: bases.previous, new: bases.current).matches.compactMap { match in
+            guard let old = previousByBase[match.old.id], let new = currentByBase[match.new.id] else { return nil }
+            return (old, new)
+        }
+    }
+
     /// Functions both iterations add, without a base, that `EntityMatcher` matches over every callable of both
-    /// iterations' targets under the same kind and qualified name, such as a new function whose file was renamed
-    /// between iterations.
+    /// iterations' targets by exact name, such as a new function whose file was renamed between iterations, or by
+    /// signature, such as a new function that gained a parameter or whose parameters a formatter rewrapped. A
+    /// structural or fuzzy match never pairs, because unrelated functions in other files can share a body.
     private func matchAdditions(
         _ previous: [FlowInterdiffSource],
         _ current: [FlowInterdiffSource],
         pairing: Pairing,
         callables: (previous: [SourceEntity], current: [SourceEntity])
     ) -> [(previous: Int, current: Int)] {
-        let previousAdded = Self.additions(pairing.dropped, of: previous)
-        let currentAdded = Self.additions(pairing.introduced, of: current)
+        let additions = { (indices: [Int], sources: [FlowInterdiffSource]) in
+            Self.byEntity(indices.filter { sources[$0].change.old == nil }, of: sources, side: \.new)
+        }
+        let previousAdded = additions(pairing.dropped, previous)
+        let currentAdded = additions(pairing.introduced, current)
         guard !previousAdded.isEmpty, !currentAdded.isEmpty else { return [] }
         let triage = entityMatcher.triage(old: callables.previous, new: callables.current)
         return triage.matches.compactMap { match in
-            guard match.old.kind == match.new.kind, match.old.qualifiedName == match.new.qualifiedName,
+            guard match.confidence.tier == .exactName || match.confidence.tier == .signature,
                   let old = previousAdded[match.old.id], let new = currentAdded[match.new.id]
             else { return nil }
             return (old, new)
         }
     }
 
-    /// The candidates at `indices` that add a function, by their target's ID.
-    private static func additions(_ indices: [Int], of sources: [FlowInterdiffSource]) -> [StableID: Int] {
-        var additions: [StableID: Int] = [:]
-        for index in indices where sources[index].change.old == nil {
-            if let target = sources[index].change.new, additions[target.id] == nil {
-                additions[target.id] = index
+    /// The candidates at `indices` by the ID of their `side` entity, the first in source order for a repeated ID.
+    private static func byEntity(
+        _ indices: [Int],
+        of sources: [FlowInterdiffSource],
+        side: KeyPath<EntityChange, SourceEntity?>
+    ) -> [StableID: Int] {
+        var result: [StableID: Int] = [:]
+        for index in indices {
+            if let entity = sources[index].change[keyPath: side], result[entity.id] == nil {
+                result[entity.id] = index
             }
         }
-        return additions
+        return result
     }
 }
