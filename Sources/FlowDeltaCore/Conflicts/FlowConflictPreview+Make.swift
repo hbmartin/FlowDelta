@@ -26,7 +26,8 @@ public extension FlowConflictPreview {
         )
         finder.findAll()
         let ranked = finder.findings()
-        let kept = Array(ranked.prefix(options.maxFindings))
+        // The options' setters do not clamp, so a mutated limit can be negative.
+        let kept = Array(ranked.prefix(max(0, options.maxFindings)))
         return FlowConflictPreview(
             base: left.base,
             left: left.target,

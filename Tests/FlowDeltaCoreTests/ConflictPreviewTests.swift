@@ -54,6 +54,50 @@ final class ConflictPreviewTests: XCTestCase {
         XCTAssertEqual(capped.omittedCount, 2)
     }
 
+    func testDecodedOptionsAreClampedLikeConstructedOnes() throws {
+        let decoded = try JSONDecoder().decode(
+            FlowConflictOptions.self,
+            from: Data(#"{"maxFindings": -3, "maxDataHops": 0}"#.utf8)
+        )
+        XCTAssertEqual(decoded, FlowConflictOptions(maxFindings: 0, maxDataHops: 1))
+        XCTAssertEqual(
+            try JSONDecoder().decode(FlowConflictOptions.self, from: Data("{}".utf8)),
+            FlowConflictOptions(),
+            "Missing limits take their defaults."
+        )
+
+        let edits = overlappingEdits
+        let preview = try FlowConflictPreview.make(left: edits.left, right: edits.right, options: decoded)
+        XCTAssertEqual(preview.findings, [])
+        XCTAssertEqual(preview.omittedCount, 3, "One def-use hop leaves out the two-hop data confluence.")
+
+        var mutated = FlowConflictOptions()
+        mutated.maxFindings = -1
+        let mutatedPreview = try FlowConflictPreview.make(left: edits.left, right: edits.right, options: mutated)
+        XCTAssertEqual(mutatedPreview.findings, [], "A limit set after construction is clamped where it is used.")
+    }
+
+    func testRankingIsAStrictOrderWhenOneFunctionNameIsMissingAndTheOtherEmpty() {
+        func finding(_ id: String, functionName: String?) -> FlowConflictFinding {
+            let location = FlowConflictLocation(path: Fixture.cartPath, range: nil, label: "x", state: .modified)
+            return FlowConflictFinding(
+                id: StableID(rawValue: id),
+                kind: .textualOverlap,
+                confidence: .medium,
+                path: Fixture.cartPath,
+                functionName: functionName,
+                left: location,
+                right: location,
+                prompt: "Both branches edit line 1 of `Sources/Cart.swift`. Check how the edits combine."
+            )
+        }
+        let unnamed = finding("b", functionName: nil)
+        let empty = finding("a", functionName: "")
+
+        XCTAssertTrue(unnamed.ranks(before: empty), "Findings without a function name rank first.")
+        XCTAssertFalse(empty.ranks(before: unnamed))
+    }
+
     func testReportsWithDifferentBasesAreRejected() {
         let left = Fixture.report("left", base: "main", functions: [])
         let right = Fixture.report("right", base: "release", functions: [])
