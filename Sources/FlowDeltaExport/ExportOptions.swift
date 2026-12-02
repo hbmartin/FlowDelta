@@ -13,8 +13,16 @@ public struct FlowDeltaExportOptions: Hashable, Sendable {
     /// concern section that held only them; the summary line still counts every entity.
     public var listsUnchangedEntities: Bool
     /// The widest a table line may be, in terminal columns, or nil for no limit. The PATH column gives up width first,
-    /// then ENTITY, each down to ``TextTable/truncationFloor`` columns. Only the table's lines are truncated.
-    public var maximumWidth: Int?
+    /// then ENTITY, each down to ``TextTable/truncationFloor`` columns. Only the table's lines are truncated. Zero
+    /// and negative widths mean no limit and are stored as nil.
+    public var maximumWidth: Int? {
+        didSet {
+            if maximumWidth.map({ $0 <= 0 }) == true {
+                maximumWidth = nil
+            }
+        }
+    }
+
     /// How table output marks each row's change kind. Other formats ignore it.
     public var style: TerminalStyle
 
@@ -39,7 +47,7 @@ public struct FlowDeltaExportOptions: Hashable, Sendable {
         self.groupByConcern = groupByConcern
         self.includeWalkthrough = includeWalkthrough
         self.listsUnchangedEntities = listsUnchangedEntities
-        self.maximumWidth = maximumWidth
+        self.maximumWidth = maximumWidth.flatMap { $0 > 0 ? $0 : nil }
         self.style = style
     }
 

@@ -38,6 +38,33 @@ final class DisplayWidthTests: XCTestCase {
         XCTAssertEqual(DisplayWidth.columns(of: "\u{FEFF}x"), 1, "Byte order mark")
     }
 
+    func testOnlyInvisibleFormatCharactersTakeNoColumns() {
+        let invisible: [Unicode.Scalar] = [
+            "\u{200B}", "\u{200C}", "\u{200D}", "\u{200E}", "\u{200F}", "\u{202A}", "\u{202E}", "\u{2060}",
+            "\u{2064}", "\u{2066}", "\u{2069}", "\u{FEFF}", "\u{FE00}", "\u{FE0F}", "\u{E0100}", "\u{E01EF}",
+            "\u{E0001}", "\u{E0020}", "\u{E007F}", "\u{061C}"
+        ]
+        for scalar in invisible {
+            XCTAssertEqual(DisplayWidth.columns(of: String(scalar)), 0, "U+\(String(scalar.value, radix: 16))")
+        }
+        let visible: [Unicode.Scalar] = ["\u{00AD}", "\u{0600}", "\u{0605}", "\u{06DD}", "\u{110BD}", "\u{180E}"]
+        for scalar in visible {
+            XCTAssertEqual(DisplayWidth.columns(of: String(scalar)), 1, "U+\(String(scalar.value, radix: 16))")
+        }
+        XCTAssertEqual(DisplayWidth.columns(of: "\u{0600}\u{0661}"), 1, "A prepended mark joins its number's cluster")
+    }
+
+    func testTextPresentationSelectorMakesAnEmojiOneColumn() {
+        XCTAssertEqual(DisplayWidth.columns(of: "⌚"), 2)
+        XCTAssertEqual(DisplayWidth.columns(of: "⌚\u{FE0E}"), 1)
+        XCTAssertEqual(DisplayWidth.columns(of: "❤\u{FE0E}"), 1)
+        XCTAssertEqual(DisplayWidth.columns(of: "😀\u{FE0E}"), 1)
+        XCTAssertEqual(DisplayWidth.columns(of: "#\u{FE0E}"), 1)
+        XCTAssertEqual(DisplayWidth.columns(of: "葛\u{FE0E}"), 2, "Ignored after a character that is not an emoji")
+        XCTAssertEqual(DisplayWidth.columns(of: "\u{FE0E}"), 0, "A lone selector")
+        XCTAssertEqual(DisplayWidth.truncate("⌚\u{FE0E}⌚\u{FE0E}⌚\u{FE0E}", toWidth: 2), "⌚\u{FE0E}…")
+    }
+
     func testTruncateEndsInAnEllipsisWithinTheWidth() {
         XCTAssertEqual(DisplayWidth.truncate("abcdef", toWidth: 6), "abcdef")
         XCTAssertEqual(DisplayWidth.truncate("abcdef", toWidth: 4), "abc…")

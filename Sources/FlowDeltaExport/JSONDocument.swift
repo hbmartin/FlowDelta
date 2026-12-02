@@ -35,10 +35,20 @@ public struct FlowDeltaJSONDocument: Codable, Hashable, Sendable {
         case walkthrough
     }
 
-    /// Reads the walkthrough shape when the top level has a `report` key, and the bare shape otherwise.
+    /// Reads the walkthrough shape when the top level has a `report` key, and the bare shape otherwise. Throws
+    /// `DecodingError.dataCorrupted` for a `schemaVersion` newer than `currentSchemaVersion`, which this build
+    /// cannot promise to read correctly.
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         schemaVersion = try container.decodeIfPresent(Int.self, forKey: .schemaVersion)
+        if let schemaVersion, schemaVersion > Self.currentSchemaVersion {
+            throw DecodingError.dataCorruptedError(
+                forKey: .schemaVersion,
+                in: container,
+                debugDescription: "The JSON declares schemaVersion \(schemaVersion), but this FlowDelta reads up to "
+                    + "schemaVersion \(Self.currentSchemaVersion)."
+            )
+        }
         if container.contains(.report) {
             report = try container.decode(RevisionFlowDeltaReport.self, forKey: .report)
             walkthrough = try container.decodeIfPresent([FlowWalkthroughStep].self, forKey: .walkthrough)

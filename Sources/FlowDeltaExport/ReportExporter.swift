@@ -75,27 +75,26 @@ public struct FlowDeltaReportExporter: Sendable {
             maximumWidth: context.options.maximumWidth,
             truncationOrder: [2, 1]
         )
-        var lines = table.lines { cell in
+        let lines = table.lines { cell in
             cell.column == 0 ? context.options.style.paint(cell.text, for: kinds[cell.section][cell.row]) : cell.text
         }
-        lines.append("")
-        lines.append(summary(report))
-        lines.append(contentsOf: context.notes)
+        var trailer = ["", summary(report)] + context.notes
         for function in context.functions where function.nodes.contains(where: { $0.state != .retained }) {
             let classifications = function.classifications.map(\.humanReadable).joined(separator: ", ")
-            lines.append(
+            trailer.append(
                 "• \(function.displayName): "
                     + stateSummary(function)
                     + (classifications.isEmpty ? "" : " • \(classifications)")
             )
         }
         if let walkthrough = context.walkthrough {
-            lines.append("")
-            lines.append("Walkthrough:")
-            lines
+            trailer.append("")
+            trailer.append("Walkthrough:")
+            trailer
                 .append(contentsOf: walkthrough.enumerated().map { "  \($0 + 1). \($1.functionName): \($1.narration)" })
         }
-        return lines.joined(separator: "\n") + "\n"
+        // Names and labels reach the terminal below the table too, so they get the table's escaping.
+        return (lines + trailer.map(TextTable.escapingControlCharacters)).joined(separator: "\n") + "\n"
     }
 
     public func mermaid(_ report: RevisionFlowDeltaReport) -> String {

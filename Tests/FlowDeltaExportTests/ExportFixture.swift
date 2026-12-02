@@ -7,7 +7,12 @@ enum ExportFixture {
         end: SourceLocation(utf8Offset: 0, utf16Offset: 0, line: 0, utf16Column: 0)
     )
 
-    static func entity(_ name: String, path: String = "A.swift", qualifiedName: String? = nil) -> SourceEntity {
+    static func entity(
+        _ name: String,
+        path: String = "A.swift",
+        qualifiedName: String? = nil,
+        declarationHeader: [String]? = nil
+    ) -> SourceEntity {
         SourceEntity(
             id: StableID(rawValue: "entity.\(name)"),
             kind: .function,
@@ -15,7 +20,8 @@ enum ExportFixture {
             qualifiedName: qualifiedName ?? "\(name)()",
             path: path,
             range: range,
-            body: SyntaxNode(id: StableID(rawValue: "body.\(name)"), kind: "statements", range: range, text: "")
+            body: SyntaxNode(id: StableID(rawValue: "body.\(name)"), kind: "statements", range: range, text: ""),
+            declarationHeader: declarationHeader
         )
     }
 

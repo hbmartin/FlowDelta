@@ -249,6 +249,44 @@ final class ExportOptionsTests: XCTestCase {
         }
     }
 
+    func testNonPositiveMaximumWidthMeansNoLimit() throws {
+        XCTAssertNil(FlowDeltaExportOptions(maximumWidth: 0).maximumWidth)
+        XCTAssertEqual(FlowDeltaExportOptions(maximumWidth: -4), .default)
+        var options = FlowDeltaExportOptions(maximumWidth: 40)
+        options.maximumWidth = 0
+        XCTAssertEqual(options, .default)
+
+        let report = makeReport(concerns: nil, path: "Sources/Very/Long/Directory/Structure/A.swift")
+        let zero = try exporter.render(report, format: .table, options: FlowDeltaExportOptions(maximumWidth: 0))
+        XCTAssertEqual(zero, try exporter.render(report, format: .table))
+    }
+
+    func testTableFormatEscapesControlCharactersInEveryLine() throws {
+        let name = "evil\u{1B}[2J\u{1B}]0;title\u{7}()"
+        let escaped = #"evil\u{1B}[2J\u{1B}]0;title\u{7}()"#
+        let change = ExportFixture.change(.modified, "evil", qualifiedName: name)
+        let function = ExportFixture.function(change, nodes: [ExportFixture.node("statement", .modified)])
+        let report = ExportFixture.report([change], functions: [function])
+        let plain = try exporter.render(
+            report,
+            format: .table,
+            options: FlowDeltaExportOptions(includeWalkthrough: true)
+        )
+
+        XCTAssertFalse(plain.contains("\u{1B}"), plain)
+        XCTAssertFalse(plain.contains("\u{7}"), plain)
+        XCTAssertTrue(plain.contains("MODIFIED  \(escaped)"), plain)
+        XCTAssertTrue(plain.contains("• \(escaped): 0 added"), plain)
+        XCTAssertTrue(plain.contains("  1. \(escaped): "), plain)
+
+        let ansi = try exporter.render(
+            report,
+            format: .table,
+            options: FlowDeltaExportOptions(includeWalkthrough: true, style: .ansi)
+        )
+        XCTAssertEqual(ExportFixture.strippingANSI(ansi), plain, "Only the style's own escapes reach the terminal")
+    }
+
     // MARK: Fixture
 
     private func summaryLine(_ output: String) -> String? {
