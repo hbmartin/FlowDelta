@@ -119,6 +119,34 @@ final class PathDeltaTests: XCTestCase {
         )
     }
 
+    func testMergedStepsKeepTheNewOrderAndPlaceOneSidedSteps() {
+        func merged(_ old: [Int], _ new: [Int]) -> [String] {
+            FlowPathMatcher.merged(old: old, new: new, keyCount: 10).map { entry in
+                switch (entry.old, entry.new) {
+                case let (old?, new?): "\(old)=\(new)"
+                case let (old?, nil): "old \(old)"
+                case let (nil, new?): "new \(new)"
+                case (nil, nil): "none"
+                }
+            }
+        }
+
+        XCTAssertEqual(merged([0, 1, 2], [0, 1, 2]), ["0=0", "1=1", "2=2"])
+        XCTAssertEqual(merged([0, 5, 2], [0, 6, 2]), ["0=0", "old 1", "new 1", "2=2"])
+        XCTAssertEqual(merged([0, 1, 2], [0, 2, 1]), ["0=0", "2=1", "1=2"], "A moved step takes the new order")
+        XCTAssertEqual(merged([0, 3], [0, 4, 5]), ["0=0", "old 1", "new 1", "new 2"])
+    }
+
+    func testTerminalsEndAlikeRegardlessOfTheHeaderLabel() {
+        let before = FlowPathTerminal(kind: .loopBack, headerID: Fixture.deltaID("h"), headerLabel: "for x in xs")
+        let renamed = FlowPathTerminal(kind: .loopBack, headerID: Fixture.deltaID("h"), headerLabel: "for y in ys")
+
+        XCTAssertTrue(before.endsLike(renamed))
+        XCTAssertFalse(before.endsLike(FlowPathTerminal(kind: .exit)))
+        XCTAssertFalse(FlowPathTerminal(kind: .exit, lastStatementID: Fixture.deltaID("a"))
+            .endsLike(FlowPathTerminal(kind: .exit, lastStatementID: Fixture.deltaID("b"))))
+    }
+
     func testLoopBodyChangeModifiesThePathsThroughTheBody() {
         let loop = Fixture.Graph(
             names: ["entry", "h", "b", "r", "exit", "error"],
