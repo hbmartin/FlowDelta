@@ -1,6 +1,7 @@
 /// What to explain: one node, one function, or the code on one line.
 ///
-/// It encodes as `{"node":{"id":…}}`, `{"function":{"name":…}}` or `{"location":{"path":…,"line":…}}`.
+/// It encodes as `{"node":{"id":…}}`, `{"function":{"name":…}}` or `{"location":{"path":…,"line":…}}`, where a
+/// location read on a side asked for also has `"side":"base"` or `"side":"target"`.
 public enum FlowExplainQuery: Codable, Hashable, Sendable, CustomStringConvertible {
     /// A node delta's ID, or the ID of its node in the old or new graph. A node delta ID wins over a graph node ID.
     case node(id: StableID)
@@ -8,19 +9,34 @@ public enum FlowExplainQuery: Codable, Hashable, Sendable, CustomStringConvertib
     /// match, the name also matches the qualified name without its parameter clause (`Cart.total`), a trailing part
     /// of either after a dot (`total(items: [Item])`, `total`), or the declaration's own name.
     case function(name: String)
-    /// A 1-based line of the file at the repository-relative `path` in the target, or in the base when no target
-    /// declaration covers the line, as in code a revision removed. It resolves to the innermost node whose source
-    /// range covers the line, otherwise to the innermost function whose declaration does.
-    case location(path: String, line: Int)
+    /// A 1-based line of the file at the repository-relative `path` on `side`.
+    ///
+    /// The line resolves to the innermost function delta whose declaration on that side is in `path` and covers
+    /// the line, then to the node in it the line belongs to, if any: the innermost of the nodes covering the line,
+    /// and among nodes beside one another, a changed node, then a statement rather than a decision's header, then
+    /// the first in source order.
+    ///
+    /// Without a `side`, the line is read in the target, and in the base only when no target callable in `path`,
+    /// changed or not, covers it, as in code a revision removed.
+    case location(path: String, line: Int, side: FlowExplainSide? = nil)
 
-    /// The query as a reader names it: `node <ID>`, the function name as a code span, or `path:line`.
+    /// The query as a reader names it: `node <ID>`, the function name as a code span, or `path:line`, followed by
+    /// `in the base` or `in the target` for a side asked for.
     public var description: String {
         switch self {
         case let .node(id): "node \(id.rawValue)"
         case let .function(name): FlowWalkthrough.code(name)
-        case let .location(path, line): "\(path):\(line)"
+        case let .location(path, line, side): "\(path):\(line)" + (side.map { " in the \($0.rawValue)" } ?? "")
         }
     }
+}
+
+/// The revision of a file a line is read in.
+public enum FlowExplainSide: String, Codable, CaseIterable, Sendable {
+    /// The revision the report compares from.
+    case base
+    /// The revision the report compares to.
+    case target
 }
 
 /// Why a query explains nothing.
@@ -54,8 +70,10 @@ public struct FlowExplainCandidate: Codable, Hashable, Sendable, CustomStringCon
     public let nodeID: StableID?
     /// The node's label, for a node candidate.
     public let label: String?
-    /// The 0-based line the node or function starts on, in the target, or in the base when only the base has it.
+    /// The 0-based line the node or function starts on, on `side`.
     public let line: Int?
+    /// The side `path` and `line` are read on: the target, or the base when only the base has the node or function.
+    public let side: FlowExplainSide
 
     public init(
         functionID: StableID,
@@ -63,7 +81,8 @@ public struct FlowExplainCandidate: Codable, Hashable, Sendable, CustomStringCon
         path: String,
         nodeID: StableID? = nil,
         label: String? = nil,
-        line: Int? = nil
+        line: Int? = nil,
+        side: FlowExplainSide = .target
     ) {
         self.functionID = functionID
         self.functionName = functionName
@@ -71,11 +90,13 @@ public struct FlowExplainCandidate: Codable, Hashable, Sendable, CustomStringCon
         self.nodeID = nodeID
         self.label = label
         self.line = line
+        self.side = side
     }
 
-    /// `Name in path:line` for a function, and `` `label` in Name at path:line `` for a node, with a 1-based line.
+    /// `Name in path:line` for a function, and `` `label` in Name at path:line `` for a node, with a 1-based line
+    /// and ` (base)` after a base location.
     public var description: String {
-        let location = line.map { "\(path):\($0 + 1)" } ?? path
+        let location = (line.map { "\(path):\($0 + 1)" } ?? path) + (side == .base ? " (base)" : "")
         guard nodeID != nil else { return "\(functionName) in \(location)" }
         return "\(FlowWalkthrough.code(label)) in \(functionName) at \(location)"
     }

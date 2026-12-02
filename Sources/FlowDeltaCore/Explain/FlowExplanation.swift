@@ -19,6 +19,9 @@ public struct FlowExplanation: Codable, Hashable, Sendable {
     public let function: FlowFunctionExplanation
     /// The node the query resolved to, or nil when it named a function, or a line no node covers.
     public let node: FlowNodeExplanation?
+    /// The side a location query's line was read on, which is the base when the query asked for it or no target
+    /// callable covers the line; nil for node and function queries.
+    public let side: FlowExplainSide?
 
     public init(
         base: RevisionIdentity,
@@ -27,6 +30,7 @@ public struct FlowExplanation: Codable, Hashable, Sendable {
         noise: FlowNoisePolicy,
         function: FlowFunctionExplanation,
         node: FlowNodeExplanation? = nil,
+        side: FlowExplainSide? = nil,
         schemaVersion: Int = FlowExplanation.currentSchemaVersion
     ) {
         self.schemaVersion = schemaVersion
@@ -36,6 +40,7 @@ public struct FlowExplanation: Codable, Hashable, Sendable {
         self.noise = noise
         self.function = function
         self.node = node
+        self.side = side
     }
 }
 
