@@ -60,12 +60,15 @@ public enum FlowStackScriptError: Error, Equatable, Sendable, CustomStringConver
 
 /// Writes a POSIX `sh` script that creates one branch per slice of a file-aligned stack plan.
 ///
-/// The script starts with `set -eu`, refuses to run while the working tree or index has uncommitted changes, and
-/// checks that both revisions name commits. Then, slice by slice in landing order, it takes each of the slice's files
-/// from the target (`git checkout <target> -- <path>`, or `git rm` for a removed or renamed path) and commits them on
-/// a new branch named `<prefix>/<n>-<slug>`, which starts from the base for the first slice and from the previous
-/// branch after that. The Graphite flavor stages the same files and runs `gt create` instead, so it must start on a
-/// branch at the base. The script never pushes. Every path, message and revision is single-quoted.
+/// The script starts with `set -eu`, moves to the top of the work tree, and makes Git read every path literally.
+/// Before it creates anything, it resolves both revisions to commits once, then refuses to run over uncommitted
+/// changes, untracked or ignored files at the paths it writes or removes, or branches it would create (see
+/// `StackScriptChecks`). Then, slice by slice in landing order, it takes each of the slice's files from the target
+/// (`git checkout <target> -- <path>`, or `git rm` for a removed or renamed path) and commits them on a new branch
+/// named `<prefix>/<n>-<slug>`, which starts from the base for the first slice and from the previous branch after
+/// that. The Graphite flavor stages the same files and runs `gt create` instead, so it must start on a branch at the
+/// base. If a command fails, the script lists the branches it created and how to delete them; at the end it warns
+/// about changed files no slice holds. The script never pushes. Every path, message and revision is single-quoted.
 public struct FlowStackScriptRenderer: Sendable {
     /// The longest slug a branch name takes from a slice title.
     static let maximumSlugLength = 50
@@ -89,24 +92,30 @@ public struct FlowStackScriptRenderer: Sendable {
             throw .invalidBranchPrefix(options.branchPrefix)
         }
         let names = branchNames(for: plan, prefix: options.branchPrefix)
-        var lines = Self.preamble(plan: plan, base: base, target: target, flavor: options.flavor)
+        let count = plan.slices.count
         // A path that another file is renamed to is written by that file's checkout, so it is never removed.
         let newPaths = Set(plan.slices.flatMap(\.files).compactMap(\.newPath))
+        let operations = plan.slices.map { Self.fileOperations(of: $0, keeping: newPaths) }
+        var lines = Self.header(count: count, base: base, target: target)
+        lines += StackScriptChecks.lines(
+            base: base,
+            target: target,
+            paths: operations.flatMap { $0.map(\.path) },
+            branches: names,
+            flavor: options.flavor
+        )
+        lines += [""] + StackScriptChecks.failureReport + [""]
         for (index, slice) in plan.slices.enumerated() {
             lines += Self.commands(
                 for: slice,
                 number: index + 1,
-                of: plan.slices.count,
+                of: count,
                 branch: names[index],
                 flavor: options.flavor,
-                keeping: newPaths
+                files: operations[index]
             )
         }
-        let count = plan.slices.count
-        lines.append(
-            "echo 'flowdelta stack: created \(count) branch\(count == 1 ? "" : "es"). "
-                + "Review them, then push them yourself.'"
-        )
+        lines += StackScriptChecks.ending(count: count)
         return lines.joined(separator: "\n") + "\n"
     }
 
@@ -122,26 +131,41 @@ public struct FlowStackScriptRenderer: Sendable {
         }
     }
 
+    /// The paths a slice removes with `git rm` and checks out from the target, in the order the script runs them.
+    private static func fileOperations(
+        of slice: FlowStackSlice,
+        keeping newPaths: Set<String>
+    ) -> [StackFileOperation] {
+        slice.files.flatMap { file -> [StackFileOperation] in
+            var operations: [StackFileOperation] = []
+            if let oldPath = file.oldPath, oldPath != file.newPath, !newPaths.contains(oldPath) {
+                operations.append(StackFileOperation(path: oldPath, removes: true))
+            }
+            if let newPath = file.newPath {
+                operations.append(StackFileOperation(path: newPath, removes: false))
+            }
+            return operations
+        }
+    }
+
     private static func commands(
         for slice: FlowStackSlice,
         number: Int,
         of count: Int,
         branch: String,
         flavor: FlowStackScriptFlavor,
-        keeping newPaths: Set<String>
+        files: [StackFileOperation]
     ) -> [String] {
-        let title = singleLine(slice.title)
+        let title = commitTitle(slice.title, number: number)
         var lines = ["# \(number)/\(count) [\(slice.kind.rawValue)] \(title)"]
         if flavor == .git {
-            lines.append("git checkout -q -b \(ShellQuote.quote(branch))" + (number == 1 ? " \"$base\"" : ""))
+            lines.append("git checkout -q -b \(ShellQuote.quote(branch))" + (number == 1 ? " \"$base_commit\"" : ""))
+            lines.append(StackScriptChecks.record(branch))
         }
-        for file in slice.files {
-            if let oldPath = file.oldPath, oldPath != file.newPath, !newPaths.contains(oldPath) {
-                lines.append("git rm -q --ignore-unmatch -- \(ShellQuote.quote(oldPath))")
-            }
-            if let newPath = file.newPath {
-                lines.append("git checkout -q \"$target\" -- \(ShellQuote.quote(newPath))")
-            }
+        lines += files.map { file in
+            file.removes
+                ? "git rm -q --ignore-unmatch -- \(ShellQuote.quote(file.path))"
+                : "git checkout -q \"$target_commit\" -- \(ShellQuote.quote(file.path))"
         }
         switch flavor {
         case .git:
@@ -150,52 +174,30 @@ public struct FlowStackScriptRenderer: Sendable {
             lines.append("git commit -q\(empty) -m \(ShellQuote.quote(title)) -m \(ShellQuote.quote(body))")
         case .graphite:
             lines.append("gt create \(ShellQuote.quote(branch)) -m \(ShellQuote.quote(title))")
+            lines.append(StackScriptChecks.record(branch))
         }
         lines.append("")
         return lines
     }
 
-    private static func preamble(
-        plan: FlowStackPlan,
-        base: String,
-        target: String,
-        flavor: FlowStackScriptFlavor
-    ) -> [String] {
-        let count = plan.slices.count
+    private static func header(count: Int, base: String, target: String) -> [String] {
         let branches = "\(count) stacked branch\(count == 1 ? "" : "es")"
-        var lines = [
+        return [
             "#!/bin/sh",
             "# Created by FlowDelta: \(branches) from \(singleLine(base)) to \(singleLine(target)).",
             "# Each branch takes its slice's files from the target and commits them on the branch before it.",
-            "# The script stops at the first error, refuses uncommitted changes and never pushes.",
-            "set -eu",
-            "",
-            "base=\(ShellQuote.quote(base))",
-            "target=\(ShellQuote.quote(target))",
-            "",
-            "if ! git diff --quiet || ! git diff --cached --quiet; then",
-            "    echo 'flowdelta stack: commit or stash your changes first.' >&2",
-            "    exit 1",
-            "fi",
-            "for revision in \"$base\" \"$target\"; do",
-            "    if ! git rev-parse --verify --quiet \"$revision^{commit}\" >/dev/null; then",
-            "        echo \"flowdelta stack: $revision is not a commit.\" >&2",
-            "        exit 1",
-            "    fi",
-            "done",
-            ""
+            "# The script stops at the first error and never pushes. Before it creates anything, it refuses to run "
+                + "over",
+            "# uncommitted changes, untracked or ignored files at the paths it writes, and branches that already "
+                + "exist."
         ]
-        if flavor == .graphite {
-            lines += [
-                "if [ \"$(git rev-parse HEAD)\" != \"$(git rev-parse \"$base^{commit}\")\" ]; then",
-                "    echo \"flowdelta stack: check out a branch at $base first; "
-                    + "Graphite stacks on the current branch.\" >&2",
-                "    exit 1",
-                "fi",
-                ""
-            ]
-        }
-        return lines
+    }
+
+    /// The slice's title on one line, or `FlowDelta stack slice <n>` when it has nothing but whitespace, which would
+    /// make Git refuse the commit message.
+    private static func commitTitle(_ title: String, number: Int) -> String {
+        let line = singleLine(title)
+        return line.allSatisfy(\.isWhitespace) ? "FlowDelta stack slice \(number)" : line
     }
 
     static func slug(_ title: String) -> String {
@@ -246,4 +248,10 @@ enum ShellQuote {
     static func quote(_ text: String) -> String {
         "'" + text.split(separator: "'", omittingEmptySubsequences: false).joined(separator: "'\\''") + "'"
     }
+}
+
+/// A file command in a stack script: remove the path with `git rm`, or check it out from the target.
+struct StackFileOperation: Hashable {
+    let path: String
+    let removes: Bool
 }

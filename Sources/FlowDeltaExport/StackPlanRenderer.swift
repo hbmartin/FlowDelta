@@ -3,9 +3,10 @@ import Foundation
 
 /// Renders a stack plan as plain text or JSON.
 ///
-/// The text lists the slices in landing order with their members, whole files and hunks, the cycle a collapsed slice
-/// records, and the slices each must or should land after. Files that several slices change follow, each with a
-/// `git add -p` hint and its hunks labeled by slice, then the plan's diagnostics.
+/// The text says that only the source files FlowDelta analyzed are planned, then lists the slices in landing order
+/// with their members, whole files and hunks, the cycle a collapsed slice records, and the slices each must or should
+/// land after. Files that several slices change follow, each with a `git add -p` hint that names the file literally
+/// and its hunks labeled by slice, then the plan's diagnostics.
 public struct FlowStackPlanRenderer: Sendable {
     public init() {}
 
@@ -15,7 +16,9 @@ public struct FlowStackPlanRenderer: Sendable {
         let alignment = plan.isFileAligned ? "yes" : "no (\(shared) shared file\(shared == 1 ? "" : "s"))"
         var blocks = [[
             "Stack plan for \(plan.base.value)..\(plan.target.value)",
-            "Slices: \(plan.slices.count) · Alignment: \(plan.alignment.rawValue) · File-aligned: \(alignment)"
+            "Slices: \(plan.slices.count) · Alignment: \(plan.alignment.rawValue) · File-aligned: \(alignment)",
+            "Only source files FlowDelta analyzed are planned; commit other changes, such as non-source files, "
+                + "yourself."
         ]]
         if plan.slices.isEmpty {
             blocks.append(["No changes to stack."])
@@ -124,7 +127,8 @@ public struct FlowStackPlanRenderer: Sendable {
         let hunks = plan.slices.flatMap(\.hunks) + plan.sharedHunks
         for file in plan.sharedFiles {
             lines.append("  \(file.path) (\(context.slices(file.sliceIDs)))")
-            lines.append("    git add -p -- \(ShellQuote.quote(file.path))")
+            // The `literal` magic keeps Git from reading a name such as `[ab].swift` as a pattern.
+            lines.append("    git add -p -- \(ShellQuote.quote(":(literal)" + file.path))")
             let inFile = hunks.filter { $0.path == file.path }.sorted {
                 ($0.newLines.start, $0.oldLines.start) < ($1.newLines.start, $1.oldLines.start)
             }

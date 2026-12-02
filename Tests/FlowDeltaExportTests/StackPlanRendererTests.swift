@@ -8,6 +8,7 @@ final class StackPlanRendererTests: XCTestCase {
         let expected = """
         Stack plan for base..target
         Slices: 3 · Alignment: mixed · File-aligned: no (1 shared file)
+        Only source files FlowDelta analyzed are planned; commit other changes, such as non-source files, yourself.
 
         1. Formatting and cosmetic changes [cosmetic]
            MODIFIED  format()  Q.swift:1
@@ -32,7 +33,7 @@ final class StackPlanRendererTests: XCTestCase {
 
         Shared files — split each between its slices with `git add -p`:
           A.swift (slices 2, 3)
-            git add -p -- 'A.swift'
+            git add -p -- ':(literal)A.swift'
             @@ -2,1 +2,1 @@  slice 2
             @@ -7,1 +7,1 @@  slices 2, 3
             @@ -13,0 +13,2 @@  slice 3
@@ -50,6 +51,7 @@ final class StackPlanRendererTests: XCTestCase {
         XCTAssertTrue(value.hasPrefix("""
         Stack plan for base..target
         Slices: 2 · Alignment: files · File-aligned: yes
+        Only source files FlowDelta analyzed are planned; commit other changes, such as non-source files, yourself.
 
         1. Formatting and cosmetic changes [cosmetic]
            MODIFIED  format()  it's here.swift:1
@@ -76,7 +78,7 @@ final class StackPlanRendererTests: XCTestCase {
         let value = FlowStackPlanRenderer().text(plan)
 
         XCTAssertTrue(value.contains("No changes to stack."))
-        XCTAssertTrue(value.contains("    git add -p -- 'it'\\''s.swift'\n"))
+        XCTAssertTrue(value.contains("    git add -p -- ':(literal)it'\\''s.swift'\n"))
     }
 
     func testJSONIsSortedAndRoundTrips() throws {
