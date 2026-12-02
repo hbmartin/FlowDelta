@@ -72,6 +72,31 @@ final class HeaderNoiseTests: XCTestCase {
         }
     }
 
+    /// Extra parentheses around a whole header, `switch ((x))` for `switch (x)`, are optional syntax end to end,
+    /// as Python's redundant parentheses are: the function is noise and its concern cosmetic.
+    func testRedundantParenthesesAroundAHeaderAreOptionalSyntax() throws {
+        for sample in HeaderSamples.redundantParentheses {
+            let report = try Self.analyze(sample)
+            let function = try XCTUnwrap(report.functionDeltas.first, sample.path)
+            let changed = function.nodes.filter { $0.state != .retained }
+            XCTAssertEqual(changed.map(\.state), [.modified], "\(sample.path): \(sample.new)")
+            XCTAssertEqual(changed.map(\.noise), [.optionalSyntax], "\(sample.path): \(sample.new)")
+            XCTAssertEqual(FlowNoiseFilter.noiseLevel(of: function), .optionalSyntax, "\(sample.path): \(sample.new)")
+            XCTAssertEqual(report.concerns?.map(\.kind), [.cosmetic], "\(sample.path): \(sample.new)")
+        }
+        let script = HeaderSamples.redundantParentheses[0]
+        let changed = try onlyFunction(HeaderSample(
+            path: script.path,
+            language: script.language,
+            old: script.old,
+            new: script.old.replacingOccurrences(of: "switch (x)", with: "switch ((x) + 1)")
+        ))
+        XCTAssertTrue(
+            changed.nodes.contains { $0.state == .modified && $0.noise == nil },
+            "parentheses around part of a header are not the whole header's"
+        )
+    }
+
     /// A graph decoded from a report made before 0.4 lists a case, catch or switch construct as the node's only
     /// syntax. The node still compares only its header.
     func testNodesThatListTheirWholeConstructCompareTheirHeaders() throws {
@@ -236,6 +261,58 @@ private enum HeaderSamples {
         }
         """
     }
+
+    /// A second pair of parentheses around a JavaScript or TypeScript `switch`, `if`, `while` or `do`-`while`
+    /// header, and around a Swift and a Go condition.
+    static let redundantParentheses: [HeaderSample] = {
+        let constructs = [
+            ("switch (x) {\n    case 1:\n      sink(1);\n  }", "switch (x)", "switch ((x))"),
+            ("if (a) {\n    sink(1);\n  }", "if (a)", "if ((a))"),
+            ("while (a) {\n    a = next();\n  }", "while (a)", "while ((a))"),
+            ("do {\n    a = next();\n  } while (a);", "while (a)", "while ((a))")
+        ]
+        var result: [HeaderSample] = []
+        for (path, language, signature) in [
+            ("run.js", SourceLanguage.javascript, "function run(x, a)"),
+            ("run.ts", .typescript, "function run(x: number, a: boolean): number")
+        ] {
+            for (body, old, new) in constructs {
+                let text = "\(signature) {\n  \(body)\n  return x;\n}\n"
+                result.append(HeaderSample(
+                    path: path,
+                    language: language,
+                    old: text,
+                    new: text.replacingOccurrences(of: old, with: new)
+                ))
+            }
+        }
+        let swift = "func run(a: Bool) -> Int {\n    if (a) {\n        sink(1)\n    }\n    return 0\n}\n"
+        let go = "package run\n\nfunc run(a bool) int {\n\tif (a) {\n\t\tsink(1)\n\t}\n\treturn 0\n}\n"
+        for (path, language, text) in [("run.swift", SourceLanguage.swift, swift), ("run.go", .go, go)] {
+            result.append(HeaderSample(
+                path: path,
+                language: language,
+                old: text,
+                new: text.replacingOccurrences(of: "if (a)", with: "if ((a))")
+            ))
+        }
+        // A loop header keeps its keyword, so its condition's one optional pair is not the header's first token.
+        let loops = [
+            ("run.swift", SourceLanguage.swift, "func run(a: Bool) {\n    while a {\n        step()\n    }\n}\n", "a"),
+            ("run.py", .python, "def run(a):\n    while a:\n        step()\n", "a"),
+            ("run.go", .go, "package run\n\nfunc run(a bool) {\n\tfor a {\n\t\tstep()\n\t}\n}\n", "a")
+        ]
+        for (path, language, text, condition) in loops {
+            let keyword = language == .go ? "for" : "while"
+            result.append(HeaderSample(
+                path: path,
+                language: language,
+                old: text,
+                new: text.replacingOccurrences(of: "\(keyword) \(condition)", with: "\(keyword) (\(condition))")
+            ))
+        }
+        return result
+    }()
 
     /// Edits inside case and catch bodies, with every header unchanged.
     static let bodyEdits = [

@@ -16,11 +16,15 @@ struct FlowNoiseClassifier {
         let text: String
         let kind: String?
         let role: TokenRole
+        /// A parenthesis of a group that a condition can drop: one around a whole header, or around nothing but
+        /// another group. It takes no part in equality.
+        let isOptionalParenthesis: Bool
 
-        init(_ text: String, kind: String? = nil, role: TokenRole = .syntax) {
+        init(_ text: String, kind: String? = nil, role: TokenRole = .syntax, isOptionalParenthesis: Bool = false) {
             self.text = text
             self.kind = kind
             self.role = role
+            self.isOptionalParenthesis = isOptionalParenthesis
         }
 
         var syntaxText: String? {
@@ -174,7 +178,8 @@ struct FlowNoiseClassifier {
     /// The token for a comma that makes a one-element tuple. It never equals an optional `,`.
     static let tupleComma = ",(one-element tuple)"
 
-    /// Drops optional tokens, optional receivers, trailing commas and one pair of parentheses around a condition.
+    /// Drops optional tokens, optional receivers, trailing commas and every pair of parentheses around a whole
+    /// condition.
     /// A comma right after an opening bracket or another comma is an array hole and stays.
     static func withoutOptionalSyntax(_ tokens: [Token], rules: LanguageNoiseRules, isCondition: Bool) -> [Token] {
         significantIndices(tokens, rules: rules, isCondition: isCondition).map { tokens[$0] }
@@ -199,6 +204,9 @@ struct FlowNoiseClassifier {
             if token.role == .statementTerminator, rules.optionalTokens.contains(syntax) {
                 continue
             }
+            if isCondition, token.isOptionalParenthesis {
+                continue
+            }
             // `self.value` is `value`, but `other.self.value` keeps its `self`.
             if rules.optionalReceivers.contains(syntax), next == ".", previous != "." {
                 index += 1
@@ -211,9 +219,10 @@ struct FlowNoiseClassifier {
             }
             result.append(index)
         }
-        if isCondition, let first = result.first, let last = result.last,
-           tokens[first].syntaxText == "(", tokens[last].syntaxText == ")",
-           closingIndex(ofOpeningAt: 0, in: result.map { tokens[$0].syntaxText }) == result.count - 1
+        // Grouping a whole condition changes nothing, however many times it is grouped: `if ((a))` is `if (a)`.
+        while isCondition, let first = result.first, let last = result.last,
+              tokens[first].syntaxText == "(", tokens[last].syntaxText == ")",
+              closingIndex(ofOpeningAt: 0, in: result.map { tokens[$0].syntaxText }) == result.count - 1
         {
             result = Array(result.dropFirst().dropLast())
         }
@@ -403,11 +412,16 @@ struct FlowNoiseClassifier {
             return
         }
         let tupleComma = singletonTupleComma(in: node, rules: rules)
+        let hasOptionalParentheses = isOptionalGroup(node, parent: parent, rules: rules)
         var previous: SyntaxNode?
         for index in node.children.indices {
             let child = node.children[index]
             if index == tupleComma {
                 result.tokens.append(Token(Self.tupleComma, kind: ","))
+            } else if hasOptionalParentheses, child.children.isEmpty, !child.isNamed,
+                      child.text == "(" || child.text == ")"
+            {
+                result.tokens.append(Token(child.text, kind: child.kind, isOptionalParenthesis: true))
             } else {
                 collectSyntax(
                     of: child,
@@ -423,6 +437,22 @@ struct FlowNoiseClassifier {
                 previous = child
             }
         }
+    }
+
+    /// Whether `node` only groups one expression: `(e)`, or Swift's one-element tuple without a label.
+    private static func isGroup(_ node: SyntaxNode, rules: LanguageNoiseRules) -> Bool {
+        guard node.kind == "parenthesized_expression" || node.kind == "tuple_expression" else { return false }
+        let children = node.children.filter { !rules.commentKinds.contains($0.kind) }
+        return children.count == 3 && children[0].text == "(" && children[2].text == ")"
+            && children[1].fieldName != "name"
+    }
+
+    /// Whether `node` is a group a condition can drop: a header root a node lists, a statement's direct child such
+    /// as a loop's condition, or the only content of another group. Grouping a whole expression never changes it.
+    private static func isOptionalGroup(_ node: SyntaxNode, parent: SyntaxNode?, rules: LanguageNoiseRules) -> Bool {
+        guard isGroup(node, rules: rules) else { return false }
+        guard let parent else { return true }
+        return parent.kind.hasSuffix("_statement") || isGroup(parent, rules: rules)
     }
 
     private static func isOptionalSeparator(
