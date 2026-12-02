@@ -10,18 +10,12 @@ final class ConcurrentAnalysisTests: XCTestCase {
         return encoder
     }()
 
-    /// Cases whose delta still depends on dictionary order. Swift seeds each dictionary with its storage address, so
-    /// a concurrent run, which allocates on other threads, can order them differently from a serial one.
-    /// `MatchedFlowDeltaBuilder.buildDataEdgeDeltas` pairs `collectSyntax`'s data edges through
-    /// `unmatchedNew.values.first`; remove this exclusion once pairing is deterministic (wave 2, A6).
-    private static let dictionaryOrderedCases: Set = ["3af3d1d-collect-syntax"]
-
     /// Every minimality case as one revision, each under its own directory, plus a function that moves between
     /// files and a file that parses with errors, so the revision spans every language and change kind.
     private static func corpus() throws -> RevisionComparison {
         let base = RevisionIdentity("base")
         let target = RevisionIdentity("target")
-        let cases = try MinimalityCorpus.load().filter { !dictionaryOrderedCases.contains($0.directoryName) }
+        let cases = try MinimalityCorpus.load()
         var files = cases.map { loaded in
             let path = "\(loaded.directoryName)/\(loaded.definition.path)"
             let language = loaded.definition.language
