@@ -4,9 +4,7 @@
   "path": "internal/retry/backoff.go",
   "summary": "Changes > to >= in an if: the condition is modified and its body is affected by control; the statements after the if run either way and are not affected.",
   "source": "synthetic",
-  "pending": [
-    "A8"
-  ],
+  "pending": [],
   "entities": [
     {
       "name": "Backoff",

@@ -4,9 +4,7 @@
   "path": "internal/sum/prefix.go",
   "summary": "Changes a for-clause bound: the header is modified and the body depends on it by control and through i; the return after the loop is not control dependent on the header.",
   "source": "synthetic",
-  "pending": [
-    "A8"
-  ],
+  "pending": [],
   "entities": [
     {
       "name": "Prefix",
