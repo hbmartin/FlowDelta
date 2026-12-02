@@ -28,7 +28,8 @@ public enum FlowChangeClassification: String, Codable, CaseIterable, Sendable {
 public struct CausalityMechanism: RawRepresentable, Codable, Hashable, Sendable {
     /// The trigger decides whether the node runs.
     public static let controlDependence = CausalityMechanism(rawValue: "controlDependence")
-    /// The node runs downstream of a changed decision but does not depend on it.
+    /// The decisions and branches that directly control the node differ between the two sides. The triggers are
+    /// the changed statements on those decisions' other branches, such as a new early `return`.
     public static let controlContext = CausalityMechanism(rawValue: "controlContext")
     /// A definition the node reads changed.
     public static let definitionChanged = CausalityMechanism(rawValue: "definitionChanged")
