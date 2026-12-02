@@ -45,8 +45,9 @@ struct FlowRewriteClassifier {
         let noise: FlowNoiseClassifier
         let oldGraph: GraphIndex
         let newGraph: GraphIndex
-        let oldData: DataFlowGraph?
-        let newData: DataFlowGraph?
+        /// Each side's data edges by their definition, or nil when the side has no data flow.
+        let oldData: [StableID: [DataFlowEdge]]?
+        let newData: [StableID: [DataFlowEdge]]?
         let oldScan: RewriteBodyScan
         let newScan: RewriteBodyScan
 
@@ -58,8 +59,9 @@ struct FlowRewriteClassifier {
             onTarget ? newScan : oldScan
         }
 
-        func data(onTarget: Bool) -> DataFlowGraph? {
-            onTarget ? newData : oldData
+        /// The data edges from the definition `id`, or nil when the side has no data flow.
+        func dataEdges(from id: StableID, onTarget: Bool) -> [DataFlowEdge]? {
+            (onTarget ? newData : oldData).map { $0[id] ?? [] }
         }
     }
 
@@ -123,8 +125,8 @@ struct FlowRewriteClassifier {
             noise: noise,
             oldGraph: GraphIndex(oldGraph),
             newGraph: GraphIndex(newGraph),
-            oldData: oldDataGraph,
-            newData: newDataGraph,
+            oldData: oldDataGraph.map { Dictionary(grouping: $0.edges, by: \.definition) },
+            newData: newDataGraph.map { Dictionary(grouping: $0.edges, by: \.definition) },
             oldScan: oldScan,
             newScan: newScan
         )

@@ -76,10 +76,9 @@ extension FlowRewriteClassifier {
         context: Context,
         onTarget: Bool
     ) -> Bool {
-        guard let data = context.data(onTarget: onTarget) else { return false }
-        let edges = data.edges.filter {
-            $0.definition == declaration.id && context.grammar.nameKey($0.symbol) == name
-        }
+        guard let edges = context.dataEdges(from: declaration.id, onTarget: onTarget)?
+            .filter({ context.grammar.nameKey($0.symbol) == name })
+        else { return false }
         return edges.count == 1 && edges[0].use == use.id
     }
 }
