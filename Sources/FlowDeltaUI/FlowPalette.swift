@@ -226,6 +226,11 @@ extension FlowPalette {
     var infoBarRule: NSColor {
         variant == .light ? NSColor(calibratedRed: 0.72, green: 0.64, blue: 0.40, alpha: 1) : RGB(hex: 0x1C180C).color
     }
+
+    /// The source pane's title area, behind its secondary-label title.
+    var sourceHeader: NSColor {
+        variant == .light ? NSColor(calibratedWhite: 0.97, alpha: 1) : Self.darkBase.color
+    }
 }
 
 extension FlowPalette {

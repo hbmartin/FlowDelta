@@ -93,6 +93,8 @@ final class FlowPaletteTests: XCTestCase {
                 assertContrast(composited(label, over: background), background, "\(name) label")
                 assertContrast(composited(secondary, over: background), background, "\(name) secondary", minimum: 3)
             }
+            let source = palette.sourceHeader
+            assertContrast(composited(secondary, over: source), source, "\(name) source title", minimum: 3)
         }
     }
 

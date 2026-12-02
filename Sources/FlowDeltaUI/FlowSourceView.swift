@@ -31,7 +31,7 @@ public final class FlowSourceView: NSView {
         let highlighted = try? Highlighter.shared.attributedString(
             for: snapshot.text,
             selection: .named(snapshot.language.rawValue),
-            theme: .xcodeLight
+            theme: .xcode
         )
         textView.textStorage?.setAttributedString(
             highlighted ?? NSAttributedString(
@@ -68,10 +68,22 @@ public final class FlowSourceView: NSView {
         return true
     }
 
+    override public func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateColors()
+    }
+
+    /// Layer colors are resolved once, so they are resolved for this view's appearance rather than the app's.
+    private func updateColors() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = FlowPalette.resolved(for: effectiveAppearance).sourceHeader.cgColor
+        }
+    }
+
     private func configureView() {
         translatesAutoresizingMaskIntoConstraints = false
         wantsLayer = true
-        layer?.backgroundColor = NSColor(calibratedWhite: 0.97, alpha: 1).cgColor
+        updateColors()
 
         titleLabel.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
         titleLabel.textColor = .secondaryLabelColor

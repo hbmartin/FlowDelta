@@ -197,6 +197,18 @@ final class FlowNodeCueTests: XCTestCase {
         for swatch in swatches {
             XCTAssertEqual(FlowPalette.resolved(for: swatch.effectiveAppearance), .dark)
         }
+        assertColor(view.sourceView.layer?.backgroundColor, FlowPalette.dark.sourceHeader, "source title area")
+        let code = try XCTUnwrap(view.sourceView.textView.textStorage)
+        let foreground = try XCTUnwrap(code.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor)
+        let background = view.sourceView.textView.backgroundColor
+        var contrast = 0.0
+        view.effectiveAppearance.performAsCurrentDrawingAppearance {
+            contrast = FlowPalette.contrast(
+                NSColor(cgColor: foreground.cgColor) ?? foreground,
+                NSColor(cgColor: background.cgColor) ?? background
+            )
+        }
+        XCTAssertGreaterThanOrEqual(contrast, 4.5, "Code follows the appearance")
 
         if let directory = ProcessInfo.processInfo.environment["FLOWDELTA_M7_CUE_SCREENSHOT_DIR"],
            let representation = view.bitmapImageRepForCachingDisplay(in: view.bounds)
