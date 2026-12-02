@@ -130,13 +130,14 @@ enum InteropFixture {
         functions: [FunctionFlowDelta] = [],
         concerns: [FlowConcern]? = nil
     ) -> RevisionFlowDeltaReport {
-        let paths = Set(changes.compactMap { ($0.new ?? $0.old)?.path }).sorted()
-        let files = paths.map { path in
+        let changesByPath = Dictionary(grouping: changes) { ($0.new ?? $0.old)?.path ?? "" }
+        let functionsByPath = Dictionary(grouping: functions, by: \.path)
+        let files = changesByPath.keys.sorted().map { path in
             let snapshot = SourceSnapshot(path: path, revision: RevisionIdentity("r"), language: .swift, text: "")
             return FileFlowDelta(
                 comparison: FileComparison(old: snapshot, new: snapshot),
-                entityChanges: changes.filter { ($0.new ?? $0.old)?.path == path },
-                functionDeltas: functions.filter { $0.path == path }
+                entityChanges: changesByPath[path] ?? [],
+                functionDeltas: functionsByPath[path] ?? []
             )
         }
         return RevisionFlowDeltaReport(
