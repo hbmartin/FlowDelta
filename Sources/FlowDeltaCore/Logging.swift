@@ -126,6 +126,26 @@ package struct FlowDeltaLogger: Sendable {
         log(.error, message)
     }
 
+    /// Logs at debug level, as `os.Logger.trace` does.
+    package func trace(_ message: @autoclosure () -> FlowDeltaLogMessage) {
+        log(.debug, message)
+    }
+
+    /// Logs at error level, as `os.Logger.warning` does.
+    package func warning(_ message: @autoclosure () -> FlowDeltaLogMessage) {
+        log(.error, message)
+    }
+
+    /// Logs at error level; OSLog's critical and fault levels have no separate threshold here.
+    package func critical(_ message: @autoclosure () -> FlowDeltaLogMessage) {
+        log(.error, message)
+    }
+
+    /// Logs at error level; OSLog's critical and fault levels have no separate threshold here.
+    package func fault(_ message: @autoclosure () -> FlowDeltaLogMessage) {
+        log(.error, message)
+    }
+
     private func log(_ level: FlowDeltaLogLevel, _ message: () -> FlowDeltaLogMessage) {
         guard let threshold, level >= threshold else {
             return

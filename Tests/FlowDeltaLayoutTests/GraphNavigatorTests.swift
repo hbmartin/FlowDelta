@@ -1,6 +1,9 @@
-import CoreGraphics
+#if canImport(CoreGraphics)
+    import CoreGraphics
+#endif
 import FlowDeltaCore
 import FlowDeltaLayout
+import Foundation
 import XCTest
 
 final class GraphNavigatorTests: XCTestCase {

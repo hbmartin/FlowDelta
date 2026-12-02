@@ -35,6 +35,21 @@ final class LoggingTests: XCTestCase {
         XCTAssertEqual(built, 2)
     }
 
+    func testOSLogLevelNamesMapToTheirOSLogLevels() {
+        let lines = LockedLines()
+        let logger = FlowDeltaLogger(subsystem: "s", category: "c", threshold: .debug) { lines.append($0) }
+
+        logger.trace("trace")
+        logger.warning("warning")
+        logger.critical("critical")
+        logger.fault("fault")
+
+        XCTAssertEqual(
+            lines.values,
+            ["[debug] s.c: trace", "[error] s.c: warning", "[error] s.c: critical", "[error] s.c: fault"]
+        )
+    }
+
     func testDisabledLoggerWritesNothing() {
         let lines = LockedLines()
         let logger = FlowDeltaLogger(subsystem: "s", category: "c", threshold: nil) { lines.append($0) }
