@@ -159,7 +159,11 @@ public struct FlowStackScriptRenderer: Sendable {
         let title = commitTitle(slice.title, number: number)
         var lines = ["# \(number)/\(count) [\(slice.kind.rawValue)] \(title)"]
         if flavor == .git {
-            lines.append("git checkout -q -b \(ShellQuote.quote(branch))" + (number == 1 ? " \"$base_commit\"" : ""))
+            let protection = number == 1 ? " --no-overwrite-ignore" : ""
+            lines.append(
+                "git checkout -q\(protection) -b \(ShellQuote.quote(branch))"
+                    + (number == 1 ? " \"$base_commit\"" : "")
+            )
             lines.append(StackScriptChecks.record(branch))
         }
         lines += files.map { file in
