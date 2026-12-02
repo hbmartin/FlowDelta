@@ -4,9 +4,7 @@
   "path": "Sources/Retry.swift",
   "summary": "Only comments are added between statements: no node changes, and the change is cosmetic.",
   "source": "synthetic",
-  "pending": [
-    "A5"
-  ],
+  "pending": [],
   "entities": [
     {
       "name": "retryDelay",

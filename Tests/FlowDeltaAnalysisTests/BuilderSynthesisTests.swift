@@ -129,6 +129,19 @@ final class BuilderSynthesisTests: XCTestCase {
         }
     }
 
+    func testCommentsOfEveryKindAreNotStatements() throws {
+        for (path, language, text) in [
+            ("run.swift", SourceLanguage.swift, "func run() {\n  work()\n  // line\n  /* block */\n  done()\n}"),
+            ("run.js", .javascript, "function run() {\n  work();\n  // line\n  /* block */\n  done();\n}"),
+            ("run.go", .go, "package p\nfunc run() {\n\twork()\n\t// line\n\t/* block */\n\tdone()\n}")
+        ] {
+            let built = try BuiltGraph(path: path, language: language, text: text)
+            let statements = built.graph.nodes.filter { !$0.isStructural }.map(\.label)
+            XCTAssertEqual(statements.count, 2, "\(path): \(statements)")
+            XCTAssertTrue(statements.allSatisfy { $0.hasPrefix("work()") || $0.hasPrefix("done()") }, path)
+        }
+    }
+
     func testRoleVocabularyIsDistinct() {
         XCTAssertEqual(Set(FlowNodeSynthesis.roles).count, FlowNodeSynthesis.roles.count)
         XCTAssertEqual(

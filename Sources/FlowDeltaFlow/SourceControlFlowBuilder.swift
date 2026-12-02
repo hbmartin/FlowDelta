@@ -492,9 +492,11 @@ struct GenericControlFlowBuilder {
         let candidates = profile.statementContainers.contains(node.kind)
             ? node.children
             : node.children.first(where: { profile.statementContainers.contains($0.kind) })?.children ?? node.children
-        return candidates.filter { child in
-            child.isNamed && child.kind != "comment" && child.kind != "line_comment" && child.kind != "block_comment"
-        }
+        return candidates.filter { child in child.isNamed && !isComment(child) }
+    }
+
+    func isComment(_ node: SyntaxNode) -> Bool {
+        profile.noise.commentKinds.contains(node.kind) || node.kind == "line_comment" || node.kind == "block_comment"
     }
 
     func directSwitchCases(in statement: SyntaxNode) -> [SyntaxNode] {
@@ -522,9 +524,7 @@ struct GenericControlFlowBuilder {
         }
         return branch.children.filter { child in
             child.isNamed
-                && child.kind != "comment"
-                && child.kind != "line_comment"
-                && child.kind != "block_comment"
+                && !isComment(child)
                 && child.fieldName != "value"
                 && child.fieldName != "condition"
                 && child.fieldName != "pattern"

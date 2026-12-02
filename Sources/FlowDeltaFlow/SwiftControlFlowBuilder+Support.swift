@@ -1,4 +1,5 @@
 import FlowDeltaCore
+import FlowDeltaParse
 import Foundation
 
 /// Node, edge and label helpers for lowering Swift statements.
@@ -112,15 +113,18 @@ extension SwiftFlowLowering {
         return sourceOrder
     }
 
+    /// The statements of a block, leaving out comments of every kind, such as `/* … */`.
     func statements(in node: SyntaxNode) -> [SyntaxNode] {
         if node.kind == "statements" {
-            return node.children.filter { $0.isNamed && $0.kind != "comment" }
+            return node.children.filter { $0.isNamed && !Self.commentKinds.contains($0.kind) }
         }
         if let statements = node.children.first(where: { $0.kind == "statements" }) {
             return self.statements(in: statements)
         }
-        return node.children.filter { $0.isNamed && $0.kind != "comment" }
+        return node.children.filter { $0.isNamed && !Self.commentKinds.contains($0.kind) }
     }
+
+    static let commentKinds = LanguageProfile.profile(for: .swift).noise.commentKinds
 
     func conditionLabel(_ node: SyntaxNode) -> String {
         let values = node.children
