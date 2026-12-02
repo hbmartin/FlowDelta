@@ -116,9 +116,19 @@ final class FlowDeltaCommandTests: XCTestCase {
         ])
         XCTAssertEqual(
             command.output.exportOptions,
-            FlowDeltaExportOptions(noise: .hideCosmetic, groupByConcern: true, includeWalkthrough: true)
+            FlowDeltaExportOptions(
+                noise: .hideCosmetic,
+                groupByConcern: true,
+                includeWalkthrough: true,
+                listsUnchangedEntities: false
+            )
         )
-        XCTAssertEqual(try analyze(["base"]).output.exportOptions, .default)
+        // The command line hides unchanged rows unless --show-unchanged restores the library default.
+        XCTAssertEqual(
+            try analyze(["base"]).output.exportOptions,
+            FlowDeltaExportOptions(listsUnchangedEntities: false)
+        )
+        XCTAssertEqual(try analyze(["--show-unchanged", "base"]).output.exportOptions, .default)
         XCTAssertThrowsError(try analyze(["--noise", "hide-everything", "base"]))
         XCTAssertEqual(FlowDeltaCommand.configuration.version, "0.4.0-dev")
     }
@@ -126,7 +136,10 @@ final class FlowDeltaCommandTests: XCTestCase {
     func testHelpShowsTheNoiseDefaultAsTheSpellingTheParserAccepts() throws {
         let help = FlowDeltaCommand.helpMessage(for: AnalyzeCommand.self, columns: 1000)
         XCTAssertTrue(help.contains("(default: show-all)"), help)
-        XCTAssertEqual(try analyze(["--noise", "show-all", "base"]).output.exportOptions, .default)
+        XCTAssertEqual(
+            try analyze(["--noise", "show-all", "--show-unchanged", "base"]).output.exportOptions,
+            .default
+        )
     }
 
     func testHideCosmeticKeepsBehavioralPunctuationInTheExport() throws {
