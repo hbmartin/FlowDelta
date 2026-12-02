@@ -94,8 +94,12 @@ public struct SourceEntity: Codable, Hashable, Sendable, Identifiable {
     }
 }
 
+/// How an entity or syntax match was found. The entity tiers run in the order they are declared; `gumTree` maps
+/// syntax nodes inside matched entities.
 public enum MatchTier: String, Codable, CaseIterable, Sendable {
     case exactName
+    /// The same kind, file, container and name with a different parameter clause. Added in 0.4.
+    case signature
     case structuralHash
     case fuzzyTokens
     case gumTree
