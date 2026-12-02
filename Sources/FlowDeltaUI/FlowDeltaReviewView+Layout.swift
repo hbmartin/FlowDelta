@@ -284,8 +284,7 @@ extension FlowDeltaReviewView {
         graphHostSplit.dividerStyle = .thin
         graphHostSplit.addArrangedSubview(graphScrollView)
         comparisonGraphScrollView.onSuperviewChange = { [weak self] in
-            guard let self else { return }
-            comparisonPaneNeedsEvenSplit = comparisonGraphIsVisible
+            self?.comparisonPaneDidMove()
         }
         NotificationCenter.default.addObserver(
             self,
@@ -293,7 +292,14 @@ extension FlowDeltaReviewView {
             name: NSSplitView.didResizeSubviewsNotification,
             object: graphHostSplit
         )
-        return graphHostSplit
+        let pane = NSStackView(views: [configureGraphBar(), graphHostSplit])
+        pane.orientation = .vertical
+        pane.spacing = 0
+        pane.translatesAutoresizingMaskIntoConstraints = false
+        for view in pane.arrangedSubviews {
+            view.widthAnchor.constraint(equalTo: pane.widthAnchor).isActive = true
+        }
+        return pane
     }
 
     /// The graph pane takes the width the window gains or loses, while the triage list and the source pane hold
@@ -334,12 +340,8 @@ extension FlowDeltaReviewView {
         graphHostSplit.setPosition((width / 2).rounded(), ofDividerAt: 0)
     }
 
-    func configureGraphScrollView(_ scrollView: NSScrollView, graph: FlowGraphView) {
-        scrollView.hasVerticalScroller = true
-        scrollView.hasHorizontalScroller = true
-        scrollView.autohidesScrollers = true
-        scrollView.borderType = .noBorder
-        scrollView.documentView = graph
+    func configureGraphScrollView(_ scrollView: ReviewGraphScrollView, graph: FlowGraphView) {
+        scrollView.configure(document: graph)
     }
 
     /// Layer colors are resolved once, so they are resolved for this view's appearance rather than the app's.
@@ -371,15 +373,4 @@ enum PaneWidth {
     static let sourceMinimum: CGFloat = 360
     /// The graph's share of the detail pane until the reviewer moves the divider.
     static let initialGraphShare: CGFloat = 0.62
-}
-
-/// A graph pane's scroll view, which tells the review when it joins or leaves the pane.
-@MainActor
-final class ReviewGraphScrollView: NSScrollView {
-    var onSuperviewChange: (() -> Void)?
-
-    override func viewDidMoveToSuperview() {
-        super.viewDidMoveToSuperview()
-        onSuperviewChange?()
-    }
 }

@@ -45,6 +45,7 @@ public final class FlowDeltaReviewView: NSView, NSTableViewDataSource, NSTableVi
     let walkthroughNextButton = NSButton(title: "▶", target: nil, action: nil)
     let walkthroughStepLabel = NSTextField(labelWithString: "")
     let walkthroughDoneButton = NSButton(title: "Done", target: nil, action: nil)
+    let fitButton = NSButton(title: "Fit", target: nil, action: nil)
     let layoutEngine = DominatorAnchoredLayout()
     var rows: [TriageRow] = []
     var isRegroupingTriage = false
@@ -72,6 +73,8 @@ public final class FlowDeltaReviewView: NSView, NSTableViewDataSource, NSTableVi
     var hasPlacedDetailDivider = false
     /// Whether the target graph was just shown and its pane still has to take half of the graph pane.
     var comparisonPaneNeedsEvenSplit = false
+    /// The Delta graph's zoom while Before / After fits its graphs, so leaving Before / After restores it.
+    var deltaZoom: (magnification: CGFloat, fitLimit: CGFloat?)?
 
     override public init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
