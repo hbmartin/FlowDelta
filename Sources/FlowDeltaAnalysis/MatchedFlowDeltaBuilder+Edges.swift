@@ -39,11 +39,13 @@ extension MatchedFlowDeltaBuilder {
     }
 
     /// Pairs each old data edge with a new edge between the nodes its definition and use paired with. Edges that
-    /// also keep their symbol pair first; see `EdgePairing` for the order.
+    /// also keep their symbol pair first; see `EdgePairing` for the order. A paired edge is retained when its old
+    /// symbol is renamed to its new one, as a consistently renamed local is.
     func buildDataEdgeDeltas(
         pairs: [NodePair],
         oldGraph: DataFlowGraph?,
-        newGraph: DataFlowGraph?
+        newGraph: DataFlowGraph?,
+        renames: LocalRenameMap = .empty
     ) -> [DataFlowEdgeDelta] {
         let oldToNew = Self.partners(pairs)
         let pairing = EdgePairing.pair(
@@ -62,7 +64,7 @@ extension MatchedFlowDeltaBuilder {
                 id: deltaDataEdgeID(old: old.id, new: new.id),
                 old: old,
                 new: new,
-                state: old.symbol == new.symbol ? .retained : .modified
+                state: renames.maps(old.symbol, to: new.symbol) ? .retained : .modified
             )
         }
         result += pairing.removed.map {

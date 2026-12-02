@@ -4,9 +4,7 @@
   "path": "src/quota.ts",
   "summary": "Commutes limit < used into used > limit: one rewritten condition, which neither classifies as a condition change nor affects its branches.",
   "source": "synthetic",
-  "pending": [
-    "A7"
-  ],
+  "pending": [],
   "entities": [
     {
       "name": "remaining",

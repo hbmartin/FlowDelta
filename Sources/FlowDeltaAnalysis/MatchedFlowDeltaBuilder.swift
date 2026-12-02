@@ -23,12 +23,22 @@ public struct MatchedFlowDeltaBuilder: Sendable {
             oldGraph: oldGraph, newGraph: newGraph, editScript: editScript, change: entityChange, noise: noise
         )
         let analyses = DeltaGraphAnalyses(oldGraph: oldGraph, newGraph: newGraph)
+        let rewrites = FlowRewriteClassifier(
+            entityChange: entityChange,
+            editScript: editScript,
+            oldGraph: oldGraph,
+            newGraph: newGraph,
+            oldDataGraph: oldDataGraph,
+            newDataGraph: newDataGraph,
+            noise: noise
+        )
         var nodeDeltas = buildNodeDeltas(
             pairs: pairs,
             oldGraph: oldGraph.map(Self.firstNodeOfEachID),
             newGraph: newGraph.map(Self.firstNodeOfEachID),
             noise: noise,
-            analyses: analyses
+            analyses: analyses,
+            rewrites: rewrites
         )
         let edgeDeltas = buildEdgeDeltas(
             pairs: pairs,
@@ -38,7 +48,8 @@ public struct MatchedFlowDeltaBuilder: Sendable {
         let dataEdgeDeltas = buildDataEdgeDeltas(
             pairs: pairs,
             oldGraph: oldDataGraph,
-            newGraph: newDataGraph
+            newGraph: newDataGraph,
+            renames: rewrites.renames
         )
         nodeDeltas = applyingDataCausality(dataEdgeDeltas, to: nodeDeltas)
         nodeDeltas = applyingOverwrittenDefinitions(old: oldDataGraph, new: newDataGraph, to: nodeDeltas)

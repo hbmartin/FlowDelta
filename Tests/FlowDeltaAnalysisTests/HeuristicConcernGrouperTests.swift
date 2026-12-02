@@ -315,7 +315,7 @@ final class HeuristicConcernGrouperTests: XCTestCase {
             (
                 "B.swift",
                 "func bump(x: Int) -> Int {\n    var y = x\n    y = y + 1\n    return y\n}\n",
-                "func bump(x: Int) -> Int {\n    var y = x\n    y += 1\n    return y\n}\n"
+                "func bump(x: Int) -> Int {\n    var y = x\n    y += 2\n    return y\n}\n"
             ),
             ("C.swift", "func before() -> Int {\n    return 42\n}\n", "func after() -> Int {\n    return 42\n}\n"),
             (

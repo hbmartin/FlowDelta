@@ -4,9 +4,7 @@
   "path": "Sources/Meter.swift",
   "summary": "Rewrites total = total + x as total += x: one rewritten statement, and the return that reads total is not affected.",
   "source": "synthetic",
-  "pending": [
-    "A7"
-  ],
+  "pending": [],
   "entities": [
     {
       "name": "accumulate",
