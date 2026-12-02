@@ -59,6 +59,7 @@ extension FlowDeltaReviewView {
         collapseUnchangedButton.state = overlays.collapsesUnchanged ? .on : .off
         coverageButton.state = overlays.showsCoverage ? .on : .off
         coverageButton.isEnabled = overlays.coverage != nil
+        configureKeyViewLoop()
     }
 
     @objc func collapseUnchangedChanged(_ sender: NSButton) {
