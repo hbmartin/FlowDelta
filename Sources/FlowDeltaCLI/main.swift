@@ -1,3 +1,4 @@
 import FlowDeltaCommandLine
+import Foundation
 
-FlowDeltaCommand.main()
+exit(CommandRunner(context: .live()).run(Array(CommandLine.arguments.dropFirst())))
