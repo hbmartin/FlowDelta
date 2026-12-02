@@ -22,6 +22,11 @@ package struct CommandContext: Sendable {
     package var standardError: CommandOutputStream
     /// Whether standard output is a terminal.
     package var standardOutputIsTerminal: Bool
+    /// Whether standard error is a terminal.
+    package var standardErrorIsTerminal = false
+    /// The width in columns of the terminal standard output writes to, or nil when it is not a terminal or reports
+    /// no width.
+    package var standardOutputColumns: Int?
     /// Makes the provider that loads revisions, given ``environment``.
     package var makeRevisionProvider: @Sendable ([String: String]) -> any RevisionSpecProvider
     package var analyzer: FlowDeltaAnalyzer
@@ -48,13 +53,16 @@ package struct CommandContext: Sendable {
 
     /// This process's environment, current directory and standard streams.
     package static func live() -> CommandContext {
-        CommandContext(
+        var context = CommandContext(
             environment: ProcessInfo.processInfo.environment,
             currentDirectoryURL: URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true),
             standardOutput: .fileDescriptor(STDOUT_FILENO),
             standardError: .fileDescriptor(STDERR_FILENO),
             standardOutputIsTerminal: isatty(STDOUT_FILENO) != 0
         )
+        context.standardErrorIsTerminal = isatty(STDERR_FILENO) != 0
+        context.standardOutputColumns = Terminal.columns(of: STDOUT_FILENO)
+        return context
     }
 
     /// The file URL `path` names. A leading `~` or `~/` stands for the `HOME` directory, as a shell would expand it
