@@ -23,17 +23,74 @@ public enum FlowChangeClassification: String, Codable, CaseIterable, Sendable {
     case errorPathAdded
 }
 
+/// How a trigger affects a node. It codes as a bare string, so a report that names a mechanism this version does
+/// not know still decodes.
+public struct CausalityMechanism: RawRepresentable, Codable, Hashable, Sendable {
+    /// The trigger decides whether the node runs.
+    public static let controlDependence = CausalityMechanism(rawValue: "controlDependence")
+    /// The node runs downstream of a changed decision but does not depend on it.
+    public static let controlContext = CausalityMechanism(rawValue: "controlContext")
+    /// A definition the node reads changed.
+    public static let definitionChanged = CausalityMechanism(rawValue: "definitionChanged")
+    /// The node reads a definition it did not read before.
+    public static let dependencyAdded = CausalityMechanism(rawValue: "dependencyAdded")
+    /// The node no longer reads a definition it read before.
+    public static let dependencyRemoved = CausalityMechanism(rawValue: "dependencyRemoved")
+    /// A definition the node reads now reaches it differently.
+    public static let dependencyChanged = CausalityMechanism(rawValue: "dependencyChanged")
+
+    public let rawValue: String
+
+    public init(rawValue: String) {
+        self.rawValue = rawValue
+    }
+
+    public init(from decoder: any Decoder) throws {
+        rawValue = try decoder.singleValueContainer().decode(String.self)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
+}
+
 public struct CausalityLink: Codable, Hashable, Sendable {
     public let triggerID: StableID
     public let affectedID: StableID
     public let basis: AffectedBasis
     public let explanation: String
+    /// The name the dependency is carried by, for a data link. Absent before 0.4.
+    public let symbol: String?
+    /// How the trigger affects the node. Absent before 0.4.
+    public let mechanism: CausalityMechanism?
 
-    public init(triggerID: StableID, affectedID: StableID, basis: AffectedBasis, explanation: String) {
+    public init(
+        triggerID: StableID,
+        affectedID: StableID,
+        basis: AffectedBasis,
+        explanation: String,
+        symbol: String? = nil,
+        mechanism: CausalityMechanism? = nil
+    ) {
         self.triggerID = triggerID
         self.affectedID = affectedID
         self.basis = basis
         self.explanation = explanation
+        self.symbol = symbol
+        self.mechanism = mechanism
+    }
+}
+
+/// A definition a node makes that a later definition replaces before any use reads it.
+public struct OverwrittenDefinition: Codable, Hashable, Sendable {
+    public let symbol: String
+    /// The nodes whose definitions replace this one, sorted by ID.
+    public let overwrittenBy: [StableID]
+
+    public init(symbol: String, overwrittenBy: [StableID]) {
+        self.symbol = symbol
+        self.overwrittenBy = overwrittenBy.sorted()
     }
 }
 
@@ -46,6 +103,8 @@ public struct FlowNodeDelta: Codable, Hashable, Sendable, Identifiable {
     public let causality: [CausalityLink]
     /// Why a modified node's change may not matter, or nil for a real change. Absent in 0.2 reports.
     public let noise: FlowNoiseLevel?
+    /// The node's definitions that a later definition replaces before any use, sorted by symbol. Absent before 0.4.
+    public let overwrittenDefinitions: [OverwrittenDefinition]?
 
     public init(
         id: StableID,
@@ -54,7 +113,8 @@ public struct FlowNodeDelta: Codable, Hashable, Sendable, Identifiable {
         state: DeltaState,
         confidence: MatchConfidence? = nil,
         causality: [CausalityLink] = [],
-        noise: FlowNoiseLevel? = nil
+        noise: FlowNoiseLevel? = nil,
+        overwrittenDefinitions: [OverwrittenDefinition]? = nil
     ) {
         self.id = id
         self.old = old
@@ -63,6 +123,23 @@ public struct FlowNodeDelta: Codable, Hashable, Sendable, Identifiable {
         self.confidence = confidence
         self.causality = causality
         self.noise = noise
+        self.overwrittenDefinitions = overwrittenDefinitions?.sorted {
+            $0.symbol == $1.symbol
+                ? $0.overwrittenBy.lexicographicallyPrecedes($1.overwrittenBy)
+                : $0.symbol < $1.symbol
+        }
+    }
+
+    /// The symbols whose data links reach this node from two or more different triggers, sorted.
+    ///
+    /// Only `.data` links that name their symbol count, so reports made before 0.4 have none.
+    public var confluentSymbols: [String] {
+        var triggersBySymbol: [String: Set<StableID>] = [:]
+        for link in causality where link.basis == .data {
+            guard let symbol = link.symbol else { continue }
+            triggersBySymbol[symbol, default: []].insert(link.triggerID)
+        }
+        return triggersBySymbol.filter { $0.value.count > 1 }.keys.sorted()
     }
 
     /// The same node with a different state and causality, as a noise filter shows it.
@@ -74,7 +151,8 @@ public struct FlowNodeDelta: Codable, Hashable, Sendable, Identifiable {
             state: state,
             confidence: confidence,
             causality: causality,
-            noise: noise
+            noise: noise,
+            overwrittenDefinitions: overwrittenDefinitions
         )
     }
 }

@@ -11,6 +11,19 @@ public enum FlowNodeKind: String, Codable, CaseIterable, Sendable {
     case catchBlock
 }
 
+/// Why a builder made a node that stands for no statement of its own, such as the join after a loop.
+public struct FlowNodeSynthesis: Codable, Hashable, Sendable {
+    /// The builder's name for the node's job, such as `for-exit` or `catch-dispatch`.
+    public let role: String
+    /// The statement the node was made for.
+    public let ownerSyntaxID: StableID
+
+    public init(role: String, ownerSyntaxID: StableID) {
+        self.role = role
+        self.ownerSyntaxID = ownerSyntaxID
+    }
+}
+
 public struct FlowNode: Codable, Hashable, Sendable, Identifiable {
     public let id: StableID
     public let kind: FlowNodeKind
@@ -18,6 +31,8 @@ public struct FlowNode: Codable, Hashable, Sendable, Identifiable {
     public let sourceRanges: [SourceRange]
     public let syntaxIDs: [StableID]
     public let sourceOrder: Int
+    /// How a builder synthesized this node, or nil for a statement, an entry or an exit. Absent before 0.4.
+    public let synthesis: FlowNodeSynthesis?
 
     public init(
         id: StableID,
@@ -25,7 +40,8 @@ public struct FlowNode: Codable, Hashable, Sendable, Identifiable {
         label: String,
         sourceRanges: [SourceRange] = [],
         syntaxIDs: [StableID] = [],
-        sourceOrder: Int
+        sourceOrder: Int,
+        synthesis: FlowNodeSynthesis? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -33,10 +49,17 @@ public struct FlowNode: Codable, Hashable, Sendable, Identifiable {
         self.sourceRanges = sourceRanges
         self.syntaxIDs = syntaxIDs
         self.sourceOrder = sourceOrder
+        self.synthesis = synthesis
     }
 
+    /// Whether the node is the function's entry, exit or error exit.
     public var isSynthetic: Bool {
         kind == .entry || kind == .exit || kind == .errorExit
+    }
+
+    /// Whether the node holds no statement of its own: an entry, an exit or a builder-synthesized node.
+    public var isStructural: Bool {
+        isSynthetic || synthesis != nil
     }
 }
 
@@ -80,6 +103,55 @@ public struct FlowEdge: Codable, Hashable, Sendable, Identifiable {
     }
 }
 
+/// The kind of compound statement a flow region stands for.
+public enum FlowRegionKind: String, Codable, CaseIterable, Sendable {
+    case `if`
+    case loop
+    case `switch`
+    case `try`
+    case `do`
+    case `guard`
+    case other
+}
+
+/// The nodes one compound statement lowered to, entered through a single node.
+public struct FlowRegion: Codable, Hashable, Sendable, Identifiable {
+    public let id: StableID
+    public let kind: FlowRegionKind
+    /// The compound statement the region was lowered from.
+    public let ownerSyntaxID: StableID
+    /// The node control enters the region through.
+    public let entryID: StableID
+    /// Every node in the region, including the entry, sorted by ID.
+    public let nodeIDs: [StableID]
+    /// The innermost region that contains this one, or nil at the top level.
+    public let parentID: StableID?
+    /// Where control goes when the region completes normally, or nil when it never does.
+    public let continuationID: StableID?
+    /// Edges that leave the region for somewhere other than the continuation, sorted by ID.
+    public let earlyExitEdgeIDs: [StableID]
+
+    public init(
+        id: StableID,
+        kind: FlowRegionKind,
+        ownerSyntaxID: StableID,
+        entryID: StableID,
+        nodeIDs: [StableID],
+        parentID: StableID? = nil,
+        continuationID: StableID? = nil,
+        earlyExitEdgeIDs: [StableID] = []
+    ) {
+        self.id = id
+        self.kind = kind
+        self.ownerSyntaxID = ownerSyntaxID
+        self.entryID = entryID
+        self.nodeIDs = nodeIDs.sorted()
+        self.parentID = parentID
+        self.continuationID = continuationID
+        self.earlyExitEdgeIDs = earlyExitEdgeIDs.sorted()
+    }
+}
+
 public struct ControlFlowGraph: Codable, Hashable, Sendable {
     public let entityID: StableID
     public let nodes: [FlowNode]
@@ -87,6 +159,8 @@ public struct ControlFlowGraph: Codable, Hashable, Sendable {
     public let entryID: StableID
     public let exitID: StableID
     public let errorExitID: StableID
+    /// The compound-statement regions the builder recorded, sorted by ID, or nil when it recorded none (before 0.4).
+    public let regions: [FlowRegion]?
 
     public init(
         entityID: StableID,
@@ -94,7 +168,8 @@ public struct ControlFlowGraph: Codable, Hashable, Sendable {
         edges: [FlowEdge],
         entryID: StableID,
         exitID: StableID,
-        errorExitID: StableID
+        errorExitID: StableID,
+        regions: [FlowRegion]? = nil
     ) {
         self.entityID = entityID
         self.nodes = nodes.sorted { ($0.sourceOrder, $0.id) < ($1.sourceOrder, $1.id) }
@@ -103,6 +178,7 @@ public struct ControlFlowGraph: Codable, Hashable, Sendable {
         self.entryID = entryID
         self.exitID = exitID
         self.errorExitID = errorExitID
+        self.regions = regions?.sorted { $0.id < $1.id }
     }
 
     public func node(id: StableID) -> FlowNode? {

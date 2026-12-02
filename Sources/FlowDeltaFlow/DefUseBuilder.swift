@@ -23,7 +23,7 @@ public struct DefUseBuilder: Sendable {
         let profile = LanguageProfile.profile(for: language)
         let syntaxFacts = profile.binding.map { SyntaxBindingFacts(entity: entity, profile: profile, rules: $0) }
         let factsByNode = Dictionary(uniqueKeysWithValues: orderedNodes.map { node in
-            if node.isSynthetic {
+            if node.isStructural {
                 return (node.id, LexicalFacts.empty)
             }
             if let syntaxFacts {
@@ -76,7 +76,7 @@ public struct DefUseBuilder: Sendable {
                 }
             }
         }
-        for node in orderedNodes where !node.isSynthetic {
+        for node in orderedNodes where !node.isStructural {
             recordUses(
                 factsByNode[node.id, default: .empty].uses,
                 at: node.id,
