@@ -51,13 +51,21 @@ enum ConflictFixture {
         /// Control edges between statement IDs, `entry` and `exit`.
         let edges: [Edge]
         let data: [Use]
+        var kind = EntityKind.method
 
         func id(_ local: String) -> StableID {
             StableID(rawValue: "\(name).\(local)")
         }
 
         var entity: SourceEntity {
-            ConflictFixture.entity(name, qualifiedName: qualifiedName, path: path, container: container, lines: lines)
+            ConflictFixture.entity(
+                name,
+                qualifiedName: qualifiedName,
+                path: path,
+                container: container,
+                lines: lines,
+                kind: kind
+            )
         }
     }
 

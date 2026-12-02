@@ -39,6 +39,7 @@ struct ConflictFunctionChanges {
     let baseIDByNewID: [StableID: StableID]
     /// The unit key of each changed delta node.
     let unitKeyByNodeID: [StableID: String]
+    private let unitsByKey: [String: ConflictUnit]
 
     /// The units that change behavior.
     var behavioral: [ConflictUnit] {
@@ -46,8 +47,7 @@ struct ConflictFunctionChanges {
     }
 
     func unit(containing nodeID: StableID) -> ConflictUnit? {
-        guard let key = unitKeyByNodeID[nodeID] else { return nil }
-        return units.first { $0.key == key }
+        unitKeyByNodeID[nodeID].flatMap { unitsByKey[$0] }
     }
 
     init(_ function: FunctionFlowDelta) {
@@ -86,6 +86,7 @@ struct ConflictFunctionChanges {
             units += Self.addedUnits(function, newGraph: newGraph, baseIDByNewID: baseIDByNewID)
         }
         self.units = units.sorted { $0.key < $1.key }
+        unitsByKey = Dictionary(units.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
         var unitKeyByNodeID: [StableID: String] = [:]
         for unit in units {
             for node in unit.nodes {
