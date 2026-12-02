@@ -338,7 +338,7 @@ struct GenericControlFlowBuilder {
             ?? statement.firstChild(fieldName: "subject")
         let decision = try headerNode(statement, anchor: subject, kind: .condition) { header, roots in
             // A switch without a subject, such as Go's `select` or a bare `switch`, is named by its keyword.
-            FlowHeaderSyntax.isKeywordOnly(roots) && header == "switch" ? "switch" : "switch \(header)"
+            FlowHeaderSyntax.isKeywordOnly(roots) ? header : "switch \(header)"
         }
         try connect(incoming, to: decision.id)
         let join = try syntheticNode(role: .switchExit, near: statement, label: "after switch")
