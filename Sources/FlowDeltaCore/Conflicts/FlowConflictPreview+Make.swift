@@ -123,6 +123,7 @@ struct ConflictFinder {
             findCallInterference(changedBy: branch)
         }
         findBothAdd()
+        findRenames()
         findTextualOverlap()
     }
 

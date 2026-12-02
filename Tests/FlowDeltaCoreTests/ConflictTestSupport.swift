@@ -140,7 +140,8 @@ enum ConflictFixture {
         path: String,
         container: [String],
         lines: ClosedRange<Int>,
-        kind: EntityKind = .method
+        kind: EntityKind = .method,
+        header: [String] = ["func", "(", ")"]
     ) -> SourceEntity {
         SourceEntity(
             id: StableID(rawValue: "entity.\(path).\(qualifiedName)"),
@@ -155,6 +156,7 @@ enum ConflictFixture {
                 range: range(lines),
                 text: name
             ),
+            declarationHeader: header,
             containerPath: container
         )
     }
@@ -183,6 +185,8 @@ enum ConflictFixture {
         var noise: [String: FlowNoiseLevel] = [:]
         /// The new base name and qualified name of a renamed function.
         var renamed: (name: String, qualifiedName: String)?
+        /// The function's new declaration header, such as one with another parameter.
+        var header: [String]?
     }
 
     // MARK: Deltas
@@ -253,15 +257,21 @@ enum ConflictFixture {
             }
         }
         var change = EntityChange(kind: .modified, old: function.entity, new: function.entity, confidence: nil)
-        if let renamed = edit.renamed {
+        if edit.renamed != nil || edit.header != nil {
             let entity = Self.entity(
-                renamed.name,
-                qualifiedName: renamed.qualifiedName,
+                edit.renamed?.name ?? function.name,
+                qualifiedName: edit.renamed?.qualifiedName ?? function.qualifiedName,
                 path: function.path,
                 container: function.container,
-                lines: function.lines
+                lines: function.lines,
+                header: edit.header ?? function.entity.declarationHeader ?? []
             )
-            change = EntityChange(kind: .renamed, old: function.entity, new: entity, confidence: nil)
+            change = EntityChange(
+                kind: edit.renamed == nil ? .modified : .renamed,
+                old: function.entity,
+                new: entity,
+                confidence: nil
+            )
         }
         return FunctionFlowDelta(
             id: StableID(rawValue: "function.\(branch).\(function.name)"),

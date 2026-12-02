@@ -32,6 +32,15 @@ enum ConflictPrompt {
         }
     }
 
+    /// Describes both branches renaming the declaration `name`, to `left` and `right`.
+    static func bothRename(_ name: String, left: String, right: String) -> String {
+        guard left != right else {
+            return "Both branches rename \(code(name)) to \(code(left)). Check the combined result."
+        }
+        return "Both branches rename \(code(name)): to \(code(left)) on the left and \(code(right)) on the right. "
+            + "Check which name to keep."
+    }
+
     static func removedFunction(by remover: ConflictBranch?, function: String) -> String {
         guard let remover else {
             return "Both branches remove \(code(function)). Check the combined result."
