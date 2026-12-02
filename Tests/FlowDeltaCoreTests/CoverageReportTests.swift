@@ -268,6 +268,39 @@ final class CoverageReportTests: XCTestCase {
         )
     }
 
+    func testStatementsNestedInAConstructDoNotCountTowardIt() {
+        let hits = [(3, 3), (4, 0), (5, 3), (6, 3), (7, 3), (9, 1), (10, 0)]
+        let index = CoverageLineIndex(FileCoverage(
+            path: "a.swift",
+            lines: hits.map { LineCoverage(line: $0.0, hits: $0.1) }
+        ))
+        // An `if` whose range spans its branches, as the Swift builder records it.
+        let construct = flowNode("if", lines: 3 ... 7, kind: .condition)
+        let thenBranch = flowNode("then", lines: 4 ... 4)
+        let elseBranch = flowNode("else", lines: 6 ... 6)
+        let join = flowNode("join", lines: 3 ... 7, synthesis: true)
+        let guardNode = FlowNode(
+            id: StableID(rawValue: "guard"),
+            kind: .condition,
+            label: "guard",
+            sourceRanges: [SourceRange(start: location(9, 4), end: location(10, 9))],
+            sourceOrder: 9
+        )
+        let exit = FlowNode(
+            id: StableID(rawValue: "return"),
+            kind: .basicBlock,
+            label: "return",
+            sourceRanges: [SourceRange(start: location(9, 20), end: location(10, 5))],
+            sourceOrder: 10
+        )
+        let nodes = [construct, thenBranch, elseBranch, join, guardNode, exit]
+        XCTAssertEqual(index.status(of: construct), .partiallyCovered)
+        XCTAssertEqual(index.status(of: construct, within: nodes), .covered)
+        XCTAssertEqual(index.status(of: thenBranch, within: nodes), .uncovered)
+        XCTAssertEqual(index.status(of: guardNode, within: nodes), .covered, "Its first line always counts")
+        XCTAssertEqual(index.status(of: exit, within: nodes), .partiallyCovered)
+    }
+
     func testStatusNamesAndUntestedness() {
         XCTAssertEqual(CoverageStatus.allCases.filter(\.isUntested), [.partiallyCovered, .uncovered])
         XCTAssertEqual(

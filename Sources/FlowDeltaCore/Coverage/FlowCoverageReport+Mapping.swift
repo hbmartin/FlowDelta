@@ -31,7 +31,8 @@ public extension FlowCoverageReport {
         )
     }
 
-    /// Gives every added, modified and affected node on the target side a status from `coverage`.
+    /// Gives every added, modified and affected node on the target side a status from `coverage`, as
+    /// `CoverageLineIndex.status(of:within:)` reads it among its function's target nodes.
     ///
     /// Structural nodes and nodes without source ranges are `notApplicable`. Nodes in a file no coverage path
     /// resolves to, or whose coverage names a line past the end of the target text, are `unknown`, and the file
@@ -75,6 +76,7 @@ extension FlowCoverageReport {
         }
         let functions = changes.functions.map { function in
             let index = indexes[function.path]
+            let targetNodes = function.delta.nodes.compactMap(\.new)
             return FunctionCoverage(
                 id: function.delta.id,
                 name: function.delta.displayName,
@@ -83,7 +85,7 @@ extension FlowCoverageReport {
                     guard let node = delta.new else { return nil }
                     let status = node.isStructural || node.sourceRanges.isEmpty
                         ? .notApplicable
-                        : index?.status(of: node) ?? .unknown
+                        : index?.status(of: node, within: targetNodes) ?? .unknown
                     return NodeCoverage(
                         id: delta.id,
                         state: delta.state,

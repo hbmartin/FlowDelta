@@ -53,15 +53,16 @@ public struct CoverageLineIndex: Hashable, Sendable {
 
     /// The status of the target-side `node` from the instrumented lines its source ranges span. A range that ends
     /// at column 0 of a later line does not count that line.
-    public func status(of node: FlowNode) -> CoverageStatus {
+    ///
+    /// `nodes` are the other target-side nodes of the node's function. Lines of statements nested inside `node`,
+    /// such as the branches of an `if` whose range spans them, count for those statements and not for `node`; the
+    /// node's first line always counts.
+    public func status(of node: FlowNode, within nodes: [FlowNode] = []) -> CoverageStatus {
         guard !node.isStructural, !node.sourceRanges.isEmpty else { return .notApplicable }
         var seen = Set<LineExecution>()
-        for range in node.sourceRanges {
-            let endsBeforeLastLine = range.end.utf16Column == 0 && range.end.line > range.start.line
-            for line in range.start.line ... (endsBeforeLastLine ? range.end.line - 1 : range.end.line) {
-                if let execution = executions[line] {
-                    seen.insert(execution)
-                }
+        for line in Self.ownLines(of: node, within: nodes) {
+            if let execution = executions[line] {
+                seen.insert(execution)
             }
         }
         switch seen {
@@ -70,6 +71,30 @@ public struct CoverageLineIndex: Hashable, Sendable {
         case [.missed]: return .uncovered
         default: return .partiallyCovered
         }
+    }
+
+    private static func ownLines(of node: FlowNode, within nodes: [FlowNode]) -> Set<Int> {
+        var lines = Set(node.sourceRanges.flatMap(Self.lines(of:)))
+        guard lines.count > 1 else { return lines }
+        for other in nodes where other.id != node.id && !other.isStructural && !other.sourceRanges.isEmpty {
+            let isNested = other.sourceRanges.allSatisfy { inner in
+                node.sourceRanges.contains { outer in
+                    outer.start <= inner.start && inner.end <= outer.end && outer.utf16Range != inner.utf16Range
+                }
+            }
+            if isNested {
+                lines.subtract(other.sourceRanges.flatMap(Self.lines(of:)))
+            }
+        }
+        if let first = node.sourceRanges.map(\.start.line).min() {
+            lines.insert(first)
+        }
+        return lines
+    }
+
+    private static func lines(of range: SourceRange) -> ClosedRange<Int> {
+        let endsBeforeLastLine = range.end.utf16Column == 0 && range.end.line > range.start.line
+        return range.start.line ... (endsBeforeLastLine ? range.end.line - 1 : range.end.line)
     }
 
     private static func combine(_ line: LineExecution, _ branches: LineExecution) -> LineExecution {
