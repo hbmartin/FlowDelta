@@ -15,22 +15,12 @@ public struct DefUseBuilder: Sendable {
         graph: ControlFlowGraph,
         language: SourceLanguage
     ) -> DataFlowGraph? {
-        let syntaxByID = Dictionary(
-            entity.body.descendants.map { ($0.id, $0) },
-            uniquingKeysWith: { first, _ in first }
-        )
         let orderedNodes = graph.nodes.sorted(by: { ($0.sourceOrder, $0.id) < ($1.sourceOrder, $1.id) })
         let profile = LanguageProfile.profile(for: language)
         let syntaxFacts = profile.binding.map { SyntaxBindingFacts(entity: entity, profile: profile, rules: $0) }
+        let lexicalFacts = syntaxFacts == nil ? SyntaxLexicalFacts(entity: entity, language: language) : nil
         let factsByNode = Dictionary(uniqueKeysWithValues: orderedNodes.map { node in
-            if !node.hasDataFacts {
-                return (node.id, LexicalFacts.empty)
-            }
-            if let syntaxFacts {
-                return (node.id, syntaxFacts.facts(for: node))
-            }
-            let source = sourceText(for: node, syntaxByID: syntaxByID, profile: profile)
-            return (node.id, lexicalFacts(in: source, language: language))
+            (node.id, syntaxFacts?.facts(for: node) ?? lexicalFacts?.facts(for: node) ?? .empty)
         })
         let predecessors = Dictionary(grouping: graph.edges, by: \.target)
         let edgeEffects = syntaxFacts?.edgeEffects(for: graph) ?? [:]
@@ -95,58 +85,6 @@ public struct DefUseBuilder: Sendable {
             "Built \(language.displayName, privacy: .public) def-use graph for \(entity.qualifiedName, privacy: .public): \(result.edges.count) edges"
         )
         return result
-    }
-
-    private func lexicalFacts(in source: String, language: SourceLanguage) -> LexicalFacts {
-        let text = strippingStringsAndComments(source)
-        let identifiers = identifiersExcludingMemberNames(in: text)
-        var definitions = Set(matches(
-            pattern: #"\b(?:let|var|const)\s+([A-Za-z_$][A-Za-z0-9_$]*)"#,
-            in: text,
-            group: 1
-        ))
-        definitions.formUnion(matches(
-            pattern: #"\bfor\s+(?:let\s+|var\s+)?([A-Za-z_$][A-Za-z0-9_$]*)\s+(?:in|of)\b"#,
-            in: text,
-            group: 1
-        ))
-        definitions.formUnion(assignmentDefinitions(in: text))
-        definitions.formUnion(matches(
-            pattern: #"\bcatch\s*(?:\(|let\s+|var\s+)?([A-Za-z_$][A-Za-z0-9_$]*)"#,
-            in: text,
-            group: 1
-        ))
-
-        let counts = Dictionary(grouping: identifiers, by: { $0 }).mapValues(\.count)
-        let keywords = Self.keywords(for: language)
-        var uses = Set(identifiers.filter { !keywords.contains($0) })
-        for definition in definitions where counts[definition, default: 0] <= 1 {
-            uses.remove(definition)
-        }
-        return LexicalFacts(definitions: definitions, uses: uses)
-    }
-
-    private func sourceText(
-        for node: FlowNode, syntaxByID: [StableID: SyntaxNode], profile: LanguageProfile
-    ) -> String {
-        if node.kind == .switchCase || node.kind == .deferBlock {
-            return node.label
-        }
-        if node.kind == .catchBlock {
-            return node.label.split(separator: "{", maxSplits: 1).first.map(String.init) ?? node.label
-        }
-        var roots: [SyntaxNode] = []
-        for syntax in node.syntaxIDs.compactMap({ syntaxByID[$0] }) {
-            if let last = roots.last, last.range.start <= syntax.range.start, syntax.range.end <= last.range.end {
-                continue
-            }
-            roots.append(syntax)
-        }
-        guard let first = roots.first else { return node.label }
-        if node.kind == .condition, profile.loopKinds.contains(first.kind) {
-            return first.flowLoopHeaderSource(in: profile).map(\.text).joined(separator: "\n")
-        }
-        return roots.map(\.text).joined(separator: " ")
     }
 
     private func mergeDefinitions(
@@ -266,73 +204,6 @@ public struct DefUseBuilder: Sendable {
         }
         result.append(current)
         return result
-    }
-
-    private func identifiersExcludingMemberNames(in source: String) -> [String] {
-        guard let expression = try? NSRegularExpression(pattern: #"\b[A-Za-z_$][A-Za-z0-9_$]*\b"#) else {
-            return []
-        }
-        let range = NSRange(source.startIndex ..< source.endIndex, in: source)
-        return expression.matches(in: source, range: range).compactMap { match in
-            guard let matchRange = Range(match.range, in: source) else { return nil }
-            let prefix = source[..<matchRange.lowerBound]
-            if prefix.last(where: { !$0.isWhitespace }) == "." {
-                return nil
-            }
-            return String(source[matchRange])
-        }
-    }
-
-    private func assignmentDefinitions(in source: String) -> Set<String> {
-        guard let expression = try? NSRegularExpression(
-            pattern: #"\b([A-Za-z_$][A-Za-z0-9_$]*)\s*(?:\+|-|\*|/|%|\?\?)?=(?!=|>)"#
-        ) else { return [] }
-        let range = NSRange(source.startIndex ..< source.endIndex, in: source)
-        return Set(expression.matches(in: source, range: range).compactMap { match in
-            guard let nameRange = Range(match.range(at: 1), in: source) else { return nil }
-            let prefix = source[..<nameRange.lowerBound]
-            guard prefix.last(where: { !$0.isWhitespace }) != "." else { return nil }
-            return String(source[nameRange])
-        })
-    }
-
-    private func strippingStringsAndComments(_ source: String) -> String {
-        var result = source
-        for pattern in [#"\"(?:\\.|[^\"\\])*\""#, #"'(?:\\.|[^'\\])*'"#, #"//.*$"#, #"/\*[\s\S]*?\*/"#] {
-            guard let expression = try? NSRegularExpression(pattern: pattern, options: [.anchorsMatchLines]) else {
-                continue
-            }
-            let range = NSRange(result.startIndex ..< result.endIndex, in: result)
-            result = expression.stringByReplacingMatches(in: result, range: range, withTemplate: " ")
-        }
-        return result
-    }
-
-    private func matches(pattern: String, in source: String, group: Int) -> [String] {
-        guard let expression = try? NSRegularExpression(pattern: pattern) else { return [] }
-        let range = NSRange(source.startIndex ..< source.endIndex, in: source)
-        return expression.matches(in: source, range: range).compactMap { match in
-            guard group < match.numberOfRanges,
-                  let range = Range(match.range(at: group), in: source)
-            else { return nil }
-            return String(source[range])
-        }
-    }
-
-    private static func keywords(for language: SourceLanguage) -> Set<String> {
-        let shared: Set = [
-            "break", "case", "catch", "class", "continue", "default", "else", "false", "for", "func",
-            "function", "if", "in", "let", "nil", "null", "return", "self", "super", "switch", "throw",
-            "true", "try", "var", "while"
-        ]
-        switch language {
-        case .swift:
-            return shared.union(["as", "await", "defer", "do", "guard", "is", "some", "throws"])
-        case .typescript, .javascript:
-            return shared.union(["async", "await", "const", "extends", "instanceof", "new", "this", "typeof"])
-        case .python, .go:
-            return shared
-        }
     }
 }
 
