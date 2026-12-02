@@ -3,17 +3,29 @@ import FlowDeltaParse
 import Foundation
 import OSLog
 
+func checkRegroupCancellation() throws(CancellationError) {
+    if Task.isCancelled {
+        throw CancellationError()
+    }
+}
+
 /// Groups a revision's entity changes by concern, using calls, name references and shared types as evidence.
 public struct HeuristicConcernGrouper: Sendable {
     private static let logger = Logger(subsystem: "com.flowdelta", category: "Concerns")
     private let typeScopes: TypeScopeCache
+    private let reportFallback: @Sendable (TypeScopeCache.FallbackDiagnostic) -> Void
 
     public init() {
         self.init(parseTarget: { try SourceSyntaxParser().parse($0) })
     }
 
-    init(parseTarget: @escaping @Sendable (SourceSnapshot) throws -> SyntaxTree) {
+    init(
+        parseTarget: @escaping @Sendable (SourceSnapshot) throws -> SyntaxTree,
+        reportFallback: @escaping @Sendable (TypeScopeCache.FallbackDiagnostic) -> Void =
+            HeuristicConcernGrouper.logFallback
+    ) {
         typeScopes = TypeScopeCache(parse: parseTarget)
+        self.reportFallback = reportFallback
     }
 
     /// On task cancellation, returns the report's saved concerns or an empty list.
@@ -22,28 +34,47 @@ public struct HeuristicConcernGrouper: Sendable {
     }
 
     /// Returns the revision's concerns, or an empty list if grouping succeeds with no concerns.
-    /// Throws `CancellationError` if the calling task is cancelled before the result is returned.
-    public func regroupedConcerns(for report: RevisionFlowDeltaReport) throws -> [FlowConcern] {
-        try Task.checkCancellation()
-        let scopes = try resolvedScopes(for: report)
-        try Task.checkCancellation()
-        let regrouped = concerns(for: report, resolvedScopes: scopes)
-        try Task.checkCancellation()
+    /// Throws `CancellationError` when a regrouping checkpoint observes task cancellation.
+    public func regroupedConcerns(for report: RevisionFlowDeltaReport) throws(CancellationError) -> [FlowConcern] {
+        try regroupedConcerns(for: report, checkBeforeReturning: checkRegroupCancellation)
+    }
+
+    func regroupedConcerns(
+        for report: RevisionFlowDeltaReport,
+        checkBeforeReturning: () throws(CancellationError) -> Void
+    ) throws(CancellationError) -> [FlowConcern] {
+        try checkRegroupCancellation()
+        let resolution = try resolvedScopes(for: report)
+        try checkRegroupCancellation()
+        let regrouped = concerns(for: report, resolvedScopes: resolution.scopes)
+        try checkBeforeReturning()
+        resolution.fallbackDiagnostics.forEach(reportFallback)
         return regrouped
     }
 
-    private func resolvedScopes(for report: RevisionFlowDeltaReport) throws -> ConcernTypeScopes {
+    private func resolvedScopes(
+        for report: RevisionFlowDeltaReport
+    ) throws(CancellationError) -> TypeScopeCache.Resolution {
         guard let saved = report.concernTypeScopes else {
             return try typeScopes.resolve(TypeScopeInputs(files: report.files))
         }
         // Version 1 introduced resolved declaration scopes. Later versions use the same stored shape.
         if let version = report.concernScopeVersion, version >= 1 {
-            return saved
+            return TypeScopeCache.Resolution(scopes: saved, fallbackDiagnostics: [])
         }
 
         // Reports written before scope versioning matched Swift extensions across files by name.
         let inputs = TypeScopeInputs(files: report.files, swiftExtensionsOnly: true)
         return try typeScopes.resolve(inputs, retaining: saved)
+    }
+
+    private static func logFallback(_ diagnostic: TypeScopeCache.FallbackDiagnostic) {
+        switch diagnostic {
+        case .file:
+            logger.debug("\(diagnostic.message, privacy: .public)")
+        case .summary:
+            logger.notice("\(diagnostic.message, privacy: .public)")
+        }
     }
 
     private func concerns(
