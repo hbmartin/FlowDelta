@@ -42,7 +42,8 @@ public struct FlowDeltaReportExporter: Sendable {
         try encode(FlowDeltaJSONDocument(report: report))
     }
 
-    private func encode(_ value: some Encodable) throws -> String {
+    /// `value` as pretty-printed JSON with sorted keys, ending in a newline.
+    func encode(_ value: some Encodable) throws -> String {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         let data = try encoder.encode(value)
