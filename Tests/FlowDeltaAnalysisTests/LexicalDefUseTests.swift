@@ -232,6 +232,25 @@ final class LexicalDefUseTests: XCTestCase {
         XCTAssertFalse(script.contains { $0.symbol == "Named" }, "A class expression's name is its own")
     }
 
+    func testSignaturesWithoutBodiesReadNothing() throws {
+        let edges = try edges(path: "run.ts", language: .typescript, text: """
+        function run(x: number, k: string) {
+          abstract class Base {
+            abstract m(x: string): void;
+            n(k: string): void;
+            n(k: string, extra?: number): void { use(extra); }
+            [x: string]: any;
+          }
+          function helper(x: string): void;
+          function helper(x: string | number): void {}
+          return x + k;
+        }
+        """)
+        XCTAssertFalse(edges.contains { $0.use.hasPrefix("abstract class Base") }, "\(edges.map(\.use))")
+        XCTAssertFalse(edges.contains { $0.use.hasPrefix("function helper") }, "\(edges.map(\.use))")
+        XCTAssertTrue(edges.contains { $0.matches("x", "Entry", "return x + k") })
+    }
+
     func testLogicalAndShortCircuitAssignmentsMayNotWrite() throws {
         let built = try BuiltGraph(path: "run.ts", language: .typescript, text: """
         function run(a, c) {

@@ -19,10 +19,13 @@ extension LexicalWalker {
     /// A class declaration or expression (the named `class` node; the anonymous one is its keyword).
     private static let scriptClassKinds: Set<String> = ["class", "class_declaration", "abstract_class_declaration"]
 
-    /// Syntax that holds no variable: member and property names, labels, literals, keywords and types.
+    /// Syntax that holds no variable: member and property names, labels, literals, keywords and types, and signatures
+    /// without a body (overloads, abstract methods, index signatures), whose parameters name nothing that runs.
     private static let scriptNameKinds: Set<String> = [
         "property_identifier", "private_property_identifier", "statement_identifier", "comment", "string", "number",
-        "regex", "this", "super", "class", "enum_declaration", "break_statement", "continue_statement"
+        "regex", "this", "super", "class", "enum_declaration", "break_statement", "continue_statement",
+        "function_signature", "method_signature", "abstract_method_signature", "index_signature", "call_signature",
+        "construct_signature", "property_signature"
     ]
 
     /// Operators whose right side runs only sometimes, so its writes may not happen.
