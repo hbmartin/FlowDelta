@@ -63,8 +63,11 @@ struct OutputOptions: ParsableArguments {
         }
     }
 
-    /// Renders `report` once per format and pairs each rendering with its destinations.
-    func render(_ report: RevisionFlowDeltaReport, appendices: [any Sendable]) throws -> [RenderedOutput] {
+    /// Renders `report` and `appendices` once per format and pairs each rendering with its destinations.
+    func render(
+        _ report: RevisionFlowDeltaReport,
+        appendices: [any FlowDeltaExportAppendix]
+    ) throws -> [RenderedOutput] {
         var rendered: [CLIExportFormat: String] = [:]
         return try plannedOutputs.map { planned in
             if let text = rendered[planned.format] {
