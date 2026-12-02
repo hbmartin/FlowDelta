@@ -1,7 +1,11 @@
-import CoreGraphics
+#if canImport(CoreGraphics)
+    import CoreGraphics
+#endif
 import FlowDeltaCore
 import Foundation
-import OSLog
+#if canImport(OSLog)
+    import OSLog
+#endif
 
 public struct GraphLayoutConfiguration: Sendable, Hashable {
     public var horizontalSpacing: CGFloat

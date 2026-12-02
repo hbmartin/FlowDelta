@@ -1,4 +1,4 @@
-import FlowDeltaGit
+import FlowDeltaCore
 import XCTest
 
 final class UnifiedDiffParserTests: XCTestCase {

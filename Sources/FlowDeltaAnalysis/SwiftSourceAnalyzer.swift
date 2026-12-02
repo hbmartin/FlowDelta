@@ -2,7 +2,9 @@ import FlowDeltaCore
 import FlowDeltaFlow
 import FlowDeltaParse
 import Foundation
-import OSLog
+#if canImport(OSLog)
+    import OSLog
+#endif
 
 public struct SourceFileAnalysis: Sendable, Hashable {
     public let tree: SyntaxTree

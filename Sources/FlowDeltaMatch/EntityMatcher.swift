@@ -1,6 +1,8 @@
 import FlowDeltaCore
 import Foundation
-import OSLog
+#if canImport(OSLog)
+    import OSLog
+#endif
 
 public struct EntityMatcherConfiguration: Sendable, Hashable {
     public var fuzzyTokenThreshold: Double

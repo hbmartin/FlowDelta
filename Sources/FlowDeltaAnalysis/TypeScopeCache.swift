@@ -2,7 +2,9 @@ import CryptoKit
 import FlowDeltaCore
 import FlowDeltaParse
 import Foundation
-import OSLog
+#if canImport(OSLog)
+    import OSLog
+#endif
 import Synchronization
 
 struct TypeScopeInputs {

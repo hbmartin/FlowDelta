@@ -1,6 +1,8 @@
 import FlowDeltaCore
 import Foundation
-import OSLog
+#if canImport(OSLog)
+    import OSLog
+#endif
 
 public struct GumTreeConfiguration: Sendable, Hashable {
     public var minimumAnchorHeight: Int

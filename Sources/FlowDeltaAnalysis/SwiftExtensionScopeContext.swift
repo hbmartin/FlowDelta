@@ -1,6 +1,8 @@
 import FlowDeltaCore
 import FlowDeltaParse
-import OSLog
+#if canImport(OSLog)
+    import OSLog
+#endif
 
 /// A compiler-resolved relationship between an extension and its nominal declaration.
 public struct SwiftExtensionBinding: Hashable, Sendable {

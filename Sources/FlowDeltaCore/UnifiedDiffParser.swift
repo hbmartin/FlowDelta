@@ -1,4 +1,3 @@
-import FlowDeltaCore
 import Foundation
 
 public enum UnifiedDiffParserError: Error, Equatable {

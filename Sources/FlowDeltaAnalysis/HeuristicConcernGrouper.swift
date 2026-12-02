@@ -1,7 +1,9 @@
 import FlowDeltaCore
 import FlowDeltaParse
 import Foundation
-import OSLog
+#if canImport(OSLog)
+    import OSLog
+#endif
 
 func checkRegroupCancellation() throws(CancellationError) {
     if Task.isCancelled {

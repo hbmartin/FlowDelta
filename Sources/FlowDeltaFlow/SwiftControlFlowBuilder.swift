@@ -1,6 +1,8 @@
 import FlowDeltaCore
 import Foundation
-import OSLog
+#if canImport(OSLog)
+    import OSLog
+#endif
 
 public enum ControlFlowBuilderError: Error, Equatable {
     case nodeLimitExceeded(limit: Int)

@@ -2,7 +2,9 @@ import FlowDeltaCore
 import FlowDeltaMatch
 import FlowDeltaParse
 import Foundation
-import OSLog
+#if canImport(OSLog)
+    import OSLog
+#endif
 
 public struct FlowDeltaAnalyzer: Sendable {
     private static let logger = Logger(subsystem: "com.hbmartin.FlowDelta", category: "RevisionAnalysis")
