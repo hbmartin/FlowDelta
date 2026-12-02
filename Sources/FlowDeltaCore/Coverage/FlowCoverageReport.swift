@@ -7,7 +7,8 @@ public struct FlowCoverageReport: Codable, Hashable, Sendable {
     public let target: RevisionIdentity
     /// The noise policy whose hidden changes the coverage left out.
     public let noise: FlowNoisePolicy
-    /// The changed files coverage was found for, sorted by path.
+    /// The changed files coverage was found for and applied to, sorted by path. A file whose coverage is stale is
+    /// left out and has a `staleFile` diagnostic instead.
     public let files: [CoveragePathMatch]
     /// Each function delta with a changed node on the target side, in report order.
     public let functions: [FunctionCoverage]
@@ -28,7 +29,9 @@ public struct FlowCoverageReport: Codable, Hashable, Sendable {
         self.base = base
         self.target = target
         self.noise = noise
-        self.files = files.sorted { ($0.path, $0.coveragePath) < ($1.path, $1.coveragePath) }
+        self.files = files.sorted { lhs, rhs in
+            lhs.path == rhs.path ? lhs.coveragePaths.lexicographicallyPrecedes(rhs.coveragePaths) : lhs.path < rhs.path
+        }
         self.functions = functions
         untestedChanges = functions.flatMap { function in
             function.nodes.filter(\.status.isUntested).map {

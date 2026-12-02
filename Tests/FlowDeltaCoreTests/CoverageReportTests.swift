@@ -168,9 +168,9 @@ final class CoverageReportTests: XCTestCase {
 
     func testUnmatchedAndStaleFilesAreUnknownWithDiagnostics() throws {
         let coverageReport = FlowCoverageReport(report: report, coverage: coverage)
+        // A stale match is not a file coverage was found for.
         XCTAssertEqual(coverageReport.files, [
-            CoveragePathMatch(path: "Sources/Calc.swift", coveragePath: "/ci/repo/Sources/Calc.swift", kind: .suffix),
-            CoveragePathMatch(path: "Sources/Stale.swift", coveragePath: "Sources/Stale.swift", kind: .exact)
+            CoveragePathMatch(path: "Sources/Calc.swift", coveragePaths: ["/ci/repo/Sources/Calc.swift"], kind: .suffix)
         ])
         XCTAssertEqual(coverageReport.diagnostics.map(\.code), [.unmatchedFile, .staleFile])
         XCTAssertEqual(coverageReport.diagnostics.map(\.path), ["Sources/Other.swift", "Sources/Stale.swift"])
@@ -180,6 +180,40 @@ final class CoverageReportTests: XCTestCase {
         XCTAssertTrue(stale.message.contains("3 lines"), stale.message)
         XCTAssertEqual(coverageReport.functions.map(\.name), ["total", "other", "stale"])
         XCTAssertEqual(coverageReport.functions.dropFirst().flatMap(\.nodes).map(\.status), [.unknown, .unknown])
+    }
+
+    func testStaleCheckReadsTheOwningFilesTextWhateverPathTheEntityRecords() {
+        // The entity records its path differently from the file comparison; the check still reads the file's text.
+        let report = RevisionFlowDeltaReport(
+            base: RevisionIdentity("base"),
+            target: RevisionIdentity("target"),
+            files: [file("Sources/Stale.swift", text: "func stale() {\n    go()\n}", functions: [
+                function("stale", path: "./Sources/Stale.swift", [node("go()", .added, lines: 1 ... 1)])
+            ])]
+        )
+        let data = CoverageData(files: [
+            FileCoverage(
+                path: "Sources/Stale.swift",
+                lines: [LineCoverage(line: 1, hits: 1), LineCoverage(line: 40, hits: 1)]
+            )
+        ])
+        let coverageReport = FlowCoverageReport(report: report, coverage: data)
+        XCTAssertEqual(coverageReport.diagnostics.map(\.code), [.staleFile])
+        XCTAssertEqual(coverageReport.files, [])
+        XCTAssertEqual(coverageReport.functions.first?.nodes.map(\.status), [.unknown])
+    }
+
+    func testSpellingsAcrossTracefilesMergeBeforeStatusesAreRead() throws {
+        let data = try CoverageFormat.parse(detecting: "SF:./Sources/Calc.swift\nDA:5,0\nend_of_record\n")
+            .merging(CoverageFormat.parse(detecting: "SF:/ci/repo/Sources/Calc.swift\nDA:5,2\nend_of_record\n"))
+        let coverageReport = FlowCoverageReport(report: report, coverage: data, options: .init(root: "/ci/repo"))
+        XCTAssertEqual(
+            coverageReport.files.first?.coveragePaths,
+            ["./Sources/Calc.swift", "/ci/repo/Sources/Calc.swift"]
+        )
+        XCTAssertFalse(coverageReport.diagnostics.contains { $0.path == "Sources/Calc.swift" })
+        let total = try XCTUnwrap(coverageReport.functions.first)
+        XCTAssertEqual(total.status(ofNode: StableID(rawValue: "delta-sum += value * 2")), .covered)
     }
 
     func testCoverageOnTheLastLineOfTheTargetIsNotStale() {

@@ -55,23 +55,24 @@ extension FlowCoverageReport {
         options: FlowCoverageOptions
     ) {
         let resolution = CoveragePathResolver(root: options.root).resolve(changes.paths, in: coverage)
-        let filesByPath = Dictionary(coverage.files.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
         var indexes: [String: CoverageLineIndex] = [:]
+        var files: [CoveragePathMatch] = []
         var diagnostics = resolution.diagnostics
         for match in resolution.matches {
-            guard let file = filesByPath[match.coveragePath] else { continue }
+            guard let file = resolution.coverage(for: match.path) else { continue }
             if let last = file.lastRecordedLine, let text = changes.texts[match.path] {
                 let lineCount = text.utf8.count { $0 == UInt8(ascii: "\n") } + 1
                 if last >= lineCount {
                     diagnostics.append(.stale(
                         match.path,
-                        coveragePath: match.coveragePath,
+                        coveragePaths: match.coveragePaths,
                         line: last,
                         lineCount: lineCount
                     ))
                     continue
                 }
             }
+            files.append(match)
             indexes[match.path] = CoverageLineIndex(file)
         }
         let functions = changes.functions.map { function in
@@ -100,7 +101,7 @@ extension FlowCoverageReport {
             base: report.base,
             target: report.target,
             noise: options.noise,
-            files: resolution.matches,
+            files: files,
             functions: functions,
             diagnostics: diagnostics
         )
@@ -121,7 +122,7 @@ struct CoverageChanges {
     let functions: [Function]
     /// The target paths with a changed node that coverage can speak for, sorted.
     let paths: [String]
-    /// The target text of each target path.
+    /// The target text of each target path, from the file whose functions carry the path.
     let texts: [String: String]
 
     init(report: RevisionFlowDeltaReport, noise: FlowNoisePolicy) {
@@ -129,9 +130,6 @@ struct CoverageChanges {
         var texts: [String: String] = [:]
         var paths: Set<String> = []
         for file in report.files {
-            if let new = file.comparison.new {
-                texts[new.path] = new.text
-            }
             for delta in file.functionDeltas {
                 let path = delta.entityChange.new?.path ?? file.path
                 let nodes = FlowNoiseFilter.apply(noise, to: delta).function.nodes.filter { node in
@@ -139,6 +137,9 @@ struct CoverageChanges {
                 }
                 guard !nodes.isEmpty else { continue }
                 functions.append(Function(delta: delta, path: path, nodes: nodes))
+                if texts[path] == nil {
+                    texts[path] = file.comparison.new?.text
+                }
                 if nodes.contains(where: { $0.new.map { !$0.isStructural && !$0.sourceRanges.isEmpty } ?? false }) {
                     paths.insert(path)
                 }

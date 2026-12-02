@@ -91,10 +91,10 @@ final class CoverageAnalysisTests: XCTestCase {
         XCTAssertEqual(coverage.files, [
             CoveragePathMatch(
                 path: "Sources/Calc/Total.swift",
-                coveragePath: "/Users/ci/checkout/Sources/Calc/Total.swift",
+                coveragePaths: ["/Users/ci/checkout/Sources/Calc/Total.swift"],
                 kind: .suffix
             ),
-            CoveragePathMatch(path: "calc/clamp.go", coveragePath: "example.com/widget/calc/clamp.go", kind: .root)
+            CoveragePathMatch(path: "calc/clamp.go", coveragePaths: ["example.com/widget/calc/clamp.go"], kind: .root)
         ])
         XCTAssertEqual(coverage.diagnostics, [])
         XCTAssertEqual(coverage.count(of: .unknown), 0)
@@ -121,6 +121,27 @@ final class CoverageAnalysisTests: XCTestCase {
         )
         let nodeIDs = Set(report.functionDeltas.flatMap(\.nodes).map(\.id))
         XCTAssertTrue(coverage.untestedChanges.allSatisfy { nodeIDs.contains($0.node.id) })
+    }
+
+    func testTracefilesThatSpellOneFileDifferentlyMerge() throws {
+        // A second run, written with a relative path, covers the doubling branch the first run missed.
+        let second = "SF:./Sources/Calc/Total.swift\nDA:4,1\nDA:5,2\nDA:6,1\nend_of_record\n"
+        let coverage = try FlowCoverageReport(
+            report: analyze(),
+            provider: InlineCoverage(texts: [lcov, second]),
+            options: FlowCoverageOptions(root: "/Users/ci/checkout")
+        )
+        XCTAssertEqual(coverage.files.map(\.coveragePaths), [[
+            "./Sources/Calc/Total.swift",
+            "/Users/ci/checkout/Sources/Calc/Total.swift"
+        ]])
+        XCTAssertEqual(coverage.diagnostics.map(\.path), ["calc/clamp.go"])
+        let statuses = Dictionary(
+            coverage.functions.flatMap(\.nodes).map { ($0.label, $0.status) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        XCTAssertEqual(statuses["sum += value * 2"], .covered)
+        XCTAssertFalse(coverage.untestedChanges.contains { $0.path == "Sources/Calc/Total.swift" })
     }
 
     func testStaleAndMissingCoverageLeaveChangesUnknown() throws {
