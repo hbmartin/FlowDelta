@@ -350,8 +350,9 @@ extension FlowDeltaReviewView {
 
 /// The panes' widths yield to the host window. Each ranks below `windowSizeStayPut`, so a window narrower than the
 /// preferred widths keeps its size instead of growing past the screen, and above `dragThatCannotResizeWindow`, so a
-/// divider drag cannot squeeze a pane past them. When the window is too narrow for every preferred width, the triage
-/// sidebar gives way first, down to its minimum, then the source pane, then the function name.
+/// divider drag cannot squeeze a pane past them. As the window narrows, the graph pane gives way first, down to its
+/// minimum, then the source pane down to its minimum. When the window is too narrow for every preferred width, the
+/// triage sidebar gives way next, down to its minimum, then the source pane, then the function name.
 enum PaneWidthPriority {
     static let triageMinimum = NSLayoutConstraint.Priority(499)
     static let graphMinimum = NSLayoutConstraint.Priority(498)
