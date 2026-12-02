@@ -111,6 +111,7 @@ var targets: [Target] = [
         name: "FlowDeltaCLITests",
         dependencies: [
             "FlowDeltaCommandLine",
+            "FlowDeltaCore",
             "FlowDeltaExport",
             .product(name: "ArgumentParser", package: "swift-argument-parser")
         ]
