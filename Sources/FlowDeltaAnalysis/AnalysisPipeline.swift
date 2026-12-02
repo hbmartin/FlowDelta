@@ -216,6 +216,7 @@ struct AnalysisPipeline: Sendable {
         )
     }
 
+    /// The number of nodes in the subtree at `root`, counting `root`.
     static func syntaxNodeCount(of root: SyntaxNode) -> Int {
         var count = 0
         var pending = [root]
