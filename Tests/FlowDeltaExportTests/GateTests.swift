@@ -107,7 +107,6 @@ final class GateTests: XCTestCase {
         XCTAssertEqual(gate.evaluate(report(.modified, noise), noise: .showAll), [], "Noise is never behavioral")
         XCTAssertEqual(gate.evaluate(report(.modified, retained), noise: .showAll), [])
         XCTAssertEqual(gate.evaluate(report(.moved, retained), noise: .showAll), [])
-        XCTAssertEqual(gate.evaluate(Fixture.report([Fixture.change(.modified, "Model")]), noise: .showAll), [])
 
         let reordered = report(.modified, noise)
         let function = reordered.functionDeltas[0]
@@ -118,6 +117,39 @@ final class GateTests: XCTestCase {
             edges: [FlowEdgeDelta(id: StableID(rawValue: "edge"), old: nil, new: edge, state: .added)]
         )])
         XCTAssertEqual(gate.evaluate(rewired, noise: .showAll), [.behavioral], "Changed edges make noise real")
+    }
+
+    func testBehavioralWithoutConcernsCountsChangesOutsideAFunctionBody() {
+        let gate = FlowDeltaGate(conditions: [.behavioral])
+        let declaration = Fixture.report([Fixture.change(.modified, "Model")])
+        XCTAssertEqual(gate.evaluate(declaration, noise: .hideCosmetic), [.behavioral], "No function delta to clear it")
+        XCTAssertEqual(gate.evaluate(Fixture.report([Fixture.change(.moved, "Model")]), noise: .showAll), [])
+
+        func report(
+            _ kind: EntityChangeKind,
+            old oldHeader: [String]?,
+            new newHeader: [String]?
+        ) -> RevisionFlowDeltaReport {
+            let change = EntityChange(
+                kind: kind,
+                old: Fixture.entity("alpha", declarationHeader: oldHeader),
+                new: Fixture.entity("alpha", declarationHeader: newHeader),
+                confidence: nil
+            )
+            return Fixture.report([change], functions: [Fixture.function(change, nodes: [
+                Fixture.node("statement", .retained)
+            ])])
+        }
+        let plain = ["func", "(", "x", ")"]
+        let defaulted = ["func", "(", "x", "=", "1", ")"]
+        XCTAssertEqual(gate.evaluate(report(.modified, old: plain, new: defaulted), noise: .showAll), [.behavioral])
+        XCTAssertEqual(gate.evaluate(report(.renamed, old: plain, new: defaulted), noise: .showAll), [.behavioral])
+        XCTAssertEqual(gate.evaluate(report(.modified, old: plain, new: plain), noise: .showAll), [])
+        XCTAssertEqual(
+            gate.evaluate(report(.modified, old: nil, new: defaulted), noise: .showAll),
+            [],
+            "Unknown header"
+        )
     }
 
     func testTangledNeedsTwoBehavioralConcerns() {
