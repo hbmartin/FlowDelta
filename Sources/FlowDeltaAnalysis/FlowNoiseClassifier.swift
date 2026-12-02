@@ -1,4 +1,5 @@
 import FlowDeltaCore
+import FlowDeltaFlow
 import FlowDeltaParse
 import Foundation
 
@@ -73,11 +74,36 @@ struct FlowNoiseClassifier {
         }
     }
 
+    /// A body's syntax by ID, with each node's parent.
+    struct SyntaxIndex {
+        private(set) var nodes: [StableID: SyntaxNode] = [:]
+        private(set) var parents: [StableID: StableID] = [:]
+
+        init(_ body: SyntaxNode?) {
+            guard let body else { return }
+            var pending = [body]
+            nodes[body.id] = body
+            while let node = pending.popLast() {
+                for child in node.children where nodes[child.id] == nil {
+                    nodes[child.id] = child
+                    parents[child.id] = node.id
+                    pending.append(child)
+                }
+            }
+        }
+    }
+
+    /// A syntax subtree that a node compares, with the parent it is read under (nil for a root the node lists).
+    struct ComparedSyntax {
+        let node: SyntaxNode
+        let parent: SyntaxNode?
+    }
+
     private let rules: LanguageNoiseRules?
     private let language: SourceLanguage?
     private let profile: LanguageProfile?
-    private let oldSyntax: [StableID: SyntaxNode]
-    private let newSyntax: [StableID: SyntaxNode]
+    private let oldSyntax: SyntaxIndex
+    private let newSyntax: SyntaxIndex
 
     init(entityChange: EntityChange) {
         let path = entityChange.new?.path ?? entityChange.old?.path
@@ -85,8 +111,8 @@ struct FlowNoiseClassifier {
         rules = profile?.noise
         language = profile?.language
         self.profile = profile
-        oldSyntax = Self.index(entityChange.old?.body)
-        newSyntax = Self.index(entityChange.new?.body)
+        oldSyntax = SyntaxIndex(entityChange.old?.body)
+        newSyntax = SyntaxIndex(entityChange.new?.body)
     }
 
     func classify(old: FlowNode, new: FlowNode) -> (state: DeltaState, noise: FlowNoiseLevel?) {
@@ -212,38 +238,69 @@ struct FlowNoiseClassifier {
     /// The node's syntax in source order, or nil when any of its syntax is missing.
     private func nodeSyntax(
         of node: FlowNode,
-        in syntax: [StableID: SyntaxNode],
+        in syntax: SyntaxIndex,
         rules: LanguageNoiseRules
     ) -> NodeSyntax? {
-        var roots: [SyntaxNode] = []
-        for id in node.syntaxIDs {
-            guard let root = syntax[id] else { return nil }
-            roots.append(root)
-        }
-        let outermost = roots.filter { root in
-            !roots.contains { other in other.id != root.id && Self.contains(other.range, root.range) }
-        }
+        guard let compared = comparedSyntax(of: node, in: syntax) else { return nil }
         var result = NodeSyntax()
         let options = CollectionOptions(rules: rules, language: language)
+        for item in compared {
+            Self.collectSyntax(of: item.node, parent: item.parent, options: options, into: &result)
+        }
+        return result
+    }
+
+    /// The subtrees a node compares, in source order, or nil when any of its syntax is missing.
+    ///
+    /// A node's roots are the syntax it lists whose parent it does not list; a root can share its range with its
+    /// only child, so containment is read from the tree, not from ranges. A decision, case or catch node compares
+    /// only its header: a loop's decision reads its loop header, and a node that lists its whole `if`, `switch`,
+    /// case or catch construct, as graphs made before 0.4 do, reads that construct's header. A loop's join lists
+    /// its loop for navigation but compares nothing.
+    func comparedSyntax(of node: FlowNode, onTarget: Bool) -> [ComparedSyntax]? {
+        comparedSyntax(of: node, in: onTarget ? newSyntax : oldSyntax)
+    }
+
+    private func comparedSyntax(of node: FlowNode, in syntax: SyntaxIndex) -> [ComparedSyntax]? {
+        var listed: Set<StableID> = []
+        var roots: [SyntaxNode] = []
+        for id in node.syntaxIDs {
+            guard let root = syntax.nodes[id] else { return nil }
+            roots.append(root)
+            listed.insert(id)
+        }
+        var seen: Set<StableID> = []
+        let outermost = roots.filter { root in
+            syntax.parents[root.id].map { listed.contains($0) } != true && seen.insert(root.id).inserted
+        }
+        var result: [ComparedSyntax] = []
         for root in outermost
             .sorted(by: { ($0.range.start.utf16Offset, $0.id) < ($1.range.start.utf16Offset, $1.id) })
         {
             if let profile, profile.loopKinds.contains(root.kind) {
                 // Loop joins carry the loop's range for navigation, but execute none of its syntax.
                 if node.kind == .condition {
-                    for child in root.flowLoopHeader(in: profile).joined() {
-                        Self.collectSyntax(of: child, parent: root, options: options, into: &result)
-                    }
+                    result += root.flowLoopHeader(in: profile).joined().map { ComparedSyntax(node: $0, parent: root) }
                 }
             } else if node.kind == .switchCase, let header = root.flowCaseHeader {
-                for child in header {
-                    Self.collectSyntax(of: child, parent: root, options: options, into: &result)
-                }
+                result += header.map { ComparedSyntax(node: $0, parent: root) }
+            } else if let header = constructHeader(of: root, node: node) {
+                result += header.map { ComparedSyntax(node: $0, parent: nil) }
             } else {
-                Self.collectSyntax(of: root, parent: nil, options: options, into: &result)
+                result.append(ComparedSyntax(node: root, parent: nil))
             }
         }
         return result
+    }
+
+    /// The header of a construct that a decision, case or catch node lists as its only syntax, or nil when the node
+    /// lists something else. A node made since 0.4 lists its header's roots and their descendants instead.
+    private func constructHeader(of root: SyntaxNode, node: FlowNode) -> [SyntaxNode]? {
+        guard let language, node.syntaxIDs == [root.id], !root.children.isEmpty,
+              node.kind == .condition || node.kind == .switchCase || node.kind == .catchBlock
+        else { return nil }
+        let header = FlowHeaderSyntax.roots(of: root, language: language)
+        return header.isEmpty ? nil : header
     }
 
     func statementIdentity(of node: FlowNode, onTarget: Bool) -> NodeSyntax? {
@@ -252,10 +309,6 @@ struct FlowNoiseClassifier {
               !syntax.tokens.isEmpty
         else { return nil }
         return syntax.keepingTokens(at: Self.significantIndices(syntax.tokens, rules: rules, isCondition: false))
-    }
-
-    private static func contains(_ outer: SourceRange, _ inner: SourceRange) -> Bool {
-        outer.start <= inner.start && inner.end <= outer.end
     }
 
     static func tokens(of node: SyntaxNode, rules: LanguageNoiseRules) -> [Token] {
@@ -444,10 +497,5 @@ struct FlowNoiseClassifier {
               [")", "]"].contains(node.children[significant[position + 1]].text)
         else { return nil }
         return comma
-    }
-
-    private static func index(_ body: SyntaxNode?) -> [StableID: SyntaxNode] {
-        guard let body else { return [:] }
-        return Dictionary(([body] + body.descendants).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
     }
 }

@@ -41,11 +41,11 @@ final class FlowInterdiffAnalyzerTests: XCTestCase {
         try XCTUnwrap(interdiff.rows.first { $0.qualifiedName.hasPrefix(name + "(") }, "No row for \(name)")
     }
 
-    func testRowsMarkSameDifferingDroppedAndIntroducedChanges() throws {
+    func testRowsMarkSameDifferingDroppedAndIntroducedChanges() async throws {
         let previous = try iteration(base: base1, target: head1, revisions: ("base1", "head1"))
         let current = try iteration(base: base1, target: head2, revisions: ("base1", "head2"))
 
-        let interdiff = try FlowInterdiffAnalyzer().interdiff(previous: previous, current: current)
+        let interdiff = try await FlowInterdiffAnalyzer().interdiff(previous: previous, current: current)
 
         XCTAssertEqual(interdiff.previous, FlowInterdiffRange(base: RevisionIdentity("base1"), target: .init("head1")))
         XCTAssertEqual(interdiff.current.target, RevisionIdentity("head2"))
@@ -65,11 +65,11 @@ final class FlowInterdiffAnalyzerTests: XCTestCase {
         XCTAssertEqual(interdiff.diagnostics, [])
     }
 
-    func testIncludeUnchangedListsSameChangesAndPairsRemovalsByTheirBase() throws {
+    func testIncludeUnchangedListsSameChangesAndPairsRemovalsByTheirBase() async throws {
         let previous = try iteration(base: base1, target: head1, revisions: ("base1", "head1"))
         let current = try iteration(base: base1, target: head2, revisions: ("base1", "head2"))
 
-        let interdiff = try FlowInterdiffAnalyzer().interdiff(
+        let interdiff = try await FlowInterdiffAnalyzer().interdiff(
             previous: previous,
             current: current,
             options: FlowInterdiffOptions(includeUnchanged: true)
@@ -84,7 +84,7 @@ final class FlowInterdiffAnalyzerTests: XCTestCase {
         XCTAssertEqual(legacy.current?.kind, .removed)
     }
 
-    func testStatementsOnlyTheNewBaseChangedAreRebased() throws {
+    func testStatementsOnlyTheNewBaseChangedAreRebased() async throws {
         let base2 = Sources.file(
             Sources.shippingTotal,
             Sources.auditOrder(valid: "id >= 0"),
@@ -99,7 +99,7 @@ final class FlowInterdiffAnalyzerTests: XCTestCase {
         let previous = try iteration(base: base1, target: head1, revisions: ("base1", "head1"))
         let current = try iteration(base: base2, target: rebasedHead, revisions: ("base2", "head2"))
 
-        let interdiff = try FlowInterdiffAnalyzer().interdiff(previous: previous, current: current)
+        let interdiff = try await FlowInterdiffAnalyzer().interdiff(previous: previous, current: current)
 
         XCTAssertTrue(interdiff.isRebased)
         XCTAssertEqual(interdiff.rows.map(\.qualifiedName), ["auditOrder(id: Int)"])
@@ -111,7 +111,7 @@ final class FlowInterdiffAnalyzerTests: XCTestCase {
         XCTAssertEqual(interdiff.unchangedCount, 3)
     }
 
-    func testAChangeThatBecameARemovalDiffersByEveryStatement() throws {
+    func testAChangeThatBecameARemovalDiffersByEveryStatement() async throws {
         let previous = try iteration(base: base1, target: head1, revisions: ("base1", "head1"))
         let current = try iteration(
             base: base1,
@@ -119,7 +119,7 @@ final class FlowInterdiffAnalyzerTests: XCTestCase {
             revisions: ("base1", "head2")
         )
 
-        let interdiff = try FlowInterdiffAnalyzer().interdiff(previous: previous, current: current)
+        let interdiff = try await FlowInterdiffAnalyzer().interdiff(previous: previous, current: current)
 
         let discount = try row("discount", in: interdiff)
         XCTAssertEqual(discount.marker, .differs)
@@ -129,7 +129,7 @@ final class FlowInterdiffAnalyzerTests: XCTestCase {
         XCTAssertEqual(discount.nodes.map(\.previousLabel), ["return price - price / 5"])
     }
 
-    func testARenameBetweenIterationsDiffersInItsDeclaration() throws {
+    func testARenameBetweenIterationsDiffersInItsDeclaration() async throws {
         let renamed = Sources.auditOrder(print: "id").replacingOccurrences(of: "auditOrder", with: "auditRecord")
         let previous = try iteration(base: base1, target: head1, revisions: ("base1", "head1"))
         let current = try iteration(
@@ -138,7 +138,7 @@ final class FlowInterdiffAnalyzerTests: XCTestCase {
             revisions: ("base1", "head2")
         )
 
-        let interdiff = try FlowInterdiffAnalyzer().interdiff(previous: previous, current: current)
+        let interdiff = try await FlowInterdiffAnalyzer().interdiff(previous: previous, current: current)
 
         XCTAssertEqual(interdiff.rows.map(\.qualifiedName), ["auditRecord(id: Int)"])
         let audit = try row("auditRecord", in: interdiff)
@@ -146,11 +146,11 @@ final class FlowInterdiffAnalyzerTests: XCTestCase {
         XCTAssertEqual(audit.previous?.qualifiedName, "auditOrder(id: Int)")
     }
 
-    func testFunctionsOverTheSyntaxLimitAreComparedAsWholeBodies() throws {
+    func testFunctionsOverTheSyntaxLimitAreComparedAsWholeBodies() async throws {
         let previous = try iteration(base: base1, target: head1, revisions: ("base1", "head1"))
         let current = try iteration(base: base1, target: head2, revisions: ("base1", "head2"))
 
-        let interdiff = try FlowInterdiffAnalyzer().interdiff(
+        let interdiff = try await FlowInterdiffAnalyzer().interdiff(
             previous: previous,
             current: current,
             options: FlowInterdiffOptions(includeUnchanged: true, maximumSyntaxNodesPerEntity: 3)
@@ -167,12 +167,12 @@ final class FlowInterdiffAnalyzerTests: XCTestCase {
         XCTAssertTrue(interdiff.diagnostics.first?.message.contains("auditOrder(id: Int)") == true)
     }
 
-    func testFunctionsWithoutFlowGraphsAreComparedAsWholeBodies() throws {
+    func testFunctionsWithoutFlowGraphsAreComparedAsWholeBodies() async throws {
         let limits = AnalysisLimits(maximumFlowNodesPerFunction: 3)
         let previous = try iteration(base: base1, target: head1, revisions: ("base1", "head1"), limits: limits)
         let current = try iteration(base: base1, target: head2, revisions: ("base1", "head2"), limits: limits)
 
-        let interdiff = try FlowInterdiffAnalyzer().interdiff(previous: previous, current: current)
+        let interdiff = try await FlowInterdiffAnalyzer().interdiff(previous: previous, current: current)
 
         let audit = try row("auditOrder", in: interdiff)
         XCTAssertEqual(audit.comparison, .body)
@@ -182,7 +182,7 @@ final class FlowInterdiffAnalyzerTests: XCTestCase {
         XCTAssertTrue(interdiff.diagnostics.contains { $0.message.contains("auditOrder(id: Int)") })
     }
 
-    func testSavedJSONReportsGiveTheSameInterdiff() throws {
+    func testSavedJSONReportsGiveTheSameInterdiff() async throws {
         let previous = try iteration(base: base1, target: head1, revisions: ("base1", "head1"))
         let current = try iteration(base: base1, target: head2, revisions: ("base1", "head2"))
         let directory = FileManager.default.temporaryDirectory
@@ -200,8 +200,8 @@ final class FlowInterdiffAnalyzerTests: XCTestCase {
             try JSONSerialization.data(withJSONObject: object).write(to: file)
             return try JSONDecoder().decode(RevisionFlowDeltaReport.self, from: Data(contentsOf: file))
         }
-        let fromJSON = try FlowInterdiffAnalyzer().interdiff(previous: saved[0], current: saved[1])
-        let fromAnalysis = try FlowInterdiffAnalyzer().interdiff(previous: previous, current: current)
+        let fromJSON = try await FlowInterdiffAnalyzer().interdiff(previous: saved[0], current: saved[1])
+        let fromAnalysis = try await FlowInterdiffAnalyzer().interdiff(previous: previous, current: current)
 
         XCTAssertEqual(fromJSON, fromAnalysis)
         XCTAssertEqual(fromJSON.rows.count, 3)
@@ -213,7 +213,7 @@ final class FlowInterdiffAnalyzerTests: XCTestCase {
 
         let task = Task {
             withUnsafeCurrentTask { $0?.cancel() }
-            return try FlowInterdiffAnalyzer().interdiff(previous: previous, current: current)
+            return try await FlowInterdiffAnalyzer().interdiff(previous: previous, current: current)
         }
 
         do {
@@ -224,24 +224,163 @@ final class FlowInterdiffAnalyzerTests: XCTestCase {
         }
     }
 
-    func testInterdiffIsDeterministicUnderShuffledReportContents() throws {
+    func testInterdiffIsDeterministicUnderShuffledReportContents() async throws {
         let previous = try iteration(base: base1, target: head1, revisions: ("base1", "head1"))
         let current = try iteration(base: base1, target: head2, revisions: ("base1", "head2"))
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         let options = FlowInterdiffOptions(includeUnchanged: true)
 
-        let expected = try encoder.encode(
-            FlowInterdiffAnalyzer().interdiff(previous: previous, current: current, options: options)
+        let expected = try await encoder.encode(
+            FlowInterdiffAnalyzer().interdiff(
+                previous: previous,
+                current: current,
+                options: options,
+                maximumConcurrency: 1
+            )
         )
         for rotation in 1 ... 3 {
-            let shuffled = try FlowInterdiffAnalyzer().interdiff(
+            let shuffled = try await FlowInterdiffAnalyzer().interdiff(
                 previous: Self.shuffling(previous, rotation: rotation),
                 current: Self.shuffling(current, rotation: rotation + 1),
-                options: options
+                options: options,
+                maximumConcurrency: rotation + 1
             )
             XCTAssertEqual(try encoder.encode(shuffled), expected)
         }
+    }
+
+    // MARK: Review fixes
+
+    /// Iterations that each change one function, in two files.
+    private func interdiff(
+        previous: (base: [String: String], target: [String: String]),
+        current: (base: [String: String], target: [String: String]),
+        limits: AnalysisLimits = .default,
+        options: FlowInterdiffOptions = .init()
+    ) async throws -> FlowInterdiff {
+        try await FlowInterdiffAnalyzer().interdiff(
+            previous: Sources.report(base: previous.base, target: previous.target, revisions: ("b1", "h1")),
+            current: Sources.report(base: current.base, target: current.target, revisions: ("b2", "h2")),
+            limits: limits,
+            options: options
+        )
+    }
+
+    func testALoneMainInEachOfTwoFilesDoesNotPair() async throws {
+        let main = { (call: String) in "func main() {\n    \(call)\n}\n" }
+        let base = ["Tools/A.swift": main("run()"), "Tools/B.swift": main("run()")]
+
+        let interdiff = try await interdiff(
+            previous: (base, ["Tools/A.swift": main("run(1)"), "Tools/B.swift": main("run()")]),
+            current: (base, ["Tools/A.swift": main("run()"), "Tools/B.swift": main("run(1)")])
+        )
+
+        XCTAssertEqual(interdiff.rows.map(\.marker), [.dropped, .introduced])
+        XCTAssertEqual(interdiff.rows.map(\.path), ["Tools/A.swift", "Tools/B.swift"])
+    }
+
+    func testAnEditMovedToASiblingMethodDoesNotPair() async throws {
+        let method = { (name: String, step: String) in
+            """
+                func \(name)(values: [Int]) -> Int {
+                    var total = 0
+                    for value in values {
+                        total += value * \(step)
+                    }
+                    return total
+                }
+            """
+        }
+        let type = { (first: String, second: String) in
+            "struct Foo {\n\(method("a", first))\n\n\(method("b", second))\n}\n"
+        }
+        let base = [path: type("2", "2")]
+
+        let interdiff = try await interdiff(
+            previous: (base, [path: type("3", "2")]),
+            current: (base, [path: type("2", "3")])
+        )
+
+        XCTAssertEqual(interdiff.rows.map(\.marker), [.dropped, .introduced])
+        XCTAssertEqual(interdiff.rows.map(\.qualifiedName), ["Foo.a(values: [Int])", "Foo.b(values: [Int])"])
+    }
+
+    func testAFunctionMovedToDifferentFilesInEachIterationDiffersInLocation() async throws {
+        let base = ["Sources/A.swift": Sources.file(Sources.legacyCheck, Sources.discount())]
+        let left = Sources.file(Sources.legacyCheck)
+
+        let interdiff = try await interdiff(
+            previous: (base, ["Sources/A.swift": left, "Sources/B.swift": Sources.file(Sources.discount())]),
+            current: (base, ["Sources/A.swift": left, "Sources/C.swift": Sources.file(Sources.discount())])
+        )
+
+        let discount = try row("discount", in: interdiff)
+        XCTAssertEqual(discount.marker, .differs)
+        XCTAssertEqual(discount.reasons, [.location])
+        XCTAssertEqual(discount.path, "Sources/C.swift")
+        XCTAssertEqual(discount.previous?.path, "Sources/B.swift")
+        XCTAssertEqual(interdiff.rows.count, 1)
+    }
+
+    func testAFunctionBothIterationsAddUnderDifferentFilesPairs() async throws {
+        let interdiff = try await interdiff(
+            previous: ([:], ["Sources/New.swift": Sources.file(Sources.newHelper)]),
+            current: ([:], ["Sources/Renamed.swift": Sources.file(Sources.newHelper)])
+        )
+
+        XCTAssertEqual(interdiff.rows.map(\.marker), [.differs])
+        XCTAssertEqual(interdiff.rows.first?.reasons, [.location])
+    }
+
+    func testTheWholeBodyLimitFollowsTheAnalysisLimitsUnlessTheOptionsSetIt() async throws {
+        let previous = (base: [path: base1], target: [path: head1])
+        let current = (base: [path: base1], target: [path: head2])
+
+        let fromLimits = try await interdiff(
+            previous: previous,
+            current: current,
+            limits: AnalysisLimits(maximumSyntaxNodesPerEntity: 3)
+        )
+        let fromOptions = try await interdiff(
+            previous: previous,
+            current: current,
+            limits: AnalysisLimits(maximumSyntaxNodesPerEntity: 3),
+            options: FlowInterdiffOptions(maximumSyntaxNodesPerEntity: 10000)
+        )
+
+        XCTAssertNil(FlowInterdiffOptions().maximumSyntaxNodesPerEntity)
+        XCTAssertEqual(try row("auditOrder", in: fromLimits).comparison, .body)
+        XCTAssertEqual(try row("auditOrder", in: fromOptions).comparison, .flow)
+    }
+
+    func testBasesAreNotComparedWhenNoDifferenceCouldComeFromTheBase() async throws {
+        let function = { (statements: String) in "func tally(a: Int) -> Int {\n\(statements)\n}\n" }
+        let base1 = function("    let b = a * 2\n    let c = b + 1\n    print(c)\n    return a")
+        let base2 = function("    let b = a * 3\n    let c = b + 1\n    print(c)\n    return a")
+        let head1 = function("    return a + 1")
+        let head2 = function("    return a + 2")
+        let previous = try Sources.report(base: [path: base1], target: [path: head1], revisions: ("b1", "h1"))
+        let current = try Sources.report(base: [path: base2], target: [path: head2], revisions: ("b2", "h2"))
+        let counts = [previous, current].flatMap(\.entityChanges).map { change in
+            (
+                target: change.new.map { SyntaxDigestIndex($0.body).count } ?? 0,
+                base: change.old.map { SyntaxDigestIndex($0.body).count } ?? 0
+            )
+        }
+        let limit = try XCTUnwrap(counts.map(\.target).max())
+        XCTAssertGreaterThan(try XCTUnwrap(counts.map(\.base).min()), limit)
+
+        let interdiff = try await FlowInterdiffAnalyzer().interdiff(
+            previous: previous,
+            current: current,
+            options: FlowInterdiffOptions(maximumSyntaxNodesPerEntity: limit)
+        )
+
+        let tally = try row("tally", in: interdiff)
+        XCTAssertEqual(tally.reasons, [.statements, .baseMoved])
+        XCTAssertEqual(tally.rebasedNodeCount, 0)
+        XCTAssertEqual(interdiff.diagnostics, [])
     }
 
     func testTwoIterationsOfABranchInARepositoryOneOfThemRebased() async throws {

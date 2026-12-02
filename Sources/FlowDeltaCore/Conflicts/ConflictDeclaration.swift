@@ -29,9 +29,14 @@ enum ConflictDeclaration {
 }
 
 extension SourceEntity {
-    /// The declaration's header lines: from its first line to the line its body starts on.
+    /// The declaration's header lines: from its first line to the last line before its body, or to the line a
+    /// braced body opens on, as in a signature ending `) {`. A body such as a Python block starts at its first
+    /// statement, which is not part of the header.
     var conflictHeaderLines: ClosedRange<Int> {
-        range.start.line ... max(range.start.line, body.range.start.line)
+        let start = range.start.line
+        let bodyLine = body.range.start.line
+        guard bodyLine > start else { return start ... start }
+        return start ... (body.text.first { !$0.isWhitespace } == "{" ? bodyLine : bodyLine - 1)
     }
 }
 

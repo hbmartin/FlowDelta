@@ -23,7 +23,7 @@ public struct InterdiffRenderer: Sendable {
             var lines = [style.literal(path)]
             for row in rows {
                 number += 1
-                let detail = detail(row).map { " (\($0))" } ?? ""
+                let detail = detail(row, style: style).map { " (\($0))" } ?? ""
                 lines.append("  \(number): \(row.marker.symbol) \(style.literal(row.qualifiedName))\(detail)")
                 lines += row.nodes.map { "       " + nodeLine($0, style: style) }
             }
@@ -49,7 +49,7 @@ public struct InterdiffRenderer: Sendable {
             var lines = ["### \(style.literal(path))", ""]
             for row in rows {
                 number += 1
-                let detail = detail(row).map { " — \($0)" } ?? ""
+                let detail = detail(row, style: style).map { " — \($0)" } ?? ""
                 lines.append(
                     "- **\(number)** \(style.symbol(row.marker.symbol)) \(style.literal(row.qualifiedName))\(detail)"
                 )
@@ -94,11 +94,12 @@ public struct InterdiffRenderer: Sendable {
             }
         }
 
-        /// A statement, as a code span in either style.
+        /// A statement, as a code span in either style: on one line, with control characters escaped, then cut to
+        /// `labelLimit` columns, so the escapes count toward the limit.
         func statement(_ text: String?) -> String {
             let line = (text ?? "").split(whereSeparator: \.isWhitespace).joined(separator: " ")
-            let label = DisplayWidth.truncate(line, toWidth: InterdiffRenderer.labelLimit)
-            return FlowWalkthrough.code(TextTable.escapingControlCharacters(label))
+            let escaped = TextTable.escapingControlCharacters(line)
+            return FlowWalkthrough.code(DisplayWidth.truncate(escaped, toWidth: InterdiffRenderer.labelLimit))
         }
 
         /// A marker symbol: bare in text, a code span in Markdown.
@@ -164,7 +165,7 @@ public struct InterdiffRenderer: Sendable {
     }
 
     /// What sets a row apart, or nil for a `=` row.
-    private func detail(_ row: FlowInterdiffRow) -> String? {
+    private func detail(_ row: FlowInterdiffRow, style: Style) -> String? {
         switch row.marker {
         case .same:
             return nil
@@ -177,18 +178,19 @@ public struct InterdiffRenderer: Sendable {
             if let previous = row.previous?.kind, let current = row.current?.kind, previous != current {
                 parts.append("was \(previous.rawValue), now \(current.rawValue)")
             }
-            parts += row.reasons.compactMap { reason(reason: $0, row: row) }
+            parts += row.reasons.compactMap { reason(reason: $0, row: row, style: style) }
             return parts.isEmpty ? nil : parts.joined(separator: "; ")
         }
     }
 
     /// The phrase for one reason; a moved base goes unsaid when rebased statements already say it.
-    private func reason(reason: FlowInterdiffReason, row: FlowInterdiffRow) -> String? {
+    private func reason(reason: FlowInterdiffReason, row: FlowInterdiffRow, style: Style) -> String? {
         switch reason {
         case .statements: statements(row)
         case .controlFlow: "control flow differs"
         case .body: "bodies differ, compared whole bodies"
         case .declaration: "declaration differs"
+        case .location: row.previous.map { "file differs, was \(style.literal($0.path))" } ?? "file differs"
         case .baseMoved: row.rebasedNodeCount == 0 ? "base moved" : nil
         }
     }

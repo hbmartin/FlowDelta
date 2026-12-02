@@ -11,7 +11,9 @@
 ///
 /// **Uniqueness.** Within one graph, the role and owner identify a node, except ``deferCopy``: a `defer` body or a
 /// `finally` clause is copied onto each way out of its scope, so its copies share their role and owner and differ by
-/// the node that leads into them (the source of their single incoming `.deferredFlow` edge).
+/// their single incoming `.deferredFlow` edge: its source and its label, which names the way out (`normal-exit`,
+/// `return`, `throwing-expression`, `if-scope`, …). The source alone is not enough: after a final `try` statement,
+/// the copy its throw runs and the copy the function's normal end runs both follow that statement.
 public extension FlowNodeSynthesis {
     /// The join after a loop. The loop's exit edge and its `break`s lead here; its owner is the loop statement.
     /// Labeled `after for`, `after while` or `after repeat` in Swift and `after loop` elsewhere.

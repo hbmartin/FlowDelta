@@ -3,30 +3,31 @@ import Foundation
 
 extension FlowInterdiffAnalyzer {
     /// A pair's row and the diagnostics of any limit its comparison hit.
-    struct PairComparison {
+    struct PairComparison: Sendable {
         let row: FlowInterdiffRow
         let diagnostics: [AnalysisDiagnostic]
     }
 
-    /// Compares a pair's targets and, when its bases differ, its bases.
+    /// Compares a pair's targets and, when its bases differ and a differing statement could come from that, its
+    /// bases.
     func compare(
         _ previous: FlowInterdiffSource,
         _ current: FlowInterdiffSource,
-        options: FlowInterdiffOptions
+        limits: ComparisonLimits
     ) -> PairComparison {
         let targets = (previous.change.new.map(Fingerprint.init), current.change.new.map(Fingerprint.init))
         let bases = (previous.change.old.map(Fingerprint.init), current.change.old.map(Fingerprint.init))
         let name = targets.1?.entity.qualifiedName ?? targets.0?.entity.qualifiedName
             ?? bases.1?.entity.qualifiedName ?? bases.0?.entity.qualifiedName ?? "function"
         var diagnostics: [AnalysisDiagnostic] = []
-        let heads = compareTargets(targets, previous: previous, current: current, options: options, name: name)
+        let heads = compareTargets(targets, previous: previous, current: current, limits: limits, name: name)
         diagnostics += heads.diagnostics
         let baseMoved = Fingerprint.differ(bases.0, bases.1)
         var base: FunctionFlowDelta?
         if baseMoved, case let .flow(iteration?) = heads.result,
-           iteration.nodes.contains(where: { $0.state != .retained && $0.state != .affected })
+           FlowInterdiffRow.hasRebaseCandidates(iteration, previous: previous, current: current)
         {
-            let compared = compareBases(bases, previous: previous, current: current, options: options, name: name)
+            let compared = compareBases(bases, previous: previous, current: current, limits: limits, name: name)
             base = compared.delta
             diagnostics += compared.diagnostics
         }
@@ -36,7 +37,7 @@ extension FlowInterdiffAnalyzer {
             heads: heads.result,
             base: base,
             baseMoved: baseMoved,
-            maximumNodes: options.maximumNodesPerRow
+            maximumNodes: limits.nodesPerRow
         )
         if row.differingNodeCount > row.nodes.count {
             diagnostics.append(AnalysisDiagnostic(
@@ -54,7 +55,7 @@ extension FlowInterdiffAnalyzer {
         _ targets: (Fingerprint?, Fingerprint?),
         previous: FlowInterdiffSource,
         current: FlowInterdiffSource,
-        options: FlowInterdiffOptions,
+        limits: ComparisonLimits,
         name: String
     ) -> (result: FlowInterdiffHeads, diagnostics: [AnalysisDiagnostic]) {
         if targets.0 == nil, targets.1 == nil {
@@ -64,10 +65,9 @@ extension FlowInterdiffAnalyzer {
             return (.flow(nil), [])
         }
         let entity = targets.1?.entity ?? targets.0?.entity
-        if let count = Fingerprint.largest(targets, over: options.maximumSyntaxNodesPerEntity) {
+        if let count = Fingerprint.largest(targets, over: limits.syntaxNodes) {
             return (.body(differ: true), [diagnostic(
-                "Compared whole bodies of \(name): \(count) syntax nodes exceed the limit of "
-                    + "\(options.maximumSyntaxNodesPerEntity).",
+                "Compared whole bodies of \(name): \(count) syntax nodes exceed the limit of \(limits.syntaxNodes).",
                 entity: entity
             )])
         }
@@ -93,14 +93,14 @@ extension FlowInterdiffAnalyzer {
         _ bases: (Fingerprint?, Fingerprint?),
         previous: FlowInterdiffSource,
         current: FlowInterdiffSource,
-        options: FlowInterdiffOptions,
+        limits: ComparisonLimits,
         name: String
     ) -> (delta: FunctionFlowDelta?, diagnostics: [AnalysisDiagnostic]) {
         let entity = bases.1?.entity ?? bases.0?.entity
         let prefix = "Did not tell the base's changes from the author's in \(name)"
-        if let count = Fingerprint.largest(bases, over: options.maximumSyntaxNodesPerEntity) {
+        if let count = Fingerprint.largest(bases, over: limits.syntaxNodes) {
             return (nil, [diagnostic(
-                "\(prefix): \(count) syntax nodes exceed the limit of \(options.maximumSyntaxNodesPerEntity).",
+                "\(prefix): \(count) syntax nodes exceed the limit of \(limits.syntaxNodes).",
                 entity: entity
             )])
         }
@@ -163,10 +163,10 @@ private struct Fingerprint {
         nodeCount = index.count
     }
 
-    /// Whether two sides differ: one is missing, or their bodies or declarations differ.
+    /// Whether two sides differ: one is missing, or their bodies, declarations or files differ.
     static func differ(_ lhs: Fingerprint?, _ rhs: Fingerprint?) -> Bool {
         guard let lhs, let rhs else { return (lhs == nil) != (rhs == nil) }
-        return lhs.digest != rhs.digest || lhs.entity.kind != rhs.entity.kind
+        return lhs.digest != rhs.digest || lhs.entity.kind != rhs.entity.kind || lhs.entity.path != rhs.entity.path
             || lhs.entity.qualifiedName != rhs.entity.qualifiedName
             || !lhs.entity.hasSameDeclarationHeader(as: rhs.entity)
     }

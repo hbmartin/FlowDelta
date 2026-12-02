@@ -18,10 +18,12 @@ import FlowDeltaParse
 ///   keeps the header ranges of `flowLoopHeaderSource`, which include its keywords.
 ///
 /// A decision's header leaves out the keywords that introduce it (`if`, `elif`, `guard`, `while`, `for`, `do`,
-/// `repeat`, `switch`, `match`, `select`), its bodies and the punctuation that opens them (`{`, Swift's `else`,
-/// Python's `:`, a do/while's closing `;`), and comments; a header with nothing else keeps its keyword, as Go's
-/// `select` or a bare `switch` or `for` does. A conditional expression's header is its condition. A case or catch
-/// clause's header keeps its keyword (`case`, `default`, `catch`, `except`) and ends at the colon or body.
+/// `repeat`, `switch`, `match`, `select`), its bodies, everything after its first body (such as Go's `else`), the
+/// punctuation that opens a body (`{`, Swift's `else`, Python's `:`, a do/while's closing `;`), and comments; a
+/// header with nothing else keeps its keyword, as Go's `select` or a bare `switch` or `for` does, and such a decision
+/// is labeled by that keyword alone. A conditional expression's header is its condition. A case or catch clause's
+/// header keeps its keyword (`case`, `default`, `catch`, `except`) and ends at the colon or body; a Go `select`
+/// case leaves out its send or receive, which is a node of its own.
 package enum FlowHeaderSyntax {
     /// The direct children of `construct` that form its header, or none when it is not a construct with a header.
     package static func roots(of construct: SyntaxNode, language: SourceLanguage) -> [SyntaxNode] {
@@ -115,7 +117,8 @@ package enum FlowHeaderSyntax {
     /// A clause's children up to its colon or body.
     private static func clauseHeader(of clause: SyntaxNode, profile: LanguageProfile) -> [SyntaxNode] {
         if let header = clause.flowCaseHeader {
-            return header.filter { !profile.noise.commentKinds.contains($0.kind) }
+            // A Go `select` case's send or receive is a node of its own.
+            return header.filter { !profile.noise.commentKinds.contains($0.kind) && $0.fieldName != "communication" }
         }
         let header = clause.children.prefix { child in
             !(!child.isNamed && (child.kind == ":" || child.kind == "{")) && !isBody(child, profile: profile)
@@ -131,12 +134,19 @@ package enum FlowHeaderSyntax {
             let start = closing.map { $0 + 1 } ?? construct.children.endIndex
             return construct.children[start...].filter { !comments.contains($0.kind) }
         }
+        if construct.kind == "do_statement",
+           let body = construct.children.firstIndex(where: { $0.fieldName == "body" })
+        {
+            // `do { … } while (condition)` is headed by what follows its body.
+            return construct.children[(body + 1)...].filter { !comments.contains($0.kind) }
+        }
+        // The header ends where the first body begins, so an `else` after it is not part of it.
         let opening = construct.children.firstIndex { child in
             (!child.isNamed && child.kind == "{") || child.kind == "statements" || child.kind == "switch_body"
-                || (profile.language == .swift && child.kind == "else")
+                || (profile.language == .swift && child.kind == "else") || isBody(child, profile: profile)
         }
         return construct.children[..<(opening ?? construct.children.endIndex)].filter { child in
-            !comments.contains(child.kind) && !isBody(child, profile: profile)
+            !comments.contains(child.kind)
         }
     }
 

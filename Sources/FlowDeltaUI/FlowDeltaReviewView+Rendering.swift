@@ -101,12 +101,12 @@ extension FlowDeltaReviewView {
         callNodesByID = [:]
         graphView.emphasizeNodes(withStableIDs: nil)
         comparisonGraphView.emphasizeNodes(withStableIDs: nil)
-        switch modeControl.selectedSegment {
-        case 1:
+        switch presentation {
+        case .beforeAfter:
             renderJuxtaposed(function)
-        case 2:
+        case .calls:
             renderCallGraph(for: function)
-        default:
+        case .delta:
             renderDelta(function, animated: animated)
         }
         restoreCurrentFunctionSource()
