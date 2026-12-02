@@ -119,12 +119,13 @@ final class TypeScopeCache: Sendable {
         self.maximumCost = maximumCost
     }
 
-    func resolve(_ inputs: TypeScopeInputs, retaining stored: ConcernTypeScopes? = nil) -> ConcernTypeScopes {
+    func resolve(_ inputs: TypeScopeInputs, retaining stored: ConcernTypeScopes? = nil) throws -> ConcernTypeScopes {
+        try Task.checkCancellation()
         var files: [String: TypeScopeFacts] = [:]
         var misses: [(Key, TypeScopeInputs.Request)] = []
         // Capture the hits before inserting misses can evict them.
         for (path, request) in inputs.requests {
-            guard !Task.isCancelled else { return stored ?? [:] }
+            try Task.checkCancellation()
             let key = Key(request)
             if let cached = storage.withLock({ $0.access(key) }) {
                 files[path] = cached.facts
@@ -134,32 +135,34 @@ final class TypeScopeCache: Sendable {
         }
         var cancelledPaths: Set<String> = []
         for (key, request) in misses {
-            guard !Task.isCancelled else { return stored ?? [:] }
-            switch parseFacts(for: request, key: key) {
+            try Task.checkCancellation()
+            switch try parseFacts(for: request, key: key) {
             case let .completed(facts):
                 files[key.path] = facts
             case .cancelled:
                 cancelledPaths.insert(key.path)
             }
         }
-        guard !Task.isCancelled else { return stored ?? [:] }
+        try Task.checkCancellation()
         var resolver = SwiftExtensionScopes(files: files)
         let recovered = inputs.resolve(using: &resolver, cancelledPaths: cancelledPaths)
+        try Task.checkCancellation()
         guard let stored else { return recovered }
-        return mergeRecovered(recovered, into: stored, for: inputs, cancelledPaths: cancelledPaths)
+        return try mergeRecovered(recovered, into: stored, for: inputs, cancelledPaths: cancelledPaths)
     }
 
-    private func mergeRecovered(
+    func mergeRecovered(
         _ recovered: ConcernTypeScopes,
         into stored: ConcernTypeScopes,
         for inputs: TypeScopeInputs,
-        cancelledPaths: Set<String>
-    ) -> ConcernTypeScopes {
+        cancelledPaths: Set<String>,
+        checkCancellation: () throws -> Void = { try Task.checkCancellation() }
+    ) throws -> ConcernTypeScopes {
         var result = stored
-        var affectedFiles = 0
+        var diagnostics: [FallbackDiagnostic] = []
         var retainedDeclarations = 0
         for (path, request) in inputs.requests where !cancelledPaths.contains(path) {
-            guard !Task.isCancelled else { return stored }
+            try checkCancellation()
             var retained = 0
             for body in request.bodies {
                 if let scope = recovered[path]?[body.rawValue] {
@@ -169,13 +172,15 @@ final class TypeScopeCache: Sendable {
                 }
             }
             if retained > 0 {
-                affectedFiles += 1
                 retainedDeclarations += retained
-                reportFallback(.file(path: path, declarations: retained))
+                diagnostics.append(.file(path: path, declarations: retained))
             }
         }
-        if affectedFiles > 0, !Task.isCancelled {
-            reportFallback(.summary(files: affectedFiles, declarations: retainedDeclarations))
+        try checkCancellation()
+        if !diagnostics.isEmpty {
+            let affectedFiles = diagnostics.count
+            diagnostics.append(.summary(files: affectedFiles, declarations: retainedDeclarations))
+            diagnostics.forEach(reportFallback)
         }
         return result
     }
@@ -194,7 +199,7 @@ final class TypeScopeCache: Sendable {
         case cancelled
     }
 
-    private func parseFacts(for request: TypeScopeInputs.Request, key: Key) -> ParseOutcome {
+    private func parseFacts(for request: TypeScopeInputs.Request, key: Key) throws -> ParseOutcome {
         let facts: TypeScopeFacts?
         do {
             let tree = try parse(request.snapshot)
@@ -202,9 +207,11 @@ final class TypeScopeCache: Sendable {
             let collected = request.collect(in: tree.root)
             try Task.checkCancellation()
             facts = collected
-        } catch let error where error is CancellationError || Task.isCancelled {
-            return .cancelled
         } catch {
+            try Task.checkCancellation()
+            if error is CancellationError {
+                return .cancelled
+            }
             TypeScopeInputs.logFailure(error, path: request.snapshot.path)
             // These failures recur for the same request with a fixed parser and limits.
             switch error {

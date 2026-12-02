@@ -18,16 +18,23 @@ public struct HeuristicConcernGrouper: Sendable {
 
     /// On task cancellation, returns the report's saved concerns or an empty list.
     public func concerns(for report: RevisionFlowDeltaReport) -> [FlowConcern] {
-        guard !Task.isCancelled else { return report.concerns ?? [] }
-        let scopes = resolvedScopes(for: report)
-        guard !Task.isCancelled else { return report.concerns ?? [] }
-        let regrouped = concerns(for: report, resolvedScopes: scopes)
-        return Task.isCancelled ? (report.concerns ?? []) : regrouped
+        (try? regroupedConcerns(for: report)) ?? report.concerns ?? []
     }
 
-    private func resolvedScopes(for report: RevisionFlowDeltaReport) -> ConcernTypeScopes {
+    /// Returns the revision's concerns, or an empty list if grouping succeeds with no concerns.
+    /// Throws `CancellationError` if the calling task is cancelled before the result is returned.
+    public func regroupedConcerns(for report: RevisionFlowDeltaReport) throws -> [FlowConcern] {
+        try Task.checkCancellation()
+        let scopes = try resolvedScopes(for: report)
+        try Task.checkCancellation()
+        let regrouped = concerns(for: report, resolvedScopes: scopes)
+        try Task.checkCancellation()
+        return regrouped
+    }
+
+    private func resolvedScopes(for report: RevisionFlowDeltaReport) throws -> ConcernTypeScopes {
         guard let saved = report.concernTypeScopes else {
-            return typeScopes.resolve(TypeScopeInputs(files: report.files))
+            return try typeScopes.resolve(TypeScopeInputs(files: report.files))
         }
         // Version 1 introduced resolved declaration scopes. Later versions use the same stored shape.
         if let version = report.concernScopeVersion, version >= 1 {
@@ -36,7 +43,7 @@ public struct HeuristicConcernGrouper: Sendable {
 
         // Reports written before scope versioning matched Swift extensions across files by name.
         let inputs = TypeScopeInputs(files: report.files, swiftExtensionsOnly: true)
-        return typeScopes.resolve(inputs, retaining: saved)
+        return try typeScopes.resolve(inputs, retaining: saved)
     }
 
     private func concerns(

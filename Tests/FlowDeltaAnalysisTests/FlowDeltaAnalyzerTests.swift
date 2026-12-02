@@ -1,4 +1,4 @@
-import FlowDeltaAnalysis
+@testable import FlowDeltaAnalysis
 import FlowDeltaCore
 import XCTest
 
@@ -81,20 +81,7 @@ final class FlowDeltaAnalyzerTests: XCTestCase {
     }
 
     func testCancelledAnalysisStopsWithACancellationError() async throws {
-        let target = RevisionIdentity("target")
-        let comparison = RevisionComparison(
-            base: RevisionIdentity("base"),
-            target: target,
-            files: [FileComparison(
-                old: nil,
-                new: SourceSnapshot(
-                    path: "New.swift",
-                    revision: target,
-                    language: .swift,
-                    text: "func added() { print(1) }"
-                )
-            )]
-        )
+        let comparison = addedFunctionComparison()
         let analysis = Task {
             withUnsafeCurrentTask { $0?.cancel() }
             return try FlowDeltaAnalyzer().analyze(comparison)
@@ -111,6 +98,21 @@ final class FlowDeltaAnalyzerTests: XCTestCase {
         do {
             _ = try await entityAnalysis.value
             XCTFail("Expected the cancelled file analysis to throw")
+        } catch is CancellationError {}
+    }
+
+    func testCancellationAfterGroupingDoesNotReturnAnAnalyzedReport() async throws {
+        let comparison = addedFunctionComparison()
+        let analyzer = FlowDeltaAnalyzer { report in
+            let concerns = try HeuristicConcernGrouper().regroupedConcerns(for: report)
+            XCTAssertFalse(concerns.isEmpty)
+            withUnsafeCurrentTask { $0?.cancel() }
+            return concerns
+        }
+        let analysis = Task { try analyzer.analyze(comparison) }
+        do {
+            _ = try await analysis.value
+            XCTFail("Expected analysis to throw before returning the grouped report")
         } catch is CancellationError {}
     }
 
@@ -202,6 +204,23 @@ final class FlowDeltaAnalyzerTests: XCTestCase {
         })
         XCTAssertEqual(diagnostic.code, .unsupportedConstruct)
         XCTAssertEqual(diagnostic.range, removed.old?.range)
+    }
+
+    private func addedFunctionComparison() -> RevisionComparison {
+        let target = RevisionIdentity("target")
+        return RevisionComparison(
+            base: RevisionIdentity("base"),
+            target: target,
+            files: [FileComparison(
+                old: nil,
+                new: SourceSnapshot(
+                    path: "New.swift",
+                    revision: target,
+                    language: .swift,
+                    text: "func added() { print(1) }"
+                )
+            )]
+        )
     }
 
     private func analyzeDemo() throws -> RevisionFlowDeltaReport {
