@@ -58,6 +58,40 @@ final class FlowStateCueTests: XCTestCase {
         XCTAssertTrue(removed.isLowConfidence)
     }
 
+    /// Structural nodes are paired by their role and owner, not by similarity, so their score is no doubt.
+    func testAStructuralNodesScoreIsNoPairingDoubt() {
+        let mapped = MatchConfidence(tier: .gumTree, score: 0.5)
+        let statement = FlowNode(id: StableID(rawValue: "work"), kind: .basicBlock, label: "total += 1", sourceOrder: 2)
+        let join = FlowNode(
+            id: StableID(rawValue: "join"),
+            kind: .basicBlock,
+            label: "after for",
+            sourceOrder: 3,
+            synthesis: FlowNodeSynthesis(role: FlowNodeSynthesis.loopExit, ownerSyntaxID: StableID(rawValue: "loop"))
+        )
+        let entry = FlowNode(id: StableID(rawValue: "entry"), kind: .entry, label: "Entry", sourceOrder: 0)
+
+        for state in [DeltaState.retained, .modified, .affected] {
+            let decoration = FlowNodeDecoration(state: state, confidence: mapped)
+            XCTAssertTrue(decoration.cue(for: statement).isLowConfidence, "\(state)")
+            XCTAssertEqual(decoration.cue(for: statement).outline, .dotted, "\(state)")
+            for node in [join, entry] {
+                let cue = decoration.cue(for: node)
+                XCTAssertFalse(cue.isLowConfidence, "\(node.label) \(state)")
+                XCTAssertEqual(cue.outline, .solid, "\(node.label) \(state)")
+                XCTAssertEqual(cue, FlowStateCue(decoration, node: node))
+            }
+        }
+        XCTAssertEqual(
+            FlowNodeDecoration(state: .modified, confidence: mapped).accessibilityHelp(for: join),
+            "Flow node state: modified. Cues: half fill. Paired by its role and owner."
+        )
+        XCTAssertEqual(
+            FlowNodeDecoration(state: .modified, confidence: mapped).accessibilityHelp(for: statement),
+            "Flow node state: modified. Cues: half fill, low-confidence pairing. Paired by syntax mapping, score 0.50."
+        )
+    }
+
     func testUncoveredChangedNodesAreBadgedUntested() {
         let untested = FlowStateCue(FlowNodeDecoration(state: .added, coverage: .uncovered))
         XCTAssertEqual(untested.badges, [.added, .untested])
@@ -133,19 +167,19 @@ final class FlowStateCueTests: XCTestCase {
     func testAccessibilityHelpCarriesTheCuesAndTheConfidence() {
         XCTAssertEqual(
             FlowNodeDecoration(state: .modified, confidence: MatchConfidence(tier: .gumTree, score: 0.61))
-                .accessibilityHelp,
+                .accessibilityHelp(),
             "Flow node state: modified. Cues: half fill, low-confidence pairing. "
                 + "Paired by syntax mapping, score 0.61."
         )
         XCTAssertEqual(
-            FlowNodeDecoration(state: .added).accessibilityHelp,
+            FlowNodeDecoration(state: .added).accessibilityHelp(),
             "Flow node state: added. Cues: plus badge."
         )
         XCTAssertEqual(
-            FlowNodeDecoration(state: .retained, confidence: exact).accessibilityHelp,
+            FlowNodeDecoration(state: .retained, confidence: exact).accessibilityHelp(),
             "Flow node state: retained. Paired by identity, score 1.00."
         )
-        XCTAssertEqual(FlowNodeDecoration().accessibilityHelp, "Control-flow node")
+        XCTAssertEqual(FlowNodeDecoration().accessibilityHelp(), "Control-flow node")
     }
 
     private var exact: MatchConfidence {

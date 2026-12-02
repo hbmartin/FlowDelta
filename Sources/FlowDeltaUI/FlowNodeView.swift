@@ -117,7 +117,7 @@ final class FlowNodeView: NSView {
     }
 
     private func apply(node: FlowNode, decoration: FlowNodeDecoration, palette: FlowPalette) {
-        let cue = decoration.cue
+        let cue = decoration.cue(for: node)
         let state = decoration.state
         label = node.label
         isJoin = node.synthesis.map { !$0.executesOwner } ?? false
@@ -147,7 +147,7 @@ final class FlowNodeView: NSView {
         selectionLayer.strokeColor = NSColor.controlAccentColor.cgColor
         makeBadges(for: cue, palette: palette)
         setAccessibilityLabel(decoration.accessibilityLabel(for: node.label))
-        setAccessibilityHelp(decoration.accessibilityHelp)
+        setAccessibilityHelp(decoration.accessibilityHelp(for: node))
         layoutLayers()
     }
 

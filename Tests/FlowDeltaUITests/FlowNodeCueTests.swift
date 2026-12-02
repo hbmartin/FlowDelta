@@ -227,6 +227,8 @@ final class FlowNodeCueTests: XCTestCase {
 
         XCTAssertEqual(join.cornerRadius, join.bounds.height / 2)
         XCTAssertEqual(statement.cornerRadius, FlowNodeView.cornerRadius)
+        XCTAssertNil(join.outlineLayer.lineDashPattern, "A join's 0.5 mapping score is no pairing doubt")
+        XCTAssertEqual(join.accessibilityHelp(), "Flow node state: retained. Paired by its role and owner.")
     }
 
     /// Renders every cue in both appearances. Set `FLOWDELTA_M7_CUE_SCREENSHOT_DIR` to keep the images.
@@ -283,7 +285,10 @@ final class FlowNodeCueTests: XCTestCase {
         )
         decorations[StableID(rawValue: "untested")] = FlowNodeDecoration(state: .added, coverage: .uncovered)
         decorations[StableID(rawValue: "summary")] = FlowNodeDecoration(state: .retained, summaryCount: 7)
-        decorations[StableID(rawValue: "join")] = FlowNodeDecoration(state: .retained)
+        decorations[StableID(rawValue: "join")] = FlowNodeDecoration(
+            state: .retained,
+            confidence: MatchConfidence(tier: .gumTree, score: 0.5)
+        )
 
         let view = FlowGraphView(frame: CGRect(x: 0, y: 0, width: 600, height: 1600))
         view.appearance = NSAppearance(named: appearance)

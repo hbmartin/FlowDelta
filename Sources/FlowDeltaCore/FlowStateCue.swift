@@ -10,7 +10,7 @@ import Foundation
 /// | removed | a dashed outline and a "−" badge |
 /// | modified | a half fill: one half of the node in a stronger tint |
 /// | affected | an outer ring |
-/// | low-confidence pairing | a dotted outline, unless the node is removed |
+/// | low-confidence pairing | a dotted outline, unless the node is removed or structural |
 /// | uncovered (or partly covered) added, modified or affected node | an "untested" (or "partly tested") badge |
 /// | summary of collapsed nodes | a stack of cards and an "N nodes" caption |
 ///
@@ -58,9 +58,10 @@ public struct FlowStateCue: Hashable, Sendable {
     }
 
     /// A pairing scored below this, by anything but identity, is low-confidence. Node pairings by GumTree mapping
-    /// score the Dice similarity the matcher accepted them at (it accepts from 0.5), and structural joins whose owners
-    /// paired only through their headers score 0.5. A pairing by a unique label scores 0.8, and pairings by equal IDs
-    /// or names (`exactName`) are never low.
+    /// score the Dice similarity the matcher accepted them at (it accepts from 0.5). A pairing by a unique label scores
+    /// 0.8, and pairings by equal IDs or names (`exactName`) are never low. Structural nodes are never low either:
+    /// they pair by their role and owner, so the 0.5 a join gets when its owner paired only through its header is no
+    /// doubt about the pairing.
     public static let lowConfidenceScore = 0.8
 
     public var outline: Outline
@@ -91,10 +92,10 @@ public struct FlowStateCue: Hashable, Sendable {
         self.summaryCount = summaryCount
     }
 
-    /// The cues for a decoration.
-    public init(_ decoration: FlowNodeDecoration) {
+    /// The cues for a decoration of `node`. A structural node (``FlowNode/isStructural``) is never low-confidence.
+    public init(_ decoration: FlowNodeDecoration, node: FlowNode? = nil) {
         let state = decoration.state
-        let isLowConfidence = decoration.confidence.map(Self.isLowConfidence) ?? false
+        let isLowConfidence = node?.isStructural != true && (decoration.confidence.map(Self.isLowConfidence) ?? false)
         var badges: [Badge] = []
         switch state {
         case .added: badges.append(.added)
@@ -158,16 +159,16 @@ public struct FlowStateCue: Hashable, Sendable {
 }
 
 public extension FlowNodeDecoration {
-    /// The node's cues.
-    var cue: FlowStateCue {
-        FlowStateCue(self)
+    /// The cues of `node` with this decoration.
+    func cue(for node: FlowNode? = nil) -> FlowStateCue {
+        FlowStateCue(self, node: node)
     }
 
     /// A node's accessibility label: its state first, then its label lines and any summary caption, such as
     /// "Added. guard !items.isEmpty". A node without a state reads as its label.
     func accessibilityLabel(for label: String) -> String {
         var parts = label.split(separator: "\n", omittingEmptySubsequences: true).map(String.init)
-        if let summaryText = cue.summaryText {
+        if let summaryText = cue().summaryText {
             parts.append(summaryText)
         }
         let text = parts.joined(separator: ", ")
@@ -175,15 +176,18 @@ public extension FlowNodeDecoration {
         return "\(Self.spokenName(of: state)). \(text)"
     }
 
-    /// A node's accessibility help: its state, its cues and how it was paired.
-    var accessibilityHelp: String {
+    /// The accessibility help of `node` with this decoration: its state, its cues and how it was paired. A structural
+    /// node reads as paired by its role and owner, without the score.
+    func accessibilityHelp(for node: FlowNode? = nil) -> String {
         guard let state else { return "Control-flow node" }
         var sentences = ["Flow node state: \(state.rawValue)."]
-        let cues = cue.descriptions
+        let cues = cue(for: node).descriptions
         if !cues.isEmpty {
             sentences.append("Cues: \(cues.joined(separator: ", ")).")
         }
-        if let confidence {
+        if confidence != nil, node?.isStructural == true {
+            sentences.append("Paired by its role and owner.")
+        } else if let confidence {
             let score = String(format: "%.2f", confidence.score)
             sentences.append("Paired by \(Self.spokenName(of: confidence.tier)), score \(score).")
         }
