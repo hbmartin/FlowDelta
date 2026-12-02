@@ -31,6 +31,12 @@ final class PathDeltaLimitTests: XCTestCase {
         XCTAssertEqual(delta.diagnostics.map(\.code), [.resourceLimit])
         XCTAssertEqual(delta.diagnostics.first?.message, "shippingTotal(_:) lists the first 64 of 100 changed paths.")
         XCTAssertEqual(delta.pathCounts, FlowPathCounts(old: 100, new: 100))
+        XCTAssertEqual(
+            delta.changeCounts,
+            FlowPathChangeCounts(added: 0, removed: 0, retargeted: 0, modified: 100),
+            "Counts cover the changes the limit dropped"
+        )
+        XCTAssertEqual(delta.count(of: .modified), 64, "Listed changes")
         XCTAssertEqual(Set(delta.paths.map(\.id)).count, 64, "IDs are distinct")
         for seed in [1, 2, 3] as [UInt64] {
             XCTAssertEqual(FlowPathDelta(function: Fixture.shuffled(function, seed: seed)), delta)
@@ -45,17 +51,60 @@ final class PathDeltaLimitTests: XCTestCase {
         XCTAssertEqual(capped.paths.map(\.signature.described), [["s:case 0"], ["s:case 1"], ["s:case 2"]])
         XCTAssertTrue(capped.truncated)
 
-        // Each case path is three steps. The old graph gets half of 10 steps and finds two paths; the new graph
-        // gets the rest, also finds two, and the search stops at its limit.
+        // The first case path is three steps and each other two. The new graph gets half of 10 steps and finds two
+        // paths; the old graph gets the rest, also finds two, and the search stops at its limit.
         let stepped = FlowPathDelta(function: function, options: FlowPathOptions(maximumSearchSteps: 10))
         XCTAssertEqual(stepped.paths.map(\.signature.described), [["s:case 0"], ["s:case 1"]])
         XCTAssertTrue(stepped.truncated)
         XCTAssertEqual(stepped.diagnostics.map(\.code), [.resourceLimit])
-        XCTAssertTrue(stepped.diagnostics.first?.message.contains("stopped after 10 steps") == true)
+        XCTAssertEqual(
+            stepped.diagnostics.first?.message,
+            "The path search in shippingTotal(_:) used all 10 of its steps (5 in the new graph, 5 in the old) "
+                + "before it finished, so some changed paths are missing, and a path listed as added or removed "
+                + "may have a counterpart the search did not reach."
+        )
 
         let unlimited = FlowPathDelta(function: function)
         XCTAssertEqual(unlimited.paths.count, 10)
         XCTAssertFalse(unlimited.truncated)
+    }
+
+    func testStepsOneGraphLeavesUnusedGoToTheOther() {
+        // The old switch has ten removed cases: 3 steps for the first path and 2 for each other, 21 in all. The new
+        // switch has two added cases, 5 steps. Split evenly, the old graph would stop at 13.
+        let old = fanOut(10)
+        let new = Fixture.Graph(
+            names: ["entry", "s", "x", "y", "exit", "error"],
+            edges: [
+                Fixture.edge("entry", "s", .fallthrough),
+                Fixture.edge("s", "x", .switchCase, "case x"),
+                Fixture.edge("s", "y", .switchCase, "case y"),
+                Fixture.edge("x", "exit", .returnFlow),
+                Fixture.edge("y", "exit", .returnFlow)
+            ],
+            labels: ["s": "switch value"]
+        )
+        let function = Fixture.function(old: old, new: new)
+
+        let delta = FlowPathDelta(function: function, options: FlowPathOptions(maximumSearchSteps: 26))
+
+        XCTAssertFalse(delta.truncated, "\(delta.diagnostics)")
+        XCTAssertEqual(delta.changeCounts, FlowPathChangeCounts(added: 2, removed: 10, retargeted: 0, modified: 0))
+        let short = FlowPathDelta(function: function, options: FlowPathOptions(maximumSearchSteps: 25))
+        XCTAssertTrue(short.truncated)
+        XCTAssertTrue(short.diagnostics.first?.message.contains("(5 in the new graph, 20 in the old)") == true)
+
+        // The other way round, the new graph runs out of its half and the old graph finishes within the rest.
+        let reversed = FlowPathDelta(
+            function: Fixture.function(old: new, new: old),
+            options: FlowPathOptions(maximumSearchSteps: 10)
+        )
+        XCTAssertEqual(reversed.changeCounts, FlowPathChangeCounts(added: 2, removed: 2, retargeted: 0, modified: 0))
+        XCTAssertTrue(
+            reversed.diagnostics.first?.message
+                .contains("used all 5 steps the new graph may take, half of 10,") == true,
+            "\(reversed.diagnostics)"
+        )
     }
 
     func testShuffledNodesAndEdgesGiveTheSameDelta() throws {
