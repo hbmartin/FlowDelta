@@ -1,0 +1,154 @@
+/// The execution paths a function's change added, removed, retargeted or modified.
+///
+/// **Input.** Pass a function delta as a review shows it: filtered with `FlowNoiseFilter.apply`, or taken from a
+/// report filtered the same way. Unfiltered formatting changes count as changes and make their paths modified.
+///
+/// **Paths.** Each graph is cut at its back edges and irreducible edges, as Ball–Larus cut them. A path runs from the
+/// entry, or from a node such an edge enters (a loop header), to the exit, the error exit, a node with no way out, or
+/// a cut edge, which it ends with. Paths come from syntax alone, so some may be infeasible.
+///
+/// **Changed paths.** A node changed when its delta is added, removed or modified, and an edge when its edge delta
+/// is; affected nodes do not count. Only paths that pass a change are searched: the search follows an edge only when
+/// a change lies on it or after it, or the path already passed one. The old graph gives old paths and the new graph
+/// new ones. Both use `FlowNodeDelta` IDs, so their signatures compare across graphs.
+///
+/// **Kinds.** Old and new paths pair in three rounds, each pairing an old and a new path that are still unpaired, in
+/// search order:
+/// 1. Same decisions (equal `FlowPathSignature` up to how branches compare) and the same end.
+/// 2. Same decisions.
+/// 3. Same end and the same *shared* decisions, which leave out decisions at nodes that are not a decision in both
+///    graphs, such as an added `guard`.
+///
+/// A pair from the second round, whose ends differ, is `retargeted`; any other pair is `modified`. A new path left
+/// unpaired is `added`, and an old one `removed`. Two paths end the same way when their terminals have the same kind,
+/// loop header and last statement (`FlowPathTerminal.endsLike`). Branches compare by the edge delta that pairs the
+/// two edges, or by edge kind and label when either edge is unpaired.
+///
+/// **Order and limits.** Changes are ordered added, removed, retargeted, modified, then by search order: the search
+/// starts at the entry and then each loop header in topological order, and follows edges by their target's source
+/// order and then edge ID. At most `FlowPathOptions.maximumPathChanges` changes are kept. The search follows at most
+/// `maximumSearchSteps` edges for the function: the old graph may use half, and the new graph the rest. Hitting
+/// either limit sets `truncated` and adds a `resourceLimit` diagnostic.
+public struct FlowPathDelta: Codable, Hashable, Sendable, Identifiable {
+    /// The function delta's ID.
+    public let id: StableID
+    /// The function delta's display name.
+    public let displayName: String
+    /// The repository-relative path of the function's file.
+    public let path: String
+    public let paths: [FlowPathChange]
+    public let pathCounts: FlowPathCounts
+    /// Whether a limit left changed paths out.
+    public let truncated: Bool
+    public let diagnostics: [FlowPathDiagnostic]
+
+    public init(
+        id: StableID,
+        displayName: String,
+        path: String,
+        paths: [FlowPathChange],
+        pathCounts: FlowPathCounts,
+        truncated: Bool = false,
+        diagnostics: [FlowPathDiagnostic] = []
+    ) {
+        self.id = id
+        self.displayName = displayName
+        self.path = path
+        self.paths = paths
+        self.pathCounts = pathCounts
+        self.truncated = truncated
+        self.diagnostics = diagnostics
+    }
+
+    /// The changed paths of `function`, which should already be noise-filtered.
+    public init(function: FunctionFlowDelta, options: FlowPathOptions = .init()) {
+        let lookup = FlowPathDeltaLookup(function)
+        let oldGraph = function.oldGraph.map { FlowPathGraph($0, side: .old, lookup: lookup) }
+        let newGraph = function.newGraph.map { FlowPathGraph($0, side: .new, lookup: lookup) }
+        let budget = max(0, options.maximumSearchSteps)
+        let oldSearch = oldGraph.map { FlowPathSearch(graph: $0, budget: newGraph == nil ? budget : budget / 2) }
+        let newSearch = newGraph.map { FlowPathSearch(graph: $0, budget: budget - (oldSearch?.steps ?? 0)) }
+        let matcher = FlowPathMatcher(
+            functionID: function.id,
+            old: oldSearch,
+            new: newSearch,
+            keyCount: lookup.keyCount
+        )
+        let changes = matcher.changes()
+        let limit = max(0, options.maximumPathChanges)
+        var diagnostics: [FlowPathDiagnostic] = []
+        if oldGraph == nil, newGraph == nil {
+            diagnostics.append(FlowPathDiagnostic(
+                code: .missingGraph,
+                message: "\(function.displayName) has no flow graph on either side, so its paths are unknown."
+            ))
+        }
+        let exhausted = oldSearch?.isExhausted == true || newSearch?.isExhausted == true
+        if exhausted {
+            diagnostics.append(FlowPathDiagnostic(
+                code: .resourceLimit,
+                message: "The path search in \(function.displayName) stopped after \(budget) steps, so some "
+                    + "changed paths are missing, and a path listed as added or removed may have a counterpart "
+                    + "the search did not reach."
+            ))
+        }
+        if changes.count > limit {
+            diagnostics.append(FlowPathDiagnostic(
+                code: .resourceLimit,
+                message: "\(function.displayName) lists the first \(limit) of \(changes.count) changed paths."
+            ))
+        }
+        self.init(
+            id: function.id,
+            displayName: function.displayName,
+            path: function.path,
+            paths: changes.prefix(limit).compactMap(matcher.change(for:)),
+            pathCounts: FlowPathCounts(old: oldGraph?.pathCount(), new: newGraph?.pathCount()),
+            truncated: exhausted || changes.count > limit,
+            diagnostics: diagnostics
+        )
+    }
+
+    /// How many path changes have `kind`.
+    public func count(of kind: FlowPathChangeKind) -> Int {
+        paths.count { $0.kind == kind }
+    }
+}
+
+/// A function delta's node and edge deltas by the graph node and edge IDs they hold.
+///
+/// Every graph node gets a *key*, a small integer that is the same for an old and a new node of one node delta: the
+/// node delta's position in the function delta, or for a node no node delta holds, a key of its own after them.
+struct FlowPathDeltaLookup {
+    let nodes: [FlowNodeDelta]
+    let oldNodes: [StableID: Int]
+    let newNodes: [StableID: Int]
+    let oldEdges: [StableID: FlowEdgeDelta]
+    let newEdges: [StableID: FlowEdgeDelta]
+    /// The first key for old nodes no node delta holds; new ones follow the old graph's nodes.
+    let oldFallbackKey: Int
+    let newFallbackKey: Int
+    /// How many keys there can be.
+    let keyCount: Int
+
+    /// The first delta in delta order wins when two hold the same graph ID.
+    init(_ function: FunctionFlowDelta) {
+        nodes = function.nodes
+        oldNodes = Self.byID(function.nodes.indices) { function.nodes[$0].old?.id }
+        newNodes = Self.byID(function.nodes.indices) { function.nodes[$0].new?.id }
+        oldEdges = Self.byID(function.edges) { $0.old?.id }
+        newEdges = Self.byID(function.edges) { $0.new?.id }
+        oldFallbackKey = function.nodes.count
+        newFallbackKey = oldFallbackKey + (function.oldGraph?.nodes.count ?? 0)
+        keyCount = newFallbackKey + (function.newGraph?.nodes.count ?? 0)
+    }
+
+    private static func byID<Delta>(_ deltas: some Sequence<Delta>, key: (Delta) -> StableID?) -> [StableID: Delta] {
+        var result: [StableID: Delta] = [:]
+        for delta in deltas {
+            guard let id = key(delta), result[id] == nil else { continue }
+            result[id] = delta
+        }
+        return result
+    }
+}

@@ -55,6 +55,36 @@ final class ScopedMermaidTests: XCTestCase {
         XCTAssertTrue(value.contains("[\"名前名前…\"]:::added"), value)
     }
 
+    func testLabelsEscapeEntitiesMarkdownStringsAndEveryLineBreak() {
+        let change = Fixture.change(
+            old: nil,
+            new: Fixture.entity("`f` #1\r\nx", lines: 0 ... 9)
+        )
+        let edge = FlowEdgeDelta(
+            id: StableID(rawValue: "edge"),
+            old: nil,
+            new: FlowEdge(
+                source: StableID(rawValue: "new.a"),
+                target: StableID(rawValue: "new.b"),
+                kind: .conditionTrue,
+                label: "`y`\u{2028}#2"
+            ),
+            state: .added
+        )
+        let nodes = [
+            Fixture.node("a", .added, line: 1, label: "`code` #9829;\r\nnext\rthen\u{85}end"),
+            Fixture.node("b", .added, line: 2, label: "a`b` &#35; \"q\"")
+        ]
+        let function = Fixture.function(change, nodes: nodes, edges: [edge])
+        let value = ScopedMermaid().render(Fixture.report([change], functions: [function]))
+
+        XCTAssertTrue(value.contains("[\"#96;f` #35;1 x()\"]"), value)
+        XCTAssertTrue(value.contains("[\"#96;code` #35;9829; next then end\"]:::added"), value)
+        XCTAssertTrue(value.contains("[\"a`b` &amp;#35;35; &quot;q&quot;\"]:::added"), value)
+        XCTAssertTrue(value.contains("|\"#96;y` #35;2\"|"), value)
+        XCTAssertFalse(value.contains("\r") || value.contains("\u{2028}") || value.contains("\u{85}"), value)
+    }
+
     func testLargeFunctionsStaySmall() {
         let value = ScopedMermaid().render(chainReport(length: 150, changed: [40, 41, 120]))
         let lines = body(of: value)

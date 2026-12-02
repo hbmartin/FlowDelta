@@ -8,8 +8,9 @@ import Foundation
 /// The diagram opens with frontmatter that pins the dagre layout, which the default diagram
 /// (``FlowDeltaReportExporter/mermaid(_:)``) does not write. Nodes keep the default diagram's IDs, shapes and state
 /// classes, and stubs get a `collapsed` class. Labels are cut to `labelLimit` terminal columns (``DisplayWidth``),
-/// whole grapheme clusters at a time, before they are escaped. A function without changed or affected nodes is left
-/// out, and the output depends only on the functions and the settings.
+/// whole grapheme clusters at a time, before they are escaped; escaping also covers Mermaid's `#…;` entity codes,
+/// Markdown strings and every kind of line break, which the default diagram's does not. A function without changed
+/// or affected nodes is left out, and the output depends only on the functions and the settings.
 public struct ScopedMermaid: Sendable {
     /// Where a node goes in a scoped diagram.
     public enum Placement: Hashable, Sendable {
@@ -127,15 +128,21 @@ public struct ScopedMermaid: Sendable {
         "fd_" + StableDigest.hex(id.rawValue)
     }
 
-    /// `value` with the characters Mermaid reads inside a quoted label written as entities, as the default diagram
-    /// writes them.
+    /// `value` as the text of a quoted Mermaid label: every line break (`\r\n`, `\r`, U+2028 and the rest) as a
+    /// space; `&`, `"`, `<` and `>` as HTML entities, as the default diagram writes them; `#` as `#35;`, so that text
+    /// such as `#9829;` is not read as a Mermaid entity code; and a leading backtick as `#96;`, so that a label
+    /// such as `` `x` `` is not read as a Markdown string.
+    ///
+    /// The default diagram (``FlowDeltaReportExporter/mermaid(_:)``) escapes only `&`, `"`, `<`, `>` and `\n`,
+    /// and its output is pinned by a golden file.
     static func escape(_ value: String) -> String {
-        value
+        let escaped = String(value.map { $0.isNewline ? " " : $0 })
+            .replacingOccurrences(of: "#", with: "#35;")
             .replacingOccurrences(of: "&", with: "&amp;")
             .replacingOccurrences(of: "\"", with: "&quot;")
             .replacingOccurrences(of: "<", with: "&lt;")
             .replacingOccurrences(of: ">", with: "&gt;")
-            .replacingOccurrences(of: "\n", with: " ")
+        return escaped.hasPrefix("`") ? "#96;" + escaped.dropFirst() : escaped
     }
 }
 
