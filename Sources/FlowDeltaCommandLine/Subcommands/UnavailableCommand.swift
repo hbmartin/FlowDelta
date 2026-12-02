@@ -6,8 +6,7 @@ protocol UnavailableCommand: ContextualCommand {}
 
 extension UnavailableCommand {
     func run(context: CommandContext) throws {
-        let name = Self.configuration.commandName ?? "this command"
-        try? context.standardError.write("flowdelta \(name) is not yet available.\n")
+        try? context.standardError.write(unavailableCommandMessage(Self.configuration.commandName ?? ""))
         throw ExitCode.validationFailure
     }
 
@@ -15,4 +14,11 @@ extension UnavailableCommand {
     static func unavailable(_ name: String) -> CommandConfiguration {
         CommandConfiguration(commandName: name, abstract: "Not yet available.", shouldDisplay: false)
     }
+}
+
+/// The error for running the unavailable subcommand `name`. Before the subcommand existed, `flowdelta <name> …`
+/// analyzed a revision called `name`, so it says how to do that now.
+func unavailableCommandMessage(_ name: String) -> String {
+    "flowdelta \(name) is not yet available. To analyze a revision named `\(name)`, "
+        + "run `flowdelta analyze \(name) …`.\n"
 }

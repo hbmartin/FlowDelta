@@ -57,11 +57,19 @@ package struct CommandContext: Sendable {
         )
     }
 
-    /// The file URL `path` names, resolving a relative path against ``currentDirectoryURL``.
+    /// The file URL `path` names. A leading `~` or `~/` stands for the `HOME` directory, as a shell would expand it
+    /// had it not been quoted or joined to an option (`--emit json=~/report.json`), and a relative path resolves
+    /// against ``currentDirectoryURL``.
     func fileURL(_ path: String, isDirectory: Bool = false) -> URL {
-        URL(fileURLWithPath: path, isDirectory: isDirectory, relativeTo: currentDirectoryURL)
+        URL(fileURLWithPath: expandingTilde(in: path), isDirectory: isDirectory, relativeTo: currentDirectoryURL)
             .absoluteURL
             .standardizedFileURL
+    }
+
+    /// `path` with a leading `~` or `~/` replaced by the `HOME` directory, when it is set. `~user` is left alone.
+    private func expandingTilde(in path: String) -> String {
+        guard path == "~" || path.hasPrefix("~/"), let home = environment["HOME"], !home.isEmpty else { return path }
+        return home + path.dropFirst()
     }
 }
 
