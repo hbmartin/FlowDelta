@@ -1,4 +1,5 @@
 import FlowDeltaCore
+import Foundation
 
 /// A Mermaid flowchart of what a report changed, small enough for a large report: each function's added, removed,
 /// modified and affected nodes, the nodes within `contextHops` edges of them, and one `⋯ N unchanged` stub for each

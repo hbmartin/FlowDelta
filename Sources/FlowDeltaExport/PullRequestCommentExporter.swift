@@ -1,4 +1,5 @@
 import FlowDeltaCore
+import Foundation
 
 /// A pull request comment in GitHub-flavored Markdown: a summary of the revision, a table of its changed entities, a
 /// table of each changed function's node states, and scoped Mermaid diagrams (``ScopedMermaid``) of the most changed

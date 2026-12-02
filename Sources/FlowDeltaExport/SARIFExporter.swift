@@ -24,7 +24,7 @@ public struct SARIFExporter: Hashable, Sendable {
 
     /// The version the log names for FlowDelta, or nil to name none.
     public var toolVersion: String?
-    /// The most related locations, code flows and steps per code flow a result lists.
+    /// The most related locations, code flows and steps per code flow a result lists; at least 1.
     public var maximumRelatedLocations: Int
 
     public init(toolVersion: String? = nil, maximumRelatedLocations: Int = 25) {
