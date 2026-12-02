@@ -211,9 +211,11 @@ public enum FlowWalkthrough {
     }
 
     /// A Markdown code span whose backtick fence is longer than any backtick run in the label, padded when the label
-    /// starts or ends with a backtick, as CommonMark requires.
+    /// starts or ends with a backtick, as CommonMark requires. Every newline (LF, CR, CRLF, U+2028 and the like)
+    /// becomes a space, and an empty or missing label is written as `` `""` ``, since an empty span is not a span.
     package static func code(_ label: String?) -> String {
-        let text = (label ?? "").replacingOccurrences(of: "\n", with: " ")
+        let text = String((label ?? "").map { $0.isNewline ? " " : $0 })
+        guard !text.isEmpty else { return "`\"\"`" }
         var longest = 0
         var run = 0
         for character in text {
