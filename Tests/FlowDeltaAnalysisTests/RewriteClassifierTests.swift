@@ -177,6 +177,28 @@ final class RewriteClassifierTests: XCTestCase {
         XCTAssertNil(FlowNoiseFilter.noiseLevel(of: unordered), "Go leaves operand order open")
     }
 
+    /// A Swift `do` begins at a structural `do-entry` node; the first statement after it still rewrites.
+    func testRewritesRightAfterASwiftDoEntry() throws {
+        let swift = RewriteSample.swift
+        let inlined = try analyze(
+            swift
+                .body("do {\n        let t = a * b\n        sink(t)\n        try work()\n    } catch {}\n    return 0"),
+            swift.body("do {\n        sink(a * b)\n        try work()\n    } catch {}\n    return 0"),
+            swift
+        )
+        XCTAssertEqual(
+            changes(in: inlined).filter { !$0.hasPrefix("affected") },
+            ["modified rewrite sink(a * b)", "removed rewrite let t = a * b"]
+        )
+        XCTAssertEqual(FlowNoiseFilter.noiseLevel(of: inlined), .rewrite)
+        let compound = try analyze(
+            swift.body("var x = a\n    do {\n        x = x + b\n        try work()\n    } catch {}\n    return x"),
+            swift.body("var x = a\n    do {\n        x += b\n        try work()\n    } catch {}\n    return x"),
+            swift
+        )
+        XCTAssertEqual(changes(in: compound), ["modified rewrite x += b"])
+    }
+
     func testRewritesDoNotTriggerDataCausality() throws {
         let swift = RewriteSample.swift
         let function = try analyze(
