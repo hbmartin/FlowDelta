@@ -49,8 +49,10 @@ final class ClassificationTests: XCTestCase {
         let old = "func run(a: Int, list: [Int]) {\n    if a > 0 {\n        x()\n    }\n    y()\n}\n"
         let function = try Probe.function(old, old.replacingOccurrences(of: "a > 0", with: "list.isEmpty && ready()"))
 
-        XCTAssertEqual(function.nodes.filter { $0.state == .added || $0.state == .removed }.count, 2)
-        XCTAssertEqual(function.classifications, [.branchAdded, .branchRemoved, .conditionChanged])
+        // A6 pairs the decision through the `if` statement GumTree maps, so the replaced condition is one modified
+        // node rather than a removed and an added one.
+        XCTAssertEqual(function.nodes.filter { $0.state == .added || $0.state == .removed }.count, 0)
+        XCTAssertEqual(function.classifications, [.conditionChanged])
     }
 
     func testConditionRemovedAboveAndLoopAddedBelowAreNotAConditionChange() throws {
