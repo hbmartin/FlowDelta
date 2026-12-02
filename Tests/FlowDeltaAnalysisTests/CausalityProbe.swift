@@ -9,7 +9,8 @@ enum CausalityProbe {
         _ old: String,
         _ new: String,
         path: String = "run.swift",
-        language: SourceLanguage = .swift
+        language: SourceLanguage = .swift,
+        limits: AnalysisLimits = .default
     ) throws -> FunctionFlowDelta {
         let base = RevisionIdentity("base")
         let target = RevisionIdentity("target")
@@ -18,7 +19,7 @@ enum CausalityProbe {
                 old: SourceSnapshot(path: path, revision: base, language: language, text: old),
                 new: SourceSnapshot(path: path, revision: target, language: language, text: new)
             )
-        ]))
+        ]), limits: limits)
         return try XCTUnwrap(report.functionDeltas.first)
     }
 

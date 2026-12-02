@@ -150,8 +150,13 @@ extension MatchedFlowDeltaBuilder {
 
     /// Whether the label is a `return` statement's: `return` followed by nothing or by something other than a name.
     static func isReturn(_ label: String) -> Bool {
-        guard label.hasPrefix("return") else { return false }
-        guard let next = label.dropFirst("return".count).first else { return true }
+        startsWith("return", label)
+    }
+
+    /// Whether the label starts with the keyword: the keyword followed by nothing or by something other than a name.
+    static func startsWith(_ keyword: String, _ label: String) -> Bool {
+        guard label.hasPrefix(keyword) else { return false }
+        guard let next = label.dropFirst(keyword.count).first else { return true }
         return !(next.isLetter || next.isNumber || next == "_")
     }
 
