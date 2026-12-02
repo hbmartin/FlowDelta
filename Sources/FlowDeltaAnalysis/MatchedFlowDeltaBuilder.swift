@@ -22,11 +22,23 @@ public struct MatchedFlowDeltaBuilder: Sendable {
         let pairs = nodePairs(
             oldGraph: oldGraph, newGraph: newGraph, editScript: editScript, change: entityChange, noise: noise
         )
+        let analyses = DeltaGraphAnalyses(oldGraph: oldGraph, newGraph: newGraph)
+        let rewrites = FlowRewriteClassifier(
+            entityChange: entityChange,
+            editScript: editScript,
+            oldGraph: oldGraph,
+            newGraph: newGraph,
+            oldDataGraph: oldDataGraph,
+            newDataGraph: newDataGraph,
+            noise: noise
+        )
         var nodeDeltas = buildNodeDeltas(
             pairs: pairs,
             oldGraph: oldGraph.map(Self.firstNodeOfEachID),
             newGraph: newGraph.map(Self.firstNodeOfEachID),
-            noise: noise
+            noise: noise,
+            analyses: analyses,
+            rewrites: rewrites
         )
         let edgeDeltas = buildEdgeDeltas(
             pairs: pairs,
@@ -36,9 +48,11 @@ public struct MatchedFlowDeltaBuilder: Sendable {
         let dataEdgeDeltas = buildDataEdgeDeltas(
             pairs: pairs,
             oldGraph: oldDataGraph,
-            newGraph: newDataGraph
+            newGraph: newDataGraph,
+            renames: rewrites.renames
         )
         nodeDeltas = applyingDataCausality(dataEdgeDeltas, to: nodeDeltas)
+        nodeDeltas = applyingOverwrittenDefinitions(old: oldDataGraph, new: newDataGraph, to: nodeDeltas)
         let dataFlow: FunctionDataFlowDelta? = if oldDataGraph != nil || newDataGraph != nil {
             FunctionDataFlowDelta(oldGraph: oldDataGraph, newGraph: newDataGraph, edges: dataEdgeDeltas)
         } else {
@@ -61,7 +75,7 @@ public struct MatchedFlowDeltaBuilder: Sendable {
             nodes: nodeDeltas,
             edges: edgeDeltas,
             dataFlow: dataFlow,
-            classifications: classifications(nodes: nodeDeltas, edges: edgeDeltas)
+            classifications: classifications(nodes: nodeDeltas, edges: edgeDeltas, analyses: analyses)
         )
         Self.logger.debug(
             "Built delta for \(delta.displayName, privacy: .public): \(delta.nodes.count) nodes, \(delta.edges.count) edges"
@@ -84,49 +98,6 @@ public struct MatchedFlowDeltaBuilder: Sendable {
             errorExitID: graph.errorExitID,
             regions: graph.regions
         )
-    }
-
-    func classifications(
-        nodes: [FlowNodeDelta],
-        edges: [FlowEdgeDelta]
-    ) -> [FlowChangeClassification] {
-        var result: Set<FlowChangeClassification> = []
-        var addedCondition = false
-        var removedCondition = false
-        for node in nodes {
-            let value = node.new ?? node.old
-            if node.state == .added, value?.kind == .condition, value?.label.hasPrefix("guard ") == true {
-                result.insert(.guardInserted)
-            }
-            if node.state == .modified, value?.kind == .condition {
-                result.insert(.conditionChanged)
-            }
-            if node.state == .added, value?.kind == .condition {
-                addedCondition = true
-            }
-            if node.state == .removed, value?.kind == .condition {
-                removedCondition = true
-            }
-            if node.state == .added, value?.label.hasPrefix("return") == true {
-                result.insert(.earlyReturnAdded)
-            }
-            if node.state == .added, value?.kind == .condition || value?.kind == .switchCase {
-                result.insert(.branchAdded)
-            }
-            if node.state == .removed, value?.kind == .condition || value?.kind == .switchCase {
-                result.insert(.branchRemoved)
-            }
-        }
-        if addedCondition, removedCondition {
-            result.insert(.conditionChanged)
-        }
-        if edges.contains(where: { $0.state != .retained && ($0.new ?? $0.old)?.kind == .loopBack }) {
-            result.insert(.loopChanged)
-        }
-        if edges.contains(where: { $0.state == .added && $0.new?.kind == .throwFlow }) {
-            result.insert(.errorPathAdded)
-        }
-        return Array(result)
     }
 
     func deltaNodeID(old: StableID?, new: StableID?) -> StableID {

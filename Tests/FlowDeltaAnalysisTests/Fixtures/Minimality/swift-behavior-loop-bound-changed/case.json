@@ -4,9 +4,7 @@
   "path": "Sources/Checksum.swift",
   "summary": "Changes a loop bound: the header is modified and the body depends on it by control and through index; the return after the loop is not control dependent on the header.",
   "source": "synthetic",
-  "pending": [
-    "A8"
-  ],
+  "pending": [],
   "entities": [
     {
       "name": "checksum",

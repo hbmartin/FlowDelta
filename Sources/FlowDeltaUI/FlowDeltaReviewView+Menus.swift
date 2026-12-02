@@ -67,7 +67,7 @@ extension FlowDeltaReviewView {
         case .reviewFunction:
             guard let row = reviewRow(forCallNode: id) else { return }
             withoutReportingChanges {
-                modeControl.selectedSegment = FlowReviewPresentation.delta.rawValue
+                modeControl.selectedSegment = FlowReviewPresentation.delta.segmentIndex
                 tableView.selectRowIndexes([row], byExtendingSelection: false)
                 tableView.scrollRowToVisible(row)
                 rows[row].entity.map(show(row:))

@@ -4,9 +4,7 @@
   "path": "src/count.js",
   "summary": "Rewrites count = count + 1 as count += 1: one rewritten statement, and the return that reads count is not affected.",
   "source": "synthetic",
-  "pending": [
-    "A7"
-  ],
+  "pending": [],
   "entities": [
     {
       "name": "countMatches",

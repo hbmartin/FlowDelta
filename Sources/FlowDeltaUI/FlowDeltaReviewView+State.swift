@@ -18,10 +18,69 @@ struct ReviewSliceArm {
     }
 }
 
+/// Where each presentation sits in the presentation control. Raw values are the public, saved encoding; segment
+/// indexes only place the control's segments.
+extension FlowReviewPresentation {
+    /// The presentation shown by the segment at `segmentIndex`, or nil for a position with no segment.
+    init?(segmentIndex: Int) {
+        guard let presentation = Self.allCases.first(where: { $0.segmentIndex == segmentIndex }) else { return nil }
+        self = presentation
+    }
+
+    var segmentIndex: Int {
+        switch self {
+        case .delta: 0
+        case .beforeAfter: 1
+        case .calls: 2
+        }
+    }
+
+    var segmentLabel: String {
+        switch self {
+        case .delta: "Delta"
+        case .beforeAfter: "Before / After"
+        case .calls: "Calls"
+        }
+    }
+
+    /// The control's labels, in segment order.
+    static var segmentLabels: [String] {
+        allCases.sorted { $0.segmentIndex < $1.segmentIndex }.map(\.segmentLabel)
+    }
+}
+
+/// Where each slice direction sits in the slice direction control.
+extension FlowSliceDirection {
+    /// The direction chosen by the segment at `segmentIndex`, or nil for a position with no segment.
+    init?(segmentIndex: Int) {
+        guard let direction = Self.allCases.first(where: { $0.segmentIndex == segmentIndex }) else { return nil }
+        self = direction
+    }
+
+    var segmentIndex: Int {
+        switch self {
+        case .forward: 0
+        case .backward: 1
+        }
+    }
+
+    var segmentLabel: String {
+        switch self {
+        case .forward: "Forward"
+        case .backward: "Backward"
+        }
+    }
+
+    /// The control's labels, in segment order.
+    static var segmentLabels: [String] {
+        allCases.sorted { $0.segmentIndex < $1.segmentIndex }.map(\.segmentLabel)
+    }
+}
+
 /// The typed host API: the review's observable state, its setters and change reporting.
 public extension FlowDeltaReviewView {
     var presentation: FlowReviewPresentation {
-        FlowReviewPresentation(rawValue: modeControl.selectedSegment) ?? .delta
+        FlowReviewPresentation(segmentIndex: modeControl.selectedSegment) ?? .delta
     }
 
     /// The direction of the slice on screen, or nil when the review draws none.
@@ -48,7 +107,7 @@ public extension FlowDeltaReviewView {
 
     func setPresentation(_ presentation: FlowReviewPresentation) {
         performHostChange {
-            modeControl.selectedSegment = presentation.rawValue
+            modeControl.selectedSegment = presentation.segmentIndex
             renderCurrentMode(animated: false)
         }
     }
@@ -56,6 +115,17 @@ public extension FlowDeltaReviewView {
     /// Arms a slice in `direction` for the current function, or clears it with nil. Only Delta draws the slice.
     func setSlice(_ direction: FlowSliceDirection?) {
         performHostChange { applySlice(direction) }
+    }
+
+    /// Collapses the fully unchanged regions of the Delta graph into summary nodes, or expands them again.
+    func setCollapsesUnchanged(_ collapses: Bool) {
+        performHostChange { applyCollapsesUnchanged(collapses) }
+    }
+
+    /// Marks untested changes on the Delta graph. The choice holds while the review has no coverage, and takes
+    /// effect once it has some.
+    func setShowsCoverage(_ shows: Bool) {
+        performHostChange { applyShowsCoverage(shows) }
     }
 }
 
@@ -74,12 +144,12 @@ extension FlowDeltaReviewView {
     }
 
     var preferredSliceDirection: FlowSliceDirection {
-        FlowSliceDirection(rawValue: sliceDirectionControl.selectedSegment) ?? .forward
+        FlowSliceDirection(segmentIndex: sliceDirectionControl.selectedSegment) ?? .forward
     }
 
     func applySlice(_ direction: FlowSliceDirection?) {
         if let direction {
-            sliceDirectionControl.selectedSegment = direction.rawValue
+            sliceDirectionControl.selectedSegment = direction.segmentIndex
         }
         if let currentFunction, let direction {
             let selection: ReviewSliceArm.Selection = walkthroughIndex == nil

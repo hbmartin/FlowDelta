@@ -44,6 +44,11 @@ struct SyntaxLexicalFacts {
         switch node.kind {
         case .condition, .switchCase, .catchBlock:
             guard let construct = roots.first.map(construct(of:)) else { return .empty }
+            if Self.isCStyleLoop(construct, language: language) {
+                // The initializer and update run on the edges into the header (`edgeEffects(for:)`).
+                construct.children.filter { $0.fieldName == "condition" }.forEach { walker.walk($0) }
+                return walker.facts
+            }
             walker.walkHeader(of: construct, roots: FlowHeaderSyntax.roots(of: construct, language: language))
         default:
             for root in roots {
@@ -51,6 +56,36 @@ struct SyntaxLexicalFacts {
             }
         }
         return walker.facts
+    }
+
+    /// What the edges into a TypeScript or JavaScript C-style `for` header run besides the header's condition: its
+    /// initializer, once, on the edges that enter the loop, and its update on the back and `continue` edges, so the
+    /// body's writes reach the condition and the update, and the initializer replaces nothing they write.
+    func edgeEffects(for graph: ControlFlowGraph) -> [StableID: EdgeBindingEffects] {
+        var loops: [StableID: (initial: LexicalFacts, post: LexicalFacts)] = [:]
+        for node in graph.nodes where node.kind == .condition {
+            guard let loop = node.syntaxIDs.first.flatMap({ syntaxByID[$0] }),
+                  Self.isCStyleLoop(loop, language: language)
+            else { continue }
+            var initial = LexicalWalker(language: language)
+            var post = LexicalWalker(language: language)
+            loop.children.filter { $0.fieldName == "initializer" }.forEach { initial.walk($0) }
+            loop.children.filter { $0.fieldName == "increment" }.forEach { post.walk($0) }
+            loops[node.id] = (initial.facts, post.facts)
+        }
+        var effects: [StableID: EdgeBindingEffects] = [:]
+        for edge in graph.edges {
+            guard let loop = loops[edge.target] else { continue }
+            let isBackEdge = edge.kind == .loopBack || edge.kind == .continueFlow
+            effects[edge.id] = EdgeBindingEffects(
+                transfers: [.init(origin: edge.target, facts: isBackEdge ? loop.post : loop.initial)]
+            )
+        }
+        return effects
+    }
+
+    private static func isCStyleLoop(_ construct: SyntaxNode, language: SourceLanguage) -> Bool {
+        language != .swift && construct.kind == "for_statement"
     }
 
     /// The construct whose header `root` belongs to, or `root` itself when the node lists its construct.
@@ -71,7 +106,7 @@ struct LexicalWalker {
     private(set) var possibleDefinitions: Set<String> = []
     /// Uses that come before any definition of their name in evaluation order.
     private(set) var freeUses: Set<String> = []
-    /// Definitions that declare a name, such as `let x = 1`, rather than assign one.
+    /// Names the node declares rather than assigns, such as `let x = 1`, or `var x: Int`, which defines nothing.
     private(set) var declarations: Set<String> = []
 
     var isSwift: Bool {
@@ -147,10 +182,39 @@ struct LexicalWalker {
         }
     }
 
+    /// A name the node declares without giving it a value, such as Swift's `var x: Int`.
+    mutating func declare(_ name: String) {
+        declarations.insert(name)
+    }
+
     /// A name the node may or may not write, such as an `inout` argument.
     mutating func possiblyDefine(_ name: String) {
         if !definitions.contains(name) {
             possibleDefinitions.insert(name)
+        }
+    }
+
+    /// Walks alternative arms, one of which runs when `exhaustive` (the arms of `c ? a : b`) and at most one of which
+    /// runs otherwise (the right side of `&&`). Every arm's reads are reads; a name every arm of an exhaustive choice
+    /// writes is written, and any other write in an arm is only possible.
+    mutating func walkAlternatives(_ arms: [(inout LexicalWalker) -> Void], exhaustive: Bool) {
+        var everyArm: Set<String>?
+        var someArm: Set<String> = []
+        for arm in arms {
+            var branch = self
+            arm(&branch)
+            freeUses.formUnion(branch.freeUses)
+            declarations.formUnion(branch.declarations)
+            let written = branch.definitions.subtracting(definitions)
+            everyArm = everyArm.map { $0.intersection(written) } ?? written
+            someArm.formUnion(written.union(branch.possibleDefinitions))
+        }
+        let definite = exhaustive ? everyArm ?? [] : []
+        for name in definite.sorted() {
+            define(name)
+        }
+        for name in someArm.subtracting(definite).sorted() {
+            possiblyDefine(name)
         }
     }
 

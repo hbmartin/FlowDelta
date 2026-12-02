@@ -15,8 +15,11 @@ struct ConflictInsertionPlaces {
 
     /// Sorted by their start on the branch, then ID.
     private let kept: [Kept]
+    /// The function's last base line, or nil for a function the base lacks.
+    private let functionEnd: Int?
 
     init(_ function: FunctionFlowDelta) {
+        functionEnd = function.entityChange.old?.range.end.line
         kept = function.nodes.compactMap { node -> Kept? in
             guard let old = node.old, let new = node.new, !old.isStructural, !new.isStructural,
                   let newRange = ConflictFunctionChanges.span(new.sourceRanges),
@@ -31,8 +34,9 @@ struct ConflictInsertionPlaces {
     /// The code's block is the innermost kept statement whose text holds it, such as a loop or an `if`, or else the
     /// whole function. Within the block, the code follows the kept statement that ends last before it, and touches
     /// two base lines: that statement's last line and the line after it, both moved down by the lines the branch
-    /// has between the statement and the code, such as blank lines, and never past the next kept statement's first
-    /// line. With no kept statement before it in the block, the code touches the line before the next kept
+    /// has between the statement and the code, such as blank lines. They never pass the next kept statement's first
+    /// line or the block's last line, the enclosing statement's or else the function's, so the code stays in its
+    /// block. With no kept statement before it in the block, the code touches the line before the next kept
     /// statement and that statement's first line, and with neither, the block's last two lines. Nil when the
     /// function keeps no statement with a range.
     func lines(at range: SourceRange) -> ClosedRange<Int>? {
@@ -49,11 +53,11 @@ struct ConflictInsertionPlaces {
         if let previous {
             let end = previous.base.end.line
             let gap = range.start.line - previous.new.end.line - 1
-            var lines = gap < 0 ? end ... end : (end + gap) ... (end + gap + 1)
-            if let limit = next?.base.start.line, limit > end, lines.upperBound > limit {
-                lines = min(lines.lowerBound, limit - 1) ... limit
-            }
-            return lines
+            let lower = gap < 0 ? end : end + gap
+            let upper = gap < 0 ? end : end + gap + 1
+            let limits = [next?.base.start.line, enclosing?.base.end.line ?? functionEnd]
+            guard let limit = limits.compactMap(\.self).min(), upper > limit else { return lower ... upper }
+            return min(lower, max(end, limit - 1), limit) ... limit
         }
         if let next {
             let line = next.base.start.line

@@ -75,9 +75,17 @@ final class ConflictPreviewTests: XCTestCase {
         mutated.maxFindings = -1
         let mutatedPreview = try FlowConflictPreview.make(left: edits.left, right: edits.right, options: mutated)
         XCTAssertEqual(mutatedPreview.findings, [], "A limit set after construction is clamped where it is used.")
+
+        var noHops = FlowConflictOptions()
+        noHops.maxDataHops = 0
+        XCTAssertEqual(
+            try FlowConflictPreview.make(left: edits.left, right: edits.right, options: noHops),
+            try FlowConflictPreview.make(left: edits.left, right: edits.right, options: .init(maxDataHops: 1)),
+            "A hop limit set after construction is clamped where it is used."
+        )
     }
 
-    func testRankingIsAStrictOrderWhenOneFunctionNameIsMissingAndTheOtherEmpty() {
+    func testFindingsOutsideFunctionsRankLastAmongEqualFindings() {
         func finding(_ id: String, functionName: String?) -> FlowConflictFinding {
             let location = FlowConflictLocation(path: Fixture.cartPath, range: nil, label: "x", state: .modified)
             return FlowConflictFinding(
@@ -91,11 +99,14 @@ final class ConflictPreviewTests: XCTestCase {
                 prompt: "Both branches edit line 1 of `Sources/Cart.swift`. Check how the edits combine."
             )
         }
-        let unnamed = finding("b", functionName: nil)
-        let empty = finding("a", functionName: "")
+        let unnamed = finding("a", functionName: nil)
+        let empty = finding("b", functionName: "")
+        let named = finding("c", functionName: "Cart.shippingTotal(items:)")
 
-        XCTAssertTrue(unnamed.ranks(before: empty), "Findings without a function name rank first.")
-        XCTAssertFalse(empty.ranks(before: unnamed))
+        XCTAssertTrue(empty.ranks(before: unnamed), "Findings without a function name rank last, as text lists them.")
+        XCTAssertFalse(unnamed.ranks(before: empty), "The order is strict.")
+        XCTAssertTrue(named.ranks(before: unnamed))
+        XCTAssertFalse(unnamed.ranks(before: named))
     }
 
     func testReportsWithDifferentBasesAreRejected() {

@@ -4,9 +4,7 @@
   "path": "internal/pricing/pricing.go",
   "summary": "Inlines a pure single-use local into the return: the removed declaration and the return are a rewrite, and nothing else changes.",
   "source": "synthetic",
-  "pending": [
-    "A7"
-  ],
+  "pending": [],
   "entities": [
     {
       "name": "Discounted",

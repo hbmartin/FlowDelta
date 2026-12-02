@@ -4,10 +4,7 @@
   "path": "Sources/Summary.swift",
   "summary": "Renames the local size to itemCount everywhere: each statement that names it is a rewrite, and nothing it reaches is affected.",
   "source": "synthetic",
-  "pending": [
-    "A7",
-    "A8"
-  ],
+  "pending": [],
   "entities": [
     {
       "name": "summarize",

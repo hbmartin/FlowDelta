@@ -7,10 +7,8 @@ extension LexicalWalker {
         "switch_statement", "switch_entry", "catch_block"
     ]
 
-    /// Nested declarations bind their name; their bodies run later.
-    private static let swiftDeclarationKinds: Set<String> = [
-        "function_declaration", "class_declaration", "protocol_declaration"
-    ]
+    /// Nested type declarations bind their name; their bodies run later.
+    private static let swiftDeclarationKinds: Set<String> = ["class_declaration", "protocol_declaration"]
 
     /// Syntax that names something other than a variable: an argument label, a member after a dot, a key path.
     private static let swiftNameKinds: Set<String> = [
@@ -26,7 +24,10 @@ extension LexicalWalker {
             return
         } else if Self.swiftConstructKinds.contains(kind) {
             walkConstruct(node)
+        } else if kind == "function_declaration" {
+            walkSwiftNestedFunction(node)
         } else if Self.swiftDeclarationKinds.contains(kind) {
+            // A local type cannot capture the function's locals, so it only binds its name.
             if let name = node.firstChild(fieldName: "name"), !Self.isTypeSyntax(name) {
                 define(name.text, declaring: true)
             }
@@ -182,11 +183,13 @@ extension LexicalWalker {
 
     // MARK: Statements and expressions
 
-    /// `let a = x, b = y` evaluates each value before binding its pattern; `var x: Int` binds nothing yet.
+    /// `let a = x, b = y` evaluates each value before binding its pattern; `var x: Int` declares `x` without a value,
+    /// so it is a local that later assignments define.
     private mutating func walkSwiftProperty(_ node: SyntaxNode) {
         var pattern: SyntaxNode?
         for child in node.children {
             if child.fieldName == "name", child.kind == "pattern" {
+                pattern.map { declareSwiftPattern($0) }
                 pattern = child
             } else if child.fieldName == "value" {
                 walkSwift(child)
@@ -194,6 +197,22 @@ extension LexicalWalker {
                     bindSwiftPattern([bound], binding: true)
                 }
                 pattern = nil
+            }
+        }
+        pattern.map { declareSwiftPattern($0) }
+    }
+
+    /// Declares the names a pattern without a value binds.
+    private mutating func declareSwiftPattern(_ pattern: SyntaxNode) {
+        var pending = [pattern]
+        while let node = pending.popLast() {
+            if Self.isTypeSyntax(node) {
+                continue
+            }
+            if node.kind == "simple_identifier" {
+                declare(node.text)
+            } else {
+                pending.append(contentsOf: node.children.reversed())
             }
         }
     }
@@ -236,6 +255,27 @@ extension LexicalWalker {
                 possiblyDefine(target.text)
             }
         }
+    }
+
+    /// A nested function binds its name and, like a closure, reads what its body captures and may assign it.
+    private mutating func walkSwiftNestedFunction(_ node: SyntaxNode) {
+        let name = node.firstChild(fieldName: "name").flatMap { $0.kind == "simple_identifier" ? $0.text : nil }
+        if let name {
+            define(name, declaring: true)
+        }
+        var inner = LexicalWalker(language: language)
+        if let name {
+            inner.define(name, declaring: true)
+        }
+        for parameter in node.children where parameter.kind == "parameter" {
+            for child in parameter.children where child.fieldName == "name" && child.kind == "simple_identifier" {
+                inner.define(child.text, declaring: true)
+            }
+        }
+        for child in node.children where child.fieldName == "default_value" || child.fieldName == "body" {
+            inner.walkSwift(child)
+        }
+        capture(inner)
     }
 
     private mutating func walkSwiftClosure(_ node: SyntaxNode) {

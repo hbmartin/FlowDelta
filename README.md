@@ -57,11 +57,24 @@ See [PLAN.md](PLAN.md) for the current architecture, milestone status, and relea
 
 `FlowDeltaReviewView` (`FDFlowDeltaReviewView` in Objective-C) is the review a host embeds. Call `display(_:)` with a `RevisionFlowDeltaReport`, then drive it with `setPresentation(_:)` (delta, before/after, calls), `setSlice(_:)` (forward, backward, or nil), `selectTriageRow(_:)` and `selectGraphNode(withStableID:)`. `state` reports the presentation, slice, selected function and selected node.
 
-Set `delegate` to a `FlowDeltaReviewViewDelegate` to observe rendered state through `didChange`. The cause is `.user` for controls, navigation, menus and keys, or `.host` for API calls and `display(_:)`. Save explicit presentation, slice, noise and grouping choices from `didChoose`, which follows any state callback for the action and fires even when visible state stays the same. An armed slice can wait for a node selection or a return to Delta on the same function. If you subclass a delegate, implement `didChoose` in the class that declares protocol conformance so subclasses can override it. The delegate can also append items to graph node context menus. Copy Label and Copy Location write to `pasteboard` (the general pasteboard by default).
+Set `delegate` to a `FlowDeltaReviewViewDelegate` to observe rendered state through `didChange`. The cause is `.user` for controls, navigation, menus and keys, or `.host` for API calls and `display(_:)`. Save explicit presentation, slice, noise, grouping, Collapse Unchanged and Coverage choices from `didChoose`, which follows any state callback for the action and fires even when visible state stays the same. An armed slice can wait for a node selection or a return to Delta on the same function. If you subclass a delegate, implement `didChoose` in the class that declares protocol conformance so subclasses can override it. The delegate can also append items to graph node context menus. Copy Label and Copy Location write to `pasteboard` (the general pasteboard by default).
 
 `setNoise(_:)` hides formatting or all cosmetic node changes (`hiddenNoiseCount` says how many), `setGroupsByConcern(_:)` groups triage by concern, and `startWalkthrough()`, `showNextWalkthroughStep()`, `showPreviousWalkthroughStep()` and `endWalkthrough()` drive the walkthrough. `state` includes the noise level, grouping and current walkthrough step.
 
-The review view draws Snow Leopard chrome in fixed light colors, so it adopts the Aqua appearance even inside a Dark Mode window. A host that sets `appearance` itself replaces this.
+The graph pane starts with about 62% of the width it shares with the source pane, and takes the width a growing window adds while the triage list and the source pane keep theirs. A divider the reviewer drags stays where they put it. Before / After splits the graph pane evenly between the base and target graphs and fits each graph into its half, never above actual size; returning to Delta restores the Delta graph's zoom.
+
+A bar over the graph pane holds the overlay controls and Fit:
+
+- **Collapse Unchanged** collapses the fully unchanged regions of the Delta graph into summary nodes. `setCollapsesUnchanged(_:)` sets it from the host.
+- **Paths** lists the function's changed execution paths to highlight one. It stays disabled until the review has paths.
+- **Coverage** marks changed nodes that no test runs. It is enabled once the review has coverage; `setShowsCoverage(_:)` keeps a saved choice until then.
+- **Fit** scales each whole graph into its pane, between 25% and 200%, and keeps it fitted as the pane resizes until the reviewer zooms.
+
+`state` includes `collapsesUnchanged`, `showsCoverage` and `highlightedPathID`, each nil while off, so state saved by 0.3 hosts restores with the overlays off. Restore saved overlays with the two setters.
+
+Graphs zoom from 25% to 200% with a trackpad pinch or, while focus is inside the review, ⌘+ (or ⌘=), ⌘− and ⌘0 (actual size). Hosts can call `zoomIn()`, `zoomOut()`, `zoomToActualSize()` and `zoomToFit()`, and read `graphMagnification`. The graph panes keep their scrollers up unless the system shows overlay scroll bars.
+
+The review view draws Snow Leopard chrome in fixed light colors, so it adopts the Aqua appearance even inside a Dark Mode window. A host that sets `appearance` itself replaces this. The function header and the graph bar draw in system colors and follow that appearance.
 
 Node context menus offer Show Source, Forward or Backward Slice from Here and Clear Slice (delta presentation only), Copy Label and Copy Location, and Review Function for call nodes. An armed slice pauses during a walkthrough and resumes when the review shows its original function in Delta after Done. Done leaves the last function visible. Choosing Forward or Backward Slice from Here ends the walkthrough and draws the requested slice immediately. In the focused graph, the arrow keys, Home and End move between nodes, and Return shows the selected node's source. When Slice controls are available, Space toggles the slice and Escape clears it. Tab moves from the triage list to the graph and then the source.
 
@@ -76,6 +89,8 @@ Accessibility identifiers:
 | `FlowDelta.Review.Presentation` | Delta / Before & After / Calls control |
 | `FlowDelta.Review.Slice`, `.SliceDirection` | Slice checkbox and direction control |
 | `FlowDelta.Review.Graph`, `.ComparisonGraph` | Main graph and, in before/after, the target graph |
+| `FlowDelta.Review.CollapseUnchanged`, `.Paths`, `.Coverage` | Overlay controls in the graph bar |
+| `FlowDelta.Review.Fit` | Fit button in the graph bar |
 | `FlowDelta.Review.Source` | Source text view |
 | `FlowDelta.Review.Noise`, `.HiddenNoise` | Noise pop-up and the "N hidden — Show" link |
 | `FlowDelta.Review.GroupByConcern` | Group by Concern checkbox |

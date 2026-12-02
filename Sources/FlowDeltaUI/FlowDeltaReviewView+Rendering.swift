@@ -76,7 +76,7 @@ extension FlowDeltaReviewView {
         sliceButton.state = sliceControlsAvailable && armedSliceDirection != nil ? .on : .off
         sliceButton.toolTip = walkthroughIndex == nil ? nil : "Slice is paused during the walkthrough."
         if let armedSliceDirection {
-            sliceDirectionControl.selectedSegment = armedSliceDirection.rawValue
+            sliceDirectionControl.selectedSegment = armedSliceDirection.segmentIndex
         }
         guard let id = sliceOrigin, let currentProjection, let armedSliceDirection else {
             graphView.emphasizeNodes(withStableIDs: currentWalkthroughEmphasis)
@@ -101,12 +101,12 @@ extension FlowDeltaReviewView {
         callNodesByID = [:]
         graphView.emphasizeNodes(withStableIDs: nil)
         comparisonGraphView.emphasizeNodes(withStableIDs: nil)
-        switch modeControl.selectedSegment {
-        case 1:
+        switch presentation {
+        case .beforeAfter:
             renderJuxtaposed(function)
-        case 2:
+        case .calls:
             renderCallGraph(for: function)
-        default:
+        case .delta:
             renderDelta(function, animated: animated)
         }
         restoreCurrentFunctionSource()

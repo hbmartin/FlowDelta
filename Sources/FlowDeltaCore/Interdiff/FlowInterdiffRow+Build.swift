@@ -56,9 +56,10 @@ package extension FlowInterdiffRow {
 
     /// The row of a function both iterations change.
     ///
-    /// Its differing statements are the iteration delta's added, removed and modified nodes that are neither
-    /// structural nor noise, sorted by line. A statement is `rebased` when, on each target that has it, the author
-    /// left it as the base had it, and `base` (the delta from the previous base to the new one) changes the base
+    /// Its differing statements are the iteration delta's added, removed and modified nodes that are not structural
+    /// and not cosmetic noise, sorted by line. A rewrite is a difference: it is never hidden. A statement is
+    /// `rebased` when, on each target that has it, the author left it as the base had it, at most changing its
+    /// formatting or optional syntax, and `base` (the delta from the previous base to the new one) changes the base
     /// statement it came from. The row is `=` when it has no reason to differ.
     static func paired(
         previous: FlowInterdiffSource,
@@ -92,10 +93,15 @@ package extension FlowInterdiffRow {
         if declarationsDiffer(previous.change.new, current.change.new) {
             reasons.append(.declaration)
         }
+        if let previousTarget = previous.change.new, let currentTarget = current.change.new,
+           previousTarget.path != currentTarget.path
+        {
+            reasons.append(.location)
+        }
         if baseMoved {
             reasons.append(.baseMoved)
         }
-        let entity = current.change.new ?? previous.change.new ?? current.change.old ?? previous.change.old
+        let entity = current.change.new ?? current.change.old ?? previous.change.new ?? previous.change.old
         return FlowInterdiffRow(
             id: rowID(previous: previous, current: current),
             marker: reasons.isEmpty ? .same : .differs,
@@ -106,8 +112,34 @@ package extension FlowInterdiffRow {
             comparison: comparison,
             reasons: reasons,
             nodes: Array(nodes.prefix(max(0, maximumNodes))),
-            differingNodeCount: nodes.count
+            differingNodeCount: nodes.count,
+            rebasedNodeCount: nodes.count(where: \.rebased)
         )
+    }
+
+    /// Whether any differing statement of `iteration` could come from the base moving: on each target that has it,
+    /// its author left it as the base had it. Without one, comparing the bases cannot mark any statement `rebased`.
+    static func hasRebaseCandidates(
+        _ iteration: FunctionFlowDelta,
+        previous: FlowInterdiffSource,
+        current: FlowInterdiffSource
+    ) -> Bool {
+        let attribution = RebaseAttribution(previous: previous, current: current, base: nil)
+        return iteration.nodes.contains { isDifference($0) && attribution.isUntouched($0) }
+    }
+
+    /// Whether a node of an iteration delta is a differing statement: added, removed or modified, not structural,
+    /// and not cosmetic noise.
+    private static func isDifference(_ node: FlowNodeDelta) -> Bool {
+        guard node.state == .added || node.state == .removed || node.state == .modified,
+              let flow = node.new ?? node.old, !flow.isStructural
+        else { return false }
+        return !isCosmetic(node.noise)
+    }
+
+    /// Whether noise is below a rewrite, so it does not change what a statement does.
+    static func isCosmetic(_ noise: FlowNoiseLevel?) -> Bool {
+        noise.map { $0 < .rewrite } ?? false
     }
 
     /// Whether two targets declare the function differently outside its body. A missing target is a statement
@@ -123,14 +155,12 @@ package extension FlowInterdiffRow {
         attribution: RebaseAttribution
     ) -> [FlowInterdiffNode] {
         let nodes = iteration.nodes.compactMap { node -> FlowInterdiffNode? in
-            let change: FlowInterdiffNodeChange
-            switch node.state {
-            case .added: change = .added
-            case .removed: change = .removed
-            case .modified: change = .modified
-            case .retained, .affected: return nil
+            guard isDifference(node), let flow = node.new ?? node.old else { return nil }
+            let change: FlowInterdiffNodeChange = switch node.state {
+            case .added: .added
+            case .removed: .removed
+            default: .modified
             }
-            guard node.noise == nil, let flow = node.new ?? node.old, !flow.isStructural else { return nil }
             return FlowInterdiffNode(
                 id: node.id,
                 change: change,
@@ -185,6 +215,17 @@ private struct RebaseAttribution {
         return result
     }
 
+    /// Whether every target side of `node` is a base statement its author left alone.
+    func isUntouched(_ node: FlowNodeDelta) -> Bool {
+        if let previousTarget = node.old, Self.untouchedBase(previousByTarget[previousTarget.id]) == nil {
+            return false
+        }
+        if let currentTarget = node.new, Self.untouchedBase(currentByTarget[currentTarget.id]) == nil {
+            return false
+        }
+        return true
+    }
+
     /// Whether every target side of `node` is a base statement its author left alone, and the base delta changes
     /// at least one of those base statements.
     func isRebased(_ node: FlowNodeDelta) -> Bool {
@@ -200,12 +241,12 @@ private struct RebaseAttribution {
         return movedWithBase
     }
 
-    /// The base node an author's node delta keeps, or nil when the author added or really changed it.
+    /// The base node an author's node delta keeps, or nil when the author added it, rewrote it or really changed it.
     private static func untouchedBase(_ author: FlowNodeDelta?) -> StableID? {
         guard let author, let base = author.old else { return nil }
         switch author.state {
         case .retained, .affected: return base.id
-        case .modified: return author.noise == nil ? nil : base.id
+        case .modified: return FlowInterdiffRow.isCosmetic(author.noise) ? base.id : nil
         case .added, .removed: return nil
         }
     }
