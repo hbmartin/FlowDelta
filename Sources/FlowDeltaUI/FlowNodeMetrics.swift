@@ -12,14 +12,18 @@ final class FlowNodeMetrics {
     /// The layout of a label in a node: its lines, each fitting the node's text width.
     struct LabelLayout: Hashable {
         let lines: [String]
+        /// The whole-point line height that node sizes are measured in.
         let lineHeight: CGFloat
+        /// The font's own line height, which text layers draw lines at.
+        let textLineHeight: CGFloat
 
         var text: String {
             lines.joined(separator: "\n")
         }
 
+        /// The height the lines draw in.
         var height: CGFloat {
-            CGFloat(lines.count) * lineHeight
+            CGFloat(lines.count) * textLineHeight
         }
     }
 
@@ -46,7 +50,10 @@ final class FlowNodeMetrics {
     private static let cacheLimit = 4096
 
     let font: NSFont
+    /// The font's line height rounded up to a whole point, for sizing nodes.
     let lineHeight: CGFloat
+    /// The font's line height, as a text layer spaces its lines.
+    let textLineHeight: CGFloat
     /// How many times a label was typeset into lines, rather than read from a cache.
     private(set) var typesetCount = 0
     /// How many single lines of text were measured.
@@ -61,7 +68,8 @@ final class FlowNodeMetrics {
     init(font: NSFont = NSFont.systemFont(ofSize: 12, weight: .medium)) {
         self.font = font
         ctFont = font as CTFont
-        lineHeight = (CTFontGetAscent(ctFont) + CTFontGetDescent(ctFont) + CTFontGetLeading(ctFont)).rounded(.up)
+        textLineHeight = CTFontGetAscent(ctFont) + CTFontGetDescent(ctFont) + CTFontGetLeading(ctFont)
+        lineHeight = textLineHeight.rounded(.up)
     }
 
     /// The measured size of every node of a graph.
@@ -104,7 +112,7 @@ final class FlowNodeMetrics {
         let textWidth = max(1, width - 2 * Self.horizontalPadding)
         let lines = wrappedLines(label, width: width, textWidth: textWidth)
         guard lines.count > maximumLines else {
-            return LabelLayout(lines: lines, lineHeight: lineHeight)
+            return LabelLayout(lines: lines, lineHeight: lineHeight, textLineHeight: textLineHeight)
         }
         let key = LayoutKey(label: label, width: width, maximumLines: maximumLines)
         if let layout = truncatedLayouts[key] {
@@ -113,7 +121,8 @@ final class FlowNodeMetrics {
         let tail = lines[(maximumLines - 1)...].joined(separator: " ")
         let layout = LabelLayout(
             lines: Array(lines.prefix(maximumLines - 1)) + [truncated(tail, width: textWidth)],
-            lineHeight: lineHeight
+            lineHeight: lineHeight,
+            textLineHeight: textLineHeight
         )
         Self.store(layout, for: key, in: &truncatedLayouts)
         return layout

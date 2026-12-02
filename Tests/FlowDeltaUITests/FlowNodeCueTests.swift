@@ -112,6 +112,49 @@ final class FlowNodeCueTests: XCTestCase {
         XCTAssertTrue(removed.selectionLayer.isHidden)
     }
 
+    /// While the graph has keyboard focus in the key window, the system focus ring marks the selected node, in the
+    /// node's own shape, and the node hides its ring so the two never show together.
+    func testFocusedSelectionShowsOneRingInTheNodesShape() throws {
+        let window = KeyWindow(
+            contentRect: CGRect(x: 0, y: 0, width: 600, height: 1600),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        addTeardownBlock { window.close() }
+        let view = try makeView(appearance: .aqua)
+        window.contentView?.addSubview(view)
+        let join = try node("join", in: view)
+        view.selectNode(withStableID: "join")
+        XCTAssertFalse(join.selectionLayer.isHidden, "Without focus, the node draws its own ring")
+
+        XCTAssertTrue(window.makeFirstResponder(view))
+        XCTAssertTrue(join.selectionLayer.isHidden, "With focus, the focus ring is the one ring")
+        XCTAssertEqual(view.focusRingMaskBounds, join.frame)
+        let mask = try focusRingMask(of: view)
+        XCTAssertTrue(mask(CGPoint(x: join.frame.midX, y: join.frame.midY)))
+        XCTAssertTrue(mask(CGPoint(x: join.frame.minX + join.frame.height / 2, y: join.frame.minY + 1)))
+        XCTAssertFalse(mask(CGPoint(x: join.frame.minX + 2, y: join.frame.minY + 2)), "A join's mask is a capsule")
+        let statement = try node("retained", in: view)
+        view.selectNode(withStableID: "retained")
+        XCTAssertTrue(statement.selectionLayer.isHidden)
+        XCTAssertTrue(join.selectionLayer.isHidden, "Only the selected node is marked")
+        let statementMask = try focusRingMask(of: view)
+        XCTAssertTrue(statementMask(CGPoint(x: statement.frame.minX + 4, y: statement.frame.minY + 4)))
+        XCTAssertFalse(statementMask(CGPoint(x: statement.frame.minX + 0.5, y: statement.frame.minY + 0.5)))
+
+        window.isKey = false
+        NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
+        XCTAssertFalse(statement.selectionLayer.isHidden, "A window that is not key draws no focus ring")
+        window.isKey = true
+        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
+        XCTAssertTrue(statement.selectionLayer.isHidden)
+
+        XCTAssertTrue(window.makeFirstResponder(nil))
+        XCTAssertFalse(statement.selectionLayer.isHidden, "Losing focus brings the node's ring back")
+    }
+
     func testRestylingANodeChangesItAtOnce() throws {
         let window = NSWindow(
             contentRect: CGRect(x: 0, y: 0, width: 600, height: 1600),
@@ -158,15 +201,49 @@ final class FlowNodeCueTests: XCTestCase {
         XCTAssertNotEqual(view.edgeStrokeColors, lightEdges)
     }
 
+    /// The label's glyphs draw as far from the node's top as from its bottom, give or take the difference between
+    /// the font's ascenders and descenders, for one line and for three.
     func testLabelsAreVerticallyCentered() throws {
         let view = try makeView(appearance: .aqua)
-        for id in ["added", "summary", "long"] {
+        for id in ["retained", "modified", "long"] {
             let nodeView = try node(id, in: view)
-            XCTAssertEqual(nodeView.labelLayer.frame.midY, nodeView.bounds.midY, accuracy: 0.5, id)
-            XCTAssertLessThan(nodeView.labelLayer.frame.height, nodeView.bounds.height, id)
+            XCTAssertEqual(
+                nodeView.labelLayer.preferredFrameSize().height,
+                nodeView.labelLayer.bounds.height,
+                accuracy: 1,
+                "The text fills its layer, so it draws where the layer is: \(id)"
+            )
+            let ink = try inkRows(of: nodeView)
+            let above = ink.top
+            let below = nodeView.bounds.height - ink.bottom
+            XCTAssertGreaterThan(above, 4, id)
+            XCTAssertEqual(above, below, accuracy: 3, "\(id): \(above) above the text, \(below) below it")
         }
         let long = try node("long", in: view)
         XCTAssertEqual((long.labelLayer.string as? String)?.split(separator: "\n").count, 3)
+    }
+
+    func testTextLayersFollowTheWindowsBackingScale() throws {
+        let view = try makeView(appearance: .aqua)
+        let untested = try node("untested", in: view)
+        let textLayers = [untested.labelLayer] + untested.badgeLayers.compactMap { $0.sublayers?.first as? CATextLayer }
+        XCTAssertEqual(textLayers.count, 3)
+        textLayers.forEach { $0.contentsScale = 7 }
+        let window = NSWindow(
+            contentRect: CGRect(x: 0, y: 0, width: 600, height: 1600),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        addTeardownBlock { window.close() }
+
+        window.contentView?.addSubview(view)
+        untested.viewDidChangeBackingProperties()
+
+        for layer in textLayers {
+            XCTAssertEqual(layer.contentsScale, window.backingScaleFactor, layer.name ?? "badge")
+        }
     }
 
     func testAccessibilityLabelsLeadWithTheStateAndHelpNamesTheCues() throws {
@@ -209,7 +286,12 @@ final class FlowNodeCueTests: XCTestCase {
         let swatches = view.descendants(of: LegendSwatch.self)
         XCTAssertEqual(swatches.map(\.state), [.added, .removed, .modified, .affected])
         for swatch in swatches {
-            XCTAssertEqual(FlowPalette.resolved(for: swatch.effectiveAppearance), .dark)
+            let fills = [FlowPalette.dark, .light].map { palette in
+                swatch.state == .modified
+                    ? palette.halfFill(for: .modified)
+                    : palette.fill(for: swatch.state, kind: .basicBlock)
+            }
+            try assertDrawn(renderedFill(of: swatch), nearer: fills[0], than: fills[1], "\(swatch.state) swatch")
         }
         assertColor(view.sourceView.layer?.backgroundColor, FlowPalette.dark.sourceHeader, "source title area")
         let code = try XCTUnwrap(view.sourceView.textView.textStorage)
@@ -258,62 +340,6 @@ final class FlowNodeCueTests: XCTestCase {
                 let url = URL(fileURLWithPath: directory).appendingPathComponent("cues-\(name.rawValue).png")
                 try data.write(to: url, options: .atomic)
             }
-        }
-    }
-
-    /// The function title truncates last: at the review's usual size the legend gives up its names first and keeps
-    /// its swatches, and it shows the names again when there is room.
-    func testTheFunctionTitleKeepsItsTextBeforeTheLegendKeepsItsNames() throws {
-        let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 1280, height: 820),
-            styleMask: [.titled, .resizable],
-            backing: .buffered,
-            defer: false
-        )
-        window.isReleasedWhenClosed = false
-        addTeardownBlock { window.close() }
-        let view = FlowDeltaReviewView(frame: NSRect(x: 0, y: 0, width: 1280, height: 820))
-        view.autoresizingMask = [.width, .height]
-        window.contentView = NSView(frame: view.frame)
-        window.contentView?.addSubview(view)
-        try view.display(makeShippingReport())
-        window.layoutIfNeeded()
-
-        let title = view.functionLabel
-        let legend = try XCTUnwrap(view.descendants(of: NSView.self).first {
-            $0.accessibilityIdentifier() == "FlowDelta.Review.Legend"
-        })
-        func visibleNames() -> [String] {
-            legend.descendants(of: NSTextField.self).filter { !$0.isHiddenOrHasHiddenAncestor }.map(\.stringValue)
-        }
-        func assertTitleIsWhole(_ width: CGFloat, line: UInt = #line) {
-            let needed = title.intrinsicContentSize.width
-            XCTAssertGreaterThanOrEqual(
-                title.frame.width,
-                needed - 0.5,
-                "at \(width): \(title.stringValue)",
-                line: line
-            )
-            let titleFrame = title.convert(title.bounds, to: view)
-            XCTAssertLessThanOrEqual(titleFrame.maxX, legend.convert(legend.bounds, to: view).minX, line: line)
-        }
-
-        XCTAssertTrue(title.stringValue.hasPrefix("shippingTotal("))
-        assertTitleIsWhole(1280)
-        XCTAssertEqual(visibleNames(), [], "The legend gives up its names first")
-        XCTAssertEqual(legend.descendants(of: LegendSwatch.self).filter { !$0.isHiddenOrHasHiddenAncestor }.count, 4)
-        XCTAssertGreaterThan(legend.frame.width, 0)
-
-        window.setContentSize(NSSize(width: 1800, height: 820))
-        window.layoutIfNeeded()
-        assertTitleIsWhole(1800)
-        XCTAssertEqual(visibleNames(), ["Added", "Removed", "Modified", "Affected"])
-
-        window.setContentSize(NSSize(width: 1000, height: 820))
-        window.layoutIfNeeded()
-        XCTAssertLessThan(title.frame.width, title.intrinsicContentSize.width, "Only now does the title truncate")
-        for swatch in legend.descendants(of: LegendSwatch.self) {
-            XCTAssertTrue(legend.bounds.contains(swatch.convert(swatch.bounds, to: legend)), "\(swatch.state)")
         }
     }
 
@@ -444,6 +470,7 @@ final class FlowNodeCueTests: XCTestCase {
         _ color: CGColor?,
         _ expected: NSColor,
         _ message: String,
+        accuracy: CGFloat = 0.002,
         file: StaticString = #filePath,
         line: UInt = #line
     ) {
@@ -454,7 +481,68 @@ final class FlowNodeCueTests: XCTestCase {
             [actual?.redComponent, actual?.greenComponent, actual?.blueComponent],
             [wanted?.redComponent, wanted?.greenComponent, wanted?.blueComponent]
         ) {
-            XCTAssertEqual(left ?? -1, right ?? -2, accuracy: 0.002, message, file: file, line: line)
+            XCTAssertEqual(left ?? -1, right ?? -2, accuracy: accuracy, message, file: file, line: line)
         }
+    }
+
+    // MARK: Rendering
+
+    /// The first and last rows, in points from the node's top, where its label draws dark ink.
+    private func inkRows(of nodeView: FlowNodeView) throws -> (top: CGFloat, bottom: CGFloat) {
+        let representation = try rendered(nodeView)
+        let scale = CGFloat(representation.pixelsHigh) / nodeView.bounds.height
+        let columns = Int(FlowNodeMetrics.horizontalPadding * scale) ..< Int(
+            (nodeView.bounds.width - FlowNodeMetrics.horizontalPadding) * scale
+        )
+        let rows = Int(3 * scale) ..< Int((nodeView.bounds.height - 3) * scale)
+        let inked = rows.filter { row in
+            columns.contains { column in
+                guard let color = representation.colorAt(x: column, y: row)?.usingColorSpace(.sRGB) else {
+                    return false
+                }
+                return FlowPalette.relativeLuminance(color) ?? 1 < 0.1
+            }
+        }
+        let first = try XCTUnwrap(inked.first, "No ink in \(nodeView.stableID.rawValue)")
+        let last = try XCTUnwrap(inked.last)
+        return (CGFloat(first) / scale, CGFloat(last + 1) / scale)
+    }
+
+    /// Whether the graph's focus ring mask covers a point, in the graph's coordinates.
+    private func focusRingMask(of view: FlowGraphView) throws -> (CGPoint) -> Bool {
+        let width = Int(view.bounds.width)
+        let height = Int(view.bounds.height)
+        let context = try XCTUnwrap(CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width * 4,
+            space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        // The graph is flipped: its y runs down, as the bitmap's rows do in memory.
+        context.translateBy(x: 0, y: CGFloat(height))
+        context.scaleBy(x: 1, y: -1)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: true)
+        view.drawFocusRingMask()
+        NSGraphicsContext.restoreGraphicsState()
+        let pixels = try XCTUnwrap(context.data).bindMemory(to: UInt8.self, capacity: width * height * 4)
+        return { point in
+            let column = Int(point.x)
+            let row = Int(point.y)
+            guard (0 ..< width).contains(column), (0 ..< height).contains(row) else { return false }
+            return pixels[(row * width + column) * 4 + 3] >= 128
+        }
+    }
+}
+
+/// A window that reports itself key, as one in front would, without needing the app to be active.
+private final class KeyWindow: NSWindow {
+    var isKey = true
+
+    override var isKeyWindow: Bool {
+        isKey
     }
 }

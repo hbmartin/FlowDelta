@@ -290,6 +290,8 @@ private final class LegendItem: NSView {
 final class LegendSwatch: NSView {
     static let size = CGSize(width: 22, height: 14)
     let state: DeltaState
+    /// The appearance the swatch last drew itself in: Aqua or Dark Aqua.
+    private(set) var lastDrawnAppearance: NSAppearance.Name?
 
     init(state: DeltaState) {
         self.state = state
@@ -312,6 +314,7 @@ final class LegendSwatch: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         let palette = FlowPalette.resolved(for: effectiveAppearance)
+        lastDrawnAppearance = palette.variant == .dark ? .darkAqua : .aqua
         let cue = FlowStateCue(FlowNodeDecoration(state: state))
         let node = bounds.insetBy(dx: 3, dy: 3)
         let shape = NSBezierPath(roundedRect: node, xRadius: 3, yRadius: 3)

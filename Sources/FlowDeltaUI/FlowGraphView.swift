@@ -46,6 +46,8 @@ public final class FlowGraphView: NSView {
     private var edgeStates: [StableID: DeltaState] = [:]
     private var selectedNode: StableID?
     private var emphasizedNodes: Set<StableID>?
+    /// Whether the graph has keyboard focus. In the key window, the system focus ring then marks the selected node.
+    private var hasKeyboardFocus = false
     var scheduleAnimationCleanup: (TimeInterval, @escaping @MainActor () -> Void) -> Void = { duration, cleanup in
         DispatchQueue.main.asyncAfter(deadline: .now() + duration) { cleanup() }
     }
@@ -366,11 +368,19 @@ public final class FlowGraphView: NSView {
         new.add(fadeIn, forKey: "flowdelta.revealAddedEdges")
     }
 
+    /// Whether AppKit draws the focus ring: around the selected node while the graph has focus in the key window.
+    private var drawsFocusRing: Bool {
+        hasKeyboardFocus && focusRingType != .none && window?.isKeyWindow == true
+    }
+
     private func updateNodeEmphasis() {
+        let drawsFocusRing = drawsFocusRing
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         for (id, nodeView) in nodeViews {
             nodeView.isSelected = id == selectedNode
+            // The focus ring and the node's own ring would show as two rings, so the focus ring replaces it.
+            nodeView.showsFocusRing = drawsFocusRing && id == selectedNode
             nodeView.rootLayer.opacity = emphasizedNodes.map { $0.contains(id) ? 1 : 0.20 } ?? 1
         }
         CATransaction.commit()
@@ -436,17 +446,22 @@ public extension FlowGraphView {
 
     override func becomeFirstResponder() -> Bool {
         guard super.becomeFirstResponder() else { return false }
+        hasKeyboardFocus = true
         // A selection whose node left the graph counts as none.
         if selectedNode.flatMap({ currentLayout?.nodeFrames[$0] }) == nil {
             moveSelection(.first)
         }
         noteFocusRingMaskChanged()
+        updateNodeEmphasis()
         return true
     }
 
     override func resignFirstResponder() -> Bool {
+        guard super.resignFirstResponder() else { return false }
+        hasKeyboardFocus = false
         noteFocusRingMaskChanged()
-        return super.resignFirstResponder()
+        updateNodeEmphasis()
+        return true
     }
 
     /// The focus ring surrounds the selected node, like a focused icon in Finder.
@@ -454,8 +469,39 @@ public extension FlowGraphView {
         selectedNode.flatMap { currentLayout?.nodeFrames[$0] } ?? bounds
     }
 
+    /// The selected node's own shape, a capsule for a join, or the whole graph when nothing is selected.
     override func drawFocusRingMask() {
-        NSBezierPath(roundedRect: focusRingMaskBounds, xRadius: 9, yRadius: 9).fill()
+        if let nodeView = selectedNode.flatMap({ nodeViews[$0] }) {
+            nodeView.outlineInSuperview.fill()
+        } else {
+            NSBezierPath(roundedRect: focusRingMaskBounds, xRadius: 9, yRadius: 9).fill()
+        }
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
+            NotificationCenter.default.removeObserver(self, name: name, object: window)
+        }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard let window else { return }
+        for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
+            NotificationCenter.default.addObserver(
+                self,
+                selector: #selector(windowKeyStateDidChange(_:)),
+                name: name,
+                object: window
+            )
+        }
+        updateNodeEmphasis()
+    }
+
+    /// AppKit draws the focus ring only in the key window, so the node's own ring shows while the window is not key.
+    @objc private func windowKeyStateDidChange(_: Notification) {
+        updateNodeEmphasis()
     }
 
     override func keyDown(with event: NSEvent) {

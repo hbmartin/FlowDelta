@@ -38,7 +38,17 @@ final class FlowNodeView: NSView {
     private var isJoin = false
 
     var isSelected = false {
-        didSet { Self.withoutAnimation { selectionLayer.isHidden = !isSelected } }
+        didSet { updateSelectionRing() }
+    }
+
+    /// Whether the graph's focus ring marks this node, in place of the node's own selection ring.
+    var showsFocusRing = false {
+        didSet { updateSelectionRing() }
+    }
+
+    /// The node's outline in its superview's coordinates, for a focus ring in the node's shape.
+    var outlineInSuperview: NSBezierPath {
+        NSBezierPath(roundedRect: frame, xRadius: cornerRadius, yRadius: cornerRadius)
     }
 
     /// The corner radius of the node's outline: a capsule for a synthesized join.
@@ -295,6 +305,22 @@ final class FlowNodeView: NSView {
     override func layout() {
         super.layout()
         layoutLayers()
+    }
+
+    /// Text layers draw their glyphs at a scale of their own, so they follow the window to a screen of another scale.
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        guard let scale = window?.backingScaleFactor else { return }
+        Self.withoutAnimation {
+            labelLayer.contentsScale = scale
+            for badge in badgeLayers {
+                badge.sublayers?.forEach { $0.contentsScale = scale }
+            }
+        }
+    }
+
+    private func updateSelectionRing() {
+        Self.withoutAnimation { selectionLayer.isHidden = !isSelected || showsFocusRing }
     }
 
     override func mouseDown(with event: NSEvent) {
