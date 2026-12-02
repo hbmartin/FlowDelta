@@ -53,9 +53,8 @@ extension MatchedFlowDeltaBuilder {
         }
     }
 
-    /// Marks the retained statements whose inputs changed. A use is affected through each data edge that was added,
-    /// removed or changed its symbol, and through each retained edge whose definition was modified; a definition
-    /// whose change is noise affects nothing. Each link names its symbol and how the dependency changed.
+    /// Marks the retained statements whose inputs changed, through each data edge that `carriesChange` accepts. Each
+    /// link names its symbol and how the dependency changed.
     func applyingDataCausality(
         _ dataEdges: [DataFlowEdgeDelta],
         to nodes: [FlowNodeDelta]
@@ -75,7 +74,7 @@ extension MatchedFlowDeltaBuilder {
                 ?? edge.old.flatMap { indexByOld[$0.definition] }
             guard let targetIndex, let triggerIndex, targetIndex != triggerIndex else { continue }
             let trigger = nodes[triggerIndex]
-            guard trigger.noise == nil, edge.state != .retained || trigger.state == .modified else { continue }
+            guard Self.carriesChange(edge, from: trigger) else { continue }
             let target = nodes[targetIndex]
             guard target.state == .retained || target.state == .affected,
                   target.new?.isStructural != true,
@@ -160,6 +159,20 @@ extension MatchedFlowDeltaBuilder {
             result[kill.definition, default: [:]][kill.symbol, default: []].append(kill.killer)
         }
         return result
+    }
+
+    /// Whether a data edge carries a change from its definition to its use. A retained edge does when its definition
+    /// was modified without noise. An added, removed or modified edge does unless its definition is a rewrite: then
+    /// the rewrite itself explains the edge, as an inlined or extracted local reroutes the values it carried (its use
+    /// is a rewrite too, and never affected). Formatting or other cosmetic noise on the definition explains no edge:
+    /// such an edge appeared or went because of a change elsewhere, such as a definition that no longer replaces it.
+    static func carriesChange(_ edge: DataFlowEdgeDelta, from definition: FlowNodeDelta) -> Bool {
+        switch edge.state {
+        case .retained, .affected:
+            definition.state == .modified && definition.noise == nil
+        case .added, .removed, .modified:
+            definition.noise != .rewrite
+        }
     }
 
     /// How a data edge in `state` changes the dependency it carries.

@@ -24,6 +24,32 @@ final class CausalityPerformanceTests: XCTestCase {
         XCTAssertLessThanOrEqual(affected.map(\.causality.count).max() ?? 0, 2)
     }
 
+    /// A 300-case reducer that gains one `return`: every statement after the switch gains a controller on 299 edges.
+    func testWideSwitchContextIsLinearInTheSwitch() throws {
+        func reducer(returning: Bool) -> String {
+            let cases = (0 ..< 300).map { value in
+                let early = returning && value == 150 ? "\n        return next" : ""
+                return "    case \(value):\n        next = state + \(value)\(early)\n"
+            }
+            return "func reduce(state: Int, action: Int) -> Int {\n    var next = state\n    switch action {\n"
+                + cases.joined() + "    default:\n        next = state\n    }\n    log(next)\n    return next\n}\n"
+        }
+        let limits = AnalysisLimits(maximumFlowNodesPerFunction: 2000, maximumFlowEdgesPerFunction: 4000)
+        let start = Date()
+        let function = try CausalityProbe.function(
+            reducer(returning: false),
+            reducer(returning: true),
+            limits: limits
+        )
+        let elapsed = Date().timeIntervalSince(start)
+
+        XCTAssertGreaterThan(function.nodes.count, 600)
+        XCTAssertLessThan(elapsed, 30, "a 300-case switch took \(elapsed) s")
+        let log = try CausalityProbe.node("log(next)", in: function)
+        XCTAssertEqual(log.causality.filter { $0.mechanism == .controlContext }.count, 1)
+        XCTAssertEqual(CausalityProbe.triggers(of: log, in: function).filter { $0 == "return next" }.count, 1)
+    }
+
     func testCausalityDoesNotDependOnPairOrder() {
         let old = Self.ladder(blocks: 60, isNew: false)
         let new = Self.ladder(blocks: 60, isNew: true)

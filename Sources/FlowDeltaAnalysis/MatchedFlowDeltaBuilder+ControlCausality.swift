@@ -1,49 +1,33 @@
 import FlowDeltaCore
 
-/// The graph analyses one function delta reads, built once for each side that has a graph.
-struct DeltaGraphAnalyses {
-    let old: FlowGraphAnalysis?
-    let new: FlowGraphAnalysis?
-
-    init(oldGraph: ControlFlowGraph?, newGraph: ControlFlowGraph?) {
-        old = oldGraph.map { FlowGraphAnalysis($0) }
-        new = newGraph.map { FlowGraphAnalysis($0) }
-    }
-
-    /// The old graph's recorded regions, or the hammocks recovered from it when it recorded none. Recovery is
-    /// computed on each access, so read this once.
-    var oldRegions: [FlowRegion] {
-        old?.regions ?? []
-    }
-
-    /// The new graph's recorded regions, or the hammocks recovered from it when it recorded none. Recovery is
-    /// computed on each access, so read this once.
-    var newRegions: [FlowRegion] {
-        new?.regions ?? []
-    }
-}
-
 /// Which retained statements a change of control affects, and why.
 ///
-/// A *trigger* is a decision (a condition, a loop header, a `case`, a `catch` clause or a catch dispatch) that is
-/// added, removed, or modified without noise. A retained statement that is not structural is affected:
+/// Control dependence is read from `DeltaGraphAnalyses.oldDependence` and `newDependence`, where a catch dispatch
+/// that does not catch every error also decides whether the error goes on. A *trigger* is a decision (a condition or
+/// loop header, a `case`, a `catch` clause or a catch dispatch) that is added, removed, or modified without noise. A
+/// retained statement that is not structural is affected:
 ///
 /// - **R1, control dependence:** when its new node is transitively control dependent on a trigger's new node in the
 ///   new graph, or its old node on a trigger's old node in the old graph. A `case` or `catch` clause decides through
-///   the edge that enters it, so its trigger reaches what depends on that edge. Implicit `try` edges are not
-///   branches (see `FlowGraphAnalysis`), so statements after a `try` and the handlers it may reach depend on nothing
-///   through them. The node links to its nearest triggers: those it depends on through no other trigger, so a
-///   statement deep in a function is not linked to every changed guard above it.
+///   the edges of its dispatcher: the one into it, the ones into the clauses matched after it, and the ones no clause
+///   takes (see `CausalitySide.clauseDependents`). Implicit `try` edges are not branches (see `FlowGraphAnalysis`),
+///   so statements after a `try` depend on nothing through them. The node links to its nearest triggers: those it
+///   depends on through no other trigger, so a statement deep in a function is not linked to every changed guard
+///   above it. The explanation names the side it was reached on: "runs under" the new decision, or "no longer runs
+///   under" the old one when only the old graph reaches it.
 /// - **R2, control context:** otherwise, when the decisions it directly depends on differ between the graphs: each
-///   controller maps to its node delta, with the branch it decides through (the edge kind, or the entered node's
-///   delta for a `case` or `catch` edge). A controller gained or lost on one branch changes because of what its
-///   other branches do, so the triggers are the changed statements that depend on a differing controller through
-///   its other branches, preferring the ones that jump (a return, break, continue or throw), or the controllers
-///   themselves when no changed statement does.
+///   controller maps to its node delta, with the arm it decides through. An arm is the edge into a `case` or `catch`
+///   clause (or the `unmatched` edge), named by the clause's node delta; otherwise the true edge (the `loopBack` of a
+///   `repeat`-`while` condition, which has none) or every other edge, whatever kind the builder gave it. A controller
+///   gained or lost on one arm changes because of what its other arms do, so the triggers are the changed statements
+///   that depend on a differing controller through its other arms, preferring the ones that jump (a return, break,
+///   continue or throw; see `CausalitySide.jumps`), or the controllers themselves when no changed statement does.
+///   The context reaches further down: a retained statement that transitively depends on an R2-affected decision,
+///   through no trigger and no other R2-affected decision, is affected with that decision's triggers.
 ///
 /// Statements that run after a changed decision either way post-dominate it, so neither rule affects them; entries,
-/// exits and synthesized nodes are never affected. Every walk is over positions, so the pass is linear in the graph
-/// for each trigger and each differing controller.
+/// exits and synthesized nodes are never affected. Every walk is over positions and every controller's dependents are
+/// grouped by arm once, so the pass is linear in the graph for each trigger and each differing controller.
 struct ControlCausality {
     private let drafts: [NodeDraft]
     private let sides: [CausalitySide]
@@ -61,51 +45,58 @@ struct ControlCausality {
             }
         }
         sides = [
-            analyses.old.map { CausalitySide(isNew: false, analysis: $0, draftIndex: indexByOld) },
-            analyses.new.map { CausalitySide(isNew: true, analysis: $0, draftIndex: indexByNew) }
+            analyses.oldDependence.map { CausalitySide(isNew: false, analysis: $0, draftIndex: indexByOld) },
+            analyses.newDependence.map { CausalitySide(isNew: true, analysis: $0, draftIndex: indexByNew) }
         ].compactMap(\.self)
     }
 
-    /// The control links of each affected draft, by draft index; R1 links come before R2 links, and links are
+    /// The control links of each affected draft, by draft index; each draft's links come from one rule and are
     /// ordered by trigger ID.
     func links() -> [Int: [CausalityLink]] {
         guard drafts.contains(where: isEligible) else { return [:] }
+        let isTrigger = drafts.map(Self.isTrigger)
         var result: [Int: [CausalityLink]] = [:]
-        for (index, triggers) in dependenceTriggers() {
+        for (index, triggers) in dependenceTriggers(isTrigger: isTrigger) {
             result[index] = triggers.map { trigger in
-                CausalityLink(
-                    triggerID: drafts[trigger].id,
-                    affectedID: drafts[index].id,
-                    basis: .control,
-                    explanation: dependenceExplanation(trigger: drafts[trigger]),
-                    mechanism: .controlDependence
-                )
+                link(trigger.index, index, dependenceExplanation(trigger), .controlDependence)
             }
         }
-        var causes = CauseCache(sides: sides)
+        var cache = CauseCache(sides: sides)
+        var contexts: [Int: ContextChange] = [:]
         for index in drafts.indices where result[index] == nil && isEligible(drafts[index]) {
-            guard let context = contextChange(of: index, causes: &causes) else { continue }
-            result[index] = context.triggers.map { trigger in
-                CausalityLink(
-                    triggerID: drafts[trigger].id,
-                    affectedID: drafts[index].id,
-                    basis: .control,
-                    explanation: context.explanation,
-                    mechanism: .controlContext
-                )
-            }
+            contexts[index] = contextChange(of: index, cache: &cache)
+        }
+        let inherited = inheritedContexts(contexts, isTrigger: isTrigger, taken: Set(result.keys))
+        for (index, context) in contexts.merging(inherited, uniquingKeysWith: { direct, _ in direct }) {
+            result[index] = context.triggers.map { link($0, index, context.explanation, .controlContext) }
         }
         return result
     }
 
+    private func link(_ trigger: Int, _ affected: Int, _ explanation: String, _ mechanism: CausalityMechanism)
+        -> CausalityLink
+    {
+        CausalityLink(
+            triggerID: drafts[trigger].id,
+            affectedID: drafts[affected].id,
+            basis: .control,
+            explanation: explanation,
+            mechanism: mechanism
+        )
+    }
+
     // MARK: R1
 
+    private struct DependenceTrigger {
+        let index: Int
+        let reachedInNew: Bool
+    }
+
     /// The nearest triggers each draft depends on, sorted by trigger ID.
-    private func dependenceTriggers() -> [Int: [Int]] {
-        let isTrigger = drafts.map(Self.isTrigger)
+    private func dependenceTriggers(isTrigger: [Bool]) -> [Int: [DependenceTrigger]] {
         let triggers = drafts.indices.filter { isTrigger[$0] }
         guard !triggers.isEmpty else { return [:] }
-        var found: [Int: Set<Int>] = [:]
+        var found: [Int: [Int: Bool]] = [:]
         for side in sides {
             var walk = DependenceWalk(nodeCount: side.nodeCount)
             let isTriggerAt = side.draftAt.map { $0.map { isTrigger[$0] } ?? false }
@@ -113,24 +104,28 @@ struct ControlCausality {
                 guard let node = side.node(of: drafts[trigger]), let start = side.position(of: node.id) else {
                     continue
                 }
-                let seeds = side.dependents[start] + side.decisionEdgeDependents(of: node)
+                let seeds = side.dependents[start] + side.clauseDependents(of: node)
                 let reached = walk.closure(from: seeds, dependents: side.dependents) { isTriggerAt[$0] && $0 != start }
                 for position in reached {
                     guard let index = side.draftAt[position], index != trigger, isEligible(drafts[index]) else {
                         continue
                     }
-                    found[index, default: []].insert(trigger)
+                    found[index, default: [:]][trigger] = found[index]?[trigger] == true || side.isNew
                 }
             }
         }
-        return found.mapValues { $0.sorted { drafts[$0].id < drafts[$1].id } }
+        return found.mapValues { byTrigger in
+            byTrigger.map { DependenceTrigger(index: $0.key, reachedInNew: $0.value) }
+                .sorted { drafts[$0.index].id < drafts[$1.index].id }
+        }
     }
 
-    private func dependenceExplanation(trigger: NodeDraft) -> String {
-        if let new = trigger.new {
+    private func dependenceExplanation(_ trigger: DependenceTrigger) -> String {
+        let draft = drafts[trigger.index]
+        if trigger.reachedInNew, let new = draft.new {
             return "Control context changed: runs under \(new.label)."
         }
-        return "Control context changed: no longer runs under \(trigger.old?.label ?? "a condition")."
+        return "Control context changed: no longer runs under \(draft.old?.label ?? draft.new?.label ?? "a decision")."
     }
 
     // MARK: R2
@@ -141,7 +136,7 @@ struct ControlCausality {
     }
 
     /// How a retained draft's direct controllers changed, or nil when they did not.
-    private func contextChange(of index: Int, causes: inout CauseCache) -> ContextChange? {
+    private func contextChange(of index: Int, cache: inout CauseCache) -> ContextChange? {
         let draft = drafts[index]
         guard let old = draft.old, let new = draft.new, sides.count == 2 else { return nil }
         let before = controllerKeys(of: old, side: sides[0])
@@ -153,13 +148,12 @@ struct ControlCausality {
         var jumps: Set<Int> = []
         for key in gained + lost {
             for (sideIndex, side) in sides.enumerated() {
-                guard let node = side.node(of: drafts[key.controller]), let start = side.position(of: node.id) else {
-                    continue
+                guard let node = side.node(of: drafts[key.controller]), let position = side.position(of: node.id)
+                else { continue }
+                for arm in arms(of: position, side: sideIndex, cache: &cache) where arm.branch != key.branch {
+                    triggers.formUnion(arm.changed.map(\.draft))
+                    jumps.formUnion(arm.changed.filter(\.jumps).map(\.draft))
                 }
-                let cause = CauseKey(side: sideIndex, position: start, branch: key.branch)
-                let changed = changedDependents(of: cause, side: side, cache: &causes)
-                triggers.formUnion(changed.map(\.draft))
-                jumps.formUnion(changed.filter(\.jumps).map(\.draft))
             }
         }
         let chosen = jumps.isEmpty ? (triggers.isEmpty ? Set((gained + lost).map(\.controller)) : triggers) : jumps
@@ -171,7 +165,7 @@ struct ControlCausality {
         return ContextChange(triggers: chosen.sorted { drafts[$0].id < drafts[$1].id }, explanation: explanation)
     }
 
-    /// A decision a node depends on: the controller's draft and the branch it decides through.
+    /// A decision a node depends on: the controller's draft and the arm it decides through.
     private struct ControllerKey: Hashable {
         let controller: Int
         let branch: String
@@ -185,14 +179,18 @@ struct ControlCausality {
         })
     }
 
-    /// The branch an edge decides: its kind, and for a `case` or `catch` edge the node delta it enters.
+    /// The arm an edge decides: the clause it enters for a `case` or `catch` edge, else the true arm or the other.
     private func branch(of edge: FlowEdge, side: CausalitySide) -> String {
         switch edge.kind {
         case .switchCase, .catchFlow:
             let entered = side.position(of: edge.target).flatMap { side.draftAt[$0] }
             return "\(edge.kind.rawValue):\(entered.map { drafts[$0].id.rawValue } ?? edge.target.rawValue)"
+        case .conditionTrue:
+            return "true"
+        case .loopBack where !side.hasTrueEdge(from: edge.source):
+            return "true"
         default:
-            return edge.kind.rawValue
+            return "other"
         }
     }
 
@@ -200,27 +198,73 @@ struct ControlCausality {
         keys.sorted { (drafts[$0.controller].id, $0.branch) < (drafts[$1.controller].id, $1.branch) }
     }
 
-    /// The changed, non-noise statements that transitively depend on a controller through its branches other than
-    /// the cause's.
-    private func changedDependents(of cause: CauseKey, side: CausalitySide, cache: inout CauseCache)
-        -> [ChangedDependent]
-    {
-        if let cached = cache.results[cause] {
+    /// The changed, non-noise statements that transitively depend on a controller through each of its arms; computed
+    /// once per controller and side.
+    private func arms(of position: Int, side sideIndex: Int, cache: inout CauseCache) -> [ArmChanges] {
+        let key = SidePosition(side: sideIndex, position: position)
+        if let cached = cache.arms[key] {
             return cached
         }
-        let id = side.analysis.index.nodeIDs[cause.position]
-        let seeds = side.analysis.index.outgoing(from: id)
-            .filter { branch(of: $0, side: side) != cause.branch }
-            .flatMap { side.analysis.controlDependence.dependents(of: id, via: $0.id) }
-            .compactMap { side.position(of: $0) }
-        let reached = cache.walks[cause.side].closure(from: seeds, dependents: side.dependents) { _ in false }
-        let result = reached.compactMap { position in
-            side.draftAt[position].flatMap { index in
-                Self.isChange(drafts[index]) ? ChangedDependent(draft: index, jumps: side.jumps(at: position)) : nil
+        let side = sides[sideIndex]
+        var seeds: [(branch: String, positions: [Int])] = []
+        var slotByBranch: [String: Int] = [:]
+        for group in side.dependentsByEdge[position] {
+            let branch = branch(of: group.edge, side: side)
+            if let slot = slotByBranch[branch] {
+                seeds[slot].positions += group.dependents
+            } else {
+                slotByBranch[branch] = seeds.count
+                seeds.append((branch, group.dependents))
             }
         }
-        cache.results[cause] = result
+        let result = seeds.map { branch, positions in
+            let reached = cache.walks[sideIndex].closure(from: positions, dependents: side.dependents) { _ in false }
+            return ArmChanges(branch: branch, changed: reached.compactMap { reached in
+                side.draftAt[reached].flatMap { index in
+                    Self.isChange(drafts[index]) ? ChangedDependent(draft: index, jumps: side.jumps(at: reached)) : nil
+                }
+            })
+        }
+        cache.arms[key] = result
         return result
+    }
+
+    /// The retained drafts that transitively depend on an R2-affected decision, through no trigger and no other
+    /// R2-affected decision, with that decision's triggers.
+    private func inheritedContexts(
+        _ contexts: [Int: ContextChange],
+        isTrigger: [Bool],
+        taken: Set<Int>
+    ) -> [Int: ContextChange] {
+        let starts = contexts.keys.sorted { drafts[$0].id < drafts[$1].id }
+        var sources: [Int: [Int]] = [:]
+        for side in sides {
+            var walk = DependenceWalk(nodeCount: side.nodeCount)
+            let stopsAt = side.draftAt.map { $0.map { isTrigger[$0] || contexts[$0] != nil } ?? false }
+            for start in starts {
+                guard let node = side.node(of: drafts[start]), let position = side.position(of: node.id) else {
+                    continue
+                }
+                let reached = walk.closure(from: side.dependents[position], dependents: side.dependents) {
+                    stopsAt[$0] && $0 != position
+                }
+                for reachedPosition in reached {
+                    guard let index = side.draftAt[reachedPosition], index != start, contexts[index] == nil,
+                          !taken.contains(index), isEligible(drafts[index]),
+                          sources[index]?.contains(start) != true
+                    else { continue }
+                    sources[index, default: []].append(start)
+                }
+            }
+        }
+        return sources.mapValues { decisions in
+            let triggers = Set(decisions.flatMap { contexts[$0]?.triggers ?? [] })
+            return ContextChange(
+                triggers: triggers.sorted { drafts[$0].id < drafts[$1].id },
+                explanation: "Control context changed: runs under \(label(of: decisions[0])), "
+                    + "whose control context changed."
+            )
+        }
     }
 
     private func label(of index: Int) -> String {
@@ -264,105 +308,23 @@ private struct ChangedDependent {
     let jumps: Bool
 }
 
-/// A controller on one side, with the branch whose change is being explained.
-private struct CauseKey: Hashable {
-    let side: Int
-    let position: Int
+/// The changed statements under one arm of a controller.
+private struct ArmChanges {
     let branch: String
+    let changed: [ChangedDependent]
 }
 
-/// The changed dependents found for each cause, and a reusable walk for each side.
+private struct SidePosition: Hashable {
+    let side: Int
+    let position: Int
+}
+
+/// The arms found for each controller on each side, and a reusable walk for each side.
 private struct CauseCache {
-    var results: [CauseKey: [ChangedDependent]] = [:]
+    var arms: [SidePosition: [ArmChanges]] = [:]
     var walks: [DependenceWalk]
 
     init(sides: [CausalitySide]) {
         walks = sides.map { DependenceWalk(nodeCount: $0.nodeCount) }
-    }
-}
-
-/// A depth-first closure over control-dependence positions that reuses its visited marks between walks.
-private struct DependenceWalk {
-    private var mark: [Int]
-    private var generation = 0
-
-    init(nodeCount: Int) {
-        mark = Array(repeating: 0, count: nodeCount)
-    }
-
-    /// Every position reachable from `seeds` through `dependents`, seeds included, in visiting order. A position
-    /// where `stops` holds is visited but not walked through.
-    mutating func closure(from seeds: [Int], dependents: [[Int]], stops: (Int) -> Bool) -> [Int] {
-        generation += 1
-        var result: [Int] = []
-        var pending: [Int] = []
-        for seed in seeds where mark[seed] != generation {
-            mark[seed] = generation
-            pending.append(seed)
-        }
-        while let current = pending.popLast() {
-            result.append(current)
-            guard !stops(current) else { continue }
-            for next in dependents[current] where mark[next] != generation {
-                mark[next] = generation
-                pending.append(next)
-            }
-        }
-        return result
-    }
-}
-
-/// One graph's control dependence by position, with the draft each node belongs to.
-private struct CausalitySide {
-    static let jumpKinds: Set<FlowEdgeKind> = [.returnFlow, .breakFlow, .continueFlow, .throwFlow]
-
-    let isNew: Bool
-    let analysis: FlowGraphAnalysis
-    /// The draft index of each node, by position in graph order.
-    let draftAt: [Int?]
-    /// The nodes that directly depend on each node, by position.
-    let dependents: [[Int]]
-    private let positions: [StableID: Int]
-
-    init(isNew: Bool, analysis: FlowGraphAnalysis, draftIndex: [StableID: Int]) {
-        self.isNew = isNew
-        self.analysis = analysis
-        let ids = analysis.index.nodeIDs
-        var positions: [StableID: Int] = [:]
-        positions.reserveCapacity(ids.count)
-        for (position, id) in ids.enumerated() {
-            positions[id] = position
-        }
-        self.positions = positions
-        draftAt = ids.map { draftIndex[$0] }
-        dependents = ids.map { id in
-            analysis.controlDependence.dependents(of: id).compactMap { positions[$0] }
-        }
-    }
-
-    var nodeCount: Int {
-        draftAt.count
-    }
-
-    func position(of id: StableID) -> Int? {
-        positions[id]
-    }
-
-    func node(of draft: NodeDraft) -> FlowNode? {
-        isNew ? draft.new : draft.old
-    }
-
-    /// For a `case` or `catch` clause, the nodes that depend on the edges entering it from its dispatcher.
-    func decisionEdgeDependents(of node: FlowNode) -> [Int] {
-        guard node.kind == .switchCase || node.kind == .catchBlock else { return [] }
-        return analysis.index.incoming(to: node.id)
-            .filter { $0.kind == .switchCase || $0.kind == .catchFlow }
-            .flatMap { analysis.controlDependence.dependents(of: $0.source, via: $0.id) }
-            .compactMap { positions[$0] }
-    }
-
-    /// Whether the node at `position` leaves its sequence by a return, break, continue or throw.
-    func jumps(at position: Int) -> Bool {
-        analysis.index.outgoing(from: analysis.index.nodeIDs[position]).contains { Self.jumpKinds.contains($0.kind) }
     }
 }

@@ -120,26 +120,6 @@ final class ControlCausalityTests: XCTestCase {
         XCTAssertEqual(Probe.affected(function), [])
     }
 
-    func testChangedCaseAffectsOnlyItsOwnBody() throws {
-        let old = """
-        func name(of code: Int) -> String {
-            var text = "other"
-            switch code {
-            case 1:
-                text = "one"
-            case 2:
-                text = "two"
-            default:
-                log(code)
-            }
-            return text
-        }
-        """
-        let function = try Probe.function(old, old.replacingOccurrences(of: "case 1:", with: "case 1, 3:"))
-
-        XCTAssertEqual(Probe.affected(function), ["text = \"one\" [controlDependence]"])
-    }
-
     func testImplicitTryIsNotABranch() throws {
         let old = """
         func run(flag: Bool) {
@@ -196,7 +176,7 @@ final class ControlCausalityTests: XCTestCase {
         ])
     }
 
-    func testBreakAddedInLoopAffectsTheRestOfTheBodyAndTheLoop() throws {
+    func testBreakAddedInLoopAffectsTheLoopAndEverythingItRuns() throws {
         let old = """
         func scan(values: [Int]) -> Int {
             var total = 0
@@ -212,10 +192,15 @@ final class ControlCausalityTests: XCTestCase {
         let new = old.replacingOccurrences(of: "log(value)\n", with: "log(value)\n            break\n")
         let function = try Probe.function(old, new)
 
-        let affected = Probe.affected(function)
-        XCTAssertTrue(affected.contains("total += value [controlContext]"), "\(affected)")
-        XCTAssertTrue(affected.allSatisfy { $0.hasSuffix("[controlContext]") }, "\(affected)")
-        XCTAssertFalse(affected.contains { $0.hasPrefix("return") || $0.hasPrefix("log") }, "\(affected)")
+        // The header now depends on the `break`, and the body runs under the header: after the first negative value,
+        // no later iteration runs any of it. The code after the loop runs either way.
+        XCTAssertEqual(Probe.affected(function), [
+            "for values [controlContext]",
+            "if value < 0 [controlContext]",
+            "log(value) [controlContext]",
+            "total += value [controlContext]"
+        ])
+        XCTAssertEqual(try Probe.triggers(of: Probe.node("log(value)", in: function), in: function), ["break"])
         Probe.assertNoStructuralNodeIsAffected(function)
     }
 
