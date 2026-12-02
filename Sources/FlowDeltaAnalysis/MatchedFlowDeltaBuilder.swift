@@ -41,6 +41,7 @@ public struct MatchedFlowDeltaBuilder: Sendable {
             newGraph: newDataGraph
         )
         nodeDeltas = applyingDataCausality(dataEdgeDeltas, to: nodeDeltas)
+        nodeDeltas = applyingOverwrittenDefinitions(old: oldDataGraph, new: newDataGraph, to: nodeDeltas)
         let dataFlow: FunctionDataFlowDelta? = if oldDataGraph != nil || newDataGraph != nil {
             FunctionDataFlowDelta(oldGraph: oldDataGraph, newGraph: newDataGraph, edges: dataEdgeDeltas)
         } else {

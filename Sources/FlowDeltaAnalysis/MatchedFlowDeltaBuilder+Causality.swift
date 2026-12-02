@@ -105,6 +105,61 @@ extension MatchedFlowDeltaBuilder {
         }
     }
 
+    /// The node deltas with the definitions each makes that a later definition replaces before any use reads them,
+    /// read from the kills of the new data-flow graph, or of the old one for a removed node.
+    ///
+    /// A node's definition of a symbol is overwritten when some definition kills it and no data edge carries it to a
+    /// use; its `overwrittenBy` names the node deltas of the killers. A node with no such definition keeps nil, as
+    /// does every node when the data-flow graph recorded no kills.
+    func applyingOverwrittenDefinitions(
+        old oldGraph: DataFlowGraph?,
+        new newGraph: DataFlowGraph?,
+        to nodes: [FlowNodeDelta]
+    ) -> [FlowNodeDelta] {
+        let newOverwritten = Self.overwrittenDefinitions(in: newGraph)
+        let oldOverwritten = Self.overwrittenDefinitions(in: oldGraph)
+        guard !newOverwritten.isEmpty || !oldOverwritten.isEmpty else { return nodes }
+        var deltaByNew: [StableID: StableID] = [:]
+        var deltaByOld: [StableID: StableID] = [:]
+        for node in nodes {
+            if let new = node.new {
+                deltaByNew[new.id] = deltaByNew[new.id] ?? node.id
+            }
+            if let old = node.old {
+                deltaByOld[old.id] = deltaByOld[old.id] ?? node.id
+            }
+        }
+        return nodes.map { node in
+            let found = node.new.map { (newOverwritten[$0.id], deltaByNew) }
+                ?? node.old.map { (oldOverwritten[$0.id], deltaByOld) }
+            guard let (killersBySymbol, deltaIDs) = found, let killersBySymbol else { return node }
+            let definitions = killersBySymbol.map { symbol, killers in
+                OverwrittenDefinition(symbol: symbol, overwrittenBy: killers.map { deltaIDs[$0] ?? $0 })
+            }
+            return FlowNodeDelta(
+                id: node.id,
+                old: node.old,
+                new: node.new,
+                state: node.state,
+                confidence: node.confidence,
+                causality: node.causality,
+                noise: node.noise,
+                overwrittenDefinitions: definitions
+            )
+        }
+    }
+
+    /// For each defining node, the killers of each symbol it defines that no use reads.
+    static func overwrittenDefinitions(in graph: DataFlowGraph?) -> [StableID: [String: [StableID]]] {
+        guard let graph, let kills = graph.kills, !kills.isEmpty else { return [:] }
+        let read = Set(graph.edges.map { SymbolDefinition(node: $0.definition, symbol: $0.symbol) })
+        var result: [StableID: [String: [StableID]]] = [:]
+        for kill in kills where !read.contains(SymbolDefinition(node: kill.definition, symbol: kill.symbol)) {
+            result[kill.definition, default: [:]][kill.symbol, default: []].append(kill.killer)
+        }
+        return result
+    }
+
     /// How a data edge in `state` changes the dependency it carries.
     static func dataMechanism(of state: DeltaState) -> CausalityMechanism {
         switch state {
@@ -114,4 +169,10 @@ extension MatchedFlowDeltaBuilder {
         case .retained, .affected: .definitionChanged
         }
     }
+}
+
+/// A symbol defined at a node.
+private struct SymbolDefinition: Hashable {
+    let node: StableID
+    let symbol: String
 }
