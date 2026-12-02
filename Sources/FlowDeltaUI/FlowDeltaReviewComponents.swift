@@ -92,12 +92,64 @@ enum ReviewViewComponents {
     }
 
     /// The delta legend: each changed state's swatch shows its color and its cue.
-    static func makeLegend() -> NSStackView {
-        let stack = NSStackView(views: [DeltaState.added, .removed, .modified, .affected].map(LegendItem.init(state:)))
-        stack.orientation = .horizontal
-        stack.spacing = 10
-        stack.setAccessibilityIdentifier("FlowDelta.Review.Legend")
-        return stack
+    static func makeLegend() -> ReviewLegend {
+        ReviewLegend(states: [.added, .removed, .modified, .affected])
+    }
+}
+
+/// The delta legend, beside the function title. The title truncates last: the legend gives way before it, by
+/// dropping its names and keeping its swatches, which still draw each state's cue and name it in a tooltip. It
+/// shows the names again when the title leaves room.
+@MainActor
+final class ReviewLegend: NSView {
+    private static let spacing: CGFloat = 10
+    private static let compactSpacing: CGFloat = 6
+    private let items: [LegendItem]
+
+    init(states: [DeltaState]) {
+        items = states.map(LegendItem.init(state:))
+        super.init(frame: .zero)
+        items.forEach(addSubview)
+        setAccessibilityIdentifier("FlowDelta.Review.Legend")
+        let titlePriority = NSLayoutConstraint.Priority.defaultLow.rawValue
+        setContentCompressionResistancePriority(.init(titlePriority - 1), for: .horizontal)
+        let swatches = widthAnchor.constraint(greaterThanOrEqualToConstant: compactWidth)
+        swatches.priority = .init(titlePriority + 1)
+        swatches.isActive = true
+    }
+
+    required init?(coder: NSCoder) {
+        nil
+    }
+
+    /// Whether the legend shows only its swatches, because it was given less than its natural width.
+    var isCompact: Bool {
+        bounds.width < fullWidth - 0.5
+    }
+
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: fullWidth, height: items.map(\.height).max() ?? LegendSwatch.size.height)
+    }
+
+    override func layout() {
+        super.layout()
+        let compact = isCompact
+        let spacing = compact ? Self.compactSpacing : Self.spacing
+        var x = bounds.width - (compact ? compactWidth : fullWidth)
+        for item in items {
+            item.showsName = !compact
+            let width = compact ? LegendSwatch.size.width : item.fullWidth
+            item.frame = NSRect(x: x, y: 0, width: width, height: bounds.height)
+            x += width + spacing
+        }
+    }
+
+    private var fullWidth: CGFloat {
+        items.map(\.fullWidth).reduce(0, +) + Self.spacing * CGFloat(max(0, items.count - 1))
+    }
+
+    private var compactWidth: CGFloat {
+        CGFloat(items.count) * LegendSwatch.size.width + Self.compactSpacing * CGFloat(max(0, items.count - 1))
     }
 }
 
@@ -170,35 +222,60 @@ final class ReviewInfoBar: NSView {
     }
 }
 
-/// One legend entry: a small node drawn with a state's color and cue, then the state's name.
+/// One legend entry: a small node drawn with a state's color and cue, then the state's name unless the legend is
+/// compact.
 @MainActor
 private final class LegendItem: NSView {
+    private static let nameGap: CGFloat = 4
+    private let swatch: LegendSwatch
+    private let name: NSTextField
+
     init(state: DeltaState) {
-        super.init(frame: .zero)
-        let swatch = LegendSwatch(state: state)
-        swatch.translatesAutoresizingMaskIntoConstraints = false
+        swatch = LegendSwatch(state: state)
         let title = FlowNodeDecoration.spokenName(of: state)
-        let label = NSTextField(labelWithString: title)
-        label.translatesAutoresizingMaskIntoConstraints = false
-        label.font = NSFont.systemFont(ofSize: 10)
-        label.textColor = .secondaryLabelColor
-        label.setAccessibilityElement(false)
+        name = NSTextField(labelWithString: title)
+        super.init(frame: .zero)
+        name.font = NSFont.systemFont(ofSize: 10)
+        name.textColor = .secondaryLabelColor
+        name.setAccessibilityElement(false)
         addSubview(swatch)
-        addSubview(label)
+        addSubview(name)
+        toolTip = title
         setAccessibilityElement(true)
         setAccessibilityRole(.staticText)
         let cues = FlowStateCue(FlowNodeDecoration(state: state)).descriptions
         setAccessibilityLabel(([title] + cues).joined(separator: ", "))
-        NSLayoutConstraint.activate([
-            swatch.leadingAnchor.constraint(equalTo: leadingAnchor),
-            swatch.centerYAnchor.constraint(equalTo: centerYAnchor),
-            swatch.widthAnchor.constraint(equalToConstant: LegendSwatch.size.width),
-            swatch.heightAnchor.constraint(equalToConstant: LegendSwatch.size.height),
-            label.leadingAnchor.constraint(equalTo: swatch.trailingAnchor, constant: 4),
-            label.trailingAnchor.constraint(equalTo: trailingAnchor),
-            label.topAnchor.constraint(equalTo: topAnchor),
-            label.bottomAnchor.constraint(equalTo: bottomAnchor)
-        ])
+    }
+
+    var showsName = true {
+        didSet {
+            guard showsName != oldValue else { return }
+            name.isHidden = !showsName
+        }
+    }
+
+    /// The width of the swatch and the name.
+    var fullWidth: CGFloat {
+        LegendSwatch.size.width + Self.nameGap + ceil(name.intrinsicContentSize.width)
+    }
+
+    var height: CGFloat {
+        max(LegendSwatch.size.height, ceil(name.intrinsicContentSize.height))
+    }
+
+    override func layout() {
+        super.layout()
+        swatch.frame = NSRect(
+            origin: CGPoint(x: 0, y: ((bounds.height - LegendSwatch.size.height) / 2).rounded()),
+            size: LegendSwatch.size
+        )
+        let nameSize = name.intrinsicContentSize
+        name.frame = NSRect(
+            x: swatch.frame.maxX + Self.nameGap,
+            y: ((bounds.height - nameSize.height) / 2).rounded(),
+            width: ceil(nameSize.width),
+            height: ceil(nameSize.height)
+        )
     }
 
     required init?(coder: NSCoder) {

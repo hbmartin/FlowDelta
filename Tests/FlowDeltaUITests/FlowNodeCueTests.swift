@@ -247,6 +247,62 @@ final class FlowNodeCueTests: XCTestCase {
         }
     }
 
+    /// The function title truncates last: at the review's usual size the legend gives up its names first and keeps
+    /// its swatches, and it shows the names again when there is room.
+    func testTheFunctionTitleKeepsItsTextBeforeTheLegendKeepsItsNames() throws {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1280, height: 820),
+            styleMask: [.titled, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        addTeardownBlock { window.close() }
+        let view = FlowDeltaReviewView(frame: NSRect(x: 0, y: 0, width: 1280, height: 820))
+        view.autoresizingMask = [.width, .height]
+        window.contentView = NSView(frame: view.frame)
+        window.contentView?.addSubview(view)
+        try view.display(makeShippingReport())
+        window.layoutIfNeeded()
+
+        let title = view.functionLabel
+        let legend = try XCTUnwrap(view.descendants(of: NSView.self).first {
+            $0.accessibilityIdentifier() == "FlowDelta.Review.Legend"
+        })
+        func visibleNames() -> [String] {
+            legend.descendants(of: NSTextField.self).filter { !$0.isHiddenOrHasHiddenAncestor }.map(\.stringValue)
+        }
+        func assertTitleIsWhole(_ width: CGFloat, line: UInt = #line) {
+            let needed = title.intrinsicContentSize.width
+            XCTAssertGreaterThanOrEqual(
+                title.frame.width,
+                needed - 0.5,
+                "at \(width): \(title.stringValue)",
+                line: line
+            )
+            let titleFrame = title.convert(title.bounds, to: view)
+            XCTAssertLessThanOrEqual(titleFrame.maxX, legend.convert(legend.bounds, to: view).minX, line: line)
+        }
+
+        XCTAssertTrue(title.stringValue.hasPrefix("shippingTotal("))
+        assertTitleIsWhole(1280)
+        XCTAssertEqual(visibleNames(), [], "The legend gives up its names first")
+        XCTAssertEqual(legend.descendants(of: LegendSwatch.self).filter { !$0.isHiddenOrHasHiddenAncestor }.count, 4)
+        XCTAssertGreaterThan(legend.frame.width, 0)
+
+        window.setContentSize(NSSize(width: 1800, height: 820))
+        window.layoutIfNeeded()
+        assertTitleIsWhole(1800)
+        XCTAssertEqual(visibleNames(), ["Added", "Removed", "Modified", "Affected"])
+
+        window.setContentSize(NSSize(width: 1000, height: 820))
+        window.layoutIfNeeded()
+        XCTAssertLessThan(title.frame.width, title.intrinsicContentSize.width, "Only now does the title truncate")
+        for swatch in legend.descendants(of: LegendSwatch.self) {
+            XCTAssertTrue(legend.bounds.contains(swatch.convert(swatch.bounds, to: legend)), "\(swatch.state)")
+        }
+    }
+
     // MARK: Fixture
 
     private func makeView(appearance: NSAppearance.Name) throws -> FlowGraphView {
