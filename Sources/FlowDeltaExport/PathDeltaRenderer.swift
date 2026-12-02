@@ -4,13 +4,14 @@ import Foundation
 /// Renders a path delta report as plain text, Markdown or JSON.
 ///
 /// Text and Markdown name the revision range and say once that paths come from syntax alone, then list each function
-/// with changed paths or diagnostics, by path and name: its path counts, one line per path change in report order,
-/// and its diagnostics. Functions without either are counted at the end. A path line is its decisions and branches
-/// joined
-/// with ` → `, then where it ends, such as ``+ `guard !items.isEmpty` else → `return 0` ``. Text marks kinds with
-/// `+` added, `−` removed, `~` retargeted and `±` modified; Markdown names them. A path that starts at a loop header
-/// begins with "from" and the header. Labels are shown on one line, cut to `labelLimit` terminal columns, as code
-/// spans; text escapes control characters for the terminal.
+/// with changed paths or diagnostics, by path and name: its path counts and change counts, one line per path change
+/// in report order, and its diagnostics. Functions without either are counted at the end.
+///
+/// A path line is its decisions and branches joined with ` → `, then where it ends, such as
+/// ``+ `guard !items.isEmpty` else → `return 0` ``. Text marks kinds with `+` added, `−` removed, `~` retargeted and
+/// `±` modified; Markdown names them. A path that starts at a loop header begins with "from" and the header.
+/// Statement and branch labels are shown on one line, cut to `labelLimit` terminal columns, statements as code spans;
+/// revisions, function names and paths are never cut. Text escapes control characters for the terminal.
 public struct PathDeltaRenderer: Sendable {
     /// The most terminal columns a label takes; longer labels end in "…".
     static let labelLimit = 60
@@ -36,12 +37,13 @@ public struct PathDeltaRenderer: Sendable {
 
     /// A Markdown section headed `## Path changes`, ending in a newline.
     public func markdown(_ report: FlowPathDeltaReport) -> String {
-        let range = code("\(report.base.value)..\(report.target.value)")
+        let range = FlowWalkthrough.code("\(report.base.value)..\(report.target.value)")
         var lines = ["## Path changes", "", "Revisions \(range). \(escaped(report.note))"]
         let listed = listedFunctions(report)
         for function in listed {
-            let name = code(function.displayName)
-            lines += ["", function.path.isEmpty ? "### \(name)" : "### \(name) in \(code(function.path))"]
+            let name = FlowWalkthrough.code(function.displayName)
+            let path = FlowWalkthrough.code(function.path)
+            lines += ["", function.path.isEmpty ? "### \(name)" : "### \(name) in \(path)"]
             lines += ["", escaped(summary(function))]
             if !function.paths.isEmpty {
                 lines.append("")
@@ -89,17 +91,21 @@ public struct PathDeltaRenderer: Sendable {
         }
     }
 
-    /// The path counts and how many changes of each kind, such as `Paths: 3 old, 4 new. Changed: 1 added.`
+    /// The path counts and how many changes of each kind, such as `Paths: 3 old, 4 new. Changed: 1 added.` When the
+    /// limit left changes out, the kinds count them all and say how many are shown:
+    /// `Changed, 64 of 120 shown: 100 added, 20 modified.`
     private func summary(_ function: FlowPathDelta) -> String {
         let counts = [
             function.pathCounts.old.map { "\(Self.count($0)) old" },
             function.pathCounts.new.map { "\(Self.count($0)) new" }
         ].compactMap(\.self)
+        let totals = function.changeCounts
         let changed = FlowPathChangeKind.allCases.compactMap { kind -> String? in
-            let count = function.count(of: kind)
+            let count = totals.count(of: kind)
             return count == 0 ? nil : "\(count) \(kind.rawValue)"
         }
-        let changes = "Changed: " + (changed.isEmpty ? "none" : changed.joined(separator: ", ")) + "."
+        let shown = totals.total > function.paths.count ? ", \(function.paths.count) of \(totals.total) shown" : ""
+        let changes = "Changed\(shown): " + (changed.isEmpty ? "none" : changed.joined(separator: ", ")) + "."
         return counts.isEmpty ? changes : "Paths: \(counts.joined(separator: ", ")). \(changes)"
     }
 
@@ -166,11 +172,12 @@ public struct PathDeltaRenderer: Sendable {
         return [statement, leaving].compactMap(\.self).joined(separator: " → ")
     }
 
+    /// A switch case as a code span, another label on one line and cut like a statement, or else the edge kind.
     private func branch(_ branch: FlowPathBranch, markdown: Bool) -> String {
         if branch.kind == .switchCase, let label = branch.label {
             return code(label)
         }
-        let text = branch.label ?? Self.branchName(branch.kind)
+        let text = branch.label.map(Self.shortened) ?? Self.branchName(branch.kind)
         return markdown ? escaped(text) : text
     }
 
@@ -193,10 +200,14 @@ public struct PathDeltaRenderer: Sendable {
 
     // MARK: Text
 
-    /// A code span of the label on one line, with runs of whitespace as one space, cut to `labelLimit` columns.
+    /// A code span of a statement label, shortened.
     private func code(_ label: String?) -> String {
-        let compact = (label ?? "").split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        return FlowWalkthrough.code(DisplayWidth.truncate(compact, toWidth: Self.labelLimit))
+        FlowWalkthrough.code(Self.shortened(label ?? ""))
+    }
+
+    /// The label on one line, with runs of whitespace as one space, cut to `labelLimit` columns.
+    private static func shortened(_ label: String) -> String {
+        DisplayWidth.truncate(label.split(whereSeparator: \.isWhitespace).joined(separator: " "), toWidth: labelLimit)
     }
 
     private static let markdownPunctuation: Set<Character> = ["\\", "`", "*", "_", "[", "]", "<", ">", "~", "|", "&"]

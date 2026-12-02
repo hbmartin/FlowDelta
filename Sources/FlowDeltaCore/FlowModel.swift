@@ -13,7 +13,8 @@ public enum FlowNodeKind: String, Codable, CaseIterable, Sendable {
 
 /// Why a builder made a node that stands for no statement of its own, such as the join after a loop.
 public struct FlowNodeSynthesis: Codable, Hashable, Sendable {
-    /// The builder's name for the node's job, such as `loop-exit` or `catch-dispatch` (see `FlowNodeSynthesis+Roles.swift`).
+    /// The builder's name for the node's job, such as `loop-exit` or `catch-dispatch` (see
+    /// `FlowNodeSynthesis+Roles.swift`).
     public let role: String
     /// The statement the node was made for.
     public let ownerSyntaxID: StableID

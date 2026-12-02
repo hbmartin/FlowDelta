@@ -35,7 +35,7 @@ public final class FlowGraphView: NSView {
     private var currentLayout: GraphLayoutResult?
     /// A node to reveal once the view has a visible size.
     private var pendingRevealID: String?
-    private var nodeStates: [StableID: DeltaState] = [:]
+    private var nodeDecorations: [StableID: FlowNodeDecoration] = [:]
     private var edgeStates: [StableID: DeltaState] = [:]
     private var selectedNode: StableID?
     private var emphasizedNodes: Set<StableID>?
@@ -79,7 +79,26 @@ public final class FlowGraphView: NSView {
         animated: Bool = false,
         duration: TimeInterval = 0.6
     ) {
-        self.nodeStates = nodeStates
+        display(
+            graph: graph,
+            layout: layout,
+            decorations: nodeStates.mapValues { FlowNodeDecoration(state: $0) },
+            edgeStates: edgeStates,
+            animated: animated,
+            duration: duration
+        )
+    }
+
+    /// Draws `graph` at `layout`, each node with its decoration. A node without one is drawn by its kind.
+    public func display(
+        graph: ControlFlowGraph,
+        layout: GraphLayoutResult,
+        decorations: [StableID: FlowNodeDecoration],
+        edgeStates: [StableID: DeltaState] = [:],
+        animated: Bool = false,
+        duration: TimeInterval = 0.6
+    ) {
+        nodeDecorations = decorations
         self.edgeStates = edgeStates
         let previousLayout = currentLayout
         let previousEdges = edgeContainer
@@ -100,7 +119,7 @@ public final class FlowGraphView: NSView {
         for node in graph.nodes {
             pendingRemoval.removeValue(forKey: node.id)
             let nodeView = nodeViews[node.id] ?? makeNodeView(node)
-            update(nodeView, for: node, state: nodeStates[node.id])
+            update(nodeView, for: node, decoration: nodeDecorations[node.id])
             if nodeView.superview == nil {
                 addSubview(nodeView)
             }
@@ -236,11 +255,12 @@ public final class FlowGraphView: NSView {
             guard let self, activeNodeIDs.contains(id) else { return nil }
             return menuForNode(withStableID: id.rawValue)
         }
-        update(nodeView, for: node, state: nodeStates[node.id])
+        update(nodeView, for: node, decoration: nodeDecorations[node.id])
         return nodeView
     }
 
-    private func update(_ nodeView: FlowNodeView, for node: FlowNode, state: DeltaState?) {
+    private func update(_ nodeView: FlowNodeView, for node: FlowNode, decoration: FlowNodeDecoration?) {
+        let state = decoration?.state
         let fill = switch state {
         case .added:
             NSColor(calibratedRed: 0.79, green: 0.91, blue: 0.75, alpha: 1)

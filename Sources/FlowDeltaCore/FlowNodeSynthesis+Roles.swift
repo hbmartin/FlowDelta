@@ -11,7 +11,9 @@
 ///
 /// **Uniqueness.** Within one graph, the role and owner identify a node, except ``deferCopy``: a `defer` body or a
 /// `finally` clause is copied onto each way out of its scope, so its copies share their role and owner and differ by
-/// the node that leads into them (the source of their single incoming `.deferredFlow` edge).
+/// their single incoming `.deferredFlow` edge: its source and its label, which names the way out (`normal-exit`,
+/// `return`, `throwing-expression`, `if-scope`, …). The source alone is not enough: after a final `try` statement,
+/// the copy its throw runs and the copy the function's normal end runs both follow that statement.
 public extension FlowNodeSynthesis {
     /// The join after a loop. The loop's exit edge and its `break`s lead here; its owner is the loop statement.
     /// Labeled `after for`, `after while` or `after repeat` in Swift and `after loop` elsewhere.
@@ -22,6 +24,9 @@ public extension FlowNodeSynthesis {
     /// The join after a `switch`, `match` or `select` statement, which its cases leave to. Its owner is the statement.
     /// Labeled `after switch`.
     static let switchJoin = "switch-join"
+    /// The node a Swift `do` statement starts at, before its body runs, so the statement has a node of its own to
+    /// enter its region through. Its owner is the `do` statement. Labeled `do`.
+    static let doEntry = "do-entry"
     /// The join after a Swift `do` statement, which its body and its `catch` clauses complete to. Its owner is the
     /// `do` statement. Labeled `after do`.
     static let doJoin = "do-join"
@@ -46,8 +51,8 @@ public extension FlowNodeSynthesis {
 
     /// Every role a builder gives, in the order above.
     static let roles: [String] = [
-        loopExit, loopBody, switchJoin, doJoin, tryEntry, tryJoin, catchDispatch, exceptionGroupGate, finallyEntry,
-        deferCopy
+        loopExit, loopBody, switchJoin, doEntry, doJoin, tryEntry, tryJoin, catchDispatch, exceptionGroupGate,
+        finallyEntry, deferCopy
     ]
 
     /// Whether the node runs its owner's code, so that data flow reads it and its `syntaxIDs` are its owner's.

@@ -142,6 +142,23 @@ final class BuilderSynthesisTests: XCTestCase {
         }
     }
 
+    func testDeferCopiesDifferByTheirIncomingEdge() throws {
+        let built = try BuiltGraph(path: "run.swift", language: .swift, text: """
+        func run() throws {
+            defer { log() }
+            try work()
+        }
+        """)
+        built.assertSynthesisContract()
+        let copies = built.graph.nodes.filter { $0.synthesis?.role == FlowNodeSynthesis.deferCopy }
+        let incoming = copies.compactMap { copy in
+            built.graph.edges.first { $0.target == copy.id && $0.kind == .deferredFlow }
+        }
+        XCTAssertEqual(incoming.count, copies.count)
+        XCTAssertGreaterThan(incoming.count, Set(incoming.map(\.source)).count, "Two copies follow `try work()`")
+        XCTAssertEqual(Set(incoming.map { "\($0.source.rawValue) \($0.label ?? "")" }).count, incoming.count)
+    }
+
     func testRoleVocabularyIsDistinct() {
         XCTAssertEqual(Set(FlowNodeSynthesis.roles).count, FlowNodeSynthesis.roles.count)
         XCTAssertEqual(
@@ -228,6 +245,17 @@ struct BuiltGraph {
         }
         for id in [graph.entryID, graph.exitID, graph.errorExitID] {
             XCTAssertNil(graph.node(id: id)?.synthesis, file: file, line: line)
+        }
+        // Role and owner name one node; copies of deferred code also need their incoming edge's source and label.
+        var keys: Set<String> = []
+        for node in graph.nodes {
+            guard let synthesis = node.synthesis else { continue }
+            var key = "\(synthesis.role) \(synthesis.ownerSyntaxID.rawValue)"
+            if synthesis.executesOwner {
+                let edge = graph.edges.first { $0.target == node.id && $0.kind == .deferredFlow }
+                key += " \(edge?.source.rawValue ?? "?") \(edge?.label ?? "?")"
+            }
+            XCTAssertTrue(keys.insert(key).inserted, "\(node.label) shares \(key)", file: file, line: line)
         }
     }
 }

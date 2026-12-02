@@ -175,9 +175,10 @@ extension NodePairing {
         return solved.map { SyntaxProjection.Link(old: rows[$0.row], new: columns[$0.column]) }
     }
 
-    /// Pairs the unpaired nodes of two linked classes: nodes with equal IDs first, then copies whose predecessors
-    /// paired with each other, such as the copies of a `defer` body made for exits that paired, then the rest in
-    /// source order.
+    /// Pairs the unpaired nodes of two linked classes: nodes with equal IDs first, then nodes entered from nodes
+    /// that paired with each other along edges of the same kind and label, then the rest in source order. The
+    /// copies of a `defer` body follow the exits they were made for that way: two copies after one `try` statement,
+    /// one for its throw and one for the normal end, differ only by their `.deferredFlow` edge's label.
     private mutating func pairMembers(old oldMembers: [Int], new newMembers: [Int], confidence: MatchConfidence) {
         let newByID = Dictionary(newMembers.map { (new.nodes[$0].id, $0) }) { first, _ in first }
         for oldIndex in oldMembers {
@@ -185,17 +186,18 @@ extension NodePairing {
                 install(old: oldIndex, new: match, confidence: confidence)
             }
         }
-        var membersByPredecessor: [Int: [Int]] = [:]
+        var membersByIncoming: [Incoming: [Int]] = [:]
         for newIndex in newMembers where !isTaken(new: newIndex) {
-            for predecessor in newPredecessors[newIndex] {
-                membersByPredecessor[predecessor, default: []].append(newIndex)
+            for incoming in newIncoming[newIndex] {
+                membersByIncoming[incoming, default: []].append(newIndex)
             }
         }
         var shared: [SyntaxProjection.Link: Int] = [:]
         for oldIndex in oldMembers where !isTaken(old: oldIndex) {
-            for predecessor in oldPredecessors[oldIndex] {
-                guard let partner = newByOld[predecessor] else { continue }
-                for newIndex in membersByPredecessor[partner] ?? [] {
+            for incoming in oldIncoming[oldIndex] {
+                guard let partner = newByOld[incoming.source] else { continue }
+                let counterpart = Incoming(source: partner, kind: incoming.kind, label: incoming.label)
+                for newIndex in membersByIncoming[counterpart] ?? [] {
                     shared[SyntaxProjection.Link(old: oldIndex, new: newIndex), default: 0] += 1
                 }
             }

@@ -4,9 +4,7 @@
   "path": "app/limits.py",
   "summary": "Drops redundant parentheses around two if conditions: optional syntax that hide-cosmetic shows as no change, and no condition change is classified.",
   "source": "synthetic",
-  "pending": [
-    "A8"
-  ],
+  "pending": [],
   "entities": [
     {
       "name": "clamp",

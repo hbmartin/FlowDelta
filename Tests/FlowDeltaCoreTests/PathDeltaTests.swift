@@ -121,7 +121,7 @@ final class PathDeltaTests: XCTestCase {
 
     func testMergedStepsKeepTheNewOrderAndPlaceOneSidedSteps() {
         func merged(_ old: [Int], _ new: [Int]) -> [String] {
-            FlowPathMatcher.merged(old: old, new: new, keyCount: 10).map { entry in
+            FlowPathMatcher.merged(old: old, new: new).map { entry in
                 switch (entry.old, entry.new) {
                 case let (old?, new?): "\(old)=\(new)"
                 case let (old?, nil): "old \(old)"
@@ -135,16 +135,100 @@ final class PathDeltaTests: XCTestCase {
         XCTAssertEqual(merged([0, 5, 2], [0, 6, 2]), ["0=0", "old 1", "new 1", "2=2"])
         XCTAssertEqual(merged([0, 1, 2], [0, 2, 1]), ["0=0", "2=1", "1=2"], "A moved step takes the new order")
         XCTAssertEqual(merged([0, 3], [0, 4, 5]), ["0=0", "old 1", "new 1", "new 2"])
+        XCTAssertEqual(merged([], [7, 1_000_000]), ["new 0", "new 1"], "Keys need not be small")
+        XCTAssertEqual(merged([2_000_000], []), ["old 0"])
     }
 
-    func testTerminalsEndAlikeRegardlessOfTheHeaderLabel() {
+    func testTerminalsEndAlikeByKindAndHeader() {
         let before = FlowPathTerminal(kind: .loopBack, headerID: Fixture.deltaID("h"), headerLabel: "for x in xs")
         let renamed = FlowPathTerminal(kind: .loopBack, headerID: Fixture.deltaID("h"), headerLabel: "for y in ys")
 
         XCTAssertTrue(before.endsLike(renamed))
         XCTAssertFalse(before.endsLike(FlowPathTerminal(kind: .exit)))
-        XCTAssertFalse(FlowPathTerminal(kind: .exit, lastStatementID: Fixture.deltaID("a"))
-            .endsLike(FlowPathTerminal(kind: .exit, lastStatementID: Fixture.deltaID("b"))))
+        XCTAssertFalse(before.endsLike(FlowPathTerminal(kind: .loopBack, headerID: Fixture.deltaID("g"))))
+        XCTAssertTrue(
+            FlowPathTerminal(kind: .exit, lastStatementID: Fixture.deltaID("a"))
+                .endsLike(FlowPathTerminal(kind: .exit, lastStatementID: Fixture.deltaID("b"))),
+            "The last statement does not decide how a path ends"
+        )
+    }
+
+    func testStatementAppendedAtTheEndOfABranchModifiesItsPath() throws {
+        let old = Fixture.Graph(
+            names: ["entry", "c", "f", "exit", "error"],
+            edges: [
+                Fixture.edge("entry", "c", .fallthrough),
+                Fixture.edge("c", "f", .conditionTrue, "true"),
+                Fixture.edge("c", "exit", .conditionFalse, "false"),
+                Fixture.edge("f", "exit", .fallthrough)
+            ],
+            labels: ["c": "if verbose", "f": "foo()"]
+        )
+        var new = old
+        new.names.insert("b", at: 3)
+        new.edges[3] = Fixture.edge("f", "b", .fallthrough)
+        new.edges.append(Fixture.edge("b", "exit", .fallthrough))
+        new.labels["b"] = "bar()"
+
+        let delta = FlowPathDelta(function: Fixture.function(old: old, new: new))
+
+        XCTAssertEqual(delta.paths.map(\.kind), [.modified], "Appending a statement is no retarget")
+        let change = try XCTUnwrap(delta.paths.first)
+        XCTAssertEqual(change.terminal.lastStatementID, Fixture.deltaID("b"))
+        XCTAssertNil(change.oldTerminal)
+    }
+
+    func testTryGainingABranchModifiesItsPaths() {
+        let old = Fixture.Graph(
+            names: ["entry", "t", "u", "exit", "error"],
+            edges: [
+                Fixture.edge("entry", "t", .fallthrough),
+                Fixture.edge("t", "u", .fallthrough),
+                Fixture.edge("t", "error", .throwFlow, "throws"),
+                Fixture.edge("u", "exit", .fallthrough)
+            ],
+            labels: ["t": "try foo()", "u": "done()"]
+        )
+        let new = Fixture.Graph(
+            names: ["entry", "t", "a", "u", "exit", "error"],
+            edges: [
+                Fixture.edge("entry", "t", .fallthrough),
+                Fixture.edge("t", "a", .conditionTrue, "true"),
+                Fixture.edge("t", "u", .conditionFalse, "false"),
+                Fixture.edge("t", "error", .throwFlow, "throws"),
+                Fixture.edge("a", "u", .fallthrough),
+                Fixture.edge("u", "exit", .fallthrough)
+            ],
+            labels: ["t": "if try foo()", "a": "log()", "u": "done()"]
+        )
+
+        let delta = FlowPathDelta(function: Fixture.function(old: old, new: new, modified: ["t"]))
+
+        // The old path past `try foo()` becomes one of the new branches; the other branch is new.
+        XCTAssertEqual(delta.paths.map(\.kind), [.added, .modified, .modified])
+        XCTAssertEqual(delta.changes(.modified).map(\.signature.described), [["t:true"], ["t:throws"]])
+        XCTAssertEqual(delta.changes(.modified).first?.oldSignature?.described, [])
+    }
+
+    func testParallelBranchesOfOneKindAreToldApart() throws {
+        func graph(_ handlers: [String]) -> Fixture.Graph {
+            Fixture.Graph(
+                names: ["entry", "d"] + handlers + ["exit", "error"],
+                edges: [Fixture.edge("entry", "d", .fallthrough)]
+                    + handlers.map { Fixture.edge("d", $0, .catchFlow) }
+                    + handlers.map { Fixture.edge($0, "exit", .fallthrough) }
+            )
+        }
+        let function = Fixture.function(old: graph(["h1", "h2"]), new: graph(["k1", "k2"]))
+        let lookup = FlowPathDeltaLookup(function)
+        let paths = try FlowPathGraph(XCTUnwrap(function.newGraph), side: .new, lookup: lookup)
+        let dispatch = try XCTUnwrap(paths.index.position(of: Fixture.graphID("new", "d")))
+        let keys = paths.index.outgoingEdges[dispatch].map { paths.branchKeys[$0] }
+        XCTAssertEqual(Set(keys).count, 2, "Two catch edges without labels still differ: \(keys)")
+
+        let delta = FlowPathDelta(function: function)
+
+        XCTAssertEqual(delta.paths.map(\.kind), [.added, .added, .removed, .removed], "Handlers were replaced")
     }
 
     func testLoopBodyChangeModifiesThePathsThroughTheBody() {

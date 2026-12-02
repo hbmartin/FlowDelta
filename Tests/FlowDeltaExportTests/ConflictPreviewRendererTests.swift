@@ -171,7 +171,56 @@ final class ConflictPreviewRendererTests: XCTestCase {
         XCTAssertTrue(text.contains("left:  modified at Sources/\\u{1B}[31mEvil.swift  print(`x`)\\u{7}"), text)
 
         let markdown = ConflictPreviewRenderer().markdown(preview)
-        XCTAssertTrue(markdown.contains("``print(`x`)\u{07}``"), markdown)
+        XCTAssertFalse(markdown.unicodeScalars.contains { $0.value == 0x1B || $0.value == 0x07 }, markdown)
+        XCTAssertTrue(markdown.contains("``print(`x`)\\u{7}``"), markdown)
+        XCTAssertTrue(markdown.contains("### `Sources/\\u{1B}[31mEvil.swift`"), markdown)
+        XCTAssertTrue(markdown.contains("Base `base\\u{1B}`"), markdown)
+    }
+
+    func testFindingsOutsideFunctionsComeLastInTheirFile() throws {
+        let outside = FlowConflictFinding(
+            id: StableID(rawValue: "f1"),
+            kind: .textualOverlap,
+            confidence: .medium,
+            path: Self.cart,
+            left: location(Self.cart, line: 40, "rate"),
+            right: location(Self.cart, line: 40, "rate"),
+            prompt: "Both branches edit line 41 of `Sources/Cart.swift`. Check how the edits combine."
+        )
+        let inside = FlowConflictFinding(
+            id: StableID(rawValue: "f2"),
+            kind: .textualOverlap,
+            confidence: .low,
+            path: Self.cart,
+            functionName: "Cart.shippingTotal(items:)",
+            left: location(Self.cart, line: 5, "total += price", .added),
+            right: location(Self.cart, line: 5, "total += price"),
+            prompt: "Both branches edit line 6 of `Sources/Cart.swift`. Check how the edits combine."
+        )
+        let preview = FlowConflictPreview(
+            base: RevisionIdentity("b"),
+            left: RevisionIdentity("l"),
+            right: RevisionIdentity("r"),
+            findings: [outside, inside]
+        )
+        XCTAssertEqual(
+            preview.findings.map(\.id),
+            [outside.id, inside.id],
+            "The outside finding ranks first by its confidence."
+        )
+
+        let text = ConflictPreviewRenderer().text(preview)
+        XCTAssertLessThan(
+            try XCTUnwrap(text.range(of: "  Cart.shippingTotal(items:)")).lowerBound,
+            try XCTUnwrap(text.range(of: "  (outside functions)")).lowerBound,
+            text
+        )
+        let markdown = ConflictPreviewRenderer().markdown(preview)
+        XCTAssertLessThan(
+            try XCTUnwrap(markdown.range(of: "#### `Cart.shippingTotal(items:)`")).lowerBound,
+            try XCTUnwrap(markdown.range(of: "#### Outside functions")).lowerBound,
+            markdown
+        )
     }
 
     func testLongLabelsAreCutInText() {

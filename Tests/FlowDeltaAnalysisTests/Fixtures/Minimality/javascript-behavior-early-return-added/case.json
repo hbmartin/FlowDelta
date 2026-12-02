@@ -4,9 +4,7 @@
   "path": "src/settle.js",
   "summary": "Adds a return under an unchanged if: the statements after the if now run only when it is false, so they are affected by control; the if body's existing call is not.",
   "source": "synthetic",
-  "pending": [
-    "A8"
-  ],
+  "pending": [],
   "entities": [
     {
       "name": "settle",

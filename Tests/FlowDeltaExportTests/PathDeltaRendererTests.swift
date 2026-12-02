@@ -282,4 +282,77 @@ final class PathDeltaRendererTests: XCTestCase {
         XCTAssertTrue(markdown.contains("- **Modified:** ``print(\""), markdown)
         XCTAssertFalse(markdown.contains("\n    .flush()"), "Labels stay on one line")
     }
+
+    func testRevisionsNamesAndPathsAreWholeWhileBranchLabelsAreShortened() throws {
+        let base = String(repeating: "0a1b2c3d", count: 5)
+        let target = String(repeating: "4e5f6a7b", count: 5)
+        let path = "Sources/Checkout/Shipping/Estimates/International/CustomsDutyEstimator.swift"
+        let name = "estimateCustomsDuty(for:destination:declaredValue:currency:)"
+        let handler = "catch let error as\n    ShippingError where error.isRecoverable && "
+            + String(repeating: "y", count: 40)
+        let function = FlowPathDelta(
+            id: StableID(rawValue: "function.estimate"),
+            displayName: name,
+            path: path,
+            paths: [Self.change(
+                .added,
+                decisions: [Self.decision("d", .catchFlow, handler)],
+                steps: [
+                    Self.step("entry", "Entry"),
+                    Self.step("d", "try estimate()", .modified),
+                    Self.step("h", "recover()", .added, .new)
+                ],
+                terminal: FlowPathTerminal(kind: .exit, lastStatementID: Self.id("h"))
+            )],
+            pathCounts: FlowPathCounts(old: 1, new: 2)
+        )
+        let report = FlowPathDeltaReport(
+            base: RevisionIdentity(base),
+            target: RevisionIdentity(target),
+            functions: [function]
+        )
+
+        let markdown = PathDeltaRenderer().markdown(report)
+        XCTAssertTrue(markdown.contains("Revisions `\(base)..\(target)`. "), markdown)
+        XCTAssertTrue(markdown.contains("\n### `\(name)` in `\(path)`\n"), markdown)
+
+        let text = PathDeltaRenderer().text(report)
+        let line = try XCTUnwrap(text.split(separator: "\n").first { $0.hasPrefix("  + ") })
+        let shortened = "catch let error as ShippingError where error.isRecoverable"
+        XCTAssertTrue(line.hasPrefix("  + `try estimate()` \(shortened)"), String(line))
+        XCTAssertTrue(line.hasSuffix("… → `recover()`"), String(line))
+        XCTAssertFalse(line.contains("yyy"), String(line))
+        let item = try XCTUnwrap(markdown.split(separator: "\n").first { $0.hasPrefix("- **Added:**") })
+        XCTAssertTrue(item.hasPrefix("- **Added:** `try estimate()` \(shortened)"), String(item))
+        XCTAssertFalse(item.contains("yyy"), String(item))
+    }
+
+    func testSummaryCountsChangesTheLimitLeftOut() {
+        let listed = (0 ..< 2).map { index in
+            Self.change(
+                .added,
+                decisions: [Self.decision("s", .switchCase, "case \(index)")],
+                steps: [Self.step("entry", "Entry"), Self.step("s", "switch value", .modified)],
+                terminal: FlowPathTerminal(kind: .exit, lastStatementID: Self.id("s"))
+            )
+        }
+        let function = FlowPathDelta(
+            id: StableID(rawValue: "function.route"),
+            displayName: "route()",
+            path: "Route.swift",
+            paths: listed,
+            pathCounts: FlowPathCounts(old: 120, new: 200),
+            changeCounts: FlowPathChangeCounts(added: 100, removed: 0, retargeted: 0, modified: 20),
+            truncated: true
+        )
+        let report = FlowPathDeltaReport(
+            base: RevisionIdentity("a"),
+            target: RevisionIdentity("b"),
+            functions: [function]
+        )
+
+        let summary = "Paths: 120 old, 200 new. Changed, 2 of 120 shown: 100 added, 20 modified."
+        XCTAssertTrue(PathDeltaRenderer().text(report).contains("\n  \(summary)\n"))
+        XCTAssertTrue(PathDeltaRenderer().markdown(report).contains("\n\(summary)\n"))
+    }
 }

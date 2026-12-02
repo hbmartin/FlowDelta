@@ -6,9 +6,10 @@ import FlowDeltaCore
 /// pattern binding or loop variable, not a possible write such as an `inout` argument or a closure's assignment) and
 /// `d` reaches `k` on some path without passing another definite definition of `s`. Because `k` definitely defines
 /// `s`, no use after `k` sees `d` through `k`; `k` may still read `d` first, as `total += 1` does. A node never kills
-/// itself, and only bindings of locals count: parameters, declared names (`let`, `var`, `const`, `:=`, pattern and
-/// catch bindings) and, in Python, every name the function assigns that a `global` or `nonlocal` statement does not
-/// claim. Kills are sorted by definition, killer and symbol, and at most ``limit(nodeCount:)`` are kept.
+/// itself, and only bindings of locals count: parameters, Go's named results, declared names (`let`, `var`,
+/// `const`, `:=`, pattern and catch bindings, and Swift's `var x: Int` without a value) and, in Python, every name the
+/// function assigns that a `global` or `nonlocal` statement does not claim. Kills are sorted by definition, killer and
+/// symbol, and at most ``limit(nodeCount:)`` are kept.
 struct KillRecorder {
     let scopes: BindingScopes
     /// The bindings that are locals of the function, when only some are.
@@ -16,9 +17,16 @@ struct KillRecorder {
     let everyBindingIsLocal: Bool
     private(set) var kills: Set<DataFlowKill> = []
 
-    init(scopes: BindingScopes, parameters: some Sequence<BindingKey>, language: SourceLanguage) {
+    /// `parameters` are the function's parameter bindings; `results` are its named results, which are locals of the
+    /// function's own scope.
+    init(
+        scopes: BindingScopes,
+        parameters: some Sequence<BindingKey>,
+        results: [String],
+        language: SourceLanguage
+    ) {
         self.scopes = scopes
-        locals = Set(parameters)
+        locals = Set(parameters).union(results.map { BindingKey(name: $0, scope: scopes.function) })
         everyBindingIsLocal = language == .python
     }
 

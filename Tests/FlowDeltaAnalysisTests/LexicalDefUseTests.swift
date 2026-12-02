@@ -180,7 +180,93 @@ final class LexicalDefUseTests: XCTestCase {
         XCTAssertFalse(edges.contains { $0.use.hasPrefix("register") })
     }
 
+    func testCStyleLoopInitializerRunsOnceAndUpdatesRunOnTheBackEdge() throws {
+        for language in [SourceLanguage.typescript, .javascript] {
+            let updated = try edges(path: "run.ts", language: language, text: """
+            function run(n, skip) {
+              for (let i = 0; i < n; i++) { if (skip) i += 2; }
+            }
+            """)
+            let header = "loop for (let i = 0; i < n; i++)"
+            XCTAssertTrue(updated.contains { $0.matches("i", "i += 2;", header) }, "The update reads the body's write")
+            XCTAssertTrue(updated.contains { $0.matches("i", header, "i += 2;") })
+
+            let text = """
+            function run(n, skip) {
+              for (let i = 0; i < n;) { if (skip) i += 2; }
+            }
+            """
+            let unupdated = try edges(path: "run.ts", language: language, text: text)
+            XCTAssertTrue(unupdated.contains { $0.matches("i", "i += 2;", "loop for (let i = 0; i < n;)") })
+            let kills = try XCTUnwrap(BuiltGraph(path: "run.ts", language: language, text: text).dataGraph?.kills)
+            XCTAssertEqual(kills.count, 1, "The initializer runs once, so only `i += 2` kills: \(kills)")
+        }
+    }
+
+    func testNestedDeclarationsReadWhatTheyCapture() throws {
+        let swift = try edges(path: "run.swift", language: .swift, text: """
+        func run(items: [Int]) -> Int {
+            var total = 0
+            func add(_ x: Int, by k: Int = 1) { total += x * k }
+            for item in items { add(item) }
+            return total
+        }
+        """)
+        XCTAssertTrue(swift.contains { $0.matches("total", "var total = 0", "func add") })
+        XCTAssertTrue(swift.contains { $0.matches("total", "func add", "return total") }, "`add` may assign total")
+        XCTAssertTrue(swift.contains { $0.matches("total", "var total = 0", "return total") })
+        XCTAssertFalse(swift.contains { ["x", "k"].contains($0.symbol) })
+
+        let script = try edges(path: "run.js", language: .javascript, text: """
+        function run(k, base) {
+          const C = class Named extends base { f = k; m() { return Named; } };
+          function helper() { return k + 1; }
+          class Local { m() { return k; } }
+          return [C, helper, Local];
+        }
+        """)
+        XCTAssertTrue(script.contains { $0.matches("k", "Entry", "const C = class") })
+        XCTAssertTrue(script.contains { $0.matches("base", "Entry", "const C = class") })
+        XCTAssertTrue(script.contains { $0.matches("k", "Entry", "function helper()") })
+        XCTAssertTrue(script.contains { $0.matches("k", "Entry", "class Local") })
+        XCTAssertFalse(script.contains { $0.symbol == "Named" }, "A class expression's name is its own")
+    }
+
+    func testLogicalAndShortCircuitAssignmentsMayNotWrite() throws {
+        let built = try BuiltGraph(path: "run.ts", language: .typescript, text: """
+        function run(a, c) {
+          let x = f();
+          x ??= g();
+          a && (x = 1);
+          use(x);
+          y = c ? (x = 3) : (x = 4);
+          use(x, 2);
+        }
+        """)
+        let edges = try edges(in: built)
+        for (definition, use) in [
+            ("let x = f();", "x ??= g();"),
+            ("let x = f();", "use(x);"),
+            ("x ??= g();", "use(x);"),
+            ("a && (x = 1);", "use(x);"),
+            ("y = c ?", "use(x, 2);")
+        ] {
+            XCTAssertTrue(edges.contains { $0.matches("x", definition, use) }, "\(definition) → \(use)")
+        }
+        XCTAssertFalse(edges.contains { $0.matches("x", "let x = f();", "use(x, 2);") }, "Both arms assign x")
+        let labels = Dictionary(uniqueKeysWithValues: built.graph.nodes.map { ($0.id, $0.label) })
+        let killers = try XCTUnwrap(built.dataGraph?.kills).map { labels[$0.killer] ?? "?" }
+        XCTAssertEqual(Set(killers), ["y = c ? (x = 3) : (x = 4);"])
+    }
+
     // MARK: Helpers
+
+    private func edges(in built: BuiltGraph) throws -> [Edge] {
+        let labels = Dictionary(uniqueKeysWithValues: built.graph.nodes.map { ($0.id, $0.label) })
+        return try XCTUnwrap(built.dataGraph).edges.map { edge in
+            Edge(symbol: edge.symbol, definition: labels[edge.definition] ?? "?", use: labels[edge.use] ?? "?")
+        }
+    }
 
     private struct Edge {
         let symbol: String

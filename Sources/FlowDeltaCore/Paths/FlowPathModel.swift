@@ -17,7 +17,7 @@ public enum FlowPathChangeKind: String, Codable, CaseIterable, Sendable {
     case added
     /// Only the old graph has the path.
     case removed
-    /// Both graphs take the same decisions, but the path ends differently.
+    /// Both graphs take the same decisions, but the path ends differently: another way out, or another loop header.
     case retargeted
     /// Both graphs have the path and it ends the same way, but a step on it changed.
     case modified
@@ -94,9 +94,10 @@ public struct FlowPathTerminal: Codable, Hashable, Sendable {
         self.lastStatementID = lastStatementID
     }
 
-    /// Whether `other` ends the same way: the same kind, header and last statement.
+    /// Whether `other` ends the same way: the same kind and loop header. The last statement does not count, so a
+    /// path that gains or loses a statement at its end still ends the same way.
     public func endsLike(_ other: FlowPathTerminal) -> Bool {
-        kind == other.kind && headerID == other.headerID && lastStatementID == other.lastStatementID
+        kind == other.kind && headerID == other.headerID
     }
 }
 
@@ -175,6 +176,46 @@ public struct FlowPathCounts: Codable, Hashable, Sendable {
     public init(old: Int?, new: Int?) {
         self.old = old
         self.new = new
+    }
+}
+
+/// How many path changes of each kind a function has, counted before `FlowPathOptions.maximumPathChanges` leaves any
+/// out.
+public struct FlowPathChangeCounts: Codable, Hashable, Sendable {
+    public let added: Int
+    public let removed: Int
+    public let retargeted: Int
+    public let modified: Int
+
+    public init(added: Int, removed: Int, retargeted: Int, modified: Int) {
+        self.added = added
+        self.removed = removed
+        self.retargeted = retargeted
+        self.modified = modified
+    }
+
+    /// The counts of `kinds`, one per path change.
+    public init(_ kinds: some Sequence<FlowPathChangeKind>) {
+        let kinds = Array(kinds)
+        self.init(
+            added: kinds.count { $0 == .added },
+            removed: kinds.count { $0 == .removed },
+            retargeted: kinds.count { $0 == .retargeted },
+            modified: kinds.count { $0 == .modified }
+        )
+    }
+
+    public var total: Int {
+        added + removed + retargeted + modified
+    }
+
+    public func count(of kind: FlowPathChangeKind) -> Int {
+        switch kind {
+        case .added: added
+        case .removed: removed
+        case .retargeted: retargeted
+        case .modified: modified
+        }
     }
 }
 

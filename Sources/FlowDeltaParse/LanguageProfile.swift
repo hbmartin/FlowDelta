@@ -17,7 +17,16 @@ public struct LanguageProfile: Hashable, Sendable {
     public let callKinds: Set<String>
     public let identifierKinds: Set<String>
 
+    /// The profile of `language`, built once per language and shared.
     public static func profile(for language: SourceLanguage) -> LanguageProfile {
+        profiles[language] ?? makeProfile(for: language)
+    }
+
+    private static let profiles: [SourceLanguage: LanguageProfile] = Dictionary(
+        uniqueKeysWithValues: SourceLanguage.allCases.map { ($0, makeProfile(for: $0)) }
+    )
+
+    private static func makeProfile(for language: SourceLanguage) -> LanguageProfile {
         switch language {
         case .swift:
             LanguageProfile(

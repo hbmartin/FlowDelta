@@ -11,37 +11,45 @@ extension LexicalWalker {
         "arrow_function", "function_expression", "function", "generator_function", "method_definition"
     ]
 
-    /// Nested declarations bind their name; their bodies run later.
-    private static let scriptDeclarationKinds: Set<String> = [
-        "function_declaration", "generator_function_declaration", "class_declaration", "abstract_class_declaration"
+    /// Nested function declarations bind their name and, like closures, read what their bodies capture.
+    private static let scriptFunctionDeclarationKinds: Set<String> = [
+        "function_declaration", "generator_function_declaration"
     ]
 
-    /// Syntax that holds no variable: member and property names, labels, literals and types.
+    /// A class declaration or expression (the named `class` node; the anonymous one is its keyword).
+    private static let scriptClassKinds: Set<String> = ["class", "class_declaration", "abstract_class_declaration"]
+
+    /// Syntax that holds no variable: member and property names, labels, literals, keywords and types.
     private static let scriptNameKinds: Set<String> = [
         "property_identifier", "private_property_identifier", "statement_identifier", "comment", "string", "number",
         "regex", "this", "super", "class", "enum_declaration", "break_statement", "continue_statement"
     ]
 
+    /// Operators whose right side runs only sometimes, so its writes may not happen.
+    private static let shortCircuitOperators: Set<String> = ["&&", "||", "??", "&&=", "||=", "??="]
+
     mutating func walkScript(_ node: SyntaxNode) {
         let kind = node.kind
         if kind == "identifier" || kind == "shorthand_property_identifier" {
             use(node.text)
+        } else if node.isNamed, Self.scriptClassKinds.contains(kind) {
+            walkScriptClass(node)
         } else if Self.scriptNameKinds.contains(kind) || Self.isTypeSyntax(node) {
             return
         } else if Self.scriptConstructKinds.contains(kind) {
             walkConstruct(node)
-        } else if Self.scriptClosureKinds.contains(kind) {
-            walkScriptClosure(node)
-        } else if Self.scriptDeclarationKinds.contains(kind) {
-            if let name = node.firstChild(fieldName: "name"), name.kind == "identifier" {
+        } else if Self.scriptClosureKinds.contains(kind) || Self.scriptFunctionDeclarationKinds.contains(kind) {
+            if Self.scriptFunctionDeclarationKinds.contains(kind), let name = node.firstChild(fieldName: "name") {
                 define(name.text, declaring: true)
             }
+            walkScriptClosure(node)
         } else {
             walkScriptExpression(node)
         }
     }
 
     private mutating func walkScriptExpression(_ node: SyntaxNode) {
+        let operatorText = node.firstChild(fieldName: "operator")?.text ?? ""
         switch node.kind {
         case "member_expression":
             node.children.filter { $0.fieldName == "object" }.forEach { walkScript($0) }
@@ -55,9 +63,29 @@ extension LexicalWalker {
         case "assignment_expression":
             node.children.filter { $0.fieldName == "right" }.forEach { walkScript($0) }
             node.children.filter { $0.fieldName == "left" }.forEach { bindScript($0, declaring: false) }
+        case "augmented_assignment_expression" where Self.shortCircuitOperators.contains(operatorText):
+            // `x ??= y` reads `x`, then only sometimes evaluates `y` and assigns `x`.
+            let left = node.children.filter { $0.fieldName == "left" }
+            let right = node.children.filter { $0.fieldName == "right" }
+            left.forEach { walkScript($0) }
+            walkAlternatives([{ walker in
+                right.forEach { walker.walkScript($0) }
+                left.forEach { walker.readAndWrite($0) }
+            }], exhaustive: false)
         case "augmented_assignment_expression":
             node.children.filter { $0.fieldName == "right" }.forEach { walkScript($0) }
             node.children.filter { $0.fieldName == "left" }.forEach { readAndWrite($0) }
+        case "binary_expression" where Self.shortCircuitOperators.contains(operatorText):
+            node.children.filter { $0.fieldName == "left" }.forEach { walkScript($0) }
+            let right = node.children.filter { $0.fieldName == "right" }
+            walkAlternatives([{ walker in right.forEach { walker.walkScript($0) } }], exhaustive: false)
+        case "ternary_expression":
+            node.children.filter { $0.fieldName == "condition" }.forEach { walkScript($0) }
+            let arms = ["consequence", "alternative"].map { field in
+                let arm = node.children.filter { $0.fieldName == field }
+                return { (walker: inout LexicalWalker) in arm.forEach { walker.walkScript($0) } }
+            }
+            walkAlternatives(arms, exhaustive: true)
         case "update_expression":
             node.children.filter { $0.fieldName == "argument" }.forEach { readAndWrite($0) }
         default:
@@ -125,6 +153,27 @@ extension LexicalWalker {
         default:
             walkScript(target)
         }
+    }
+
+    /// A class evaluates its decorators and `extends` clause where it is declared, and, like a closure, reads what
+    /// its members capture. A declaration binds its name in the function; a class expression's name is its own.
+    private mutating func walkScriptClass(_ node: SyntaxNode) {
+        let name = node.firstChild(fieldName: "name")?.text
+        if let name, node.kind != "class" {
+            define(name, declaring: true)
+        }
+        var inner = LexicalWalker(language: language)
+        if let name {
+            inner.define(name, declaring: true)
+        }
+        for child in node.children {
+            if child.fieldName == "body" {
+                inner.walkScript(child)
+            } else if child.kind == "class_heritage" || child.kind == "decorator" {
+                walkScript(child)
+            }
+        }
+        capture(inner)
     }
 
     private mutating func walkScriptClosure(_ node: SyntaxNode) {
