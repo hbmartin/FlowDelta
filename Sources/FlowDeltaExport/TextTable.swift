@@ -64,8 +64,11 @@ public struct TextTable: Hashable, Sendable {
         widths(header: escapedHeader, rows: escapedSections.flatMap(\.rows))
     }
 
-    /// `text` with each control character (C0, DEL and C1) and line or paragraph separator written as a Swift-style
-    /// escape such as `\u{1B}`. Text without them is returned unchanged.
+    /// `text` with each control character (C0, DEL and C1), line or paragraph separator, and bidirectional
+    /// formatting control written as a Swift-style escape such as `\u{1B}`. The bidirectional controls (the
+    /// embeddings, overrides and isolates U+202A–U+202E and U+2066–U+2069, and the marks U+200E, U+200F and U+061C)
+    /// could otherwise make a terminal show text in another order than it has. Text without them is returned
+    /// unchanged.
     package static func escapingControlCharacters(_ text: String) -> String {
         guard text.unicodeScalars.contains(where: isEscaped) else { return text }
         var escaped = ""
@@ -82,6 +85,14 @@ public struct TextTable: Hashable, Sendable {
     private static func isEscaped(_ scalar: Unicode.Scalar) -> Bool {
         switch scalar.properties.generalCategory {
         case .control, .lineSeparator, .paragraphSeparator: true
+        case .format: isBidirectionalControl(scalar.value)
+        default: false
+        }
+    }
+
+    private static func isBidirectionalControl(_ value: UInt32) -> Bool {
+        switch value {
+        case 0x061C, 0x200E, 0x200F, 0x202A ... 0x202E, 0x2066 ... 0x2069: true
         default: false
         }
     }
