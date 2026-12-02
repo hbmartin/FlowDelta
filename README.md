@@ -74,7 +74,7 @@ A bar over the graph pane holds the overlay controls and Fit:
 
 Graphs zoom from 25% to 200% with a trackpad pinch or, while focus is inside the review, ⌘+ (or ⌘=), ⌘− and ⌘0 (actual size). Hosts can call `zoomIn()`, `zoomOut()`, `zoomToActualSize()` and `zoomToFit()`, and read `graphMagnification`. The graph panes keep their scrollers up unless the system shows overlay scroll bars.
 
-The review view draws Snow Leopard chrome in fixed light colors, so it adopts the Aqua appearance even inside a Dark Mode window. A host that sets `appearance` itself replaces this. The function header and the graph bar draw in system colors and follow that appearance.
+The review view adopts the Aqua appearance by default, even inside a Dark Mode window. A host can allow Dark Aqua by setting `appearance` itself, to Dark Aqua or to `nil` to follow its window: the Snow Leopard chrome, graph nodes, legend and source pane all have light and dark colors, and the function header and the graph bar draw in system colors.
 
 Node context menus offer Show Source, Forward or Backward Slice from Here and Clear Slice (delta presentation only), Copy Label and Copy Location, and Review Function for call nodes. An armed slice pauses during a walkthrough and resumes when the review shows its original function in Delta after Done. Done leaves the last function visible. Choosing Forward or Backward Slice from Here ends the walkthrough and draws the requested slice immediately. In the focused graph, the arrow keys, Home and End move between nodes, and Return shows the selected node's source. When Slice controls are available, Space toggles the slice and Escape clears it. Tab moves from the triage list to the graph and then the source.
 

@@ -4,9 +4,9 @@ import FlowDeltaCore
 /// Builds the review view's header, triage sidebar, graph panes and source pane.
 extension FlowDeltaReviewView {
     func configureView() {
-        // The Snow Leopard chrome (gradients, pastel nodes, the source header) is drawn in fixed light
-        // colors, so its system text colors must resolve for Aqua even inside a Dark Mode window. A host
-        // that supplies its own appearance replaces this.
+        // The review adopts Aqua by default, even inside a Dark Mode window. Its chrome, nodes, legend and
+        // source pane draw in the light or dark colors of their effective appearance, so a host can allow
+        // Dark Aqua by setting its own appearance (or nil, to follow its window).
         appearance = NSAppearance(named: .aqua)
         wantsLayer = true
         updateBackgroundColor()
