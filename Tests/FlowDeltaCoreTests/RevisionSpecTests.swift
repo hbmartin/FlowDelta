@@ -67,12 +67,18 @@ final class RevisionSpecTests: XCTestCase {
         let data = try JSONEncoder().encode(spec)
         XCTAssertEqual(try JSONDecoder().decode(RevisionSpec.self, from: data), spec)
 
-        let invalid = Data(#"{"base":{"workingTree":{}},"target":{"index":{}}}"#.utf8)
-        XCTAssertThrowsError(try JSONDecoder().decode(RevisionSpec.self, from: invalid)) { error in
-            XCTAssertEqual(
-                error as? RevisionSpecError,
-                .unsupportedComparison(base: .workingTree, target: .index)
-            )
+        let invalid = [
+            #"{"base":{"workingTree":{}},"target":{"index":{}}}"#: "base",
+            #"{"base":{"index":{}},"target":{"index":{}}}"#: "target"
+        ]
+        for (json, key) in invalid {
+            XCTAssertThrowsError(try JSONDecoder().decode(RevisionSpec.self, from: Data(json.utf8))) { error in
+                guard case let DecodingError.dataCorrupted(context)? = error as? DecodingError else {
+                    return XCTFail("Expected corrupted data, got \(error)")
+                }
+                XCTAssertEqual(context.codingPath.map(\.stringValue), [key])
+                XCTAssertTrue(context.debugDescription.hasPrefix("Cannot compare"), context.debugDescription)
+            }
         }
     }
 

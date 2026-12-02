@@ -60,12 +60,20 @@ public struct RevisionSpec: Codable, Hashable, Sendable {
         self.target = target
     }
 
+    /// Decodes a comparison, reporting a pair outside the valid matrix as corrupted data at the working tree base, or
+    /// otherwise at the target the base cannot be compared with.
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        try self.init(
-            base: container.decode(RevisionEndpoint.self, forKey: .base),
-            target: container.decode(RevisionEndpoint.self, forKey: .target)
-        )
+        let base = try container.decode(RevisionEndpoint.self, forKey: .base)
+        let target = try container.decode(RevisionEndpoint.self, forKey: .target)
+        guard Self.isValid(base: base, target: target) else {
+            throw DecodingError.dataCorruptedError(
+                forKey: base == .workingTree ? .base : .target,
+                in: container,
+                debugDescription: RevisionSpecError.unsupportedComparison(base: base, target: target).description
+            )
+        }
+        self.init(validBase: base, target: target)
     }
 
     private init(validBase base: RevisionEndpoint, target: RevisionEndpoint) {

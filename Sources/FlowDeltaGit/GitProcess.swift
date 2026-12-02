@@ -18,22 +18,31 @@ struct GitCommandRunner: Sendable {
     let executableURL: URL
     let environment: [String: String]?
 
-    /// Runs git and returns its output. Cancelling the calling task terminates git and throws `CancellationError`.
+    /// Runs git and returns its output, requiring a zero exit status.
+    func run(
+        _ arguments: [String],
+        in directory: URL,
+        input: Data? = nil,
+        consumer: PipeDrain.Consumer? = nil
+    ) async throws -> Data {
+        try await execute(arguments, in: directory, input: input, consumer: consumer).requireSuccess(arguments)
+    }
+
+    /// Runs git and returns its output, error output and exit status. Cancelling the calling task terminates git and
+    /// throws `CancellationError`.
     ///
     /// - Parameters:
     ///   - directory: The directory git runs in, passed as `-C`.
     ///   - input: Written to git's standard input on its own thread while the output drains, so neither pipe can fill
     ///     and stall the other. Without input, git reads an empty standard input.
-    ///   - acceptedStatuses: Exit statuses that count as success.
     ///   - consumer: Receives the output as it arrives instead of the returned data. When it throws, git is terminated
     ///     and the error is rethrown.
-    func run(
+    func execute(
         _ arguments: [String],
         in directory: URL,
         input: Data? = nil,
-        acceptedStatuses: Set<Int32> = [0],
         consumer: PipeDrain.Consumer? = nil
-    ) async throws -> Data {
+    ) async throws -> GitProcessResult {
         try Task.checkCancellation()
         let process = Process()
         process.executableURL = executableURL
@@ -75,40 +84,12 @@ struct GitCommandRunner: Sendable {
             errorDrain.cancel()
         }
         try Task.checkCancellation()
-        let outputData = try outputResult.get()
-        let errorData = try errorResult.get()
-        guard acceptedStatuses.contains(status) else {
-            throw GitRevisionProviderError.gitFailed(
-                arguments: arguments,
-                status: status,
-                message: String(data: errorData, encoding: .utf8)?
-                    .trimmingCharacters(in: .whitespacesAndNewlines) ?? "unknown error"
-            )
-        }
-        return outputData
+        return try GitProcessResult(output: outputResult.get(), errorOutput: errorResult.get(), status: status)
     }
 
     /// Runs git and decodes its output as UTF-8.
     func string(_ arguments: [String], in directory: URL, context: String) async throws -> String {
         try await Self.decode(run(arguments, in: directory), context: context)
-    }
-
-    /// Resolves a commit-ish to its full object ID. `--end-of-options` keeps a revision that starts with `-` from
-    /// being read as an option.
-    func resolveCommit(_ revision: String, in directory: URL, context: String) async throws -> String {
-        try await string(
-            ["rev-parse", "--verify", "--end-of-options", "\(revision)^{commit}"],
-            in: directory,
-            context: context
-        ).trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    /// Resolves both commit-ishes, then finds their best common ancestor.
-    func mergeBase(_ first: String, _ second: String, in directory: URL, context: String) async throws -> String {
-        let firstID = try await resolveCommit(first, in: directory, context: context)
-        let secondID = try await resolveCommit(second, in: directory, context: context)
-        return try await string(["merge-base", firstID, secondID], in: directory, context: context)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     static func decode(_ data: Data, context: String) throws -> String {
@@ -118,12 +99,40 @@ struct GitCommandRunner: Sendable {
         return value
     }
 
+    /// This process's environment, or the one given, with prompts, optional locks and localized messages off.
+    /// Pathspecs are literal, so a path such as `[id].swift` names only itself.
     private var gitEnvironment: [String: String] {
         var environment = environment ?? ProcessInfo.processInfo.environment
         environment["LC_ALL"] = "C"
         environment["GIT_OPTIONAL_LOCKS"] = "0"
         environment["GIT_TERMINAL_PROMPT"] = "0"
+        // Git rejects literal pathspecs combined with any other global pathspec mode.
+        for key in ["GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"] {
+            environment[key] = nil
+        }
+        environment["GIT_LITERAL_PATHSPECS"] = "1"
         return environment
+    }
+}
+
+/// What a finished git process wrote and how it exited.
+struct GitProcessResult: Sendable {
+    let output: Data
+    let errorOutput: Data
+    let status: Int32
+
+    /// The error output as a message.
+    var errorMessage: String {
+        String(data: errorOutput, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            ?? "unknown error"
+    }
+
+    /// Returns the output when git exited with one of `statuses`, and throws `gitFailed` otherwise.
+    func requireSuccess(_ arguments: [String], statuses: Set<Int32> = [0]) throws -> Data {
+        guard statuses.contains(status) else {
+            throw GitRevisionProviderError.gitFailed(arguments: arguments, status: status, message: errorMessage)
+        }
+        return output
     }
 }
 

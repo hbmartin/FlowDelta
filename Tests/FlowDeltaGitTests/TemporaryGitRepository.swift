@@ -1,3 +1,4 @@
+import FlowDeltaCore
 import Foundation
 import XCTest
 
@@ -91,6 +92,41 @@ final class TemporaryGitRepository: @unchecked Sendable {
 /// Object IDs that fake git executables report.
 let fakeObjectA = String(repeating: "a", count: 40)
 let fakeObjectB = String(repeating: "b", count: 40)
+
+/// A shell script standing in for git. `rev-parse --show-cdup` prints an empty line (the repository is the top
+/// level), `--version` runs `version`, another `rev-parse` runs `revParse`, `diff --raw` runs `raw`, `cat-file` runs
+/// `catFile`, `ls-files` runs `untracked`, `diff --no-index` runs `noIndex` and anything else runs `other`.
+func fakeGitScript(
+    revParse: String = "echo 0123456789abcdef0123456789abcdef01234567",
+    raw: String = "printf ':100644 100644 %s %s M\\000Value.swift\\000' '\(fakeObjectA)' '\(fakeObjectB)'",
+    catFile: String = "cat > /dev/null",
+    untracked: String = ":",
+    noIndex: String = ":",
+    version: String = "echo 'git version 2.39.5'",
+    other: String = ":"
+) -> String {
+    """
+    #!/bin/sh
+    case " $* " in
+    *" --show-cdup "*) echo ;;
+    *" --version "*) \(version) ;;
+    *" rev-parse "*) \(revParse) ;;
+    *" --raw "*) \(raw) ;;
+    *" cat-file "*)
+    \(catFile)
+    ;;
+    *" ls-files "*) \(untracked) ;;
+    *" --no-index "*) \(noIndex) ;;
+    *) \(other) ;;
+    esac
+    """
+}
+
+/// Asserts that no two files in a comparison share a path.
+func assertPathsAreUnique(_ comparison: RevisionComparison, file: StaticString = #filePath, line: UInt = #line) {
+    let paths = comparison.files.map(\.path)
+    XCTAssertEqual(Set(paths).count, paths.count, "Repeated paths in \(paths)", file: file, line: line)
+}
 
 /// Polls until `condition` holds or `timeout` passes.
 func waitUntil(timeout: Duration = .seconds(10), _ condition: () -> Bool) async throws {
