@@ -135,22 +135,18 @@ public struct DefUseBuilder: Sendable {
         if node.kind == .catchBlock {
             return node.label.split(separator: "{", maxSplits: 1).first.map(String.init) ?? node.label
         }
-        let root = node.syntaxIDs.compactMap { syntaxByID[$0] }.max { lhs, rhs in
-            lhs.range.utf16Range.count < rhs.range.utf16Range.count
-        }
-        guard let root else { return node.label }
-        if profile.loopKinds.contains(root.kind) {
-            switch node.kind {
-            case .condition:
-                return root.flowLoopHeaderSource(in: profile).map(\.text).joined(separator: "\n")
-            case .basicBlock:
-                // A loop join uses the statement as a navigation anchor but executes no code.
-                return ""
-            default:
-                break
+        var roots: [SyntaxNode] = []
+        for syntax in node.syntaxIDs.compactMap({ syntaxByID[$0] }) {
+            if let last = roots.last, last.range.start <= syntax.range.start, syntax.range.end <= last.range.end {
+                continue
             }
+            roots.append(syntax)
         }
-        return root.text
+        guard let first = roots.first else { return node.label }
+        if node.kind == .condition, profile.loopKinds.contains(first.kind) {
+            return first.flowLoopHeaderSource(in: profile).map(\.text).joined(separator: "\n")
+        }
+        return roots.map(\.text).joined(separator: " ")
     }
 
     private func mergeDefinitions(

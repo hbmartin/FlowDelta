@@ -223,11 +223,10 @@ struct GenericControlFlowBuilder {
         let conditionSyntax = statement.firstChild(fieldName: "condition")
             ?? statement.firstChild(fieldName: "predicate")
             ?? statement.children.first { !$0.isNamed || !profile.statementContainers.contains($0.kind) }
-        let condition = try sourceNode(
-            conditionSyntax ?? statement,
-            kind: .condition,
-            label: "\(statement.kind == "elif_clause" ? "elif" : "if") \(compact(conditionSyntax?.text ?? statement.text))"
-        )
+        let keyword = statement.kind == "elif_clause" ? "elif" : "if"
+        let condition = try headerNode(statement, anchor: conditionSyntax, kind: .condition) { header, _ in
+            "\(keyword) \(header)"
+        }
         try connect(incoming, to: condition.id)
         let consequence = statement.firstChild(fieldName: "consequence")
             ?? statement.firstChild(fieldName: "body")
@@ -267,12 +266,7 @@ struct GenericControlFlowBuilder {
         context: GenericFlowContext
     ) throws -> [GenericPendingExit] {
         let header = loopHeader(of: statement)
-        let condition = try sourceNode(
-            statement,
-            kind: .condition,
-            label: header.label,
-            ranges: header.ranges
-        )
+        let condition = try headerNode(statement, kind: .condition, ranges: header.ranges) { _, _ in header.label }
         try connect(incoming, to: condition.id)
         let afterID = SyntheticFlowRole.loopExit.nodeID(entity: entity.id, syntax: statement.id)
         let body = statement.firstChild(fieldName: "body")
@@ -326,11 +320,10 @@ struct GenericControlFlowBuilder {
         let subject = statement.firstChild(fieldName: "value")
             ?? statement.firstChild(fieldName: "condition")
             ?? statement.firstChild(fieldName: "subject")
-        let decision = try sourceNode(
-            subject ?? statement,
-            kind: .condition,
-            label: "switch \(compact(subject?.text ?? statement.text))"
-        )
+        let decision = try headerNode(statement, anchor: subject, kind: .condition) { header, roots in
+            // A switch without a subject, such as Go's `select` or a bare `switch`, is named by its keyword.
+            FlowHeaderSyntax.isKeywordOnly(roots) && header == "switch" ? "switch" : "switch \(header)"
+        }
         try connect(incoming, to: decision.id)
         let join = try syntheticNode(role: .switchExit, near: statement, label: "after switch")
         let cases = directSwitchCases(in: statement)
@@ -347,7 +340,8 @@ struct GenericControlFlowBuilder {
         }
         var caseNodes: [FlowNode] = []
         for branch in cases {
-            let caseNode = try sourceNode(branch, kind: .switchCase, label: compact(branch.flowCaseSourceHeader))
+            let label = compact(branch.flowCaseSourceHeader)
+            let caseNode = try headerNode(branch, kind: .switchCase) { _, _ in label }
             caseNodes.append(caseNode)
             try appendEdge(
                 source: decision.id,
@@ -529,79 +523,5 @@ struct GenericControlFlowBuilder {
                 && child.fieldName != "condition"
                 && child.fieldName != "pattern"
         }
-    }
-
-    mutating func sourceNode(
-        _ syntax: SyntaxNode,
-        kind: FlowNodeKind,
-        label: String,
-        ranges: [SourceRange]? = nil
-    ) throws -> FlowNode {
-        let node = FlowNode(
-            id: StableID(namespace: "flow", components: [entity.id.rawValue, syntax.id.rawValue, kind.rawValue]),
-            kind: kind,
-            label: label,
-            sourceRanges: ranges ?? [syntax.range],
-            syntaxIDs: [syntax.id],
-            sourceOrder: nextOrder()
-        )
-        try appendNode(node)
-        return node
-    }
-
-    /// A node `syntax` needs that holds no statement of its own, optionally with ranges a review navigates to.
-    mutating func syntheticNode(
-        role: SyntheticFlowRole,
-        near syntax: SyntaxNode,
-        label: String,
-        ranges: [SourceRange] = []
-    ) throws -> FlowNode {
-        let node = FlowNode(
-            id: role.nodeID(entity: entity.id, syntax: syntax.id),
-            kind: .basicBlock,
-            label: label,
-            sourceRanges: ranges,
-            sourceOrder: nextOrder(),
-            synthesis: FlowNodeSynthesis(role: role.synthesis, ownerSyntaxID: syntax.id)
-        )
-        try appendNode(node)
-        return node
-    }
-
-    mutating func connect(_ incoming: [GenericPendingExit], to target: StableID) throws {
-        for exit in incoming {
-            try appendEdge(source: exit.nodeID, target: target, kind: exit.edgeKind, label: exit.label)
-        }
-    }
-
-    mutating func appendNode(_ node: FlowNode) throws {
-        guard nodes.count < limits.maximumFlowNodesPerFunction else {
-            throw ControlFlowBuilderError.nodeLimitExceeded(limit: limits.maximumFlowNodesPerFunction)
-        }
-        if !nodes.contains(where: { $0.id == node.id }) {
-            nodes.append(node)
-        }
-    }
-
-    mutating func appendEdge(source: StableID, target: StableID, kind: FlowEdgeKind, label: String?) throws {
-        guard edges.count < limits.maximumFlowEdgesPerFunction else {
-            throw ControlFlowBuilderError.edgeLimitExceeded(limit: limits.maximumFlowEdgesPerFunction)
-        }
-        let edge = FlowEdge(source: source, target: target, kind: kind, label: label)
-        if !edges.contains(where: { $0.id == edge.id }) {
-            edges.append(edge)
-        }
-    }
-
-    mutating func nextOrder() -> Int {
-        defer { sourceOrder += 1 }
-        return sourceOrder
-    }
-
-    func compact(_ value: String) -> String {
-        let compacted = value
-            .split(whereSeparator: { $0.isWhitespace })
-            .joined(separator: " ")
-        return compacted.count > 88 ? String(compacted.prefix(85)) + "…" : compacted
     }
 }

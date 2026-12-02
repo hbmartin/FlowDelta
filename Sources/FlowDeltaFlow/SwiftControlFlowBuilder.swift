@@ -155,12 +155,7 @@ struct SwiftFlowLowering {
         incoming: [SwiftPendingExit],
         context: SwiftFlowContext
     ) throws -> [SwiftPendingExit] {
-        let condition = try sourceNode(
-            statement,
-            kind: .condition,
-            label: "if \(conditionLabel(statement))",
-            syntaxIDs: conditionSyntaxIDs(statement)
-        )
+        let condition = try headerNode(statement, kind: .condition) { "if \($0)" }
         try connect(incoming, to: condition.id)
         let branches = statement.children.filter { $0.kind == "statements" || $0.kind == "if_statement" }
 
@@ -206,12 +201,7 @@ struct SwiftFlowLowering {
         incoming: [SwiftPendingExit],
         context: SwiftFlowContext
     ) throws -> [SwiftPendingExit] {
-        let condition = try sourceNode(
-            statement,
-            kind: .condition,
-            label: "guard \(conditionLabel(statement))",
-            syntaxIDs: conditionSyntaxIDs(statement)
-        )
+        let condition = try headerNode(statement, kind: .condition) { "guard \($0)" }
         try connect(incoming, to: condition.id)
         guard let elseStatements = statement.children.first(where: { $0.kind == "statements" }) else {
             return [SwiftPendingExit(nodeID: condition.id, edgeKind: .conditionTrue, label: "passes")]
@@ -239,7 +229,10 @@ struct SwiftFlowLowering {
         context: SwiftFlowContext
     ) throws -> [SwiftPendingExit] {
         let keyword = statement.kind == "for_statement" ? "for" : "while"
-        let condition = try sourceNode(statement, kind: .condition, label: "\(keyword) \(conditionLabel(statement))")
+        let sequence = keyword == "for" ? sequenceLabel(statement) : nil
+        let condition = try headerNode(statement, kind: .condition) { header in
+            sequence.map { "for \($0)" } ?? "while \(header)"
+        }
         let join = try syntheticNode(
             role: "\(keyword)-exit",
             synthesis: FlowNodeSynthesis.loopExit,
@@ -274,7 +267,7 @@ struct SwiftFlowLowering {
         incoming: [SwiftPendingExit],
         context: SwiftFlowContext
     ) throws -> [SwiftPendingExit] {
-        let condition = try sourceNode(statement, kind: .condition, label: "while \(conditionLabel(statement))")
+        let condition = try headerNode(statement, kind: .condition) { "while \($0)" }
         let join = try syntheticNode(
             role: "repeat-exit",
             synthesis: FlowNodeSynthesis.loopExit,
@@ -313,7 +306,7 @@ struct SwiftFlowLowering {
         incoming: [SwiftPendingExit],
         context: SwiftFlowContext
     ) throws -> [SwiftPendingExit] {
-        let condition = try sourceNode(statement, kind: .condition, label: "switch \(conditionLabel(statement))")
+        let condition = try headerNode(statement, kind: .condition) { "switch \($0)" }
         let join = try syntheticNode(
             role: "switch-exit",
             synthesis: FlowNodeSynthesis.switchJoin,
@@ -328,8 +321,7 @@ struct SwiftFlowLowering {
         }
         var caseNodes: [FlowNode] = []
         for entry in entries {
-            let label = entry.text.split(separator: ":", maxSplits: 1).first.map(String.init) ?? "case"
-            try caseNodes.append(sourceNode(entry, kind: .switchCase, label: compactLabel(label)))
+            try caseNodes.append(headerNode(entry, kind: .switchCase) { $0 })
         }
         for caseNode in caseNodes {
             try appendEdge(source: condition.id, target: caseNode.id, kind: .switchCase, label: caseNode.label)
@@ -398,7 +390,7 @@ struct SwiftFlowLowering {
 
         if let dispatch {
             for catchNode in catches {
-                let catchFlow = try sourceNode(catchNode, kind: .catchBlock, label: compactLabel(catchNode.text))
+                let catchFlow = try headerNode(catchNode, kind: .catchBlock) { $0 }
                 try appendEdge(source: dispatch.id, target: catchFlow.id, kind: .catchFlow, label: "catch")
                 var catchContext = context
                 var catchExits = try lowerSequence(

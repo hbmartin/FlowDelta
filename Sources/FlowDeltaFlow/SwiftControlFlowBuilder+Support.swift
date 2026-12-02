@@ -44,15 +44,36 @@ extension SwiftFlowLowering {
     mutating func sourceNode(
         _ syntax: SyntaxNode,
         kind: FlowNodeKind,
-        label: String,
-        syntaxIDs: [StableID]? = nil
+        label: String
     ) throws -> FlowNode {
         let node = FlowNode(
             id: StableID(namespace: "flow", components: [entity.id.rawValue, syntax.id.rawValue, kind.rawValue]),
             kind: kind,
             label: label,
             sourceRanges: [syntax.range],
-            syntaxIDs: syntaxIDs ?? [syntax.id],
+            syntaxIDs: [syntax.id],
+            sourceOrder: nextOrder()
+        )
+        try appendNode(node)
+        return node
+    }
+
+    /// A decision, case or catch node of `construct` that compares and reads only its header (see
+    /// ``FlowHeaderSyntax``); `label` receives the header's text. Its ID is the one `sourceNode` gives `construct`.
+    mutating func headerNode(
+        _ construct: SyntaxNode,
+        kind: FlowNodeKind,
+        label: (_ header: String) -> String
+    ) throws -> FlowNode {
+        let header = FlowHeaderSyntax.roots(of: construct, language: .swift)
+        let roots = header.isEmpty ? [construct] : header
+        let text = header.isEmpty ? construct.text : FlowHeaderSyntax.text(of: roots, in: construct)
+        let node = FlowNode(
+            id: StableID(namespace: "flow", components: [entity.id.rawValue, construct.id.rawValue, kind.rawValue]),
+            kind: kind,
+            label: compactLabel(label(compactLabel(text))),
+            sourceRanges: FlowHeaderSyntax.ranges(of: roots, in: construct),
+            syntaxIDs: FlowHeaderSyntax.syntaxIDs(of: header, in: construct, language: .swift),
             sourceOrder: nextOrder()
         )
         try appendNode(node)
@@ -126,20 +147,14 @@ extension SwiftFlowLowering {
 
     static let commentKinds = LanguageProfile.profile(for: .swift).noise.commentKinds
 
-    func conditionLabel(_ node: SyntaxNode) -> String {
-        let values = node.children
-            .filter { $0.fieldName == "condition" || $0.fieldName == "expr" || $0.fieldName == "collection" }
+    /// A `for` loop's label names its sequence, as in `for items`.
+    func sequenceLabel(_ node: SyntaxNode) -> String {
+        let values = node.children.filter { $0.fieldName == "collection" }
         if !values.isEmpty {
             return compactLabel(values.map(\.text).joined(separator: ", "))
         }
         let firstLine = node.text.split(separator: "\n", maxSplits: 1).first.map(String.init) ?? node.text
         return compactLabel(firstLine)
-    }
-
-    func conditionSyntaxIDs(_ node: SyntaxNode) -> [StableID] {
-        let values = node.children
-            .filter { $0.fieldName == "condition" || $0.fieldName == "expr" || $0.fieldName == "collection" }
-        return values.isEmpty ? [node.id] : values.flatMap { $0.descendants.map(\.id) }
     }
 
     func compactLabel(_ text: String) -> String {

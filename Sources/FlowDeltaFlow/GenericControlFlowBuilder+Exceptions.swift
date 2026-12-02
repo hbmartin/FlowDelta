@@ -102,7 +102,7 @@ extension GenericControlFlowBuilder {
         finalizer: SyntaxNode?,
         context: GenericFlowContext
     ) throws -> [GenericPendingExit] {
-        let catchNode = try sourceNode(clause, kind: .catchBlock, label: compact(clause.text))
+        let catchNode = try headerNode(clause, kind: .catchBlock) { header, _ in header }
         try appendEdge(source: dispatch, target: catchNode.id, kind: .catchFlow, label: "error")
         var catchContext = context
         if let finalizer {
