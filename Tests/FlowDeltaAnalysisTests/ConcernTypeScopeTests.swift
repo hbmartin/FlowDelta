@@ -351,11 +351,11 @@ final class ConcernTypeScopeTests: XCTestCase {
             let messages = resolution.fallbackDiagnostics
             XCTAssertEqual(messages.count, fileCount + 1)
             XCTAssertEqual(messages.last, .summary(files: fileCount, declarations: declarationCount))
-            let files = messages.compactMap { diagnostic -> String? in
+            let paths = messages.compactMap { diagnostic -> String? in
                 guard case let .file(path, _) = diagnostic else { return nil }
                 return path
             }
-            XCTAssertEqual(Set(files), Set(stored.keys))
+            XCTAssertEqual(paths, stored.keys.sorted())
         }
     }
 
