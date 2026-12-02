@@ -79,6 +79,18 @@ final class AppendixTests: XCTestCase {
         )
     }
 
+    func testTableSplitsTextOnEveryLineBreakAndKeepsBlankLines() throws {
+        let report = makeReport()
+        let plain = try exporter.render(report, format: .table)
+        let raw = RawAppendix(body: "one\r\ntwo\r\n\r\nthree\rfour\u{2028}five\u{85}\n\tsix\r\n")
+        let value = try exporter.render(report, format: .table, options: .default, appendices: [raw])
+
+        XCTAssertEqual(
+            String(value.dropFirst(plain.count)),
+            "\nRaw\n---\none\ntwo\n\nthree\nfour\nfive\n\n\\u{9}six\n"
+        )
+    }
+
     func testMarkdownAppendsEachAppendixAsASection() throws {
         let report = makeReport()
         let plain = try exporter.render(report, format: .markdown)
@@ -203,5 +215,30 @@ private struct NotesAppendix: FlowDeltaExportAppendix {
 
     func markdown() -> String {
         lines.map { "- `\($0.prefix { $0 != " " })`" }.joined(separator: "\n")
+    }
+}
+
+/// An appendix whose text is given as is.
+private struct RawAppendix: FlowDeltaExportAppendix {
+    let body: String
+
+    var key: String {
+        "raw"
+    }
+
+    var title: String {
+        "Raw"
+    }
+
+    func json() throws -> FlowDeltaJSONValue {
+        .string(body)
+    }
+
+    func text() -> String {
+        body
+    }
+
+    func markdown() -> String {
+        body
     }
 }

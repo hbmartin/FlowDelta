@@ -17,8 +17,9 @@ public protocol FlowDeltaExportAppendix: Sendable {
     var title: String { get }
     /// The appendix as JSON.
     func json() throws -> FlowDeltaJSONValue
-    /// The appendix as plain text for table output. Its control characters are written as visible escapes, as the
-    /// table's are, and trailing line breaks are dropped.
+    /// The appendix as plain text for table output. Every line break (`\n`, `\r\n`, `\r`, U+2028 and the rest) ends a
+    /// line, blank lines are kept, other control characters are written as visible escapes as the table's are, and
+    /// trailing line breaks are dropped.
     func text() -> String
     /// The appendix as Markdown, below its heading. Trailing line breaks are dropped.
     func markdown() -> String
@@ -82,11 +83,11 @@ public extension FlowDeltaReportExporter {
         }
     }
 
-    /// A blank line, the escaped title underlined with dashes, then the escaped text.
+    /// A blank line, the escaped title underlined with dashes, then the escaped text one line at a time.
     private static func textSection(_ appendix: any FlowDeltaExportAppendix) -> String {
         let title = TextTable.escapingControlCharacters(oneLine(appendix.title))
         let body = withoutTrailingLineBreaks(appendix.text())
-        let lines = body.isEmpty ? [] : body.split(separator: "\n", omittingEmptySubsequences: false)
+        let lines = body.isEmpty ? [] : body.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
         let underline = String(repeating: "-", count: max(DisplayWidth.columns(of: title), 1))
         return (["", title, underline] + lines.map { TextTable.escapingControlCharacters(String($0)) })
             .joined(separator: "\n") + "\n"
