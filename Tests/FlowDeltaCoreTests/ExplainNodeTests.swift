@@ -81,19 +81,34 @@ final class ExplainNodeTests: XCTestCase {
         XCTAssertEqual(explanation.function.counts.affected, 2)
 
         let ret = try XCTUnwrap(explain("ret", report: report, options: options).node)
-        XCTAssertEqual(ret.backwardSlice.changedNodeIDs, [deltaID("g"), deltaID("p")])
+        XCTAssertEqual(ret.backwardSlice.changedNodes.map(\.id), [deltaID("g"), deltaID("p")])
     }
 
     func testSlicesCountTheirNodesAndListTheirChanges() throws {
         let node = try XCTUnwrap(explain("ret").node)
 
-        XCTAssertEqual(node.forwardSlice, FlowExplainSlice(nodeCount: 2, changedNodeIDs: []))
+        XCTAssertEqual(node.forwardSlice, FlowExplainSlice(nodeCount: 2, changedNodes: []))
         XCTAssertEqual(node.backwardSlice.nodeCount, 9)
-        XCTAssertEqual(node.backwardSlice.changedNodeIDs, [deltaID("g"), deltaID("i"), deltaID("p")])
+        XCTAssertEqual(node.backwardSlice.changedNodes.map(\.id), [deltaID("g"), deltaID("i"), deltaID("p")])
+        XCTAssertEqual(
+            node.backwardSlice.changedNodes.last,
+            FlowExplainNodeReference(id: deltaID("p"), label: "print(fee)", state: .removed, oldLine: 8)
+        )
 
         let condition = try XCTUnwrap(explain("i").node)
-        XCTAssertEqual(condition.forwardSlice.changedNodeIDs, [deltaID("p")])
-        XCTAssertFalse(condition.backwardSlice.changedNodeIDs.contains(deltaID("i")), "The node itself is left out")
+        XCTAssertEqual(condition.forwardSlice.changedNodes.map(\.id), [deltaID("p")])
+        let upstream = condition.backwardSlice.changedNodes.map(\.id)
+        XCTAssertFalse(upstream.contains(deltaID("i")), "The node itself is left out")
+        XCTAssertEqual(
+            condition.affectedNodes,
+            [FlowExplainNodeReference(
+                id: deltaID("x"),
+                label: "total += item.tax",
+                state: .affected,
+                newLine: 5,
+                oldLine: 4
+            )]
+        )
     }
 
     func testCoverageIsAbsentWithoutACoverageReport() throws {

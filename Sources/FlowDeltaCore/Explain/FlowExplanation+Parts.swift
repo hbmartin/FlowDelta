@@ -224,16 +224,36 @@ public struct FlowExplainCause: Codable, Hashable, Sendable {
     }
 }
 
+/// A node an explanation lists, with what a reader needs to find it.
+public struct FlowExplainNodeReference: Codable, Hashable, Sendable {
+    /// The node delta's ID.
+    public let id: StableID
+    /// The node's label in the new graph, or in the old graph for a removed node.
+    public let label: String
+    /// The node's state as the noise policy shows it.
+    public let state: DeltaState
+    public let newLine: Int?
+    public let oldLine: Int?
+
+    public init(id: StableID, label: String, state: DeltaState, newLine: Int? = nil, oldLine: Int? = nil) {
+        self.id = id
+        self.label = label
+        self.state = state
+        self.newLine = newLine
+        self.oldLine = oldLine
+    }
+}
+
 /// A node's forward or backward slice.
 public struct FlowExplainSlice: Codable, Hashable, Sendable {
     /// How many nodes the slice holds, the node itself included.
     public let nodeCount: Int
     /// The added, removed and modified nodes in the slice other than the node itself, in reading order.
-    public let changedNodeIDs: [StableID]
+    public let changedNodes: [FlowExplainNodeReference]
 
-    public init(nodeCount: Int, changedNodeIDs: [StableID]) {
+    public init(nodeCount: Int, changedNodes: [FlowExplainNodeReference]) {
         self.nodeCount = nodeCount
-        self.changedNodeIDs = changedNodeIDs
+        self.changedNodes = changedNodes
     }
 }
 

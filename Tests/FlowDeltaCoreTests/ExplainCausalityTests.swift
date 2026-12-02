@@ -171,9 +171,9 @@ final class ExplainCausalityTests: XCTestCase {
         let explainer = FlowExplainer(report: ExplainFixture.report())
         let condition = try XCTUnwrap(explainer.explain(.node(deltaID("i"))).node)
         XCTAssertEqual(condition.causes, [])
-        XCTAssertEqual(condition.affectedNodeIDs, [deltaID("x")])
+        XCTAssertEqual(condition.affectedNodes.map(\.id), [deltaID("x")])
 
         let guardNode = try XCTUnwrap(explainer.explain(.node(deltaID("g"))).node)
-        XCTAssertEqual(guardNode.affectedNodeIDs, [deltaID("ret")])
+        XCTAssertEqual(guardNode.affectedNodes.map(\.id), [deltaID("ret")])
     }
 }

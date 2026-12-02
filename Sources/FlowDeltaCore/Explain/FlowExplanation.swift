@@ -117,8 +117,8 @@ public struct FlowNodeExplanation: Codable, Hashable, Sendable {
     public let causes: [FlowExplainCause]
     /// Whether some chain reached `FlowExplainOptions.maximumDepth` before its trigger's causes.
     public let causesTruncated: Bool
-    /// The nodes this node's change affects directly, in reading order.
-    public let affectedNodeIDs: [StableID]
+    /// The nodes that name this node as a trigger, in reading order.
+    public let affectedNodes: [FlowExplainNodeReference]
     /// The nodes the node can influence through control and data edges, as `FunctionFlowDelta.forwardSlice`
     /// finds them.
     public let forwardSlice: FlowExplainSlice
@@ -148,7 +148,7 @@ public struct FlowNodeExplanation: Codable, Hashable, Sendable {
         visibility: [FlowExplainVisibility] = [],
         causes: [FlowExplainCause] = [],
         causesTruncated: Bool = false,
-        affectedNodeIDs: [StableID] = [],
+        affectedNodes: [FlowExplainNodeReference] = [],
         forwardSlice: FlowExplainSlice,
         backwardSlice: FlowExplainSlice,
         coverage: FlowExplainNodeCoverage? = nil,
@@ -170,7 +170,7 @@ public struct FlowNodeExplanation: Codable, Hashable, Sendable {
         self.visibility = visibility
         self.causes = causes
         self.causesTruncated = causesTruncated
-        self.affectedNodeIDs = affectedNodeIDs
+        self.affectedNodes = affectedNodes
         self.forwardSlice = forwardSlice
         self.backwardSlice = backwardSlice
         self.coverage = coverage

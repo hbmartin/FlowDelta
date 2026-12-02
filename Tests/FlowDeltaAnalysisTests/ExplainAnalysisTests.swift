@@ -95,7 +95,7 @@ final class ExplainAnalysisTests: XCTestCase {
             XCTAssertFalse(explained.causes.isEmpty, explained.label)
             assertChainsEnd(explained.causes)
             XCTAssertTrue(ends(explained.causes).contains(.changed), "\(explained.label) reaches a change")
-            XCTAssertFalse(explained.backwardSlice.changedNodeIDs.isEmpty, explained.label)
+            XCTAssertFalse(explained.backwardSlice.changedNodes.isEmpty, explained.label)
             XCTAssertNotNil(explained.paths)
         }
     }

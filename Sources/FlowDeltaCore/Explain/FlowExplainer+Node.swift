@@ -23,9 +23,9 @@ extension FlowExplainContext {
             visibility: visibility(of: id),
             causes: causes.causes,
             causesTruncated: causes.truncated,
-            affectedNodeIDs: inReadingOrder(shown.function.nodes.filter { affected in
+            affectedNodes: references(inReadingOrder(shown.function.nodes.filter { affected in
                 affected.causality.contains { $0.triggerID == id }
-            }.map(\.id)),
+            }.map(\.id))),
             forwardSlice: slice(shown.function.forwardSlice(from: id), of: id),
             backwardSlice: slice(shown.function.backwardSlice(from: id), of: id),
             coverage: reported.flatMap(coverage(of:)),
@@ -47,7 +47,22 @@ extension FlowExplainContext {
         let changed = members.filter { member in
             member != id && nodes[member].map { Self.isChange($0.state) } == true
         }
-        return FlowExplainSlice(nodeCount: members.count, changedNodeIDs: inReadingOrder(changed))
+        return FlowExplainSlice(nodeCount: members.count, changedNodes: references(inReadingOrder(changed)))
+    }
+
+    /// References to the shown node deltas with `ids`, in the order given; IDs the function lacks are left out.
+    private func references(_ ids: [StableID]) -> [FlowExplainNodeReference] {
+        ids.compactMap { id in
+            nodes[id].map { node in
+                FlowExplainNodeReference(
+                    id: id,
+                    label: Self.label(of: node),
+                    state: node.state,
+                    newLine: Self.startLine(of: node.new),
+                    oldLine: Self.startLine(of: node.old)
+                )
+            }
+        }
     }
 
     /// The path changes of the function whose steps include `id`, or nil without a path report. A function the
