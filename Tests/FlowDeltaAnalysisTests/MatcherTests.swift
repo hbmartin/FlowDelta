@@ -53,6 +53,34 @@ final class MatcherTests: XCTestCase {
         XCTAssertEqual(EntityMatcher().triage(old: old, new: new), triage)
     }
 
+    func testGoGenericReceiversKeepTheirTypeAsContainer() throws {
+        let types = "package fixture\n"
+            + "type Map[K comparable, V any] struct{}\ntype Cache[K comparable, V any] struct{}\n"
+        let old = try goEntities(types + "func (m *Map[K, V]) Get(key K) V { var zero V; return zero }\n")
+        let new = try goEntities(types + "func (c *Cache[K, V]) Get(k K) V { var zero V; return zero }\n")
+        let oldGet = try XCTUnwrap(old.first { $0.name == "Get" })
+        let newGet = try XCTUnwrap(new.first { $0.name == "Get" })
+
+        XCTAssertEqual(oldGet.containerPath, ["Map"])
+        XCTAssertEqual(newGet.containerPath, ["Cache"])
+        XCTAssertEqual(oldGet.qualifiedName, "*Map[K, V].Get(key K)")
+        XCTAssertEqual(newGet.qualifiedName, "*Cache[K, V].Get(k K)")
+        let gets = EntityMatcher().triage(old: old, new: new).changes.filter { ($0.new ?? $0.old)?.name == "Get" }
+        XCTAssertEqual(gets.map(\.kind).sorted { $0.rawValue < $1.rawValue }, [.added, .removed])
+
+        // A report made before 0.4 derives the container from the qualified name, past dotted type arguments.
+        let legacy = SourceEntity(
+            id: oldGet.id,
+            kind: oldGet.kind,
+            name: oldGet.name,
+            qualifiedName: "*Map[K, pkg.V].Get(key K)",
+            path: oldGet.path,
+            range: oldGet.range,
+            body: oldGet.body
+        )
+        XCTAssertEqual(legacy.resolvedContainerPath, ["Map"])
+    }
+
     func testGumTreeProducesUpdateAndInsertOperations() throws {
         let old = try XCTUnwrap(try entities("func value() -> Int { return 1 }").first)
         let new = try XCTUnwrap(try entities("func value() -> Int { audit(); return 2 }").first)
@@ -82,5 +110,10 @@ final class MatcherTests: XCTestCase {
     private func entities(_ source: String) throws -> [SourceEntity] {
         let tree = try parser.parse(snapshot(source))
         return extractor.entities(in: tree)
+    }
+
+    private func goEntities(_ source: String) throws -> [SourceEntity] {
+        let snapshot = SourceSnapshot(path: "cache.go", revision: RevisionIdentity("r"), language: .go, text: source)
+        return try SourceEntityExtractor().entities(in: SourceSyntaxParser().parse(snapshot))
     }
 }

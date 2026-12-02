@@ -77,14 +77,36 @@ public struct SourceEntity: Codable, Hashable, Sendable, Identifiable {
             head.lastIndex(of: ".").map { head[..<$0] } ?? ""
         }
         guard !prefix.isEmpty else { return [] }
-        return prefix.split(separator: ".", omittingEmptySubsequences: false).map { component in
-            // A Go receiver reads `*List[T]` in the qualified name and `List` in the container path.
-            var type = component.drop { $0 == "*" }
+        return topLevelComponents(of: prefix).map { component in
+            // A Go receiver reads `*Map[K, V]` in the qualified name and `Map` in the container path.
+            var type = component.drop { $0 == "*" || $0 == "(" }
             if let bracket = type.firstIndex(of: "[") {
                 type = type[..<bracket]
             }
             return String(type)
         }
+    }
+
+    /// The dot-separated parts of a name, leaving dots inside type arguments such as `[K, pkg.V]` alone.
+    private static func topLevelComponents(of name: Substring) -> [Substring] {
+        var components: [Substring] = []
+        var depth = 0
+        var start = name.startIndex
+        for index in name.indices {
+            switch name[index] {
+            case "[", "<":
+                depth += 1
+            case "]", ">":
+                depth = max(depth - 1, 0)
+            case "." where depth == 0:
+                components.append(name[start ..< index])
+                start = name.index(after: index)
+            default:
+                break
+            }
+        }
+        components.append(name[start...])
+        return components
     }
 
     /// Whether `other` declares the same header, or either header is unknown.

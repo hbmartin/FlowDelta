@@ -235,20 +235,30 @@ public struct SourceEntityExtractor: Sendable {
         return names.isEmpty ? nil : names
     }
 
+    /// The receiver's type as written, such as `*Map[K, V]`, with each run of whitespace read as one space.
     private func goReceiverType(in declaration: SyntaxNode) -> String? {
         guard let receiver = declaration.firstChild(fieldName: "receiver") else { return nil }
-        let text = receiver.text
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .trimmingCharacters(in: CharacterSet(charactersIn: "()"))
-        let components = text.split(whereSeparator: { $0.isWhitespace })
-        guard let type = components.last else { return nil }
-        return normalizedName(String(type))
+        let type: Substring
+        if let node = receiver.children.first(where: { $0.kind == "parameter_declaration" })?
+            .firstChild(fieldName: "type")
+        {
+            type = Substring(node.text)
+        } else {
+            // The type follows the receiver's name, and its type arguments can hold spaces.
+            let text = receiver.text
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "()"))
+            let bracket = text.firstIndex(of: "[") ?? text.endIndex
+            guard let name = text[..<bracket].split(whereSeparator: \.isWhitespace).last else { return nil }
+            type = name + text[bracket...]
+        }
+        return normalizedName(type.split(whereSeparator: \.isWhitespace).joined(separator: " "))
     }
 
     /// The type a Go receiver names, without its pointer and type arguments: `*List[T]` gives `List`, so a
     /// method keeps its container when its receiver becomes a pointer.
     private static func receiverTypeName(_ receiver: String) -> String {
-        let type = receiver.drop { $0 == "*" }
+        let type = receiver.drop { $0 == "*" || $0 == "(" }
         let name = type.firstIndex(of: "[").map { type[..<$0] } ?? type
         return name.isEmpty ? receiver : String(name)
     }
