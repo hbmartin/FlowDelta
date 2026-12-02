@@ -29,8 +29,7 @@ public struct FlowDeltaReportExporter: Sendable {
         case .table:
             return table(context)
         case .json:
-            guard let walkthrough = context.walkthrough else { return try json(context.report) }
-            return try encode(FlowDeltaExportDocument(report: context.report, walkthrough: walkthrough))
+            return try encode(FlowDeltaJSONDocument(report: context.report, walkthrough: context.walkthrough))
         case .mermaid:
             return mermaid(context.report)
         case .markdown:
@@ -38,8 +37,9 @@ public struct FlowDeltaReportExporter: Sendable {
         }
     }
 
+    /// The bare report as JSON, with `schemaVersion` at its top level.
     public func json(_ report: RevisionFlowDeltaReport) throws -> String {
-        try encode(report)
+        try encode(FlowDeltaJSONDocument(report: report))
     }
 
     private func encode(_ value: some Encodable) throws -> String {

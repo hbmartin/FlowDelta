@@ -61,9 +61,9 @@ final class ReportExporterTests: XCTestCase {
         XCTAssertTrue(value.contains("1 affected"))
     }
 
-    /// Pins the default table, Mermaid and Markdown output, so export options cannot change it.
+    /// Pins the default output of every format, so export options cannot change it.
     func testDefaultOutputMatchesTheCheckedInGoldenFiles() throws {
-        for format in [FlowDeltaExportFormat.table, .mermaid, .markdown] {
+        for format in [FlowDeltaExportFormat.table, .mermaid, .markdown, .json] {
             let url = try XCTUnwrap(
                 Bundle.module.url(
                     forResource: "default-\(format.rawValue)",

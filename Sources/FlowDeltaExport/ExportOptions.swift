@@ -19,12 +19,6 @@ public struct FlowDeltaExportOptions: Hashable, Sendable {
     public static let `default` = FlowDeltaExportOptions()
 }
 
-/// The JSON an export writes when it includes a walkthrough.
-public struct FlowDeltaExportDocument: Codable, Hashable, Sendable {
-    public let report: RevisionFlowDeltaReport
-    public let walkthrough: [FlowWalkthroughStep]
-}
-
 /// What an export renders once its options are applied.
 struct ExportContext {
     let report: RevisionFlowDeltaReport

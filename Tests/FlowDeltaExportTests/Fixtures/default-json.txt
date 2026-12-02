@@ -1,0 +1,513 @@
+{
+  "base" : {
+    "value" : "base"
+  },
+  "diagnostics" : [
+
+  ],
+  "files" : [
+    {
+      "comparison" : {
+        "new" : {
+          "language" : "swift",
+          "path" : "Review.swift",
+          "revision" : {
+            "value" : "target"
+          },
+          "text" : "if x"
+        },
+        "old" : {
+          "language" : "swift",
+          "path" : "Review.swift",
+          "revision" : {
+            "value" : "target"
+          },
+          "text" : "if x"
+        }
+      },
+      "diagnostics" : [
+
+      ],
+      "entityChanges" : [
+        {
+          "confidence" : {
+            "score" : 1,
+            "tier" : "exactName"
+          },
+          "kind" : "modified",
+          "new" : {
+            "body" : {
+              "children" : [
+
+              ],
+              "hasError" : false,
+              "id" : "syntax",
+              "isMissing" : false,
+              "isNamed" : true,
+              "kind" : "statements",
+              "range" : {
+                "end" : {
+                  "line" : 0,
+                  "utf16Column" : 5,
+                  "utf16Offset" : 5,
+                  "utf8Offset" : 5
+                },
+                "start" : {
+                  "line" : 0,
+                  "utf16Column" : 0,
+                  "utf16Offset" : 0,
+                  "utf8Offset" : 0
+                }
+              },
+              "text" : "if x"
+            },
+            "id" : "entity",
+            "kind" : "function",
+            "name" : "review",
+            "path" : "Review.swift",
+            "qualifiedName" : "review(\"quoted\")",
+            "range" : {
+              "end" : {
+                "line" : 0,
+                "utf16Column" : 5,
+                "utf16Offset" : 5,
+                "utf8Offset" : 5
+              },
+              "start" : {
+                "line" : 0,
+                "utf16Column" : 0,
+                "utf16Offset" : 0,
+                "utf8Offset" : 0
+              }
+            }
+          },
+          "old" : {
+            "body" : {
+              "children" : [
+
+              ],
+              "hasError" : false,
+              "id" : "syntax",
+              "isMissing" : false,
+              "isNamed" : true,
+              "kind" : "statements",
+              "range" : {
+                "end" : {
+                  "line" : 0,
+                  "utf16Column" : 5,
+                  "utf16Offset" : 5,
+                  "utf8Offset" : 5
+                },
+                "start" : {
+                  "line" : 0,
+                  "utf16Column" : 0,
+                  "utf16Offset" : 0,
+                  "utf8Offset" : 0
+                }
+              },
+              "text" : "if x"
+            },
+            "id" : "entity",
+            "kind" : "function",
+            "name" : "review",
+            "path" : "Review.swift",
+            "qualifiedName" : "review(\"quoted\")",
+            "range" : {
+              "end" : {
+                "line" : 0,
+                "utf16Column" : 5,
+                "utf16Offset" : 5,
+                "utf8Offset" : 5
+              },
+              "start" : {
+                "line" : 0,
+                "utf16Column" : 0,
+                "utf16Offset" : 0,
+                "utf8Offset" : 0
+              }
+            }
+          }
+        }
+      ],
+      "functionDeltas" : [
+        {
+          "classifications" : [
+
+          ],
+          "dataFlow" : {
+            "edges" : [
+              {
+                "id" : "data-edge:67084a7fd8842e12:ff94b7faad577e83",
+                "new" : {
+                  "definition" : "entry",
+                  "id" : "data-edge:67084a7fd8842e12:ff94b7faad577e83",
+                  "symbol" : "value",
+                  "use" : "affected"
+                },
+                "old" : {
+                  "definition" : "entry",
+                  "id" : "data-edge:67084a7fd8842e12:ff94b7faad577e83",
+                  "symbol" : "value",
+                  "use" : "affected"
+                },
+                "state" : "retained"
+              }
+            ],
+            "newGraph" : {
+              "edges" : [
+                {
+                  "definition" : "entry",
+                  "id" : "data-edge:67084a7fd8842e12:ff94b7faad577e83",
+                  "symbol" : "value",
+                  "use" : "affected"
+                }
+              ],
+              "entityID" : "entity"
+            },
+            "oldGraph" : {
+              "edges" : [
+                {
+                  "definition" : "entry",
+                  "id" : "data-edge:67084a7fd8842e12:ff94b7faad577e83",
+                  "symbol" : "value",
+                  "use" : "affected"
+                }
+              ],
+              "entityID" : "entity"
+            }
+          },
+          "edges" : [
+            {
+              "id" : "edge-delta",
+              "new" : {
+                "id" : "edge:de6a7df9b46e39c9:618896b1b90590de",
+                "kind" : "fallthrough",
+                "source" : "entry",
+                "target" : "affected"
+              },
+              "old" : {
+                "id" : "edge:de6a7df9b46e39c9:618896b1b90590de",
+                "kind" : "fallthrough",
+                "source" : "entry",
+                "target" : "affected"
+              },
+              "state" : "retained"
+            }
+          ],
+          "entityChange" : {
+            "confidence" : {
+              "score" : 1,
+              "tier" : "exactName"
+            },
+            "kind" : "modified",
+            "new" : {
+              "body" : {
+                "children" : [
+
+                ],
+                "hasError" : false,
+                "id" : "syntax",
+                "isMissing" : false,
+                "isNamed" : true,
+                "kind" : "statements",
+                "range" : {
+                  "end" : {
+                    "line" : 0,
+                    "utf16Column" : 5,
+                    "utf16Offset" : 5,
+                    "utf8Offset" : 5
+                  },
+                  "start" : {
+                    "line" : 0,
+                    "utf16Column" : 0,
+                    "utf16Offset" : 0,
+                    "utf8Offset" : 0
+                  }
+                },
+                "text" : "if x"
+              },
+              "id" : "entity",
+              "kind" : "function",
+              "name" : "review",
+              "path" : "Review.swift",
+              "qualifiedName" : "review(\"quoted\")",
+              "range" : {
+                "end" : {
+                  "line" : 0,
+                  "utf16Column" : 5,
+                  "utf16Offset" : 5,
+                  "utf8Offset" : 5
+                },
+                "start" : {
+                  "line" : 0,
+                  "utf16Column" : 0,
+                  "utf16Offset" : 0,
+                  "utf8Offset" : 0
+                }
+              }
+            },
+            "old" : {
+              "body" : {
+                "children" : [
+
+                ],
+                "hasError" : false,
+                "id" : "syntax",
+                "isMissing" : false,
+                "isNamed" : true,
+                "kind" : "statements",
+                "range" : {
+                  "end" : {
+                    "line" : 0,
+                    "utf16Column" : 5,
+                    "utf16Offset" : 5,
+                    "utf8Offset" : 5
+                  },
+                  "start" : {
+                    "line" : 0,
+                    "utf16Column" : 0,
+                    "utf16Offset" : 0,
+                    "utf8Offset" : 0
+                  }
+                },
+                "text" : "if x"
+              },
+              "id" : "entity",
+              "kind" : "function",
+              "name" : "review",
+              "path" : "Review.swift",
+              "qualifiedName" : "review(\"quoted\")",
+              "range" : {
+                "end" : {
+                  "line" : 0,
+                  "utf16Column" : 5,
+                  "utf16Offset" : 5,
+                  "utf8Offset" : 5
+                },
+                "start" : {
+                  "line" : 0,
+                  "utf16Column" : 0,
+                  "utf16Offset" : 0,
+                  "utf8Offset" : 0
+                }
+              }
+            }
+          },
+          "id" : "function",
+          "newGraph" : {
+            "edges" : [
+              {
+                "id" : "edge:de6a7df9b46e39c9:618896b1b90590de",
+                "kind" : "fallthrough",
+                "source" : "entry",
+                "target" : "affected"
+              }
+            ],
+            "entityID" : "entity",
+            "entryID" : "entry",
+            "errorExitID" : "affected",
+            "exitID" : "affected",
+            "nodes" : [
+              {
+                "id" : "entry",
+                "kind" : "entry",
+                "label" : "Entry",
+                "sourceOrder" : 0,
+                "sourceRanges" : [
+
+                ],
+                "syntaxIDs" : [
+
+                ]
+              },
+              {
+                "id" : "affected",
+                "kind" : "basicBlock",
+                "label" : "return value",
+                "sourceOrder" : 1,
+                "sourceRanges" : [
+                  {
+                    "end" : {
+                      "line" : 0,
+                      "utf16Column" : 5,
+                      "utf16Offset" : 5,
+                      "utf8Offset" : 5
+                    },
+                    "start" : {
+                      "line" : 0,
+                      "utf16Column" : 0,
+                      "utf16Offset" : 0,
+                      "utf8Offset" : 0
+                    }
+                  }
+                ],
+                "syntaxIDs" : [
+
+                ]
+              }
+            ]
+          },
+          "nodes" : [
+            {
+              "causality" : [
+                {
+                  "affectedID" : "node:affected",
+                  "basis" : "control",
+                  "explanation" : "Control context changed.",
+                  "triggerID" : "node:raw"
+                },
+                {
+                  "affectedID" : "node:affected",
+                  "basis" : "data",
+                  "explanation" : "Reaching definition changed.",
+                  "triggerID" : "node:raw"
+                }
+              ],
+              "id" : "node:affected",
+              "new" : {
+                "id" : "affected",
+                "kind" : "basicBlock",
+                "label" : "return value",
+                "sourceOrder" : 1,
+                "sourceRanges" : [
+                  {
+                    "end" : {
+                      "line" : 0,
+                      "utf16Column" : 5,
+                      "utf16Offset" : 5,
+                      "utf8Offset" : 5
+                    },
+                    "start" : {
+                      "line" : 0,
+                      "utf16Column" : 0,
+                      "utf16Offset" : 0,
+                      "utf8Offset" : 0
+                    }
+                  }
+                ],
+                "syntaxIDs" : [
+
+                ]
+              },
+              "old" : {
+                "id" : "affected",
+                "kind" : "basicBlock",
+                "label" : "return value",
+                "sourceOrder" : 1,
+                "sourceRanges" : [
+                  {
+                    "end" : {
+                      "line" : 0,
+                      "utf16Column" : 5,
+                      "utf16Offset" : 5,
+                      "utf8Offset" : 5
+                    },
+                    "start" : {
+                      "line" : 0,
+                      "utf16Column" : 0,
+                      "utf16Offset" : 0,
+                      "utf8Offset" : 0
+                    }
+                  }
+                ],
+                "syntaxIDs" : [
+
+                ]
+              },
+              "state" : "affected"
+            },
+            {
+              "causality" : [
+
+              ],
+              "id" : "node:raw",
+              "new" : {
+                "id" : "entry",
+                "kind" : "entry",
+                "label" : "Entry",
+                "sourceOrder" : 0,
+                "sourceRanges" : [
+
+                ],
+                "syntaxIDs" : [
+
+                ]
+              },
+              "old" : {
+                "id" : "entry",
+                "kind" : "entry",
+                "label" : "Entry",
+                "sourceOrder" : 0,
+                "sourceRanges" : [
+
+                ],
+                "syntaxIDs" : [
+
+                ]
+              },
+              "state" : "retained"
+            }
+          ],
+          "oldGraph" : {
+            "edges" : [
+              {
+                "id" : "edge:de6a7df9b46e39c9:618896b1b90590de",
+                "kind" : "fallthrough",
+                "source" : "entry",
+                "target" : "affected"
+              }
+            ],
+            "entityID" : "entity",
+            "entryID" : "entry",
+            "errorExitID" : "affected",
+            "exitID" : "affected",
+            "nodes" : [
+              {
+                "id" : "entry",
+                "kind" : "entry",
+                "label" : "Entry",
+                "sourceOrder" : 0,
+                "sourceRanges" : [
+
+                ],
+                "syntaxIDs" : [
+
+                ]
+              },
+              {
+                "id" : "affected",
+                "kind" : "basicBlock",
+                "label" : "return value",
+                "sourceOrder" : 1,
+                "sourceRanges" : [
+                  {
+                    "end" : {
+                      "line" : 0,
+                      "utf16Column" : 5,
+                      "utf16Offset" : 5,
+                      "utf8Offset" : 5
+                    },
+                    "start" : {
+                      "line" : 0,
+                      "utf16Column" : 0,
+                      "utf16Offset" : 0,
+                      "utf8Offset" : 0
+                    }
+                  }
+                ],
+                "syntaxIDs" : [
+
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "id" : "file-delta:9cfba126d4f3e70c:a7d2ff954e1e74a9"
+    }
+  ],
+  "schemaVersion" : 1,
+  "target" : {
+    "value" : "target"
+  }
+}
