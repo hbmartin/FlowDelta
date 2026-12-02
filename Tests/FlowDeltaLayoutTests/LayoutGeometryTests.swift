@@ -91,6 +91,25 @@ final class LayoutGeometryTests: XCTestCase {
         try assertRoutesAvoidNodes(graph, result)
     }
 
+    func testReturnsFromAnElseIfChainRunStraightDownToTheExit() throws {
+        // Each `else if` steps right of the one before; a waypoint that chased the exit stepped with it at every rank.
+        var edges: [(String, String, FlowEdgeKind)] = [("entry", "c0", .fallthrough), ("tail", "exit", .fallthrough)]
+        for level in 0 ..< 5 {
+            edges.append(("c\(level)", "r\(level)", .conditionTrue))
+            edges.append(("c\(level)", level == 4 ? "tail" : "c\(level + 1)", .conditionFalse))
+            edges.append(("r\(level)", "exit", .returnFlow))
+        }
+        let names = ["entry"] + (0 ..< 5).flatMap { ["c\($0)", "r\($0)"] } + ["tail", "exit"]
+        let graph = LayoutFixture.graph(names, edges)
+        let result = DominatorAnchoredLayout().layout(graph: graph)
+
+        for edge in graph.edges where edge.kind == .returnFlow {
+            let route = try XCTUnwrap(result.edgeRoutes[edge.id])
+            XCTAssertLessThanOrEqual(route.points.count, 6, "\(edge.source) turns at most once before the exit")
+        }
+        try assertRoutesAvoidNodes(graph, result)
+    }
+
     func testRoutesAreOrthogonalAndNeverEnterOtherNodes() throws {
         var generator = SplitMix64(seed: 0x524F_5554)
         for _ in 0 ..< 40 {

@@ -5,8 +5,9 @@ import Foundation
 
 /// Horizontal placement of a layered graph's items.
 ///
-/// Items start packed left to right in each layer. Four passes then alternate down and up the layers; each pass
-/// works in two steps per layer:
+/// Items start packed left to right in each layer. Five passes then alternate down and up the layers, ending on the
+/// way down, so a long edge's waypoints follow its source and run straight rather than stepping toward a far target
+/// at every rank. Each pass works in two steps per layer:
 ///
 /// 1. **Median of placed neighbors.** Each item asks for the median center of its neighbors in the layer just
 ///    placed (above on the way down, below on the way up), counting only nodes when a node has any node neighbors,
