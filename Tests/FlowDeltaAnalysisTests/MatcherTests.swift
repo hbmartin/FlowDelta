@@ -68,6 +68,41 @@ final class MatcherTests: XCTestCase {
         XCTAssertEqual(triage.changes.first { $0.new?.name == "delta" }?.kind, .added)
     }
 
+    func testAnUnrelatedOverloadIsNotASignatureChange() throws {
+        let old = try entities("""
+        struct Loader {
+            func load(from url: URL) -> Data? {
+                let request = URLRequest(url: url)
+                return session.fetch(request)
+            }
+        }
+        """)
+        let new = try entities("""
+        struct Loader {
+            func load(_ data: Data) {
+                cache.store(data)
+                delegate?.didLoad(self)
+            }
+        }
+        """)
+        let triage = EntityMatcher().triage(old: old, new: new)
+        let loads = triage.changes.filter { ($0.new ?? $0.old)?.name == "load" }
+        XCTAssertEqual(loads.map(\.kind).sorted { $0.rawValue < $1.rawValue }, [.added, .removed])
+
+        // New labels on the same body still read as a signature change.
+        let relabeled = try entities("""
+        struct Loader {
+            func load(contentsOf url: URL) -> Data? {
+                let request = URLRequest(url: url)
+                return session.fetch(request)
+            }
+        }
+        """)
+        let change = EntityMatcher().triage(old: old, new: relabeled).changes.first { $0.new?.name == "load" }
+        XCTAssertEqual(change?.kind, .modified)
+        XCTAssertEqual(change?.confidence?.tier, .signature)
+    }
+
     func testGoGenericReceiversKeepTheirTypeAsContainer() throws {
         let types = "package fixture\n"
             + "type Map[K comparable, V any] struct{}\ntype Cache[K comparable, V any] struct{}\n"
