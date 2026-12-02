@@ -51,22 +51,42 @@ public struct FlowGraphIndex: Sendable {
         var kept: [FlowEdge] = []
         var sources: [Int] = []
         var targets: [Int] = []
-        var outgoing = [[Int]](repeating: [], count: unique.count)
-        var incoming = [[Int]](repeating: [], count: unique.count)
         for edge in edges {
             guard let source = positions[edge.source], let target = positions[edge.target] else { continue }
-            outgoing[source].append(kept.count)
-            incoming[target].append(kept.count)
             kept.append(edge)
             sources.append(source)
             targets.append(target)
         }
-        self.nodes = unique
-        nodeIDs = unique.map(\.id)
-        self.edges = kept
-        self.entryID = entryID
-        self.exitID = exitID
-        self.errorExitID = errorExitID
+        self.init(
+            nodes: unique,
+            positions: positions,
+            edges: kept,
+            sources: sources,
+            targets: targets,
+            ends: (entryID, exitID, errorExitID)
+        )
+    }
+
+    private init(
+        nodes: [FlowNode],
+        positions: [StableID: Int],
+        edges: [FlowEdge],
+        sources: [Int],
+        targets: [Int],
+        ends: (entry: StableID, exit: StableID, errorExit: StableID)
+    ) {
+        var outgoing = [[Int]](repeating: [], count: nodes.count)
+        var incoming = [[Int]](repeating: [], count: nodes.count)
+        for edge in edges.indices {
+            outgoing[sources[edge]].append(edge)
+            incoming[targets[edge]].append(edge)
+        }
+        self.nodes = nodes
+        nodeIDs = nodes.map(\.id)
+        self.edges = edges
+        entryID = ends.entry
+        exitID = ends.exit
+        errorExitID = ends.errorExit
         self.positions = positions
         edgeSources = sources
         edgeTargets = targets
@@ -76,14 +96,16 @@ public struct FlowGraphIndex: Sendable {
         predecessorPositions = Self.distinctEndpoints(incoming, endpoints: sources)
     }
 
-    /// The same nodes with only the edges whose positions `isIncluded` accepts.
+    /// The same nodes with only the edges whose positions `isIncluded` accepts, without re-hashing any ID.
     func keepingEdges(where isIncluded: (Int) -> Bool) -> FlowGraphIndex {
-        FlowGraphIndex(
+        let kept = edges.indices.filter(isIncluded)
+        return FlowGraphIndex(
             nodes: nodes,
-            edges: edges.indices.filter(isIncluded).map { edges[$0] },
-            entryID: entryID,
-            exitID: exitID,
-            errorExitID: errorExitID
+            positions: positions,
+            edges: kept.map { edges[$0] },
+            sources: kept.map { edgeSources[$0] },
+            targets: kept.map { edgeTargets[$0] },
+            ends: (entryID, exitID, errorExitID)
         )
     }
 
