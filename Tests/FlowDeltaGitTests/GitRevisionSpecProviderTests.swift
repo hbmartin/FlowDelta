@@ -1,0 +1,339 @@
+import FlowDeltaCore
+@testable import FlowDeltaGit
+import Foundation
+import XCTest
+
+final class GitRevisionSpecProviderTests: XCTestCase {
+    func testLegacyCommitAPIProducesIdenticalComparison() async throws {
+        let repository = try TemporaryGitRepository()
+        for index in 0 ..< 12 {
+            try repository.write(
+                "func f\(index)() -> Int {\n    return 0\n}\n",
+                to: "Sources/Module \(index)/F\(index).swift"
+            )
+        }
+        try repository.write("func value() -> Int {\n    return 1\n}\n", to: "Sources/Value.swift")
+        try repository.write("func deleted() {}\n", to: "Sources/Delete Me.swift")
+        try repository.write("not analyzed\n", to: "README.txt")
+        try repository.commit("base")
+        for index in 0 ..< 12 {
+            let text = "func f\(index)() -> Int {\n    return \(index + 1)\n}\n"
+            try repository.write(text, to: "Sources/Module \(index)/F\(index).swift")
+        }
+        try repository.move("Sources/Value.swift", to: "Sources/Renamed Value.swift")
+        try repository.write("func value() -> Int {\n    return 2\n}\n", to: "Sources/Renamed Value.swift")
+        try repository.remove("Sources/Delete Me.swift")
+        try repository.write("func added() {}\n", to: "Sources/Added.swift")
+        try repository.write("changed\n", to: "README.txt")
+        try repository.commit("target")
+
+        let provider = GitCLIRevisionProvider()
+        let legacy = try await provider.comparison(repositoryURL: repository.url, base: "HEAD^", target: "HEAD")
+        let spec = try await provider.comparison(repositoryURL: repository.url, spec: .commits("HEAD^", "HEAD"))
+        // Hosts that hold the provider as a protocol reach it through the protocols' default limits.
+        let existential: any RevisionSpecProvider = provider
+        let viaRevisionProvider = try await existential.comparison(
+            repositoryURL: repository.url,
+            base: "HEAD^",
+            target: "HEAD"
+        )
+        let viaSpecProvider = try await existential.comparison(
+            repositoryURL: repository.url,
+            spec: .commits("HEAD^", "HEAD")
+        )
+
+        XCTAssertEqual(legacy.files.count, 15)
+        XCTAssertEqual(spec, legacy)
+        XCTAssertEqual(viaRevisionProvider, legacy)
+        XCTAssertEqual(viaSpecProvider, legacy)
+        XCTAssertEqual(legacy, try repository.nameStatusComparison(base: "HEAD^", target: "HEAD"))
+    }
+
+    func testStagedComparisonReadsIndexBlobs() async throws {
+        let repository = try TemporaryGitRepository.withStagedUnstagedAndUntrackedChanges()
+        let head = try repository.objectID("HEAD")
+
+        let comparison = try await GitCLIRevisionProvider().comparison(
+            repositoryURL: repository.url,
+            spec: RevisionSpec(base: .commit("HEAD"), target: .index)
+        )
+
+        XCTAssertEqual(comparison.base.value, head)
+        XCTAssertEqual(comparison.target, .index)
+        XCTAssertEqual(comparison.files.map(\.path), ["Gone.swift", "Staged.swift", "Value.swift"])
+        let value = try XCTUnwrap(comparison.files.last)
+        XCTAssertEqual(
+            value.old,
+            SourceSnapshot(
+                path: "Value.swift",
+                revision: RevisionIdentity(head),
+                language: .swift,
+                text: "// v1\n"
+            )
+        )
+        XCTAssertEqual(value.new, SourceSnapshot(
+            path: "Value.swift",
+            revision: .index,
+            language: .swift,
+            text: "// v2\n"
+        ))
+        XCTAssertEqual(value.unifiedDiff, try repository.git(["diff", "-U0", "--no-color", "--cached", "HEAD"]
+                + ["--", "Value.swift"]))
+        XCTAssertTrue(value.unifiedDiff?.contains("+// v2") == true)
+        XCTAssertNil(comparison.files[0].new)
+        XCTAssertEqual(comparison.files[0].old?.text, "// gone\n")
+        XCTAssertNil(comparison.files[1].old)
+        XCTAssertEqual(comparison.files[1].new?.text, "// staged\n")
+        XCTAssertEqual(comparison.files[1].new?.revision, .index)
+    }
+
+    func testUnstagedComparisonReadsWorkingTreeFiles() async throws {
+        let repository = try TemporaryGitRepository.withStagedUnstagedAndUntrackedChanges()
+
+        let comparison = try await GitCLIRevisionProvider().comparison(
+            repositoryURL: repository.url,
+            spec: RevisionSpec(base: .index, target: .workingTree)
+        )
+
+        XCTAssertEqual(comparison.base, .index)
+        XCTAssertEqual(comparison.target, .workingTree)
+        XCTAssertEqual(comparison.files.map(\.path), ["Link.swift", "Removed.swift", "Value.swift"])
+        let value = try XCTUnwrap(comparison.files.last)
+        XCTAssertEqual(value.old?.text, "// v2\n")
+        XCTAssertEqual(value.old?.revision, .index)
+        XCTAssertEqual(value.new?.text, "// v3\n")
+        XCTAssertEqual(value.new?.revision, .workingTree)
+        XCTAssertEqual(value.unifiedDiff, try repository.git(["diff", "-U0", "--no-color", "--", "Value.swift"]))
+        let link = comparison.files[0]
+        XCTAssertEqual(link.old?.text, "Value.swift", "A symbolic link's text is its target, as Git stores it")
+        XCTAssertEqual(link.new?.text, "Other.swift")
+        XCTAssertEqual(comparison.files[1].old?.text, "// removed\n")
+        XCTAssertNil(comparison.files[1].new)
+    }
+
+    func testWorktreeFromHeadIncludesStagedUnstagedAndUntracked() async throws {
+        let repository = try TemporaryGitRepository.withStagedUnstagedAndUntrackedChanges()
+
+        let comparison = try await GitCLIRevisionProvider().comparison(
+            repositoryURL: repository.url,
+            spec: RevisionSpec(base: .commit("HEAD"), target: .workingTree)
+        )
+
+        XCTAssertEqual(comparison.target, .workingTree)
+        XCTAssertEqual(comparison.files.map(\.path), [
+            "Gone.swift", "Link.swift", "Nested/Deep Untracked.swift", "Removed.swift", "Staged.swift",
+            "Untracked.swift", "Value.swift"
+        ])
+        let value = try XCTUnwrap(comparison.files.last)
+        XCTAssertEqual(value.old?.text, "// v1\n")
+        XCTAssertEqual(value.new?.text, "// v3\n")
+        XCTAssertEqual(value.new?.revision, .workingTree)
+        XCTAssertEqual(
+            value.unifiedDiff,
+            try repository.git(["diff", "-U0", "--no-color", "HEAD", "--", "Value.swift"])
+        )
+        let staged = try XCTUnwrap(comparison.files.first { $0.path == "Staged.swift" })
+        XCTAssertNil(staged.old)
+        XCTAssertEqual(staged.new?.revision, .workingTree)
+        let untracked = try XCTUnwrap(comparison.files.first { $0.path == "Untracked.swift" })
+        XCTAssertNil(untracked.old)
+        XCTAssertEqual(untracked.new, SourceSnapshot(
+            path: "Untracked.swift",
+            revision: .workingTree,
+            language: .swift,
+            text: "// untracked\n"
+        ))
+        let diff = try XCTUnwrap(untracked.unifiedDiff)
+        XCTAssertTrue(diff.contains("+++ b/Untracked.swift"), diff)
+        XCTAssertTrue(diff.contains("@@ -0,0 +1 @@\n+// untracked\n"), diff)
+    }
+
+    func testThreeDotRangeResolvesMergeBase() async throws {
+        let repository = try TemporaryGitRepository()
+        try repository.write("// shared\n", to: "Shared.swift")
+        try repository.commit("base")
+        let base = try repository.objectID("HEAD")
+        try repository.git(["branch", "feature"])
+        try repository.write("// trunk\n", to: "Trunk.swift")
+        try repository.commit("trunk")
+        try repository.git(["branch", "trunk"])
+        try repository.git(["checkout", "-q", "feature"])
+        try repository.write("// feature\n", to: "Feature.swift")
+        try repository.commit("feature")
+        let feature = try repository.objectID("HEAD")
+        let provider = GitCLIRevisionProvider()
+
+        let mergeBase = try await provider.mergeBase(repositoryURL: repository.url, "trunk", "feature")
+        let threeDot = try await provider.comparison(
+            repositoryURL: repository.url,
+            spec: XCTUnwrap(RevisionSpec.parseRange("trunk...feature"))
+        )
+        let twoDot = try await provider.comparison(
+            repositoryURL: repository.url,
+            spec: XCTUnwrap(RevisionSpec.parseRange("trunk..feature"))
+        )
+
+        XCTAssertEqual(mergeBase, base)
+        XCTAssertEqual(threeDot.base.value, base)
+        XCTAssertEqual(threeDot.target.value, feature)
+        XCTAssertEqual(threeDot.files.map(\.path), ["Feature.swift"])
+        XCTAssertEqual(twoDot.files.map(\.path), ["Feature.swift", "Trunk.swift"])
+        do {
+            _ = try await provider.mergeBase(repositoryURL: repository.url, "trunk", "missing")
+            XCTFail("Expected an unknown revision to fail")
+        } catch let GitRevisionProviderError.gitFailed(arguments, _, _) {
+            XCTAssertTrue(arguments.contains("missing^{commit}"))
+        }
+    }
+
+    func testDashPrefixedRevisionIsNotAnOption() async throws {
+        let repository = try TemporaryGitRepository()
+        try repository.write("// base\n", to: "Value.swift")
+        try repository.commit("base")
+        try repository.write("// target\n", to: "Value.swift")
+        try repository.commit("target")
+        try repository.git(["update-ref", "refs/heads/-dash", "HEAD^"])
+        let provider = GitCLIRevisionProvider()
+
+        let comparison = try await provider.comparison(repositoryURL: repository.url, base: "-dash", target: "HEAD")
+
+        XCTAssertEqual(comparison.base.value, try repository.objectID("HEAD^"))
+        let output = repository.url.appendingPathComponent("option-output")
+        do {
+            _ = try await provider.comparison(
+                repositoryURL: repository.url,
+                base: "--output=\(output.path)",
+                target: "HEAD"
+            )
+            XCTFail("Expected an option-like revision to be looked up and fail")
+        } catch let GitRevisionProviderError.gitFailed(arguments, status, _) {
+            XCTAssertEqual(Array(arguments.prefix(3)), ["rev-parse", "--verify", "--end-of-options"])
+            XCTAssertNotEqual(status, 0)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: output.path))
+    }
+
+    func testGitlinksAreSkipped() async throws {
+        let repository = try TemporaryGitRepository()
+        try repository.write("// base\n", to: "Value.swift")
+        try repository.commit("base")
+        let base = try repository.objectID("HEAD")
+        try repository.write("// target\n", to: "Value.swift")
+        try repository.git(["add", "Value.swift"])
+        try repository.git(["update-index", "--add", "--cacheinfo", "160000,\(base),Module.swift"])
+        try repository.git(["commit", "-q", "-m", "gitlink"])
+
+        let comparison = try await GitCLIRevisionProvider().comparison(
+            repositoryURL: repository.url,
+            base: "HEAD^",
+            target: "HEAD"
+        )
+
+        XCTAssertEqual(comparison.files.map(\.path), ["Value.swift"])
+    }
+
+    func testDiscoverExecutablePrefersEnvironment() throws {
+        let repository = try TemporaryGitRepository()
+        let withGit = repository.url.appendingPathComponent("with-git", isDirectory: true)
+        let withoutGit = repository.url.appendingPathComponent("without-git", isDirectory: true)
+        let directoryGit = repository.url.appendingPathComponent("directory-git", isDirectory: true)
+        try FileManager.default.createDirectory(at: withGit, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: withoutGit, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(
+            at: directoryGit.appendingPathComponent("git", isDirectory: true),
+            withIntermediateDirectories: true
+        )
+        _ = try repository.executable(named: "with-git/git", script: "#!/bin/sh\n")
+        try Data("#!/bin/sh\n".utf8).write(to: withoutGit.appendingPathComponent("git"))
+        let path = ["relative", "", withoutGit.path, directoryGit.path, withGit.path].joined(separator: ":")
+
+        XCTAssertEqual(
+            GitCLIRevisionProvider.discoverExecutable(environment: ["FLOWDELTA_GIT": "/opt/git/bin/git", "PATH": path]),
+            URL(fileURLWithPath: "/opt/git/bin/git")
+        )
+        XCTAssertEqual(
+            GitCLIRevisionProvider.discoverExecutable(environment: ["FLOWDELTA_GIT": "", "PATH": path]).path,
+            withGit.appendingPathComponent("git").path
+        )
+        XCTAssertEqual(
+            GitCLIRevisionProvider.discoverExecutable(environment: ["PATH": withoutGit.path]),
+            URL(fileURLWithPath: "/usr/bin/git")
+        )
+        XCTAssertEqual(
+            GitCLIRevisionProvider.discoverExecutable(environment: [:]),
+            URL(fileURLWithPath: "/usr/bin/git")
+        )
+        let discovered = GitCLIRevisionProvider(environment: ["PATH": path])
+        XCTAssertEqual(discovered.executableURL.path, withGit.appendingPathComponent("git").path)
+        XCTAssertEqual(GitCLIRevisionProvider().executableURL, URL(fileURLWithPath: "/usr/bin/git"))
+    }
+}
+
+extension TemporaryGitRepository {
+    /// A repository whose index and working tree both differ from `HEAD`.
+    ///
+    /// `HEAD` has Value.swift (`v1`), Gone.swift, Removed.swift and Link.swift, a symbolic link to Value.swift. The
+    /// index stages Value.swift `v2`, a new Staged.swift and the removal of Gone.swift. The working tree then changes
+    /// Value.swift to `v3`, points Link.swift at Other.swift, deletes Removed.swift and adds untracked files, one of
+    /// them ignored and one not a source file.
+    static func withStagedUnstagedAndUntrackedChanges() throws -> TemporaryGitRepository {
+        let repository = try TemporaryGitRepository()
+        try repository.write("// v1\n", to: "Value.swift")
+        try repository.write("// gone\n", to: "Gone.swift")
+        try repository.write("// removed\n", to: "Removed.swift")
+        try repository.write("Ignored.swift\n", to: ".gitignore")
+        try FileManager.default.createSymbolicLink(
+            atPath: repository.url.appendingPathComponent("Link.swift").path,
+            withDestinationPath: "Value.swift"
+        )
+        try repository.commit("base")
+        try repository.write("// v2\n", to: "Value.swift")
+        try repository.write("// staged\n", to: "Staged.swift")
+        try repository.remove("Gone.swift")
+        try repository.git(["add", "-A"])
+        try repository.write("// v3\n", to: "Value.swift")
+        try repository.remove("Link.swift")
+        try FileManager.default.createSymbolicLink(
+            atPath: repository.url.appendingPathComponent("Link.swift").path,
+            withDestinationPath: "Other.swift"
+        )
+        try repository.remove("Removed.swift")
+        try repository.write("// untracked\n", to: "Untracked.swift")
+        try repository.write("// deep\n", to: "Nested/Deep Untracked.swift")
+        try repository.write("// ignored\n", to: "Ignored.swift")
+        try repository.write("notes\n", to: "notes.txt")
+        return repository
+    }
+
+    /// The comparison the provider built before it read `--raw` changes and batched blobs: `--name-status` changes,
+    /// one `git show` per side and one `git diff -U0` per file.
+    func nameStatusComparison(base: String, target: String) throws -> RevisionComparison {
+        let baseID = try objectID("\(base)^{commit}")
+        let targetID = try objectID("\(target)^{commit}")
+        let fields = try gitData(
+            ["diff", "--name-status", "-z", "--find-renames", "--diff-filter=ACDMR", baseID, targetID, "--"]
+        ).split(separator: 0).map { try XCTUnwrap(String(bytes: $0, encoding: .utf8)) }
+        var files: [FileComparison] = []
+        var index = 0
+        while index < fields.count {
+            let status = fields[index]
+            let renamed = status.hasPrefix("R")
+            let oldPath = status == "A" ? nil : fields[index + 1]
+            let newPath = status == "D" ? nil : fields[index + (renamed ? 2 : 1)]
+            index += renamed ? 3 : 2
+            let old = try oldPath.flatMap { try snapshot(path: $0, revision: baseID) }
+            let new = try newPath.flatMap { try snapshot(path: $0, revision: targetID) }
+            guard old != nil || new != nil else { continue }
+            let paths = Array(Set([oldPath, newPath].compactMap(\.self))).sorted()
+            let diff = try git(["diff", "-U0", "--no-color", "--find-renames", baseID, targetID, "--"] + paths)
+            files.append(FileComparison(old: old, new: new, unifiedDiff: diff))
+        }
+        return RevisionComparison(base: RevisionIdentity(baseID), target: RevisionIdentity(targetID), files: files)
+    }
+
+    private func snapshot(path: String, revision: String) throws -> SourceSnapshot? {
+        guard let language = SourceLanguage(path: path) else { return nil }
+        let text = try XCTUnwrap(String(data: gitData(["show", "\(revision):\(path)"]), encoding: .utf8))
+        return SourceSnapshot(path: path, revision: RevisionIdentity(revision), language: language, text: text)
+    }
+}
