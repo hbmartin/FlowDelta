@@ -255,6 +255,8 @@ final class LocalRenameTests: XCTestCase {
         XCTAssertNil(FlowNoiseFilter.noiseLevel(of: escaped))
     }
 
+    /// Repeated runs in one process share a hash seed, so the result is also compared with a fixed expectation,
+    /// which each test process, with its own seed, must meet.
     func testRenamesAreDeterministic() throws {
         let old = """
         def summarize(rows, threshold):
@@ -271,6 +273,29 @@ final class LocalRenameTests: XCTestCase {
             XCTAssertEqual(try analyze(old, new, .python), first)
         }
         XCTAssertEqual(renames(in: first), ["result": "names", "total": "score_sum"])
+        let nodes = first.nodes.filter { $0.state != .retained }.map { node in
+            "\(node.state) \(node.noise.map { "\($0)" } ?? "-") \((node.new ?? node.old)?.label ?? "")"
+        }
+        let edges = try XCTUnwrap(first.dataFlow).edges.map { edge in
+            "\(edge.state) \(edge.old?.symbol ?? "-") \(edge.new?.symbol ?? "-")"
+        }
+        XCTAssertEqual(nodes.sorted(), [
+            "modified rewrite names = []",
+            "modified rewrite names.append(row.name)",
+            "modified rewrite return names, score_sum",
+            "modified rewrite score_sum += row.score",
+            "modified rewrite score_sum = 0"
+        ])
+        XCTAssertEqual(edges.sorted(), [
+            "retained result names",
+            "retained result names",
+            "retained row row",
+            "retained row row",
+            "retained rows rows",
+            "retained total score_sum",
+            "retained total score_sum",
+            "retained total score_sum"
+        ])
     }
 
     // MARK: Support
