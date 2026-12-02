@@ -124,26 +124,24 @@ public final class FlowGraphView: NSView {
             self.selectedNode = nil
             noteFocusRingMaskChanged()
         }
+        // Each node takes its frame before its style, so its label is laid out once, at its new size.
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         effectiveAppearance.performAsCurrentDrawingAppearance {
             let palette = FlowPalette.resolved(for: effectiveAppearance)
             for node in graph.nodes {
                 pendingRemoval.removeValue(forKey: node.id)
                 let nodeView = nodeViews[node.id] ?? makeNodeView(node)
+                if let frame = layout.nodeFrames[node.id] {
+                    nodeView.frame = frame
+                    nodeView.rootLayer.opacity = 1
+                }
                 nodeView.configure(node: node, decoration: nodeDecorations[node.id], palette: palette)
                 if nodeView.superview == nil {
                     addSubview(nodeView)
                 }
                 nodeViews[node.id] = nodeView
             }
-        }
-
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        for (id, nodeView) in nodeViews {
-            guard let frame = layout.nodeFrames[id] else { continue }
-            nodeView.frame = frame
-            nodeView.rootLayer.opacity = 1
-            nodeView.layoutLayers()
         }
         CATransaction.commit()
 

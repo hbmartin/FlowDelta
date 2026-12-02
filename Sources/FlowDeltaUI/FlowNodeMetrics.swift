@@ -23,6 +23,11 @@ final class FlowNodeMetrics {
         }
     }
 
+    private struct WrapKey: Hashable {
+        let label: String
+        let width: CGFloat
+    }
+
     private struct LayoutKey: Hashable {
         let label: String
         let width: CGFloat
@@ -42,10 +47,15 @@ final class FlowNodeMetrics {
 
     let font: NSFont
     let lineHeight: CGFloat
-    /// How many labels were measured or laid out rather than read from a cache.
-    private(set) var measurementCount = 0
+    /// How many times a label was typeset into lines, rather than read from a cache.
+    private(set) var typesetCount = 0
+    /// How many single lines of text were measured.
+    private(set) var lineMeasurementCount = 0
     private var sizes: [String: CGSize] = [:]
-    private var layouts: [LayoutKey: LabelLayout] = [:]
+    /// Each label's lines at each node width, before any are cut for the node's height.
+    private var wrapped: [WrapKey: [String]] = [:]
+    /// The layouts that cut a label to fewer lines, by the number of lines kept.
+    private var truncatedLayouts: [LayoutKey: LabelLayout] = [:]
     private let ctFont: CTFont
 
     init(font: NSFont = NSFont.systemFont(ofSize: 12, weight: .medium)) {
@@ -79,52 +89,67 @@ final class FlowNodeMetrics {
             Self.maximumSize.height
         )
         let size = CGSize(width: width, height: height)
-        store(size, for: label)
+        Self.store(size, for: label, in: &sizes)
         return size
     }
 
     /// `label` laid out in a node `width` points wide: at most three lines, and when `height` is given, only as many
     /// as fit in it (at least one).
+    ///
+    /// A label is typeset once per width: a layout that keeps all of its lines is the same for any line limit, so only
+    /// a layout that truncates is cached by its limit too.
     func layout(_ label: String, width: CGFloat, height: CGFloat? = nil) -> LabelLayout {
         let fitting = height.map { Int((($0 - 2 * Self.fittingPadding) / lineHeight).rounded(.down)) }
         let maximumLines = max(1, min(Self.maximumLines, fitting ?? Self.maximumLines))
+        let textWidth = max(1, width - 2 * Self.horizontalPadding)
+        let lines = wrappedLines(label, width: width, textWidth: textWidth)
+        guard lines.count > maximumLines else {
+            return LabelLayout(lines: lines, lineHeight: lineHeight)
+        }
         let key = LayoutKey(label: label, width: width, maximumLines: maximumLines)
-        if let layout = layouts[key] {
+        if let layout = truncatedLayouts[key] {
             return layout
         }
-        measurementCount += 1
-        let textWidth = max(1, width - 2 * Self.horizontalPadding)
-        var lines = wrappedLines(label, width: textWidth)
-        if lines.count > maximumLines {
-            let tail = lines[(maximumLines - 1)...].joined(separator: " ")
-            lines = Array(lines.prefix(maximumLines - 1)) + [truncated(tail, width: textWidth)]
-        }
-        let layout = LabelLayout(lines: lines.isEmpty ? [""] : lines, lineHeight: lineHeight)
-        if layouts.count >= Self.cacheLimit {
-            layouts.removeAll(keepingCapacity: true)
-        }
-        layouts[key] = layout
+        let tail = lines[(maximumLines - 1)...].joined(separator: " ")
+        let layout = LabelLayout(
+            lines: Array(lines.prefix(maximumLines - 1)) + [truncated(tail, width: textWidth)],
+            lineHeight: lineHeight
+        )
+        Self.store(layout, for: key, in: &truncatedLayouts)
         return layout
     }
 
     /// The typographic width of one line of text.
     func width(of text: String) -> CGFloat {
-        CGFloat(CTLineGetTypographicBounds(line(text), nil, nil, nil))
+        lineMeasurementCount += 1
+        return CGFloat(CTLineGetTypographicBounds(line(text), nil, nil, nil))
     }
 
-    private func store(_ size: CGSize, for label: String) {
-        if sizes.count >= Self.cacheLimit {
-            sizes.removeAll(keepingCapacity: true)
+    private static func store<Key: Hashable, Value>(_ value: Value, for key: Key, in cache: inout [Key: Value]) {
+        if cache.count >= cacheLimit {
+            cache.removeAll(keepingCapacity: true)
         }
-        sizes[label] = size
+        cache[key] = value
     }
 
     private func line(_ text: String) -> CTLine {
         CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [.font: font]))
     }
 
+    /// The label's lines in a node `width` wide, typeset once and then cached.
+    private func wrappedLines(_ label: String, width: CGFloat, textWidth: CGFloat) -> [String] {
+        let key = WrapKey(label: label, width: width)
+        if let lines = wrapped[key] {
+            return lines
+        }
+        typesetCount += 1
+        let lines = typeset(label, width: textWidth)
+        Self.store(lines, for: key, in: &wrapped)
+        return lines
+    }
+
     /// The label's lines when wrapped at `width`: hard line breaks first, then word boundaries, then characters.
-    private func wrappedLines(_ label: String, width: CGFloat) -> [String] {
+    private func typeset(_ label: String, width: CGFloat) -> [String] {
         let utf16 = Array(label.utf16)
         let typesetter = CTTypesetterCreateWithAttributedString(
             NSAttributedString(string: label, attributes: [.font: font])

@@ -207,7 +207,9 @@ final class FlowNodeView: NSView {
         Self.withoutAnimation(fitLayers)
     }
 
+    /// Does nothing until the view has a size, so a label is never laid out in a node with no room for it.
     private func fitLayers() {
+        guard !bounds.isEmpty else { return }
         let radius = cornerRadius
         let path = Self.roundedPath(bounds, radius: radius)
         fillLayer.path = path
