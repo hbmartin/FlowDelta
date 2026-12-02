@@ -6,7 +6,8 @@ extension MatchedFlowDeltaBuilder {
         pairs: [NodePair],
         oldGraph: ControlFlowGraph?,
         newGraph: ControlFlowGraph?,
-        noise: FlowNoiseClassifier
+        noise: FlowNoiseClassifier,
+        rewrites: FlowRewriteClassifier? = nil
     ) -> [FlowNodeDelta] {
         let oldPaired = Set(pairs.map(\.old.id))
         let newPaired = Set(pairs.map(\.new.id))
@@ -27,6 +28,7 @@ extension MatchedFlowDeltaBuilder {
         drafts.append(contentsOf: (newGraph?.nodes ?? []).filter { !newPaired.contains($0.id) }.map {
             NodeDraft(id: deltaNodeID(old: nil, new: $0.id), old: nil, new: $0, state: .added, confidence: nil)
         })
+        rewrites?.classify(&drafts)
 
         let pairedByOld = Dictionary(uniqueKeysWithValues: pairs.map { ($0.old.id, $0.new.id) })
         let draftIndexByOld = Dictionary(uniqueKeysWithValues: drafts.enumerated().compactMap { index, draft in

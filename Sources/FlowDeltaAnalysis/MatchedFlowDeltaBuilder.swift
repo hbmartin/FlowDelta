@@ -22,11 +22,21 @@ public struct MatchedFlowDeltaBuilder: Sendable {
         let pairs = nodePairs(
             oldGraph: oldGraph, newGraph: newGraph, editScript: editScript, change: entityChange, noise: noise
         )
+        let rewrites = FlowRewriteClassifier(
+            entityChange: entityChange,
+            editScript: editScript,
+            oldGraph: oldGraph,
+            newGraph: newGraph,
+            oldDataGraph: oldDataGraph,
+            newDataGraph: newDataGraph,
+            noise: noise
+        )
         var nodeDeltas = buildNodeDeltas(
             pairs: pairs,
             oldGraph: oldGraph.map(Self.firstNodeOfEachID),
             newGraph: newGraph.map(Self.firstNodeOfEachID),
-            noise: noise
+            noise: noise,
+            rewrites: rewrites
         )
         let edgeDeltas = buildEdgeDeltas(
             pairs: pairs,
