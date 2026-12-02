@@ -113,6 +113,148 @@ final class FlowConflictAnalyzerTests: XCTestCase {
     }
 }
 
+/// Where the preview places added code and declaration headers in graphs and entities the real builders make from
+/// source, whose decisions cover only their header line and whose bodies start where each language's syntax does.
+final class FlowConflictSourceTests: XCTestCase {
+    /// The preview of `left` and `right`, two versions of the file at `path` that started as `base`.
+    private func preview(_ path: String, base: String, left: String, right: String) throws -> FlowConflictPreview {
+        let language = try XCTUnwrap(SourceLanguage(path: path))
+        func comparison(_ text: String, branch: String) -> RevisionComparison {
+            RevisionComparison(base: RevisionIdentity("base"), target: RevisionIdentity(branch), files: [
+                FileComparison(
+                    old: SourceSnapshot(path: path, revision: RevisionIdentity("base"), language: language, text: base),
+                    new: SourceSnapshot(path: path, revision: RevisionIdentity(branch), language: language, text: text)
+                )
+            ])
+        }
+        return try FlowConflictAnalyzer().preview(
+            left: comparison(left, branch: "left"),
+            right: comparison(right, branch: "right")
+        )
+    }
+
+    private func edit(_ text: String, _ old: String, _ new: String) throws -> String {
+        XCTAssertTrue(text.contains(old), "No `\(old)` to replace.")
+        return text.replacingOccurrences(of: old, with: new)
+    }
+
+    // MARK: Added code
+
+    func testCodeAddedAtTheEndOfALoopBodyStaysInsideTheLoop() throws {
+        let base = """
+        func drain() {
+            var n = 10
+            while n > 0 {
+                n -= 1
+                log(n)
+            }
+            done()
+        }
+
+        """
+        // A blank line, a comment and `flush()` after `log(n)`, which move the closing brace and `done()` down.
+        let left = try edit(
+            base,
+            "        log(n)\n",
+            "        log(n)\n\n        // Flush each step.\n        flush()\n"
+        )
+
+        let atDone = try preview("Sources/Drain.swift", base: base, left: left, right: edit(base, "done()", "done(1)"))
+        XCTAssertEqual(atDone.findings, [], "`done()` comes after the loop's closing brace.")
+
+        let atLog = try preview("Sources/Drain.swift", base: base, left: left, right: edit(base, "log(n)", "log(n, 1)"))
+        XCTAssertEqual(atLog.findings.map(\.kind), [.textualOverlap], "\(atLog.findings.map(\.prompt))")
+        XCTAssertTrue(atLog.findings.first?.prompt.contains("line 5 of") == true, "\(atLog.findings.map(\.prompt))")
+    }
+
+    func testCodeAddedAtTheEndOfAThenBlockStaysBeforeTheElse() throws {
+        let base = """
+        func pick(flag: Bool) {
+            if flag {
+                a()
+            } else {
+                b()
+            }
+            c()
+        }
+
+        """
+        let left = try edit(base, "        a()\n", "        a()\n        x()\n")
+
+        let elseBlock = try preview("Sources/Pick.swift", base: base, left: left, right: edit(base, "b()", "b(1)"))
+        XCTAssertEqual(elseBlock.findings, [], "`} else {` stands between the added code and the else block.")
+
+        let thenBlock = try preview("Sources/Pick.swift", base: base, left: left, right: edit(base, "a()", "a(1)"))
+        XCTAssertEqual(thenBlock.findings.map(\.kind), [.textualOverlap], "\(thenBlock.findings.map(\.prompt))")
+        XCTAssertTrue(thenBlock.findings.first?.prompt.contains("line 3 of") == true, "\(thenBlock.findings)")
+    }
+
+    func testCodeAddedAtTheEndOfAFunctionStaysInsideTheFunction() throws {
+        let base = """
+        func pick(flag: Bool) {
+            if flag {
+                a()
+            }
+            c()
+        }
+
+        let rate = 2
+
+        """
+        // A blank line, a comment and `d()` after `c()`, which move the closing brace and `rate` down.
+        let left = try edit(base, "    c()\n", "    c()\n\n    // Done.\n    d()\n")
+
+        let atRate = try preview("Sources/Pick.swift", base: base, left: left, right: edit(base, "= 2", "= 3"))
+        XCTAssertEqual(atRate.findings, [], "`rate` comes after the function's closing brace.")
+
+        let atLast = try preview("Sources/Pick.swift", base: base, left: left, right: edit(base, "c()", "c(1)"))
+        XCTAssertEqual(atLast.findings.map(\.kind), [.textualOverlap], "\(atLast.findings.map(\.prompt))")
+        XCTAssertTrue(atLast.findings.first?.prompt.contains("line 5 of") == true, "\(atLast.findings)")
+    }
+
+    // MARK: Headers
+
+    func testABodyOnTheSignaturesLastLineSharesItWithTheHeader() throws {
+        let typescript = """
+        export const fetchUser = async (
+          id: string,
+        ): Promise<User> => api.get(id);
+
+        """
+        let returnType = try edit(typescript, "Promise<User>", "Promise<User | null>")
+        let call = try edit(typescript, "api.get(id)", "api.get(id, options)")
+        let arrow = try preview("src/user.ts", base: typescript, left: returnType, right: call)
+        XCTAssertEqual(arrow.findings.map(\.kind), [.textualOverlap], "\(arrow.findings.map(\.prompt))")
+        XCTAssertTrue(arrow.findings.first?.prompt.contains("line 3 of") == true, "\(arrow.findings)")
+
+        let python = """
+        def total(
+            items,
+        ): return sum(items)
+
+        """
+        let parameter = try edit(python, "    items,", "    items=(),")
+        let result = try edit(python, "return sum(items)", "return sum(items) + 1")
+        let oneLine = try preview("cart.py", base: python, left: parameter, right: result)
+        XCTAssertEqual(oneLine.findings.map(\.kind), [.textualOverlap], "\(oneLine.findings.map(\.prompt))")
+        XCTAssertTrue(oneLine.findings.first?.prompt.contains("line 3 of") == true, "\(oneLine.findings)")
+    }
+
+    func testABodyStartingWithABraceOnItsOwnLineIsNotPartOfTheHeader() throws {
+        let python = """
+        def config(name):
+            {"name": name}.update(extra)
+            return name
+
+        """
+        let parameter = try edit(python, "def config(name):", "def config(name, extra=None):")
+        let statement = try edit(python, ".update(extra)", ".update(extras)")
+        let result = try preview("config.py", base: python, left: parameter, right: statement)
+
+        XCTAssertEqual(result.findings, [], "The header is line 1, and the dict literal starts the body on line 2.")
+    }
+}
+
 /// A Git repository in a temporary directory that loads revision comparisons with the git command-line tool, removed
 /// when released.
 ///

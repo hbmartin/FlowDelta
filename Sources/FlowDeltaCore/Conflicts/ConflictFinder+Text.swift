@@ -94,7 +94,7 @@ extension ConflictFinder {
             guard let header = ConflictDeclaration.headerChange(function.entityChange) else { continue }
             items[old.path, default: []].append(ConflictTextItem(
                 key: header.key,
-                lines: old.conflictHeaderLines,
+                lines: old.conflictHeaderLines(baseText: side.baseTexts[old.path]),
                 isInsertion: false,
                 functionID: old.id,
                 functionName: function.conflictShortName,
@@ -104,7 +104,9 @@ extension ConflictFinder {
             ))
         }
         for change in side.report.entityChanges where change.kind != .unchanged {
-            guard let old = change.old, !functionEntities.contains(old.id), let lines = lines(of: change) else {
+            guard let old = change.old, !functionEntities.contains(old.id),
+                  let lines = lines(of: change, baseText: side.baseTexts[old.path])
+            else {
                 continue
             }
             let entity = change.new ?? old
@@ -132,12 +134,12 @@ extension ConflictFinder {
 
     /// The base lines a declaration change outside function deltas touches: its whole range when it counts as text,
     /// else its header when the branch renames it or changes its header tokens.
-    private static func lines(of change: EntityChange) -> ClosedRange<Int>? {
+    private static func lines(of change: EntityChange, baseText: String?) -> ClosedRange<Int>? {
         guard let old = change.old else { return nil }
         if isTextual(change) {
             return old.range.start.line ... max(old.range.start.line, old.range.end.line)
         }
-        return ConflictDeclaration.headerChange(change) == nil ? nil : old.conflictHeaderLines
+        return ConflictDeclaration.headerChange(change) == nil ? nil : old.conflictHeaderLines(baseText: baseText)
     }
 
     /// Whether a declaration change outside function deltas counts its whole base range: a top-level binding or a

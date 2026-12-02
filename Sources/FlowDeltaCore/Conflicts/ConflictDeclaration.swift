@@ -29,14 +29,24 @@ enum ConflictDeclaration {
 }
 
 extension SourceEntity {
-    /// The declaration's header lines: from its first line to the last line before its body, or to the line a
-    /// braced body opens on, as in a signature ending `) {`. A body such as a Python block starts at its first
-    /// statement, which is not part of the header.
-    var conflictHeaderLines: ClosedRange<Int> {
+    /// The declaration's header lines in `baseText`, the base text of its file: from its first line to the line its
+    /// body starts on when header text comes before the body there, as in `) {`, `): Promise<User> => api.get(id)`
+    /// or a Python `): return total`, and else to the line before, as for a Python block or a brace on a line of its
+    /// own. Without the text, the header runs to the body's line.
+    func conflictHeaderLines(baseText: String?) -> ClosedRange<Int> {
         let start = range.start.line
-        let bodyLine = body.range.start.line
-        guard bodyLine > start else { return start ... start }
-        return start ... (body.text.first { !$0.isWhitespace } == "{" ? bodyLine : bodyLine - 1)
+        let bodyStart = body.range.start
+        guard bodyStart.line > start else { return start ... start }
+        let sharesLine = baseText.map { Self.hasText(before: bodyStart, in: $0) } ?? true
+        return start ... (sharesLine ? bodyStart.line : bodyStart.line - 1)
+    }
+
+    /// Whether `text` has anything but whitespace on the line of `location` before it.
+    private static func hasText(before location: SourceLocation, in text: String) -> Bool {
+        let lines = text.split(separator: "\n", maxSplits: location.line + 1, omittingEmptySubsequences: false)
+        guard location.line < lines.count else { return true }
+        let prefix = lines[location.line].utf16.prefix(location.utf16Column)
+        return String(decoding: prefix, as: UTF16.self).contains { !$0.isWhitespace }
     }
 }
 

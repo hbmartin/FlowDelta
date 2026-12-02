@@ -112,7 +112,7 @@ struct ConflictFunctionChanges {
         var anchors = anchors(index, baseIDByNewID: baseIDByNewID)
         let unanchored = added.compactMap(\.new).filter { anchors[$0.id] == nil }
         anchors.merge(sourceOrderAnchors(unanchored, index: index, baseIDByNewID: baseIDByNewID)) { graph, _ in graph }
-        let places = ConflictInsertionPlaces(function)
+        let places = ConflictInsertionPlaces(function, baseIDByNewID: baseIDByNewID)
         var baseLines: [StableID: ClosedRange<Int>] = [:]
         for node in function.oldGraph?.nodes ?? [] {
             baseLines[node.id] = lines(of: node.sourceRanges)

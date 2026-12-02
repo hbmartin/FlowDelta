@@ -75,9 +75,9 @@ enum ConflictFixture {
     /// `Cart.shippingTotal(items:)`:
     ///
     ///      2  var total = 0                s1
-    ///      3  for item in items {          s2, lines 3–9
+    ///      3  for item in items {          s2
     ///      4      let price = item.price   s3
-    ///      5      if price > 10 {          s4, lines 5–8
+    ///      5      if price > 10 {          s4
     ///      6          total += price       s5
     ///      7          count += 1           s6
     ///      8      }
@@ -89,9 +89,9 @@ enum ConflictFixture {
         lines: 1 ... 11,
         statements: [
             Statement(id: "s1", label: "var total = 0", lines: 2 ... 2),
-            Statement(id: "s2", kind: .condition, label: "for item in items", lines: 3 ... 9),
+            Statement(id: "s2", kind: .condition, label: "for item in items", lines: 3 ... 3),
             Statement(id: "s3", label: "let price = item.price", lines: 4 ... 4),
-            Statement(id: "s4", kind: .condition, label: "if price > 10", lines: 5 ... 8),
+            Statement(id: "s4", kind: .condition, label: "if price > 10", lines: 5 ... 5),
             Statement(id: "s5", label: "total += price", lines: 6 ... 6),
             Statement(id: "s6", label: "count += 1", lines: 7 ... 7),
             Statement(id: "s7", label: "return total", lines: 10 ... 10)
@@ -145,9 +145,10 @@ enum ConflictFixture {
         )
     }
 
-    /// A declaration's body: its lines and its text.
+    /// A declaration's body: its lines, the column it starts at and its text.
     struct Body {
         let lines: ClosedRange<Int>
+        var column = 0
         let text: String
     }
 
@@ -172,7 +173,12 @@ enum ConflictFixture {
             body: SyntaxNode(
                 id: StableID(rawValue: "body.\(qualifiedName)"),
                 kind: "block",
-                range: range(body?.lines ?? lines),
+                range: body.map { body in
+                    SourceRange(
+                        start: location(line: body.lines.lowerBound, column: body.column),
+                        end: location(line: body.lines.upperBound, column: body.column + 1)
+                    )
+                } ?? range(lines),
                 text: body?.text ?? name
             ),
             declarationHeader: header,
@@ -208,8 +214,6 @@ enum ConflictFixture {
         var header: [String]?
         /// The function's new container path, as when its type is renamed.
         var container: [String]?
-        /// New lines of kept statements that the branch's added lines move, by statement ID.
-        var moved: [String: ClosedRange<Int>] = [:]
     }
 
     // MARK: Deltas
@@ -224,7 +228,7 @@ enum ConflictFixture {
                 id: newID(local),
                 kind: node.kind,
                 label: edit.modified[local] ?? node.label,
-                sourceRanges: edit.moved[local].map { [range($0)] } ?? node.sourceRanges,
+                sourceRanges: node.sourceRanges,
                 sourceOrder: node.sourceOrder
             )
             order[local] = node.sourceOrder
@@ -409,7 +413,8 @@ enum ConflictFixture {
         base: String = "base",
         functions: [FunctionFlowDelta],
         entities: [EntityChange] = [],
-        callGraph: CallGraph? = nil
+        callGraph: CallGraph? = nil,
+        baseTexts: [String: String] = [:]
     ) -> RevisionFlowDeltaReport {
         let changes = functions.map(\.entityChange) + entities
         let paths = Set(changes.compactMap { $0.old?.path ?? $0.new?.path })
@@ -420,7 +425,7 @@ enum ConflictFixture {
                 path: path,
                 revision: RevisionIdentity(base),
                 language: .swift,
-                text: "base\n"
+                text: baseTexts[path] ?? "base\n"
             ) : nil
             return FileFlowDelta(
                 comparison: FileComparison(

@@ -30,6 +30,8 @@ struct ConflictSide {
     /// The callees each call-graph caller still calls, by caller node ID, sorted.
     let calleesByCaller: [StableID: [StableID]]
     let callGraphNodes: [StableID: CallGraphNode]
+    /// The base text of each file the report compares, by base path.
+    let baseTexts: [String: String]
 
     init(_ branch: ConflictBranch, report: RevisionFlowDeltaReport) {
         self.branch = branch
@@ -52,6 +54,10 @@ struct ConflictSide {
         self.calleesByCaller = calleesByCaller.mapValues { $0.sorted() }
         callGraphNodes = Dictionary(
             (report.callGraph?.nodes ?? []).map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        baseTexts = Dictionary(
+            report.files.compactMap { file in file.comparison.old.map { ($0.path, $0.text) } },
             uniquingKeysWith: { first, _ in first }
         )
     }
