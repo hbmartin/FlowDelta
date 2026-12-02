@@ -44,14 +44,10 @@ enum ReviewViewComponents {
         String(revision.prefix(8))
     }
 
+    /// The triage list's color for a change kind, from the palette in the list's appearance.
     static func color(for kind: EntityChangeKind) -> NSColor {
-        switch kind {
-        case .added: .systemGreen
-        case .removed: .systemRed
-        case .modified: .systemOrange
-        case .moved, .renamed: .systemPurple
-        case .unchanged: .secondaryLabelColor
-        }
+        guard kind != .unchanged else { return .secondaryLabelColor }
+        return FlowPalette.dynamic { $0.text(for: kind) }
     }
 
     static func makeCell(identifier: NSUserInterfaceItemIdentifier) -> NSTableCellView {
@@ -95,29 +91,80 @@ enum ReviewViewComponents {
         button.action = action
     }
 
-    static func makeLegend() -> NSStackView {
-        let stack = NSStackView(views: [
-            LegendItem(title: "Added", color: NSColor(calibratedRed: 0.42, green: 0.68, blue: 0.35, alpha: 1)),
-            LegendItem(title: "Removed", color: NSColor(calibratedRed: 0.76, green: 0.32, blue: 0.27, alpha: 1)),
-            LegendItem(title: "Modified", color: NSColor(calibratedRed: 0.80, green: 0.62, blue: 0.17, alpha: 1)),
-            LegendItem(title: "Affected", color: NSColor(calibratedRed: 0.46, green: 0.33, blue: 0.63, alpha: 1))
-        ])
-        stack.orientation = .horizontal
-        stack.spacing = 10
-        return stack
+    /// The delta legend: each changed state's swatch shows its color and its cue.
+    static func makeLegend() -> ReviewLegend {
+        ReviewLegend(states: [.added, .removed, .modified, .affected])
+    }
+}
+
+/// The delta legend, beside the function title. The title truncates last: the legend gives way before it, by
+/// dropping its names and keeping its swatches, which still draw each state's cue and name it in a tooltip. It
+/// shows the names again when the title leaves room.
+@MainActor
+final class ReviewLegend: NSView {
+    private static let spacing: CGFloat = 10
+    private static let compactSpacing: CGFloat = 6
+    private let items: [LegendItem]
+
+    init(states: [DeltaState]) {
+        items = states.map(LegendItem.init(state:))
+        super.init(frame: .zero)
+        items.forEach(addSubview)
+        setAccessibilityIdentifier("FlowDelta.Review.Legend")
+        let titlePriority = NSLayoutConstraint.Priority.defaultLow.rawValue
+        setContentCompressionResistancePriority(.init(titlePriority - 1), for: .horizontal)
+        let swatches = widthAnchor.constraint(greaterThanOrEqualToConstant: compactWidth)
+        swatches.priority = .init(titlePriority + 1)
+        swatches.isActive = true
+    }
+
+    required init?(coder: NSCoder) {
+        nil
+    }
+
+    /// Whether the legend shows only its swatches, because it was given less than its natural width.
+    var isCompact: Bool {
+        bounds.width < fullWidth - 0.5
+    }
+
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: fullWidth, height: items.map(\.height).max() ?? LegendSwatch.size.height)
+    }
+
+    override func layout() {
+        super.layout()
+        let compact = isCompact
+        let spacing = compact ? Self.compactSpacing : Self.spacing
+        var x = bounds.width - (compact ? compactWidth : fullWidth)
+        for item in items {
+            item.showsName = !compact
+            let width = compact ? LegendSwatch.size.width : item.fullWidth
+            item.frame = NSRect(x: x, y: 0, width: width, height: bounds.height)
+            x += width + spacing
+        }
+    }
+
+    private var fullWidth: CGFloat {
+        items.map(\.fullWidth).reduce(0, +) + Self.spacing * CGFloat(max(0, items.count - 1))
+    }
+
+    private var compactWidth: CGFloat {
+        CGFloat(items.count) * LegendSwatch.size.width + Self.compactSpacing * CGFloat(max(0, items.count - 1))
     }
 }
 
 @MainActor
 final class SnowLeopardHeaderView: NSView {
     override func draw(_ dirtyRect: NSRect) {
-        let colors = [
-            NSColor(calibratedWhite: 0.96, alpha: 1),
-            NSColor(calibratedWhite: 0.79, alpha: 1)
-        ]
-        NSGradient(colors: colors)?.draw(in: bounds, angle: -90)
-        NSColor(calibratedWhite: 0.62, alpha: 1).setFill()
+        let palette = FlowPalette.resolved(for: effectiveAppearance)
+        NSGradient(colors: palette.headerGradient)?.draw(in: bounds, angle: -90)
+        palette.headerRule.setFill()
         NSBezierPath(rect: NSRect(x: bounds.minX, y: bounds.minY, width: bounds.width, height: 1)).fill()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
     }
 }
 
@@ -163,44 +210,136 @@ final class ReviewInfoBar: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        let colors = [
-            NSColor(calibratedRed: 1.00, green: 0.97, blue: 0.82, alpha: 1),
-            NSColor(calibratedRed: 0.96, green: 0.90, blue: 0.66, alpha: 1)
-        ]
-        NSGradient(colors: colors)?.draw(in: bounds, angle: -90)
-        NSColor(calibratedRed: 0.72, green: 0.64, blue: 0.40, alpha: 1).setFill()
+        let palette = FlowPalette.resolved(for: effectiveAppearance)
+        NSGradient(colors: palette.infoBarGradient)?.draw(in: bounds, angle: -90)
+        palette.infoBarRule.setFill()
         NSBezierPath(rect: NSRect(x: bounds.minX, y: bounds.minY, width: bounds.width, height: 1)).fill()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
     }
 }
 
+/// One legend entry: a small node drawn with a state's color and cue, then the state's name unless the legend is
+/// compact.
 @MainActor
 private final class LegendItem: NSView {
-    init(title: String, color: NSColor) {
+    private static let nameGap: CGFloat = 4
+    private let swatch: LegendSwatch
+    private let name: NSTextField
+
+    init(state: DeltaState) {
+        swatch = LegendSwatch(state: state)
+        let title = FlowNodeDecoration.spokenName(of: state)
+        name = NSTextField(labelWithString: title)
         super.init(frame: .zero)
-        let swatch = NSView()
-        swatch.translatesAutoresizingMaskIntoConstraints = false
-        swatch.wantsLayer = true
-        swatch.layer?.backgroundColor = color.cgColor
-        swatch.layer?.cornerRadius = 4
-        let label = NSTextField(labelWithString: title)
-        label.translatesAutoresizingMaskIntoConstraints = false
-        label.font = NSFont.systemFont(ofSize: 10)
-        label.textColor = .secondaryLabelColor
+        name.font = NSFont.systemFont(ofSize: 10)
+        name.textColor = .secondaryLabelColor
+        name.setAccessibilityElement(false)
         addSubview(swatch)
-        addSubview(label)
-        NSLayoutConstraint.activate([
-            swatch.leadingAnchor.constraint(equalTo: leadingAnchor),
-            swatch.centerYAnchor.constraint(equalTo: centerYAnchor),
-            swatch.widthAnchor.constraint(equalToConstant: 8),
-            swatch.heightAnchor.constraint(equalToConstant: 8),
-            label.leadingAnchor.constraint(equalTo: swatch.trailingAnchor, constant: 4),
-            label.trailingAnchor.constraint(equalTo: trailingAnchor),
-            label.topAnchor.constraint(equalTo: topAnchor),
-            label.bottomAnchor.constraint(equalTo: bottomAnchor)
-        ])
+        addSubview(name)
+        toolTip = title
+        setAccessibilityElement(true)
+        setAccessibilityRole(.staticText)
+        let cues = FlowStateCue(FlowNodeDecoration(state: state)).descriptions
+        setAccessibilityLabel(([title] + cues).joined(separator: ", "))
+    }
+
+    var showsName = true {
+        didSet {
+            guard showsName != oldValue else { return }
+            name.isHidden = !showsName
+        }
+    }
+
+    /// The width of the swatch and the name.
+    var fullWidth: CGFloat {
+        LegendSwatch.size.width + Self.nameGap + ceil(name.intrinsicContentSize.width)
+    }
+
+    var height: CGFloat {
+        max(LegendSwatch.size.height, ceil(name.intrinsicContentSize.height))
+    }
+
+    override func layout() {
+        super.layout()
+        swatch.frame = NSRect(
+            origin: CGPoint(x: 0, y: ((bounds.height - LegendSwatch.size.height) / 2).rounded()),
+            size: LegendSwatch.size
+        )
+        let nameSize = name.intrinsicContentSize
+        name.frame = NSRect(
+            x: swatch.frame.maxX + Self.nameGap,
+            y: ((bounds.height - nameSize.height) / 2).rounded(),
+            width: ceil(nameSize.width),
+            height: ceil(nameSize.height)
+        )
     }
 
     required init?(coder: NSCoder) {
         nil
+    }
+}
+
+/// A node in miniature, with its state's fill, outline and cue, drawn in the view's own appearance.
+@MainActor
+final class LegendSwatch: NSView {
+    static let size = CGSize(width: 22, height: 14)
+    let state: DeltaState
+
+    init(state: DeltaState) {
+        self.state = state
+        super.init(frame: CGRect(origin: .zero, size: Self.size))
+        setAccessibilityElement(false)
+    }
+
+    required init?(coder: NSCoder) {
+        nil
+    }
+
+    override var intrinsicContentSize: NSSize {
+        Self.size
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let palette = FlowPalette.resolved(for: effectiveAppearance)
+        let cue = FlowStateCue(FlowNodeDecoration(state: state))
+        let node = bounds.insetBy(dx: 3, dy: 3)
+        let shape = NSBezierPath(roundedRect: node, xRadius: 3, yRadius: 3)
+        palette.fill(for: state, kind: .basicBlock).setFill()
+        shape.fill()
+        if cue.isHalfFilled {
+            NSGraphicsContext.saveGraphicsState()
+            shape.addClip()
+            palette.halfFill(for: state).setFill()
+            NSRect(x: node.minX, y: node.minY, width: node.width / 2, height: node.height).fill()
+            NSGraphicsContext.restoreGraphicsState()
+        }
+        palette.stroke(for: state).setStroke()
+        if cue.outline == .dashed {
+            shape.setLineDash([2, 1.5], count: 2, phase: 0)
+        }
+        shape.lineWidth = 1
+        shape.stroke()
+        if cue.hasRing {
+            let ring = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 5, yRadius: 5)
+            ring.lineWidth = 1.25
+            ring.stroke()
+        }
+        if let badge = cue.badges.first {
+            let glyph = NSAttributedString(string: badge.text, attributes: [
+                .font: NSFont.systemFont(ofSize: 10, weight: .bold),
+                .foregroundColor: palette.label
+            ])
+            let size = glyph.size()
+            glyph.draw(at: CGPoint(x: node.midX - size.width / 2, y: node.midY - size.height / 2))
+        }
     }
 }

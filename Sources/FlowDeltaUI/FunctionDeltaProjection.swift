@@ -9,12 +9,13 @@ struct FunctionDeltaProjection {
     private let oldToDelta: [StableID: StableID]
     private let newToDelta: [StableID: StableID]
 
-    /// The delta node drawn with its delta ID, labeled with the basis when it is affected.
+    /// The delta node drawn with its delta ID. An affected node's label gains a line naming how it is affected, such
+    /// as "via control + data"; its ring and accessibility label already say that it is.
     private static func projectedNode(for nodeDelta: FlowNodeDelta) -> FlowNode? {
         guard let node = nodeDelta.new ?? nodeDelta.old else { return nil }
         let bases = Set(nodeDelta.causality.map(\.basis)).sorted { $0.rawValue < $1.rawValue }
-        let suffix = nodeDelta.state == .affected
-            ? "\nAffected • \(bases.map(\.rawValue).joined(separator: "+")) context"
+        let suffix = nodeDelta.state == .affected && !bases.isEmpty
+            ? "\nvia \(bases.map(\.rawValue).joined(separator: " + "))"
             : ""
         return FlowNode(
             id: nodeDelta.id,
