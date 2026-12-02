@@ -212,7 +212,7 @@ public enum FlowWalkthrough {
 
     /// A Markdown code span whose backtick fence is longer than any backtick run in the label, padded when the label
     /// starts or ends with a backtick, as CommonMark requires.
-    static func code(_ label: String?) -> String {
+    package static func code(_ label: String?) -> String {
         let text = (label ?? "").replacingOccurrences(of: "\n", with: " ")
         var longest = 0
         var run = 0

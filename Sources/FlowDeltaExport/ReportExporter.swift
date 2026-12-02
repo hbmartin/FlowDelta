@@ -136,7 +136,7 @@ public struct FlowDeltaReportExporter: Sendable {
         var lines = [
             "# FlowDelta report",
             "",
-            "\(code(report.base.value)) → \(code(report.target.value))",
+            "\(FlowWalkthrough.code(report.base.value)) → \(FlowWalkthrough.code(report.target.value))",
             "",
             summary(report),
             ""
@@ -172,7 +172,7 @@ public struct FlowDeltaReportExporter: Sendable {
         if let walkthrough = context.walkthrough {
             lines.append(contentsOf: ["## Walkthrough", ""])
             lines.append(contentsOf: walkthrough.enumerated().map { index, step in
-                "\(index + 1). **\(code(step.functionName))** — \(step.narration)"
+                "\(index + 1). **\(FlowWalkthrough.code(step.functionName))** — \(step.narration)"
             })
             lines.append("")
         }
@@ -207,24 +207,9 @@ public struct FlowDeltaReportExporter: Sendable {
             .replacingOccurrences(of: "\n", with: " ")
     }
 
-    /// A Markdown code span as `FlowWalkthrough.code` writes one: newlines become spaces, the backtick fence is longer
-    /// than any backtick run in `text`, and `text` is padded when it starts or ends with a backtick.
-    private func code(_ text: String) -> String {
-        let text = text.replacingOccurrences(of: "\n", with: " ")
-        var longest = 0
-        var run = 0
-        for character in text {
-            run = character == "`" ? run + 1 : 0
-            longest = max(longest, run)
-        }
-        let fence = String(repeating: "`", count: longest + 1)
-        let padded = text.hasPrefix("`") || text.hasSuffix("`") ? " \(text) " : text
-        return fence + padded + fence
-    }
-
     /// A code span for a table cell, whose pipes are escaped even inside the span.
     private func tableCode(_ text: String) -> String {
-        code(text).replacingOccurrences(of: "|", with: "\\|")
+        FlowWalkthrough.code(text).replacingOccurrences(of: "|", with: "\\|")
     }
 }
 
