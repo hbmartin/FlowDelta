@@ -3,17 +3,32 @@ import FlowDeltaParse
 import Foundation
 import OSLog
 
+func checkRegroupCancellation() throws(CancellationError) {
+    if Task.isCancelled {
+        throw CancellationError()
+    }
+}
+
 /// Groups a revision's entity changes by concern, using calls, name references and shared types as evidence.
 public struct HeuristicConcernGrouper: Sendable {
     private static let logger = Logger(subsystem: "com.flowdelta", category: "Concerns")
     private let typeScopes: TypeScopeCache
+    private let reportFallback: @Sendable (TypeScopeCache.FallbackDiagnostic) -> Void
+    private let didGroupConcerns: @Sendable () -> Void
 
     public init() {
         self.init(parseTarget: { try SourceSyntaxParser().parse($0) })
     }
 
-    init(parseTarget: @escaping @Sendable (SourceSnapshot) throws -> SyntaxTree) {
+    init(
+        parseTarget: @escaping @Sendable (SourceSnapshot) throws -> SyntaxTree,
+        reportFallback: @escaping @Sendable (TypeScopeCache.FallbackDiagnostic) -> Void =
+            HeuristicConcernGrouper.logFallback,
+        didGroupConcerns: @escaping @Sendable () -> Void = {}
+    ) {
         typeScopes = TypeScopeCache(parse: parseTarget)
+        self.reportFallback = reportFallback
+        self.didGroupConcerns = didGroupConcerns
     }
 
     /// On task cancellation, returns the report's saved concerns or an empty list.
@@ -22,23 +37,31 @@ public struct HeuristicConcernGrouper: Sendable {
     }
 
     /// Returns the revision's concerns, or an empty list if grouping succeeds with no concerns.
-    /// Throws `CancellationError` if the calling task is cancelled before the result is returned.
-    public func regroupedConcerns(for report: RevisionFlowDeltaReport) throws -> [FlowConcern] {
-        try Task.checkCancellation()
-        let scopes = try resolvedScopes(for: report)
-        try Task.checkCancellation()
-        let regrouped = concerns(for: report, resolvedScopes: scopes)
-        try Task.checkCancellation()
+    /// Throws `CancellationError` when a regrouping checkpoint observes task cancellation.
+    public func regroupedConcerns(for report: RevisionFlowDeltaReport) throws(CancellationError) -> [FlowConcern] {
+        try checkRegroupCancellation()
+        let resolution = try resolvedScopes(for: report)
+        try checkRegroupCancellation()
+        let members = Self.members(of: report, resolvedScopes: resolution.scopes)
+        let regrouped = groupConcerns(for: report, members: members)
+        didGroupConcerns()
+        try checkRegroupCancellation()
+        if !members.isEmpty {
+            Self.logger.debug("Grouped \(members.count) changes into \(regrouped.count) concerns")
+        }
+        resolution.fallbackDiagnostics.forEach(reportFallback)
         return regrouped
     }
 
-    private func resolvedScopes(for report: RevisionFlowDeltaReport) throws -> ConcernTypeScopes {
+    private func resolvedScopes(
+        for report: RevisionFlowDeltaReport
+    ) throws(CancellationError) -> TypeScopeCache.Resolution {
         guard let saved = report.concernTypeScopes else {
             return try typeScopes.resolve(TypeScopeInputs(files: report.files))
         }
         // Version 1 introduced resolved declaration scopes. Later versions use the same stored shape.
         if let version = report.concernScopeVersion, version >= 1 {
-            return saved
+            return TypeScopeCache.Resolution(scopes: saved, fallbackDiagnostics: [])
         }
 
         // Reports written before scope versioning matched Swift extensions across files by name.
@@ -46,11 +69,16 @@ public struct HeuristicConcernGrouper: Sendable {
         return try typeScopes.resolve(inputs, retaining: saved)
     }
 
-    private func concerns(
-        for report: RevisionFlowDeltaReport,
-        resolvedScopes: ConcernTypeScopes
-    ) -> [FlowConcern] {
-        let members = Self.members(of: report, resolvedScopes: resolvedScopes)
+    private static func logFallback(_ diagnostic: TypeScopeCache.FallbackDiagnostic) {
+        switch diagnostic {
+        case .file:
+            logger.debug("\(diagnostic.message, privacy: .public)")
+        case .summary:
+            logger.notice("\(diagnostic.message, privacy: .public)")
+        }
+    }
+
+    private func groupConcerns(for report: RevisionFlowDeltaReport, members: [Member]) -> [FlowConcern] {
         guard !members.isEmpty else { return [] }
         var groups = UnionFind(count: members.count)
         var links: [FlowConcernLink] = []
@@ -94,7 +122,6 @@ public struct HeuristicConcernGrouper: Sendable {
             members: members, groups: &groups, links: links, behavioral: behavioral, containerAnchors: containerAnchors
         )
         concerns += fixedConcerns(members: members, containerAnchors: containerAnchors)
-        Self.logger.debug("Grouped \(members.count) changes into \(concerns.count) concerns")
         return concerns
     }
 

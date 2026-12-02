@@ -6,36 +6,37 @@ import Synchronization
 import XCTest
 
 final class HeuristicConcernGrouperTests: XCTestCase {
-    func testThrowingRegroupPreservesUngroupedReportOnCancellation() async throws {
+    func testThrowingRegroupReportsCancellation() async throws {
         let report = try analyze([(
             "Value.swift",
             "func value() -> Int { return 1 }",
             "func value() -> Int { return 2 }"
         )]).with(concerns: nil)
         let grouper = HeuristicConcernGrouper()
-        XCTAssertFalse(try grouper.regroupedConcerns(for: report).isEmpty)
+        let regroup: (RevisionFlowDeltaReport) throws(CancellationError) -> [FlowConcern] = grouper.regroupedConcerns
+        XCTAssertFalse(try regroup(report).isEmpty)
 
         let cancelled = Task {
             withUnsafeCurrentTask { $0?.cancel() }
-            do {
-                let grouped = try report.with(concerns: grouper.regroupedConcerns(for: report))
-                XCTFail("Expected regrouping to throw before attaching concerns")
-                return grouped
-            } catch is CancellationError {
-                return report
-            }
+            return try regroup(report)
         }
-        let unchanged = try await cancelled.value
-        XCTAssertEqual(unchanged, report)
-        XCTAssertNil(unchanged.concerns)
-        let ungroupedJSON = try JSONSerialization.jsonObject(with: JSONEncoder().encode(unchanged)) as? [String: Any]
+        do {
+            _ = try await cancelled.value
+            XCTFail("Expected regrouping to throw on task cancellation")
+        } catch is CancellationError {}
+    }
+
+    func testEmptyRegroupEncodesAnEmptyArrayForConcerns() throws {
+        let report = RevisionFlowDeltaReport(base: .init("base"), target: .init("target"), files: [])
+        let encoder = JSONEncoder()
+        let ungroupedJSON = try JSONSerialization.jsonObject(with: encoder.encode(report)) as? [String: Any]
         XCTAssertNil(try XCTUnwrap(ungroupedJSON)["concerns"])
 
-        let empty = RevisionFlowDeltaReport(base: report.base, target: report.target, files: [])
-        let grouped = try empty.with(concerns: grouper.regroupedConcerns(for: empty))
+        let grouped = try report.with(concerns: HeuristicConcernGrouper().regroupedConcerns(for: report))
         XCTAssertEqual(grouped.concerns, [])
-        let emptyJSON = try JSONSerialization.jsonObject(with: JSONEncoder().encode(grouped)) as? [String: Any]
-        XCTAssertEqual(try XCTUnwrap(emptyJSON)["concerns"] as? [String], [])
+        let groupedJSON = try JSONSerialization.jsonObject(with: encoder.encode(grouped)) as? [String: Any]
+        let concerns = try XCTUnwrap(groupedJSON)["concerns"] as? [Any]
+        XCTAssertEqual(concerns?.count, 0)
     }
 
     func testCancelledPublicRegroupReturnsSavedConcernsOrEmptyList() async throws {
@@ -66,20 +67,8 @@ final class HeuristicConcernGrouperTests: XCTestCase {
     }
 
     func testCancellationDuringRecoveryStopsNewParsesAndDiscardsInFlightFacts() async throws {
-        let report = try analyze(["First", "Second"].map { name in
-            let source = "struct \(name)<Item> {}\nextension \(name) { func value() -> Int { return 1 } }"
-            return ("\(name).swift", source, source.replacingOccurrences(of: "return 1", with: "return 2"))
-        })
-        let previous = try RevisionFlowDeltaReport(
-            base: report.base,
-            target: report.target,
-            files: report.files,
-            callGraph: report.callGraph,
-            diagnostics: report.diagnostics,
-            concerns: nil,
-            concernTypeScopes: XCTUnwrap(report.concernTypeScopes),
-            concernScopeVersion: nil
-        )
+        let report = try analyzeSwiftExtensions()
+        let previous = try unversionedWithSavedScopes(report)
         let attempts = Mutex(0)
         let grouper = HeuristicConcernGrouper(parseTarget: { snapshot in
             let attempt = attempts.withLock {
@@ -99,6 +88,30 @@ final class HeuristicConcernGrouperTests: XCTestCase {
         XCTAssertEqual(attempts.withLock { $0 }, 1)
 
         XCTAssertEqual(try grouper.regroupedConcerns(for: previous), report.concerns)
+        XCTAssertEqual(attempts.withLock { $0 }, 3)
+    }
+
+    func testCancelledCompatibilityRegroupWithoutSavedScopesReturnsEmptyAndRetries() async throws {
+        let report = try analyzeSwiftExtensions()
+        let previous = unversioned(report).with(concerns: nil)
+        let attempts = Mutex(0)
+        let grouper = HeuristicConcernGrouper(parseTarget: { snapshot in
+            let first = attempts.withLock {
+                $0 += 1
+                return $0 == 1
+            }
+            if first {
+                withUnsafeCurrentTask { $0?.cancel() }
+            }
+            return try SourceSyntaxParser().parse(snapshot)
+        })
+
+        let cancelled = Task { grouper.concerns(for: previous) }
+        let result = await cancelled.value
+        XCTAssertTrue(result.isEmpty)
+        XCTAssertEqual(attempts.withLock { $0 }, 1)
+
+        XCTAssertEqual(grouper.concerns(for: previous), report.concerns)
         XCTAssertEqual(attempts.withLock { $0 }, 3)
     }
 
@@ -483,5 +496,70 @@ final class HeuristicConcernGrouperTests: XCTestCase {
             diagnostics: report.diagnostics,
             concerns: report.concerns
         )
+    }
+
+    private func analyzeSwiftExtensions() throws -> RevisionFlowDeltaReport {
+        try analyze(["First", "Second"].map { name in
+            let source = "struct \(name)<Item> {}\nextension \(name) { func value() -> Int { return 1 } }"
+            return ("\(name).swift", source, source.replacingOccurrences(of: "return 1", with: "return 2"))
+        })
+    }
+
+    private func unversionedWithSavedScopes(_ report: RevisionFlowDeltaReport) throws -> RevisionFlowDeltaReport {
+        let scopes = try XCTUnwrap(report.concernTypeScopes)
+        return RevisionFlowDeltaReport(
+            base: report.base,
+            target: report.target,
+            files: report.files,
+            callGraph: report.callGraph,
+            diagnostics: report.diagnostics,
+            concerns: nil,
+            concernTypeScopes: scopes,
+            concernScopeVersion: nil
+        )
+    }
+}
+
+extension HeuristicConcernGrouperTests {
+    func testPublicRegroupCancellationDiscardsPendingFallbackNotices() async throws {
+        let report = try analyzeSwiftExtensions()
+        let previous = try unversionedWithSavedScopes(report)
+        let stored = try XCTUnwrap(previous.concernTypeScopes)
+        let diagnostics = Mutex<[TypeScopeCache.FallbackDiagnostic]>([])
+        let attempts = Mutex(0)
+        let completedGroupings = Mutex(0)
+        let grouper = HeuristicConcernGrouper(
+            parseTarget: { _ in
+                attempts.withLock { $0 += 1 }
+                throw SourceSyntaxParserError.nodeLimitExceeded(limit: 2)
+            },
+            reportFallback: { diagnostic in diagnostics.withLock { $0.append(diagnostic) } },
+            didGroupConcerns: {
+                let first = completedGroupings.withLock {
+                    $0 += 1
+                    return $0 == 1
+                }
+                if first {
+                    withUnsafeCurrentTask { $0?.cancel() }
+                }
+            }
+        )
+        let cancelled = Task { try grouper.regroupedConcerns(for: previous) }
+        do {
+            _ = try await cancelled.value
+            XCTFail("Expected cancellation after scope recovery to prevent returning concerns")
+        } catch is CancellationError {}
+        XCTAssertEqual(attempts.withLock { $0 }, 2)
+        XCTAssertEqual(completedGroupings.withLock { $0 }, 1)
+        XCTAssertTrue(diagnostics.withLock { $0.isEmpty })
+
+        XCTAssertEqual(try grouper.regroupedConcerns(for: previous), report.concerns)
+        let emitted = diagnostics.withLock { $0 }
+        XCTAssertEqual(emitted.count, 3)
+        for (path, scopes) in stored {
+            XCTAssertTrue(emitted.contains(.file(path: path, declarations: scopes.count)))
+        }
+        let declarations = stored.values.reduce(0) { $0 + $1.count }
+        XCTAssertEqual(emitted.last, .summary(files: 2, declarations: declarations))
     }
 }

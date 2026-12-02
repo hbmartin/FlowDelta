@@ -1,4 +1,4 @@
-@testable import FlowDeltaAnalysis
+import FlowDeltaAnalysis
 import FlowDeltaCore
 import XCTest
 
@@ -101,21 +101,6 @@ final class FlowDeltaAnalyzerTests: XCTestCase {
         } catch is CancellationError {}
     }
 
-    func testCancellationAfterGroupingDoesNotReturnAnAnalyzedReport() async throws {
-        let comparison = addedFunctionComparison()
-        let analyzer = FlowDeltaAnalyzer { report in
-            let concerns = try HeuristicConcernGrouper().regroupedConcerns(for: report)
-            XCTAssertFalse(concerns.isEmpty)
-            withUnsafeCurrentTask { $0?.cancel() }
-            return concerns
-        }
-        let analysis = Task { try analyzer.analyze(comparison) }
-        do {
-            _ = try await analysis.value
-            XCTFail("Expected analysis to throw before returning the grouped report")
-        } catch is CancellationError {}
-    }
-
     func testRevisionAnalysisReportsFileResourceFailuresWithoutAborting() throws {
         let target = RevisionIdentity("target")
         let report = try FlowDeltaAnalyzer().analyze(
@@ -206,7 +191,7 @@ final class FlowDeltaAnalyzerTests: XCTestCase {
         XCTAssertEqual(diagnostic.range, removed.old?.range)
     }
 
-    private func addedFunctionComparison() -> RevisionComparison {
+    func addedFunctionComparison() -> RevisionComparison {
         let target = RevisionIdentity("target")
         return RevisionComparison(
             base: RevisionIdentity("base"),

@@ -79,6 +79,11 @@ struct TypeScopeInputs {
 
 /// Bounded reuse of syntax-independent facts across legacy reports.
 final class TypeScopeCache: Sendable {
+    struct Resolution: Sendable {
+        let scopes: ConcernTypeScopes
+        let fallbackDiagnostics: [FallbackDiagnostic]
+    }
+
     enum FallbackDiagnostic: Equatable, Sendable {
         case file(path: String, declarations: Int)
         case summary(files: Int, declarations: Int)
@@ -103,29 +108,28 @@ final class TypeScopeCache: Sendable {
 
     private let storage = Mutex(Storage())
     private let parse: @Sendable (SourceSnapshot) throws -> SyntaxTree
-    private let reportFallback: @Sendable (FallbackDiagnostic) -> Void
     private let maximumEntries: Int
     private let maximumCost: Int
 
     init(
         maximumEntries: Int = 1000,
         maximumCost: Int = 8 * 1024 * 1024,
-        reportFallback: @escaping @Sendable (FallbackDiagnostic) -> Void = TypeScopeCache.logFallback,
         parse: @escaping @Sendable (SourceSnapshot) throws -> SyntaxTree
     ) {
         self.parse = parse
-        self.reportFallback = reportFallback
         self.maximumEntries = maximumEntries
         self.maximumCost = maximumCost
     }
 
-    func resolve(_ inputs: TypeScopeInputs, retaining stored: ConcernTypeScopes? = nil) throws -> ConcernTypeScopes {
-        try Task.checkCancellation()
+    func resolve(
+        _ inputs: TypeScopeInputs, retaining stored: ConcernTypeScopes? = nil
+    ) throws(CancellationError) -> Resolution {
+        try checkRegroupCancellation()
         var files: [String: TypeScopeFacts] = [:]
         var misses: [(Key, TypeScopeInputs.Request)] = []
         // Capture the hits before inserting misses can evict them.
         for (path, request) in inputs.requests {
-            try Task.checkCancellation()
+            try checkRegroupCancellation()
             let key = Key(request)
             if let cached = storage.withLock({ $0.access(key) }) {
                 files[path] = cached.facts
@@ -135,7 +139,7 @@ final class TypeScopeCache: Sendable {
         }
         var cancelledPaths: Set<String> = []
         for (key, request) in misses {
-            try Task.checkCancellation()
+            try checkRegroupCancellation()
             switch try parseFacts(for: request, key: key) {
             case let .completed(facts):
                 files[key.path] = facts
@@ -143,11 +147,11 @@ final class TypeScopeCache: Sendable {
                 cancelledPaths.insert(key.path)
             }
         }
-        try Task.checkCancellation()
+        try checkRegroupCancellation()
         var resolver = SwiftExtensionScopes(files: files)
         let recovered = inputs.resolve(using: &resolver, cancelledPaths: cancelledPaths)
-        try Task.checkCancellation()
-        guard let stored else { return recovered }
+        try checkRegroupCancellation()
+        guard let stored else { return Resolution(scopes: recovered, fallbackDiagnostics: []) }
         return try mergeRecovered(recovered, into: stored, for: inputs, cancelledPaths: cancelledPaths)
     }
 
@@ -156,8 +160,8 @@ final class TypeScopeCache: Sendable {
         into stored: ConcernTypeScopes,
         for inputs: TypeScopeInputs,
         cancelledPaths: Set<String>,
-        checkCancellation: () throws -> Void = { try Task.checkCancellation() }
-    ) throws -> ConcernTypeScopes {
+        checkCancellation: () throws(CancellationError) -> Void = checkRegroupCancellation
+    ) throws(CancellationError) -> Resolution {
         var result = stored
         var diagnostics: [FallbackDiagnostic] = []
         var retainedDeclarations = 0
@@ -180,18 +184,8 @@ final class TypeScopeCache: Sendable {
         if !diagnostics.isEmpty {
             let affectedFiles = diagnostics.count
             diagnostics.append(.summary(files: affectedFiles, declarations: retainedDeclarations))
-            diagnostics.forEach(reportFallback)
         }
-        return result
-    }
-
-    private static func logFallback(_ diagnostic: FallbackDiagnostic) {
-        switch diagnostic {
-        case .file:
-            TypeScopeInputs.logger.debug("\(diagnostic.message, privacy: .public)")
-        case .summary:
-            TypeScopeInputs.logger.notice("\(diagnostic.message, privacy: .public)")
-        }
+        return Resolution(scopes: result, fallbackDiagnostics: diagnostics)
     }
 
     private enum ParseOutcome {
@@ -199,16 +193,16 @@ final class TypeScopeCache: Sendable {
         case cancelled
     }
 
-    private func parseFacts(for request: TypeScopeInputs.Request, key: Key) throws -> ParseOutcome {
+    private func parseFacts(for request: TypeScopeInputs.Request, key: Key) throws(CancellationError) -> ParseOutcome {
         let facts: TypeScopeFacts?
         do {
             let tree = try parse(request.snapshot)
-            try Task.checkCancellation()
+            try checkRegroupCancellation()
             let collected = request.collect(in: tree.root)
-            try Task.checkCancellation()
+            try checkRegroupCancellation()
             facts = collected
         } catch {
-            try Task.checkCancellation()
+            try checkRegroupCancellation()
             if error is CancellationError {
                 return .cancelled
             }
