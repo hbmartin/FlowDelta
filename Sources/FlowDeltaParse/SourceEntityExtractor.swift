@@ -110,7 +110,8 @@ public struct SourceEntityExtractor: Sendable {
                 name: nameNode,
                 body: body,
                 rules: LanguageProfile.profile(for: language).noise
-            )
+            ),
+            containerPath: containers + (receiver.map { [Self.receiverTypeName($0)] } ?? [])
         )
         var childContainers = containers
         if classification.container {
@@ -242,6 +243,14 @@ public struct SourceEntityExtractor: Sendable {
         let components = text.split(whereSeparator: { $0.isWhitespace })
         guard let type = components.last else { return nil }
         return normalizedName(String(type))
+    }
+
+    /// The type a Go receiver names, without its pointer and type arguments: `*List[T]` gives `List`, so a
+    /// method keeps its container when its receiver becomes a pointer.
+    private static func receiverTypeName(_ receiver: String) -> String {
+        let type = receiver.drop { $0 == "*" }
+        let name = type.firstIndex(of: "[").map { type[..<$0] } ?? type
+        return name.isEmpty ? receiver : String(name)
     }
 
     private func normalizedName(_ value: String?) -> String? {

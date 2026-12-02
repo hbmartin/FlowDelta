@@ -122,7 +122,8 @@ public struct SwiftEntityExtractor: Sendable {
                 name: node.firstChild(fieldName: "name"),
                 body: body,
                 rules: LanguageProfile.profile(for: .swift).noise
-            )
+            ),
+            containerPath: containers
         )
         return (entity, childContainers)
     }
