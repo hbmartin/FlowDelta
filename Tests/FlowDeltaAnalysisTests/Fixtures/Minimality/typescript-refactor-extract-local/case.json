@@ -4,9 +4,7 @@
   "path": "src/cart.ts",
   "summary": "Extracts a pure single-use local from the return expression: the new declaration and the return are a rewrite, and nothing else changes.",
   "source": "synthetic",
-  "pending": [
-    "A7"
-  ],
+  "pending": [],
   "entities": [
     {
       "name": "lineTotal",
