@@ -124,6 +124,39 @@ final class ConflictPreviewTests: XCTestCase {
         }
     }
 
+    func testALargeFunctionPreviewsQuickly() throws {
+        let count = 2000
+        let statements = (1 ... count).map {
+            Fixture.Statement(id: "s\($0)", label: "v\($0) = v\($0 - 1) + 1", lines: $0 ... $0)
+        }
+        let chain = ["entry"] + statements.map(\.id) + ["exit"]
+        let long = Fixture.Function(
+            name: "long",
+            qualifiedName: "long()",
+            lines: 0 ... (count + 1),
+            statements: statements,
+            edges: zip(chain, chain.dropFirst()).map { Fixture.Edge(source: $0, target: $1) },
+            data: (1 ..< count).map { Fixture.Use(symbol: "v\($0)", definition: "s\($0)", use: "s\($0 + 1)") }
+        )
+        func edit(from first: Int) -> Fixture.Edit {
+            Fixture.Edit(modified: Dictionary(uniqueKeysWithValues: stride(from: first, through: count, by: 2).map {
+                ("s\($0)", "v\($0) = 0")
+            }))
+        }
+        let left = Fixture.report("left", functions: [Fixture.delta(long, branch: "left", edit(from: 1))])
+        let right = Fixture.report("right", functions: [Fixture.delta(long, branch: "right", edit(from: 2))])
+
+        var preview: FlowConflictPreview?
+        let elapsed = try ContinuousClock().measure {
+            preview = try FlowConflictPreview.make(left: left, right: right)
+        }
+
+        XCTAssertEqual(preview?.findings.count, 50)
+        XCTAssertGreaterThan(preview?.omittedCount ?? 0, count)
+        XCTAssertEqual(Set(preview?.findings.map(\.kind) ?? []), [.dataConfluence])
+        XCTAssertLessThan(elapsed, .seconds(2), "A 2,000-statement function took \(elapsed).")
+    }
+
     func testAPreviewRoundTripsThroughJSON() throws {
         let scenario = Scenario()
         let preview = try FlowConflictPreview.make(left: scenario.left(), right: scenario.right())

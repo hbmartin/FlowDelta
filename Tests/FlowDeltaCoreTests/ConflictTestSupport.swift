@@ -461,10 +461,12 @@ enum ConflictFixture {
         func edge(_ key: [String], id: (String) -> StableID) -> FlowEdge {
             FlowEdge(source: id(key[0]), target: id(key[1]), kind: FlowEdgeKind(rawValue: key[2]) ?? .fallthrough)
         }
-        let all = Set(oldKeys + newKeys).sorted { $0.lexicographicallyPrecedes($1) }
+        let oldSet = Set(oldKeys)
+        let newSet = Set(newKeys)
+        let all = oldSet.union(newSet).sorted { $0.lexicographicallyPrecedes($1) }
         return all.map { key in
-            let old = oldKeys.contains(key) ? edge(key, id: function.id) : nil
-            let new = newKeys.contains(key) ? edge(key, id: newID) : nil
+            let old = oldSet.contains(key) ? edge(key, id: function.id) : nil
+            let new = newSet.contains(key) ? edge(key, id: newID) : nil
             let state: DeltaState = old == nil ? .added : new == nil ? .removed : .retained
             return FlowEdgeDelta(
                 id: StableID(rawValue: "edge.\(branch).\(function.name).\(key.joined(separator: "."))"),

@@ -72,9 +72,11 @@ public struct FlowConflictFinding: Codable, Hashable, Sendable, Identifiable {
     public let id: StableID
     public let kind: FlowConflictKind
     public let confidence: FlowConflictConfidence
-    /// The file in the base, or on the left branch for a file the base does not have.
+    /// The file in the base, or on a branch for code the base does not have. A call interference is in the
+    /// calling function's file.
     public let path: String
-    /// The function's name, or nil for a finding outside any function.
+    /// The qualified name of the function the finding is in, or of the declaration both branches add; nil outside
+    /// any function.
     public let functionName: String?
     /// The function's base entity ID, or nil for a function the base does not have or a finding outside any function.
     public let functionID: StableID?
