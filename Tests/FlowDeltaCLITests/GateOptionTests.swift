@@ -3,6 +3,13 @@ import FlowDeltaCore
 import FlowDeltaExport
 import Foundation
 import XCTest
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#elseif canImport(Musl)
+    import Musl
+#endif
 
 final class GateOptionTests: XCTestCase {
     func testParsesRepeatedConditions() throws {
@@ -93,6 +100,34 @@ final class GateOptionTests: XCTestCase {
         passing.context.standardOutput = CommandOutputStream { _ in throw OutputWriterError.brokenPipe }
         XCTAssertEqual(passing.run(["--report", empty.path, "--fail-on", "any"]), 0)
         XCTAssertEqual(passing.standardError.text, "")
+    }
+
+    func testAReaderLeavingAnEmittedFIFOIsAWriteError() throws {
+        let directory = try temporaryDirectory()
+        let report = directory.appending(path: "report.json")
+        let fifo = directory.appending(path: "report.fifo")
+        // Larger than any pipe buffer, so the write is still going when the reader leaves.
+        let padding = String(repeating: "x", count: 400_000)
+        try CommandRunnerTests.emptyReportJSON
+            .replacingOccurrences(of: "\"value\": \"target\"", with: "\"value\": \"\(padding)\"")
+            .write(to: report, atomically: true, encoding: .utf8)
+        XCTAssertEqual(mkfifo(fifo.path, 0o600), 0)
+        let reader = Thread {
+            let descriptor = open(fifo.path, O_RDONLY)
+            if descriptor >= 0 {
+                close(descriptor)
+            }
+        }
+        reader.start()
+
+        let harness = CommandHarness(environment: [:], directory: directory)
+        let status = harness.run(["--report", report.path, "--emit", "json=\(fifo.path)", "--fail-on", "any"])
+        XCTAssertEqual(status, 1, harness.standardError.text)
+        XCTAssertTrue(
+            harness.standardError.text.hasPrefix("Error: Could not write \(fifo.path): "),
+            harness.standardError.text
+        )
+        XCTAssertEqual(harness.standardOutput.text, "", "Standard output comes after the failed file")
     }
 
     func testRuntimeErrorsStillExitWith1() throws {

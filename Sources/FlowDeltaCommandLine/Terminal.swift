@@ -19,6 +19,8 @@ struct Terminal: Hashable {
     var standardErrorIsTerminal = false
     /// The width of standard output's terminal in columns, as `TIOCGWINSZ` reports it.
     var standardOutputColumns: Int?
+    /// The width of standard error's terminal in columns, as `TIOCGWINSZ` reports it.
+    var standardErrorColumns: Int?
     /// `COLUMNS`, when it is a positive number.
     var columnsVariable: Int?
     /// Whether `NO_COLOR` is set to anything but the empty string.
@@ -35,6 +37,7 @@ struct Terminal: Hashable {
         standardOutputIsTerminal = context.standardOutputIsTerminal
         standardErrorIsTerminal = context.standardErrorIsTerminal
         standardOutputColumns = context.standardOutputColumns.flatMap { $0 > 0 ? $0 : nil }
+        standardErrorColumns = context.standardErrorColumns.flatMap { $0 > 0 ? $0 : nil }
         columnsVariable = context.environment["COLUMNS"].flatMap { Int($0) }.flatMap { $0 > 0 ? $0 : nil }
         forbidsColor = context.environment["NO_COLOR"].map { !$0.isEmpty } ?? false
         isDumb = context.environment["TERM"] == "dumb"
@@ -46,10 +49,18 @@ struct Terminal: Hashable {
         standardOutputIsTerminal && !forbidsColor && !isDumb
     }
 
-    /// The width a table written to standard output fits without `--width`: the terminal's, then `COLUMNS`, or nil
-    /// for no limit.
+    /// The width a table written to standard output fits without `--width`: on a terminal, its width, then
+    /// `COLUMNS`. Output redirected to a file or a pipe has no limit, as in git and ripgrep, even when `COLUMNS` is
+    /// exported.
     var standardOutputWidth: Int? {
-        (standardOutputIsTerminal ? standardOutputColumns : nil) ?? columnsVariable
+        guard standardOutputIsTerminal else { return nil }
+        return standardOutputColumns ?? columnsVariable
+    }
+
+    /// The width of standard error's terminal, for a progress line: as the terminal reports it, then `COLUMNS`, then
+    /// 80 columns.
+    var standardErrorWidth: Int {
+        standardErrorColumns ?? columnsVariable ?? 80
     }
 
     /// Whether standard error can show a progress line: it is a terminal that is not `dumb`.

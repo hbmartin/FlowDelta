@@ -14,41 +14,61 @@ struct RevisionPaths: Equatable {
 }
 
 extension AnalyzeCommand {
-    /// The source root and changed paths for `report`'s range outputs. Git runs only when a range format is written
-    /// and the report is a new analysis, and its time is the `changedPaths` stage of `timings`. A saved report has
-    /// only `--ranges-root` and no other changed paths.
-    func revisionPaths(
-        for report: RevisionFlowDeltaReport,
-        context: CommandContext,
-        timings: inout StageTimings
-    ) throws -> RevisionPaths {
-        var paths = RevisionPaths()
+    /// The absolute directory `codeql-ranges` joins paths to: `--ranges-root`, or else the repository's top level,
+    /// which git finds before any revision is loaded so a repository without one fails first. Nil when no output is
+    /// `codeql-ranges`; `validate()` already requires `--ranges-root` with `--report`.
+    func sourceRoot(context: CommandContext) throws -> String? {
         if let root = output.formats.rangesRoot {
-            paths.sourceRoot = context.fileURL(root, isDirectory: true).path
+            return context.fileURL(root, isDirectory: true).path
         }
-        guard self.report == nil, output.plannedOutputs.contains(where: \.format.listsRanges) else { return paths }
-        return try timings.measure("changedPaths") { [paths] in
-            try readPaths(for: report, context: context, into: paths)
+        guard report == nil, output.writes(.codeqlRanges) else { return nil }
+        let git = GitPathReader(context: context, repositoryURL: repository.repositoryURL(in: context))
+        guard let topLevel = try git.topLevel() else {
+            throw ValidationError("codeql-ranges needs --ranges-root: the repository has no working tree.")
         }
+        return topLevel.path
     }
 
-    /// `paths` with the root and changed paths git reads for `report`.
-    private func readPaths(
+    /// `sourceRoot` and the paths git says `report`'s revisions changed, for the range formats; git runs only when
+    /// one is written. For a saved report that git cannot compare here, such as one of the index or the working
+    /// tree, or one read outside its repository, standard error gets a warning and the ranges cover only the files
+    /// the report lists.
+    func revisionPaths(
         for report: RevisionFlowDeltaReport,
-        context: CommandContext,
-        into paths: RevisionPaths
+        sourceRoot: String?,
+        context: CommandContext
     ) throws -> RevisionPaths {
-        var paths = paths
+        var paths = RevisionPaths(sourceRoot: sourceRoot)
+        guard output.plannedOutputs.contains(where: \.format.listsRanges) else { return paths }
         let git = GitPathReader(context: context, repositoryURL: repository.repositoryURL(in: context))
-        let topLevel = try git.topLevel()
-        if paths.sourceRoot == nil, output.writes(.codeqlRanges) {
-            guard let topLevel else {
-                throw ValidationError("codeql-ranges needs --ranges-root: the repository has no working tree.")
-            }
-            paths.sourceRoot = topLevel.path
+        guard self.report != nil else {
+            paths.changedPaths = try git.changedPaths(from: report.base, to: report.target)
+            return paths
         }
-        paths.changedPaths = try git.changedPaths(from: report.base, to: report.target, topLevel: topLevel)
+        let workingStates: Set<RevisionIdentity> = [.index, .workingTree]
+        guard !workingStates.contains(report.base), !workingStates.contains(report.target) else {
+            Self.warnOfMissingPaths(
+                "the report compares the index or the working tree, which may have changed since",
+                context: context
+            )
+            return paths
+        }
+        do {
+            paths.changedPaths = try git.changedPaths(from: report.base, to: report.target)
+        } catch {
+            Self.warnOfMissingPaths(
+                "git could not list the paths its revisions changed in \(git.repositoryURL.path)",
+                context: context
+            )
+        }
         return paths
+    }
+
+    /// Warns on standard error that the ranges leave out files the report does not list, because of `reason`.
+    private static func warnOfMissingPaths(_ reason: String, context: CommandContext) {
+        try? context.standardError.write(
+            "Warning: The ranges leave out changed files FlowDelta cannot parse, because \(reason).\n"
+        )
     }
 }
 
@@ -81,14 +101,11 @@ struct GitPathReader {
         return path.isEmpty ? nil : URL(fileURLWithPath: path, isDirectory: true)
     }
 
-    /// The paths that differ from `base` to `target`, by their target path: added, modified and type-changed
-    /// files and the new paths of renamed ones. A commit compared with the working tree also lists untracked files
-    /// that are not ignored. Submodules are left out.
-    func changedPaths(
-        from base: RevisionIdentity,
-        to target: RevisionIdentity,
-        topLevel: URL?
-    ) throws -> [String] {
+    /// The paths that differ from `base` to `target`, by their target path relative to the top level: added,
+    /// modified and type-changed files and the new paths of renamed ones. A commit compared with the working tree
+    /// also lists untracked files that are not ignored. Submodules are left out. The revisions follow
+    /// `--end-of-options`, so a saved report cannot pass git an option as a revision.
+    func changedPaths(from base: RevisionIdentity, to target: RevisionIdentity) throws -> [String] {
         var arguments = [
             "diff", "--name-only", "-z", "--no-relative", "--no-renames", "--diff-filter=AMT",
             "--ignore-submodules=all", "--no-ext-diff", "--no-textconv"
@@ -97,16 +114,17 @@ struct GitPathReader {
         case (.index, .workingTree):
             break
         case (_, .index):
-            arguments += ["--cached", base.value]
+            arguments += ["--cached", "--end-of-options", base.value]
         case (_, .workingTree):
-            arguments.append(base.value)
+            arguments += ["--end-of-options", base.value]
         default:
-            arguments += [base.value, target.value]
+            arguments += ["--end-of-options", base.value, target.value]
         }
-        let directory = topLevel ?? repositoryURL
-        var paths = try Self.paths(require(arguments + ["--"], in: directory))
+        var paths = try Self.paths(require(arguments + ["--"], in: repositoryURL))
         if target == .workingTree, base != .index {
-            let untracked = try require(["ls-files", "-z", "--others", "--exclude-standard"], in: directory)
+            // `ls-files` lists only what is under the directory it runs in.
+            let topLevel = try topLevel() ?? repositoryURL
+            let untracked = try require(["ls-files", "-z", "--others", "--exclude-standard"], in: topLevel)
             paths += Self.paths(untracked).filter { !$0.hasSuffix("/") }
         }
         return Array(Set(paths)).sorted()

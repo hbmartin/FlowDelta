@@ -151,8 +151,9 @@ struct FormatOptions: ParsableArguments {
         name: .long,
         help: ArgumentHelp(
             """
-            The source root codeql-ranges joins paths to: the directory CodeQL's database was made from \
-            (default: the repository's top level).
+            The directory codeql-ranges joins paths to: the repository's top level as checked out where CodeQL \
+            runs (default: this repository's top level). Paths are relative to the top level, so in a monorepo \
+            pass the top level even when CodeQL analyzes a subdirectory.
             """,
             valueName: "directory"
         )

@@ -45,14 +45,19 @@ final class TerminalTests: XCTestCase {
         XCTAssertEqual(harness.standardOutput.text, "")
     }
 
-    func testColorAlwaysAndNeverOverrideTheTerminal() throws {
+    func testColorAlwaysAndNeverOverrideTheTerminalForThePrimaryOutputOnly() throws {
         let saved = try savedChangeReport()
         let emitted = saved.directory.appending(path: "emitted.txt")
         let always = saved.harness(terminal: false, environment: ["TERM": "dumb", "NO_COLOR": "1"])
         let status = always.run(["--report", saved.path, "--color", "always", "--emit", "table=\(emitted.path)"])
         XCTAssertEqual(status, 0, always.standardError.text)
         XCTAssertEqual(always.standardOutput.text, try saved.table(style: .ansi))
-        XCTAssertEqual(try String(contentsOf: emitted, encoding: .utf8), try saved.table(style: .ansi))
+        XCTAssertEqual(try String(contentsOf: emitted, encoding: .utf8), try saved.table(), "--emit is never colored")
+
+        let primary = saved.directory.appending(path: "primary.txt")
+        let toFile = saved.harness(terminal: false)
+        XCTAssertEqual(toFile.run(["--report", saved.path, "--color", "always", "-o", primary.path]), 0)
+        XCTAssertEqual(try String(contentsOf: primary, encoding: .utf8), try saved.table(style: .ansi))
 
         let never = saved.harness(terminal: true, environment: ["TERM": "xterm"])
         XCTAssertEqual(never.run(["--report", saved.path, "--color", "never"]), 0)
@@ -74,12 +79,14 @@ final class TerminalTests: XCTestCase {
         XCTAssertTrue(harness.standardError.text.hasPrefix("Error: "), harness.standardError.text)
     }
 
-    func testWidthComesFromTheTerminalThenColumns() throws {
+    func testWidthComesFromATerminalStandardOutputThenColumns() throws {
         let saved = try savedChangeReport()
         let cases: [(terminal: Bool, columns: Int?, environment: [String: String], width: Int?)] = [
             (true, 50, ["COLUMNS": "60"], 50),
             (true, nil, ["COLUMNS": "60"], 60),
-            (false, 50, ["COLUMNS": "60"], 60),
+            // COLUMNS describes a terminal, so it does not cut output redirected to a file or a pipe.
+            (false, 50, ["COLUMNS": "60"], nil),
+            (false, nil, ["COLUMNS": "60"], nil),
             (false, 50, [:], nil),
             (true, nil, ["COLUMNS": "wide"], nil),
             (true, 0, ["COLUMNS": "0"], nil)
@@ -96,7 +103,7 @@ final class TerminalTests: XCTestCase {
         }
     }
 
-    func testWidthOptionOverridesTheTerminalAndReachesFiles() throws {
+    func testWidthOptionOverridesTheTerminalForThePrimaryOutputOnly() throws {
         let saved = try savedChangeReport()
         let file = saved.directory.appending(path: "table.txt")
         let environment = ["COLUMNS": "60", "NO_COLOR": "1"]
@@ -104,8 +111,13 @@ final class TerminalTests: XCTestCase {
         explicit.context.standardOutputColumns = 50
         XCTAssertEqual(explicit.run(["--report", saved.path, "--width", "45", "--emit", "table=\(file.path)"]), 0)
         XCTAssertEqual(explicit.standardOutput.text, try saved.table(width: 45))
-        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), try saved.table(width: 45))
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), try saved.table(), "--emit is never cut")
         XCTAssertNotEqual(try saved.table(width: 45), try saved.table())
+
+        let primary = saved.directory.appending(path: "primary.txt")
+        let toFile = saved.harness(environment: environment)
+        XCTAssertEqual(toFile.run(["--report", saved.path, "--width", "45", "-o", primary.path]), 0)
+        XCTAssertEqual(try String(contentsOf: primary, encoding: .utf8), try saved.table(width: 45))
 
         var unlimited = saved.harness(terminal: true, environment: environment)
         unlimited.context.standardOutputColumns = 50
@@ -119,7 +131,11 @@ final class TerminalTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), try saved.table(), "auto width is for stdout")
 
         let negative = CommandHarness()
-        XCTAssertEqual(negative.run(["--width", "-1", "main"]), 64)
+        XCTAssertEqual(negative.run(["--width=-1", "main"]), 64)
+        XCTAssertTrue(
+            negative.standardError.text.hasPrefix("Error: --width must be 0 (no limit) or more."),
+            negative.standardError.text
+        )
     }
 
     func testShowUnchangedListsUnchangedEntities() throws {
@@ -190,6 +206,38 @@ final class TerminalTests: XCTestCase {
         XCTAssertNil(progress.observe(.concerns([])))
     }
 
+    func testProgressLineIsClippedToStandardErrorsWidth() {
+        let output = CapturedOutput()
+        var line = ProgressLine(stream: output.stream, columns: 12)
+        line.observe(.started(fileCount: 123_456))
+        line.clear()
+        XCTAssertEqual(output.text, "\rParsing 12…\u{1B}[K" + ProgressLine.clearSequence)
+
+        let terminal = { (columns: Int?, environment: [String: String]) -> Int? in
+            var harness = CommandHarness(environment: environment)
+            harness.context.standardErrorColumns = columns
+            return Terminal(context: harness.context).standardErrorWidth
+        }
+        XCTAssertEqual(terminal(70, ["COLUMNS": "100"]), 70)
+        XCTAssertEqual(terminal(nil, ["COLUMNS": "100"]), 100)
+        XCTAssertEqual(terminal(nil, [:]), 80, "An unknown width is taken to be the common 80 columns")
+    }
+
+    func testProgressDrawsWithinTheTerminalOfStandardError() throws {
+        let repository = try ChangeRepository(test: self)
+        let report = try temporaryDirectory().appending(path: "report.json")
+        var harness = repository.fixture.harness()
+        harness.context.standardErrorIsTerminal = true
+        harness.context.standardErrorColumns = 10
+        XCTAssertEqual(harness.run(["-C", repository.path, "-o", report.path, "base"]), 0)
+        let drawn = harness.standardError.text.components(separatedBy: "\r").filter { !$0.isEmpty }
+        XCTAssertFalse(drawn.isEmpty)
+        for line in drawn {
+            let text = line.replacingOccurrences(of: "\u{1B}[K", with: "")
+            XCTAssertLessThanOrEqual(DisplayWidth.columns(of: text), 9, line.debugDescription)
+        }
+    }
+
     func testTerminalColumnsReadTheWindowSize() throws {
         let pipe = Pipe()
         XCTAssertNil(Terminal.columns(of: pipe.fileHandleForWriting.fileDescriptor))
@@ -216,10 +264,12 @@ final class TerminalTests: XCTestCase {
         }
     #endif
 
+    /// Only a smoke check: under XCTest the streams are rarely terminals, so this mostly compares nil with nil.
     func testLiveContextReadsTheProcessTerminals() {
         let context = CommandContext.live()
         XCTAssertEqual(context.standardErrorIsTerminal, isatty(STDERR_FILENO) != 0)
         XCTAssertEqual(context.standardOutputColumns, Terminal.columns(of: STDOUT_FILENO))
+        XCTAssertEqual(context.standardErrorColumns, Terminal.columns(of: STDERR_FILENO))
     }
 }
 

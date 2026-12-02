@@ -61,13 +61,22 @@ struct AnalyzeCommand: ContextualCommand {
         }
     }
 
-    /// Resolves the outputs before loading the report, so outputs that name one file fail before any analysis. The
-    /// gate is checked once every output is written, even when standard output was closed early.
+    /// Resolves the outputs and the CodeQL source root before loading the report, so outputs that name one file and
+    /// a repository without a root fail before any analysis. The gate is checked once every output is written, even
+    /// when standard output was closed early.
     func run(context: CommandContext) throws {
         var timings = StageTimings()
         let writer = try OutputWriter(context: context, destinations: output.plannedOutputs.map(\.destination))
+        let listsRanges = output.plannedOutputs.contains(where: \.format.listsRanges)
+        let sourceRoot = try listsRanges
+            ? timings.measure("changedPaths") { try self.sourceRoot(context: context) }
+            : nil
         let report = try loadReport(context: context, timings: &timings)
-        let paths = try revisionPaths(for: report, context: context, timings: &timings)
+        let paths = try listsRanges
+            ? timings.measure("changedPaths") {
+                try revisionPaths(for: report, sourceRoot: sourceRoot, context: context)
+            }
+            : RevisionPaths(sourceRoot: sourceRoot)
         let outputs = try timings.measure("render") {
             try output.render(
                 report,
@@ -76,11 +85,8 @@ struct AnalyzeCommand: ContextualCommand {
                 paths: paths
             )
         }
-        var standardOutputClosed = false
-        do {
-            try timings.measure("write") { try writer.write(outputs) }
-        } catch OutputWriterError.brokenPipe {
-            standardOutputClosed = true
+        let standardOutputClosed = try timings.measure("write") {
+            try write(outputs, with: writer, context: context)
         }
         let tripped = gate.trippedConditions(in: report, noise: output.noise)
         if !tripped.isEmpty {
@@ -95,6 +101,41 @@ struct AnalyzeCommand: ContextualCommand {
         if standardOutputClosed {
             throw OutputWriterError.brokenPipe
         }
+    }
+
+    /// Writes `outputs` in `OutputWriter`'s order: replaced files, then files written in place such as FIFOs, then
+    /// standard output. Returns whether standard output's reader left before reading everything, which ends a run
+    /// cleanly. A reader leaving a file written in place is a write error that names the file.
+    private func write(_ outputs: [RenderedOutput], with writer: OutputWriter, context: CommandContext) throws -> Bool {
+        var replaced: [RenderedOutput] = []
+        var inPlace: [(output: RenderedOutput, path: String)] = []
+        var standard: [RenderedOutput] = []
+        for rendered in outputs {
+            switch rendered.destination {
+            case .standardOutput:
+                standard.append(rendered)
+            case let .file(path):
+                if (try? OutputTarget(path: path, url: context.fileURL(path)))?.writesInPlace == true {
+                    inPlace.append((rendered, path))
+                } else {
+                    replaced.append(rendered)
+                }
+            }
+        }
+        try writer.write(replaced)
+        for (rendered, path) in inPlace {
+            do {
+                try writer.write([rendered])
+            } catch OutputWriterError.brokenPipe {
+                throw OutputWriterError.fileWriteFailed(path: path, reason: "Its reader closed it before reading all.")
+            }
+        }
+        do {
+            try writer.write(standard)
+        } catch OutputWriterError.brokenPipe {
+            return true
+        }
+        return false
     }
 
     /// Whether a progress line is drawn while analyzing: standard error is an interactive terminal, and the primary
@@ -116,13 +157,16 @@ struct AnalyzeCommand: ContextualCommand {
             try CommandRunner.wait { try await provider.comparison(repositoryURL: repositoryURL, spec: spec) }
         }
         let analyzer = context.analyzer
+        let startAnalysis = context.startAnalysis
         let maximumConcurrency = jobs ?? ProcessInfo.processInfo.activeProcessorCount
-        let progress = drawsProgress(on: Terminal(context: context)) ? context.standardError : nil
+        let terminal = Terminal(context: context)
+        let progress = drawsProgress(on: terminal) ? context.standardError : nil
+        let progressColumns = terminal.standardErrorWidth
         let (report, milestones) = try CommandRunner.wait {
             var milestones = AnalysisMilestones()
-            var line = progress.map(ProgressLine.init(stream:))
+            var line = progress.map { ProgressLine(stream: $0, columns: progressColumns) }
             defer { line?.clear() }
-            let events = analyzer.analysisEvents(for: comparison, maximumConcurrency: maximumConcurrency)
+            let events = startAnalysis(analyzer, comparison, maximumConcurrency)
             for try await event in events {
                 milestones.observe(event)
                 line?.observe(event)

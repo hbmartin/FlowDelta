@@ -50,8 +50,8 @@ struct OutputOptions: ParsableArguments {
     @Option(
         name: .long,
         help: """
-        Color table output: auto (only on a terminal standard output, unless NO_COLOR is set or TERM is dumb), \
-        always, or never.
+        Color the table of standard output or --output: auto (only on a terminal, unless NO_COLOR is set or TERM \
+        is dumb), always, or never. --emit files are never colored.
         """
     )
     var color: ColorMode = .auto
@@ -60,8 +60,8 @@ struct OutputOptions: ParsableArguments {
         name: .long,
         help: ArgumentHelp(
             """
-            Fit table lines to this many columns; 0 for no limit. Default for standard output: the terminal's width, \
-            then COLUMNS.
+            Fit the table of standard output or --output to this many columns; 0 for no limit. Default on a \
+            terminal: its width, then COLUMNS. --emit files are never cut.
             """,
             valueName: "columns"
         )
@@ -77,7 +77,7 @@ struct OutputOptions: ParsableArguments {
     }
 
     /// The export options every output starts from: the noise, grouping, walkthrough, unchanged entities and
-    /// `--width`. Each output's style and default width come from ``exportOptions(for:to:terminal:)``.
+    /// `--width`. Each output's style and width come from ``exportOptions(for:isPrimary:terminal:)``.
     var exportOptions: FlowDeltaExportOptions {
         FlowDeltaExportOptions(
             noise: noise,
@@ -88,23 +88,20 @@ struct OutputOptions: ParsableArguments {
         )
     }
 
-    /// The export options of a `format` output to `destination`. A table gets the `--color` style, and its width
-    /// is `--width` or, on standard output, the terminal's. Other formats ignore both, so they get neither.
+    /// The export options of a `format` output. Only a table that is the primary output, to `--output` or standard
+    /// output, gets the `--color` style and a width: `--width`, or on standard output the terminal's. `--emit` files
+    /// are plain and whole, and other formats ignore style and width, so they get neither.
     func exportOptions(
         for format: CLIExportFormat,
-        to destination: OutputDestination,
+        isPrimary: Bool,
         terminal: Terminal
     ) -> FlowDeltaExportOptions {
         var options = exportOptions
-        guard format == .table else {
-            options.maximumWidth = nil
-            return options
-        }
-        let toStandardOutput = destination == .standardOutput
+        options.maximumWidth = nil
+        guard format == .table, isPrimary else { return options }
+        let toStandardOutput = output == nil
         options.style = color.style(toStandardOutput: toStandardOutput, terminal: terminal)
-        if width == nil, toStandardOutput {
-            options.maximumWidth = terminal.standardOutputWidth
-        }
+        options.maximumWidth = width ?? (toStandardOutput ? terminal.standardOutputWidth : nil)
         return options
     }
 
@@ -130,8 +127,8 @@ struct OutputOptions: ParsableArguments {
     ) throws -> [RenderedOutput] {
         let settings = formats.settings(paths)
         var rendered: [RenderKey: String] = [:]
-        return try plannedOutputs.map { planned in
-            let options = exportOptions(for: planned.format, to: planned.destination, terminal: terminal)
+        return try plannedOutputs.enumerated().map { index, planned in
+            let options = exportOptions(for: planned.format, isPrimary: index == 0, terminal: terminal)
             let key = RenderKey(format: planned.format, options: options)
             if let text = rendered[key] {
                 return RenderedOutput(text: text, destination: planned.destination)

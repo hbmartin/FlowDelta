@@ -1,5 +1,6 @@
 @preconcurrency import ArgumentParser
 import FlowDeltaAnalysis
+import FlowDeltaCore
 import FlowDeltaGit
 import Foundation
 #if canImport(Darwin)
@@ -27,9 +28,21 @@ package struct CommandContext: Sendable {
     /// The width in columns of the terminal standard output writes to, or nil when it is not a terminal or reports
     /// no width.
     package var standardOutputColumns: Int?
+    /// The width in columns of the terminal standard error writes to, or nil when it is not a terminal or reports
+    /// no width.
+    package var standardErrorColumns: Int?
     /// Makes the provider that loads revisions, given ``environment``.
     package var makeRevisionProvider: @Sendable ([String: String]) -> any RevisionSpecProvider
     package var analyzer: FlowDeltaAnalyzer
+    /// Starts the streamed analysis of a comparison with ``analyzer``, running at most the given number of files or
+    /// functions at once. Tests replace it to see how a command analyzes.
+    package var startAnalysis: @Sendable (
+        FlowDeltaAnalyzer,
+        RevisionComparison,
+        _ maximumConcurrency: Int
+    ) -> AsyncThrowingStream<FlowDeltaAnalysisEvent, any Error> = { analyzer, comparison, maximumConcurrency in
+        analyzer.analysisEvents(for: comparison, maximumConcurrency: maximumConcurrency)
+    }
 
     package init(
         environment: [String: String],
@@ -62,6 +75,7 @@ package struct CommandContext: Sendable {
         )
         context.standardErrorIsTerminal = isatty(STDERR_FILENO) != 0
         context.standardOutputColumns = Terminal.columns(of: STDOUT_FILENO)
+        context.standardErrorColumns = Terminal.columns(of: STDERR_FILENO)
         return context
     }
 

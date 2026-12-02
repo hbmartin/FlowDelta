@@ -19,6 +19,15 @@ struct OutputTarget {
     /// The path as the command line gave it.
     let path: String
     let mode: Mode
+
+    /// Whether the file is written where it is, as a FIFO is, so a reader on its other end can leave early.
+    var writesInPlace: Bool {
+        if case .inPlace = mode {
+            return true
+        }
+        return false
+    }
+
     /// The same for every path that names this file: symbolic links resolved, and case folded on a volume that
     /// ignores case.
     let identity: String
