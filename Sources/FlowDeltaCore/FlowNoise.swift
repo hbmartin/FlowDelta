@@ -241,15 +241,115 @@ public enum FlowNoiseFilter {
 
     /// The highest noise level of a function's changed nodes, or nil when some change is real. A function whose
     /// changes are all noise at or below `.optionalSyntax` is cosmetic; all rewrites make it a refactoring.
+    ///
+    /// Every changed node must carry noise: a modified node any level, an added or removed node only `.rewrite`
+    /// (the declaration an inlined or extracted local leaves behind). Every edge must be retained, or else
+    /// - modified only in a label that repeats the label of a noisy modified endpoint, as a case edge repeats its
+    ///   case's header;
+    /// - added or removed with an endpoint that is an added or removed rewrite; or
+    /// - added or removed between paired nodes that the other graph connects only through added or removed
+    ///   rewrites, starting with an edge of the same kind and label: the edges that reroute around such a node.
     public static func noiseLevel(of function: FunctionFlowDelta) -> FlowNoiseLevel? {
-        guard function.edges.allSatisfy({ $0.state == .retained }) else { return nil }
         let changed = function.nodes.filter { $0.state == .added || $0.state == .removed || $0.state == .modified }
         guard !changed.isEmpty else { return nil }
         var highest: FlowNoiseLevel = .formatting
         for node in changed {
-            guard node.state == .modified, let noise = node.noise else { return nil }
+            guard let noise = node.noise, node.state == .modified || noise == .rewrite else { return nil }
             highest = max(highest, noise)
         }
-        return highest
+        guard !function.edges.allSatisfy({ $0.state == .retained }) else { return highest }
+        let tolerance = NoisyEdgeTolerance(function)
+        return function.edges.allSatisfy { $0.state == .retained || tolerance.tolerates($0) } ? highest : nil
+    }
+}
+
+/// Which changed edges of a function only follow its noisy nodes. See `FlowNoiseFilter.noiseLevel(of:)`.
+private struct NoisyEdgeTolerance {
+    /// One graph's nodes by their own IDs, its edges by source, and the state its rewrites have there.
+    private struct Side {
+        let rewriteState: DeltaState
+        let nodes: [StableID: FlowNodeDelta]
+        let outgoing: [StableID: [FlowEdge]]
+        let node: (FlowNodeDelta) -> FlowNode?
+
+        func isRewrite(_ id: StableID) -> Bool {
+            let delta = nodes[id]
+            return delta?.state == rewriteState && delta?.noise == .rewrite
+        }
+    }
+
+    private let old: Side
+    private let new: Side
+
+    init(_ function: FunctionFlowDelta) {
+        func index(_ node: (FlowNodeDelta) -> FlowNode?) -> [StableID: FlowNodeDelta] {
+            var result: [StableID: FlowNodeDelta] = [:]
+            for delta in function.nodes {
+                if let id = node(delta)?.id, result[id] == nil {
+                    result[id] = delta
+                }
+            }
+            return result
+        }
+        old = Side(
+            rewriteState: .removed,
+            nodes: index(\.old),
+            outgoing: Dictionary(grouping: function.oldGraph?.edges ?? [], by: \.source),
+            node: \.old
+        )
+        new = Side(
+            rewriteState: .added,
+            nodes: index(\.new),
+            outgoing: Dictionary(grouping: function.newGraph?.edges ?? [], by: \.source),
+            node: \.new
+        )
+    }
+
+    func tolerates(_ delta: FlowEdgeDelta) -> Bool {
+        switch delta.state {
+        case .retained, .affected:
+            true
+        case .modified:
+            delta.old.flatMap { old in delta.new.map { echoesNoisyLabel(old: old, new: $0) } } ?? false
+        case .added:
+            delta.new.map { reroutes($0, on: new, other: old) } ?? false
+        case .removed:
+            delta.old.map { reroutes($0, on: old, other: new) } ?? false
+        }
+    }
+
+    /// Whether a paired edge changed only its label, to the labels of a noisy modified endpoint.
+    private func echoesNoisyLabel(old edge: FlowEdge, new peer: FlowEdge) -> Bool {
+        [(edge.source, peer.source), (edge.target, peer.target)].contains { oldID, newID in
+            guard let node = old.nodes[oldID], node.new?.id == newID, node.state == .modified, node.noise != nil
+            else { return false }
+            return edge.label == node.old?.label && peer.label == node.new?.label
+        }
+    }
+
+    /// Whether `edge` touches a rewrite on its own side, or its endpoints' counterparts are connected in the other
+    /// graph only through rewrites, starting with an edge of its kind and label.
+    private func reroutes(_ edge: FlowEdge, on side: Side, other: Side) -> Bool {
+        if side.isRewrite(edge.source) || side.isRewrite(edge.target) {
+            return true
+        }
+        guard let start = side.nodes[edge.source].flatMap(other.node)?.id,
+              let goal = side.nodes[edge.target].flatMap(other.node)?.id
+        else { return false }
+        var pending = other.outgoing[start, default: []]
+            .filter { $0.kind == edge.kind && $0.label == edge.label && other.isRewrite($0.target) }
+            .map(\.target)
+        var visited = Set(pending)
+        while let current = pending.popLast() {
+            for next in other.outgoing[current, default: []] {
+                if next.target == goal {
+                    return true
+                }
+                if other.isRewrite(next.target), visited.insert(next.target).inserted {
+                    pending.append(next.target)
+                }
+            }
+        }
+        return false
     }
 }
