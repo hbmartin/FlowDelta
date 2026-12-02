@@ -29,8 +29,7 @@ public struct FlowDeltaReportExporter: Sendable {
         case .table:
             return table(context)
         case .json:
-            guard let walkthrough = context.walkthrough else { return try json(context.report) }
-            return try encode(FlowDeltaExportDocument(report: context.report, walkthrough: walkthrough))
+            return try encode(FlowDeltaJSONDocument(report: context.report, walkthrough: context.walkthrough))
         case .mermaid:
             return mermaid(context.report)
         case .markdown:
@@ -38,8 +37,9 @@ public struct FlowDeltaReportExporter: Sendable {
         }
     }
 
+    /// The bare report as JSON, with `schemaVersion` at its top level.
     public func json(_ report: RevisionFlowDeltaReport) throws -> String {
-        try encode(report)
+        try encode(FlowDeltaJSONDocument(report: report))
     }
 
     private func encode(_ value: some Encodable) throws -> String {
@@ -58,40 +58,25 @@ public struct FlowDeltaReportExporter: Sendable {
 
     func table(_ context: ExportContext) -> String {
         let report = context.report
-        let header = ["CHANGE", "ENTITY", "PATH", "CONFIDENCE"]
-        var rows: [[String]] = [header]
-        var headings: [Int: String] = [:]
-        for section in context.sections {
-            if let heading = section.heading {
-                headings[rows.count] = heading
-            }
-            for entry in section.entries {
-                let (file, change) = (entry.file, entry.change)
-                let entity = change.new ?? change.old
-                rows.append([
-                    change.kind.rawValue.uppercased(),
-                    entity?.qualifiedName ?? "<unknown>",
-                    entity?.path ?? file.path,
-                    confidenceLabel(change.confidence)
-                ])
-            }
-        }
-        let widths = rows[0].indices.map { column in
-            rows.map { $0[column].count }.max() ?? 0
-        }
-        var lines: [String] = []
-        for (index, row) in rows.enumerated() {
-            if let heading = headings[index] {
-                lines.append("▸ \(heading)")
-            }
-            let rendered = row.enumerated().map { column, value in
-                value.padding(toLength: widths[column], withPad: " ", startingAt: 0)
-            }.joined(separator: "  ")
-            if index == 0 {
-                lines.append(rendered + "\n" + widths.map { String(repeating: "-", count: $0) }.joined(separator: "  "))
-            } else {
-                lines.append(rendered)
-            }
+        let kinds = context.sections.map { $0.entries.map(\.change.kind) }
+        let table = TextTable(
+            header: ["CHANGE", "ENTITY", "PATH", "CONFIDENCE"],
+            sections: context.sections.map { section in
+                TextTable.Section(heading: section.heading, rows: section.entries.map { entry in
+                    let entity = entry.change.new ?? entry.change.old
+                    return [
+                        entry.change.kind.rawValue.uppercased(),
+                        entity?.qualifiedName ?? "<unknown>",
+                        entity?.path ?? entry.file.path,
+                        confidenceLabel(entry.change.confidence)
+                    ]
+                })
+            },
+            maximumWidth: context.options.maximumWidth,
+            truncationOrder: [2, 1]
+        )
+        var lines = table.lines { cell in
+            cell.column == 0 ? context.options.style.paint(cell.text, for: kinds[cell.section][cell.row]) : cell.text
         }
         lines.append("")
         lines.append(summary(report))
@@ -151,7 +136,7 @@ public struct FlowDeltaReportExporter: Sendable {
         var lines = [
             "# FlowDelta report",
             "",
-            "`\(report.base.value)` → `\(report.target.value)`",
+            "\(code(report.base.value)) → \(code(report.target.value))",
             "",
             summary(report),
             ""
@@ -169,7 +154,7 @@ public struct FlowDeltaReportExporter: Sendable {
                 let (file, change) = (entry.file, entry.change)
                 let entity = change.new ?? change.old
                 lines.append(
-                    "| \(change.kind.rawValue) | `\(escapeMarkdown(entity?.qualifiedName ?? "<unknown>"))` | `\(escapeMarkdown(entity?.path ?? file.path))` | \(confidenceLabel(change.confidence)) |"
+                    "| \(change.kind.rawValue) | \(tableCode(entity?.qualifiedName ?? "<unknown>")) | \(tableCode(entity?.path ?? file.path)) | \(confidenceLabel(change.confidence)) |"
                 )
             }
         }
@@ -187,7 +172,7 @@ public struct FlowDeltaReportExporter: Sendable {
         if let walkthrough = context.walkthrough {
             lines.append(contentsOf: ["## Walkthrough", ""])
             lines.append(contentsOf: walkthrough.enumerated().map { index, step in
-                "\(index + 1). **`\(escapeMarkdown(step.functionName))`** — \(step.narration)"
+                "\(index + 1). **\(code(step.functionName))** — \(step.narration)"
             })
             lines.append("")
         }
@@ -217,11 +202,29 @@ public struct FlowDeltaReportExporter: Sendable {
         value
             .replacingOccurrences(of: "&", with: "&amp;")
             .replacingOccurrences(of: "\"", with: "&quot;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
             .replacingOccurrences(of: "\n", with: " ")
     }
 
-    private func escapeMarkdown(_ value: String) -> String {
-        value.replacingOccurrences(of: "|", with: "\\|").replacingOccurrences(of: "`", with: "\\`")
+    /// A Markdown code span as `FlowWalkthrough.code` writes one: newlines become spaces, the backtick fence is longer
+    /// than any backtick run in `text`, and `text` is padded when it starts or ends with a backtick.
+    private func code(_ text: String) -> String {
+        let text = text.replacingOccurrences(of: "\n", with: " ")
+        var longest = 0
+        var run = 0
+        for character in text {
+            run = character == "`" ? run + 1 : 0
+            longest = max(longest, run)
+        }
+        let fence = String(repeating: "`", count: longest + 1)
+        let padded = text.hasPrefix("`") || text.hasSuffix("`") ? " \(text) " : text
+        return fence + padded + fence
+    }
+
+    /// A code span for a table cell, whose pipes are escaped even inside the span.
+    private func tableCode(_ text: String) -> String {
+        code(text).replacingOccurrences(of: "|", with: "\\|")
     }
 }
 
