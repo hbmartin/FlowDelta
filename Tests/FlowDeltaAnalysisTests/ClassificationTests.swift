@@ -6,7 +6,6 @@ import XCTest
 /// change that names it.
 final class ClassificationTests: XCTestCase {
     typealias Probe = CausalityProbe
-    typealias Fixture = PairingFixture
 
     // MARK: Noise
 
@@ -46,42 +45,58 @@ final class ClassificationTests: XCTestCase {
         XCTAssertEqual(function.classifications, [.conditionChanged])
     }
 
-    func testAddedAndRemovedDecisionsInOneRegionAreAConditionChange() throws {
-        var fixture = Self.replacedDecision()
-        fixture.old.regions = [Fixture.region(.if, owner: "ifa", entry: "c", nodes: ["c", "a"])]
-        fixture.new.regions = [Fixture.region(.if, owner: "ifb", entry: "c'", nodes: ["c'", "a'"])]
+    func testConditionReplacedInPlaceIsAConditionChange() throws {
+        let old = "func run(a: Int, list: [Int]) {\n    if a > 0 {\n        x()\n    }\n    y()\n}\n"
+        let function = try Probe.function(old, old.replacingOccurrences(of: "a > 0", with: "list.isEmpty && ready()"))
 
-        let delta = try fixture.build()
-
-        XCTAssertEqual(Fixture.statementSummary(delta), ["a→a' affected", "c→– removed", "–→c' added"])
-        XCTAssertEqual(delta.classifications, [.branchAdded, .branchRemoved, .conditionChanged])
+        XCTAssertEqual(function.nodes.filter { $0.state == .added || $0.state == .removed }.count, 2)
+        XCTAssertEqual(function.classifications, [.branchAdded, .branchRemoved, .conditionChanged])
     }
 
-    func testAddedAndRemovedDecisionsInDifferentRegionsAreNot() throws {
-        var fixture = Self.replacedDecision()
-        // The new decision sits inside a `do` the old one was outside of.
-        fixture.new.nodes.append(Fixture.node("do'", label: "do", order: 0, synthesis: (role: "do-entry", owner: "do")))
-        fixture.new.edges = [
-            Fixture.edge("entry", "do'", .fallthrough),
-            Fixture.edge("do'", "c'", .fallthrough),
-            Fixture.edge("c'", "a'", .conditionTrue),
-            Fixture.edge("c'", "exit", .conditionFalse),
-            Fixture.edge("a'", "exit", .fallthrough)
-        ]
-        let outer = Fixture.region(.do, owner: "do", entry: "do'", nodes: ["do'", "c'", "a'"])
-        let inner = Fixture.region(.if, owner: "ifb", entry: "c'", nodes: ["c'", "a'"])
-        fixture.new.regions = [outer, FlowRegion(
-            id: inner.id,
-            kind: inner.kind,
-            ownerSyntaxID: inner.ownerSyntaxID,
-            entryID: inner.entryID,
-            nodeIDs: inner.nodeIDs,
-            parentID: outer.id
-        )]
+    func testConditionRemovedAboveAndLoopAddedBelowAreNotAConditionChange() throws {
+        let function = try Probe.function("""
+        func run(a: Int, list: [Int]) {
+            if a > 0 {
+                x()
+            }
+            y()
+            z()
+        }
+        """, """
+        func run(a: Int, list: [Int]) {
+            x()
+            y()
+            for v in list {
+                z(v)
+            }
+        }
+        """)
 
-        let delta = try fixture.build()
+        XCTAssertEqual(function.classifications, [.branchAdded, .branchRemoved, .loopChanged])
+    }
 
-        XCTAssertEqual(delta.classifications, [.branchAdded, .branchRemoved])
+    func testConditionsRemovedAndAddedInDifferentRegionsAreNotAConditionChange() throws {
+        let function = try Probe.function("""
+        func run(a: Int, list: [Int]) {
+            if a > 0 {
+                x()
+            }
+            for v in list {
+                use(v)
+            }
+        }
+        """, """
+        func run(a: Int, list: [Int]) {
+            x()
+            for v in list {
+                if v > 0 {
+                    use(v)
+                }
+            }
+        }
+        """)
+
+        XCTAssertEqual(function.classifications, [.branchAdded, .branchRemoved])
     }
 
     func testChangedCaseIsAConditionChange() throws {
@@ -124,28 +139,81 @@ final class ClassificationTests: XCTestCase {
         XCTAssertEqual(function.classifications, [])
     }
 
-    func testBackEdgeFromARemovedStatementIsALoopChange() throws {
-        var fixture = Self.loop()
-        fixture.old.nodes.append(Fixture.node("t", label: "tail()", order: 3, syntax: ["t"]))
-        fixture.old.edges = Self.loopEdges(body: ["a", "t"])
-        fixture.old.body = Fixture.syntax("body", [Fixture.syntax("h"), Fixture.syntax("a"), Fixture.syntax("t")])
+    func testEditedConditionOfATrailingIfInALoopIsNotALoopChange() throws {
+        let old = """
+        func run(items: [Item]) {
+            for item in items {
+                if item.isValid {
+                    use(item)
+                }
+            }
+        }
+        """
+        let function = try Probe.function(old, old.replacingOccurrences(of: "isValid", with: "isReady"))
 
-        let delta = try fixture.build()
-
-        XCTAssertEqual(Fixture.statementSummary(delta).filter { !$0.hasSuffix("retained") }, ["t→– removed"])
-        XCTAssertEqual(delta.classifications, [.loopChanged])
+        XCTAssertEqual(function.classifications, [.conditionChanged])
     }
 
-    func testBackEdgeBetweenUnchangedStatementsIsNotALoopChange() throws {
-        var fixture = Self.loop()
-        // Only the kind of the edge into the header changes; both of its ends are unchanged.
-        fixture.new.edges = Self.loopEdges(body: ["a'"], suffix: "'")
-            .filter { $0.kind != .loopBack } + [Fixture.edge("a'", "h'", .continueFlow)]
+    func testChangedHeaderOfALoopThatAlwaysExitsIsALoopChange() throws {
+        let old = """
+        func first(items: [Int]) -> Int {
+            for item in items {
+                return item
+            }
+            return 0
+        }
+        """
+        let function = try Probe.function(old, old.replacingOccurrences(of: "in items", with: "in items.reversed()"))
 
-        let delta = try fixture.build()
+        XCTAssertEqual(function.classifications, [.conditionChanged, .loopChanged])
+    }
 
-        XCTAssertTrue(delta.edges.contains { $0.state == .removed && $0.old?.kind == .loopBack })
-        XCTAssertEqual(delta.classifications, [])
+    func testChangedRepeatWhileConditionIsALoopChange() throws {
+        let old = "func run(n: Int) {\n    var i = 0\n    repeat {\n        i += 1\n    } while i < n\n}\n"
+        let function = try Probe.function(old, old.replacingOccurrences(of: "i < n", with: "i < n - 1"))
+
+        XCTAssertEqual(function.classifications, [.conditionChanged, .loopChanged])
+    }
+
+    func testStatementAppendedToALoopBodyIsNotALoopChange() throws {
+        let function = try Probe.function(Self.loop(body: "use(i)"), Self.loop(body: "use(i)\n        log(i)"))
+
+        XCTAssertTrue(function.edges.contains { $0.state == .added && $0.new?.kind == .loopBack })
+        XCTAssertEqual(function.classifications, [])
+    }
+
+    func testStatementRemovedFromTheEndOfALoopBodyIsNotALoopChange() throws {
+        let function = try Probe.function(Self.loop(body: "use(i)\n        log(i)"), Self.loop(body: "use(i)"))
+
+        XCTAssertEqual(function.classifications, [])
+    }
+
+    func testTrailingIfAddedToALoopBodyIsOnlyABranch() throws {
+        let function = try Probe.function(
+            Self.loop(body: "use(i)"),
+            Self.loop(body: "use(i)\n        if i > 2 {\n            log(i)\n        }")
+        )
+
+        XCTAssertEqual(function.classifications, [.branchAdded])
+    }
+
+    func testElseAddedToATrailingIfInALoopIsNotALoopChange() throws {
+        let body = "if i > 2 {\n            use(i)\n        }"
+        let function = try Probe.function(
+            Self.loop(body: body),
+            Self.loop(body: body + " else {\n            skip(i)\n        }")
+        )
+
+        XCTAssertEqual(function.classifications, [])
+    }
+
+    func testDeferAddedToALoopBodyIsNotALoopChange() throws {
+        let function = try Probe.function(
+            Self.loop(body: "use(i)"),
+            Self.loop(body: "defer { log(i) }\n        use(i)")
+        )
+
+        XCTAssertFalse(function.classifications.contains(.loopChanged), "\(function.classifications)")
     }
 
     // MARK: Error paths
@@ -185,6 +253,45 @@ final class ClassificationTests: XCTestCase {
         }
         """)
 
+        XCTAssertFalse(function.classifications.contains(.errorPathAdded), "\(function.classifications)")
+    }
+
+    func testDeferAddedToAFunctionThatThrowsIsNotAnErrorPath() throws {
+        let function = try Probe.function("""
+        func run() throws {
+            try load()
+            save()
+        }
+        """, """
+        func run() throws {
+            defer { unlock() }
+            try load()
+            save()
+        }
+        """)
+
+        XCTAssertTrue(function.edges.contains { $0.state == .added && $0.new?.kind == .throwFlow })
+        XCTAssertFalse(function.classifications.contains(.errorPathAdded), "\(function.classifications)")
+    }
+
+    func testEditedTryWrappedInDoCatchIsNotAnErrorPath() throws {
+        let function = try Probe.function("""
+        func run(path: String) throws {
+            try load(path)
+            save()
+        }
+        """, """
+        func run(path: String) throws {
+            do {
+                try self.load(path)
+            } catch let error as DecodingError {
+                report(error)
+            }
+            save()
+        }
+        """)
+
+        XCTAssertEqual(try Probe.node("try self.load(path)", in: function).state, .modified)
         XCTAssertFalse(function.classifications.contains(.errorPathAdded), "\(function.classifications)")
     }
 
@@ -246,64 +353,8 @@ final class ClassificationTests: XCTestCase {
 
     // MARK: Fixtures
 
-    /// `if a { a() }` becoming `if b { a() }`, where the two conditions do not pair.
-    static func replacedDecision() -> Fixture {
-        var fixture = Fixture()
-        fixture.old.nodes = [
-            Fixture.node("c", .condition, label: "if a", order: 0, syntax: ["ifa"]),
-            Fixture.node("a", label: "a()", order: 1, syntax: ["a"])
-        ]
-        fixture.new.nodes = [
-            Fixture.node("c'", .condition, label: "if b", order: 0, syntax: ["ifb"]),
-            Fixture.node("a'", label: "a()", order: 1, syntax: ["a'"])
-        ]
-        func edges(_ suffix: String) -> [FlowEdge] {
-            [
-                Fixture.edge("entry", "c\(suffix)", .fallthrough),
-                Fixture.edge("c\(suffix)", "a\(suffix)", .conditionTrue),
-                Fixture.edge("c\(suffix)", "exit", .conditionFalse),
-                Fixture.edge("a\(suffix)", "exit", .fallthrough)
-            ]
-        }
-        fixture.old.edges = edges("")
-        fixture.new.edges = edges("'")
-        fixture.old.body = Fixture.syntax("body", [Fixture.syntax("ifa", [Fixture.syntax("a")])])
-        fixture.new.body = Fixture.syntax("body'", [Fixture.syntax("ifb", [Fixture.syntax("a'")])])
-        fixture.mappings = [("body", "body'"), ("a", "a'")]
-        return fixture
-    }
-
-    /// `while h { a() }` on both sides, every node paired.
-    static func loop() -> Fixture {
-        var fixture = Fixture()
-        fixture.old.nodes = [
-            Fixture.node("h", .condition, label: "while h", order: 0, syntax: ["h"]),
-            Fixture.node("a", label: "a()", order: 1, syntax: ["a"])
-        ]
-        fixture.new.nodes = [
-            Fixture.node("h'", .condition, label: "while h", order: 0, syntax: ["h'"]),
-            Fixture.node("a'", label: "a()", order: 1, syntax: ["a'"])
-        ]
-        fixture.old.edges = loopEdges(body: ["a"])
-        fixture.new.edges = loopEdges(body: ["a'"], suffix: "'")
-        fixture.old.body = Fixture.syntax("body", [Fixture.syntax("h"), Fixture.syntax("a")])
-        fixture.new.body = Fixture.syntax("body'", [Fixture.syntax("h'"), Fixture.syntax("a'")])
-        fixture.mappings = [("body", "body'"), ("h", "h'"), ("a", "a'")]
-        return fixture
-    }
-
-    /// A loop headed by `h` whose body runs `body` in order and loops back from its last statement.
-    static func loopEdges(body: [String], suffix: String = "") -> [FlowEdge] {
-        let header = "h\(suffix)"
-        var edges = [
-            Fixture.edge("entry", header, .fallthrough),
-            Fixture.edge(header, body[0], .conditionTrue),
-            Fixture.edge(header, "exit", .conditionFalse)
-        ]
-        for (from, to) in zip(body, body.dropFirst()) {
-            edges.append(Fixture.edge(from, to, .fallthrough))
-        }
-        edges.append(Fixture.edge(body[body.count - 1], header, .loopBack))
-        return edges
+    /// `for i in 0 ..< n { body }`, with the body indented by eight spaces.
+    static func loop(body: String) -> String {
+        "func run(n: Int) {\n    for i in 0 ..< n {\n        \(body)\n    }\n}\n"
     }
 }
