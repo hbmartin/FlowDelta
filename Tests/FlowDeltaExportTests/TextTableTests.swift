@@ -76,6 +76,53 @@ final class TextTableTests: XCTestCase {
         XCTAssertTrue(lines[0].hasPrefix("CHANGE    ENTITY"), "Headers narrower than the floor are kept")
     }
 
+    func testNonPositiveMaximumWidthMeansNoLimit() {
+        let rows = [["MODIFIED", String(repeating: "e", count: 30), String(repeating: "p", count: 40), "—"]]
+        let unlimited = TextTable(header: header, sections: [TextTable.Section(heading: "Group", rows: rows)])
+        for width in [0, -1, Int.min] {
+            var table = TextTable(
+                header: header,
+                sections: [TextTable.Section(heading: "Group", rows: rows)],
+                maximumWidth: width,
+                truncationOrder: [2, 1]
+            )
+            XCTAssertNil(table.maximumWidth, "\(width)")
+            XCTAssertEqual(table.lines(), unlimited.lines(), "\(width)")
+            table.maximumWidth = 50
+            table.maximumWidth = width
+            XCTAssertNil(table.maximumWidth, "Setting \(width)")
+        }
+    }
+
+    func testControlCharactersAreEscapedBeforeMeasuringAndPainting() {
+        let table = TextTable(
+            header: ["NAME\u{7}", "PATH"],
+            sections: [TextTable.Section(heading: "\u{1B}]0;title\u{7}", rows: [
+                ["a\u{1B}[2Jb", "x\ty\r\nz\u{85}\u{0}"],
+                ["line\u{2028}break", "ok"]
+            ])]
+        )
+        let lines = table.lines { TerminalStyle.ansi.paint($0.text, for: .added) }
+        let name = #"a\u{1B}[2Jb"#
+        let path = #"x\u{9}y\u{D}\u{A}z\u{85}\u{0}"#
+        let separated = #"line\u{2028}break"#
+        func paint(_ text: String) -> String {
+            TerminalStyle.ansi.paint(text, for: .added)
+        }
+        func spaces(_ count: Int) -> String {
+            String(repeating: " ", count: count)
+        }
+        XCTAssertEqual(table.columnWidths, [17, 29], "Escapes are measured as the text they write")
+        XCTAssertEqual(lines, [
+            #"NAME\u{7}"# + spaces(8) + "  PATH" + spaces(25),
+            String(repeating: "-", count: 17) + "  " + String(repeating: "-", count: 29),
+            #"▸ \u{1B}]0;title\u{7}"#,
+            paint(name) + spaces(6) + "  " + paint(path),
+            paint(separated) + "  " + paint("ok") + spaces(27)
+        ])
+        XCTAssertEqual(ExportFixture.strippingANSI(lines.joined()), table.lines().joined(), "Only SGR escapes remain")
+    }
+
     func testMaximumWidthTruncatesWideTextWithoutSplittingClusters() {
         let table = TextTable(
             header: ["NAME", "PATH"],
