@@ -11,8 +11,14 @@ public struct FlowDeltaAnalyzer: Sendable {
     private let syntaxMatcher: GumTreeMatcher
     private let graphDeltaBuilder: MatchedFlowDeltaBuilder
     private let callGraphBuilder: CallGraphBuilder
+    private let groupConcerns: @Sendable (RevisionFlowDeltaReport) throws -> [FlowConcern]
 
     public init() {
+        self.init(groupConcerns: { try HeuristicConcernGrouper().regroupedConcerns(for: $0) })
+    }
+
+    init(groupConcerns: @escaping @Sendable (RevisionFlowDeltaReport) throws -> [FlowConcern]) {
+        self.groupConcerns = groupConcerns
         sourceAnalyzer = SourceAnalyzer()
         entityMatcher = EntityMatcher()
         syntaxMatcher = GumTreeMatcher()
@@ -148,7 +154,7 @@ public struct FlowDeltaAnalyzer: Sendable {
             concernTypeScopes: scopes,
             concernScopeVersion: RevisionFlowDeltaReport.currentConcernScopeVersion
         )
-        let grouped = report.with(concerns: HeuristicConcernGrouper().concerns(for: report))
+        let grouped = try report.with(concerns: groupConcerns(report))
         try Task.checkCancellation()
         Self.logger.notice(
             "Analyzed revision delta: \(grouped.files.count) files, \(grouped.entityChanges.count) entities, \(grouped.functionDeltas.count) functions, \(grouped.concerns?.count ?? 0) concerns"

@@ -17,7 +17,9 @@ public enum SourceSyntaxParserError: Error, Equatable {
 
 /// The runtime rejected a grammar bundled with the package.
 public enum BundledGrammarSetupError: Error, Equatable {
-    /// Includes the selected grammar identifier and the upstream error description.
+    /// Includes the selected grammar identifier for programmatic handling.
+    /// The upstream `detail` is diagnostic text that can change between dependency versions.
+    /// Equality compares both values.
     case rejected(grammar: String, detail: String)
 }
 

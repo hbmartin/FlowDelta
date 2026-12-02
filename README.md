@@ -49,7 +49,7 @@ Swift extensions inherit type parameters when their nominal declaration is ident
 
 Analysis and revision loading are cancellable. Cancelling the task that runs `FlowDeltaAnalyzer.analyze` stops it at the next file, entity, or function, and cancelling `GitCLIRevisionProvider.comparison` terminates the running `git` process, killing it if it is still running two seconds after SIGTERM. Both then throw `CancellationError`, so hosts should treat that error as "superseded" rather than as a failure.
 
-Cancelling the task that runs `HeuristicConcernGrouper.concerns(for:)` stops new legacy recovery work at the next file boundary. The call returns the report's saved concerns, or an empty list if the report has none.
+Use `try report.with(concerns: grouper.regroupedConcerns(for: report))` to attach concerns after a successful regroup. If the task is cancelled, `regroupedConcerns(for:)` stops new legacy recovery work at the next file boundary and throws `CancellationError`. Keep the original report when handling cancellation to preserve its optional concerns. A successful regroup with zero concerns returns an empty list. The nonthrowing `concerns(for:)` convenience method returns the report's saved concerns on cancellation, or an empty list if the report has none.
 
 See [PLAN.md](PLAN.md) for the current architecture, milestone status, and release gate. Implementation decisions and validation evidence are recorded in [notes](notes/).
 

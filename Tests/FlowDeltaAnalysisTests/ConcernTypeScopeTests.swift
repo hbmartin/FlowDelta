@@ -248,7 +248,7 @@ final class ConcernTypeScopeTests: XCTestCase {
             return try SourceSyntaxParser().parse(snapshot)
         }
         for index in [0, 1, 0, 2, 0, 1] {
-            _ = cache.resolve(inputs[index])
+            _ = try cache.resolve(inputs[index])
         }
         XCTAssertEqual(seen.withLock { $0 }, ["one.ts", "two.ts", "three.ts", "two.ts"])
 
@@ -256,7 +256,7 @@ final class ConcernTypeScopeTests: XCTestCase {
             seen.withLock { $0.append(snapshot.path) }
             return try SourceSyntaxParser().parse(snapshot)
         }
-        XCTAssertEqual(tooSmall.resolve(inputs[0]), tooSmall.resolve(inputs[0]))
+        XCTAssertEqual(try tooSmall.resolve(inputs[0]), try tooSmall.resolve(inputs[0]))
         XCTAssertEqual(seen.withLock { Array($0.suffix(2)) }, ["one.ts", "one.ts"])
     }
 
@@ -272,11 +272,11 @@ final class ConcernTypeScopeTests: XCTestCase {
             parses.withLock { $0 += 1 }
             return try SourceSyntaxParser().parse(snapshot)
         }
-        let expected = cache.resolve(inputs)
+        let expected = try cache.resolve(inputs)
         XCTAssertEqual(parses.withLock { $0 }, 3)
-        XCTAssertEqual(cache.resolve(inputs), expected)
+        XCTAssertEqual(try cache.resolve(inputs), expected)
         XCTAssertEqual(parses.withLock { $0 }, 4)
-        XCTAssertEqual(cache.resolve(inputs), expected)
+        XCTAssertEqual(try cache.resolve(inputs), expected)
         XCTAssertEqual(parses.withLock { $0 }, 5)
     }
 
@@ -350,7 +350,7 @@ final class ConcernTypeScopeTests: XCTestCase {
         )
 
         for _ in 0 ..< 2 {
-            XCTAssertEqual(cache.resolve(inputs, retaining: stored), stored)
+            XCTAssertEqual(try cache.resolve(inputs, retaining: stored), stored)
             let messages = diagnostics.withLock { messages in
                 defer { messages.removeAll() }
                 return messages
@@ -390,7 +390,7 @@ final class ConcernTypeScopeTests: XCTestCase {
         for (report, request) in zip(reports, inputs) {
             let stored = try XCTUnwrap(report.concernTypeScopes)
             let count = try XCTUnwrap(stored[path]?.count)
-            XCTAssertEqual(cache.resolve(request, retaining: stored), stored)
+            XCTAssertEqual(try cache.resolve(request, retaining: stored), stored)
             expected += [.file(path: path, declarations: count), .summary(files: 1, declarations: count)]
         }
         XCTAssertEqual(diagnostics.withLock { $0 }, expected)
@@ -442,9 +442,9 @@ final class ConcernTypeScopeTests: XCTestCase {
             }
         )
 
-        XCTAssertEqual(cache.resolve(inputs, retaining: previous), stored)
+        XCTAssertEqual(try cache.resolve(inputs, retaining: previous), stored)
         XCTAssertTrue(diagnostics.withLock { $0.isEmpty })
-        XCTAssertEqual(cache.resolve(inputs, retaining: previous), stored)
+        XCTAssertEqual(try cache.resolve(inputs, retaining: previous), stored)
         let count = try XCTUnwrap(stored[cancelledPath]?.count)
         XCTAssertEqual(diagnostics.withLock { $0 }, [
             .file(path: cancelledPath, declarations: count), .summary(files: 1, declarations: count)
@@ -533,5 +533,50 @@ final class ConcernTypeScopeTests: XCTestCase {
             RevisionComparison(base: RevisionIdentity("base"), target: RevisionIdentity("target"), files: files),
             limits: limits
         )
+    }
+}
+
+extension ConcernTypeScopeTests {
+    func testCancellationDuringLegacyMergeDiscardsFallbackDiagnostics() async throws {
+        let after = swiftExtension.replacingOccurrences(of: "return 1", with: "return 2")
+        let files = ["First.swift", "Second.swift"].map { comparison($0, .swift, swiftExtension, after) }
+        let report = try analyze(files)
+        let inputs = TypeScopeInputs(files: report.files, swiftExtensionsOnly: true)
+        let stored = try XCTUnwrap(report.concernTypeScopes)
+        XCTAssertEqual(inputs.requests.count, 2)
+        XCTAssertEqual(stored.count, 2)
+        let diagnostics = Mutex<[TypeScopeCache.FallbackDiagnostic]>([])
+        let cache = TypeScopeCache(
+            reportFallback: { diagnostic in diagnostics.withLock { $0.append(diagnostic) } },
+            parse: { _ in throw SourceSyntaxParserError.nodeLimitExceeded(limit: 2) }
+        )
+
+        // Cancel before the second file, then just after the final file.
+        for checkpoint in [2, 3] {
+            let cancelled = Task {
+                var checks = 0
+                return try cache.mergeRecovered([:], into: stored, for: inputs, cancelledPaths: []) {
+                    checks += 1
+                    if checks == checkpoint {
+                        withUnsafeCurrentTask { $0?.cancel() }
+                    }
+                    try Task.checkCancellation()
+                }
+            }
+            do {
+                _ = try await cancelled.value
+                XCTFail("Expected the merge to throw at checkpoint \(checkpoint)")
+            } catch is CancellationError {}
+            XCTAssertTrue(diagnostics.withLock { $0.isEmpty })
+        }
+
+        XCTAssertEqual(try cache.resolve(inputs, retaining: stored), stored)
+        let emitted = diagnostics.withLock { $0 }
+        XCTAssertEqual(emitted.count, 3)
+        for (path, scopes) in stored {
+            XCTAssertTrue(emitted.contains(.file(path: path, declarations: scopes.count)))
+        }
+        let declarations = stored.values.reduce(0) { $0 + $1.count }
+        XCTAssertEqual(emitted.last, .summary(files: 2, declarations: declarations))
     }
 }
