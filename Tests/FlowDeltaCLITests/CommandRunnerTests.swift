@@ -43,8 +43,12 @@ final class CommandRunnerTests: XCTestCase {
     func testPendingSubcommandsAreUnavailableUsageErrors() {
         for name in ["explain", "interdiff", "paths", "stack", "conflicts"] {
             let harness = CommandHarness()
-            XCTAssertEqual(harness.run([name]), 64, name)
-            XCTAssertEqual(harness.standardError.text, "flowdelta \(name) is not yet available.\n")
+            XCTAssertEqual(harness.run([name, "main"]), 64, name)
+            XCTAssertEqual(
+                harness.standardError.text,
+                "flowdelta \(name) is not yet available. To analyze a revision named `\(name)`, "
+                    + "run `flowdelta analyze \(name) …`.\n"
+            )
             XCTAssertEqual(harness.standardOutput.text, "")
         }
     }

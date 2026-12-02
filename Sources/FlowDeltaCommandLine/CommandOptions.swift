@@ -51,20 +51,11 @@ struct OutputOptions: ParsableArguments {
             + emit.map { ($0.format, .file(path: $0.path)) }
     }
 
-    /// Rejects two outputs to the same path, which would overwrite each other. Relative paths compare as this
-    /// process's current directory resolves them.
-    func validate() throws {
-        var seen: Set<String> = []
-        for case let .file(path) in plannedOutputs.map(\.destination) {
-            let key = URL(fileURLWithPath: path).absoluteURL.standardizedFileURL.path
-            guard seen.insert(key).inserted else {
-                throw ValidationError("Two outputs write to \(path).")
-            }
-        }
-    }
-
-    /// Renders `report` once per format and pairs each rendering with its destinations.
-    func render(_ report: RevisionFlowDeltaReport, appendices: [any Sendable]) throws -> [RenderedOutput] {
+    /// Renders `report` and `appendices` once per format and pairs each rendering with its destinations.
+    func render(
+        _ report: RevisionFlowDeltaReport,
+        appendices: [any FlowDeltaExportAppendix]
+    ) throws -> [RenderedOutput] {
         var rendered: [CLIExportFormat: String] = [:]
         return try plannedOutputs.map { planned in
             if let text = rendered[planned.format] {

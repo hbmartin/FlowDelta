@@ -37,10 +37,11 @@ struct AnalyzeCommand: ContextualCommand {
         }
     }
 
+    /// Resolves the outputs before loading the report, so outputs that name one file fail before any analysis.
     func run(context: CommandContext) throws {
+        let writer = try OutputWriter(context: context, destinations: output.plannedOutputs.map(\.destination))
         let report = try loadReport(context: context)
-        let outputs = try output.render(report, appendices: features.appendices(for: report))
-        try OutputWriter(context: context).write(outputs)
+        try writer.write(output.render(report, appendices: features.appendices(for: report)))
     }
 
     /// The saved report `--report` names, or else a new analysis of the revisions.

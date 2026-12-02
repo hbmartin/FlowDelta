@@ -12,15 +12,12 @@ extension CLIExportFormat {
         }
     }
 
-    /// Renders `report` in this format.
-    ///
-    /// `appendices` are the feature appendices from ``AnalyzeFeatureOptions/appendices(for:)``. No feature produces
-    /// one yet, so they are not rendered; they reach the exporter once its appendix overload exists.
+    /// Renders `report` in this format, followed by `appendices` in the formats that carry them.
     func render(
         _ report: RevisionFlowDeltaReport,
         options: FlowDeltaExportOptions,
-        appendices _: [any Sendable]
+        appendices: [any FlowDeltaExportAppendix]
     ) throws -> String {
-        try FlowDeltaReportExporter().render(report, format: exportFormat, options: options)
+        try FlowDeltaReportExporter().render(report, format: exportFormat, options: options, appendices: appendices)
     }
 }
