@@ -17,12 +17,20 @@ enum InteropFixture {
         )
     }
 
-    static func entity(_ name: String, path: String = "Sources/A.swift", lines: ClosedRange<Int>) -> SourceEntity {
+    /// A declaration on `lines`, a function unless `kind` says otherwise, with the ID `entity.<id or name>`. Only
+    /// callables have `()` in their qualified names.
+    static func entity(
+        _ name: String,
+        path: String = "Sources/A.swift",
+        lines: ClosedRange<Int>,
+        kind: EntityKind = .function,
+        id: String? = nil
+    ) -> SourceEntity {
         SourceEntity(
-            id: StableID(rawValue: "entity.\(name)"),
-            kind: .function,
+            id: StableID(rawValue: "entity.\(id ?? name)"),
+            kind: kind,
             name: name,
-            qualifiedName: "\(name)()",
+            qualifiedName: kind == .function ? "\(name)()" : name,
             path: path,
             range: range(lines.lowerBound, lines.upperBound),
             body: SyntaxNode(
@@ -145,6 +153,26 @@ enum InteropFixture {
             target: RevisionIdentity("target"),
             files: files,
             concerns: concerns
+        )
+    }
+
+    /// A file whose text was `old` in the base and is `new` in the target; nil for a side the file is missing from.
+    static func file(
+        _ path: String,
+        language: SourceLanguage = .swift,
+        old: String?,
+        new: String?,
+        diff: String? = nil,
+        changes: [EntityChange] = [],
+        functions: [FunctionFlowDelta] = []
+    ) -> FileFlowDelta {
+        func snapshot(_ text: String?, _ revision: String) -> SourceSnapshot? {
+            text.map { SourceSnapshot(path: path, revision: RevisionIdentity(revision), language: language, text: $0) }
+        }
+        return FileFlowDelta(
+            comparison: FileComparison(old: snapshot(old, "base"), new: snapshot(new, "target"), unifiedDiff: diff),
+            entityChanges: changes,
+            functionDeltas: functions
         )
     }
 

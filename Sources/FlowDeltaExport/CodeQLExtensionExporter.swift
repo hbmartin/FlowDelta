@@ -9,10 +9,14 @@ import FlowDeltaCore
 /// - It is `extensible predicate restrictAlertsTo(string filePath, int lineStart, int lineEnd)` in `codeql/util`.
 /// - `filePath` is absolute. `lineStart` and `lineEnd` are 1-based and inclusive, and `0, 0` matches the whole file.
 /// - It is active only when it has rows: with none, queries report every alert, as the pack's own
-///   `ext/default-alert-filter.json` (`"data": []`) relies on. So a revision without ranges is written as the row
-///   `["", 0, 0]`, which matches no file, as the CodeQL Action's `diffRangeExtensionPackContents` does in
+///   `ext/default-alert-filter.json` (`"data": []`) relies on. So a revision without changed paths is written as
+///   the row `["", 0, 0]`, which matches no file, as the CodeQL Action's `diffRangeExtensionPackContents` does in
 ///   `github/codeql-action` at commit `59eef11` (`src/analyze.ts`), which also writes forward slashes,
-///   double-quoted paths and `checkPresence: false`.
+///   double-quoted paths and `checkPresence: false`. A changed path whose lines FlowDelta cannot name is written
+///   whole, as `[path, 0, 0]` (see ``AffectedRanges``).
+///
+/// The Action joins each path to the checkout path the database was created from, so pass that directory as
+/// `sourceRoot`: the `--source-root` of `codeql database create`, or the working directory it ran in.
 ///
 /// The Action loads the file from an extension pack (see ``packManifest(name:extensionFile:)``) with
 /// `codeql database analyze --additional-packs <pack directory> --extension-packs <pack name>`.
@@ -22,16 +26,21 @@ public struct CodeQLExtensionExporter: Hashable, Sendable {
     /// The extensible predicate the rows are for.
     public static let extensible = "restrictAlertsTo"
 
-    /// The directory the ranges' paths are relative to, such as the checkout's absolute path, or nil to write the
-    /// paths as the ranges name them. CodeQL matches absolute paths only. Backslashes in the root are written as
-    /// forward slashes, and a path that is already absolute is written as it is.
-    public var sourceRoot: String?
+    /// The absolute directory the ranges' relative paths are joined to, normalized: forward slashes, no `.` or
+    /// `..` segments or repeated slashes, and no trailing slash unless it is a filesystem root such as `/` or `C:/`.
+    public let sourceRoot: String
 
-    public init(sourceRoot: String? = nil) {
-        self.sourceRoot = sourceRoot
+    /// An exporter that joins relative paths to `sourceRoot`, the absolute path of the directory CodeQL's database
+    /// was created from. CodeQL matches absolute paths only, so a relative root would make every row match no file
+    /// and suppress every alert. A POSIX path (`/work/repo`), a Windows drive path (`C:\work\repo` or
+    /// `C:/work/repo`) and a UNC path (`\\server\share`) are absolute; anything else, the empty string
+    /// included, throws ``CodeQLExtensionError/sourceRootNotAbsolute(_:)``.
+    public init(sourceRoot: String) throws {
+        self.sourceRoot = try Self.normalizedRoot(sourceRoot)
     }
 
-    /// The data extension YAML for `ranges`: one `[path, first, last]` row per range, in file and line order.
+    /// The data extension YAML for `ranges`: one `[path, first, last]` row per range, in file and line order, with
+    /// relative paths joined to ``sourceRoot`` and absolute ones written as they are.
     public func render(_ ranges: AffectedRanges) -> String {
         var rows = ranges.files.flatMap { file in
             let path = Self.yamlQuoted(absolutePath(file.path))
@@ -52,13 +61,21 @@ public struct CodeQLExtensionExporter: Hashable, Sendable {
         return lines.joined(separator: "\n") + "\n"
     }
 
-    /// The data extension YAML for the `scope` lines of `report` once `noise` hides what it hides.
+    /// The data extension YAML for the `scope` lines of `report` once `noise` hides what it hides, with each of
+    /// `additionalChangedPaths` the report does not list written whole (see
+    /// ``AffectedRanges/init(report:scope:noise:additionalChangedPaths:)``).
     public func render(
         _ report: RevisionFlowDeltaReport,
         scope: AffectedRangeScope = .impact,
-        noise: FlowNoisePolicy = .showAll
+        noise: FlowNoisePolicy = .showAll,
+        additionalChangedPaths: [String] = []
     ) -> String {
-        render(AffectedRanges(report: report, scope: scope, noise: noise))
+        render(AffectedRanges(
+            report: report,
+            scope: scope,
+            noise: noise,
+            additionalChangedPaths: additionalChangedPaths
+        ))
     }
 
     /// A `qlpack.yml` for a library pack named `name` that adds the data extension file `extensionFile`, a path
@@ -77,12 +94,44 @@ public struct CodeQLExtensionExporter: Hashable, Sendable {
     }
 
     private func absolutePath(_ path: String) -> String {
-        guard let sourceRoot, !path.hasPrefix("/") else { return path }
-        var root = sourceRoot.replacingBackslashes()
-        while root.hasSuffix("/") {
-            root.removeLast()
+        guard Self.rootPrefix(of: path.replacingBackslashes()) == nil else { return path }
+        return sourceRoot.hasSuffix("/") ? sourceRoot + path : sourceRoot + "/" + path
+    }
+
+    /// `root` with forward slashes, without `.` and `..` segments or repeated slashes, and without a trailing slash
+    /// unless it is a filesystem root.
+    private static func normalizedRoot(_ root: String) throws -> String {
+        let slashed = root.replacingBackslashes()
+        guard let prefix = rootPrefix(of: slashed) else { throw CodeQLExtensionError.sourceRootNotAbsolute(root) }
+        var segments: [Substring] = []
+        for segment in slashed.dropFirst(prefix.count).split(separator: "/") {
+            switch segment {
+            case ".":
+                continue
+            case "..":
+                _ = segments.popLast()
+            default:
+                segments.append(segment)
+            }
         }
-        return root + "/" + path
+        return prefix + segments.joined(separator: "/")
+    }
+
+    /// The filesystem root an absolute path with forward slashes starts with: `//` for a UNC path such as
+    /// `//server/share`, `/` for another POSIX path, or the drive, such as `C:/`, for a Windows path. Nil for a
+    /// relative path.
+    private static func rootPrefix(of path: String) -> String? {
+        if path.hasPrefix("//"), let third = path.dropFirst(2).first, third != "/" {
+            return "//"
+        }
+        if path.hasPrefix("/") {
+            return "/"
+        }
+        let characters = Array(path.prefix(3))
+        guard characters.count == 3, characters[0].isASCII, characters[0].isLetter, characters[1] == ":",
+              characters[2] == "/"
+        else { return nil }
+        return String(characters)
     }
 
     /// `text` as a YAML double-quoted scalar. Quotes, backslashes and characters YAML does not print, or reads as
@@ -118,6 +167,12 @@ public struct CodeQLExtensionExporter: Hashable, Sendable {
             false
         }
     }
+}
+
+/// Why a ``CodeQLExtensionExporter`` cannot be made.
+public enum CodeQLExtensionError: Error, Equatable, Sendable {
+    /// The source root, as given, is empty or not an absolute path.
+    case sourceRootNotAbsolute(String)
 }
 
 private extension String {

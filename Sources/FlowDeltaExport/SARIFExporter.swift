@@ -7,17 +7,25 @@ import FlowDeltaCore
 /// affected. A tangled revision (`RevisionFlowDeltaReport.isTangled`) gets one `FD1003` result, at the first member of
 /// its first behavioral concern. Every result is a `note`.
 ///
-/// A function result is located at its first changed node in the target (first affected node for `FD1002`), or at
-/// the target declaration when only the base has its changed nodes, with the changed and then the affected nodes as
-/// related locations, and one code flow per trigger from the trigger to the nodes it affects. Nodes are in source
-/// order, target before base. Related locations, code flows and each flow's steps are capped at
-/// `maximumRelatedLocations`, and a result notes how many related locations and code flows it left out. Locations
-/// are in the target revision, except where only the base
-/// has the node or function, as for a removal; those carry the property `flowDeltaSide: "base"`.
+/// Every location is in the target revision, the one code scanning shows. A function result is located at its first
+/// changed node in the target (first affected node for `FD1002`); when only the base has its changed nodes, at the
+/// target node that took the place of the first of them, or at the target declaration when no node survived. Its
+/// related locations are its changed and then its affected nodes in the target, and it has one code flow per
+/// trigger, from the trigger to the nodes it affects; a removed trigger's flow starts at those nodes. Nodes are in
+/// source order. Related locations, code flows, each flow's steps and base sites are capped at
+/// `maximumRelatedLocations`, and a result notes how many related locations, code flows and base sites it left out.
+///
+/// Base sites, which only the base revision has, are result properties instead, as
+/// `{"message", "uri", "region"}` objects: `baseLocations` lists removed nodes, and `baseDeclaration` is the
+/// declaration of a removed function. A removed function's result is located at the innermost target declaration
+/// that still encloses it, such as its type; else at its whole file (a physical location without a region), when
+/// the target keeps the file; else by name alone (a logical location), which GitHub code scanning does not show.
 ///
 /// Lines and columns are 1-based, and columns count UTF-16 code units. File URIs are the report's paths,
 /// percent-encoded and relative to `%SRCROOT%`. `partialFingerprints["flowDelta/v1"]` is the FNV-1a hash of
-/// `rule|path|qualifiedName`; GitHub's upload adds its own `primaryLocationLineHash`.
+/// `rule|path|qualifiedName`, with `|n` appended for the n-th (from 0) of the report's declarations of that file and
+/// qualified name, target declarations in source order before base-only ones, as when a Python module redefines a
+/// function. GitHub's upload adds its own `primaryLocationLineHash`.
 public struct SARIFExporter: Hashable, Sendable {
     /// The `partialFingerprints` key the exporter writes.
     public static let fingerprintKey = "flowDelta/v1"
@@ -35,8 +43,9 @@ public struct SARIFExporter: Hashable, Sendable {
     /// The SARIF log for `report` as `options.noise` shows it. Other options do not apply.
     public func log(for report: RevisionFlowDeltaReport, options: FlowDeltaExportOptions = .default) -> SARIF.Log {
         let shown = FlowNoiseFilter.apply(options.noise, to: report)
-        var results = shown.functionDeltas.compactMap(result(for:))
-        if let tangled = tangledResult(for: report) {
+        let context = SARIFContext(report: report)
+        var results = shown.functionDeltas.compactMap { result(for: $0, context: context) }
+        if let tangled = tangledResult(for: report, context: context) {
             results.append(tangled)
         }
         let driver = SARIF.ToolComponent(
@@ -65,54 +74,93 @@ public struct SARIFExporter: Hashable, Sendable {
 
     // MARK: Results
 
-    private func result(for function: FunctionFlowDelta) -> SARIF.Result? {
+    private func result(for function: FunctionFlowDelta, context: SARIFContext) -> SARIF.Result? {
         let ordered = SARIFSites.ordered(function.nodes, in: function)
         let changed = ordered.filter(\.isChanged)
         let affected = ordered.filter { $0.state == .affected }
-        guard !changed.isEmpty || !affected.isEmpty else { return nil }
-        let rule: Rule = changed.isEmpty ? .affectedByChange : .controlFlowChanged
-        guard let site = SARIFSites.anchor(of: changed.isEmpty ? affected : changed, in: function),
-              let entity = function.entity(on: site.side)
+        guard !changed.isEmpty || !affected.isEmpty,
+              let (side, entity) = SARIFContext.declaration(of: function.entityChange)
         else { return nil }
+        let rule: Rule = changed.isEmpty ? .affectedByChange : .controlFlowChanged
+        let location: SARIF.Location
+        if side == .target {
+            guard let site = SARIFSites.anchor(of: changed.isEmpty ? affected : changed, in: function) else {
+                return nil
+            }
+            location = SARIFSites.location(of: site, entity: entity)
+        } else {
+            location = SARIFSites.removedLocation(of: entity, context: context)
+        }
 
         let bases = Set(affected.flatMap { $0.causality.map(\.basis.rawValue) }).sorted().joined(separator: " + ")
-        let context = affected.isEmpty ? "" : " (\(bases) context)"
+        let basesNote = affected.isEmpty ? "" : " (\(bases) context)"
         let message = switch rule {
         case .controlFlowChanged:
             "Control flow changed in \(function.displayName): \(function.count(of: .added)) added, "
                 + "\(function.count(of: .removed)) removed, \(function.count(of: .modified)) modified, "
-                + "\(affected.count) affected\(context)."
+                + "\(affected.count) affected\(basesNote)."
         case .affectedByChange, .tangledRevision:
-            "Statements affected in \(function.displayName): \(affected.count) affected\(context)."
+            "Statements affected in \(function.displayName): \(affected.count) affected\(basesNote)."
         }
-        let related = changed + affected
+        let related = (changed + affected).compactMap { node in
+            SARIFSites.targetLocation(of: node, in: function)
+        }
         let flows = codeFlows(for: affected, ordered: ordered, in: function)
-        var properties: [String: FlowDeltaJSONValue] = ["change": .string(function.entityChange.kind.rawValue)]
-        if !function.classifications.isEmpty {
-            properties["classifications"] = .array(function.classifications.map { .string($0.rawValue) })
-        }
-        if related.count > maximumRelatedLocations {
-            properties["omittedRelatedLocations"] = .integer(related.count - maximumRelatedLocations)
-        }
-        if flows.count > maximumRelatedLocations {
-            properties["omittedCodeFlows"] = .integer(flows.count - maximumRelatedLocations)
-        }
         return SARIF.Result(
             ruleId: rule.rawValue,
             ruleIndex: rule.index,
             level: .note,
             message: SARIF.Message(text: message),
-            locations: [SARIFSites.location(of: site, entity: entity)],
-            relatedLocations: related.prefix(maximumRelatedLocations).enumerated().compactMap { index, node in
-                SARIFSites.location(of: node, in: function, id: index + 1)
+            locations: [location],
+            relatedLocations: related.isEmpty ? nil : related.prefix(maximumRelatedLocations).enumerated().map {
+                var location = $1
+                location.id = $0 + 1
+                return location
             },
             codeFlows: flows.isEmpty ? nil : Array(flows.prefix(maximumRelatedLocations)),
-            partialFingerprints: rule.fingerprint(path: entity.path, qualifiedName: entity.qualifiedName),
-            properties: properties
+            partialFingerprints: rule.fingerprint(of: entity, on: side, in: context),
+            properties: properties(
+                of: function,
+                baseSites: (changed + affected).compactMap { SARIFSites.baseProperty(of: $0, in: function) },
+                omitted: (related.count - maximumRelatedLocations, flows.count - maximumRelatedLocations)
+            )
         )
     }
 
-    /// One flow per trigger of `affected`, in node order, from the trigger to each node it affects.
+    /// The result properties of `function`: its change, classifications and base sites, and how many related
+    /// locations and code flows (`omitted`) the result left out.
+    private func properties(
+        of function: FunctionFlowDelta,
+        baseSites: [FlowDeltaJSONValue],
+        omitted: (relatedLocations: Int, codeFlows: Int)
+    ) -> [String: FlowDeltaJSONValue] {
+        var properties: [String: FlowDeltaJSONValue] = ["change": .string(function.entityChange.kind.rawValue)]
+        if !function.classifications.isEmpty {
+            properties["classifications"] = .array(function.classifications.map { .string($0.rawValue) })
+        }
+        if let declaration = function.entityChange.old, function.entityChange.new == nil {
+            properties["baseDeclaration"] = SARIFSites.baseProperty(
+                declaration.qualifiedName,
+                path: declaration.path,
+                range: declaration.range
+            )
+        }
+        if !baseSites.isEmpty {
+            properties["baseLocations"] = .array(Array(baseSites.prefix(maximumRelatedLocations)))
+        }
+        let counts = [
+            ("omittedRelatedLocations", omitted.relatedLocations),
+            ("omittedCodeFlows", omitted.codeFlows),
+            ("omittedBaseLocations", baseSites.count - maximumRelatedLocations)
+        ]
+        for (key, count) in counts where count > 0 {
+            properties[key] = .integer(count)
+        }
+        return properties
+    }
+
+    /// One flow per trigger of `affected`, in node order, from the trigger to each node it affects, over the nodes
+    /// the target has.
     private func codeFlows(
         for affected: [FlowNodeDelta],
         ordered: [FlowNodeDelta],
@@ -125,13 +173,12 @@ public struct SARIFExporter: Hashable, Sendable {
             }
         }
         return ordered.compactMap { trigger -> SARIF.CodeFlow? in
-            guard let targets = affectedByTrigger[trigger.id],
-                  let start = SARIFSites.location(of: trigger, in: function)
-            else { return nil }
-            let steps = [start] + targets.prefix(maximumRelatedLocations - 1).compactMap {
-                SARIFSites.location(of: $0, in: function)
-            }
-            let label = SARIFSites.label(of: trigger)
+            guard let targets = affectedByTrigger[trigger.id] else { return nil }
+            let steps = ([trigger] + targets).lazy
+                .compactMap { SARIFSites.targetLocation(of: $0, in: function) }
+                .prefix(maximumRelatedLocations)
+            guard !steps.isEmpty else { return nil }
+            let label = SARIFSites.label(of: trigger) + (trigger.new == nil ? " (removed)" : "")
             let count = targets.count == 1 ? "1 node" : "\(targets.count) nodes"
             return SARIF.CodeFlow(
                 message: SARIF.Message(text: "\(label) affects \(count)."),
@@ -140,7 +187,7 @@ public struct SARIFExporter: Hashable, Sendable {
         }
     }
 
-    private func tangledResult(for report: RevisionFlowDeltaReport) -> SARIF.Result? {
+    private func tangledResult(for report: RevisionFlowDeltaReport, context: SARIFContext) -> SARIF.Result? {
         guard report.isTangled else { return nil }
         let behavioral = (report.concerns ?? []).filter { $0.kind == .behavioral }
         let changes = Dictionary(
@@ -148,9 +195,14 @@ public struct SARIFExporter: Hashable, Sendable {
             uniquingKeysWith: { first, _ in first }
         )
         guard let change = behavioral.lazy.flatMap(\.memberIDs).compactMap({ changes[$0] }).first,
-              let entity = change.new ?? change.old
+              let (side, entity) = SARIFContext.declaration(of: change)
         else { return nil }
-        let site = SARIFSites.Site(side: change.new == nil ? .base : .target, path: entity.path, range: entity.range)
+        let location = side == .target
+            ? SARIFSites.location(
+                of: SARIFSites.Site(side: side, path: entity.path, range: entity.range),
+                entity: entity
+            )
+            : SARIFSites.removedLocation(of: entity, context: context)
         let titles = behavioral.prefix(5).map(\.title).joined(separator: "; ")
             + (behavioral.count > 5 ? "; and \(behavioral.count - 5) more" : "")
         return SARIF.Result(
@@ -161,11 +213,8 @@ public struct SARIFExporter: Hashable, Sendable {
                 text: "Tangled revision: \(behavioral.count) behavioral concerns (\(titles)). "
                     + "They are easier to review apart."
             ),
-            locations: [SARIFSites.location(of: site, entity: entity)],
-            partialFingerprints: Rule.tangledRevision.fingerprint(
-                path: entity.path,
-                qualifiedName: entity.qualifiedName
-            )
+            locations: [location],
+            partialFingerprints: Rule.tangledRevision.fingerprint(of: entity, on: side, in: context)
         )
     }
 }
@@ -208,7 +257,11 @@ private enum Rule: String, CaseIterable {
         )
     }
 
-    func fingerprint(path: String, qualifiedName: String) -> [String: String] {
-        [SARIFExporter.fingerprintKey: StableDigest.hex("\(rawValue)|\(path)|\(qualifiedName)")]
+    /// `rule|path|qualifiedName` of `entity` hashed, with `|ordinal` appended when other declarations of its file
+    /// and qualified name come before it.
+    func fingerprint(of entity: SourceEntity, on side: RevisionSide, in context: SARIFContext) -> [String: String] {
+        let ordinal = context.ordinal(of: entity, on: side)
+        let key = "\(rawValue)|\(entity.path)|\(entity.qualifiedName)" + (ordinal == 0 ? "" : "|\(ordinal)")
+        return [SARIFExporter.fingerprintKey: StableDigest.hex(key)]
     }
 }
