@@ -449,7 +449,9 @@ final class GitCLIRevisionProviderTests: XCTestCase {
             (.unsupportedSourcePath("notes.txt"), "notes.txt"),
             (.malformedNameStatus, "name-status"),
             (.changedFileLimitExceeded(limit: 2, actual: 3), "exceeding the limit of 2"),
-            (.blobLimitExceeded(path: "Large.swift", limit: 4, actual: 9), "Large.swift")
+            (.blobLimitExceeded(path: "Large.swift", limit: 4, actual: 9), "Large.swift"),
+            (.noMergeBase(first: "main", second: "orphan"), "no common ancestor between main and orphan"),
+            (.workingTreeFileUnreadable(path: "Gone.swift", reason: "No such file"), "Gone.swift")
         ]
 
         for (error, expected) in errors {

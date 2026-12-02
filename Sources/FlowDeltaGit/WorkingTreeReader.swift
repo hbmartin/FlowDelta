@@ -16,16 +16,23 @@ struct WorkingTreeReader: Sendable {
         )
     }
 
-    /// Reads one file, checking the blob limit against its size before reading it.
+    /// Reads one file, checking the blob limit against its size before reading it. A file that cannot be read, such as
+    /// one removed after git listed it, throws `workingTreeFileUnreadable` naming its path.
     func snapshot(path: String, language: SourceLanguage, limit: Int) throws -> SourceSnapshot {
         let url = rootURL.appendingPathComponent(path, isDirectory: false)
-        let values = try url.resourceValues(forKeys: [.isSymbolicLinkKey, .fileSizeKey])
         let data: Data
-        if values.isSymbolicLink == true {
-            data = try Data(FileManager.default.destinationOfSymbolicLink(atPath: url.path).utf8)
-        } else {
-            try Self.checkSize(values.fileSize ?? 0, path: path, limit: limit)
-            data = try Data(contentsOf: url)
+        do {
+            let values = try url.resourceValues(forKeys: [.isSymbolicLinkKey, .fileSizeKey])
+            if values.isSymbolicLink == true {
+                data = try Data(FileManager.default.destinationOfSymbolicLink(atPath: url.path).utf8)
+            } else {
+                try Self.checkSize(values.fileSize ?? 0, path: path, limit: limit)
+                data = try Data(contentsOf: url)
+            }
+        } catch let error as GitRevisionProviderError {
+            throw error
+        } catch {
+            throw GitRevisionProviderError.workingTreeFileUnreadable(path: path, reason: error.localizedDescription)
         }
         // A link target, or a file that grew after it was measured, is checked once it is read.
         try Self.checkSize(data.count, path: path, limit: limit)
