@@ -124,7 +124,7 @@ public enum FlowNoiseFilter {
         guard !rewired.isEmpty else { return ([], []) }
         let matched = function.nodes.compactMap { node -> (id: StableID, old: FlowNode, new: FlowNode)? in
             guard let old = node.old, let new = node.new,
-                  !old.isSynthetic, !new.isSynthetic, !old.sourceRanges.isEmpty, !new.sourceRanges.isEmpty
+                  !old.isStructural, !new.isStructural, !old.sourceRanges.isEmpty, !new.sourceRanges.isEmpty
             else { return nil }
             return (node.id, old, new)
         }
@@ -134,8 +134,8 @@ public enum FlowNoiseFilter {
         let byID = Dictionary(uniqueKeysWithValues: matched.map { ($0.id, $0) })
         var reordered: Set<StableID> = []
         var edges: Set<StableID> = []
-        let oldSynthetic = Set(function.nodes.compactMap { $0.old?.isSynthetic == true ? $0.old?.id : nil })
-        let newSynthetic = Set(function.nodes.compactMap { $0.new?.isSynthetic == true ? $0.new?.id : nil })
+        let oldSynthetic = Set(function.nodes.compactMap { $0.old?.isStructural == true ? $0.old?.id : nil })
+        let newSynthetic = Set(function.nodes.compactMap { $0.new?.isStructural == true ? $0.new?.id : nil })
         for region in regions where region.count > 1 {
             let paired = region.compactMap { byID[$0] }.sorted {
                 ($0.old.sourceOrder, $0.id) < ($1.old.sourceOrder, $1.id)

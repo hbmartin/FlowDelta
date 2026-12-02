@@ -50,7 +50,7 @@ struct SyntaxBindingFacts {
     }
 
     func facts(for node: FlowNode) -> LexicalFacts {
-        guard !node.isSynthetic else { return .empty }
+        guard !node.isStructural else { return .empty }
         var walker = BindingWalker(rules: rules)
         for root in node.syntaxIDs.compactMap({ syntaxByID[$0] }) {
             switch node.kind {
@@ -262,7 +262,7 @@ struct SyntaxBindingFacts {
         var enclosing: [StableID: Set<StableID>] = [:]
         var declaring: [StableID: StableID] = [:]
         var depth: [StableID: Int] = [:]
-        for node in nodes where !node.isSynthetic {
+        for node in nodes where !node.isStructural {
             guard let root = node.syntaxIDs.lazy.compactMap({ syntaxByID[$0] }).first else { continue }
             // The node after a loop runs none of the loop, so it is outside the loop's scope.
             let isAfterLoop = node.kind == .basicBlock && profile.loopKinds.contains(root.kind)

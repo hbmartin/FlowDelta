@@ -60,7 +60,7 @@ extension MatchedFlowDeltaBuilder {
             }
             affectedIndices.remove(triggerIndex)
             for index in affectedIndices where drafts[index].state == .retained {
-                guard drafts[index].new?.isSynthetic != true, drafts[index].old?.isSynthetic != true else { continue }
+                guard drafts[index].new?.isStructural != true, drafts[index].old?.isStructural != true else { continue }
                 let link = CausalityLink(
                     triggerID: trigger.id,
                     affectedID: drafts[index].id,
@@ -110,8 +110,8 @@ extension MatchedFlowDeltaBuilder {
             guard edge.state != .retained || (trigger.state == .modified && trigger.noise == nil) else { continue }
             let target = nodes[targetIndex]
             guard target.state == .retained || target.state == .affected,
-                  target.new?.isSynthetic != true,
-                  target.old?.isSynthetic != true
+                  target.new?.isStructural != true,
+                  target.old?.isStructural != true
             else { continue }
             linksByIndex[targetIndex, default: []].append(CausalityLink(
                 triggerID: trigger.id,
