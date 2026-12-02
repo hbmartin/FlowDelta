@@ -22,7 +22,10 @@ final class SARIFTests: XCTestCase {
             makeReport(),
             makeTangledReport(),
             Fixture.report([]),
-            makeReport(nodeCount: 60)
+            makeReport(nodeCount: 60),
+            makeRemovedReport(fileSurvives: true),
+            makeRemovedReport(fileSurvives: false),
+            makeTangledReport(removingBeta: true)
         ]
         for report in reports {
             let json = try exporter.render(report)
@@ -102,20 +105,47 @@ final class SARIFTests: XCTestCase {
         XCTAssertEqual(result.properties?["classifications"], .array([.string("guardInserted")]))
     }
 
-    func testRelatedLocationsListChangedThenAffectedNodesWithRemovalsOnTheBaseSide() throws {
+    /// Base lines mean nothing in the target revision code scanning shows, so a removed node is listed in the
+    /// result's properties instead.
+    func testRelatedLocationsListTargetNodesAndPropertiesListBaseNodes() throws {
         let result = try XCTUnwrap(exporter.log(for: makeReport()).runs.first?.results.first)
         let related = try XCTUnwrap(result.relatedLocations)
 
-        XCTAssertEqual(related.map(\.id), [1, 2, 3, 4, 5])
+        XCTAssertEqual(related.map(\.id), [1, 2, 3, 4])
         XCTAssertEqual(related.map(\.message?.text), [
             "added: guard x > 0",
             "modified: let total = a + b",
-            "removed: log(total)",
             "affected (control): use(x)",
             "affected (data): return total"
         ])
-        XCTAssertEqual(related.map { $0.physicalLocation?.region?.startLine }, [4, 6, 8, 9, 10])
-        XCTAssertEqual(related.map { $0.properties?["flowDeltaSide"] }, [nil, nil, .string("base"), nil, nil])
+        XCTAssertEqual(related.map { $0.physicalLocation?.region?.startLine }, [4, 6, 9, 10])
+        XCTAssertTrue(related.allSatisfy { $0.properties == nil })
+        XCTAssertEqual(result.properties?["baseLocations"], .array([baseLocation("removed: log(total)", line: 8)]))
+        XCTAssertNil(result.properties?["omittedBaseLocations"])
+    }
+
+    func testCodeFlowsFromARemovedTriggerStartAtTheNodesItAffects() throws {
+        let change = Fixture.change(
+            old: Fixture.entity("f", lines: 0 ... 9),
+            new: Fixture.entity("f", lines: 0 ... 8)
+        )
+        let function = Fixture.function(change, nodes: [
+            Fixture.node("before", .retained, line: 1),
+            Fixture.node("check", .removed, line: 3, label: "guard ok"),
+            Fixture.node("use", .affected, line: 3, oldLine: 4, label: "use()", triggers: ["check"])
+        ])
+        let result = try XCTUnwrap(exporter.log(for: Fixture.report([change], functions: [function])).runs[0].results
+            .first)
+
+        XCTAssertEqual(result.locations?.first?.physicalLocation?.region?.startLine, 4, "At the survivor after it")
+        XCTAssertNil(result.locations?.first?.properties)
+        XCTAssertEqual(result.relatedLocations?.map(\.message?.text), ["affected (control): use()"])
+        XCTAssertEqual(result.codeFlows?.map(\.message?.text), ["guard ok (removed) affects 1 node."])
+        XCTAssertEqual(
+            result.codeFlows?.first?.threadFlows.first?.locations.map(\.location?.message?.text),
+            ["affected (control): use()"]
+        )
+        XCTAssertEqual(result.properties?["baseLocations"], .array([baseLocation("removed: guard ok", line: 4)]))
     }
 
     func testCodeFlowsRunFromEachTriggerToTheNodesItAffects() throws {
@@ -133,14 +163,55 @@ final class SARIFTests: XCTestCase {
         )
     }
 
-    func testRemovedFunctionIsLocatedOnTheBaseSide() throws {
-        let gone = Fixture.change(old: Fixture.entity("gone", lines: 1 ... 3), new: nil)
-        let function = Fixture.function(gone, nodes: [Fixture.node("x", .removed, line: 2, label: "x()")])
-        let result = try XCTUnwrap(exporter.log(for: Fixture.report([gone], functions: [function])).runs[0].results
-            .first)
+    /// A removed method is located at the type that still encloses it in the target.
+    func testRemovedFunctionIsLocatedAtItsEnclosingTargetDeclaration() throws {
+        let box = Fixture.change(
+            old: Fixture.entity("Box", lines: 0 ... 20, kind: .type),
+            new: Fixture.entity("Box", lines: 0 ... 15, kind: .type)
+        )
+        let gone = Fixture.change(old: Fixture.entity("gone", lines: 5 ... 8), new: nil)
+        let function = Fixture.function(gone, nodes: [Fixture.node("x", .removed, line: 6, label: "x()")])
+        let result = try XCTUnwrap(exporter.log(for: Fixture.report([box, gone], functions: [function])).runs[0]
+            .results.first)
+        let location = try XCTUnwrap(result.locations?.first)
 
-        XCTAssertEqual(result.locations?.first?.physicalLocation?.region?.startLine, 3)
-        XCTAssertEqual(result.locations?.first?.properties?["flowDeltaSide"], .string("base"))
+        XCTAssertEqual(location.physicalLocation?.artifactLocation.uri, "Sources/A.swift")
+        XCTAssertEqual(location.physicalLocation?.region, SARIF.Region(
+            startLine: 1,
+            startColumn: 5,
+            endLine: 16,
+            endColumn: 21
+        ))
+        XCTAssertEqual(location.logicalLocations?.first?.fullyQualifiedName, "gone()")
+        XCTAssertNil(location.properties)
+        XCTAssertNil(result.relatedLocations)
+        XCTAssertEqual(result.properties?["baseDeclaration"], baseLocation("gone()", line: 6, lastLine: 9))
+        XCTAssertEqual(result.properties?["baseLocations"], .array([baseLocation("removed: x()", line: 7)]))
+    }
+
+    /// Without an enclosing declaration, a removed function is located at its file, or, when the target has no such
+    /// file, only by name.
+    func testRemovedFunctionIsLocatedAtItsFileOrOnlyByName() throws {
+        let surviving = try XCTUnwrap(exporter.log(for: makeRemovedReport(fileSurvives: true)).runs[0].results.first)
+        let atFile = try XCTUnwrap(surviving.locations?.first)
+        XCTAssertEqual(atFile.physicalLocation?.artifactLocation.uri, "Sources/Gone.swift")
+        XCTAssertNil(atFile.physicalLocation?.region, "The whole file")
+        XCTAssertEqual(atFile.logicalLocations?.first?.fullyQualifiedName, "gone()")
+        XCTAssertEqual(surviving.properties?["baseDeclaration"], baseLocation(
+            "gone()",
+            path: "Sources/Gone.swift",
+            line: 2,
+            lastLine: 4
+        ))
+
+        let deleted = try XCTUnwrap(exporter.log(for: makeRemovedReport(fileSurvives: false)).runs[0].results.first)
+        let byName = try XCTUnwrap(deleted.locations?.first)
+        XCTAssertNil(byName.physicalLocation)
+        XCTAssertEqual(byName.logicalLocations?.first?.fullyQualifiedName, "gone()")
+        XCTAssertEqual(
+            deleted.partialFingerprints,
+            ["flowDelta/v1": StableDigest.hex("FD1001|Sources/Gone.swift|gone()")]
+        )
     }
 
     func testFunctionThatOnlyLostStatementsIsLocatedAtItsTargetDeclaration() throws {
@@ -154,7 +225,8 @@ final class SARIFTests: XCTestCase {
 
         XCTAssertEqual(result.locations?.first?.physicalLocation?.region?.startLine, 12)
         XCTAssertNil(result.locations?.first?.properties)
-        XCTAssertEqual(result.relatedLocations?.first?.properties?["flowDeltaSide"], .string("base"))
+        XCTAssertNil(result.relatedLocations)
+        XCTAssertEqual(result.properties?["baseLocations"], .array([baseLocation("removed: x", line: 5)]))
     }
 
     func testRelatedLocationsAndCodeFlowsAreCappedDeterministically() throws {
@@ -164,7 +236,7 @@ final class SARIFTests: XCTestCase {
 
         XCTAssertEqual(result.relatedLocations?.count, 25)
         XCTAssertEqual(result.relatedLocations?.map(\.id), Array(1 ... 25))
-        XCTAssertEqual(result.properties?["omittedRelatedLocations"], .integer(40))
+        XCTAssertEqual(result.properties?["omittedRelatedLocations"], .integer(39))
         XCTAssertEqual(result.codeFlows?.count, 25)
         XCTAssertEqual(result.properties?["omittedCodeFlows"], .integer(7))
 
@@ -187,6 +259,45 @@ final class SARIFTests: XCTestCase {
         )
     }
 
+    /// Same-named functions in one file, such as a Python redefinition, are told apart by their order, target
+    /// declarations first; the first keeps the plain fingerprint.
+    func testFingerprintsTellApartSameNamedFunctionsInOneFile() {
+        func twin(_ id: String, old: ClosedRange<Int>?, new: ClosedRange<Int>?) -> (EntityChange, FunctionFlowDelta) {
+            let change = Fixture.change(
+                old: old.map { Fixture.entity("twin", lines: $0, id: id) },
+                new: new.map { Fixture.entity("twin", lines: $0, id: id) }
+            )
+            let line = (new ?? old ?? 0 ... 0).lowerBound + 1
+            return (change, Fixture.function(change, nodes: [
+                Fixture.node("\(id).s", new == nil ? .removed : .added, line: line)
+            ]))
+        }
+        let twins = [
+            twin("late", old: 20 ... 25, new: 30 ... 35),
+            twin("removed", old: 2 ... 4, new: nil),
+            twin("early", old: nil, new: 10 ... 12)
+        ]
+        func fingerprints(_ pairs: [(EntityChange, FunctionFlowDelta)]) -> [String: String] {
+            let report = Fixture.report(pairs.map(\.0), functions: pairs.map(\.1))
+            return Dictionary(uniqueKeysWithValues: exporter.log(for: report).runs[0].results.map { result in
+                (
+                    result.properties?["baseDeclaration"] == nil
+                        ? "\(result.locations?.first?.physicalLocation?.region?.startLine ?? 0)"
+                        : "removed",
+                    result.partialFingerprints?["flowDelta/v1"] ?? ""
+                )
+            })
+        }
+        let plain = "FD1001|Sources/A.swift|twin()"
+
+        XCTAssertEqual(fingerprints(twins), [
+            "12": StableDigest.hex(plain),
+            "32": StableDigest.hex(plain + "|1"),
+            "removed": StableDigest.hex(plain + "|2")
+        ])
+        XCTAssertEqual(fingerprints(twins.reversed()), fingerprints(twins))
+    }
+
     func testTangledRevisionIsReportedAtTheFirstBehavioralConcernMember() throws {
         let results = exporter.log(for: makeTangledReport()).runs[0].results
         let tangled = try XCTUnwrap(results.last)
@@ -201,6 +312,12 @@ final class SARIFTests: XCTestCase {
         XCTAssertEqual(tangled.locations?.first?.physicalLocation?.region?.startLine, 21)
         XCTAssertEqual(tangled.partialFingerprints?["flowDelta/v1"], StableDigest.hex("FD1003|Sources/B.swift|beta()"))
         XCTAssertFalse(exporter.log(for: makeReport()).runs[0].results.contains { $0.ruleId == "FD1003" })
+
+        let removed = try XCTUnwrap(exporter.log(for: makeTangledReport(removingBeta: true)).runs[0].results.last)
+        XCTAssertEqual(removed.ruleId, "FD1003")
+        XCTAssertEqual(removed.locations?.first?.physicalLocation?.artifactLocation.uri, "Sources/B.swift")
+        XCTAssertNil(removed.locations?.first?.physicalLocation?.region)
+        XCTAssertNil(removed.locations?.first?.properties)
     }
 
     func testArtifactURIsArePercentEncodedRelativeReferences() throws {
@@ -219,6 +336,40 @@ final class SARIFTests: XCTestCase {
     }
 
     // MARK: Fixture
+
+    /// The `baseLocations` entry or `baseDeclaration` for a base range on `line` ... `lastLine` (1-based), from
+    /// column 5 to 21 as `InteropFixture.range` spans.
+    private func baseLocation(
+        _ message: String,
+        path: String = "Sources/A.swift",
+        line: Int,
+        lastLine: Int? = nil
+    ) -> FlowDeltaJSONValue {
+        .object([
+            "message": .string(message),
+            "uri": .string(path),
+            "region": .object([
+                "startLine": .integer(line),
+                "startColumn": .integer(5),
+                "endLine": .integer(lastLine ?? line),
+                "endColumn": .integer(21)
+            ])
+        ])
+    }
+
+    /// `gone()`, removed from lines 2–4 of Sources/Gone.swift, a file the target keeps or deleted.
+    private func makeRemovedReport(fileSurvives: Bool) -> RevisionFlowDeltaReport {
+        let gone = Fixture.change(old: Fixture.entity("gone", path: "Sources/Gone.swift", lines: 1 ... 3), new: nil)
+        let function = Fixture.function(gone, nodes: [Fixture.node("x", .removed, line: 2, label: "x()")])
+        let file = Fixture.file(
+            "Sources/Gone.swift",
+            old: "func gone() {}",
+            new: fileSurvives ? "" : nil,
+            changes: [gone],
+            functions: [function]
+        )
+        return RevisionFlowDeltaReport(base: .init("base"), target: .init("target"), files: [file])
+    }
 
     /// `compute()` in Sources/A.swift: a guard added on line 4 (1-based), a modified statement on line 6, a removed
     /// statement that was on base line 8, and statements on lines 9 and 10 that the guard and the modified
@@ -249,15 +400,18 @@ final class SARIFTests: XCTestCase {
         return Fixture.report([change], functions: [function])
     }
 
-    /// `makeReport()` with a second changed function, `beta()` in Sources/B.swift on line 21, and two behavioral
-    /// concerns, the first holding `beta()`.
-    private func makeTangledReport() -> RevisionFlowDeltaReport {
+    /// `makeReport()` with a second changed function, `beta()` in Sources/B.swift on line 21, or removed from there,
+    /// and two behavioral concerns, the first holding `beta()`.
+    private func makeTangledReport(removingBeta: Bool = false) -> RevisionFlowDeltaReport {
         let report = makeReport()
         let beta = Fixture.change(
             old: Fixture.entity("beta", path: "Sources/B.swift", lines: 20 ... 25),
-            new: Fixture.entity("beta", path: "Sources/B.swift", lines: 20 ... 25)
+            new: removingBeta ? nil : Fixture.entity("beta", path: "Sources/B.swift", lines: 20 ... 25)
         )
-        let betaFunction = Fixture.function(beta, nodes: [Fixture.node("b", .modified, line: 22)])
+        let betaFunction = Fixture.function(
+            beta,
+            nodes: [Fixture.node("b", removingBeta ? .removed : .modified, line: 22)]
+        )
         func concern(_ name: String) -> FlowConcern {
             FlowConcern(
                 id: StableID(rawValue: "concern.\(name)"),

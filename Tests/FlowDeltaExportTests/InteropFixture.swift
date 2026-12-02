@@ -17,16 +17,17 @@ enum InteropFixture {
         )
     }
 
-    /// A declaration on `lines`, a function unless `kind` says otherwise. Only callables have `()` in their
-    /// qualified names.
+    /// A declaration on `lines`, a function unless `kind` says otherwise, with the ID `entity.<id or name>`. Only
+    /// callables have `()` in their qualified names.
     static func entity(
         _ name: String,
         path: String = "Sources/A.swift",
         lines: ClosedRange<Int>,
-        kind: EntityKind = .function
+        kind: EntityKind = .function,
+        id: String? = nil
     ) -> SourceEntity {
         SourceEntity(
-            id: StableID(rawValue: "entity.\(name)"),
+            id: StableID(rawValue: "entity.\(id ?? name)"),
             kind: kind,
             name: name,
             qualifiedName: kind == .function ? "\(name)()" : name,
