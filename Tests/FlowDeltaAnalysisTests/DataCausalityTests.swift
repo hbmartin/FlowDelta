@@ -75,27 +75,59 @@ final class DataCausalityTests: XCTestCase {
         XCTAssertEqual(MatchedFlowDeltaBuilder.dataMechanism(of: .modified), .dependencyChanged)
     }
 
-    func testNoisyDefinitionAffectsNothingEvenThroughChangedEdges() {
-        let definition = Self.node("def", state: .modified, noise: .formatting)
-        let use = Self.node("use", state: .retained)
-        let edges = [
-            DataFlowEdgeDelta(
-                id: StableID(rawValue: "added"),
-                old: nil,
-                new: DataFlowEdge(symbol: "x", definition: StableID(rawValue: "def"), use: StableID(rawValue: "use")),
-                state: .added
-            )
-        ]
-
-        let quiet = MatchedFlowDeltaBuilder().applyingDataCausality(edges, to: [definition, use])
-        XCTAssertEqual(quiet.map(\.state), [.modified, .retained])
-
-        let loud = MatchedFlowDeltaBuilder().applyingDataCausality(
-            edges,
-            to: [Self.node("def", state: .modified), use]
+    func testReformattedDefinitionStillCarriesAnEdgeAChangeElsewhereAdded() throws {
+        let function = try Probe.function(
+            Self.total(spaced: false, guarded: false),
+            Self.total(spaced: true, guarded: true)
         )
-        XCTAssertEqual(loud.map(\.state), [.modified, .affected])
-        XCTAssertEqual(loud[1].causality.map(\.mechanism), [.dependencyAdded])
+
+        let initial = try Probe.node("var total = 0", in: function)
+        XCTAssertEqual(initial.state, .modified)
+        XCTAssertNotNil(initial.noise)
+        // `total = base` no longer always replaces the initial value, so `log(total)` can now log 0.
+        let log = try Probe.node("log(total)", in: function)
+        XCTAssertEqual(log.state, .affected)
+        XCTAssertEqual(log.causality.map(\.mechanism), [.dependencyAdded])
+        XCTAssertEqual(Probe.triggers(of: log, in: function), ["var total = 0"])
+    }
+
+    func testReformattedDefinitionStillCarriesAnEdgeAChangeElsewhereRemoved() throws {
+        let function = try Probe.function(
+            Self.total(spaced: false, guarded: true),
+            Self.total(spaced: true, guarded: false)
+        )
+
+        let log = try Probe.node("log(total)", in: function)
+        XCTAssertEqual(log.causality.map(\.mechanism), [.dependencyRemoved])
+        XCTAssertEqual(Probe.triggers(of: log, in: function), ["var total = 0"])
+    }
+
+    func testReformattedDefinitionAloneAffectsNothing() throws {
+        let function = try Probe.function(
+            Self.total(spaced: false, guarded: false),
+            Self.total(spaced: true, guarded: false)
+                .replacingOccurrences(of: "return total", with: "return total + 0")
+        )
+
+        XCTAssertEqual(Probe.affected(function), [])
+    }
+
+    func testRewrittenDefinitionAffectsNothingDownstream() throws {
+        let old = """
+        func accumulate(base: Int, step: Int) -> Int {
+            var total = base
+            total = total + step
+            log(total)
+            return total
+        }
+        """
+        let function = try Probe.function(
+            old,
+            old.replacingOccurrences(of: "total = total + step", with: "total += step")
+        )
+
+        XCTAssertEqual(try Probe.node("total += step", in: function).noise, .rewrite)
+        XCTAssertEqual(Probe.affected(function), [])
     }
 
     // MARK: Overwritten definitions
@@ -153,14 +185,16 @@ final class DataCausalityTests: XCTestCase {
 
     // MARK: Helpers
 
-    private static func node(_ name: String, state: DeltaState, noise: FlowNoiseLevel? = nil) -> FlowNodeDelta {
-        let flow = FlowNode(id: StableID(rawValue: name), kind: .basicBlock, label: name, sourceOrder: 0)
-        return FlowNodeDelta(
-            id: StableID(rawValue: "delta:\(name)"),
-            old: flow,
-            new: flow,
-            state: state,
-            noise: noise
-        )
+    /// A total that starts at 0 and is set to `base`, always or only when `useBase` holds.
+    static func total(spaced: Bool, guarded: Bool) -> String {
+        let assignment = guarded ? "if useBase {\n        total = base\n    }" : "total = base"
+        return """
+        func run(base: Int, useBase: Bool) -> Int {
+            var total\(spaced ? " = " : "=")0
+            \(assignment)
+            log(total)
+            return total
+        }
+        """
     }
 }
