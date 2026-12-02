@@ -6,7 +6,8 @@ public struct BenchRunner: Sendable {
     public static let defaultAdapters: [String: any DatasetAdapter] = [
         "changeguard": ChangeGuardAdapter(),
         "core": CoReAdapter(),
-        "flowdelta-tangles": TangleAdapter()
+        "flowdelta-tangles": TangleAdapter(),
+        "pyref": PyRefAdapter()
     ]
 
     public let manifest: BenchManifest

@@ -38,7 +38,7 @@ public struct DatasetLayout: Hashable, Sendable {
     }
 
     /// Whether every artifact of `dataset` is present and, when its checksum was recorded, fetched at the pinned
-    /// checksum. Returns the reason when it is not.
+    /// checksum, and every repository is cloned. Returns the reason when not.
     public func missingReason(for dataset: DatasetEntry) -> String? {
         for artifact in dataset.artifacts ?? [] {
             let directory = artifactDirectory(artifact.name)
@@ -48,6 +48,13 @@ public struct DatasetLayout: Hashable, Sendable {
             if let recorded = recordedChecksum(of: artifact.name), recorded != artifact.sha256 {
                 return "\(dataset.id) artifact \(artifact.name) was fetched at \(recorded), not the pinned "
                     + "\(artifact.sha256); fetch it again"
+            }
+        }
+        for repository in dataset.repositories ?? [] {
+            let directory = repositoryDirectory(repository.name)
+            guard FileManager.default.fileExists(atPath: directory.path) else {
+                return "\(dataset.id) repository \(repository.name) is not cloned (no \(directory.path)); run "
+                    + "`flowdelta-bench fetch --allow-network`"
             }
         }
         return nil

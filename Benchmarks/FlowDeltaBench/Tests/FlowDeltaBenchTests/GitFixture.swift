@@ -47,6 +47,42 @@ enum GitFixture {
         return Pair(first: first, second: second)
     }
 
+    /// A repository whose second commit renames `area` to `surface` and adds a `scale` parameter to `perimeter`,
+    /// returning that commit.
+    static func pythonRefactoringRepository(at directory: TemporaryDirectory) throws -> String {
+        try git(["init", "-q", "-b", "main"], in: directory)
+        _ = try directory.write("""
+        def area(width, height):
+            product = width * height
+            return product
+
+
+        def perimeter(width, height):
+            total = 2 * (width + height)
+            return total
+
+
+        def describe(width, height):
+            return "%d by %d" % (width, height)
+        """, to: "shapes.py")
+        try commit("Base", in: directory)
+        _ = try directory.write("""
+        def surface(width, height):
+            product = width * height
+            return product
+
+
+        def perimeter(width, height, scale):
+            total = 2 * (width + height) * scale
+            return total
+
+
+        def describe(width, height):
+            return "%d x %d" % (width, height)
+        """, to: "shapes.py")
+        return try commit("Refactor shapes", in: directory)
+    }
+
     @discardableResult
     static func commit(_ message: String, in directory: TemporaryDirectory) throws -> String {
         try git(["add", "-A"], in: directory)

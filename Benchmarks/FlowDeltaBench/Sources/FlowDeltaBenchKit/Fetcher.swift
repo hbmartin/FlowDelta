@@ -87,15 +87,18 @@ public struct URLSessionDownloader: ArtifactDownloader {
 public struct DatasetFetcher: Sendable {
     public let dataDirectory: URL
     public let downloader: any ArtifactDownloader
+    public let cloner: any RepositoryCloner
     private let log: @Sendable (String) -> Void
 
     public init(
         dataDirectory: URL,
         downloader: any ArtifactDownloader = URLSessionDownloader(),
+        cloner: any RepositoryCloner = GitRepositoryCloner(),
         log: @escaping @Sendable (String) -> Void = { _ in }
     ) {
         self.dataDirectory = dataDirectory
         self.downloader = downloader
+        self.cloner = cloner
         self.log = log
     }
 
@@ -134,7 +137,33 @@ public struct DatasetFetcher: Sendable {
             try await fetch(artifact, layout: layout)
             fetchedAny = true
         }
+        for repository in dataset.repositories ?? [] {
+            if FileManager.default.fileExists(atPath: layout.repositoryDirectory(repository.name).path) {
+                log("\(dataset.id)/\(repository.name): already cloned")
+                continue
+            }
+            try clone(repository, layout: layout)
+            fetchedAny = true
+        }
         return FetchOutcome(dataset: dataset.id, status: fetchedAny ? .fetched : .alreadyPresent, message: nil)
+    }
+
+    /// Clones into a scratch directory first, so an interrupted clone never looks complete.
+    private func clone(_ repository: DatasetRepository, layout: DatasetLayout) throws {
+        guard let url = URL(string: repository.url) else {
+            throw FetchError.downloadFailed(url: repository.url, reason: "not a URL")
+        }
+        let manager = FileManager.default
+        let downloads = dataDirectory.appendingPathComponent(".downloads", isDirectory: true)
+        try manager.createDirectory(at: downloads, withIntermediateDirectories: true)
+        let partial = downloads.appendingPathComponent("\(layout.datasetID)-\(repository.name)-\(UUID().uuidString)")
+        defer { try? manager.removeItem(at: partial) }
+
+        log("\(layout.datasetID)/\(repository.name): cloning \(repository.url)")
+        try cloner.clone(url, into: partial)
+        let destination = layout.repositoryDirectory(repository.name)
+        try manager.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try manager.moveItem(at: partial, to: destination)
     }
 
     private func fetch(_ artifact: DatasetArtifact, layout: DatasetLayout) async throws {
