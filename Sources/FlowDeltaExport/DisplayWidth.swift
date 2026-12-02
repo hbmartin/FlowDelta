@@ -1,10 +1,18 @@
 /// How many terminal columns text takes, measured per grapheme cluster, so text output lines up in a monospaced
 /// terminal.
 ///
-/// A cluster takes 0 columns when every scalar in it is a combining mark, a format character such as a zero width
-/// space or joiner, or a control character. It takes 2 columns when it has emoji presentation (an emoji presentation
-/// scalar, or an emoji followed by U+FE0F) or when its first visible scalar is East Asian Wide or Fullwidth.
-/// Every other cluster, including East Asian Ambiguous ones such as "…", takes 1 column.
+/// A cluster takes 0 columns when every scalar in it is a combining mark, a control or line separator, or an
+/// invisible format character (zero width space and joiners, directional marks, embeddings and isolates, the word
+/// joiner and invisible operators, the byte order mark, variation selectors and tag characters). Other format
+/// characters, such as U+00AD SOFT HYPHEN or U+0600 ARABIC NUMBER SIGN, take a column.
+///
+/// An emoji cluster that ends in the text presentation selector U+FE0E takes 1 column. Otherwise a cluster takes 2
+/// columns when it has emoji presentation (an emoji presentation scalar, or an emoji followed by U+FE0F) or when its
+/// first visible scalar is East Asian Wide or Fullwidth. Every other cluster, including East Asian Ambiguous ones
+/// such as "…", takes 1 column.
+///
+/// A terminal moves or acts on control characters rather than showing them, so text bound for one should escape
+/// them first, as ``TextTable`` does.
 public enum DisplayWidth {
     /// The text a truncated string ends with.
     public static let ellipsis = "…"
@@ -19,20 +27,20 @@ public enum DisplayWidth {
         if let ascii = character.asciiValue {
             return (0x20 ..< 0x7F).contains(ascii) ? 1 : 0
         }
-        var base: Unicode.Scalar?
+        let scalars = character.unicodeScalars
+        guard let base = scalars.first(where: { !isZeroWidth($0) }) else { return 0 }
+        if scalars.last == "\u{FE0E}", base.properties.isEmoji {
+            return 1
+        }
         var previous: Unicode.Scalar?
-        for scalar in character.unicodeScalars {
+        for scalar in scalars {
             if scalar.properties.isEmojiPresentation
                 || (scalar == "\u{FE0F}" && previous?.properties.isEmoji == true)
             {
                 return 2
             }
-            if base == nil, !isZeroWidth(scalar) {
-                base = scalar
-            }
             previous = scalar
         }
-        guard let base else { return 0 }
         return isWide(base) ? 2 : 1
     }
 
@@ -61,10 +69,18 @@ public enum DisplayWidth {
 
     private static func isZeroWidth(_ scalar: Unicode.Scalar) -> Bool {
         switch scalar.properties.generalCategory {
-        case .nonspacingMark, .enclosingMark, .format, .control, .lineSeparator, .paragraphSeparator: true
-        default: false
+        case .nonspacingMark, .enclosingMark, .control, .lineSeparator, .paragraphSeparator: true
+        default: invisibleFormatRanges.contains { $0.contains(scalar.value) }
         }
     }
+
+    /// The invisible format characters: U+061C ARABIC LETTER MARK, zero width space, joiners and directional marks,
+    /// the directional embeddings and isolates, the word joiner and invisible operators, the byte order mark, the
+    /// variation selectors and the tag characters.
+    private static let invisibleFormatRanges: [ClosedRange<UInt32>] = [
+        0x061C ... 0x061C, 0x200B ... 0x200F, 0x202A ... 0x202E, 0x2060 ... 0x2064, 0x2066 ... 0x2069,
+        0xFE00 ... 0xFE0F, 0xFEFF ... 0xFEFF, 0xE0000 ... 0xE007F, 0xE0100 ... 0xE01EF
+    ]
 
     /// Whether `scalar` is in `wideRanges`, by binary search over the range starts.
     private static func isWide(_ scalar: Unicode.Scalar) -> Bool {
