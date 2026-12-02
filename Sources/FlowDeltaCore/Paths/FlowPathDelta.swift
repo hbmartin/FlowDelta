@@ -16,19 +16,22 @@
 /// search order:
 /// 1. Same decisions (equal `FlowPathSignature` up to how branches compare) and the same end.
 /// 2. Same decisions.
-/// 3. Same end and the same *shared* decisions, which leave out decisions at nodes that are not a decision in both
-///    graphs, such as an added `guard`.
+/// 3. Same end and the same *shared* decisions, which leave out decisions at nodes that do not decide in both graphs:
+///    an added `guard`, or a `try` that became a condition, where before only its throw was a decision.
 ///
-/// A pair from the second round, whose ends differ, is `retargeted`; any other pair is `modified`. A new path left
-/// unpaired is `added`, and an old one `removed`. Two paths end the same way when their terminals have the same kind,
-/// loop header and last statement (`FlowPathTerminal.endsLike`). Branches compare by the edge delta that pairs the
-/// two edges, or by edge kind and label when either edge is unpaired.
+/// Two paths end the same way when their terminals have the same kind and loop header (`FlowPathTerminal.endsLike`).
+/// The last statement does not count, but in the first and third rounds, paths that also share their last statement
+/// pair first. A pair from the second round whose ends differ is `retargeted`; any other pair is `modified`, so a
+/// path that gains or loses a statement at its end is modified. A new path left unpaired is `added`, and an old one
+/// `removed`. Branches compare by the edge delta that pairs the two edges, or by edge kind and label when either edge
+/// is unpaired; sibling edges that share a kind and label also compare by target, then by order.
 ///
 /// **Order and limits.** Changes are ordered added, removed, retargeted, modified, then by search order: the search
 /// starts at the entry and then each loop header in topological order, and follows edges by their target's source
-/// order and then edge ID. At most `FlowPathOptions.maximumPathChanges` changes are kept. The search follows at most
-/// `maximumSearchSteps` edges for the function: the old graph may use half, and the new graph the rest. Hitting
-/// either limit sets `truncated` and adds a `resourceLimit` diagnostic.
+/// order and then edge ID. At most `FlowPathOptions.maximumPathChanges` changes are kept, and `changeCounts` counts
+/// them all. The search follows at most `maximumSearchSteps` edges for the function: the new graph searches first
+/// with half, and the old graph may use what is left. Hitting either limit sets `truncated` and adds a
+/// `resourceLimit` diagnostic.
 public struct FlowPathDelta: Codable, Hashable, Sendable, Identifiable {
     /// The function delta's ID.
     public let id: StableID
@@ -36,18 +39,23 @@ public struct FlowPathDelta: Codable, Hashable, Sendable, Identifiable {
     public let displayName: String
     /// The repository-relative path of the function's file.
     public let path: String
+    /// The path changes listed, at most `FlowPathOptions.maximumPathChanges`.
     public let paths: [FlowPathChange]
     public let pathCounts: FlowPathCounts
+    /// How many path changes of each kind the search found, including any the limit left out of `paths`.
+    public let changeCounts: FlowPathChangeCounts
     /// Whether a limit left changed paths out.
     public let truncated: Bool
     public let diagnostics: [FlowPathDiagnostic]
 
+    /// `changeCounts` defaults to the counts of `paths`.
     public init(
         id: StableID,
         displayName: String,
         path: String,
         paths: [FlowPathChange],
         pathCounts: FlowPathCounts,
+        changeCounts: FlowPathChangeCounts? = nil,
         truncated: Bool = false,
         diagnostics: [FlowPathDiagnostic] = []
     ) {
@@ -56,6 +64,7 @@ public struct FlowPathDelta: Codable, Hashable, Sendable, Identifiable {
         self.path = path
         self.paths = paths
         self.pathCounts = pathCounts
+        self.changeCounts = changeCounts ?? FlowPathChangeCounts(paths.map(\.kind))
         self.truncated = truncated
         self.diagnostics = diagnostics
     }
@@ -66,14 +75,9 @@ public struct FlowPathDelta: Codable, Hashable, Sendable, Identifiable {
         let oldGraph = function.oldGraph.map { FlowPathGraph($0, side: .old, lookup: lookup) }
         let newGraph = function.newGraph.map { FlowPathGraph($0, side: .new, lookup: lookup) }
         let budget = max(0, options.maximumSearchSteps)
-        let oldSearch = oldGraph.map { FlowPathSearch(graph: $0, budget: newGraph == nil ? budget : budget / 2) }
-        let newSearch = newGraph.map { FlowPathSearch(graph: $0, budget: budget - (oldSearch?.steps ?? 0)) }
-        let matcher = FlowPathMatcher(
-            functionID: function.id,
-            old: oldSearch,
-            new: newSearch,
-            keyCount: lookup.keyCount
-        )
+        let newSearch = newGraph.map { FlowPathSearch(graph: $0, budget: oldGraph == nil ? budget : budget / 2) }
+        let oldSearch = oldGraph.map { FlowPathSearch(graph: $0, budget: budget - (newSearch?.steps ?? 0)) }
+        let matcher = FlowPathMatcher(functionID: function.id, old: oldSearch, new: newSearch)
         let changes = matcher.changes()
         let limit = max(0, options.maximumPathChanges)
         var diagnostics: [FlowPathDiagnostic] = []
@@ -87,9 +91,7 @@ public struct FlowPathDelta: Codable, Hashable, Sendable, Identifiable {
         if exhausted {
             diagnostics.append(FlowPathDiagnostic(
                 code: .resourceLimit,
-                message: "The path search in \(function.displayName) stopped after \(budget) steps, so some "
-                    + "changed paths are missing, and a path listed as added or removed may have a counterpart "
-                    + "the search did not reach."
+                message: Self.searchLimitMessage(function.displayName, budget: budget, old: oldSearch, new: newSearch)
             ))
         }
         if changes.count > limit {
@@ -104,14 +106,34 @@ public struct FlowPathDelta: Codable, Hashable, Sendable, Identifiable {
             path: function.path,
             paths: changes.prefix(limit).compactMap(matcher.change(for:)),
             pathCounts: FlowPathCounts(old: oldGraph?.pathCount(), new: newGraph?.pathCount()),
+            changeCounts: FlowPathChangeCounts(changes.map(\.kind)),
             truncated: exhausted || changes.count > limit,
             diagnostics: diagnostics
         )
     }
 
-    /// How many path changes have `kind`.
+    /// How many of the listed path changes have `kind`; `changeCounts` also counts those the limit left out.
     public func count(of kind: FlowPathChangeKind) -> Int {
         paths.count { $0.kind == kind }
+    }
+
+    /// What ran out when a search hit its step budget: all of it, or the new graph's half when the old graph
+    /// finished within the rest.
+    private static func searchLimitMessage(
+        _ name: String,
+        budget: Int,
+        old: FlowPathSearch?,
+        new: FlowPathSearch?
+    ) -> String {
+        let used = if let new, let old {
+            old.isExhausted
+                ? "used all \(budget) of its steps (\(new.steps) in the new graph, \(old.steps) in the old)"
+                : "used all \(new.steps) steps the new graph may take, half of \(budget),"
+        } else {
+            "used all \(budget) of its steps"
+        }
+        return "The path search in \(name) \(used) before it finished, so some changed paths are missing, and a path "
+            + "listed as added or removed may have a counterpart the search did not reach."
     }
 }
 
@@ -128,8 +150,6 @@ struct FlowPathDeltaLookup {
     /// The first key for old nodes no node delta holds; new ones follow the old graph's nodes.
     let oldFallbackKey: Int
     let newFallbackKey: Int
-    /// How many keys there can be.
-    let keyCount: Int
 
     /// The first delta in delta order wins when two hold the same graph ID.
     init(_ function: FunctionFlowDelta) {
@@ -140,7 +160,6 @@ struct FlowPathDeltaLookup {
         newEdges = Self.byID(function.edges) { $0.new?.id }
         oldFallbackKey = function.nodes.count
         newFallbackKey = oldFallbackKey + (function.oldGraph?.nodes.count ?? 0)
-        keyCount = newFallbackKey + (function.newGraph?.nodes.count ?? 0)
     }
 
     private static func byID<Delta>(_ deltas: some Sequence<Delta>, key: (Delta) -> StableID?) -> [StableID: Delta] {

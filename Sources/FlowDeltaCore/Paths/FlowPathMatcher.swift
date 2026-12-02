@@ -32,17 +32,26 @@ struct FlowPathMatcher {
     private struct Keys {
         /// The start and every decision, with branch keys.
         let full: [String]
-        /// The start and the decisions at nodes that are a decision in both graphs.
+        /// The start and the decisions at nodes that decide in both graphs.
         let shared: [String]
-        /// The terminal's kind, header and last statement.
+        /// The terminal's kind and loop header, which say how the path ends.
         let end: [String]
+        /// The terminal's last statement, which only breaks ties between paths that end the same way.
+        let last: [String]
     }
+
+    /// The rounds paths pair in, by the keys each compares. The third round is the one that may retarget.
+    private static let rounds: [@Sendable (Keys) -> [[String]]] = [
+        { [$0.full, $0.end, $0.last] },
+        { [$0.full, $0.end] },
+        { [$0.full] },
+        { [$0.shared, $0.end, $0.last] },
+        { [$0.shared, $0.end] }
+    ]
 
     let functionID: StableID
     let old: FlowPathSearch?
     let new: FlowPathSearch?
-    /// How many node keys the graphs use (see `FlowPathDeltaLookup`).
-    let keyCount: Int
 
     /// Every path change, in report order.
     func changes() -> [Pending] {
@@ -52,8 +61,7 @@ struct FlowPathMatcher {
         var oldPartner = [Int?](repeating: nil, count: oldKeys.count)
         var newPartner = [Int?](repeating: nil, count: newKeys.count)
         var retargeted = [Bool](repeating: false, count: newKeys.count)
-        let rounds: [(Keys) -> [[String]]] = [{ [$0.full, $0.end] }, { [$0.full] }, { [$0.shared, $0.end] }]
-        for (round, key) in rounds.enumerated() {
+        for (round, key) in Self.rounds.enumerated() {
             var waiting: [[[String]]: [Int]] = [:]
             for path in oldKeys.indices.reversed() where oldPartner[path] == nil {
                 waiting[key(oldKeys[path]), default: []].append(path)
@@ -63,7 +71,7 @@ struct FlowPathMatcher {
                 guard let partner = waiting[match]?.popLast() else { continue }
                 oldPartner[partner] = path
                 newPartner[path] = partner
-                retargeted[path] = round == 1 && oldKeys[partner].end != newKeys[path].end
+                retargeted[path] = round == 2 && oldKeys[partner].end != newKeys[path].end
             }
         }
         var pending: [Pending] = newKeys.indices.map { path in
@@ -107,11 +115,12 @@ struct FlowPathMatcher {
 
     // MARK: Keys
 
-    /// The delta IDs of nodes with more than one way out in both graphs.
+    /// The delta IDs of nodes that decide in both graphs (`FlowPathGraph.decides`). A node whose only other way out
+    /// is an implicit throw, such as `try load()`, does not decide, so it is not shared with a condition it becomes.
     private func sharedDecisions() -> Set<StableID> {
-        guard let old, let new else { return [] }
+        guard let old, let new, !old.paths.isEmpty, !new.paths.isEmpty else { return [] }
         func decisions(_ graph: FlowPathGraph) -> Set<StableID> {
-            Set(graph.orderedOutgoing.indices.filter { graph.orderedOutgoing[$0].count > 1 }.map { graph.deltaIDs[$0] })
+            Set(graph.decides.indices.filter { graph.decides[$0] }.map { graph.deltaIDs[$0] })
         }
         return decisions(old.graph).intersection(decisions(new.graph))
     }
@@ -129,8 +138,12 @@ struct FlowPathMatcher {
             }
         }
         let terminal = search.terminal(of: path)
-        let end = [terminal.kind.rawValue, terminal.headerID?.rawValue ?? "", terminal.lastStatementID?.rawValue ?? ""]
-        return Keys(full: full, shared: sharedKey, end: end)
+        return Keys(
+            full: full,
+            shared: sharedKey,
+            end: [terminal.kind.rawValue, terminal.headerID?.rawValue ?? ""],
+            last: [terminal.lastStatementID?.rawValue ?? ""]
+        )
     }
 
     // MARK: Steps
@@ -141,11 +154,7 @@ struct FlowPathMatcher {
         let newNodes = new.map { $0.search.nodes(of: $0.path) } ?? []
         let oldKeys = old?.search.graph.keys ?? []
         let newKeys = new?.search.graph.keys ?? []
-        let merged = Self.merged(
-            old: oldNodes.map { oldKeys[$0] },
-            new: newNodes.map { newKeys[$0] },
-            keyCount: keyCount
-        )
+        let merged = Self.merged(old: oldNodes.map { oldKeys[$0] }, new: newNodes.map { newKeys[$0] })
         let oldSteps = old.map { StepSource(graph: $0.search.graph, nodes: oldNodes) }
         let newSteps = new.map { StepSource(graph: $0.search.graph, nodes: newNodes) }
         var steps: [FlowPathStep] = []
@@ -182,37 +191,37 @@ struct FlowPathMatcher {
 
     /// The steps of an old and a new path as one list of positions in each, by node key. A key both paths take
     /// appears once, in the new path's order; a key only one takes appears where that path takes it. Each path takes
-    /// a key at most once.
-    static func merged(old: [Int], new: [Int], keyCount: Int) -> [(old: Int?, new: Int?)] {
+    /// a key at most once. The work is sized by the paths, not by how many keys the graphs have.
+    static func merged(old: [Int], new: [Int]) -> [(old: Int?, new: Int?)] {
         if old == new {
             return old.indices.map { ($0, $0) }
         }
-        var oldSlot = [Int](repeating: -1, count: keyCount)
-        var newSlot = [Int](repeating: -1, count: keyCount)
+        if old.isEmpty || new.isEmpty {
+            return old.indices.map { ($0, nil) } + new.indices.map { (nil, $0) }
+        }
+        var oldSlot = [Int: Int](minimumCapacity: old.count)
         for (slot, key) in old.enumerated() {
             oldSlot[key] = slot
         }
-        for (slot, key) in new.enumerated() {
-            newSlot[key] = slot
-        }
-        var listed = [Bool](repeating: false, count: keyCount)
+        let onNew = Set(new)
+        var listed = Set<Int>(minimumCapacity: old.count + new.count)
         var merged: [(old: Int?, new: Int?)] = []
-        merged.reserveCapacity(max(old.count, new.count))
+        merged.reserveCapacity(old.count + new.count)
         var oldIndex = 0
         var newIndex = 0
         while oldIndex < old.count || newIndex < new.count {
-            if oldIndex < old.count, listed[old[oldIndex]] {
+            if oldIndex < old.count, listed.contains(old[oldIndex]) {
                 oldIndex += 1
-            } else if newIndex < new.count, listed[new[newIndex]] {
+            } else if newIndex < new.count, listed.contains(new[newIndex]) {
                 newIndex += 1
-            } else if oldIndex < old.count, newSlot[old[oldIndex]] < 0 {
-                listed[old[oldIndex]] = true
+            } else if oldIndex < old.count, !onNew.contains(old[oldIndex]) {
+                listed.insert(old[oldIndex])
                 merged.append((oldIndex, nil))
                 oldIndex += 1
             } else if newIndex < new.count {
                 let key = new[newIndex]
-                listed[key] = true
-                merged.append((oldSlot[key] < 0 ? nil : oldSlot[key], newIndex))
+                listed.insert(key)
+                merged.append((oldSlot[key], newIndex))
                 newIndex += 1
             } else {
                 // Unreachable: an old key on the new path was listed with it.
