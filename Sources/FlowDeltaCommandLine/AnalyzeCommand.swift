@@ -27,8 +27,6 @@ struct AnalyzeCommand: ContextualCommand {
 
     @OptionGroup var revisions: RevisionArguments
 
-    init() {}
-
     func validate() throws {
         if report != nil {
             guard revisions.isEmpty else {
