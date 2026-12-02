@@ -1,0 +1,121 @@
+name: Benchmarks
+
+# Downloads public datasets, so it never runs on pushes or pull requests. See Benchmarks/README.md.
+on:
+  schedule:
+    - cron: "23 4 * * 1"
+  workflow_dispatch:
+    inputs:
+      dataset:
+        description: "Run only this dataset ID from datasets.json (empty runs all)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: benchmarks-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  macos:
+    name: benchmarks (macOS)
+    runs-on: macos-15
+    timeout-minutes: 120
+    defaults:
+      run:
+        working-directory: Benchmarks/FlowDeltaBench
+    env:
+      DATASET: ${{ inputs.dataset }}
+      RESULTS: results-macos.json
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          # The tangle dataset reads this repository's history.
+          fetch-depth: 0
+      - name: Select Xcode 26
+        working-directory: .
+        run: sudo xcode-select -s /Applications/Xcode_26.0.app
+      - name: Build
+        run: swift build -c release
+      - name: Fetch datasets
+        run: |
+          args=()
+          if [ -n "$DATASET" ]; then args=(--dataset "$DATASET"); fi
+          .build/release/flowdelta-bench fetch --allow-network "${args[@]}"
+      - name: Run
+        run: |
+          args=()
+          if [ -n "$DATASET" ]; then args=(--dataset "$DATASET"); fi
+          .build/release/flowdelta-bench run --output "$RESULTS" "${args[@]}"
+      - name: Determinism
+        run: .build/release/flowdelta-bench determinism --runs 3 --sample 5
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: benchmark-results-macos
+          path: Benchmarks/FlowDeltaBench/results-macos.json
+          if-no-files-found: warn
+      - name: Compare with the baseline
+        run: |
+          if [ -f baseline.json ]; then
+            .build/release/flowdelta-bench compare baseline.json "$RESULTS" --tolerance 0.02
+          else
+            echo "::notice::No Benchmarks/FlowDeltaBench/baseline.json yet; skipping compare (see Benchmarks/README.md)."
+          fi
+
+  linux:
+    name: benchmarks (Linux)
+    runs-on: ubuntu-24.04
+    container: swift:6.2-noble
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+        working-directory: Benchmarks/FlowDeltaBench
+    env:
+      DATASET: ${{ inputs.dataset }}
+      RESULTS: results-linux.json
+    steps:
+      - name: Install certificates
+        working-directory: /
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: apt-get update && apt-get install -y --no-install-recommends ca-certificates
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+      - name: Trust the checkout
+        # The job runs as root in the container, while the runner's user owns the mounted workspace.
+        working-directory: /
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - name: Build
+        run: swift build -c release
+      - name: Fetch datasets
+        run: |
+          args=()
+          if [ -n "$DATASET" ]; then args=(--dataset "$DATASET"); fi
+          .build/release/flowdelta-bench fetch --allow-network "${args[@]}"
+      - name: Run
+        run: |
+          args=()
+          if [ -n "$DATASET" ]; then args=(--dataset "$DATASET"); fi
+          .build/release/flowdelta-bench run --output "$RESULTS" "${args[@]}"
+      - name: Determinism
+        run: .build/release/flowdelta-bench determinism --runs 3 --sample 5
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: benchmark-results-linux
+          path: Benchmarks/FlowDeltaBench/results-linux.json
+          if-no-files-found: warn
+      - name: Compare with the baseline
+        run: |
+          if [ -f baseline.json ]; then
+            .build/release/flowdelta-bench compare baseline.json "$RESULTS" --tolerance 0.02
+          else
+            echo "::notice::No Benchmarks/FlowDeltaBench/baseline.json yet; skipping compare (see Benchmarks/README.md)."
+          fi
