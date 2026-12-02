@@ -15,21 +15,21 @@ public final class FlowDeltaReviewView: NSView, NSTableViewDataSource, NSTableVi
     let detailSplit = NSSplitView()
     let graphHostSplit = NSSplitView()
     let tableView = NSTableView()
-    let graphScrollView = NSScrollView()
-    let comparisonGraphScrollView = NSScrollView()
+    let graphScrollView = ReviewGraphScrollView()
+    let comparisonGraphScrollView = ReviewGraphScrollView()
     let graphView = FlowGraphView()
     let comparisonGraphView = FlowGraphView()
     let sourceView = FlowSourceView()
     let functionLabel = NSTextField(labelWithString: "Select a function")
     let modeControl = NSSegmentedControl(
-        labels: ["Delta", "Before / After", "Calls"],
+        labels: FlowReviewPresentation.segmentLabels,
         trackingMode: .selectOne,
         target: nil,
         action: nil
     )
     let sliceButton = NSButton(checkboxWithTitle: "Slice", target: nil, action: nil)
     let sliceDirectionControl = NSSegmentedControl(
-        labels: ["Forward", "Backward"],
+        labels: FlowSliceDirection.segmentLabels,
         trackingMode: .selectOne,
         target: nil,
         action: nil
@@ -45,6 +45,12 @@ public final class FlowDeltaReviewView: NSView, NSTableViewDataSource, NSTableVi
     let walkthroughNextButton = NSButton(title: "▶", target: nil, action: nil)
     let walkthroughStepLabel = NSTextField(labelWithString: "")
     let walkthroughDoneButton = NSButton(title: "Done", target: nil, action: nil)
+    let fitButton = NSButton(title: "Fit", target: nil, action: nil)
+    let collapseUnchangedButton = NSButton(checkboxWithTitle: "Collapse Unchanged", target: nil, action: nil)
+    /// Picks the execution path to highlight. The paths overlay fills it in `reloadPathsMenu()`.
+    let pathsPopUp = NSPopUpButton(frame: .zero, pullsDown: false)
+    let coverageButton = NSButton(checkboxWithTitle: "Coverage", target: nil, action: nil)
+    let detailHeader = ReviewChromeView()
     let layoutEngine = DominatorAnchoredLayout()
     var rows: [TriageRow] = []
     var isRegroupingTriage = false
@@ -68,6 +74,12 @@ public final class FlowDeltaReviewView: NSView, NSTableViewDataSource, NSTableVi
     /// While above zero, state changes are reported once by whoever raised it, not as each update happens.
     var reportingSuspensionDepth = 0
     var lastReportedState: FlowReviewState?
+    /// Whether the detail pane's divider has been given its initial place; after that the panes hold their widths.
+    var hasPlacedDetailDivider = false
+    /// Whether the target graph was just shown and its pane still has to take half of the graph pane.
+    var comparisonPaneNeedsEvenSplit = false
+    /// The Delta graph's zoom while Before / After fits its graphs, so leaving Before / After restores it.
+    var deltaZoom: (magnification: CGFloat, fitLimit: CGFloat?)?
 
     override public init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -144,8 +156,9 @@ public final class FlowDeltaReviewView: NSView, NSTableViewDataSource, NSTableVi
         graphView.emphasizedStableIDs
     }
 
+    /// The presentation's raw value. Prefer `presentation`.
     public var reviewMode: Int {
-        modeControl.selectedSegment
+        presentation.rawValue
     }
 
     public var comparisonGraphNodeCount: Int {
@@ -225,7 +238,7 @@ public final class FlowDeltaReviewView: NSView, NSTableViewDataSource, NSTableVi
 
     private func setSliceDirection(_ direction: FlowSliceDirection, enabled: Bool) {
         performHostChange {
-            sliceDirectionControl.selectedSegment = direction.rawValue
+            sliceDirectionControl.selectedSegment = direction.segmentIndex
             applySlice(enabled ? direction : nil)
         }
     }
@@ -302,7 +315,7 @@ public final class FlowDeltaReviewView: NSView, NSTableViewDataSource, NSTableVi
             ?? currentProjection.nodeDeltas.values.first { $0.old?.id == id || $0.new?.id == id }
         guard let nodeDelta else { return }
         let usesTarget = view === comparisonGraphView ||
-            (view === graphView && modeControl.selectedSegment != 1 && nodeDelta.new != nil)
+            (view === graphView && presentation != .beforeAfter && nodeDelta.new != nil)
         let snapshot = usesTarget ? currentFile.comparison.new : currentFile.comparison.old
         sourceView.display(snapshot, title: usesTarget ? "Target source" : "Base source")
         sourceView.highlight((usesTarget ? nodeDelta.new : nodeDelta.old)?.sourceRanges.first
