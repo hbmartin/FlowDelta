@@ -115,25 +115,32 @@ final class ConflictDeclarationTests: XCTestCase {
         XCTAssertEqual(finding.right.label, "Cart.shippingCost(items:)")
     }
 
+    /// A file whose zero-based lines are `lines`, and blank elsewhere.
+    private func text(_ lines: [Int: String]) -> String {
+        let count = (lines.keys.max() ?? 0) + 1
+        return (0 ..< count).map { lines[$0] ?? "" }.joined(separator: "\n") + "\n"
+    }
+
     func testAHeaderEndsBeforeABodyThatStartsOnALaterLine() throws {
-        // def total():          line 71
-        //     s = 0             line 72: the Python block starts here
-        //     return s
+        let python = text([
+            60: "class Cart:",
+            61: "    def add(self, item):",
+            62: "        self.items.append(item)",
+            70: "def total():",
+            71: "    s = 0",
+            72: "    return s"
+        ])
         var total = Fixture.straight("total", path: "cart.py", firstLine: 70, statements: ["s = 0", "return s"])
-        total.body = Fixture.Body(lines: 71 ... 72, text: "s = 0\n    return s")
+        total.body = Fixture.Body(lines: 71 ... 72, column: 4, text: "s = 0\n    return s")
+        let renamed = Fixture.Edit(renamed: (name: "sum", qualifiedName: "sum()"))
+        let renaming = Fixture.delta(total, branch: "left", renamed)
+        let editing = Fixture.delta(total, branch: "right", Fixture.Edit(modified: ["s1": "s = 1"]))
         let renamingFunction = try FlowConflictPreview.make(
-            left: Fixture.report("left", functions: [
-                Fixture.delta(total, branch: "left", Fixture.Edit(renamed: (name: "sum", qualifiedName: "sum()")))
-            ]),
-            right: Fixture.report("right", functions: [
-                Fixture.delta(total, branch: "right", Fixture.Edit(modified: ["s1": "s = 1"]))
-            ])
+            left: Fixture.report("left", functions: [renaming], baseTexts: ["cart.py": python]),
+            right: Fixture.report("right", functions: [editing], baseTexts: ["cart.py": python])
         )
         XCTAssertEqual(renamingFunction.findings, [], "The renamed header and the edited statement are on two lines.")
 
-        /// class Cart:                    line 61
-        ///     def add(self, item):       line 62: the class's block and the method start here
-        ///         self.items.append(item)
         func pythonEntity(
             _ name: String,
             _ qualifiedName: String,
@@ -153,8 +160,8 @@ final class ConflictDeclarationTests: XCTestCase {
                 body: body
             )
         }
-        let classBody = Fixture.Body(lines: 61 ... 69, text: "def add(self, item):")
-        let methodBody = Fixture.Body(lines: 62 ... 63, text: "self.items.append(item)")
+        let classBody = Fixture.Body(lines: 61 ... 69, column: 4, text: "def add(self, item):")
+        let methodBody = Fixture.Body(lines: 62 ... 63, column: 8, text: "self.items.append(item)")
         let cart = pythonEntity("Cart", "Cart", container: [], lines: 60 ... 69, kind: .type, body: classBody)
         let basket = pythonEntity("Basket", "Basket", container: [], lines: 60 ... 69, kind: .type, body: classBody)
         let add = pythonEntity(
@@ -173,20 +180,17 @@ final class ConflictDeclarationTests: XCTestCase {
             kind: .method,
             body: methodBody
         )
+        let renamingClass = [EntityChange(kind: .renamed, old: cart, new: basket, confidence: nil)]
+        let renamingMethod = [EntityChange(kind: .renamed, old: add, new: append, confidence: nil)]
         let renamingClassAndMethod = try FlowConflictPreview.make(
-            left: Fixture.report("left", functions: [], entities: [
-                EntityChange(kind: .renamed, old: cart, new: basket, confidence: nil)
-            ]),
-            right: Fixture.report("right", functions: [], entities: [
-                EntityChange(kind: .renamed, old: add, new: append, confidence: nil)
-            ])
+            left: Fixture.report("left", functions: [], entities: renamingClass, baseTexts: ["cart.py": python]),
+            right: Fixture.report("right", functions: [], entities: renamingMethod, baseTexts: ["cart.py": python])
         )
         XCTAssertEqual(renamingClassAndMethod.findings, [], "The class header ends before its first method.")
     }
 
-    func testABracedBodyOpeningOnALaterLineEndsTheHeader() throws {
-        /// struct Cart<Item>       line 81
-        ///     where Item: Codable {
+    func testABodyOpeningAfterHeaderTextOnItsLineSharesTheLine() throws {
+        let swift = text([80: "struct Cart<Item>", 81: "    where Item: Codable {", 90: "}"])
         func type(_ header: [String]) -> SourceEntity {
             Fixture.entity(
                 "Cart",
@@ -196,15 +200,17 @@ final class ConflictDeclarationTests: XCTestCase {
                 lines: 80 ... 90,
                 kind: .type,
                 header: header,
-                body: Fixture.Body(lines: 81 ... 90, text: "{ }")
+                body: Fixture.Body(lines: 81 ... 90, column: 24, text: "{ }")
             )
         }
-        func changing(to header: [String]) -> EntityChange {
-            EntityChange(kind: .modified, old: type(["struct", "where"]), new: type(header), confidence: nil)
+        func changing(to header: [String]) -> [EntityChange] {
+            [EntityChange(kind: .modified, old: type(["struct", "where"]), new: type(header), confidence: nil)]
         }
+        let codable = changing(to: ["struct", "where", "Codable"])
+        let hashable = changing(to: ["struct", "where", "Hashable"])
         let result = try FlowConflictPreview.make(
-            left: Fixture.report("left", functions: [], entities: [changing(to: ["struct", "where", "Codable"])]),
-            right: Fixture.report("right", functions: [], entities: [changing(to: ["struct", "where", "Hashable"])])
+            left: Fixture.report("left", functions: [], entities: codable, baseTexts: [Fixture.cartPath: swift]),
+            right: Fixture.report("right", functions: [], entities: hashable, baseTexts: [Fixture.cartPath: swift])
         )
 
         XCTAssertEqual(result.findings.map(\.kind), [.textualOverlap])
