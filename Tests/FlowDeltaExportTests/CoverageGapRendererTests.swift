@@ -90,6 +90,24 @@ final class CoverageGapRendererTests: XCTestCase {
         """)
     }
 
+    func testMarkdownEscapesDiagnosticMessages() {
+        let report = FlowCoverageReport(
+            base: RevisionIdentity("base"),
+            target: RevisionIdentity("target"),
+            functions: [],
+            diagnostics: [CoverageDiagnostic(
+                code: .unmatchedFile,
+                path: "src/my_file*.ts",
+                message: #"No coverage file matches src/my_file*.ts <b> `x` [y](z) ~a~ a|b \."#
+            )]
+        )
+        XCTAssertTrue(CoverageGapRenderer().markdown(report).hasSuffix(
+            #"> **Coverage warning:** No coverage file matches src/my\_file\*.ts \<b\> \`x\` \[y\](z) \~a\~ a\|b \\."#
+                + "\n"
+        ))
+        XCTAssertTrue(CoverageGapRenderer().text(report).contains(#"src/my_file*.ts <b> `x`"#))
+    }
+
     func testFullyTestedReportsSayNoneAreUntested() {
         let tested = FlowCoverageReport(
             base: RevisionIdentity("base"),
