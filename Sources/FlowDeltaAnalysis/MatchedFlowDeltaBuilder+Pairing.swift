@@ -15,8 +15,9 @@ extension MatchedFlowDeltaBuilder {
     ///    nodes of two paired classes pair by ID, then through paired predecessors, then in source order.
     /// 4. Nodes with equal IDs pair, unless a link step 3 could act on joins either to another node (or, for
     ///    synthesized nodes, the mapping maps either owner to another statement).
-    /// 5. Synthesized (structural) nodes pair when their roles are equal and their owning statements map, or else
-    ///    when the owners' own header nodes paired and the mapping maps neither owner elsewhere.
+    /// 5. Decision nodes pair when the statements they head map. Synthesized (structural) nodes pair when their
+    ///    roles are equal and their owning statements map, or else when the owners' own header nodes paired and the
+    ///    mapping maps neither owner elsewhere.
     /// 6. Statement nodes pair by label when each is the only unpaired node of its kind and label on its side.
     ///
     /// The result depends only on the graphs, the entity bodies and the mapping, never on hashing order.

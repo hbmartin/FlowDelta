@@ -15,15 +15,19 @@ extension NodePairing {
         let anchor: StableID
     }
 
-    /// Step 5: nodes a builder synthesized for a compound statement, such as a loop's exit or a switch's join,
-    /// pair when they play the same role for corresponding statements: the syntax mapping maps the old owner to
-    /// the new one, or else the owners' header (decision) nodes are already paired and the mapping maps neither
-    /// owner elsewhere. When several nodes share a role and an owner, they pair in source order.
+    /// Step 5: nodes that stand for a compound statement rather than syntax of their own pair through the
+    /// statement. First a decision node the earlier steps left unpaired pairs with the decision of the statement
+    /// the syntax mapping maps its statement to (`pairDecisionsByStatement`). Then nodes a builder synthesized for a
+    /// compound statement, such as a loop's exit or a switch's join, pair when they play the same role for
+    /// corresponding statements: the syntax mapping maps the old owner to the new one, or else the owners' header
+    /// (decision) nodes are already paired and the mapping maps neither owner elsewhere. When several nodes share a
+    /// role and an owner, they pair in source order.
     mutating func pairStructuralNodes(
         syntaxMap: SyntaxMap,
         oldOwnership: SyntaxOwnership,
         newOwnership: SyntaxOwnership
     ) {
+        pairDecisionsByStatement(syntaxMap: syntaxMap, oldOwnership: oldOwnership, newOwnership: newOwnership)
         let oldOwners = Set(old.nodes.compactMap(\.synthesis?.ownerSyntaxID))
         let newOwners = Set(new.nodes.compactMap(\.synthesis?.ownerSyntaxID))
         guard !oldOwners.isEmpty, !newOwners.isEmpty else { return }
@@ -127,5 +131,81 @@ extension NodePairing {
             }
         }
         return best.mapValues(\.index)
+    }
+
+    /// Pairs each unpaired decision node with the unpaired decision of the statement the syntax mapping maps its
+    /// statement to, one-to-one. A header can change shape while its statement maps: Swift's `switch x` →
+    /// `switch (x)` wraps the subject in a tuple that GumTree maps nothing into, so no syntax links the two
+    /// decisions, and their IDs and labels differ.
+    private mutating func pairDecisionsByStatement(
+        syntaxMap: SyntaxMap,
+        oldOwnership: SyntaxOwnership,
+        newOwnership: SyntaxOwnership
+    ) {
+        let oldDecisions = Self.decisions(in: old, ownership: oldOwnership)
+        guard !oldDecisions.isEmpty else { return }
+        let newDecisions = Self.decisions(in: new, ownership: newOwnership)
+        for (statement, oldIndex) in oldDecisions.sorted(by: { $0.value < $1.value }) where !isTaken(old: oldIndex) {
+            guard let mapping = syntaxMap.byOld[statement], syntaxMap.byNew[mapping.newID]?.oldID == statement,
+                  let newIndex = newDecisions[mapping.newID], !isTaken(new: newIndex),
+                  Self.canPair(old.nodes[oldIndex], new.nodes[newIndex])
+            else { continue }
+            install(old: oldIndex, new: newIndex, confidence: mapping.confidence)
+        }
+    }
+
+    /// The decision node each statement or clause heads, by its syntax ID, where exactly one does. A decision
+    /// heads the owner of the smallest recorded region it enters, such as an `if`, loop or `switch`. Otherwise a
+    /// case or catch node, or any decision in a graph without regions, heads the one syntax node that directly
+    /// contains all of its outermost roots, such as its case clause.
+    private static func decisions(in graph: ControlFlowGraph, ownership: SyntaxOwnership) -> [StableID: Int] {
+        let entered = regionDecisions(in: graph)
+        var byStatement: [StableID: [Int]] = [:]
+        for (index, node) in graph.nodes.enumerated() where headerKinds.contains(node.kind) && !node.isStructural {
+            let statement = entered[index] ?? (node.kind != .condition || graph.regions == nil
+                ? enclosingSyntax(of: node.syntaxIDs, ownership: ownership)
+                : nil)
+            if let statement {
+                byStatement[statement, default: []].append(index)
+            }
+        }
+        return byStatement.compactMapValues { $0.count == 1 ? $0[0] : nil }
+    }
+
+    /// The owner of the smallest region each decision node enters, by node index; a node that two regions of that
+    /// size enter has none.
+    private static func regionDecisions(in graph: ControlFlowGraph) -> [Int: StableID] {
+        guard let regions = graph.regions, !regions.isEmpty else { return [:] }
+        let indexByID = Dictionary(graph.nodes.enumerated().map { ($1.id, $0) }) { first, _ in first }
+        let smallestByEntry = Dictionary(regions.map { ($0.entryID, $0.nodeIDs.count) }, uniquingKeysWith: min)
+        var result: [Int: StableID] = [:]
+        var ambiguous: Set<Int> = []
+        for region in regions where smallestByEntry[region.entryID] == region.nodeIDs.count {
+            guard let index = indexByID[region.entryID],
+                  headerKinds.contains(graph.nodes[index].kind), !graph.nodes[index].isStructural
+            else { continue }
+            if result[index] == nil {
+                result[index] = region.ownerSyntaxID
+            } else {
+                ambiguous.insert(index)
+            }
+        }
+        for index in ambiguous {
+            result[index] = nil
+        }
+        return result
+    }
+
+    /// The one syntax node that is the parent of every outermost root, or nil when there is none.
+    private static func enclosingSyntax(of roots: [StableID], ownership: SyntaxOwnership) -> StableID? {
+        let rootSet = Set(roots)
+        var enclosing: StableID?
+        for root in rootSet {
+            guard let parent = ownership.parents[root] else { return nil }
+            guard !rootSet.contains(parent) else { continue }
+            guard enclosing == nil || enclosing == parent else { return nil }
+            enclosing = parent
+        }
+        return enclosing
     }
 }

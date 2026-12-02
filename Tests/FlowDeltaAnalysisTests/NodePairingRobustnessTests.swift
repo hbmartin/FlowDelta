@@ -359,4 +359,50 @@ final class NodePairingRobustnessTests: XCTestCase {
             "–→x added"
         ])
     }
+
+    /// Parenthesizing a switch subject changes only the decision's header: Swift's `switch x` → `switch (x)` wraps
+    /// the subject in a tuple that GumTree maps nothing into, yet the switch statement maps, so its decision pairs
+    /// with the new one, and every case still pairs.
+    func testParenthesizedSwitchSubjectKeepsTheDecisionPaired() throws {
+        let fixtures: [(path: String, language: SourceLanguage, old: String, new: String)] = [
+            (
+                "run.swift",
+                .swift,
+                "func run(x: Int) -> Int {\n    switch x {\n    case 1: return 4\n    default: return 0\n    }\n}\n",
+                "func run(x: Int) -> Int {\n    switch (x) {\n    case 1: return 4\n    default: return 0\n    }\n}\n"
+            ),
+            (
+                "run.js",
+                .javascript,
+                "function run(x) { switch (x) { case 1: return 4; default: return 0; } }",
+                "function run(x) { switch ((x)) { case 1: return 4; default: return 0; } }"
+            ),
+            (
+                "run.ts",
+                .typescript,
+                "function run(x: number) { switch (x) { case 1: return 4; default: return 0; } }",
+                "function run(x: number) { switch ((x)) { case 1: return 4; default: return 0; } }"
+            )
+        ]
+        for fixture in fixtures {
+            func snapshot(_ revision: RevisionIdentity, _ text: String) -> SourceSnapshot {
+                SourceSnapshot(path: fixture.path, revision: revision, language: fixture.language, text: text)
+            }
+            let base = RevisionIdentity("base")
+            let target = RevisionIdentity("target")
+            let report = try FlowDeltaAnalyzer().analyze(RevisionComparison(base: base, target: target, files: [
+                FileComparison(old: snapshot(base, fixture.old), new: snapshot(target, fixture.new))
+            ]))
+            let nodes = try XCTUnwrap(report.functionDeltas.first, fixture.path).nodes
+            XCTAssertEqual(nodes.filter { $0.old == nil || $0.new == nil }.map(\.state), [], fixture.path)
+            let decision = try XCTUnwrap(nodes.first { $0.new?.kind == .condition }, fixture.path)
+            XCTAssertNotNil(decision.old, fixture.path)
+            if fixture.language == .swift {
+                XCTAssertTrue(decision.state == .retained || decision.noise != nil, "\(decision.state)")
+            }
+            let cases = nodes.filter { $0.new?.kind == .switchCase || $0.old?.kind == .switchCase }
+            XCTAssertEqual(cases.count, 2, fixture.path)
+            XCTAssertTrue(cases.allSatisfy { $0.old?.label == $0.new?.label }, fixture.path)
+        }
+    }
 }
