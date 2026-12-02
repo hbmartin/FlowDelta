@@ -1,0 +1,35 @@
+{
+  "id": "typescript-refactor-commuted-comparison",
+  "language": "typescript",
+  "path": "src/quota.ts",
+  "summary": "Commutes limit < used into used > limit: one rewritten condition, which neither classifies as a condition change nor affects its branches.",
+  "source": "synthetic",
+  "pending": [
+    "A7",
+    "A8"
+  ],
+  "entities": [
+    {
+      "name": "remaining",
+      "change": "modified",
+      "tier": "exactName"
+    }
+  ],
+  "functions": [
+    {
+      "name": "remaining",
+      "policy": "hide-cosmetic",
+      "nodes": {
+        "added": [],
+        "removed": [],
+        "modified": [
+          "if (used > limit)"
+        ],
+        "affected": []
+      },
+      "classifications": [],
+      "noiseLevel": "rewrite",
+      "concern": "refactoring"
+    }
+  ]
+}

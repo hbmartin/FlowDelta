@@ -1,0 +1,30 @@
+{
+  "id": "typescript-cosmetic-trailing-comma",
+  "language": "typescript",
+  "path": "src/request.ts",
+  "summary": "Adds trailing commas and drops statement semicolons: optional syntax that hide-cosmetic shows as no change.",
+  "source": "synthetic",
+  "pending": [],
+  "entities": [
+    {
+      "name": "request",
+      "change": "modified",
+      "tier": "exactName"
+    }
+  ],
+  "functions": [
+    {
+      "name": "request",
+      "policy": "hide-cosmetic",
+      "nodes": {
+        "added": [],
+        "removed": [],
+        "modified": [],
+        "affected": []
+      },
+      "classifications": [],
+      "noiseLevel": "optionalSyntax",
+      "concern": "cosmetic"
+    }
+  ]
+}

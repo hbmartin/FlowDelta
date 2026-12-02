@@ -1,0 +1,44 @@
+{
+  "id": "typescript-behavior-condition-changed",
+  "language": "typescript",
+  "path": "src/admit.ts",
+  "summary": "Changes < to <= in an if: the condition is modified and its body is affected by control; the statements after the if run either way and are not affected.",
+  "source": "synthetic",
+  "pending": [
+    "A8"
+  ],
+  "entities": [
+    {
+      "name": "admit",
+      "change": "modified",
+      "tier": "exactName"
+    }
+  ],
+  "functions": [
+    {
+      "name": "admit",
+      "nodes": {
+        "added": [],
+        "removed": [],
+        "modified": [
+          "if (queue.length <= capacity)"
+        ],
+        "affected": [
+          {
+            "label": "queue.push(job);",
+            "basis": "control"
+          },
+          {
+            "label": "admitted = true;",
+            "basis": "control"
+          }
+        ]
+      },
+      "classifications": [
+        "conditionChanged"
+      ],
+      "noiseLevel": null,
+      "concern": "behavioral"
+    }
+  ]
+}

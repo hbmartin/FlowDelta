@@ -1,0 +1,13 @@
+{
+  "id": "3af3d1d-git-init-overload",
+  "language": "swift",
+  "path": "Sources/FlowDeltaGit/GitCLIRevisionProvider.swift",
+  "summary": "A new package init(executableURL:environment:) overload is genuinely new and stays added; the public init(executableURL:) now delegates to it and stays matched by name.",
+  "source": "3af3d1d",
+  "pending": [],
+  "entities": [
+    { "name": "GitCLIRevisionProvider.init(executableURL:environment:)", "change": "added" },
+    { "name": "GitCLIRevisionProvider.init(executableURL:)", "change": "modified", "tier": "exactName" }
+  ],
+  "functions": []
+}

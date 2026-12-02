@@ -1,0 +1,30 @@
+{
+  "id": "javascript-cosmetic-comment-only",
+  "language": "javascript",
+  "path": "src/price.js",
+  "summary": "Only comments are added between statements: no node changes, and the change is cosmetic.",
+  "source": "synthetic",
+  "pending": [],
+  "entities": [
+    {
+      "name": "formatPrice",
+      "change": "modified",
+      "tier": "exactName"
+    }
+  ],
+  "functions": [
+    {
+      "name": "formatPrice",
+      "policy": "hide-cosmetic",
+      "nodes": {
+        "added": [],
+        "removed": [],
+        "modified": [],
+        "affected": []
+      },
+      "classifications": [],
+      "noiseLevel": null,
+      "concern": "cosmetic"
+    }
+  ]
+}
