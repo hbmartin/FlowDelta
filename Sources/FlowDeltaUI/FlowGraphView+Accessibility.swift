@@ -157,14 +157,14 @@ extension FlowGraphView {
 
     /// The rotor element for `kind`, made once.
     func rotor(_ kind: FlowGraphRotor) -> NSAccessibilityCustomRotor {
-        if let rotor = accessibilityModel.rotors[kind] {
-            return rotor
+        if let existing = accessibilityModel.rotors[kind] {
+            return existing
         }
         let search = FlowGraphRotorSearch(kind: kind, graph: self)
-        let rotor = NSAccessibilityCustomRotor(label: kind.label, itemSearchDelegate: search)
+        let made = NSAccessibilityCustomRotor(label: kind.label, itemSearchDelegate: search)
         accessibilityModel.searches.append(search)
-        accessibilityModel.rotors[kind] = rotor
-        return rotor
+        accessibilityModel.rotors[kind] = made
+        return made
     }
 
     /// The rotor's result after (or before) `current` in reading order, wrapping around, among nodes whose label

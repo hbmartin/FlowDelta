@@ -108,6 +108,7 @@ final class ReviewExplanationController: NSViewController, NSTextFieldDelegate, 
         content.setAccessibilityElement(true)
         content.setAccessibilityRole(.group)
         content.setAccessibilityLabel(lines.first?.text)
+        content.setAccessibilityHelp("Why the node is in the delta. A line naming a node selects it; Escape closes.")
         content.setAccessibilityIdentifier("FlowDelta.Review.Explanation")
         scrollView.frame = content.bounds
         scrollView.autoresizingMask = [.width, .height]

@@ -23,7 +23,7 @@ final class GraphRotorTests: XCTestCase {
             ("Modified", .modified),
             ("Affected", .affected)
         ] {
-            let rotor = try rotor(label, of: graph)
+            let rotor = try namedRotor(label, of: graph)
             let expected = order.map(\.rawValue).filter { states[$0] == state }
             found += expected.count
             XCTAssertEqual(walk(rotor, .next, steps: expected.count), expected, label)
@@ -45,7 +45,7 @@ final class GraphRotorTests: XCTestCase {
         }
         XCTAssertGreaterThan(found, 2)
         let added = try XCTUnwrap(order.first { states[$0.rawValue] == .added })
-        XCTAssertFalse(try search(rotor("Modified", of: graph), from: nil, .next)?.stableID == added)
+        XCTAssertFalse(try search(namedRotor("Modified", of: graph), from: nil, .next)?.stableID == added)
     }
 
     func testARotorStartsAfterTheCurrentNodeWhenItIsNoResult() throws {
@@ -56,7 +56,7 @@ final class GraphRotorTests: XCTestCase {
         let first = try XCTUnwrap(changed.first)
         let index = try XCTUnwrap(order.firstIndex(of: first))
         let before = try XCTUnwrap(order[..<index].last, "A node reads before the first modified one")
-        let rotor = try rotor("Modified", of: graph)
+        let rotor = try namedRotor("Modified", of: graph)
         XCTAssertEqual(search(rotor, from: graph.nodeView(withStableID: before.rawValue), .next)?.stableID, first)
         XCTAssertEqual(
             search(rotor, from: graph.nodeView(withStableID: before.rawValue), .previous)?.stableID,
@@ -68,7 +68,7 @@ final class GraphRotorTests: XCTestCase {
     func testMovingToAResultSelectsItAsAClickWould() throws {
         let view = try Review.shipping(in: self)
         let clicked = try Review.shipping(in: self)
-        let rotor = try rotor("Modified", of: view.graphView)
+        let rotor = try namedRotor("Modified", of: view.graphView)
         let node = try XCTUnwrap(search(rotor, from: nil, .next))
         let id = node.stableID.rawValue
 
@@ -98,7 +98,7 @@ final class GraphRotorTests: XCTestCase {
         }
         XCTAssertFalse(untested.isEmpty)
         let expected = view.graphView.accessibilityNodeOrder.map(\.rawValue).filter(untested.contains)
-        XCTAssertEqual(try walk(rotor("Untested", of: view.graphView), .next, steps: expected.count), expected)
+        XCTAssertEqual(try walk(namedRotor("Untested", of: view.graphView), .next, steps: expected.count), expected)
 
         view.setCoverage(Self.coverage(of: report, missing: []))
         XCTAssertEqual(view.coverageButton.state, .on)
@@ -115,7 +115,7 @@ final class GraphRotorTests: XCTestCase {
         view.reducesMotionOverride = true
         try view.display(Self.formattingReport())
         let modified = { [unowned view] in
-            try self.walk(self.rotor("Modified", of: view.graphView), .next, steps: 3).map { id in
+            try self.walk(self.namedRotor("Modified", of: view.graphView), .next, steps: 3).map { id in
                 view.graphView.nodeView(withStableID: id)?.accessibilityLabel() ?? id
             }
         }
@@ -132,10 +132,10 @@ final class GraphRotorTests: XCTestCase {
     func testRotorResultsNeverHideInACollapsedSummary() throws {
         let view = try Review.nestedLoop()
         let labels = ["Added", "Removed", "Modified", "Affected"]
-        let expanded = try labels.map { try walk(rotor($0, of: view.graphView), .next, steps: 4) }
+        let expanded = try labels.map { try walk(namedRotor($0, of: view.graphView), .next, steps: 4) }
         view.setCollapsesUnchanged(true)
         XCTAssertFalse(view.overlays.regionCollapse.summaries.isEmpty)
-        let collapsed = try labels.map { try walk(rotor($0, of: view.graphView), .next, steps: 4) }
+        let collapsed = try labels.map { try walk(namedRotor($0, of: view.graphView), .next, steps: 4) }
         XCTAssertEqual(collapsed, expanded, "Only unchanged nodes fold, so every result stays drawn")
         XCTAssertFalse(collapsed.joined().isEmpty)
     }
@@ -143,7 +143,7 @@ final class GraphRotorTests: XCTestCase {
     func testAFilterNarrowsTheResultsByLabel() throws {
         let view = try Review.shipping(in: self)
         let graph = view.graphView
-        let rotor = try rotor("Modified", of: graph)
+        let rotor = try namedRotor("Modified", of: graph)
         let all = walk(rotor, .next, steps: 1)
         let label = try XCTUnwrap(all.first.flatMap { graph.nodeView(withStableID: $0)?.accessibilityLabel() })
         XCTAssertEqual(search(rotor, from: nil, .next, filter: label)?.stableID.rawValue, all.first)
@@ -152,7 +152,7 @@ final class GraphRotorTests: XCTestCase {
 
     // MARK: Helpers
 
-    private func rotor(_ label: String, of graph: FlowGraphView) throws -> NSAccessibilityCustomRotor {
+    private func namedRotor(_ label: String, of graph: FlowGraphView) throws -> NSAccessibilityCustomRotor {
         try XCTUnwrap(graph.accessibilityCustomRotors().first { $0.label == label }, label)
     }
 

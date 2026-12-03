@@ -47,7 +47,7 @@ extension FlowDeltaReviewView {
     /// in a window.
     @discardableResult
     func explainNode(withStableID stableID: String, in view: FlowGraphView) -> Bool {
-        guard let explanation = explanation(ofNode: stableID, in: view),
+        guard let explained = explanation(ofNode: stableID, in: view),
               let nodeView = view.nodeView(withStableID: stableID), nodeView.window != nil
         else { return false }
         closeExplanation(returningFocus: false)
@@ -56,7 +56,7 @@ extension FlowDeltaReviewView {
             view.choose(StableID(rawValue: stableID))
         }
         view.scrollNode(withStableIDToVisible: stableID)
-        let controller = ReviewExplanationController(explanation: explanation)
+        let controller = ReviewExplanationController(explanation: explained)
         controller.onSelectNode = { [weak self, weak view] id in
             self?.selectExplainedNode(id, from: view)
         }

@@ -29,6 +29,7 @@ final class ReviewExplainTests: XCTestCase {
         XCTAssertEqual(controller.view.accessibilityIdentifier(), "FlowDelta.Review.Explanation")
         XCTAssertEqual(controller.view.accessibilityRole(), .group)
         XCTAssertEqual(controller.view.accessibilityLabel(), controller.lines.first?.text)
+        XCTAssertNotNil(controller.view.accessibilityHelp())
         XCTAssertEqual(
             controller.lines.map(\.text).dropFirst().joined(separator: "\n"),
             FlowExplanationOutline.textLines(controller.explanation).dropFirst().map(Self.withoutConnectors)
