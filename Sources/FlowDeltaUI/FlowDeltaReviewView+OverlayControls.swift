@@ -90,11 +90,14 @@ extension FlowDeltaReviewView {
         pathsPopUp.toolTip = Self.pathsToolTip
     }
 
-    /// Brings the overlay controls up to date with `overlays`. Coverage keeps a saved choice while it is unavailable.
+    /// Brings the overlay controls up to date with `overlays`. Coverage keeps a saved choice while it is unavailable,
+    /// and counts the report's untested changes when it is available.
     func updateOverlayControls() {
         collapseUnchangedButton.state = overlays.collapsesUnchanged ? .on : .off
         coverageButton.state = overlays.showsCoverage ? .on : .off
-        coverageButton.isEnabled = overlays.coverage != nil
+        coverageButton.isEnabled = displayedCoverage != nil
+        coverageButton.title = coverageButtonTitle
+        coverageButton.setAccessibilityHelp(coverageSummary)
         configureKeyViewLoop()
     }
 
