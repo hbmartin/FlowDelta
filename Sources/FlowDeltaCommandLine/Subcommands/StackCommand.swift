@@ -72,7 +72,8 @@ struct StackCommand: ContextualCommand {
     func run(context: CommandContext) throws {
         let writer = try output.writer(context: context)
         let report = try source.load(context: context, writesToFile: output.output != nil)
-        let closed = try writer.write(render(editedPlan(report)))
+        let text = try report.lookUp(context: context) { try render(editedPlan(report)) }
+        let closed = try writer.write(text)
         try report.exitIfAnalysisFailed(context: context)
         if closed {
             throw OutputWriterError.brokenPipe

@@ -82,7 +82,7 @@ struct ExplainCommand: ContextualCommand {
     func run(context: CommandContext) throws {
         let writer = try output.writer(context: context)
         let report = try source.load(context: context, writesToFile: output.output != nil)
-        let explanation = try explain(report, context: context)
+        let explanation = try report.lookUp(context: context) { try explain(report, context: context) }
         let text = switch output.resolvedFormat {
         case .text: ExplanationRenderer().text(explanation)
         case .markdown: ExplanationRenderer().markdown(explanation)

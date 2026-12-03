@@ -90,6 +90,24 @@ final class ExplainCommandTests: XCTestCase {
         XCTAssertEqual(node.error, "Error: Nothing in the delta matches node 0000.\n")
     }
 
+    func testALookupMissAfterAFailedAnalysisReportsTheFailureFirst() throws {
+        let fixture = try shopFixture()
+        try fixture.write(unanalyzableSwiftFile, to: "Big.swift")
+        try fixture.commit("big")
+
+        for (query, miss) in [(["--function", "big"], "`big`"), (["--at", "Big.swift:3"], "Big.swift:3")] {
+            let result = fixture.run(["explain"] + query + ["HEAD~2"])
+            XCTAssertEqual(result.status, 1, "\(query)")
+            let expected = """
+            Analysis failed in Big.swift: Could not analyze Big.swift: nodeLimitExceeded(limit: 100000).
+            Error: Nothing in the delta matches \(miss).
+
+            """
+            XCTAssertEqual(result.error, expected, "\(query)")
+            XCTAssertEqual(result.output, "", "\(query)")
+        }
+    }
+
     func testReportReadsASavedAnalysisWithoutGit() throws {
         let fixture = try shopFixture()
         let saved = try fixture.saveReport(["HEAD~1"], as: "report.json")

@@ -127,6 +127,21 @@ final class StackCommandTests: XCTestCase {
         XCTAssertEqual(try fixture.git("diff", "--stat", head, "stack/2-double-and-2-related-changes"), "")
     }
 
+    func testANameThatMatchesNothingAfterAFailedAnalysisReportsTheFailureFirst() throws {
+        let fixture = try sharedFileFixture()
+        try fixture.write(unanalyzableSwiftFile, to: "Big.swift")
+        try fixture.commit("big")
+
+        let result = fixture.run(["stack", "--move", "big:1", "HEAD~2"])
+        XCTAssertEqual(result.status, 1)
+        XCTAssertEqual(result.error, """
+        Analysis failed in Big.swift: Could not analyze Big.swift: nodeLimitExceeded(limit: 100000).
+        Error: No changed entity is named big.
+
+        """)
+        XCTAssertEqual(result.output, "")
+    }
+
     func testWorkingStateTargetsAndBadPrefixesCannotBeScripted() throws {
         let fixture = try sharedFileFixture()
         let worktree = fixture.run(["stack", "--merge", "1,2", "--script", "git", "--worktree", "HEAD~1"])

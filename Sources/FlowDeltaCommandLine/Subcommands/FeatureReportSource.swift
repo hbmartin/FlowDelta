@@ -125,9 +125,9 @@ extension RevisionFlowDeltaReport {
         try AnalysisFailure.exit(analysisFailure, context: context)
     }
 
-    /// Runs a lookup in the report. When the lookup fails and the analysis failed too, writes the analysis failure
-    /// to standard error before the lookup's error, since what the analysis could not read is missing from the
-    /// report.
+    /// Runs a lookup in the report, such as finding a function by name, or other work that reads it. When that
+    /// fails and the analysis failed too, writes the analysis failure to standard error before the lookup's error,
+    /// since what the analysis could not read is missing from the report.
     func lookUp<Found>(context: CommandContext, _ lookup: () throws -> Found) throws -> Found {
         do {
             return try lookup()
