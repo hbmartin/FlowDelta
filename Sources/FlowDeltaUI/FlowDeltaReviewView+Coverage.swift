@@ -2,7 +2,7 @@ import AppKit
 import FlowDeltaCore
 
 /// The coverage overlay. Coverage from the host enables the Coverage toggle and the toggle counts the report's
-/// untested changes; while it is on, Delta badges each untested changed node.
+/// untested changes; while it is on, Delta badges each untested changed node and the source gutter marks its lines.
 public extension FlowDeltaReviewView {
     /// The coverage of the displayed report, from `FlowCoverageReport(report:provider:options:)`, or nil to drop it.
     /// It enables the Coverage toggle without turning it on. Coverage of another revision range is ignored.
@@ -43,6 +43,7 @@ extension FlowDeltaReviewView {
         overlays.coverage = report
         updateOverlayControls()
         redrawDeltaOverlays()
+        sourceView.reloadMarks()
     }
 
     /// Adds each node's coverage to its decoration while the coverage overlay is on.

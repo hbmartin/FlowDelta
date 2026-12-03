@@ -46,6 +46,7 @@ extension FlowDeltaReviewView {
         pathsPopUp.action = #selector(pathsPopUpChanged(_:))
         (pathsPopUp.cell as? NSPopUpButtonCell)?.lineBreakMode = .byTruncatingTail
         pathsPopUp.widthAnchor.constraint(lessThanOrEqualToConstant: 200).isActive = true
+        sourceView.marksProvider = { [weak self] snapshot in self?.sourceMarks(for: snapshot) }
         reloadPathsMenu()
         updateOverlayControls()
         return [collapseUnchangedButton, pathsPopUp, coverageButton]
@@ -123,6 +124,7 @@ extension FlowDeltaReviewView {
         overlays.showsCoverage = shows
         updateOverlayControls()
         redrawDeltaOverlays()
+        sourceView.reloadMarks()
     }
 
     /// Draws Delta again with the current overlays, keeping the selection, the slice and the walkthrough's emphasis.

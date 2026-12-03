@@ -3,13 +3,34 @@ import FlowDeltaCore
 import Foundation
 import HighlightKit
 
+/// A source pane: a title above the highlighted text of one side of a file, with a change gutter beside it.
+///
+/// The text view uses TextKit 1 (`NSLayoutManager`), whose line fragments place the gutter's marks.
 @MainActor
 @objc(FDFlowSourceView)
 public final class FlowSourceView: NSView {
     private let titleLabel = NSTextField(labelWithString: "Source")
-    private let scrollView = NSScrollView()
-    public let textView = NSTextView()
+    private let scrollView = FlowSourceScrollView()
+    /// The text, laid out with TextKit 1.
+    public let textView = NSTextView(usingTextLayoutManager: false)
+    /// The change gutter beside the text.
+    let gutterView = FlowSourceGutterView()
     private var snapshot: SourceSnapshot?
+
+    /// Supplies the gutter's marks for each snapshot the pane displays; nil, or nil marks, leave the gutter empty.
+    public var marksProvider: ((SourceSnapshot) -> FlowSourceMarks?)? {
+        didSet { reloadMarks() }
+    }
+
+    /// The marks the gutter draws for the displayed snapshot.
+    public var displayedMarks: FlowSourceMarks? {
+        gutterView.marks
+    }
+
+    /// Asks `marksProvider` again for the displayed snapshot's marks, after what they are made from changed.
+    public func reloadMarks() {
+        gutterView.marks = snapshot.flatMap { marksProvider?($0) }
+    }
 
     override public init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -26,6 +47,7 @@ public final class FlowSourceView: NSView {
         titleLabel.stringValue = title
         guard let snapshot else {
             textView.string = "Source unavailable"
+            reloadMarks()
             return
         }
         let highlighted = try? Highlighter.shared.attributedString(
@@ -40,6 +62,7 @@ public final class FlowSourceView: NSView {
             )
         )
         textView.setSelectedRange(NSRange(location: 0, length: 0))
+        reloadMarks()
     }
 
     public var displayedPath: String? {
@@ -110,7 +133,13 @@ public final class FlowSourceView: NSView {
         )
         textView.isHorizontallyResizable = true
         textView.isVerticallyResizable = true
+        textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         scrollView.documentView = textView
+        gutterView.scrollView = scrollView
+        gutterView.clientView = textView
+        scrollView.verticalRulerView = gutterView
+        scrollView.hasVerticalRuler = true
+        scrollView.rulersVisible = true
 
         NSLayoutConstraint.activate([
             titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
@@ -120,5 +149,20 @@ public final class FlowSourceView: NSView {
             scrollView.trailingAnchor.constraint(equalTo: trailingAnchor),
             scrollView.bottomAnchor.constraint(equalTo: bottomAnchor)
         ])
+    }
+}
+
+/// The source pane's scroll view. Its gutter floats over the clip view, which makes room for it with a leading inset
+/// that tiling adds only after the text view has sized itself; so after tiling it refits the text view, and when the
+/// leading inset changes it shows the text from its leading edge.
+@MainActor
+private final class FlowSourceScrollView: NSScrollView {
+    override func tile() {
+        let inset = contentView.contentInsets.left
+        super.tile()
+        (documentView as? NSTextView)?.sizeToFit()
+        guard contentView.contentInsets.left != inset else { return }
+        contentView.scroll(to: NSPoint(x: -contentView.contentInsets.left, y: contentView.bounds.minY))
+        reflectScrolledClipView(contentView)
     }
 }

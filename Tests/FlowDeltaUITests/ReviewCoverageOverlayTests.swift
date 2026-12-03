@@ -4,7 +4,7 @@ import FlowDeltaCore
 import XCTest
 
 /// Coverage from the host enables the Coverage toggle, which counts the report's untested changes; while it is on,
-/// Delta badges untested changed nodes.
+/// Delta badges untested changed nodes and the source gutter marks their lines.
 @MainActor
 final class ReviewCoverageOverlayTests: XCTestCase {
     func testSetCoverageEnablesTheToggleAndCountsUntestedChanges() throws {
@@ -83,6 +83,27 @@ final class ReviewCoverageOverlayTests: XCTestCase {
         XCTAssertFalse(view.coverageButton.isEnabled)
         XCTAssertEqual(view.coverageButton.title, "Coverage")
         XCTAssertEqual(badgedNodes(in: view), [])
+        XCTAssertFalse(view.sourceView.displayedMarks?.marks.contains { $0.kind == .untested } ?? false)
+    }
+
+    func testCoverageMarksUntestedLinesInTheGutterWhileItIsOn() throws {
+        let view = FlowDeltaReviewView(frame: CGRect(x: 0, y: 0, width: 1280, height: 820))
+        let report = try makeShippingReport()
+        view.display(report)
+        let coverage = makeCoverage(for: report)
+        view.setCoverage(coverage)
+        XCTAssertEqual(view.sourceView.displayedMarks?.side, .target)
+        XCTAssertFalse(try XCTUnwrap(view.sourceView.displayedMarks).marks.contains { $0.kind == .untested })
+
+        view.setShowsCoverage(true)
+
+        let marks = try XCTUnwrap(view.sourceView.displayedMarks)
+        let untestedLines = Set(marks.marks.filter { $0.kind == .untested }.map(\.line))
+        XCTAssertTrue(untestedLines.contains(1), "The added guard on line 2 never ran")
+        XCTAssertFalse(untestedLines.contains(2), "`var total = 0` ran and did not change")
+
+        view.setShowsCoverage(false)
+        XCTAssertFalse(try XCTUnwrap(view.sourceView.displayedMarks).marks.contains { $0.kind == .untested })
     }
 
     func testTheGraphBarFitsTheUntestedCountInANarrowPane() throws {
