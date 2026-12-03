@@ -58,6 +58,48 @@ final class MemberReferenceImplicitTests: XCTestCase {
         XCTAssertFalse(subscriptNames.contains("store"))
     }
 
+    func testAccessorParametersBindAndModifiersReadNothing() throws {
+        // `set(value)`, `willSet(next)` and `didSet(old)` name their parameter without a field, and inside a body
+        // `nonisolated(unsafe)` parses as a call.
+        let source = """
+        struct Box {
+            var store: [Int] = []
+            subscript(i: Int) -> Int {
+                get { store[i] }
+                set(value) { store[i] = value }
+            }
+            func update() {
+                var local = 0 {
+                    willSet(next) { print(next) }
+                    didSet(old) { print(old) }
+                }
+                nonisolated(unsafe) var shared = 1
+                local = shared
+            }
+        }
+
+        """
+        let sources: [MemberSource] = [("a.swift", .swift, "", source)]
+        let subscriptEntity = try entity("subscript", in: sources)
+        let update = try entity("update", in: sources)
+
+        XCTAssertTrue(MemberImplicitReads.boundNames(of: subscriptEntity, language: .swift).contains("value"))
+        XCTAssertTrue(MemberImplicitReads.boundNames(of: update, language: .swift).isSuperset(of: ["next", "old"]))
+        XCTAssertEqual(MemberImplicitReads.reads(of: subscriptEntity), ["store", "store"])
+        XCTAssertEqual(MemberImplicitReads.reads(of: update), ["print", "print"])
+
+        // So a type that adds members of those names links to neither.
+        let old = source.replacingOccurrences(
+            of: "set(value) { store[i] = value }",
+            with: "set { store[i] = newValue }"
+        )
+        .replacingOccurrences(of: "next", with: "newValue").replacingOccurrences(of: "old", with: "oldValue")
+        let members = "var value = 0\n    var next = 0\n    var old = 0\n    var store"
+        let new = source.replacingOccurrences(of: "var store", with: members)
+        let report = try analyzeMembers([("Box.swift", .swift, old, new)])
+        XCTAssertEqual(MemberReferences.references(in: report.files), [])
+    }
+
     func testOtherLanguagesBindOnlyTheirHeaderAndParameters() throws {
         let sources: [MemberSource] = [
             (

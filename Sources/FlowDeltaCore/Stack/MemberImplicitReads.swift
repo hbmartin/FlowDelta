@@ -1,8 +1,10 @@
 /// The names an entity binds, and the members a Swift method reads through implicit `self`, such as `width` in
 /// `return width * 2` inside a `Panel` method, for `MemberReferences` and call resolution.
 ///
-/// Both ignore scope: a name bound anywhere in a body is bound everywhere in it. A binding can only hide a read, so
-/// this can miss a link, such as a read of `width` before a closure that binds its own `width`, but never adds one.
+/// Both ignore scope: a name bound anywhere in a body is bound everywhere in it. So a binding hides every bare read of
+/// its name in the body, which can miss a link, such as a read of `width` outside a closure that binds its own
+/// `width`. It can also add one: an edit that removes that closure uncovers the outside read, which then starts
+/// reading `width` although the code reads it as before.
 package enum MemberImplicitReads {
     /// The names an entity binds: the identifiers of its declaration header and its parameter names, and in Swift
     /// every name its body binds:
@@ -72,11 +74,18 @@ private struct SwiftBodyScan {
         "parameter", "lambda_parameter", "capture_list_item", "function_declaration"
     ]
 
+    /// The accessors whose identifier child, without a field, names their parameter: `set(value)`, `willSet(next)`
+    /// and `didSet(old)`. Their bodies are in a `statements` child.
+    private static let accessorKinds: Set<String> = ["computed_setter", "willset_clause", "didset_clause"]
+
     /// The leaves after which an identifier names a member of something else, or a statement label.
     private static let qualifiers: Set<String> = [".", "?.", "\\", "break", "continue"]
 
     private mutating func visit(_ node: SyntaxNode, parentKind: String, inPattern: Bool) {
-        if Self.skippedKinds.contains(node.kind) {
+        // Inside a body, a modifier such as `nonisolated(unsafe)` parses as a call.
+        if Self.skippedKinds.contains(node.kind)
+            || node.kind == "call_expression" && node.children.first?.text == "nonisolated"
+        {
             previous = ""
             return
         }
@@ -111,7 +120,7 @@ private struct SwiftBodyScan {
     }
 
     private func isBinding(_ node: SyntaxNode, parentKind: String, inPattern: Bool) -> Bool {
-        if inPattern || node.fieldName == "bound_identifier" {
+        if inPattern || node.fieldName == "bound_identifier" || Self.accessorKinds.contains(parentKind) {
             return true
         }
         let isDeclaredName = node.fieldName == "name" || node.fieldName == "external_name"
