@@ -152,8 +152,17 @@ extension FlowDeltaReviewView {
         }
     }
 
+    /// Shows the source the displayed function lives in: the base, selecting the function, when it was removed, and
+    /// otherwise the target, or the base when the file is gone.
     func restoreCurrentFunctionSource() {
         guard let currentFile else { return }
+        if let change = currentFunction?.entityChange, change.new == nil, let removed = change.old,
+           let base = currentFile.comparison.old
+        {
+            sourceView.display(base, title: "Base source")
+            sourceView.highlight(removed.range)
+            return
+        }
         let snapshot = currentFile.comparison.new ?? currentFile.comparison.old
         let title = currentFile.comparison.new == nil ? "Base source" : "Target source"
         sourceView.display(snapshot, title: title)
@@ -200,14 +209,14 @@ extension FlowDeltaReviewView {
         let newDecorations = Dictionary(uniqueKeysWithValues: function.nodes.compactMap { delta in
             delta.new.map { ($0.id, FlowNodeDecoration(state: delta.state, confidence: delta.confidence)) }
         })
-        if let old = function.oldGraph {
+        if let old = function.oldGraph?.withoutUnreachedErrorExit {
             display(old, in: graphView, decorations: oldDecorations)
             groupRegions(of: old, in: graphView, states: oldDecorations.compactMapValues(\.state))
             decorateExplainActions(in: graphView)
         } else {
             displayPlaceholder("Added function", in: graphView)
         }
-        if let new = function.newGraph {
+        if let new = function.newGraph?.withoutUnreachedErrorExit {
             display(new, in: comparisonGraphView, decorations: newDecorations)
             groupRegions(of: new, in: comparisonGraphView, states: newDecorations.compactMapValues(\.state))
             decorateExplainActions(in: comparisonGraphView)

@@ -161,7 +161,7 @@ final class FlowNodeMetricsTests: XCTestCase {
         view.setPresentation(.beforeAfter)
         let function = try XCTUnwrap(view.currentFunction)
         for (graph, graphView) in [(function.oldGraph, view.graphView), (function.newGraph, view.comparisonGraphView)] {
-            for node in try XCTUnwrap(graph).nodes {
+            for node in try XCTUnwrap(graph?.withoutUnreachedErrorExit).nodes {
                 let frame = try XCTUnwrap(graphView.nodeView(withStableID: node.id.rawValue)?.frame, node.label)
                 XCTAssertEqual(frame.size, metrics.size(for: node.label), node.label)
             }
