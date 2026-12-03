@@ -6,7 +6,8 @@ import Foundation
 /// Text and Markdown start with the base and both branches, then list the findings by file and, within a file, by
 /// function. Files and functions appear in the order of their first finding, so the most severe come first, and
 /// findings outside any function come last in their file, under "outside functions". Each finding shows its kind,
-/// confidence, prompt and both branches' locations with 1-based lines. Both formats escape control characters from
+/// confidence, prompt and both branches' locations with 1-based lines. When either branch's analysis failed, a
+/// Diagnostics section lists those errors last, each naming its branch. Both formats escape control characters from
 /// the analyzed code, and Markdown writes code as code spans.
 public struct ConflictPreviewRenderer: Sendable {
     /// The most terminal columns of a label a location shows; longer labels end in "…".
@@ -32,6 +33,9 @@ public struct ConflictPreviewRenderer: Sendable {
             }
             blocks.append(lines)
         }
+        if let diagnostics = preview.diagnostics, !diagnostics.isEmpty {
+            blocks.append(["Diagnostics:"] + diagnostics.map { "  " + escaped($0.message) })
+        }
         return blocks.map { $0.joined(separator: "\n") }.joined(separator: "\n\n") + "\n"
     }
 
@@ -51,6 +55,9 @@ public struct ConflictPreviewRenderer: Sendable {
                     lines.append("  - Right: \(markdownLocation(finding.right))")
                 }
             }
+        }
+        if let diagnostics = preview.diagnostics, !diagnostics.isEmpty {
+            lines += ["", "### Diagnostics", ""] + diagnostics.map { "- " + Self.markdownEscaped($0.message) }
         }
         return lines.map(TextTable.escapingControlCharacters).joined(separator: "\n") + "\n"
     }
@@ -139,5 +146,20 @@ public struct ConflictPreviewRenderer: Sendable {
 
     private func code(_ text: String) -> String {
         FlowWalkthrough.code(text)
+    }
+
+    private static let markdownPunctuation: Set<Character> = ["\\", "`", "*", "_", "[", "]", "<", ">", "~", "|", "&"]
+
+    /// `text` on one line, with control characters and Markdown's inline punctuation escaped.
+    private static func markdownEscaped(_ text: String) -> String {
+        let line = text.split(whereSeparator: \.isNewline).joined(separator: " ")
+        var result = ""
+        for character in TextTable.escapingControlCharacters(line) {
+            if markdownPunctuation.contains(character) {
+                result.append("\\")
+            }
+            result.append(character)
+        }
+        return result
     }
 }

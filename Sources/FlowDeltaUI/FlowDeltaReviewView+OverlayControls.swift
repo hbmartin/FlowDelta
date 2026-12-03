@@ -132,7 +132,7 @@ extension FlowDeltaReviewView {
     func redrawDeltaOverlays() {
         guard presentation == .delta, currentFunction != nil else { return }
         renderCurrentMode(
-            animated: !ReviewViewComponents.prefersReducedMotion,
+            animated: !reducesMotion,
             restoring: graphView.selectedStableID
         )
     }
