@@ -2,7 +2,7 @@
 
 FlowDelta is a deterministic Swift library and CLI for explaining how a Git change alters program control and data flow. It parses Swift, TypeScript/JavaScript, Python, and Go into normalized syntax trees; matches declarations and syntax across revisions; constructs statement-level control-flow graphs; and renders matched graph deltas with native AppKit.
 
-Every language also includes intraprocedural def-use deltas, explicitly basis-labeled data-context impact, and backward slicing. Swift and TypeScript/JavaScript read definitions and uses lexically; Python and Go read them from syntax-tree binding rules. Source-derived call neighborhoods are always available and can be enriched for Swift by the separately resolved IndexStoreDB extension.
+Every language also includes intraprocedural def-use deltas, explicitly basis-labeled data-context impact, and backward slicing. Swift and TypeScript/JavaScript read definitions and uses from the identifier leaves of each statement's syntax (argument labels, member names and object keys are not uses); Python and Go read them from syntax-tree binding rules. Source-derived call neighborhoods are always available and can be enriched for Swift by the separately resolved IndexStoreDB extension.
 
 ## Install
 
@@ -150,6 +150,8 @@ By default, the table written to standard output or `-o` is colored and fitted t
 
 A summary declares `"schemaVersion": 1` and `"detail": "summary"`. It keeps each file's entity changes and, per changed function, its counts, classifications, noise level, and the id, kind, label, state, base and target ranges, noise and causality of every node that is not retained, and the control and data edges that are not retained. Under `endpoints` it lists a stub (id, kind, label and ranges) of each retained node those edges leave or enter, so no kept edge dangles. It also keeps concerns, diagnostics, the walkthrough and appendices. It leaves out retained nodes and edges, the base and target graphs, syntax trees and sources.
 
+Report and explanation JSON keep source positions as the model stores them, 0-based. A report's source locations give `line` and `utf16Column` beside `utf8Offset` and `utf16Offset`, and an explanation's `oldLine` and `newLine` are 0-based too. Everything written for people or other tools uses 1-based lines: the feature commands' text and Markdown, SARIF, `ranges`, `codeql-ranges` and `explain --at`.
+
 `analyze --report` reads a summary back for table output with `--noise show-all`, without `--walkthrough`, `--paths` or `--coverage`, and checks `--fail-on`, with the same results as the full report. Anything else, and the `paths`, `explain`, `interdiff` and `stack` commands, needs a report saved with `--json-detail full`, and says so. Libraries write a summary with `FlowDeltaReportExporter.jsonSummary(_:options:appendices:)`, decode it as `FlowDeltaJSONSummary`, and rebuild a reduced report with its `report` property. Decoding a summary as `FlowDeltaJSONDocument` throws `FlowDeltaJSONDetailError.summary`.
 
 ### Gates and exit codes
@@ -205,7 +207,7 @@ Feature commands write text, Markdown or JSON. `explain --at` takes `PATH:LINE`;
 | Format | Output |
 |---|---|
 | `sarif` | A SARIF 2.1.0 log for code scanning: at most one note per changed function (`FD1001` changed nodes, `FD1002` only affected nodes) and one `FD1003` for a tangled revision, located in the target revision with a code flow per trigger. |
-| `ranges` | The target lines the revision changed, as JSON, for tools that limit their work to a diff. `--range-scope changed` lists the lines of added and modified nodes, `impact` (the default) adds affected nodes, and `functions` lists whole changed functions. The `changed` scope lists target lines only, so removed nodes contribute no lines. |
+| `ranges` | The target lines the revision changed, as JSON, for tools that limit their work to a diff. `--range-scope changed` lists the lines of added and modified nodes, `impact` (the default) adds affected nodes, and `functions` lists whole changed functions. A changed function with no such lines lists its whole declaration. Any other changed declaration, such as a type or an extension, lists its first line and every line of its own that no nested declaration covers, even when only a member changed: blank lines and stored properties included. Changed lines outside every declaration, such as imports, come from the file's diff. Every scope lists target lines only, so removed nodes contribute no lines. A file changed with no known lines is listed whole, as `[0, 0]`. |
 | `codeql-ranges` | The same ranges as a CodeQL data extension for diff-informed queries. Paths are joined to `--ranges-root`, the repository's top level as checked out where CodeQL runs; with `--report`, `--ranges-root` is required. |
 | `pr-comment` | A GitHub pull request comment that starts with `<!-- flowdelta:pr-comment -->`, so a bot can find and update its earlier comment. It stays under GitHub's comment limit, and draws changed-scope Mermaid diagrams (`--mermaid-context`, `--mermaid-label-limit`). |
 
@@ -215,15 +217,31 @@ Feature commands write text, Markdown or JSON. `explain --at` takes `PATH:LINE`;
 
 - **JSON:** every JSON document now declares `schemaVersion` (1) at its top level, beside the report's keys in the bare shape, so a plain `RevisionFlowDeltaReport` decoder still reads it. `FlowDeltaJSONDocument` reads JSON from 0.3 and earlier, which has no `schemaVersion`, and refuses a newer version. JSON may also carry an `appendices` object, and a summary adds `"detail": "summary"` (see [JSON detail](#json-detail)).
 - **`MatchTier.signature`:** a new match tier for a declaration with the same kind, file, container and name whose parameter clause changed. Such a function is now MODIFIED with its flow delta instead of REMOVED plus ADDED. Exhaustive `switch` statements over `MatchTier` need the new case, and a 0.3 decoder cannot read reports that use it.
-- **`FlowReviewPreferenceChange`:** new cases `collapseUnchanged(Bool)` and `showCoverage(Bool)`, and `FlowNodeCommand` gains `expandRegion` and `collapseRegion`. Exhaustive `switch` statements need them.
-- **CLI:** the table hides UNCHANGED rows unless you pass `--show-unchanged`, and on a terminal it is colored and fitted to the width. `analyze` is now a subcommand, and also the default, so 0.3 command lines still work unless their first argument is a revision named like a subcommand.
+- **`FlowReviewPreferenceChange`:** new cases `collapseUnchanged(Bool)` and `showCoverage(Bool)`, and `FlowNodeCommand` gains `expandRegion` and `collapseRegion`. Exhaustive `switch` statements need them. <!-- TODO(M14): add FlowNodeCommand.explain. -->
+- **CLI:** the table hides UNCHANGED rows unless you pass `--show-unchanged`, and on a terminal it is colored and fitted to the width. `analyze` is now a subcommand, and also the default, so 0.3 command lines still work unless their first argument is a revision named like a subcommand. Usage errors exit 64.
+- **`UnifiedDiffParser`** moved from `FlowDeltaGit` to `FlowDeltaCore`.
+- **Results:** a 0.4 report of the same revisions differs from a 0.3 one, by design:
+  - changed signatures match as MODIFIED;
+  - unchanged loop and switch joins stay retained;
+  - decision, case and catch nodes compare by their header only. Swift `if`, `guard` and `while` nodes are labeled with their header text, and Go `if` and `switch` labels include their initializer;
+  - Swift, TypeScript and JavaScript def-use come from syntax;
+  - control `affected` follows control dependence;
+  - behavior-preserving rewrites are `rewrite` noise;
+  - a Go method on a receiver with several type arguments is named like `*Map[K, V].Get(...)`.
 
 ## Libraries
 
-- `FlowDeltaCore`: source, entity, syntax, CFG, delta, diagnostic, and report values.
-- `FlowDeltaAnalysis`: multi-language analysis, matched revision deltas, data causality, and source-derived call graphs.
-- `FlowDeltaGit`: pluggable revision input with the default safe Git process provider.
-- `FlowDeltaLayout`: deterministic CFG layout and staged transition values.
+- `FlowDeltaCore`: the values, and pure computations over them.
+  - **Values:** source, entity, syntax, CFG, delta, diagnostic, report and revision-spec (`RevisionSpec`) values.
+  - **Graph analysis:** `FlowGraphAnalysis`, with dominators, control dependence, loops and regions.
+  - **Review policies:** noise (`FlowNoiseFilter`), walkthroughs and triage.
+  - **Feature documents:** coverage (`FlowCoverageReport`, with lcov and Go coverprofile parsers), path deltas (`FlowPathDeltaReport`), explanations (`FlowExplainer`), stack plans (`FlowConcernEditing`, `FlowStackPlanner`), and the interdiff and conflict preview documents.
+  - **Review helpers:** region collapse (`FlowGraphCollapse`) and source gutter marks (`FlowSourceMarks`).
+- `FlowDeltaAnalysis`: multi-language analysis, matched revision deltas, control and data causality, rewrite noise, concern grouping, and source-derived call graphs.
+  - `FlowDeltaAnalyzer.analyze` runs serially. `analyzeConcurrently(_:limits:swiftExtensionScopes:maximumConcurrency:)` gives a byte-identical report by merging results in input order, and `analysisEvents(for:…)` streams each stage as it finishes.
+  - `FlowInterdiffAnalyzer` compares two iterations of a change, and `FlowConflictAnalyzer` previews a merge.
+- `FlowDeltaGit`: pluggable revision input with the default safe Git process provider. `RevisionSpecProvider` adds ranges, merge bases, the index and the working tree.
+- `FlowDeltaLayout`: deterministic layered CFG layout (waypoints for long edges, crossing reduction, nested back-edge lanes) and staged transition values.
 - `FlowDeltaUI`: AppKit graph/review/source views; no SwiftUI or WebKit.
 - `FlowDeltaExport`: table, JSON (full and summary), Mermaid, and Markdown rendering; the SARIF, affected-ranges, CodeQL extension and pull request comment exporters; and the `--fail-on` gate.
 - `Extensions/FlowDeltaIndexStore`: optional precise Swift call-edge enrichment from an existing IndexStoreDB index. It is a separate package so IndexStoreDB's revision-based dependency graph does not prevent exact semantic pins of the core package.
@@ -232,7 +250,12 @@ Feature commands write text, Markdown or JSON. `explain --at` takes `PATH:LINE`;
 
 ## Trust and limits
 
-Matching confidence is part of the model and exports. Nodes labeled `affected` carry causality links whose basis is explicitly `control`, `data`, or both. Def-use is per statement and intraprocedural: it does not follow aliasing, fields or calls, and a Python name declared `global` or `nonlocal` is not treated as local.
+Matching confidence is part of the model and exports. Nodes labeled `affected` carry causality links whose basis is explicitly `control`, `data`, or both:
+
+- **Control.** A statement is affected through control when it is control dependent on a changed condition, case or catch. Being merely reachable after one is not enough: a statement after an `if` whose condition changed is not affected, but a statement after an early return added under an unchanged `if` is. A statement whose controlling decisions differ between the revisions is affected as `controlContext`.
+- **Data.** A data link names its `symbol` and its `mechanism`: `definitionChanged`, `dependencyAdded`, `dependencyRemoved` or `dependencyChanged`.
+
+Def-use is per statement and intraprocedural: it does not follow aliasing, fields or calls, and a Python name declared `global` or `nonlocal` is not treated as local.
 
 Analysis has hard changed-file, blob, syntax-node, flow-node, and flow-edge limits. A file or function can degrade to diagnostics while the remainder of the report stays usable. Only an exceeded limit is reported as `resourceLimit`; any other failure to analyze a file is `internalInvariant`.
 
@@ -267,7 +290,12 @@ A bar over the graph pane holds the overlay controls and Fit:
 
 `state` includes `collapsesUnchanged`, `showsCoverage` and `highlightedPathID`, each nil while off, so state saved by 0.3 hosts restores with the overlays off. Restore saved overlays with the two setters.
 
-**Collapse Unchanged** folds each maximal run of unchanged control flow into a summary node such as "for … (7 nodes)". A run qualifies when it is a loop, `if`, `switch`, `do` or `try` with at least three unchanged nodes. To expand a summary, press Return on it, double-click it, choose Expand Region from its menu, or use its accessibility action. Collapse Region folds an expanded region again. Expanded regions stay open for that function until you turn Collapse Unchanged off or show another function. The selection, the walkthrough step and a highlighted path are never collapsed. Under Reduce Motion, expanding is not animated.
+**Collapse Unchanged** folds each maximal region of unchanged control flow into one summary node:
+
+- **What qualifies.** A loop, `if`, `switch`, `do` or `try` with at least three nodes. Every node must be retained and free of noise, and so must every edge between them. The entry and the exits never fold.
+- **How it reads.** The summary's label names the construct, such as "for …". It draws its node count as a caption, and VoiceOver reads it as, for example, "Collapsed: for loop, 7 unchanged nodes".
+
+To expand a summary, press Return on it, double-click it, choose Expand Region from its menu, or use its accessibility action. Collapse Region folds an expanded region again. Expanded regions stay open for that function until you turn Collapse Unchanged off or show another function. The selection, the walkthrough step and a highlighted path are never collapsed. Under Reduce Motion, expanding is not animated.
 
 To fill the **Paths** pop-up, call `setPathReport(FlowPathDeltaReport(report: FlowNoiseFilter.apply(view.noise, to: report)))`. Choosing a path highlights its nodes and edges, and clears any slice. `setHighlightedPath(_:)` restores a saved path; call it after the paths are supplied and the function is shown.
 
@@ -302,6 +330,13 @@ Accessibility identifiers:
 | `FlowDelta.Review.WalkthroughBar`, `.Walkthrough.Previous`, `.Walkthrough.Next`, `.Walkthrough.Step`, `.Walkthrough.Narration`, `.Walkthrough.Done` | Walkthrough bar and its controls |
 | `FlowDelta.Review.NodeMenu.<command>` | Node context menu items, e.g. `forwardSlice` |
 | node stable ID | Each graph node (an accessibility button) |
+
+<!--
+TODO(M14): insert M14's accessibility table here (rotors, identifiers such as FlowDelta.Review.GraphRegion.<id>
+and FlowDelta.Review.Explanation, actions and shortcuts) and its short Explain paragraph. Then update the node
+context menu list and the Tab order sentence above with the Explain command, its shortcut and the graph bar and
+header controls in the Tab loop.
+-->
 
 ## Development
 
