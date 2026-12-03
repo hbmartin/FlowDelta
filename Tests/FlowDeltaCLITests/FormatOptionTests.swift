@@ -396,10 +396,11 @@ final class FormatOptionTests: XCTestCase {
             "ranges",
             "codeql-ranges",
             "pr-comment",
-            "(default: auto)",
-            "(default: impact)",
-            "(default: full)",
-            "(default: table)"
+            // ArgumentParser 0.x prints "(default: auto)" and 1.x "(values: …; default: auto)".
+            "default: auto)",
+            "default: impact)",
+            "default: full)",
+            "default: table)"
         ] {
             XCTAssertTrue(help.contains(value), value)
         }
