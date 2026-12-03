@@ -1,9 +1,9 @@
 import FlowDeltaCore
 
 extension HeuristicConcernGrouper {
-    /// The behavioral members whose new body starts using a member that another behavioral member adds or changes,
-    /// such as a function's new `branch.flowCaseSourceHeader` and the extension that adds that property, as member
-    /// indices in user and then definer order. `MemberReferences` decides which uses link.
+    /// The behavioral members whose body starts or stops using a member that another behavioral member adds, changes
+    /// or removes, such as a function's new `branch.flowCaseSourceHeader` and the extension that adds that property,
+    /// as member indices in user and then definer order. `MemberReferences` decides which uses link.
     static func memberLinks(
         in report: RevisionFlowDeltaReport,
         members: [Member],
