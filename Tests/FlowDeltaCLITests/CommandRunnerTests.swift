@@ -21,7 +21,7 @@ final class CommandRunnerTests: XCTestCase {
         XCTAssertEqual(harness.run(["--help"]), 0)
         let help = harness.standardOutput.text
         XCTAssertTrue(help.contains("analyze"), help)
-        for name in ["interdiff", "stack", "conflicts"] {
+        for name in ["interdiff", "stack"] {
             XCTAssertFalse(help.contains(name), "\(name) should be hidden:\n\(help)")
         }
         let analyzeHelp = CommandHarness()
@@ -41,7 +41,7 @@ final class CommandRunnerTests: XCTestCase {
     }
 
     func testPendingSubcommandsAreUnavailableUsageErrors() {
-        for name in ["interdiff", "stack", "conflicts"] {
+        for name in ["interdiff", "stack"] {
             let harness = CommandHarness()
             XCTAssertEqual(harness.run([name, "main"]), 64, name)
             XCTAssertEqual(

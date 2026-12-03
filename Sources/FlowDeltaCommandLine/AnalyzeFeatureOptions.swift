@@ -25,8 +25,8 @@ struct AnalyzeFeatureOptions: ParsableArguments {
         if paths {
             appendices.append(PathDeltaAppendix(PathsCommand.paths(of: report, noise: noise)))
         }
-        if let coverage = try coverage.coverage(for: report, noise: noise, context: context) {
-            appendices.append(CoverageAppendix(coverage.report))
+        if let applied = try coverage.coverage(for: report, noise: noise, context: context) {
+            appendices.append(CoverageAppendix(applied.report))
         }
         return appendices
     }

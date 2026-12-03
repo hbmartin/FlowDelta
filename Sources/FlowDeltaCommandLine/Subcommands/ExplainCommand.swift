@@ -100,12 +100,12 @@ struct ExplainCommand: ContextualCommand {
     func explain(_ report: RevisionFlowDeltaReport, context: CommandContext) throws -> FlowExplanation {
         var options = FlowExplainOptions(noise: noise.noise)
         if paths {
-            let function = try FeatureLookup.explain(query, in: report, options: options).function.id
-            options.paths = PathsCommand.paths(of: report, noise: noise.noise, only: function)
+            let functionID = try FeatureLookup.explain(query, in: report, options: options).function.id
+            options.paths = PathsCommand.paths(of: report, noise: noise.noise, only: functionID)
         }
-        if let coverage = try coverage.coverage(for: report, noise: noise.noise, context: context) {
-            options.coverage = coverage.report
-            options.coverageData = coverage.data
+        if let applied = try coverage.coverage(for: report, noise: noise.noise, context: context) {
+            options.coverage = applied.report
+            options.coverageData = applied.data
         }
         return try FeatureLookup.explain(query, in: report, options: options)
     }

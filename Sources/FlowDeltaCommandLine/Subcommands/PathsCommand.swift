@@ -48,11 +48,11 @@ struct PathsCommand: ContextualCommand {
         let writer = try output.writer(context: context)
         let report = try source.load(context: context, writesToFile: output.output != nil)
         let only = try function.map { try FeatureLookup.functionID(named: $0, in: report, noise: noise.noise) }
-        let paths = Self.paths(of: report, noise: noise.noise, only: only, limit: limit)
+        let delta = Self.paths(of: report, noise: noise.noise, only: only, limit: limit)
         let text = switch output.resolvedFormat {
-        case .text: PathDeltaRenderer().text(paths)
-        case .markdown: PathDeltaRenderer().markdown(paths)
-        case .json: try PathDeltaRenderer().json(paths)
+        case .text: PathDeltaRenderer().text(delta)
+        case .markdown: PathDeltaRenderer().markdown(delta)
+        case .json: try PathDeltaRenderer().json(delta)
         }
         let closed = try writer.write(text)
         try report.exitIfAnalysisFailed(context: context)
