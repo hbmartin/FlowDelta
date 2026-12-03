@@ -283,11 +283,11 @@ final class MemberReferenceImplicitTests: XCTestCase {
     }
 
     func testImplicitReadsAreLinearInTheBody() throws {
-        /// One side of a 4000-line `draw` method whose every line reads `read`.
-        func side(_ read: String, revision: String) throws -> (snapshot: SourceSnapshot, draw: SourceEntity) {
-            let statements = (1 ... 4000).map { "        let v\($0) = \(read) + v\($0 - 1)\n" }.joined()
+        /// One side of a `draw` method whose `lines` lines each read `read`.
+        func side(_ read: String, lines: Int, revision: String) throws -> (SourceSnapshot, SourceEntity) {
+            let statements = (1 ... lines).map { "        let v\($0) = \(read) + v\($0 - 1)\n" }.joined()
             let text = "struct Panel {\n    var width = 1\n    func draw() -> Int {\n        let v0 = 0\n" + statements
-                + "        return v4000\n    }\n}\n"
+                + "        return v\(lines)\n    }\n}\n"
             let snapshot = SourceSnapshot(
                 path: "a.swift",
                 revision: RevisionIdentity(revision),
@@ -297,25 +297,28 @@ final class MemberReferenceImplicitTests: XCTestCase {
             let analysis = try SourceAnalyzer().parse(snapshot, limits: AnalysisLimits())
             return try (snapshot, XCTUnwrap(analysis.entities.first { $0.name == "draw" }))
         }
-        // The method starts reading `width` on every line.
-        let old = try side("1", revision: "base")
-        let new = try side("width", revision: "target")
-        let file = FileFlowDelta(
-            comparison: FileComparison(old: old.snapshot, new: new.snapshot),
-            entityChanges: [EntityChange(kind: .modified, old: old.draw, new: new.draw, confidence: nil)],
-            functionDeltas: []
-        )
-
-        let start = Date()
-        let reads = MemberImplicitReads.reads(of: new.draw)
+        /// A revision in which `draw` starts reading `width` on each of its lines.
+        func revision(lines: Int) throws -> FileFlowDelta {
+            let (oldSnapshot, old) = try side("1", lines: lines, revision: "base")
+            let (newSnapshot, new) = try side("width", lines: lines, revision: "target")
+            return FileFlowDelta(
+                comparison: FileComparison(old: oldSnapshot, new: newSnapshot),
+                entityChanges: [EntityChange(kind: .modified, old: old, new: new, confidence: nil)],
+                functionDeltas: []
+            )
+        }
+        let file = try revision(lines: 100)
         let uses = MemberRevision(files: [file]).uses
-        let elapsed = Date().timeIntervalSince(start)
-
-        XCTAssertEqual(reads, Array(repeating: "width", count: 4000))
+        XCTAssertEqual(try MemberImplicitReads.reads(of: XCTUnwrap(file.entityChanges.first?.new)).count, 100)
         XCTAssertEqual(uses.map(\.member), ["width"])
         XCTAssertEqual(uses.first?.receivers, [.type("Panel")])
-        // About 0.3 s in a debug build; counting each receiver's reads by rescanning them took about 1.7 s.
-        XCTAssertLessThan(elapsed, 1, "member reads and uses of a 4000-line body took \(elapsed) s")
+
+        let ratio = try growth(from: 1500) { lines in
+            let file = try revision(lines: lines)
+            return { _ = MemberRevision(files: [file]).uses }
+        }
+        // About 4 in a debug build; counting each receiver's reads by rescanning them made it about 15.
+        XCTAssertLessThan(ratio, 8, "member uses of a body four times as long took \(ratio) times as long")
     }
 
     // MARK: Support

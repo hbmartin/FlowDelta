@@ -35,6 +35,21 @@ extension XCTestCase {
         )
     }
 
+    /// How many times longer the work that `prepare` returns for an input of `size` takes on an input four times as
+    /// large: about 4 for linear work and 16 for quadratic work. Each size counts its fastest of three runs, so a
+    /// machine that is slow or loaded throughout slows both sizes alike; `prepare` itself is not timed.
+    func growth(from size: Int, _ prepare: (Int) throws -> () -> Void) throws -> Double {
+        func fastest(_ size: Int) throws -> Double {
+            let work = try prepare(size)
+            let clock = ContinuousClock()
+            let durations = (0 ..< 3).map { _ in clock.measure(work) }
+            let best = durations.min() ?? .zero
+            return Double(best.components.seconds) + Double(best.components.attoseconds) / 1e18
+        }
+        let small = try fastest(size)
+        return try fastest(size * 4) / max(small, 1e-6)
+    }
+
     /// The ID of the changed entity with the name whose container path, joined with dots, is `container`, such as
     /// `State` in `FeatureA`.
     func changedEntityID(_ name: String, in container: String, of report: RevisionFlowDeltaReport) throws -> StableID {
