@@ -8,24 +8,18 @@ import Foundation
 ///
 /// Edges take lanes in order of the ranks they span, shortest first, and each takes the lane nearest the nodes that
 /// no edge with an overlapping rank range holds. An inner loop's edge therefore runs nearer the nodes than the loop
-/// around it, and loops whose ranks do not overlap share a lane.
-///
-/// Where several lane edges leave one rank, or enter one, their horizontal runs sit at different depths in the
-/// gap: the edge in the inner lane runs nearest the row, so nested routes do not cross.
+/// around it, and loops whose ranks do not overlap share a lane. Edges that span as many ranks go in order of their
+/// source's x, then their target's: of two edges that leave one rank for one rank, the one whose source is nearer
+/// the lanes takes the inner lane, so the other's drop to its lane does not cross the first's run. This order is
+/// the one with the fewest crossings, since edges spanning as many ranks cross between themselves only where they
+/// share both ranks.
 struct BackEdgeLanes {
     /// Each control edge's lane, counted outward from the nodes, or -1.
     let lanes: [Int]
     let count: Int
-    /// Each lane edge's place among the lane edges leaving its source's rank, innermost lane first.
-    let exitSlots: [Int]
-    /// How many lane edges leave each rank.
-    let exitCounts: [Int]
-    /// Each lane edge's place among the lane edges entering its target's rank, innermost lane first.
-    let entrySlots: [Int]
-    /// How many lane edges enter each rank.
-    let entryCounts: [Int]
 
-    init(_ graph: LayoutGraph) {
+    /// - Parameter centers: each item's center x; only their order matters.
+    init(_ graph: LayoutGraph, centers: [CGFloat]) {
         let ranks = graph.ranks
         let laneEdges = graph.edges.indices.filter { graph.isReversed[$0] && graph.sources[$0] != graph.targets[$0] }
         func range(_ edge: Int) -> ClosedRange<Int> {
@@ -35,9 +29,11 @@ struct BackEdgeLanes {
         }
         var lanes = [Int](repeating: -1, count: graph.edges.count)
         var occupied: [[ClosedRange<Int>]] = []
-        let bySpan = laneEdges.map { (edge: $0, range: range($0)) }
-            .sorted { ($0.range.count, $0.edge) < ($1.range.count, $1.edge) }
-        for (edge, range) in bySpan {
+        let bySpan = laneEdges.map { edge in
+            (edge: edge, range: range(edge), ends: (centers[graph.sources[edge]], centers[graph.targets[edge]]))
+        }
+        .sorted { ($0.range.count, $0.ends.0, $0.ends.1, $0.edge) < ($1.range.count, $1.ends.0, $1.ends.1, $1.edge) }
+        for (edge, range, _) in bySpan {
             if let free = occupied.firstIndex(where: { lane in !lane.contains { $0.overlaps(range) } }) {
                 occupied[free].append(range)
                 lanes[edge] = free
@@ -46,25 +42,13 @@ struct BackEdgeLanes {
                 occupied.append([range])
             }
         }
-        let depth = (ranks.max() ?? 0) + 1
-        var exitSlots = [Int](repeating: -1, count: graph.edges.count)
-        var entrySlots = exitSlots
-        var exitCounts = [Int](repeating: 0, count: depth)
-        var entryCounts = exitCounts
-        for edge in laneEdges.sorted(by: { (lanes[$0], $0) < (lanes[$1], $1) }) {
-            let source = ranks[graph.sources[edge]]
-            let target = ranks[graph.targets[edge]]
-            exitSlots[edge] = exitCounts[source]
-            exitCounts[source] += 1
-            entrySlots[edge] = entryCounts[target]
-            entryCounts[target] += 1
-        }
         self.lanes = lanes
         count = occupied.count
-        self.exitSlots = exitSlots
-        self.exitCounts = exitCounts
-        self.entrySlots = entrySlots
-        self.entryCounts = entryCounts
+    }
+
+    /// The x of an edge's lane.
+    func x(of edge: Int, configuration: GraphLayoutConfiguration) -> CGFloat {
+        configuration.contentInsets + CGFloat(count - 1 - lanes[edge]) * configuration.backEdgeLaneSpacing
     }
 }
 
@@ -86,29 +70,70 @@ struct SharedExitLanes {
             arrivals[target, default: []].map { ($0, lane) }
         })
     }
+
+    /// The x of an edge's corridor, or nil when the edge has none.
+    func x(of edge: Int, rightmost: CGFloat, configuration: GraphLayoutConfiguration) -> CGFloat? {
+        byEdge[edge].map { rightmost + CGFloat($0 + 1) * max(4, configuration.backEdgeLaneSpacing) }
+    }
+}
+
+/// How far each self-loop reaches from its node: to the right, up and down. It reaches at most 12 points, half the
+/// room to the next node on its right, and half the gap above or below.
+struct SelfLoopReach {
+    /// Each node's reach to the right; 0 for a node without a self-loop.
+    let side: [CGFloat]
+    let above: [CGFloat]
+    let below: [CGFloat]
+
+    init(_ graph: LayoutGraph, layered: LayeredGraph, centers: [CGFloat], configuration: GraphLayoutConfiguration) {
+        var side = [CGFloat](repeating: 0, count: graph.nodeCount)
+        var above = side
+        var below = side
+        let lastRank = graph.ranks.max() ?? 0
+        for edge in graph.edges.indices where graph.sources[edge] == graph.targets[edge] {
+            let node = graph.sources[edge]
+            let rank = graph.ranks[node]
+            let right = centers[node] + layered.widths[node] / 2
+            let next = layered.layers[rank].dropFirst(layered.slots[node] + 1).first(where: layered.isNode)
+            let room = next.map { (centers[$0] - layered.widths[$0] / 2 - right) / 2 } ?? 12
+            let reach = max(0, min(12, room))
+            let upper = rank == 0 ? configuration.contentInsets : configuration.verticalSpacing
+            let lower = rank == lastRank ? configuration.contentInsets : configuration.verticalSpacing
+            side[node] = reach
+            above[node] = min(reach, max(0, upper) / 2)
+            below[node] = min(reach, max(0, lower) / 2)
+        }
+        self.side = side
+        self.above = above
+        self.below = below
+    }
 }
 
 /// Orthogonal routes for a placed layered graph.
 ///
-/// - A forward edge leaves the bottom center of its source, turns in the middle of each gap between ranks to reach
-///   its next waypoint (or its target), and enters its target's top center. Between gaps it runs straight down
-///   through its waypoints, which hold a slot of their own in each rank they pass, so it never crosses a node.
+/// - A forward edge leaves the bottom center of its source, turns on its run's track in each gap where its next
+///   waypoint (or its target) is not straight below, and enters its target's top center. Between gaps it runs
+///   straight down through its waypoints, which hold a slot of their own in each rank they pass, so it never crosses
+///   a node.
 /// - An edge drawn against the flow leaves its source's bottom center, runs left to its lane in the gap below the
 ///   source's rank, up the lane, and right in the gap above the target's rank to the target's top center.
+/// - An edge in a shared corridor runs right to the corridor below its source's rank, down it, and left above the
+///   terminal's rank.
+/// - A run split to break a cycle of contacts turns down a dogleg between its halves (see `ChannelTracks`).
 /// - A self-loop runs around the node's right side.
 struct EdgeRouter {
     let graph: LayoutGraph
     let layered: LayeredGraph
-    let lanes: BackEdgeLanes
-    let sharedExitLanes: SharedExitLanes
-    let configuration: GraphLayoutConfiguration
+    let channels: RouteChannels
+    /// Each control edge's lane or corridor x, or nil.
+    let sideX: [CGFloat?]
+    let selfLoops: SelfLoopReach
     /// Each item's center x, shifted into place.
     let centers: [CGFloat]
     /// Each node's frame, by position.
     let frames: [CGRect]
-    let rightmost: CGFloat
-    let rowTops: [CGFloat]
-    let rowBottoms: [CGFloat]
+    /// Where each gap's tracks start, and the distance between them.
+    let bands: [(low: CGFloat, step: CGFloat)]
 
     func route(_ edge: Int) -> [CGPoint] {
         let source = graph.sources[edge]
@@ -116,72 +141,48 @@ struct EdgeRouter {
         if source == target {
             return selfLoop(source)
         }
-        if graph.isReversed[edge] {
-            return laneRoute(edge, source: frames[source], target: frames[target])
+        let places = channels.places[edge]
+        let routeX: [CGFloat] = if let side = sideX[edge] {
+            // A lane edge into the very next rank has one run, in the gap between, and does not reach its lane.
+            places.count == 2 ? [centers[source], side, centers[target]] : [centers[source], centers[target]]
+        } else {
+            RouteChannels.columns(of: layered.chains[edge], centers: centers)
         }
-        if let lane = sharedExitLanes.byEdge[edge] {
-            return sharedExitRoute(from: source, to: target, lane: lane)
+        var points = [CGPoint(x: routeX[0], y: frames[source].maxY)]
+        for (step, place) in places.enumerated() {
+            guard let place else { continue }
+            points += turn(place, from: routeX[step], to: routeX[step + 1])
         }
-        return forwardRoute(layered.chains[edge])
-    }
-
-    private func sharedExitRoute(from source: Int, to target: Int, lane: Int) -> [CGPoint] {
-        let x = rightmost + CGFloat(lane + 1) * max(4, configuration.backEdgeLaneSpacing)
-        let exitY = rowBottoms[graph.ranks[source]] + configuration.verticalSpacing / 3
-        let entryY = rowTops[graph.ranks[target]] - configuration.verticalSpacing / 3
-        return [
-            CGPoint(x: frames[source].midX, y: frames[source].maxY),
-            CGPoint(x: frames[source].midX, y: exitY),
-            CGPoint(x: x, y: exitY),
-            CGPoint(x: x, y: entryY),
-            CGPoint(x: frames[target].midX, y: entryY),
-            CGPoint(x: frames[target].midX, y: frames[target].minY)
-        ]
-    }
-
-    private func forwardRoute(_ chain: [Int]) -> [CGPoint] {
-        guard let first = chain.first, let last = chain.last else { return [] }
-        var points = [CGPoint(x: centers[first], y: frames[first].maxY)]
-        for (above, below) in zip(chain, chain.dropFirst()) {
-            let channel = rowBottoms[layered.ranks[above]] + configuration.verticalSpacing / 2
-            points.append(CGPoint(x: centers[above], y: channel))
-            points.append(CGPoint(x: centers[below], y: channel))
-        }
-        points.append(CGPoint(x: centers[last], y: frames[last].minY))
+        points.append(CGPoint(x: routeX[routeX.count - 1], y: frames[target].minY))
         return Self.simplified(points)
     }
 
-    private func laneRoute(_ edge: Int, source: CGRect, target: CGRect) -> [CGPoint] {
-        let sourceRank = graph.ranks[graph.sources[edge]]
-        let targetRank = graph.ranks[graph.targets[edge]]
-        let laneX = configuration.contentInsets
-            + CGFloat(lanes.count - 1 - lanes.lanes[edge]) * configuration.backEdgeLaneSpacing
-        let half = configuration.verticalSpacing / 2
-        let exitStep = half / CGFloat(lanes.exitCounts[sourceRank] + 1)
-        let entryRoom = targetRank == 0 ? min(half, configuration.contentInsets) : half
-        let entryStep = entryRoom / CGFloat(lanes.entryCounts[targetRank] + 1)
-        let exitY = rowBottoms[sourceRank] + exitStep * CGFloat(lanes.exitSlots[edge] + 1)
-        let entryY = rowTops[targetRank] - entryStep * CGFloat(lanes.entrySlots[edge] + 1)
+    /// The corners where a route crosses a gap on its run, from the vertical above at `upX` to the vertical below
+    /// at `downX`, through the run's dogleg if it has one.
+    private func turn(_ place: RouteChannels.Place, from upX: CGFloat, to downX: CGFloat) -> [CGPoint] {
+        let assignment = channels.tracks[place.gap][place.run]
+        let y = trackY(place.gap, assignment.track)
+        guard let dogleg = assignment.dogleg else {
+            return [CGPoint(x: upX, y: y), CGPoint(x: downX, y: y)]
+        }
+        let lowerY = trackY(place.gap, dogleg.track)
         return [
-            CGPoint(x: source.midX, y: source.maxY),
-            CGPoint(x: source.midX, y: exitY),
-            CGPoint(x: laneX, y: exitY),
-            CGPoint(x: laneX, y: entryY),
-            CGPoint(x: target.midX, y: entryY),
-            CGPoint(x: target.midX, y: target.minY)
+            CGPoint(x: upX, y: y),
+            CGPoint(x: dogleg.x, y: y),
+            CGPoint(x: dogleg.x, y: lowerY),
+            CGPoint(x: downX, y: lowerY)
         ]
+    }
+
+    private func trackY(_ gap: Int, _ track: Int) -> CGFloat {
+        bands[gap].low + bands[gap].step * CGFloat(track + 1)
     }
 
     private func selfLoop(_ node: Int) -> [CGPoint] {
         let frame = frames[node]
-        let rank = graph.ranks[node]
-        let next = layered.layers[rank].dropFirst(layered.slots[node] + 1).first(where: layered.isNode)
-        let sideRoom = next.map { (frames[$0].minX - frame.maxX) / 2 } ?? 12
-        let reach = max(0, min(12, sideRoom))
-        let upper = rank == 0 ? configuration.contentInsets : rowTops[rank] - rowBottoms[rank - 1]
-        let lower = rank + 1 < rowTops.count ? rowTops[rank + 1] - rowBottoms[rank] : configuration.contentInsets
-        let topY = frame.minY - min(reach, max(0, upper) / 2)
-        let bottomY = frame.maxY + min(reach, max(0, lower) / 2)
+        let reach = selfLoops.side[node]
+        let topY = frame.minY - selfLoops.above[node]
+        let bottomY = frame.maxY + selfLoops.below[node]
         let laneX = frame.maxX + reach
         if topY == frame.minY || bottomY == frame.maxY {
             return [

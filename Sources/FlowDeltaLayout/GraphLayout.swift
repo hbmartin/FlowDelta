@@ -69,23 +69,29 @@ public struct GraphLayoutResult: Sendable, Hashable {
 /// 1. **Cycles.** Loop back edges come from `LoopForest`; irreducible edges and cycles among unreachable nodes are
 ///    broken too (see `LayoutGraph`). These edges are drawn against the flow, in lanes left of the nodes.
 /// 2. **Ranks.** Longest-path ranks, with unreachable nodes moved next to their successors. Each rank's row starts
-///    `verticalSpacing` below the previous row's tallest node, and nodes are centered vertically in their row.
+///    `verticalSpacing` below the previous row's tallest node, or further when the routes in the gap need more
+///    tracks than fit (see `rows`), and nodes are centered vertically in their row.
 /// 3. **Order.** A forward edge that spans several ranks gets a waypoint in each rank it passes. Layers start in
 ///    seed order (source order, then ID) and median sweeps reorder them to reduce crossings, keeping the order with
 ///    the fewest crossings seen. When that order lists anchored nodes against their anchors' left-to-right order,
 ///    the sweeps run again seeded by the anchors, and anchored nodes keep the anchors' order in every layer.
-/// 4. **Placement.** Medians of placed neighbors, then an order-preserving compaction (see `horizontalCenters`).
-///    The result is shifted so the leftmost node or waypoint starts at the content inset plus one
-///    `backEdgeLaneSpacing` per lane. With anchors, anchored nodes keep their anchored centers and the layout only
-///    shifts right, as far as it must to keep that margin. Laying a graph out again with its own centers as anchors
-///    therefore keeps every frame, and repeated anchored layouts do not drift.
-/// 5. **Routes.** Orthogonal, through the waypoints, with lanes nested by span; see `EdgeRouter`.
+/// 4. **Placement.** Medians of placed neighbors, then an order-preserving compaction, then each long edge's
+///    waypoints straightened into a column of their own (see `horizontalCenters`). The result is shifted so the
+///    leftmost node or waypoint starts at the content inset plus one `backEdgeLaneSpacing` per lane. With anchors,
+///    anchored nodes keep their anchored centers and the layout only shifts right, as far as it must to keep that
+///    margin. Laying a graph out again with its own centers as anchors therefore keeps every frame, and repeated
+///    anchored layouts do not drift.
+/// 5. **Routes.** Orthogonal, through the waypoints, with lanes nested by span (see `BackEdgeLanes`). Every turn
+///    between ranks lies on a track of its gap, ordered so that routes sharing neither a source nor a target never
+///    run along each other or turn on each other's lines (see `RouteChannels` and `EdgeRouter`).
 ///
 /// Data-dependency edges take no part in ranking or ordering; they keep the 0.3 elbow between their nodes. The
 /// output depends only on the graph's content, not on the order of its arrays.
 public struct DominatorAnchoredLayout: Sendable {
     private static let logger = Logger(subsystem: "com.hbmartin.FlowDelta", category: "Layout")
     static let crossingReductionRounds = 4
+    /// The least distance between two tracks in a gap, unless half the vertical spacing is less.
+    static let minimumTrackSpacing: CGFloat = 8
     public let configuration: GraphLayoutConfiguration
 
     public init(configuration: GraphLayoutConfiguration = .init()) {
@@ -115,10 +121,28 @@ public struct DominatorAnchoredLayout: Sendable {
         let terminalIDs: Set<StableID> = [graph.exitID, graph.errorExitID]
         let sharedExitLanes = SharedExitLanes(prepared, terminalIDs: terminalIDs)
         let layered = orderedLayers(prepared, sharedExitLanes: sharedExitLanes.byEdge)
-        let lanes = BackEdgeLanes(prepared)
-        let centers = placedCenters(prepared, layered, laneCount: lanes.count)
+        let placed = layered.horizontalCenters(
+            nodeSpacing: configuration.horizontalSpacing,
+            edgeSpacing: configuration.backEdgeLaneSpacing,
+            anchorX: prepared.anchorX
+        )
+        let lanes = BackEdgeLanes(prepared, centers: placed)
+        let centers = shifted(placed, prepared, layered, laneCount: lanes.count)
         let rightmost = zip(centers, layered.widths).map { $0 + $1 / 2 }.max() ?? configuration.contentInsets
-        let rows = rows(prepared)
+        let sideX = prepared.edges.indices.map { edge in
+            prepared.isReversed[edge] && prepared.sources[edge] != prepared.targets[edge]
+                ? lanes.x(of: edge, configuration: configuration)
+                : sharedExitLanes.x(of: edge, rightmost: rightmost, configuration: configuration)
+        }
+        let channels = RouteChannels(
+            graph: prepared,
+            layered: layered,
+            centers: centers,
+            laneX: { sideX[$0] ?? 0 },
+            corridorX: { sideX[$0] }
+        )
+        let selfLoops = SelfLoopReach(prepared, layered: layered, centers: centers, configuration: configuration)
+        let rows = rows(prepared, trackCounts: channels.trackCounts, selfLoops: selfLoops)
         let frames = prepared.nodeIDs.indices.map { node in
             let size = prepared.sizes[node]
             let rank = prepared.ranks[node]
@@ -132,14 +156,12 @@ public struct DominatorAnchoredLayout: Sendable {
         let router = EdgeRouter(
             graph: prepared,
             layered: layered,
-            lanes: lanes,
-            sharedExitLanes: sharedExitLanes,
-            configuration: configuration,
+            channels: channels,
+            sideX: sideX,
+            selfLoops: selfLoops,
             centers: centers,
             frames: frames,
-            rightmost: rightmost,
-            rowTops: rows.tops,
-            rowBottoms: rows.bottoms
+            bands: rows.bands
         )
         let result = assemble(graph, prepared, frames: frames, router: router, laneCount: lanes.count)
         Self.logger.debug(
@@ -164,33 +186,70 @@ public struct DominatorAnchoredLayout: Sendable {
 
     /// Item centers, shifted so the leftmost item starts at the inset plus the lane allowance. With anchors, the
     /// layout only shifts right.
-    private func placedCenters(_ prepared: LayoutGraph, _ layered: LayeredGraph, laneCount: Int) -> [CGFloat] {
-        let centers = layered.horizontalCenters(
-            nodeSpacing: configuration.horizontalSpacing,
-            edgeSpacing: configuration.backEdgeLaneSpacing,
-            anchorX: prepared.anchorX
-        )
+    private func shifted(
+        _ centers: [CGFloat],
+        _ prepared: LayoutGraph,
+        _ layered: LayeredGraph,
+        laneCount: Int
+    ) -> [CGFloat] {
         let margin = configuration.contentInsets + CGFloat(laneCount) * configuration.backEdgeLaneSpacing
         let leftmost = zip(centers, layered.widths).map { $0 - $1 / 2 }.min() ?? margin
         let shift = prepared.anchorX.contains { $0 != nil } ? max(0, margin - leftmost) : margin - leftmost
         return shift == 0 ? centers : centers.map { $0 + shift }
     }
 
-    /// Each rank's row: it starts `verticalSpacing` below the previous row's tallest node.
-    private func rows(_ prepared: LayoutGraph) -> (tops: [CGFloat], bottoms: [CGFloat]) {
-        var heights = [CGFloat](repeating: 0, count: (prepared.ranks.max() ?? 0) + 1)
+    /// Each rank's row, and where the tracks lie in each gap between rows.
+    ///
+    /// A row starts `verticalSpacing` below the previous row's tallest node, or further when the gap's tracks need
+    /// it: tracks are spread evenly between whatever self-loops reach into the gap, at least
+    /// `minimumTrackSpacing` apart. The first row likewise moves down when the tracks above it need more room than
+    /// the inset gives.
+    private func rows(
+        _ prepared: LayoutGraph,
+        trackCounts: [Int],
+        selfLoops: SelfLoopReach
+    ) -> (tops: [CGFloat], bottoms: [CGFloat], bands: [(low: CGFloat, step: CGFloat)]) {
+        let rankCount = (prepared.ranks.max() ?? 0) + 1
+        var heights = [CGFloat](repeating: 0, count: rankCount)
         for (node, rank) in prepared.ranks.enumerated() {
             heights[rank] = max(heights[rank], prepared.sizes[node].height)
         }
+        // How far self-loops reach into the gap below each rank (`below`) and above it (`above`).
+        var below = [CGFloat](repeating: 0, count: rankCount)
+        var above = below
+        for (node, rank) in prepared.ranks.enumerated() {
+            let slack = (heights[rank] - prepared.sizes[node].height) / 2
+            below[rank] = max(below[rank], selfLoops.below[node] - slack)
+            above[rank] = max(above[rank], selfLoops.above[node] - slack)
+        }
+        let half = configuration.verticalSpacing / 2
+        let spacing = min(Self.minimumTrackSpacing, half)
+        func room(_ gap: Int, base: CGFloat, reserved: CGFloat) -> CGFloat {
+            trackCounts[gap] == 0 ? base : max(base, reserved + CGFloat(trackCounts[gap] + 1) * spacing)
+        }
+        let topBase = min(half, configuration.contentInsets)
+        let topRoom = room(0, base: topBase, reserved: above[0])
         var tops: [CGFloat] = []
         var bottoms: [CGFloat] = []
-        var top = configuration.contentInsets
-        for height in heights {
+        var bands: [(low: CGFloat, step: CGFloat)] = []
+        var top = configuration.contentInsets + topRoom - topBase
+        bands.append(Self.band(from: top - topRoom, to: top - above[0], tracks: trackCounts[0]))
+        for rank in 0 ..< rankCount {
             tops.append(top)
-            bottoms.append(top + height)
-            top += height + configuration.verticalSpacing
+            bottoms.append(top + heights[rank])
+            let isLast = rank + 1 == rankCount
+            let reserved = below[rank] + (isLast ? 0 : above[rank + 1])
+            let gap = room(rank + 1, base: isLast ? half : configuration.verticalSpacing, reserved: reserved)
+            let bandTop = bottoms[rank] + below[rank]
+            let bandBottom = bottoms[rank] + gap - (isLast ? 0 : above[rank + 1])
+            bands.append(Self.band(from: bandTop, to: bandBottom, tracks: trackCounts[rank + 1]))
+            top = bottoms[rank] + gap
         }
-        return (tops, bottoms)
+        return (tops, bottoms, bands)
+    }
+
+    private static func band(from low: CGFloat, to high: CGFloat, tracks: Int) -> (low: CGFloat, step: CGFloat) {
+        (low, max(0, high - low) / CGFloat(tracks + 1))
     }
 
     private func assemble(

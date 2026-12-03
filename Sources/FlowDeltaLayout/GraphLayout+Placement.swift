@@ -18,8 +18,8 @@ import Foundation
 ///    the mean request of its most important members: anchored nodes, then nodes, then waypoints. Two branches that
 ///    both ask for their decision's center end up either side of it, while a waypoint gives way to a node.
 ///
-/// Nodes are `nodeSpacing` apart; a waypoint is `edgeSpacing` from its neighbors. The result is not yet shifted to
-/// the content inset.
+/// Nodes are `nodeSpacing` apart; a waypoint is `edgeSpacing` from its neighbors. Last, each long edge's waypoints
+/// are straightened into columns (see `straighten`). The result is not yet shifted to the content inset.
 extension LayeredGraph {
     static let placementPasses = 5
 
@@ -52,7 +52,66 @@ extension LayeredGraph {
                 )
             }
         }
+        straighten(&centers, spacing: (nodeSpacing, edgeSpacing))
         return centers
+    }
+
+    /// Moves each long edge's waypoints into as few columns as their layers allow.
+    ///
+    /// Compaction pushes a waypoint aside wherever a node needs its place, and the waypoints below it follow, so a
+    /// long edge could step sideways at several ranks and pass under other edges' corners. Here each run of
+    /// consecutive waypoints that fit one column, between their neighbors in every layer they pass, takes one: the
+    /// source's x if it fits (for the run that starts at the source), else the target's (for the run that ends at
+    /// it), else the median of the run's centers, clamped into the room. Edges go in order, so later edges see the
+    /// columns earlier ones took. No item changes its slot, and nodes do not move.
+    private func straighten(_ centers: inout [CGFloat], spacing: (node: CGFloat, edge: CGFloat)) {
+        for chain in chains where chain.count > 3 {
+            let waypoints = Array(chain.dropFirst().dropLast())
+            var start = 0
+            while start < waypoints.count {
+                var fit = room(of: waypoints[start], centers: centers, spacing: spacing)
+                var end = start + 1
+                while end < waypoints.count {
+                    let next = room(of: waypoints[end], centers: centers, spacing: spacing)
+                    let low = max(fit.lowerBound, next.lowerBound)
+                    let high = min(fit.upperBound, next.upperBound)
+                    guard low <= high else { break }
+                    fit = low ... high
+                    end += 1
+                }
+                let run = waypoints[start ..< end]
+                let ends = [start == 0 ? chain.first : nil, end == waypoints.count ? chain.last : nil]
+                let column = ends.compactMap { $0.map { centers[$0] } }.first { fit.contains($0) }
+                    ?? min(max(Self.median(run.map { centers[$0] }) ?? 0, fit.lowerBound), fit.upperBound)
+                for waypoint in run {
+                    centers[waypoint] = column
+                }
+                start = end
+            }
+        }
+    }
+
+    /// The centers a waypoint can take between its neighbors in its layer.
+    private func room(
+        of item: Int,
+        centers: [CGFloat],
+        spacing: (node: CGFloat, edge: CGFloat)
+    ) -> ClosedRange<CGFloat> {
+        let layer = layers[ranks[item]]
+        let slot = slots[item]
+        var low = -CGFloat.greatestFiniteMagnitude
+        var high = CGFloat.greatestFiniteMagnitude
+        if slot > 0 {
+            let left = layer[slot - 1]
+            low = centers[left] + widths[left] / 2
+                + gap(left, item, nodeSpacing: spacing.node, edgeSpacing: spacing.edge)
+        }
+        if slot + 1 < layer.count {
+            let right = layer[slot + 1]
+            high = centers[right] - widths[right] / 2
+                - gap(item, right, nodeSpacing: spacing.node, edgeSpacing: spacing.edge)
+        }
+        return low ... max(low, high)
     }
 
     private func align(

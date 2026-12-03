@@ -32,6 +32,7 @@ final class LayoutTests: XCTestCase {
 
         XCTAssertEqual(dataLayout.ranks, controlLayout.ranks)
         XCTAssertNotNil(dataLayout.edgeRoutes[dataEdge.id])
+        RouteInvariants.assertHold(graphWithData, dataLayout)
     }
 
     func testThirtyNodeLayoutIsDeterministicAndRoutesBackEdgeOutside() throws {
@@ -47,6 +48,7 @@ final class LayoutTests: XCTestCase {
         XCTAssertEqual(first.edgeRoutes.count, graph.edges.count)
         XCTAssertTrue(route.isBackEdge)
         XCTAssertGreaterThanOrEqual(route.points.count, 4)
+        RouteInvariants.assertHold(graph, first)
     }
 
     func testAnchorKeepsStableNodeAtPreferredHorizontalPosition() throws {
@@ -59,6 +61,7 @@ final class LayoutTests: XCTestCase {
         let frame = try XCTUnwrap(result.nodeFrames[anchoredID])
 
         XCTAssertEqual(frame.midX, 500, accuracy: 0.001)
+        RouteInvariants.assertHold(graph, result)
     }
 
     func testThirtyNodeLayoutMeetsSingleFrameBudgetAtP95() {
