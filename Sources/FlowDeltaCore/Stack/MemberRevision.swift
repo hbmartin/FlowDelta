@@ -14,22 +14,26 @@ enum MemberFamily: Hashable, Sendable {
 
 /// What a member read's receiver says about the type it reads.
 enum MemberReceiver: Hashable {
-    /// `self`, `this`, `Self`, `cls` or a Go method's receiver, as the reader's type, or a known or capitalized type
-    /// name.
+    /// `self`, `this`, `Self`, `cls` or a Go method's receiver, as the reader's type; a known or capitalized type name
+    /// or a Swift alias of one; or a constructor call or a call whose result type the analyzed files declare.
     case type(String)
     /// A variable, which names no type unless it is a type's name with a lowercase first letter.
     case variable(String)
     /// A Swift implicit member or key path such as `.python` or `\.depth`, whose type the context gives.
     case implicit
-    /// A call or subscript result, an imported module or package, `super`, or a well-known global such as `console`.
+    /// A subscript result or a call whose type is unknown, an imported module or package, `super`, or a well-known
+    /// global such as `console`.
     case opaque
 }
 
-/// The type names that the analyzed files declare on either side, by family, and the Swift type aliases they declare,
-/// such as `typealias Review = GraphAccessibilityReview`. A name that aliases two types is no alias.
+/// The type names that the analyzed files declare on either side, by family, the Swift type aliases they declare,
+/// such as `typealias Review = GraphAccessibilityReview`, and the result types their callables declare. A name that
+/// aliases two types is no alias.
 struct MemberTypeNames {
     private(set) var declared: [MemberFamily: Set<String>] = [:]
     private(set) var aliases: [String: String] = [:]
+    /// The result types each callable name declares, by family.
+    private var results: [MemberFamily: [String: Set<String>]] = [:]
 
     init(files: [FileFlowDelta]) {
         var ambiguous: Set<String> = []
@@ -51,12 +55,24 @@ struct MemberTypeNames {
     mutating func insert(_ type: String, family: MemberFamily) {
         declared[family, default: []].insert(type)
     }
+
+    mutating func insert(result type: String, of callable: String, family: MemberFamily) {
+        results[family, default: [:]][callable, default: []].insert(type)
+    }
+
+    /// The type that every callable of the name declares as its result, or nil when they declare none or several.
+    func result(of callable: String, family: MemberFamily) -> String? {
+        guard let types = results[family]?[callable], types.count == 1 else { return nil }
+        return types.first
+    }
 }
 
 /// A member that a changed entity adds, changes or removes.
 struct MemberDefinition {
     enum Change {
         case added, changed, removed
+        /// Only the member's value or body changed, so a new read of it builds without the change.
+        case body
     }
 
     let entity: StableID
@@ -144,6 +160,9 @@ struct MemberRevision {
             if let type = MemberDeclarations.ownType(of: entity) {
                 typeNames.insert(type, family: family)
             }
+            if let result = MemberDeclarations.resultType(of: entity, language: language) {
+                typeNames.insert(result: result, of: entity.name, family: family)
+            }
             guard let container = MemberDeclarations.container(of: entity),
                   !MemberDeclarations.isLocal(entity, in: entities)
             else { continue }
@@ -184,10 +203,8 @@ struct MemberRevision {
             changes[oldMethod] = .removed
             methods.insert(oldMethod)
         }
-        if let old, let new, let newMethod, newMethod == oldMethod,
-           !MemberDeclarations.hasSameSignature(old, as: new)
-        {
-            changes[newMethod] = .changed
+        if let old, let new, let newMethod, newMethod == oldMethod {
+            changes[newMethod] = MemberDeclarations.hasSameSignature(old, as: new) ? .body : .changed
             methods.insert(newMethod)
         }
         return changes.keys.sorted().compactMap { name in

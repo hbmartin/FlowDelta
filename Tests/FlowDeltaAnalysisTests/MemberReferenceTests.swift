@@ -254,7 +254,8 @@ final class MemberReferenceTests: XCTestCase {
         XCTAssertEqual(MemberReferences.references(in: report.files), [])
         XCTAssertTrue(report.isTangled)
 
-        // A computed property whose body alone changed builds without that change.
+        // A computed property whose body alone changed builds without that change, but a receiver named after its
+        // type makes the two one concern.
         let bodyOnly = try analyzeMembers([
             (
                 "Profile.swift", .swift,
@@ -267,7 +268,17 @@ final class MemberReferenceTests: XCTestCase {
                 "func render(syntaxNode: Item) -> Int {\n    use(syntaxNode.header)\n    return 1\n}\n"
             )
         ])
-        XCTAssertEqual(MemberReferences.references(in: bodyOnly.files), [])
+        XCTAssertEqual(
+            MemberReferences.references(in: bodyOnly.files),
+            try [MemberReference(
+                user: changedEntityID("render", in: bodyOnly),
+                definer: changedEntityID("SyntaxNode", in: bodyOnly),
+                member: "header",
+                isBodyOnly: true
+            )]
+        )
+        XCTAssertFalse(bodyOnly.isTangled)
+        XCTAssertEqual(FlowStackPlanner.plan(bodyOnly.with(concerns: nil)).edges, [])
 
         let newUse = try analyzeMembers([
             (
