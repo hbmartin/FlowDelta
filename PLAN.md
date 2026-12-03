@@ -28,7 +28,7 @@ Given a base revision and target revision, FlowDelta produces:
 | Triage/match | `FlowDeltaMatch` | entity cascade and GumTree-style syntax mapping |
 | Flow | `FlowDeltaFlow` | bounded statement-level CFG lowering with recorded synthesis roles, regions and kills; def-use from syntax |
 | Delta | `FlowDeltaAnalysis` | staged, lazy and concurrent revision orchestration, CFG/data projection, basis-labeled causality, rewrite noise, concern grouping, call graph, interdiff and conflict analysis |
-| Layout | `FlowDeltaLayout` | deterministic layered layout: dominator-anchored ranks, waypoints for long edges, crossing reduction and nested back-edge lanes |
+| Layout | `FlowDeltaLayout` | deterministic layered layout: dominator-anchored ranks, long edges straightened into few columns, crossing reduction, per-gap route tracks and nested back-edge lanes |
 | Present | `FlowDeltaUI` | AppKit, accessible layer-backed node views, Core Animation, highlighted source |
 | Enrich | `Extensions/FlowDeltaIndexStore` | Separately resolved, optional IndexStoreDB-backed Swift call resolution |
 | Interop | `FlowDeltaExport`, `flowdelta` | table/JSON (full and summary)/Mermaid/Markdown, SARIF, ranges, CodeQL extension, pull request comment, `--fail-on` gate; the CLI and its feature commands; a composite GitHub Action |
@@ -207,9 +207,13 @@ Compact JSON (about 4.6× smaller) is also deferred, because the goldens are pre
 - **Records.** `notes/018` and `notes/019` record the milestone, and README and this plan are current.
 - **Tagging.** `0.4.0` is tagged only after the root, extension and clean exact-pin consumer gates are green, and only on the maintainer's go-ahead.
 
-Status at `6318736`: the acceptance cases, determinism, performance, CLI smoke matrix, coverage dogfood and package gate pass (`notes/019`). M14 then merged (`5c8c708`); its reference snapshot was re-recorded for the zoom buttons. These remain open:
+Status at `6318736`: the acceptance cases, determinism, performance, CLI smoke matrix, coverage dogfood and package gate pass (`notes/019`). M14 then merged (`5c8c708`); its reference snapshot was re-recorded for the zoom buttons.
+
+At `bef6581`, PR #27's CI passed in full: macOS tests, both Linux jobs, determinism on each platform and across platforms, the Action built from source, and performance. G1 fixed the two defects validation found, and at `5b1cb92` determinism and the smoke matrix pass again with G1's new outputs.
+
+These remain open:
 - the final integration gate;
-- CI for Linux, determinism, the Action and the release dry run;
+- the `release.yml` dry run;
 - the diagnostic still;
 - the consumer gate;
 - the coverage ratchet.
