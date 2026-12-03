@@ -38,14 +38,51 @@ final class LayoutRoutingTests: XCTestCase {
         // takes the outer lane, so the other's drop to its lane does not cross it.
         let (graph, sizes) = LayoutFixture.shippingTarget()
         let result = DominatorAnchoredLayout().layout(graph: graph, nodeSizes: sizes)
-        func laneX(_ source: String) throws -> CGFloat {
+        let header = try XCTUnwrap(result.nodeFrames[LayoutFixture.id("forItems")]).midX
+        func lane(_ source: String) throws -> (x: CGFloat, sourceX: CGFloat) {
             let back = graph.edges.first { $0.source == LayoutFixture.id(source) && $0.kind == .loopBack }
             let edge = try XCTUnwrap(back)
-            return try XCTUnwrap(result.edgeRoutes[edge.id]?.points.map(\.x).min())
+            let points = try XCTUnwrap(result.edgeRoutes[edge.id]).points
+            let x = try XCTUnwrap(points.map(\.x).max { abs($0 - header) < abs($1 - header) })
+            return try (x, XCTUnwrap(result.nodeFrames[edge.source]).midX)
         }
+        let tax = try lane("addTax")
+        let price = try lane("addPrice")
+        let taxIsNearer = (tax.sourceX - price.sourceX) * (tax.x - header) > 0
+        let (nearer, further) = taxIsNearer ? (tax, price) : (price, tax)
 
         XCTAssertEqual(RouteInvariants.laneCrossings(graph, result), 0)
-        XCTAssertGreaterThan(try laneX("addTax"), try laneX("addPrice"), "The nearer branch takes the inner lane")
+        XCTAssertEqual((tax.x - header).sign, (price.x - header).sign, "Both lanes are on one side")
+        XCTAssertLessThan(abs(nearer.x - header), abs(further.x - header), "The nearer branch takes the inner lane")
+    }
+
+    func testLoopLanesStayClearOfTheEarlyReturnsColumn() throws {
+        // The return's column lay between the lanes and the nodes, so each lane's turns crossed it, and the lanes'
+        // turns below the loop crossed the drop from `if priority` too.
+        let (graph, sizes) = LayoutFixture.shippingTarget()
+        let result = DominatorAnchoredLayout().layout(graph: graph, nodeSizes: sizes)
+        let early = try XCTUnwrap(graph.edges.first {
+            $0.source == LayoutFixture.id("return0") && $0.target == LayoutFixture.id("exit")
+        })
+
+        XCTAssertEqual(RouteInvariants.laneCrossingsWithOtherEdges(graph, result, only: early.id), 0)
+        XCTAssertEqual(RouteInvariants.laneCrossingsWithOtherEdges(graph, result), 0)
+    }
+
+    func testCheckoutReviewGraphKeepsEveryRouteInvariantWithItsDataDependencies() {
+        // Collapsed, the data dependency from `var total` into `return total` ran down the false branch's column
+        // and hid under it.
+        let engine = DominatorAnchoredLayout()
+        let (graph, sizes) = LayoutFixture.checkout(collapsed: false)
+        let expanded = engine.layout(graph: graph, nodeSizes: sizes)
+        RouteInvariants.assertHold(graph, expanded, "expanded")
+
+        // The review lays the collapsed graph out anchored on the expanded one's centers.
+        let (summarized, summarySizes) = LayoutFixture.checkout(collapsed: true)
+        let anchors = expanded.nodeFrames.mapValues { CGPoint(x: $0.midX, y: $0.midY) }
+        let collapsed = engine.layout(graph: summarized, nodeSizes: summarySizes, anchors: anchors)
+        RouteInvariants.assertHold(summarized, collapsed, "collapsed")
+        RouteInvariants.assertHold(summarized, engine.layout(graph: summarized, nodeSizes: summarySizes), "unanchored")
     }
 
     func testRandomLayoutsKeepEveryRouteInvariant() {
@@ -60,6 +97,44 @@ final class LayoutRoutingTests: XCTestCase {
             let sizes = generator.next(below: 2) == 0 ? [:] : LayoutFixture.randomSizes(for: graph, using: &generator)
             let result = DominatorAnchoredLayout().layout(graph: graph, nodeSizes: sizes)
             RouteInvariants.assertHold(graph, result, "round \(round)")
+        }
+    }
+
+    func testRandomLayoutsWithManyDataDependenciesKeepEveryRouteInvariantAndTheirFrames() {
+        var generator = SplitMix64(seed: 0x4441_5441)
+        let engine = DominatorAnchoredLayout()
+        for round in 0 ..< 40 {
+            let count = 3 + generator.next(below: 20)
+            let control = LayoutFixture.randomReachable(
+                nodeCount: count,
+                extraEdgeCount: generator.next(below: count + 1),
+                using: &generator
+            )
+            var pairs: Set<[Int]> = []
+            var edges = control.edges
+            for _ in 0 ..< count {
+                let pair = [generator.next(below: count), generator.next(below: count)]
+                guard pairs.insert(pair).inserted else { continue }
+                let ids = pair.map { LayoutFixture.id("n\($0)") }
+                edges.append(FlowEdge(source: ids[0], target: ids[1], kind: .dataDependency))
+            }
+            let graph = ControlFlowGraph(
+                entityID: control.entityID,
+                nodes: control.nodes,
+                edges: edges,
+                entryID: control.entryID,
+                exitID: control.exitID,
+                errorExitID: control.errorExitID
+            )
+            let sizes = generator.next(below: 2) == 0 ? [:] : LayoutFixture.randomSizes(for: graph, using: &generator)
+            let result = engine.layout(graph: graph, nodeSizes: sizes)
+            RouteInvariants.assertHold(graph, result, "round \(round)")
+
+            // Data dependencies never move a node: the frames match the layout without them.
+            let bare = engine.layout(graph: control, nodeSizes: sizes)
+            for (id, frame) in bare.nodeFrames {
+                XCTAssertEqual(result.nodeFrames[id]?.minX ?? -1, frame.minX, accuracy: 0.01, "round \(round)")
+            }
         }
     }
 }

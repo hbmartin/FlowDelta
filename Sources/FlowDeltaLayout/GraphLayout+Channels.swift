@@ -15,7 +15,7 @@ struct ChannelRun {
     private(set) var up: [CGFloat] = []
     /// Where verticals leave the run for the rank below.
     private(set) var down: [CGFloat] = []
-    /// The control edges drawn along the run.
+    /// The edges drawn along the run, by their index among the routed edges.
     private(set) var edges: [Int] = []
 
     init(tier: Int, up: [CGFloat], down: [CGFloat], edges: [Int]) {
@@ -56,16 +56,19 @@ struct ChannelRun {
     }
 }
 
-/// The runs of every control-edge route in each gap between ranks, and the track each run takes.
+/// The runs of every route in each gap between ranks, and the track each run takes.
 ///
-/// A route bends only in the gaps. A forward edge has a run in each gap where its next item is not straight below,
-/// an edge drawn against the flow has one in the gap below its source and one in the gap above its target, and an
-/// edge in a shared corridor likewise. Runs share a track only when they cannot be confused: the edges leaving one
-/// node share a run, as do the edges entering one node and the edges entering one corridor, and runs far enough
-/// apart along the gap share a track. Self-loops stay beside their node and take no run.
+/// The routed edges are the control edges, then the data dependencies (see `DataDependencies`). A route bends only
+/// in the gaps. A forward edge has a run in each gap where its next item is not straight below, an edge in a lane
+/// has one in the gap below its source and one in the gap above its target, and an edge in a shared corridor
+/// likewise; a data dependency between adjacent ranks has one in the gap between. Runs share a track only when
+/// they cannot be confused: the control edges leaving one node share a run, as do those entering one node and those
+/// entering one corridor, the data dependencies likewise among themselves, and runs far enough apart along the gap
+/// share a track. Self-loops stay beside their node and take no run, nor do dependencies side by side in a rank.
 ///
 /// Within a gap the runs are ordered top to bottom (see `ChannelTracks`), so routes that do not share a source or a
-/// target never run along each other, and none turns on another's line.
+/// target never run along each other, and none turns on another's line; nor does a data dependency on a control
+/// edge's, whatever their ends.
 struct RouteChannels {
     /// A run's position: its gap, counted from the margin above the first rank, and its index in that gap.
     struct Place: Hashable {
@@ -78,7 +81,7 @@ struct RouteChannels {
 
     /// The runs in each gap. The gap below rank `r` is at `r + 1`, so `0` is the margin above the first rank.
     let runs: [[ChannelRun]]
-    /// Each control edge's runs in route order; nil where a forward edge passes a gap straight.
+    /// Each routed edge's runs in route order; nil where a route passes a gap straight.
     let places: [[Place?]]
     /// Each run's track, counted from the top of its gap, and its dogleg if it has one.
     let tracks: [[TrackAssignment]]
@@ -88,26 +91,51 @@ struct RouteChannels {
         layered: LayeredGraph,
         centers: [CGFloat],
         laneX: (Int) -> CGFloat,
-        corridorX: (Int) -> CGFloat?
+        corridorX: (Int) -> CGFloat?,
+        data: DataRoutes
     ) {
         var builder = Builder(gapCount: (graph.ranks.max() ?? 0) + 2, fanOut: Self.fanOut(layered, centers: centers))
-        var places = [[Place?]](repeating: [], count: graph.edges.count)
+        let dependencies = data.dependencies
+        var places = [[Place?]](repeating: [], count: graph.edges.count + dependencies.count)
         for edge in graph.edges.indices where graph.sources[edge] != graph.targets[edge] {
+            let source = graph.sources[edge]
+            let target = graph.targets[edge]
             if graph.isReversed[edge] {
-                places[edge] = builder.lane(edge, graph: graph, centers: centers, laneX: laneX(edge))
+                places[edge] = builder.lane(
+                    edge,
+                    ranks: (graph.ranks[source], graph.ranks[target]),
+                    ends: (centers[source], centers[target]),
+                    laneX: laneX(edge),
+                    keys: (.own(edge, 0), .own(edge, 1))
+                )
             } else if let corridor = corridorX(edge) {
                 places[edge] = builder.corridor(edge, graph: graph, centers: centers, corridorX: corridor)
             } else {
                 places[edge] = builder.forward(edge, graph: graph, layered: layered, centers: centers)
             }
         }
+        let offset = graph.edges.count
+        for dependency in dependencies.ids.indices where dependencies.shapes[dependency] != .beside {
+            let source = dependencies.sources[dependency]
+            let target = dependencies.targets[dependency]
+            places[offset + dependency] = builder.dependency(
+                offset + dependency,
+                ranks: (graph.ranks[source], graph.ranks[target]),
+                ends: (data.exitX[dependency], data.entryX[dependency]),
+                laneX: data.laneX[dependency],
+                keys: (.dataFrom(source), .dataInto(target))
+            )
+        }
         runs = builder.runs
         self.places = places
+        let sources = graph.sources + dependencies.sources
+        let targets = graph.targets + dependencies.targets
         tracks = zip(builder.runs, builder.columns).map { gap, columns in
             ChannelTracks.assign(gap, columns: columns, clearance: Self.clearance) { first, second in
                 first.contains { edge in
                     second.contains {
-                        graph.sources[$0] != graph.sources[edge] && graph.targets[$0] != graph.targets[edge]
+                        ($0 >= offset) != (edge >= offset)
+                            || (sources[$0] != sources[edge] && targets[$0] != targets[edge])
                     }
                 }
             }
@@ -149,11 +177,14 @@ struct RouteChannels {
 
 /// Collects the runs gap by gap, merging the pieces that share a run.
 private struct Builder {
-    private enum Key: Hashable {
+    enum Key: Hashable {
         case from(Int)
         case into(Int)
         case corridor(Int, entering: Bool)
         case own(Int, Int)
+        /// The data dependencies leaving a node, and those entering one.
+        case dataFrom(Int)
+        case dataInto(Int)
     }
 
     private(set) var runs: [[ChannelRun]]
@@ -169,40 +200,59 @@ private struct Builder {
         self.fanOut = fanOut
     }
 
-    /// A lane edge's run below its source and run above its target, or one run when both are the same gap.
+    /// A lane edge's run below its source and run above its target, under `keys`, or one run when both are the
+    /// same gap. `ranks` are its source's and target's, and `ends` where it leaves the one and enters the other.
     mutating func lane(
         _ edge: Int,
-        graph: LayoutGraph,
-        centers: [CGFloat],
-        laneX: CGFloat
+        ranks: (source: Int, target: Int),
+        ends: (exit: CGFloat, entry: CGFloat),
+        laneX: CGFloat,
+        keys: (exit: Key, entry: Key)
     ) -> [RouteChannels.Place?] {
-        let sourceX = centers[graph.sources[edge]]
-        let targetX = centers[graph.targets[edge]]
-        let exitRank = graph.ranks[graph.sources[edge]]
-        let entryRank = graph.ranks[graph.targets[edge]] - 1
+        let exitRank = ranks.source
+        let entryRank = ranks.target - 1
         guard exitRank != entryRank else {
-            return [place(exitRank, .own(edge, 0), tier: 1, up: [sourceX], down: [targetX], edge: edge)]
+            return [place(exitRank, keys.exit, tier: 1, up: [ends.exit], down: [ends.entry], edge: edge)]
         }
         let rising = entryRank < exitRank
         pass(laneX, between: exitRank, and: entryRank)
         return [
             place(
                 exitRank,
-                .own(edge, 0),
+                keys.exit,
                 tier: 0,
-                up: rising ? [sourceX, laneX] : [sourceX],
+                up: rising ? [ends.exit, laneX] : [ends.exit],
                 down: rising ? [] : [laneX],
                 edge: edge
             ),
             place(
                 entryRank,
-                .own(edge, 1),
+                keys.entry,
                 tier: 2,
                 up: rising ? [] : [laneX],
-                down: rising ? [laneX, targetX] : [targetX],
+                down: rising ? [laneX, ends.entry] : [ends.entry],
                 edge: edge
             )
         ]
+    }
+
+    /// A data dependency's runs: through its lane if it has one, else across the gap below its source, or straight
+    /// down when its ends line up.
+    mutating func dependency(
+        _ edge: Int,
+        ranks: (source: Int, target: Int),
+        ends: (exit: CGFloat, entry: CGFloat),
+        laneX: CGFloat?,
+        keys: (exit: Key, entry: Key)
+    ) -> [RouteChannels.Place?] {
+        if let laneX {
+            return lane(edge, ranks: ranks, ends: ends, laneX: laneX, keys: keys)
+        }
+        guard abs(ends.exit - ends.entry) >= 0.01 else {
+            columns[ranks.source + 1].append(ends.exit)
+            return [nil]
+        }
+        return [place(ranks.source, keys.exit, tier: 1, up: [ends.exit], down: [ends.entry], edge: edge)]
     }
 
     /// A corridor edge's run to its corridor and run from it; edges into one corridor share them.
