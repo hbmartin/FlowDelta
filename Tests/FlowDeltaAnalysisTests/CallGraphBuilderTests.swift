@@ -112,10 +112,13 @@ final class CallGraphBuilderTests: XCTestCase {
 
     func testSwiftLabelsMatchAParameterClause() {
         let labels = CallLabels(arguments: ["_", "at"], trailingClosures: [nil, "then"])
+        func parameters(_ labels: String...) -> [CallParameter] {
+            labels.map { CallParameter(label: $0) }
+        }
 
-        XCTAssertTrue(labels.matches(["_", "at", "body", "then"]))
-        XCTAssertFalse(labels.matches(["_", "at", "body", "else"]))
-        XCTAssertFalse(labels.matches(["_", "at", "body"]))
+        XCTAssertTrue(labels.accepts(parameters("_", "at", "body", "then")))
+        XCTAssertFalse(labels.accepts(parameters("_", "at", "body", "else")))
+        XCTAssertFalse(labels.accepts(parameters("_", "at", "body")))
         XCTAssertEqual(
             CallGraphBuilder.parameterLabels(ofQualifiedName: "Frame.outer(_ value: Int,with handler: () -> Void)"),
             ["_", "with"]

@@ -18,8 +18,8 @@ public struct CallGraphBuilder: Sendable {
 
     /// Builds the call graph of the callables among `changes`, for a caller that has no file snapshots: as
     /// `build(files:)` does for one file that holds every change and has no text. Without the files' imports, a Go
-    /// package's or Python module's function and an imported function in another file resolve to the external node,
-    /// and Swift type aliases are unknown.
+    /// package's or Python module's function and an imported function in another file or Swift module resolve to the
+    /// external node, and Swift type aliases are unknown.
     ///
     /// When the task is cancelled, stops at the next change and returns an empty graph, so a caller that can be
     /// cancelled checks for cancellation before using it.

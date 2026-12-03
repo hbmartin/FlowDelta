@@ -234,6 +234,8 @@ final class CallGraphResolutionTests: XCTestCase {
             }
             """),
             added("Tests/AppTests/EngineTests.swift", .swift, """
+            @testable import App
+
             func fixtureEngine() {}
             struct Probe {
                 func rebuildCaches() {}

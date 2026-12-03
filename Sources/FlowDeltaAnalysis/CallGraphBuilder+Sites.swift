@@ -7,7 +7,7 @@ struct CallSite: Hashable, Sendable {
         case bare
         /// A member call such as `x.N()`: the UTF-16 offset in the file of N's token, which keys
         /// `MemberReads.receiverAt`, and the receiver's text when it is a plain identifier, such as a Go package
-        /// or a Python module.
+        /// or a Python module, or in Swift a dotted type name such as `Outer.Inner`.
         case member(nameOffset: Int, operand: String?)
         /// A Swift implicit member call such as `.N()`, whose type only the context gives.
         case implicitMember
@@ -17,31 +17,14 @@ struct CallSite: Hashable, Sendable {
     let shape: Shape
     /// A Swift call's argument labels and trailing closures; nil in the other languages.
     let labels: CallLabels?
+    /// A Go call's argument count; nil in the other languages.
+    var arity: CallArity?
 
     /// Whether the call names its callee as a member of a receiver.
     var isMember: Bool {
         switch shape {
         case .member: true
         case .bare, .implicitMember: false
-        }
-    }
-}
-
-/// The labels a Swift call passes its arguments with, which tell overloads apart.
-struct CallLabels: Hashable, Sendable {
-    /// Each argument's label in parentheses, or `_` for an unlabeled argument.
-    var arguments: [String] = []
-    /// One entry per trailing closure: nil for the first, which takes no label, and then each later one's label.
-    var trailingClosures: [String?] = []
-
-    /// Whether a callable whose parameters have these labels (`_` for none) takes exactly these arguments, with
-    /// each trailing closure filling the next parameter.
-    func matches(_ parameters: [String]) -> Bool {
-        guard parameters.count == arguments.count + trailingClosures.count,
-              parameters.prefix(arguments.count).elementsEqual(arguments)
-        else { return false }
-        return trailingClosures.enumerated().allSatisfy { offset, label in
-            label.map { parameters[arguments.count + offset] == $0 } ?? true
         }
     }
 }
@@ -89,10 +72,24 @@ extension CallGraphBuilder {
         case .python:
             node.kind == "call" ? callSite(callee: node.firstChild(fieldName: "function")) : nil
         case .go:
-            node.kind == "call_expression" && !indexesValue(node)
-                ? callSite(callee: node.firstChild(fieldName: "function"))
-                : nil
+            goCallSite(of: node)
         }
+    }
+
+    /// A Go `call_expression` that calls a name or a package's or value's member, with its argument count.
+    private static func goCallSite(of node: SyntaxNode) -> CallSite? {
+        guard node.kind == "call_expression", !indexesValue(node),
+              var site = callSite(callee: node.firstChild(fieldName: "function"))
+        else { return nil }
+        let arguments = node.firstChild(fieldName: "arguments")?.children.filter { $0.isNamed && $0.kind != "comment" }
+        if let arguments {
+            site.arity = CallArity(
+                count: arguments.count,
+                spreads: arguments.last?.kind == "variadic_argument",
+                isOneCall: arguments.count == 1 && arguments.first?.kind == "call_expression"
+            )
+        }
+        return site
     }
 
     /// A TypeScript, JavaScript, Python or Go callee: an identifier, or a member access whose name is TS/JS
@@ -145,12 +142,11 @@ extension CallGraphBuilder {
             guard let name = callee.firstChild(fieldName: "suffix")?.firstChild(fieldName: "suffix"),
                   name.kind == "simple_identifier"
             else { return nil }
-            let target = callee.firstChild(fieldName: "target")
             return CallSite(
                 name: name.text,
                 shape: .member(
                     nameOffset: name.range.start.utf16Offset,
-                    operand: target?.kind == "simple_identifier" ? target?.text : nil
+                    operand: swiftOperand(callee.firstChild(fieldName: "target"))
                 ),
                 labels: labels
             )
@@ -164,11 +160,30 @@ extension CallGraphBuilder {
         }
     }
 
+    /// A Swift member call's receiver when it is a name, or a dotted type name such as `Outer.Inner`.
+    private static func swiftOperand(_ target: SyntaxNode?) -> String? {
+        guard let target else { return nil }
+        if target.kind == "simple_identifier" {
+            return target.text
+        }
+        let parts = target.text.split(separator: ".", omittingEmptySubsequences: false)
+        let isTypeName = target.kind == "navigation_expression" && parts.allSatisfy { part in
+            part.first?.isUppercase == true && part.allSatisfy { $0.isLetter || $0.isNumber || $0 == "_" }
+        }
+        return isTypeName ? target.text : nil
+    }
+
     /// The labels of a Swift call's parenthesized arguments, then its trailing closures: `{ } other: { }` passes an
-    /// unlabeled closure and one labeled `other`.
+    /// unlabeled closure and one labeled `other`. A function reference such as `callLocation(of:)`, which the
+    /// grammar reads as a call, passes its labels.
     private static func swiftLabels(of suffix: SyntaxNode, arguments: SyntaxNode?) -> CallLabels {
         var labels = CallLabels()
         for argument in arguments?.children ?? [] where argument.kind == "value_argument" {
+            let references = argument.children.filter { $0.fieldName == "reference_specifier" }
+            if !references.isEmpty {
+                labels.arguments.append(contentsOf: references.map(\.text))
+                continue
+            }
             let label = argument.firstChild(fieldName: "name").flatMap { $0.kind == "value_argument_label" ? $0 : nil }
             labels.arguments.append(label?.text ?? "_")
         }
@@ -182,33 +197,6 @@ extension CallGraphBuilder {
             }
         }
         return labels
-    }
-
-    /// The parameter labels of a Swift callable's qualified name, such as `["_", "with"]` for
-    /// `Frame.outer(_ value: Int,with handler: () -> Void)`: each parameter's first word, which is its label or
-    /// `_`. Generic parameters, which the extractor lists as `<T>`, are no parameters. Nil without a parameter clause.
-    static func parameterLabels(ofQualifiedName name: String) -> [String]? {
-        guard let open = name.firstIndex(of: "("), name.last == ")" else { return nil }
-        let clause = name[name.index(after: open) ..< name.index(before: name.endIndex)]
-        var parameters: [Substring] = []
-        var depth = 0
-        var start = clause.startIndex
-        for index in clause.indices {
-            switch clause[index] {
-            case "(", "[", "<", "{": depth += 1
-            case ")", "]", ">", "}": depth = max(depth - 1, 0)
-            case "," where depth == 0:
-                parameters.append(clause[start ..< index])
-                start = clause.index(after: index)
-            default: break
-            }
-        }
-        parameters.append(clause[start...])
-        return parameters.compactMap { parameter in
-            let trimmed = parameter.drop { $0 == " " }
-            guard !trimmed.isEmpty, !trimmed.hasPrefix("<") else { return nil }
-            return trimmed.prefix { $0 != ":" }.split(separator: " ").first.map(String.init)
-        }
     }
 
     /// Whether a Go call's bracketed arguments index a value rather than instantiate a generic function:
