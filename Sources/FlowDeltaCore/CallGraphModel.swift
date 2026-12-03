@@ -25,13 +25,38 @@ public struct CallGraphNode: Codable, Hashable, Sendable, Identifiable {
     }
 }
 
+/// How a call edge found its callee, from the strongest evidence to the weakest heuristic.
+public enum CallResolution: String, Codable, CaseIterable, Sendable {
+    /// A call to a free function by its name, or to a function that a module or package name qualifies, such as Go's
+    /// `pkg.F()`.
+    case direct
+    /// A call to a member through a receiver whose type is known, such as `self.f()`, `Frame.f()` or a variable named
+    /// after the callee's type.
+    case receiver
+    /// A call to a member through a receiver whose type is unknown, matched only because the member's name is unique
+    /// in the analyzed files and not a common one.
+    case name
+    /// A call that a compiler index store records.
+    case index
+}
+
 public struct CallGraphEdge: Codable, Hashable, Sendable, Identifiable {
     public let id: StableID
     public let caller: StableID
     public let callee: StableID
     public let state: DeltaState
+    /// How the edge found its callee, or nil in a report that predates resolutions or for an edge whose builder does
+    /// not say.
+    public let resolution: CallResolution?
 
-    public init(id: StableID? = nil, caller: StableID, callee: StableID, state: DeltaState) {
+    /// Creates an edge. Its ID depends only on the caller and the callee, never on the state or the resolution.
+    public init(
+        id: StableID? = nil,
+        caller: StableID,
+        callee: StableID,
+        state: DeltaState,
+        resolution: CallResolution? = nil
+    ) {
         self.id = id ?? StableID(
             namespace: "call-edge",
             components: [caller.rawValue, callee.rawValue]
@@ -39,6 +64,7 @@ public struct CallGraphEdge: Codable, Hashable, Sendable, Identifiable {
         self.caller = caller
         self.callee = callee
         self.state = state
+        self.resolution = resolution
     }
 }
 

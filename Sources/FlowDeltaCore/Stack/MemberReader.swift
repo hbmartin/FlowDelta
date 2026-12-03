@@ -1,31 +1,34 @@
-/// The members one side of an entity reads, for `MemberReferences`.
-struct MemberReads {
+/// The members one side of an entity reads, for `MemberReferences` and call resolution.
+package struct MemberReads: Sendable {
     /// Each member read after `.` or `?.`, with one receiver per read, in source order. In Python, TypeScript and
     /// JavaScript, a plain assignment's target is not a read.
-    let receivers: [String: [MemberReceiver]]
+    package let receivers: [String: [MemberReceiver]]
+    /// The receiver of each name after `.` or `?.`, by the UTF-16 offset in the file where the name's token starts,
+    /// such as `foo`'s in `x.foo()`. Unlike `receivers`, it includes the targets of plain assignments. A name that is
+    /// not an identifier token, such as Swift's `.init`, has none.
+    package let receiverAt: [Int: MemberReceiver]
     /// The type the entity is or is in.
-    let selfType: String?
+    package let selfType: String?
     /// The identifiers in the entity's tokens and declaration header.
-    let names: Set<String>
+    package let names: Set<String>
 }
 
 /// Reads the members that one side of a file's entities read, and what each read's receiver says about its type.
-struct MemberReader {
+package struct MemberReader: Sendable {
     private let entities: [SourceEntity]
     private let typeNames: MemberTypeNames
-    /// The modules and packages the file imports.
-    private let imports: Set<String>
+    /// The modules and packages the file imports, by the names its code uses for them.
+    package let imports: Set<String>
 
-    init(entities: [SourceEntity], snapshot: SourceSnapshot?, typeNames: MemberTypeNames) {
+    /// A reader of the entities of one side of a file, whose snapshot gives its imports.
+    package init(entities: [SourceEntity], snapshot: SourceSnapshot?, typeNames: MemberTypeNames) {
         self.entities = entities
         self.typeNames = typeNames
         imports = snapshot.map { MemberImports.names(in: $0.text, language: $0.language) } ?? []
     }
 
-    func reads(of entity: SourceEntity, language: SourceLanguage) -> MemberReads {
-        let nested = MemberDeclarations.ownType(of: entity) == nil
-            ? []
-            : MemberDeclarations.nestedRanges(in: entity, entities: entities)
+    package func reads(of entity: SourceEntity, language: SourceLanguage) -> MemberReads {
+        let nested = nestedRanges(of: entity)
         let tokens = MemberDeclarations.leaves(of: entity.body, outside: nested)
         // A Python or script assignment such as `self.x = 1` can declare its member; a Swift or Go one needs the
         // declaration, so it uses the member.
@@ -33,28 +36,54 @@ struct MemberReader {
         case .python, .script: MemberSyntax.writtenMembers(in: entity.body, language: language, outside: nested)
         case .swift, .go: Set<Int>()
         }
-        let context = Context(
+        let context = readingContext(of: entity, language: language)
+        var receivers: [String: [MemberReceiver]] = [:]
+        var receiverAt: [Int: MemberReceiver] = [:]
+        for index in tokens.indices.dropFirst() {
+            let token = tokens[index]
+            let dot = tokens[index - 1]
+            guard token.isNamed, dot.text == "." || dot.text == "?.", MemberReferences.isIdentifier(token.text)
+            else { continue }
+            let classified = receiver(ofDotAt: index - 1, in: tokens, context: context)
+            receiverAt[token.range.start.utf16Offset] = classified
+            if !writes.contains(token.range.start.utf16Offset) {
+                receivers[token.text, default: []].append(classified)
+            }
+        }
+        let names = tokens.map(\.text).filter(MemberReferences.isIdentifier) + (entity.declarationHeader ?? [])
+        return MemberReads(receivers: receivers, receiverAt: receiverAt, selfType: context.selfType, names: Set(names))
+    }
+
+    /// The tokens that an entity's reads come from: its body's leaves in source order, without comments and, for a
+    /// type, without the entities declared inside it.
+    package func tokens(of entity: SourceEntity) -> [SyntaxNode] {
+        MemberDeclarations.leaves(of: entity.body, outside: nestedRanges(of: entity))
+    }
+
+    /// What a receiver means inside one entity.
+    package struct Context: Sendable {
+        /// The entity's language family.
+        package let family: MemberFamily
+        /// The type the entity is or is in.
+        package let selfType: String?
+        /// The names that mean `selfType`: `self`, `this`, `Self`, `cls`, and a Go method's receiver.
+        package let selfNames: Set<String>
+    }
+
+    /// The context in which `receiver(at:in:context:)` classifies the entity's receivers.
+    package func readingContext(of entity: SourceEntity, language: SourceLanguage) -> Context {
+        Context(
             family: MemberFamily(language),
             selfType: MemberDeclarations.container(of: entity),
             selfNames: selfNames(of: entity, language: language)
         )
-        var receivers: [String: [MemberReceiver]] = [:]
-        for index in tokens.indices.dropFirst() {
-            let token = tokens[index]
-            let dot = tokens[index - 1]
-            guard token.isNamed, dot.text == "." || dot.text == "?.", MemberReferences.isIdentifier(token.text),
-                  !writes.contains(token.range.start.utf16Offset)
-            else { continue }
-            receivers[token.text, default: []].append(receiver(ofDotAt: index - 1, in: tokens, context: context))
-        }
-        let names = tokens.map(\.text).filter(MemberReferences.isIdentifier) + (entity.declarationHeader ?? [])
-        return MemberReads(receivers: receivers, selfType: context.selfType, names: Set(names))
     }
 
-    private struct Context {
-        let family: MemberFamily
-        let selfType: String?
-        let selfNames: Set<String>
+    /// The ranges of the entities declared inside a type, which its reads leave out; none for any other entity.
+    private func nestedRanges(of entity: SourceEntity) -> [SourceRange] {
+        MemberDeclarations.ownType(of: entity) == nil
+            ? []
+            : MemberDeclarations.nestedRanges(in: entity, entities: entities)
     }
 
     /// The names that mean the entity's own type: `self`, `this`, `Self`, `cls`, and a Go method's receiver.
@@ -69,6 +98,8 @@ struct MemberReader {
         return names
     }
 
+    /// The receiver of the member read after the dot at `dot`: a Swift implicit member or key path, or else the
+    /// expression that ends before the dot and any `?` or `!` after it.
     private func receiver(ofDotAt dot: Int, in tokens: [SyntaxNode], context: Context) -> MemberReceiver {
         var position = dot - 1
         if position >= 0, tokens[position].text == "?" || tokens[position].text == "!" {
@@ -80,10 +111,19 @@ struct MemberReader {
         {
             return .implicit
         }
-        guard position >= 0 else { return .opaque }
-        let text = tokens[position].text
+        return receiver(at: position, in: tokens, context: context)
+    }
+
+    /// What the expression that ends at the token at `tokenIndex` says about its type, as a receiver: `self` and its
+    /// kin, a type name or alias, a constructor call or a call with a declared result, a variable, or nothing
+    /// (`.opaque`) for a subscript result, a literal, `super`, an import, a well-known global, or an index outside
+    /// `tokens`. In Swift a keyword such as `case` or `return` ends no expression, so a dot after it starts an
+    /// implicit member, and the keyword gives `.implicit`.
+    package func receiver(at tokenIndex: Int, in tokens: [SyntaxNode], context: Context) -> MemberReceiver {
+        guard tokens.indices.contains(tokenIndex) else { return .opaque }
+        let text = tokens[tokenIndex].text
         if text == ")" {
-            return callResult(endingAt: position, in: tokens, family: context.family)
+            return callResult(endingAt: tokenIndex, in: tokens, family: context.family)
         }
         if context.selfNames.contains(text) {
             return context.selfType.map(MemberReceiver.type) ?? .opaque
@@ -91,7 +131,7 @@ struct MemberReader {
         // A subscript result, a literal or `super` names no type.
         guard text != "super", MemberReferences.isIdentifier(text) else { return .opaque }
         // After a keyword, such as Swift's `case .swift:`, the dot starts an implicit member.
-        guard tokens[position].isNamed else { return context.family == .swift ? .implicit : .opaque }
+        guard tokens[tokenIndex].isNamed else { return context.family == .swift ? .implicit : .opaque }
         if context.family == .swift, let type = typeNames.aliases[text] {
             return .type(type)
         }

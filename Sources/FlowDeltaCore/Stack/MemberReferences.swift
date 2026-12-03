@@ -161,14 +161,14 @@ package enum MemberReferences {
         use: MemberUse,
         revision: MemberRevision
     ) -> [MemberDefinition] {
-        guard !commonNames.contains(use.member.lowercased()),
-              let container = revision.soleContainer(of: use.member, family: use.family, isGone: use.isGone)
+        guard !MemberIndex.isCommon(use.member),
+              let container = revision.index.soleContainer(of: use.member, family: use.family, isGone: use.isGone)
         else { return [] }
         return candidates.filter { $0.container == container && ($0.change == .added || $0.change == .removed) }
     }
 
-    /// The name with its first letter lowercased, as a variable named after its type is spelled.
-    static func lowercasingFirst(_ name: String) -> String {
+    /// The name with its first letter lowercased, as a variable named after its type is spelled: `cart` for `Cart`.
+    package static func lowercasingFirst(_ name: String) -> String {
         name.prefix(1).lowercased() + name.dropFirst()
     }
 
