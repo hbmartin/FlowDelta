@@ -97,9 +97,9 @@ enum ReviewViewComponents {
     }
 }
 
-/// The delta legend, beside the function title. The title truncates last: the legend gives way before it, by
-/// dropping its names and keeping its swatches, which still draw each state's cue and name it in a tooltip. It
-/// shows the names again when the title leaves room.
+/// The delta legend, beside the function title. The title truncates first, down to its least width, keeping its
+/// whole text in its tooltip; only then does the legend give way, by dropping its names and keeping its swatches,
+/// which still draw each state's cue and name it in a tooltip. It shows the names again when there is room.
 @MainActor
 final class ReviewLegend: NSView {
     private static let spacing: CGFloat = 10
@@ -113,10 +113,12 @@ final class ReviewLegend: NSView {
         super.init(frame: .zero)
         items.forEach(addSubview)
         setAccessibilityIdentifier("FlowDelta.Review.Legend")
+        // The title's text gives way at the title's compression resistance, before the legend's names; its least
+        // width outranks both, so the names go once the title is down to it.
         let titlePriority = NSLayoutConstraint.Priority.defaultLow.rawValue
-        setContentCompressionResistancePriority(.init(titlePriority - 1), for: .horizontal)
+        setContentCompressionResistancePriority(.init(titlePriority + 1), for: .horizontal)
         let swatches = widthAnchor.constraint(greaterThanOrEqualToConstant: compactWidth)
-        swatches.priority = .init(titlePriority + 1)
+        swatches.priority = .init(titlePriority + 2)
         swatches.isActive = true
     }
 

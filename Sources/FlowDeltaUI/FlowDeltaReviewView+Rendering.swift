@@ -17,7 +17,7 @@ extension FlowDeltaReviewView {
         currentFile = row.file
         currentFunction = row.function.map { FlowNoiseFilter.apply(noisePolicy, to: $0).function }
         guard let function = currentFunction else {
-            functionLabel.stringValue = (row.change.new ?? row.change.old)?.qualifiedName ?? "Entity"
+            showFunctionTitle((row.change.new ?? row.change.old)?.qualifiedName ?? "Entity")
             displayPlaceholder("No callable flow graph")
             currentProjection = nil
             callNodesByID = [:]
@@ -26,8 +26,8 @@ extension FlowDeltaReviewView {
             return
         }
         let classifications = function.classifications.map(\.reviewLabel).joined(separator: ", ")
-        functionLabel.stringValue = function.displayName
-            + (classifications.isEmpty ? "" : " — \(classifications)")
+        showFunctionTitle(function.displayName
+            + (classifications.isEmpty ? "" : " — \(classifications)"))
         renderCurrentMode(
             animated: currentProjection != nil && !reducesMotion,
             restoring: selection
@@ -42,6 +42,13 @@ extension FlowDeltaReviewView {
                 keeping: graphView.selectedStableID.map(StableID.init(rawValue:)) ?? firstChange
             )
         }
+    }
+
+    /// Titles the detail pane. The title is cut to the room the legend leaves, so its tooltip holds all of it, as its
+    /// accessibility value does.
+    func showFunctionTitle(_ title: String) {
+        functionLabel.stringValue = title
+        functionLabel.toolTip = title.isEmpty ? nil : title
     }
 
     @objc func reviewModeChanged(_ sender: NSSegmentedControl) {
@@ -354,7 +361,7 @@ extension FlowDeltaReviewView {
         currentFunction = nil
         currentProjection = nil
         callNodesByID = [:]
-        functionLabel.stringValue = ""
+        showFunctionTitle("")
         sliceArm = nil
         displayPlaceholder("No changes in this revision")
         sourceView.display(nil, title: "Source")
