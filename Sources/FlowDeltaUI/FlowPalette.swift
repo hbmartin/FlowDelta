@@ -23,6 +23,17 @@ struct FlowPalette: Hashable, Sendable {
             self.blue = blue
         }
 
+        /// The color in sRGB, without its alpha, or nil when it has no sRGB form. A dynamic color resolves in the
+        /// current drawing appearance.
+        init?(_ color: NSColor) {
+            guard let srgb = color.usingColorSpace(.sRGB) else { return nil }
+            self.init(
+                red: Double(srgb.redComponent),
+                green: Double(srgb.greenComponent),
+                blue: Double(srgb.blueComponent)
+            )
+        }
+
         init(hex: UInt32) {
             self.init(
                 red: Double((hex >> 16) & 0xFF) / 255,
@@ -236,6 +247,45 @@ extension FlowPalette {
     /// The source pane's title area, behind its secondary-label title.
     var sourceHeader: NSColor {
         variant == .light ? NSColor(calibratedWhite: 0.97, alpha: 1) : Self.darkBase.color
+    }
+}
+
+/// The colors of a node outside a highlighted path or slice. A dimmed node is drawn in solid colors laid over the
+/// canvas rather than faded, so the edges under it stay hidden, and its text keeps 3:1 contrast on its fill.
+extension FlowPalette {
+    /// How much of a dimmed node's own color shows over the canvas.
+    static let dimmedAmount = 0.3
+    /// The least contrast dimmed text keeps on its fill: WCAG's for large text and graphics.
+    static let dimmedTextContrast = 3.0
+
+    /// `color` laid over `canvas` at `amount`, opaque.
+    static func dimmed(_ color: NSColor, over canvas: NSColor, amount: Double = dimmedAmount) -> NSColor {
+        guard let rgb = RGB(color), let base = RGB(canvas) else { return color }
+        return rgb.mixed(over: base, amount: amount).color
+    }
+
+    /// `text` laid over the first of its dimmed `fills` as far as it keeps `dimmedTextContrast` on every one, or nil
+    /// when even `text` itself does not.
+    static func dimmedText(_ text: NSColor, on fills: [NSColor]) -> NSColor? {
+        guard let rgb = RGB(text), let base = fills.first.flatMap(RGB.init) else { return nil }
+        for step in Int(dimmedAmount * 20) ... 20 {
+            let candidate = rgb.mixed(over: base, amount: Double(step) / 20).color
+            if fills.allSatisfy({ (contrast(candidate, $0) ?? 0) >= dimmedTextContrast }) {
+                return candidate
+            }
+        }
+        return nil
+    }
+
+    /// A dimmed fill and the text on it: the fill laid over `canvas` no further than leaves its text readable.
+    static func dimmed(fill: NSColor, text: NSColor, over canvas: NSColor) -> (fill: NSColor, text: NSColor) {
+        for step in Int(dimmedAmount * 20) ... 20 {
+            let dimmedFill = dimmed(fill, over: canvas, amount: Double(step) / 20)
+            if let dimmedText = dimmedText(text, on: [dimmedFill]) {
+                return (dimmedFill, dimmedText)
+            }
+        }
+        return (fill, text)
     }
 }
 

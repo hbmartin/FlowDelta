@@ -33,7 +33,7 @@ public final class FlowGraphView: NSView {
     static let removedEdgeDashPattern: [NSNumber] = [5, 3]
     /// The width of every edge but a back edge.
     static let edgeLineWidth: CGFloat = 1.5
-    /// The opacity of a node or edge outside the emphasized ones.
+    /// The opacity of an edge outside the emphasized ones. Nodes outside them are drawn dimmed but opaque.
     static let dimmedOpacity: Float = 0.20
     /// The key of the animation that moves a node through an animated display.
     static let transitionAnimationKey = "flowdelta.stagedTransition"
@@ -427,7 +427,7 @@ public final class FlowGraphView: NSView {
             nodeView.isSelected = id == selectedNode
             // The focus ring and the node's own ring would show as two rings, so the focus ring replaces it.
             nodeView.showsFocusRing = drawsFocusRing && id == selectedNode
-            nodeView.rootLayer.opacity = emphasizedNodes.map { $0.contains(id) ? 1 : Self.dimmedOpacity } ?? 1
+            nodeView.isDimmed = emphasizedNodes.map { !$0.contains(id) } ?? false
         }
         let dimmedEdgeNames = emphasizedEdges.map { emphasized in
             Set((currentGraph?.edges ?? []).filter { !emphasized.contains($0.id) }.map { Self.edgeLayerName($0.id) })

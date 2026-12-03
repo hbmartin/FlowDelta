@@ -271,11 +271,11 @@ final class ReviewRegionCollapseTests: XCTestCase {
 
         view.setSlice(.forward)
         XCTAssertEqual(view.emphasizedGraphNodeStableIDs?.contains(summary), true)
-        XCTAssertEqual(view.graphView.nodeView(withStableID: summary)?.rootLayer.opacity, 1)
+        XCTAssertEqual(view.graphView.nodeView(withStableID: summary)?.isDimmed, false)
 
         view.setSlice(.backward)
         XCTAssertEqual(view.emphasizedGraphNodeStableIDs?.contains(summary), false)
-        XCTAssertLessThan(view.graphView.nodeView(withStableID: summary)?.rootLayer.opacity ?? 1, 1)
+        XCTAssertEqual(view.graphView.nodeView(withStableID: summary)?.isDimmed, true)
     }
 
     // MARK: Helpers
