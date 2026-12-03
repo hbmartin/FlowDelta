@@ -198,9 +198,11 @@ The tests ran at load average 6 → 4. The export step that followed overlapped 
 
 The synthetic numbers check the adapters, not FlowDelta's accuracy. The real ChangeGuard, CoRe and PyRef runs need `fetch --allow-network` and run only in the weekly `benchmarks.yml` workflow. No `baseline.json` exists yet, so `compare` has nothing to gate against. A mean ARI of 0.44 on the tangles is the measured starting point for concern grouping; defect 2 shows one way it splits a single intent.
 
-## Defects and observations
+## Defects found during validation
 
-Nothing was fixed here; D6 does not edit `Sources/` or `Tests/`.
+D6 does not edit `Sources/` or `Tests/`, so both defects were reported, not fixed here. **They are being fixed in unit G1.**
+
+> **Outcome (integrator):** _to be filled in when G1 merges: the fix, its commit and the tests that pin it._
 
 1. **A stack plan can land a use before its definition.**
    - **Repro:**
@@ -211,9 +213,14 @@ Nothing was fixed here; D6 does not edit `Sources/` or `Tests/`.
    - **What happens.** Slice 1, `GenericControlFlowBuilder` with `lowerSwitch`, uses `branch.flowCaseSourceHeader`. Slice 2, `SyntaxNode`, defines it. So the bottom branch `smoke/1-genericcontrolflowbuilder-and-1-related-change` names `flowCaseSourceHeader` in `SourceControlFlowBuilder.swift`, but no file on it defines that property. The branch would not compile; I checked with `git grep`, not by building.
    - **Cause.** `FlowStackPlanner` takes required edges only from the call graph, and preferred edges only from concern `reference` links. A computed property inside an extension is not an entity of its own, and a member access is not a call, so nothing links the two slices.
    - **Possible fix (not trivial).** Add a required edge when a slice's changed statements name a member that another slice's changed container adds. Failing that, have `stack` warn when a later slice adds a name an earlier slice uses.
-2. **A one-intent commit reads as tangled.** In `c7a44c1`, the same split makes `--group-by-concern` report "Tangled revision: 2 separate behavioral concerns". SARIF emits an `FD1003` note, and `--fail-on tangled` would trip.
-   - **Repro:** `flowdelta --group-by-concern c7a44c1~1 c7a44c1`.
+2. **A one-intent commit reads as tangled.** In `c7a44c1`, the same split makes `--group-by-concern` report "Tangled revision: 2 separate behavioral concerns". SARIF emits an `FD1003` note, and `--fail-on tangled` trips.
+   - **Repro:** `flowdelta --group-by-concern c7a44c1~1 c7a44c1`, or `flowdelta --fail-on tangled c7a44c1~1 c7a44c1`, which exits 2.
    - **Cause.** Concern grouping joins on calls and bare-identifier references only, by design since 0.3. Grouping is a documented heuristic risk (`notes/014`), but in 0.4 it now also drives SARIF, the gate and stack plans.
+
+## Observations
+
+None of these is a FlowDelta defect, and none blocks the release.
+
 3. **`ranges --range-scope changed` lists a modified container's own lines even when only a member changed.** For `c7a44c1` it lists 24 ranges in `SourceControlFlowBuilder.swift`: lines 54–64 (the type's header and stored properties), the blank lines between methods, and the closing brace. Only lines 289–296 changed.
    - **This is documented** in `AffectedRanges.swift`: a non-function declaration lists the lines no nested declaration covers.
    - **Effect.** It errs toward keeping more CodeQL alerts.
@@ -231,7 +238,7 @@ Checked against `--help`, the runs above and the source:
 - **Ranges.** The `ranges` scopes now say what a modified type or extension contributes.
 - **JSON lines.** JSON line numbers are 0-based, and every other output is 1-based.
 - **Libraries.** The list names the Core models M4 added (graph analysis, coverage, paths, explanations, stack plans, interdiff, conflicts), the concurrent analysis API, and the new exporters.
-- **Placeholder.** A marked placeholder holds M14's accessibility table and Explain paragraph.
+- **M14.** A marked placeholder held M14's accessibility table and Explain paragraph. They were filled in after M14 merged (`5c8c708`), from M14's own account checked against its source, along with the node menu, the keys, the Tab order, the graph bar's zoom buttons and the new identifiers. This record did not validate M14's UI.
 
 Every other README claim matched `--help` and behavior:
 
