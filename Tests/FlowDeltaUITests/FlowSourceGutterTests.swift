@@ -264,6 +264,122 @@ final class FlowSourceGutterTests: XCTestCase {
         XCTAssertEqual(gutter.accessibilityLabel(), "Change gutter")
     }
 
+    /// Assistive apps may ask on another thread. The element then reads its label and the frame read last on the
+    /// main thread, zero before the first, rather than trapping on the gutter's main-thread layout.
+    func testALineElementCanBeReadOffTheMainThread() async throws {
+        let (pane, gutter) = try makePane(lines: 300, marks: [Mark(kind: .modified, line: 250)])
+        let element = try XCTUnwrap(gutter.lineAccessibilityElements().first as? FlowSourceGutterLineElement)
+        let request = OffMainRequest(element: element)
+        let created = await Task.detached { request.element.read() }.value
+        XCTAssertFalse(created.onMainThread)
+        XCTAssertEqual(created.label, "Line 251: modified")
+        XCTAssertEqual(created.role, .staticText)
+        XCTAssertEqual(created.parent, ObjectIdentifier(gutter))
+        XCTAssertEqual(created.frameInParent, .zero, "No frame was read on the main thread yet")
+        XCTAssertEqual(created.frame, .zero)
+
+        let before = element.read()
+        XCTAssertTrue(before.onMainThread)
+        XCTAssertEqual(before.frameInParent, try XCTUnwrap(gutter.lineRect(forLine: 250)))
+        let offBefore = await Task.detached { request.element.read() }.value
+        XCTAssertEqual(offBefore.frameInParent, before.frameInParent, "The frame read last on the main thread")
+        XCTAssertEqual(offBefore.frame, before.frame)
+
+        let range = NSRange(location: (pane.textView.string as NSString).range(of: "line 251").location, length: 0)
+        pane.textView.scrollRangeToVisible(range)
+        pane.layoutSubtreeIfNeeded()
+        let after = element.read()
+        XCTAssertNotEqual(after.frameInParent.minY, before.frameInParent.minY, accuracy: 1, "It follows the line")
+        let offAfter = await Task.detached { request.element.read() }.value
+        XCTAssertFalse(offAfter.onMainThread)
+        XCTAssertEqual(offAfter.frameInParent, after.frameInParent, "The frame read last on the main thread")
+        XCTAssertEqual(offAfter.frame, after.frame)
+        XCTAssertEqual(offAfter.label, "Line 251: modified")
+    }
+
+    /// Marks near the end of a long file leave its text to be laid out as it is shown: making the line elements
+    /// asks nothing of the layout manager.
+    func testMarkingALongFileLeavesItsTextUnlaidOut() throws {
+        let lines = 1500
+        let pane = FlowSourceView(frame: CGRect(x: 0, y: 0, width: 500, height: 300))
+        let marks = [Mark(kind: .modified, line: lines - 2), Mark(kind: .added, line: lines - 1)]
+        pane.marksProvider = { snapshot in
+            FlowSourceMarks(path: snapshot.path, side: .target, lineCount: lines, marks: marks)
+        }
+        pane.display(snapshot(lines: lines), title: "Target source")
+
+        XCTAssertEqual(pane.gutterView.lineAccessibilityElements().count, 2)
+        let layoutManager = try XCTUnwrap(pane.textView.layoutManager)
+        let length = pane.textView.string.utf16.count
+        XCTAssertLessThan(layoutManager.firstUnlaidCharacterIndex(), length / 10, "Laid out of \(length)")
+    }
+
+    /// The glyph's font follows the line's height from 7 to 10 points, so a taller line draws a larger glyph.
+    func testGlyphsDrawAtEachFontSizeTheLineHeightGives() throws {
+        let heights: [CGFloat] = [10, 11, 12, 13]
+        let marks = heights.indices.map { Mark(kind: .added, line: $0) }
+        let (pane, gutter) = try makePane(lines: heights.count, marks: marks)
+        let storage = try XCTUnwrap(pane.textView.textStorage)
+        let text = storage.string as NSString
+        var start = 0
+        for height in heights {
+            let range = text.lineRange(for: NSRange(location: start, length: 0))
+            let style = NSMutableParagraphStyle()
+            style.minimumLineHeight = height
+            style.maximumLineHeight = height
+            storage.addAttribute(.paragraphStyle, value: style, range: range)
+            start = NSMaxRange(range)
+        }
+        pane.layoutSubtreeIfNeeded()
+        for (line, height) in heights.enumerated() {
+            XCTAssertEqual(try XCTUnwrap(gutter.lineRect(forLine: line)).height, height, accuracy: 0.01)
+        }
+
+        let bitmap = try XCTUnwrap(gutter.bitmapImageRepForCachingDisplay(in: gutter.bounds))
+        gutter.cacheDisplay(in: gutter.bounds, to: bitmap)
+        let scale = CGFloat(bitmap.pixelsWide) / gutter.bounds.width
+        let background = try XCTUnwrap(NSColor.textBackgroundColor.usingColorSpace(.sRGB))
+        let inkHeights = try heights.indices.map { line in
+            let rect = try XCTUnwrap(gutter.lineRect(forLine: line))
+            let column = FlowSourceGutterView.Column.glyph
+            var rows = Set<Int>()
+            for y in Int((rect.minY * scale).rounded(.up)) ..< Int((rect.maxY * scale).rounded(.down)) {
+                for x in Int(column.minX * scale) ..< Int(column.maxX * scale) {
+                    let color = try XCTUnwrap(bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB))
+                    if abs(color.redComponent - background.redComponent) > 0.25
+                        || abs(color.greenComponent - background.greenComponent) > 0.25
+                        || abs(color.blueComponent - background.blueComponent) > 0.25
+                    {
+                        rows.insert(y)
+                    }
+                }
+            }
+            return rows.count
+        }
+        XCTAssertTrue(inkHeights.allSatisfy { $0 > 0 }, "Each line draws its glyph: \(inkHeights)")
+        XCTAssertEqual(inkHeights, inkHeights.sorted(), "A taller line never draws a smaller glyph: \(inkHeights)")
+        XCTAssertGreaterThan(try XCTUnwrap(inkHeights.last), try XCTUnwrap(inkHeights.first), "\(inkHeights)")
+    }
+
+    /// Each glyph size's font is made once, bold and monospaced, at a whole point size from 7 to 10.
+    func testGlyphFontsAreMadeOncePerSize() {
+        let sizes: [(asked: CGFloat, points: CGFloat)] = [
+            (-4, 7), (.nan, 7), (6.4, 7), (7, 7), (7.4, 7), (7.6, 8), (8, 8), (9, 9), (9.5, 10), (10, 10), (40, 10),
+            (.infinity, 10)
+        ]
+        for (asked, points) in sizes {
+            let font = FlowSourceGutterView.glyphFont(size: asked)
+            XCTAssertEqual(font.pointSize, points, "\(asked)")
+            XCTAssertTrue(font.isFixedPitch, "\(asked)")
+            XCTAssertTrue(font.fontDescriptor.symbolicTraits.contains(.bold), "\(asked)")
+            XCTAssertTrue(font === FlowSourceGutterView.glyphFont(size: points), "\(asked) reuses the \(points) font")
+        }
+        let plain = FlowSourceView.plainTextFont
+        XCTAssertEqual(plain.pointSize, 12)
+        XCTAssertTrue(plain.isFixedPitch)
+        XCTAssertTrue(plain === FlowSourceView.plainTextFont)
+    }
+
     func testEachKindHasItsOwnGlyph() {
         let glyphs = Mark.Kind.allCases.map(FlowSourceGutterView.glyph(for:))
         XCTAssertEqual(Set(glyphs).count, Mark.Kind.allCases.count)
@@ -351,5 +467,34 @@ final class FlowSourceGutterTests: XCTestCase {
         XCTAssertEqual(actual.redComponent, expected.redComponent, accuracy: 0.03, line: line)
         XCTAssertEqual(actual.greenComponent, expected.greenComponent, accuracy: 0.03, line: line)
         XCTAssertEqual(actual.blueComponent, expected.blueComponent, accuracy: 0.03, line: line)
+    }
+}
+
+/// Hands a line element to another thread, as an assistive app's request can.
+private struct OffMainRequest: @unchecked Sendable {
+    let element: FlowSourceGutterLineElement
+}
+
+/// What an assistive app reads of a line element, and whether it read on the main thread.
+private struct ElementReading: Sendable {
+    let onMainThread: Bool
+    let label: String?
+    let role: NSAccessibility.Role?
+    let parent: ObjectIdentifier?
+    let frameInParent: NSRect
+    let frame: NSRect
+}
+
+private extension FlowSourceGutterLineElement {
+    /// Reads the element as an assistive app does, on the calling thread.
+    func read() -> ElementReading {
+        ElementReading(
+            onMainThread: Thread.isMainThread,
+            label: accessibilityLabel(),
+            role: accessibilityRole(),
+            parent: (accessibilityParent() as AnyObject?).map(ObjectIdentifier.init),
+            frameInParent: accessibilityFrameInParentSpace(),
+            frame: accessibilityFrame()
+        )
     }
 }
