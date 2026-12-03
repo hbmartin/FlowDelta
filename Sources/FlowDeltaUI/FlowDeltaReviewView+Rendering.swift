@@ -71,6 +71,7 @@ extension FlowDeltaReviewView {
     }
 
     func updateSliceFocus() {
+        syncPathOverlay()
         sliceButton.isEnabled = sliceControlsAvailable
         sliceDirectionControl.isEnabled = sliceControlsAvailable
         sliceButton.state = sliceControlsAvailable && armedSliceDirection != nil ? .on : .off
@@ -79,7 +80,9 @@ extension FlowDeltaReviewView {
             sliceDirectionControl.selectedSegment = armedSliceDirection.segmentIndex
         }
         guard let id = sliceOrigin, let currentProjection, let armedSliceDirection else {
-            graphView.emphasizeNodes(withStableIDs: currentWalkthroughEmphasis)
+            graphView.emphasizeNodes(
+                withStableIDs: currentWalkthroughEmphasis ?? highlightedPathNodeIDs().map { Set($0.map(\.rawValue)) }
+            )
             comparisonGraphView.emphasizeNodes(withStableIDs: nil)
             return
         }
