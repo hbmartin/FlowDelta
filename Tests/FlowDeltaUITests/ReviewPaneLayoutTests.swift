@@ -94,8 +94,11 @@ final class ReviewPaneLayoutTests: XCTestCase {
             view.layoutSubtreeIfNeeded()
             let bar = try XCTUnwrap(view.fitButton.superview?.superview)
 
-            for chrome in [view.detailHeader, bar] {
-                let drawn = try XCTUnwrap(centerColor(of: chrome))
+            // The bar's controls fill its middle, so it is sampled between its leading and trailing controls.
+            let gap = (view.coverageButton.frame.maxX + view.zoomOutButton.frame.minX) / 2
+            let barGap = view.coverageButton.superview.map { bar.convert(NSPoint(x: gap, y: 0), from: $0).x }
+            for (chrome, x) in [(view.detailHeader, nil), (bar, barGap)] {
+                let drawn = try XCTUnwrap(centerColor(of: chrome, atX: x))
                 let expected = try XCTUnwrap(Self.windowBackground(in: name))
                 XCTAssertEqual(drawn.redComponent, expected.redComponent, accuracy: 0.02, "\(name.rawValue)")
                 XCTAssertEqual(drawn.greenComponent, expected.greenComponent, accuracy: 0.02, "\(name.rawValue)")
@@ -104,8 +107,9 @@ final class ReviewPaneLayoutTests: XCTestCase {
         }
     }
 
-    private func centerColor(of view: NSView) -> NSColor? {
-        let area = CGRect(x: view.bounds.midX - 2, y: view.bounds.midY - 2, width: 4, height: 4)
+    /// The color drawn at the view's middle, or at `x` halfway down it.
+    private func centerColor(of view: NSView, atX x: CGFloat? = nil) -> NSColor? {
+        let area = CGRect(x: (x ?? view.bounds.midX) - 2, y: view.bounds.midY - 2, width: 4, height: 4)
         guard let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return nil }
         view.cacheDisplay(in: view.bounds, to: bitmap)
         let scale = CGFloat(bitmap.pixelsWide) / view.bounds.width

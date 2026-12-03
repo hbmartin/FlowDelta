@@ -44,10 +44,10 @@ extension FlowDeltaReviewView {
         pathsPopUp.autoenablesItems = false
         pathsPopUp.target = self
         pathsPopUp.action = #selector(pathsPopUpChanged(_:))
-        configureOverlayControlWidths()
         sourceView.marksProvider = { [weak self] snapshot in self?.sourceMarks(for: snapshot) }
         reloadPathsMenu()
         updateOverlayControls()
+        configureOverlayControlWidths()
         return [collapseUnchangedButton, pathsPopUp, coverageButton]
     }
 
@@ -57,8 +57,8 @@ extension FlowDeltaReviewView {
 
     /// The overlay controls change their titles without moving the panes. The Paths pop-up keeps one width and cuts
     /// its title in the middle. While the graph pane is too narrow for the bar, the pop-up and then the Coverage
-    /// toggle give up width, below the panes' holding priorities, so the dividers stay; only at their least width
-    /// do they move a divider.
+    /// toggle give up width, below the panes' holding priorities, so the dividers stay. They keep the width of their
+    /// titles without a path or coverage, "Paths" and "Coverage", and only then move a divider.
     private func configureOverlayControlWidths() {
         let holding = PaneWidthPriority.yielding.rawValue
         (pathsPopUp.cell as? NSPopUpButtonCell)?.lineBreakMode = .byTruncatingMiddle
@@ -66,8 +66,10 @@ extension FlowDeltaReviewView {
         let width = pathsPopUp.widthAnchor.constraint(equalToConstant: Self.pathsPopUpWidth)
         width.priority = NSLayoutConstraint.Priority(holding - 4)
         let least = [
-            pathsPopUp.widthAnchor.constraint(greaterThanOrEqualToConstant: 70),
-            coverageButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 80)
+            pathsPopUp.widthAnchor.constraint(greaterThanOrEqualToConstant: pathsPopUp.intrinsicContentSize.width),
+            coverageButton.widthAnchor.constraint(
+                greaterThanOrEqualToConstant: coverageButton.intrinsicContentSize.width
+            )
         ]
         least.forEach { $0.priority = .defaultHigh }
         NSLayoutConstraint.activate(least + [
