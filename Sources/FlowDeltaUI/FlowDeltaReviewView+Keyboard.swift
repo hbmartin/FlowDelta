@@ -62,6 +62,8 @@ extension FlowDeltaReviewView {
             (walkthroughBar.messageLabel, "FlowDelta.Review.Walkthrough.Narration"),
             (walkthroughDoneButton, "FlowDelta.Review.Walkthrough.Done"),
             (fitButton, "FlowDelta.Review.Fit"),
+            (zoomOutButton, "FlowDelta.Review.ZoomOut"),
+            (zoomInButton, "FlowDelta.Review.ZoomIn"),
             (collapseUnchangedButton, "FlowDelta.Review.CollapseUnchanged"),
             (pathsPopUp, "FlowDelta.Review.Paths"),
             (coverageButton, "FlowDelta.Review.Coverage")
@@ -79,19 +81,19 @@ extension FlowDeltaReviewView {
         configureSummaryExpansion()
     }
 
-    /// Tab moves through the triage list, enabled graph controls, visible graphs, and the source.
+    /// Tab moves through the review in visual order: the header controls, the tangled and walkthrough bars, the
+    /// triage list, the detail header, the graph bar, the graphs on screen and the source. AppKit skips hidden and
+    /// disabled controls, and buttons unless Full Keyboard Access is on, so every control stays in the loop.
     func configureKeyViewLoop() {
-        noisePopUp.nextKeyView = groupCheckbox
-        groupCheckbox.nextKeyView = walkthroughButton
-        walkthroughButton.nextKeyView = tableView
-        let controls: [NSControl] = [collapseUnchangedButton, pathsPopUp, coverageButton, fitButton]
-        for control in controls {
-            control.nextKeyView = nil
-        }
-        var graphViews: [NSView] = [tableView]
-        graphViews.append(contentsOf: controls.filter { $0.isEnabled && !$0.isHidden })
-        graphViews.append(graphView)
-        for (view, next) in zip(graphViews, graphViews.dropFirst()) {
+        let views: [NSView] = [
+            hiddenNoiseButton, noisePopUp, groupCheckbox, walkthroughButton,
+            tangledGroupButton, walkthroughPreviousButton, walkthroughNextButton, walkthroughDoneButton,
+            tableView,
+            modeControl, sliceButton, sliceDirectionControl,
+            collapseUnchangedButton, pathsPopUp, coverageButton, zoomOutButton, zoomInButton, fitButton,
+            graphView
+        ]
+        for (view, next) in zip(views, views.dropFirst()) {
             view.nextKeyView = next
         }
         graphView.nextKeyView = comparisonGraphIsVisible ? comparisonGraphView : sourceView.textView

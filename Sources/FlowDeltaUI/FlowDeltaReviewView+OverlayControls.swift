@@ -14,7 +14,7 @@ extension FlowDeltaReviewView {
         stack.detachesHiddenViews = true
         stack.translatesAutoresizingMaskIntoConstraints = false
         stack.setViews(configureOverlayControls(), in: .leading)
-        stack.setViews([configureFitButton()], in: .trailing)
+        stack.setViews(configureZoomButtons() + [configureFitButton()], in: .trailing)
         bar.addSubview(stack)
         NSLayoutConstraint.activate([
             bar.heightAnchor.constraint(equalToConstant: 28),

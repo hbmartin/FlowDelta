@@ -46,6 +46,9 @@ public final class FlowDeltaReviewView: NSView, NSTableViewDataSource, NSTableVi
     let walkthroughStepLabel = NSTextField(labelWithString: "")
     let walkthroughDoneButton = NSButton(title: "Done", target: nil, action: nil)
     let fitButton = NSButton(title: "Fit", target: nil, action: nil)
+    /// Zoom the graphs out or in one step, as ⌘− and ⌘+ do.
+    let zoomOutButton = NSButton(title: "", target: nil, action: nil)
+    let zoomInButton = NSButton(title: "", target: nil, action: nil)
     let collapseUnchangedButton = NSButton(checkboxWithTitle: "Collapse Unchanged", target: nil, action: nil)
     /// Picks the execution path to highlight. The paths overlay fills it in `reloadPathsMenu()`.
     let pathsPopUp = NSPopUpButton(frame: .zero, pullsDown: false)

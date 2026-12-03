@@ -342,7 +342,7 @@ final class FlowDeltaReviewM3Tests: XCTestCase {
         XCTAssertEqual(popUp.nextKeyView?.nextKeyView?.accessibilityIdentifier(), "FlowDelta.Review.Walkthrough")
         XCTAssertEqual(
             popUp.nextKeyView?.nextKeyView?.nextKeyView?.accessibilityIdentifier(),
-            "FlowDelta.Review.Triage"
+            "FlowDelta.Review.TangledBanner.Group"
         )
     }
 
