@@ -1,0 +1,74 @@
+name: Swift Package Bumps
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: spm-version-bumps
+  cancel-in-progress: false
+
+jobs:
+  bump:
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: macos-15
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ format('refs/heads/{0}', github.event.repository.default_branch) }}
+          persist-credentials: false
+      - name: Select Xcode 26
+        run: sudo xcode-select -s /Applications/Xcode_26.0.app
+      - uses: hbmartin/github-action-spm_version_updates@v3
+        id: spm
+        with:
+          package-manifest-paths: |
+            Package.swift
+            Extensions/FlowDeltaIndexStore/Package.swift
+            Benchmarks/FlowDeltaBench/Package.swift
+          apply-updates: true
+          check-when-exact: true
+          allow-hosts: github.com
+          comment: false
+
+      - name: Refresh Swift package lockfiles
+        shell: bash
+        env:
+          UPDATES_JSON: ${{ steps.spm.outputs.updates-json }}
+          APPLIED_UPDATES_JSON: ${{ steps.spm.outputs.applied-updates-json }}
+        run: |
+          set -euo pipefail
+          jq -j --argjson applied "$APPLIED_UPDATES_JSON" '
+            ([.[] | select((.type == "version" or .type == "branch") and .suggested_requirement == null)]
+              + [$applied[] | select(.type == "version" and .requirement_kind == "exactVersion")])
+            | map(select((.source // "") != "" and (.package_identity // "") != ""))
+            | unique_by([.source, .package_identity])
+            | .[] | .source, "\u0000", .package_identity, "\u0000"
+          ' <<< "$UPDATES_JSON" |
+            while IFS= read -r -d '' source && IFS= read -r -d '' identity; do
+              swift package --package-path="$(dirname -- "$source")" update -- "$identity"
+            done
+
+          # Both nested packages resolve the local root package in their own lockfiles.
+          if ! git diff --quiet HEAD -- Package.swift; then
+            swift package --package-path=Extensions/FlowDeltaIndexStore resolve
+            swift package --package-path=Benchmarks/FlowDeltaBench resolve
+          fi
+
+      - uses: peter-evans/create-pull-request@v7
+        with:
+          base: ${{ github.event.repository.default_branch }}
+          branch: spm-version-bumps
+          title: Bump Swift package dependencies
+          commit-message: Bump Swift package dependencies
+          add-paths: |
+            Package.swift
+            Package.resolved
+            Extensions/FlowDeltaIndexStore/Package.swift
+            Extensions/FlowDeltaIndexStore/Package.resolved
+            Benchmarks/FlowDeltaBench/Package.swift
+            Benchmarks/FlowDeltaBench/Package.resolved
