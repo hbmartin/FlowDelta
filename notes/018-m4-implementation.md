@@ -1,6 +1,6 @@
 # M4 implementation record
 
-Date: 2026-12-02
+Date: 2026-12-02, with M14 added on 2026-12-03
 
 M4 ships as `0.4.0`. It was built against the design in `notes/017-m4-design.md`, on the integration branch `claude/m4` (merged to `main` as PRs #23 and #24) and then on `claude/m4-next`. Milestone validation follows in `notes/019-m4-validation.md`.
 
@@ -10,7 +10,7 @@ M4 ships as `0.4.0`. It was built against the design in `notes/017-m4-design.md`
 - **Pull requests.**
   - PR #23 (waves 1a–4) and PR #24 merged `claude/m4` into `main` (`836b0e3`). CI passed there on macOS (Xcode 26.0, Swift 6.2) and on both Linux jobs.
   - PR #25, from a separate Codex session, fixed review findings on PR #23 and merged into `claude/m4` before PR #24.
-  - Wave 5 and the wave 6 documentation were then merged on `claude/m4-next`, which is at `6318736` for this record.
+  - Wave 5 was then merged on `claude/m4-next`, at `6318736`; the size and test counts below are measured there. Wave 6 then merged M14 (`5c8c708`) and this record (`38d8199`).
 - **Size.** From `0.3.6` (`4c18584`) to `6318736` there are 265 non-merge commits. They change 579 files, adding 83,112 lines and removing 2,762. `Sources/` gains 33,586 lines and loses 2,486 across 244 files. `Tests/` gains 41,380 lines across 265 files.
 - **Toolchain.** This Mac builds with Swift 6.4.2; CI builds with Swift 6.2. Swift 6.2 rejected a local `width` declared after a closure that calls the method `width(of:)` in the same scope ("circular reference", `d4a4db7`). Every later brief required code that compiles on 6.2.
 
@@ -426,9 +426,50 @@ M4 ships as `0.4.0`. It was built against the design in `notes/017-m4-design.md`
   - the unavailable-subcommand placeholder is gone;
   - conflict previews list their diagnostics.
 
-### M14 (pending)
+### M14: graph accessibility and Explain (`e7642cb`–`b564ad9`; merged `5c8c708`)
 
-> **TODO (integrator):** M14 (accessibility and the Explain UI) is running in wave 6 alongside this record. Fill in its decisions, review fixes and the `FlowNodeCommand.explain` case when it merges.
+M14 ran in wave 6 alongside this record. It merged into `claude/m4-next` at `5c8c708`, just before this record's first version did (`38d8199`).
+
+- **Explanation text in Core (`e7642cb`).**
+  - `ExplanationRenderer`'s tree of branches and its plain-text drawing moved to `FlowDeltaCore` as the package-level `FlowExplanationOutline`.
+  - The terminal measuring and control-character escaping it needs moved with it, as `TerminalText`.
+  - `ExplanationRenderer`, `DisplayWidth` and `TextTable` now call into Core. Text, Markdown and table output stay byte-identical.
+  - A line that names a node of the function records that node's delta ID, so the review can link it.
+- **One path route text (`122409e`).** `PathDeltaRenderer` and the review's `ReviewPathText` each built a path change's route. `FlowPathRouteText` in Core now builds it once. The renderer's output is unchanged, and the Paths pop-up now cuts labels by display width, as the CLI does.
+- **Explain command (`9899a87`).**
+  - `FlowNodeCommand` gains `.explain`, appended last.
+  - The menu offers it after Show Source when `FlowNodeMenuContext.canExplain` (default `false`) says the review can explain the node.
+  - `FlowExplainer.explain(node:in:of:)` explains a node of a function delta the caller already holds. A node ID that another function delta shares is therefore not ambiguous, as it would be for a `.node(id:)` query.
+- **Reading order, region groups and rotors (`99b2584`).**
+  - The graph is an accessibility group, "Flow graph", whose children read top to bottom by layout rank, then left to right, then in source order.
+  - Each maximal region that is drawn and not collapsed is a group element, `FlowDelta.Review.GraphRegion.<regionID>`. It is named by its construct, size and changes, such as "for loop, 6 nodes, 2 changed". A collapsed summary is a leaf inside the region that holds it.
+  - Group elements keep their identity across renders and compute their frames live, so they follow scrolling and zooming. Before/After groups each side by its own regions.
+  - Custom rotors Added, Removed, Modified and Affected walk the nodes in reading order in both directions and wrap around. Untested (untested or partly tested) appears while Coverage badges some node. Moving to a result selects it as a click would.
+  - Hidden noise is drawn unchanged, so it is never Modified.
+- **Explain popover (`a09d8f1`).** Explain Change… opens a popover beside a node. It comes from the node menu (control-flow nodes of the function, in Delta and Before/After), from ⌘I on the focused graph's selection, or from each such node's Explain accessibility action. Summaries keep only their Expand action.
+  - It shows `FlowExplainer`'s explanation under the review's noise policy, with the coverage and paths the host supplied, laid out as the Core outline the CLI prints.
+  - Each line naming a node is a button (`FlowDelta.Review.Explanation.Node.<deltaID>`) that selects it as a click would, expanding a region that hides it. Other lines are selectable text.
+  - Copy (`FlowDelta.Review.Explanation.Copy`) copies the explanation as text. Escape closes it and returns focus to the graph.
+- **Full Tab loop and zoom buttons (`d40fac0`).**
+  - The key view loop runs, in visual order, through:
+    - the header controls;
+    - the tangled and walkthrough bars;
+    - the triage list;
+    - the detail header (Presentation, Slice, Slice Direction);
+    - the graph bar (Collapse Unchanged, Paths, Coverage, Zoom Out, Zoom In, Fit);
+    - the graphs on screen;
+    - the source.
+  - Every control stays in the loop, and AppKit skips hidden and disabled ones. This closes the follow-up that the graph bar, presentation and slice controls were missing from the Tab loop.
+  - New Zoom Out and Zoom In buttons before Fit step the zoom as ⌘− and ⌘+ do. The reference snapshot was re-recorded; the only change is the two zoom buttons.
+- **Popover help and Swift 6.2 (`b564ad9`).** The Explain popover gains accessibility help. Locals that shadowed a member their initializer uses were renamed, because Swift 6.2 rejects them; this is the same toolchain gap as `d4a4db7`.
+- **Tests.** M14 adds 34 test methods:
+  - UI 25: `GraphAccessibilityTests`, `GraphRotorTests`, `ReviewExplainTests` and `ReviewTabLoopTests`;
+  - Core 6: `ExplainFunctionNodeTests` and `FlowNodeMenuTests`;
+  - Export 3: renderer output stays byte-identical.
+- **Changed assertions:**
+  - `FlowGraphCollapseTests` finds `expandRegion` and `collapseRegion` after the first seven commands, rather than as the last two, because `.explain` now follows them.
+  - `FlowDeltaReviewViewTests` expects Explain Change… after Show Source in the node menu, and walks the graph bar's full Tab order to the graph.
+  - `FlowDeltaReviewM3Tests` now reaches the tangled banner's Group button, rather than the triage list, three Tab stops after the noise pop-up.
 
 ## Integration fixes
 
@@ -450,7 +491,8 @@ M4 ships as `0.4.0`. It was built against the design in `notes/017-m4-design.md`
 
   Decode it as `FlowDeltaJSONSummary`. Decoding it as `FlowDeltaJSONDocument` throws `FlowDeltaJSONDetailError.summary`.
 - **`MatchTier.signature`.** A new case. Exhaustive `switch` statements need it, and a 0.3 binary cannot decode a report that uses it.
-- **Review enums.** `FlowReviewPreferenceChange` gains `collapseUnchanged(Bool)` and `showCoverage(Bool)`, and `FlowNodeCommand` gains `expandRegion` and `collapseRegion`, at their ends. Hosts that switch over them exhaustively must add the cases. M14 adds `FlowNodeCommand.explain`.
+- **Review enums.** `FlowReviewPreferenceChange` gains `collapseUnchanged(Bool)` and `showCoverage(Bool)`, and `FlowNodeCommand` gains `expandRegion`, `collapseRegion` and `explain`, at their ends. Hosts that switch over them exhaustively must add the cases. `FlowNodeMenuContext` gains `canExplain`, default `false`.
+- **`FlowExplainer.explain(node:in:of:)`** (new in 0.4). Explains one node of a function delta the caller holds; pass the function and file unfiltered.
 - **`FlowReviewState`.** It gains optional `collapsesUnchanged`, `showsCoverage` and `highlightedPathID`, nil while off.
 - **CLI.**
   - The table hides UNCHANGED rows unless `--show-unchanged` is given, and on a terminal it is coloured and fitted to the width. The library default (`listsUnchangedEntities: true`) is unchanged.
@@ -475,6 +517,8 @@ M4 ships as `0.4.0`. It was built against the design in `notes/017-m4-design.md`
   - CLI 136;
   - Git 46;
   - Layout 31.
+
+  M14 adds 34 test methods (UI 25, Core 6, Export 3), so the source has 1,429 at `38d8199`. That is a source count; this record did not run the suite there.
 - **Unit tests.** Each unit started from failing tests named in its brief.
 - **Minimality and determinism.** The minimality suite pins the c7a44c1 and 3af3d1d acceptance cases.
 - **Goldens.** The default table, Mermaid and Markdown goldens are unchanged since 0.3. New goldens pin full JSON, summary JSON and SARIF.
