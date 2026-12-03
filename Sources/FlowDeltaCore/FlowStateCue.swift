@@ -166,14 +166,18 @@ public extension FlowNodeDecoration {
         FlowStateCue(self, node: node)
     }
 
-    /// A node's accessibility label: its state first, then its label lines and any summary caption, such as
-    /// "Added. guard !items.isEmpty". A node without a state reads as its label.
+    /// A node's accessibility label: its state first, then its label lines, such as "Added. guard !items.isEmpty".
+    /// A node without a state reads as its label. A summary reads as what it collapses, named by its construct or
+    /// else its label, such as "Collapsed: for loop, 7 unchanged nodes"; one in a changed state says so first.
     func accessibilityLabel(for label: String) -> String {
-        var parts = label.split(separator: "\n", omittingEmptySubsequences: true).map(String.init)
-        if let summaryText = cue().summaryText {
-            parts.append(summaryText)
+        let text = label.split(separator: "\n", omittingEmptySubsequences: true).joined(separator: ", ")
+        if let summaryCount {
+            let isUnchanged = state == nil || state == .retained
+            let nodes = "\(summaryCount) \(isUnchanged ? "unchanged " : "")\(summaryCount == 1 ? "node" : "nodes")"
+            let summary = "Collapsed: \(summaryConstruct ?? text), \(nodes)"
+            guard let state, !isUnchanged else { return summary }
+            return "\(Self.spokenName(of: state)). \(summary)"
         }
-        let text = parts.joined(separator: ", ")
         guard let state else { return text }
         return "\(Self.spokenName(of: state)). \(text)"
     }
