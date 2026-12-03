@@ -114,14 +114,30 @@ package struct MemberReader: Sendable {
             tokenAt[tokens[index].range.start.utf16Offset] = index
         }
         return destructurings.flatMap { destructuring in
-            // The value's last token ends the expression, as the token before a dot ends a receiver.
-            var last = destructuring.value
-            while let child = last.children.last(where: { !$0.kind.hasSuffix("comment") }) {
+            // The expression's last token ends it, as the token before a dot ends a receiver.
+            var last = Self.receiverExpression(in: destructuring.value)
+            while let child = last?.children.last(where: { !$0.kind.hasSuffix("comment") }) {
                 last = child
             }
-            let classified = tokenAt[last.range.start.utf16Offset]
+            let classified = last.flatMap { tokenAt[$0.range.start.utf16Offset] }
                 .map { receiver(at: $0, in: tokens, context: context) } ?? .opaque
             return destructuring.members.filter(MemberReferences.isIdentifier).map { ($0, classified) }
+        }
+    }
+
+    /// The expression that a destructured value reads its members from: the value when it is a name, a member
+    /// access, a call, `new`, `this` or an `as` or `satisfies` cast, or the operand of `await`, of a non-null `!` or
+    /// of parentheses. Nil for any other value, such as `a ?? b` or `c ? a : b`, whose last token need not be its
+    /// type's.
+    private static func receiverExpression(in value: SyntaxNode) -> SyntaxNode? {
+        switch value.kind {
+        case "identifier", "member_expression", "call_expression", "new_expression", "this", "as_expression",
+             "satisfies_expression":
+            value
+        case "parenthesized_expression", "await_expression", "non_null_expression":
+            value.children.first { $0.isNamed && !$0.kind.hasSuffix("comment") }.flatMap(receiverExpression(in:))
+        default:
+            nil
         }
     }
 

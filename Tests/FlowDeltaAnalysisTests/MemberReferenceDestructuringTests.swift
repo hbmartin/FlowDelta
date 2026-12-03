@@ -67,6 +67,32 @@ final class MemberReferenceDestructuringTests: XCTestCase {
         XCTAssertEqual(MemberReferences.references(in: parameter.files), [])
     }
 
+    func testOnlyAValueThatIsOneExpressionNamesItsType() throws {
+        // A value whose last token is `frame` need not be `frame`.
+        let opaque = [
+            "const {width} = key ?? frame;\n  return width;",
+            "const {width} = key ? frames : frame;\n  return width;",
+            "const {width} = () => frame;\n  return width;",
+            "const {width} = (key, frame);\n  return width;"
+        ]
+        for read in opaque {
+            let report = try analyzeMembers(frame(language: .typescript, added: "width", read: read))
+            XCTAssertEqual(MemberReferences.references(in: report.files), [], read)
+        }
+
+        // Parentheses, `!`, `as` and `satisfies` keep the value's type.
+        let typed = [
+            "const {width} = (frame);\n  return width;",
+            "const {width} = frame!;\n  return width;",
+            "const {width} = (key as Frame);\n  return width;",
+            "const {width} = key satisfies Frame;\n  return width;"
+        ]
+        for read in typed {
+            let report = try analyzeMembers(frame(language: .typescript, added: "width", read: read))
+            XCTAssertEqual(MemberReferences.references(in: report.files).map(\.member), ["width"], read)
+        }
+    }
+
     func testDestructuringThisReadsTheOwnType() throws {
         let report = try analyzeMembers([(
             "frame.ts", .typescript,
