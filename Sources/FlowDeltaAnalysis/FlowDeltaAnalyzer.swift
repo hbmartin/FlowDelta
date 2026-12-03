@@ -22,6 +22,10 @@ public struct FlowDeltaAnalyzer: Sendable {
     ///
     /// A pair of old and new paths that the comparison lists more than once is analyzed once, and its file delta
     /// warns about the repeats.
+    ///
+    /// The analysis runs on the calling thread. A file nested up to `AnalysisLimits.maximumSyntaxDepth` needs about
+    /// 3 MB of stack in an unoptimized build and 600 KB in an optimized one: a main thread's 8 MB suffice, the
+    /// 512 KB of a Dispatch or Swift concurrency thread do not. `analyzeConcurrently` runs on threads deep enough.
     public func analyze(
         _ comparison: RevisionComparison,
         limits: AnalysisLimits = .default

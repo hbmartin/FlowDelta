@@ -70,6 +70,25 @@ final class DeepNestingTests: XCTestCase {
         }
     }
 
+    func testInputJustWithinTheLimitAnalyzesNormally() async throws {
+        for language in NestedCallSource.languages {
+            let nesting = try Self.deepestNesting(language)
+            let snapshot = NestedCallSource.snapshot(language, nesting: nesting)
+            let entities = try onSmallStack { try SourceAnalyzer().parse(snapshot, limits: .default).entities }
+            XCTAssertEqual(entities.map(\.name), ["f", "g"], "\(language)")
+
+            let report = try await FlowDeltaAnalyzer().analyzeConcurrently(
+                NestedCallSource.comparison(language, nesting: nesting)
+            )
+
+            XCTAssertTrue(report.diagnostics.isEmpty, "\(language): \(report.diagnostics)")
+            let nested = try XCTUnwrap(report.files.first { $0.comparison.path == snapshot.path }, "\(language)")
+            XCTAssertTrue(nested.diagnostics.isEmpty, "\(language): \(nested.diagnostics)")
+            XCTAssertEqual(nested.functionDeltas.map(\.entityChange.new?.name), ["g"], "\(language)")
+            XCTAssertNotNil(report.callGraph, "\(language)")
+        }
+    }
+
     /// A Python function returning the sum of `terms` ones.
     private static func sum(_ terms: Int) -> SourceSnapshot {
         let value = Array(repeating: "1", count: terms).joined(separator: " + ")
@@ -79,5 +98,17 @@ final class DeepNestingTests: XCTestCase {
             language: .python,
             text: "def g():\n    return \(value)\n"
         )
+    }
+
+    /// The most nested calls `g` can return while the file stays within the limit.
+    private static func deepestNesting(_ language: SourceLanguage) throws -> Int {
+        let one = try SourceSyntaxParser().parse(NestedCallSource.snapshot(language, nesting: 1)).root.height
+        let two = try SourceSyntaxParser().parse(NestedCallSource.snapshot(language, nesting: 2)).root.height
+        let perCall = two - one
+        let nesting = 1 + (limit - one) / perCall
+        let height = try SourceSyntaxParser().parse(NestedCallSource.snapshot(language, nesting: nesting)).root.height
+        XCTAssertLessThanOrEqual(height, limit, "\(language)")
+        XCTAssertGreaterThan(height + perCall, limit, "\(language)")
+        return nesting
     }
 }

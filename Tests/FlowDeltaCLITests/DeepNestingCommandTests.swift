@@ -45,6 +45,26 @@ final class DeepNestingCommandTests: XCTestCase {
         XCTAssertEqual(diagnostics.map(\.message), [message])
     }
 
+    func testInputAtTheNestingLimitRoundTripsAFullJSONReport() throws {
+        // 58 nested calls nest the Swift file 238 levels deep, within the limit of 240.
+        let fixture = try nestedFixture(nesting: 58)
+        let saved = try fixture.saveReport(["HEAD~1", "HEAD"], as: "full.json")
+
+        let replay = fixture.run(["analyze", "--report", saved, "--format", "markdown"])
+        XCTAssertEqual(replay.status, 0, replay.error)
+        let stack = fixture.run(["stack", "--report", saved, "--format", "json"])
+        XCTAssertEqual(stack.status, 0, stack.error)
+        let report = try fixture.report(["HEAD~1", "HEAD"])
+        XCTAssertTrue(report.diagnostics.isEmpty)
+        XCTAssertEqual(report.functionDeltas.compactMap(\.entityChange.new?.name).sorted(), ["g", "other"])
+
+        // One more call nests it 242 levels deep.
+        let over = try nestedFixture(nesting: 59).run(["analyze", "--format", "json", "HEAD~1", "HEAD"])
+        XCTAssertEqual(over.status, 1)
+        let limit = AnalysisLimits.maximumSyntaxDepth
+        XCTAssertTrue(over.error.contains("nestingLimitExceeded(limit: \(limit))"), over.error)
+    }
+
     /// A repository whose second commit changes `g` in `Nested.swift` to return `nesting` nested calls and changes
     /// `other` in `Other.swift`.
     private func nestedFixture(nesting: Int) throws -> GitFixture {
