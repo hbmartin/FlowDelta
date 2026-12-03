@@ -239,6 +239,78 @@ final class ReviewPathOverlayTests: XCTestCase {
         XCTAssertNil(view.emphasizedGraphNodeStableIDs)
     }
 
+    func testAPathUnfoldsAgainWhenAWalkthroughEnds() throws {
+        let (view, report) = try makeCheckoutReview()
+        let recorder = ReviewStateRecorder()
+        view.delegate = recorder
+        view.setPathReport(FlowPathDeltaReport(report: report))
+        view.setCollapsesUnchanged(true)
+        try choosePath(at: unfoldingPathIndex(in: view, report: report) + 2, in: view)
+        let nodes = try XCTUnwrap(view.highlightedPathNodeIDs()).map(\.rawValue)
+
+        view.startWalkthrough()
+        XCTAssertNotNil(view.walkthroughIndex)
+        XCTAssertFalse(
+            nodes.allSatisfy(view.graphView.containsNode(withStableID:)),
+            "The walkthrough's drawing folds the path's regions"
+        )
+
+        recorder.events = []
+        view.walkthroughDone(NSButton())
+        XCTAssertNil(view.walkthroughIndex)
+        try assertPathOnScreen(in: view)
+        XCTAssertEqual(try XCTUnwrap(view.highlightedPathNodeIDs()).map(\.rawValue).sorted(), nodes.sorted())
+        XCTAssertEqual(recorder.events, [.state(view.state, .user)])
+    }
+
+    func testASliceThatReplacesAPathFoldsItsRegionsAgain() throws {
+        let (view, report) = try makeCheckoutReview()
+        view.setPathReport(FlowPathDeltaReport(report: report))
+        view.setCollapsesUnchanged(true)
+        let folded = Set(view.currentGraphNodeStableIDs)
+        let origin = try XCTUnwrap(view.sourceBackedNodeStableIDs
+            .first { folded.contains($0) && !view.isCollapsedSummary($0) })
+        view.selectGraphNode(withStableID: origin)
+        try choosePath(at: unfoldingPathIndex(in: view, report: report) + 2, in: view)
+        XCTAssertNotEqual(Set(view.currentGraphNodeStableIDs), folded)
+
+        view.sliceButton.performClick(nil)
+
+        XCTAssertNotNil(view.state.slice)
+        XCTAssertNil(view.state.highlightedPathID)
+        XCTAssertEqual(Set(view.currentGraphNodeStableIDs), folded, "The path's regions fold again")
+        XCTAssertNil(view.graphView.emphasizedEdgeStableIDs)
+    }
+
+    func testFunctionsSharingAnIDListTheirOwnPaths() throws {
+        let report = try makeOverloadReport()
+        let view = FlowDeltaReviewView(frame: CGRect(x: 0, y: 0, width: 1280, height: 820))
+        view.display(report)
+        view.setPathReport(FlowPathDeltaReport(report: report))
+        let rows = overloadRows(in: view)
+        XCTAssertEqual(rows.count, 2)
+        let ids = rows.compactMap { view.rows[$0].entity?.function?.id }
+        XCTAssertEqual(ids.count, 2)
+        XCTAssertEqual(Set(ids).count, 1, "The overloads share a function-delta ID")
+        var shown: [[String]] = []
+
+        for row in rows {
+            view.selectTriageRow(row)
+            let function = try XCTUnwrap(view.currentFunction)
+            let nodeIDs = Set(function.nodes.map(\.id))
+            let delta = try XCTUnwrap(view.currentPathDelta)
+            XCTAssertFalse(delta.paths.isEmpty, function.displayName)
+            XCTAssertTrue(delta.paths.allSatisfy { $0.steps.allSatisfy { nodeIDs.contains($0.nodeID) } })
+            let listed = view.pathsPopUp.itemArray.compactMap { $0.representedObject as? String }
+            XCTAssertEqual(listed, delta.paths.map(\.id.rawValue))
+            shown.append(listed)
+
+            choosePath(at: 2, in: view)
+            try assertPathOnScreen(in: view)
+        }
+        XCTAssertNotEqual(shown.first, shown.last, "Each overload lists its own paths")
+    }
+
     func testOnlyDeltaDrawsThePath() throws {
         let (view, report) = try makeReview()
         view.setPathReport(FlowPathDeltaReport(report: report))
@@ -374,6 +446,30 @@ final class ReviewPathOverlayTests: XCTestCase {
         view.display(report)
         XCTAssertTrue(view.displayedFunctionName.hasPrefix("checkout"))
         return (view, report)
+    }
+
+    /// The index of the first displayed path that runs through a region Collapse Unchanged folds.
+    private func unfoldingPathIndex(in view: FlowDeltaReviewView, report: RevisionFlowDeltaReport) throws -> Int {
+        let folded = Set(view.currentGraphNodeStableIDs)
+        return try XCTUnwrap(displayedPaths(of: view, in: report).firstIndex { change in
+            !Set(change.steps.map(\.nodeID.rawValue)).isSubset(of: folded)
+        })
+    }
+
+    /// Asserts that every node of the highlighted path is on screen and emphasized, with its edges.
+    private func assertPathOnScreen(
+        in view: FlowDeltaReviewView,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) throws {
+        let nodes = try XCTUnwrap(view.highlightedPathNodeIDs(), file: file, line: line).map(\.rawValue)
+        for node in nodes {
+            XCTAssertTrue(view.graphView.containsNode(withStableID: node), node, file: file, line: line)
+        }
+        XCTAssertEqual(view.emphasizedGraphNodeStableIDs, Set(nodes), file: file, line: line)
+        let edges = try XCTUnwrap(view.highlightedPathEdgeIDs(), file: file, line: line).map(\.rawValue)
+        XCTAssertFalse(edges.isEmpty, file: file, line: line)
+        XCTAssertEqual(view.graphView.emphasizedEdgeStableIDs, Set(edges), file: file, line: line)
     }
 
     private func displayedPaths(of view: FlowDeltaReviewView, in report: RevisionFlowDeltaReport) throws

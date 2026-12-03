@@ -53,6 +53,8 @@ public final class FlowGraphView: NSView {
     private var selectedNode: StableID?
     private var emphasizedNodes: Set<StableID>?
     private var emphasizedEdges: Set<StableID>?
+    /// How many graphs the view has displayed. Each display adds one.
+    private(set) var displayCount = 0
     /// Whether the graph has keyboard focus. In the key window, the system focus ring then marks the selected node.
     private var hasKeyboardFocus = false
     var scheduleAnimationCleanup: (TimeInterval, @escaping @MainActor () -> Void) -> Void = { duration, cleanup in
@@ -114,6 +116,7 @@ public final class FlowGraphView: NSView {
         animated: Bool = false,
         duration: TimeInterval = 0.6
     ) {
+        displayCount += 1
         nodeDecorations = decorations
         self.edgeStates = edgeStates
         let previousLayout = currentLayout

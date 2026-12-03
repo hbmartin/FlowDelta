@@ -145,6 +145,101 @@ final class FlowSourceGutterTests: XCTestCase {
         XCTAssertEqual(gutter.drawnMarks(in: gutter.bounds).map(\.mark), [mark])
     }
 
+    func testScrollingRedrawsTheGutter() throws {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 500, height: 300),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let pane = FlowSourceView(frame: CGRect(x: 0, y: 0, width: 500, height: 300))
+        pane.translatesAutoresizingMaskIntoConstraints = true
+        window.contentView = pane
+        pane.marksProvider = { snapshot in
+            FlowSourceMarks(path: snapshot.path, side: .target, lineCount: 300, marks: [Mark(kind: .added, line: 250)])
+        }
+        pane.display(snapshot(lines: 300), title: "Target source")
+        window.layoutIfNeeded()
+        window.displayIfNeeded()
+        // The pane is layer-backed: the gutter's layer draws it.
+        let layer = try XCTUnwrap(pane.gutterView.layer)
+        layer.displayIfNeeded()
+        let drawn = pane.gutterView.drawCount
+        XCTAssertGreaterThan(drawn, 0)
+        XCTAssertFalse(layer.needsDisplay())
+
+        let range = NSRange(location: (pane.textView.string as NSString).range(of: "line 251").location, length: 0)
+        pane.textView.scrollRangeToVisible(range)
+
+        XCTAssertTrue(layer.needsDisplay(), "The marks move with the text")
+        layer.displayIfNeeded()
+        XCTAssertEqual(pane.gutterView.drawCount, drawn + 1)
+    }
+
+    func testARedrawBesideNoTextKeepsTheEndOfFileWedge() throws {
+        for ending in ["", "\n"] {
+            let end = Mark(kind: .removed, line: 6, isBetweenLines: true)
+            let (pane, gutter) = try makePane(lines: 6, ending: ending, marks: [Mark(kind: .added, line: 0), end])
+            let last = try fragment(ofLine: 5, in: pane.textView, convertedTo: gutter)
+            let wedge = try XCTUnwrap(gutter.markRect(for: end))
+            XCTAssertEqual(wedge.midY, last.maxY, accuracy: 0.5, ending.debugDescription)
+
+            let below = NSRect(x: 0, y: last.maxY + 0.5, width: gutter.bounds.width, height: 2)
+            XCTAssertEqual(gutter.drawnMarks(in: below).map(\.mark), [end], ending.debugDescription)
+            let above = NSRect(x: 0, y: 0, width: gutter.bounds.width, height: 2)
+            XCTAssertEqual(gutter.drawnMarks(in: above).map(\.mark), [], ending.debugDescription)
+        }
+    }
+
+    func testLineElementsStayAndFollowTheirLinesAsTheTextScrolls() throws {
+        let (pane, gutter) = try makePane(lines: 300, marks: [Mark(kind: .modified, line: 250)])
+        let element = try XCTUnwrap(gutter.lineAccessibilityElements().first)
+        let before = element.accessibilityFrameInParentSpace()
+        XCTAssertEqual(before, try XCTUnwrap(gutter.lineRect(forLine: 250)))
+
+        let range = NSRange(location: (pane.textView.string as NSString).range(of: "line 251").location, length: 0)
+        pane.textView.scrollRangeToVisible(range)
+        pane.layoutSubtreeIfNeeded()
+
+        XCTAssertTrue(gutter.lineAccessibilityElements().first === element, "The same element")
+        XCTAssertTrue((gutter.accessibilityChildren()?.first as AnyObject?) === element)
+        let after = element.accessibilityFrameInParentSpace()
+        XCTAssertEqual(after, try XCTUnwrap(gutter.lineRect(forLine: 250)))
+        XCTAssertNotEqual(after.minY, before.minY, accuracy: 1, "The element moved with its line")
+    }
+
+    func testEqualMarksLeaveTheGutterAlone() throws {
+        let (pane, gutter) = try makePane(lines: 6, marks: [Mark(kind: .added, line: 0)])
+        let element = try XCTUnwrap(gutter.lineAccessibilityElements().first)
+
+        pane.reloadMarks()
+        pane.display(snapshot(lines: 6), title: "Target source")
+
+        XCTAssertTrue(gutter.lineAccessibilityElements().first === element, "The gutter kept its marks")
+        pane.marksProvider = nil
+        XCTAssertNil(pane.displayedMarks)
+        XCTAssertEqual(gutter.lineAccessibilityElements().count, 0)
+    }
+
+    func testTheReviewReusesMarksMadeFromTheSameInputs() throws {
+        let view = FlowDeltaReviewView(frame: CGRect(x: 0, y: 0, width: 1280, height: 820))
+        try view.display(makeShippingReport())
+        let made = view.sourceView.marksMadeCount
+        let elements = view.sourceView.gutterView.lineAccessibilityElements()
+        XCTAssertFalse(elements.isEmpty)
+
+        view.restoreCurrentFunctionSource()
+        view.restoreCurrentFunctionSource()
+
+        XCTAssertEqual(view.sourceView.marksMadeCount, made, "Equal inputs make no marks")
+        XCTAssertTrue(view.sourceView.gutterView.lineAccessibilityElements().elementsEqual(elements, by: ===))
+
+        view.setNoise(.hideCosmetic)
+        XCTAssertEqual(view.sourceView.marksMadeCount, made + 1, "Another noise policy makes the marks again")
+    }
+
     func testEachMarkedLineIsAnAccessibilityElement() throws {
         let (_, gutter) = try makePane(lines: 6, marks: [
             Mark(kind: .added, line: 0),
@@ -208,22 +303,27 @@ final class FlowSourceGutterTests: XCTestCase {
 
     // MARK: Helpers
 
-    private func snapshot(lines: Int) -> SourceSnapshot {
+    /// `lines` lines, "line 1" and on, then `ending`.
+    private func snapshot(lines: Int, ending: String = "") -> SourceSnapshot {
         SourceSnapshot(
             path: "Lines.swift",
             revision: RevisionIdentity("target"),
             language: .swift,
-            text: (1 ... lines).map { "line \($0)" }.joined(separator: "\n")
+            text: (1 ... lines).map { "line \($0)" }.joined(separator: "\n") + ending
         )
     }
 
     /// A laid-out pane showing `lines` lines with `marks` in its gutter.
-    private func makePane(lines: Int, marks: [Mark]) throws -> (FlowSourceView, FlowSourceGutterView) {
+    private func makePane(
+        lines: Int,
+        ending: String = "",
+        marks: [Mark]
+    ) throws -> (FlowSourceView, FlowSourceGutterView) {
         let pane = FlowSourceView(frame: CGRect(x: 0, y: 0, width: 500, height: 300))
         pane.marksProvider = { snapshot in
             FlowSourceMarks(path: snapshot.path, side: .target, lineCount: lines, marks: marks)
         }
-        pane.display(snapshot(lines: lines), title: "Target source")
+        pane.display(snapshot(lines: lines, ending: ending), title: "Target source")
         pane.layoutSubtreeIfNeeded()
         let gutter = pane.gutterView
         XCTAssertGreaterThan(gutter.bounds.height, 0)

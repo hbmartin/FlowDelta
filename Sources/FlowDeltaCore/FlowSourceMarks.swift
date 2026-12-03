@@ -51,15 +51,17 @@ public struct FlowSourceMark: Codable, Hashable, Sendable {
 ///    statement nested in a node marks the nested statement, but a node's first line is always its own. A line a
 ///    hunk marks keeps the hunk's kind. Otherwise nodes that share a line combine: modified, or an added and a
 ///    removed node, mark it modified; then added, removed and affected, in that order.
-/// 3. **Coverage.** On the target side, each line of an uncovered or partially covered changed node, counted the
-///    same way, is also marked `untested`.
+/// 3. **Coverage.** On the target side, each line of an uncovered or partially covered node that `noise` shows as
+///    added, modified or affected, counted the same way, is also marked `untested`. Every `FunctionCoverage` with a
+///    function's ID counts, since node IDs tell apart functions that share one.
 ///
 /// Marks past the end of the side's text are dropped. The result does not depend on the order of hunks or functions.
 public struct FlowSourceMarks: Codable, Hashable, Sendable {
     /// The path of the side's file.
     public let path: String
     public let side: FlowExplainSide
-    /// How many lines the side's text has. A mark between lines at `lineCount` follows the last line.
+    /// How many lines the side's text has. A final newline ends the last line rather than starting another, so
+    /// "a\nb\n" has two lines, as "a\nb" does. A mark between lines at `lineCount` follows the last line.
     public let lineCount: Int
     /// Sorted by line, a mark between lines before the marks on the line below it, then by kind; without duplicates.
     public let marks: [FlowSourceMark]
@@ -81,19 +83,25 @@ public struct FlowSourceMarks: Codable, Hashable, Sendable {
         noise: FlowNoisePolicy = .showAll
     ) {
         guard let snapshot = side == .target ? file.comparison.new : file.comparison.old else { return nil }
-        let lineCount = snapshot.text.utf8.count { $0 == UInt8(ascii: "\n") } + 1
+        let lineCount = Self.lineCount(of: snapshot.text)
         var builder = FlowSourceMarkBuilder(side: side, lineCount: lineCount)
         builder.addHunks(of: file.comparison.unifiedDiff, path: snapshot.path)
-        let coverageByID = side == .target
-            ? Dictionary((coverage?.functions ?? []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-            : [:]
+        let coverageByID = side == .target ? Dictionary(grouping: coverage?.functions ?? [], by: \.id) : [:]
         for function in file.functionDeltas {
             let entity = side == .target ? function.entityChange.new : function.entityChange.old
             guard entity?.path == snapshot.path else { continue }
             let shown = noise == .showAll ? function : FlowNoiseFilter.apply(noise, to: function).function
-            builder.addNodes(of: shown, coverage: coverageByID[function.id])
+            builder.addNodes(of: shown, coverage: coverageByID[function.id] ?? [])
         }
         self.init(path: snapshot.path, side: side, lineCount: lineCount, marks: builder.marks)
+    }
+
+    /// How many lines `text` has: one per newline, and one more for text after the last newline.
+    static func lineCount(of text: String) -> Int {
+        let newline = UInt8(ascii: "\n")
+        let newlines = text.utf8.count { $0 == newline }
+        let endsAtNewline = text.utf8.last.map { $0 == newline } ?? true
+        return endsAtNewline ? newlines : newlines + 1
     }
 
     /// The marks on `line` and the mark between lines above it, in `marks` order.
@@ -189,14 +197,14 @@ private struct FlowSourceMarkBuilder {
 
     // MARK: Nodes
 
-    mutating func addNodes(of function: FunctionFlowDelta, coverage: FunctionCoverage?) {
+    mutating func addNodes(of function: FunctionFlowDelta, coverage: [FunctionCoverage]) {
         let deltas = function.nodes.filter { delta in
             guard let node = side == .target ? delta.new : delta.old else { return false }
             return !node.isStructural && !node.sourceRanges.isEmpty
         }
         let nodes = deltas.compactMap { side == .target ? $0.new : $0.old }
         let ownLines = Self.ownLines(of: nodes)
-        let untested = Set(coverage?.nodes.filter(\.status.isUntested).map(\.id) ?? [])
+        let untested = Set(coverage.flatMap(\.nodes).filter(\.status.isUntested).map(\.id))
         for (index, delta) in deltas.enumerated() {
             let lines = ownLines[index].filter { $0 < lineCount }
             if let kind = Self.kind(of: delta.state) {
@@ -204,7 +212,7 @@ private struct FlowSourceMarkBuilder {
                     nodeKinds[line, default: []].insert(kind)
                 }
             }
-            if untested.contains(delta.id) {
+            if untested.contains(delta.id), FlowStateCue.isChanged(delta.state) {
                 untestedLines.formUnion(lines)
             }
         }

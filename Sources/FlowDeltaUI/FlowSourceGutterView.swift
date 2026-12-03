@@ -7,7 +7,8 @@ import FlowDeltaCore
 /// Each kind has a glyph, so marks read without color: `+` added, `−` removed, `~` modified, `○` affected and `!`
 /// untested on a badge. A change also gets a bar in its state's color along the text, and lines the other side has
 /// between two of this side's lines get a wedge at the boundary. Colors come from `FlowPalette`. Each marked line is
-/// an accessibility element that reads its marks, such as "Line 3: lines removed above; modified, untested".
+/// an accessibility element that reads its marks, such as "Line 3: lines removed above; modified, untested", with
+/// the line's frame wherever the text has scrolled it.
 @MainActor
 final class FlowSourceGutterView: NSRulerView {
     /// The gutter's width.
@@ -20,10 +21,10 @@ final class FlowSourceGutterView: NSRulerView {
         static let wedge = NSRect(x: 16, y: 0, width: 8, height: 8)
     }
 
-    /// The marks drawn, or nil for a pane without a changed file.
+    /// The marks drawn, or nil for a pane without a changed file. Set it after `textDidChange()`.
     var marks: FlowSourceMarks? {
         didSet {
-            lineStarts = Self.lineStarts(of: textView?.string ?? "")
+            lineElements = makeLineElements()
             needsDisplay = true
             NSAccessibility.post(element: self, notification: .layoutChanged)
         }
@@ -31,6 +32,22 @@ final class FlowSourceGutterView: NSRulerView {
 
     /// Where each line of the text view's string starts, in UTF-16 offsets.
     private var lineStarts: [Int] = [0]
+    /// One accessibility element per marked line, in line order.
+    private var lineElements: [FlowSourceGutterLineElement] = []
+
+    /// Reads the lines of the text view's new string.
+    func textDidChange() {
+        lineStarts = Self.lineStarts(of: textView?.string ?? "")
+        needsDisplay = true
+    }
+
+    /// Redraws the marks where the scrolled text now puts them, and tells assistive apps the lines moved.
+    func clientViewDidScroll() {
+        needsDisplay = true
+        if !lineElements.isEmpty {
+            NSAccessibility.post(element: self, notification: .layoutChanged)
+        }
+    }
 
     init() {
         super.init(scrollView: nil, orientation: .verticalRuler)
@@ -105,27 +122,33 @@ final class FlowSourceGutterView: NSRulerView {
 
     /// The marks whose rects meet `dirtyRect`, with their rects, in `marks` order.
     func drawnMarks(in dirtyRect: NSRect) -> [(mark: FlowSourceMark, rect: NSRect)] {
-        guard let marks, let lines = visibleLines(in: dirtyRect) else { return [] }
-        return lines.flatMap { index in
+        guard let marks else { return [] }
+        return visibleLines(in: dirtyRect).flatMap { index in
             marks.marks(onLine: index).compactMap { mark in
                 markRect(for: mark).flatMap { $0.intersects(dirtyRect) ? (mark, $0) : nil }
             }
         }
     }
 
-    /// The lines whose fragments may meet `rect` of the gutter, with one line of slack on each side for wedges.
-    private func visibleLines(in rect: NSRect) -> ClosedRange<Int>? {
+    /// The lines whose marks may meet `rect` of the gutter: the lines of the glyphs beside it, with a line of slack on
+    /// each side for wedges. Beside no glyph, above or below the text, they are the first and last lines and the end
+    /// of the file, whose wedges reach past the text.
+    private func visibleLines(in rect: NSRect) -> [Int] {
         guard let textView, let layoutManager = textView.layoutManager, let container = textView.textContainer
-        else { return nil }
+        else { return [] }
         var textRect = convert(rect, to: textView)
         textRect.origin.y -= textView.textContainerOrigin.y
         textRect.origin.x = 0
         textRect.size.width = max(1, container.size.width.isFinite ? container.size.width : textView.bounds.width)
         let glyphs = layoutManager.glyphRange(forBoundingRect: textRect, in: container)
+        let end = lineStarts.count
+        guard glyphs.length > 0 else {
+            return Array(Set([0, max(0, end - 1), end])).sorted()
+        }
         let characters = layoutManager.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
         let first = line(containing: characters.location)
         let last = line(containing: max(characters.location, NSMaxRange(characters) - 1))
-        return max(0, first - 1) ... min(lineStarts.count, last + 1)
+        return Array(max(0, first - 1) ... min(end, last + 1))
     }
 
     /// The line holding the UTF-16 offset `offset`.
@@ -157,10 +180,14 @@ final class FlowSourceGutterView: NSRulerView {
 
     // MARK: Drawing
 
+    /// How many times the gutter has drawn.
+    private(set) var drawCount = 0
+
     /// Draws only within the gutter: a cached display can ask for more than the gutter covers.
     override func draw(_ dirtyRect: NSRect) {
         let area = dirtyRect.intersection(bounds)
         guard !area.isEmpty else { return }
+        drawCount += 1
         NSColor.textBackgroundColor.setFill()
         area.fill()
         NSColor.separatorColor.setFill()
@@ -227,21 +254,58 @@ final class FlowSourceGutterView: NSRulerView {
         lineAccessibilityElements()
     }
 
-    /// One element per marked line, in line order, reading the line's marks.
+    /// One element per marked line, in line order, reading the line's marks. The same elements stay until the marks
+    /// change.
     func lineAccessibilityElements() -> [NSAccessibilityElement] {
+        lineElements
+    }
+
+    private func makeLineElements() -> [FlowSourceGutterLineElement] {
         guard let marks else { return [] }
         var seen = Set<Int>()
-        return marks.marks.compactMap { mark -> NSAccessibilityElement? in
-            guard seen.insert(mark.line).inserted, let text = marks.accessibilityText(forLine: mark.line),
-                  let rect = lineRect(forLine: mark.line)
-            else { return nil }
-            let element = NSAccessibilityElement()
-            element.setAccessibilityRole(.staticText)
-            element.setAccessibilityLabel(text)
-            element.setAccessibilityParent(self)
-            element.setAccessibilityFrameInParentSpace(rect.isEmpty ? rect.insetBy(dx: 0, dy: -1) : rect)
-            return element
+        return marks.marks.compactMap { mark in
+            guard seen.insert(mark.line).inserted, let text = marks.accessibilityText(forLine: mark.line) else {
+                return nil
+            }
+            return FlowSourceGutterLineElement(line: mark.line, label: text, gutter: self)
         }
+    }
+}
+
+/// A marked line of the gutter, as assistive apps read it. Its frame is asked of the gutter each time, so it follows
+/// the line as the text scrolls. Assistive apps ask on the main thread.
+final class FlowSourceGutterLineElement: NSAccessibilityElement {
+    let line: Int
+    private weak var gutter: FlowSourceGutterView?
+
+    @MainActor
+    init(line: Int, label: String, gutter: FlowSourceGutterView) {
+        self.line = line
+        self.gutter = gutter
+        super.init()
+        setAccessibilityRole(.staticText)
+        setAccessibilityLabel(label)
+        setAccessibilityParent(gutter)
+    }
+
+    override func accessibilityFrameInParentSpace() -> NSRect {
+        let (gutter, line) = (gutter, line)
+        return MainActor.assumeIsolated { Self.frame(ofLine: line, in: gutter) }
+    }
+
+    override func accessibilityFrame() -> NSRect {
+        let (gutter, line) = (gutter, line)
+        return MainActor.assumeIsolated {
+            guard let gutter else { return .zero }
+            return NSAccessibility.screenRect(fromView: gutter, rect: Self.frame(ofLine: line, in: gutter))
+        }
+    }
+
+    /// The line's rect in the gutter; the end of the file, which has no height, gets a point above and below.
+    @MainActor
+    private static func frame(ofLine line: Int, in gutter: FlowSourceGutterView?) -> NSRect {
+        guard let rect = gutter?.lineRect(forLine: line) else { return .zero }
+        return rect.isEmpty ? rect.insetBy(dx: 0, dy: -1) : rect
     }
 }
 

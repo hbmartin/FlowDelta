@@ -64,13 +64,45 @@ final class FlowSourceMarksTests: XCTestCase {
         -// two
         -// three
         """
-        let marks = try XCTUnwrap(FlowSourceMarks(file: file(diff: diff, functions: []), side: .target))
+        for ending in ["", "\n"] {
+            let file = file(diff: diff, functions: [], ending: ending)
+            let marks = try XCTUnwrap(FlowSourceMarks(file: file, side: .target))
 
-        XCTAssertEqual(marks.marks, [
-            Mark(kind: .removed, line: 0, isBetweenLines: true),
-            Mark(kind: .removed, line: 11, isBetweenLines: true)
-        ])
-        XCTAssertEqual(marks.marks.last?.line, marks.lineCount, "The last deletion follows the last line")
+            XCTAssertEqual(marks.lineCount, 11, ending.debugDescription)
+            XCTAssertEqual(marks.marks, [
+                Mark(kind: .removed, line: 0, isBetweenLines: true),
+                Mark(kind: .removed, line: 11, isBetweenLines: true)
+            ])
+            XCTAssertEqual(marks.marks.last?.line, marks.lineCount, "The last deletion follows the last line")
+            XCTAssertEqual(marks.accessibilityText(forLine: 11), "End of file: lines removed", ending.debugDescription)
+        }
+    }
+
+    func testLinesEndAtANewlineRatherThanStartingAnother() throws {
+        for (text, count) in [("", 0), ("a", 1), ("a\n", 1), ("a\nb", 2), ("a\nb\n", 2), ("\n", 1), ("a\n\n", 2)] {
+            let file = textFile(old: text, new: text, diff: nil)
+            let marks = try XCTUnwrap(FlowSourceMarks(file: file, side: .target))
+            XCTAssertEqual(marks.lineCount, count, text.debugDescription)
+        }
+    }
+
+    func testChangesAfterTheLastLineReadAsTheEndOfTheFileWithOrWithoutAFinalNewline() throws {
+        for ending in ["\n", ""] {
+            let removal = textFile(old: "a\nb\nc" + ending, new: "a\nb" + ending, diff: "@@ -3 +2,0 @@\n-c")
+            let target = try XCTUnwrap(FlowSourceMarks(file: removal, side: .target))
+            XCTAssertEqual(target.lineCount, 2)
+            XCTAssertEqual(target.marks, [Mark(kind: .removed, line: 2, isBetweenLines: true)])
+            XCTAssertEqual(target.accessibilityText(forLine: 2), "End of file: lines removed", ending.debugDescription)
+            let base = try XCTUnwrap(FlowSourceMarks(file: removal, side: .base))
+            XCTAssertEqual(base.lineCount, 3)
+            XCTAssertEqual(base.marks, [Mark(kind: .removed, line: 2)])
+            XCTAssertEqual(base.accessibilityText(forLine: 2), "Line 3: removed")
+
+            let addition = textFile(old: "a\nb" + ending, new: "a\nb\nc" + ending, diff: "@@ -2,0 +3 @@\n+c")
+            let before = try XCTUnwrap(FlowSourceMarks(file: addition, side: .base))
+            XCTAssertEqual(before.marks, [Mark(kind: .added, line: 2, isBetweenLines: true)])
+            XCTAssertEqual(before.accessibilityText(forLine: 2), "End of file: lines added", ending.debugDescription)
+        }
     }
 
     func testHunksAtTheEndOfTheFileStayWithinTheText() throws {
@@ -204,6 +236,37 @@ final class FlowSourceMarksTests: XCTestCase {
 
     // MARK: Coverage
 
+    func testUntestedLinesFollowTheNoisePolicy() throws {
+        let function = ExplainFixture.shippingTotal(conditionNoise: .formatting)
+        let file = file(diff: nil, functions: [function])
+        let coverage = coverage(of: function, statuses: ["i": .uncovered, "x": .partiallyCovered])
+
+        let shown = try XCTUnwrap(FlowSourceMarks(file: file, side: .target, coverage: coverage))
+        XCTAssertEqual(Set(shown.marks.filter { $0.kind == .untested }.map(\.line)), [4, 5])
+
+        let hidden = try XCTUnwrap(FlowSourceMarks(
+            file: file,
+            side: .target,
+            coverage: coverage,
+            noise: .hideFormatting
+        ))
+        XCTAssertEqual(hidden.marks.filter { $0.kind == .untested }, [], "Delta badges no hidden change")
+    }
+
+    func testCoverageOfFunctionsSharingAnIDAllCounts() throws {
+        let file = file(diff: nil, functions: [ExplainFixture.shippingTotal])
+        let first = coverage(statuses: ["i": .uncovered]).functions
+        let second = coverage(statuses: ["x": .partiallyCovered]).functions
+        let coverage = FlowCoverageReport(
+            base: RevisionIdentity("base"),
+            target: RevisionIdentity("head"),
+            functions: first + second
+        )
+
+        let marks = try XCTUnwrap(FlowSourceMarks(file: file, side: .target, coverage: coverage))
+        XCTAssertEqual(Set(marks.marks.filter { $0.kind == .untested }.map(\.line)), [4, 5])
+    }
+
     func testCoverageMarksUntestedTargetLines() throws {
         let file = file(diff: nil, functions: [ExplainFixture.shippingTotal])
         let coverage = coverage(statuses: ["i": .uncovered, "x": .partiallyCovered, "ret": .covered, "g": .unknown])
@@ -326,11 +389,12 @@ final class FlowSourceMarksTests: XCTestCase {
         SourceSnapshot(path: ExplainFixture.path, revision: RevisionIdentity(revision), language: .swift, text: text)
     }
 
-    private func file(diff: String?, functions: [FunctionFlowDelta]) -> FileFlowDelta {
+    /// The fixture's file, its texts ending in `ending`.
+    private func file(diff: String?, functions: [FunctionFlowDelta], ending: String = "") -> FileFlowDelta {
         FileFlowDelta(
             comparison: FileComparison(
-                old: snapshot("base", ExplainFixture.oldText),
-                new: snapshot("head", ExplainFixture.newText),
+                old: snapshot("base", ExplainFixture.oldText + ending),
+                new: snapshot("head", ExplainFixture.newText + ending),
                 unifiedDiff: diff
             ),
             entityChanges: functions.map(\.entityChange),
@@ -338,9 +402,19 @@ final class FlowSourceMarksTests: XCTestCase {
         )
     }
 
-    /// Coverage of `shippingTotal` with each named node's status; other changed nodes are left out.
-    private func coverage(statuses: [String: CoverageStatus]) -> FlowCoverageReport {
-        let function = ExplainFixture.shippingTotal
+    private func textFile(old: String, new: String, diff: String?) -> FileFlowDelta {
+        FileFlowDelta(
+            comparison: FileComparison(old: snapshot("base", old), new: snapshot("head", new), unifiedDiff: diff),
+            entityChanges: [],
+            functionDeltas: []
+        )
+    }
+
+    /// Coverage of `function` with each named node's status; other changed nodes are left out.
+    private func coverage(
+        of function: FunctionFlowDelta = ExplainFixture.shippingTotal,
+        statuses: [String: CoverageStatus]
+    ) -> FlowCoverageReport {
         let nodes = statuses.keys.sorted().compactMap { name -> NodeCoverage? in
             let id = ExplainFixture.deltaID(name)
             guard let delta = function.nodes.first(where: { $0.id == id }), let status = statuses[name] else {

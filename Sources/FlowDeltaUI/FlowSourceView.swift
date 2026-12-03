@@ -27,9 +27,29 @@ public final class FlowSourceView: NSView {
         gutterView.marks
     }
 
-    /// Asks `marksProvider` again for the displayed snapshot's marks, after what they are made from changed.
+    /// Asks `marksProvider` again for the displayed snapshot's marks, after what they are made from changed. The
+    /// gutter is left alone when they did not change.
     public func reloadMarks() {
-        gutterView.marks = snapshot.flatMap { marksProvider?($0) }
+        let marks = snapshot.flatMap { marksProvider?($0) }
+        if marks != gutterView.marks {
+            gutterView.marks = marks
+        }
+    }
+
+    /// The marks made last and what they were made from.
+    private var madeMarks: (inputs: AnyHashable, marks: FlowSourceMarks?)?
+    /// How many times `marks(for:make:)` made marks rather than reusing them.
+    private(set) var marksMadeCount = 0
+
+    /// The marks made from `inputs`: those made last when their inputs were equal, otherwise `make()`'s.
+    func marks(for inputs: AnyHashable, make: () -> FlowSourceMarks?) -> FlowSourceMarks? {
+        if let madeMarks, madeMarks.inputs == inputs {
+            return madeMarks.marks
+        }
+        let marks = make()
+        marksMadeCount += 1
+        madeMarks = (inputs, marks)
+        return marks
     }
 
     override public init(frame frameRect: NSRect) {
@@ -47,6 +67,7 @@ public final class FlowSourceView: NSView {
         titleLabel.stringValue = title
         guard let snapshot else {
             textView.string = "Source unavailable"
+            gutterView.textDidChange()
             reloadMarks()
             return
         }
@@ -62,6 +83,7 @@ public final class FlowSourceView: NSView {
             )
         )
         textView.setSelectedRange(NSRange(location: 0, length: 0))
+        gutterView.textDidChange()
         reloadMarks()
     }
 
@@ -140,6 +162,13 @@ public final class FlowSourceView: NSView {
         scrollView.verticalRulerView = gutterView
         scrollView.hasVerticalRuler = true
         scrollView.rulersVisible = true
+        scrollView.contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(clipViewBoundsDidChange(_:)),
+            name: NSView.boundsDidChangeNotification,
+            object: scrollView.contentView
+        )
 
         NSLayoutConstraint.activate([
             titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
@@ -149,6 +178,10 @@ public final class FlowSourceView: NSView {
             scrollView.trailingAnchor.constraint(equalTo: trailingAnchor),
             scrollView.bottomAnchor.constraint(equalTo: bottomAnchor)
         ])
+    }
+
+    @objc private func clipViewBoundsDidChange(_: Notification) {
+        gutterView.clientViewDidScroll()
     }
 }
 
