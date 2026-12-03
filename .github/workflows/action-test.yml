@@ -100,10 +100,15 @@ jobs:
         env:
           OUTCOME: ${{ steps.gate.outcome }}
           EXIT_CODE: ${{ steps.gate.outputs.exit-code }}
+          OUTPUT_DIRECTORY: ${{ steps.gate.outputs.output-directory }}
+          SARIF_DIRECTORY: ${{ steps.sarif.outputs.output-directory }}
         run: |
-          echo "outcome: $OUTCOME, exit-code output: ${EXIT_CODE:-none}"
+          echo "outcome: $OUTCOME, exit-code output: ${EXIT_CODE:-empty}, outputs in ${OUTPUT_DIRECTORY:-nothing}"
           test "$OUTCOME" = failure
-          test "$(cat "$RUNNER_TEMP/flowdelta/exit-code")" = 2
-          if [ -n "$EXIT_CODE" ]; then
-            test "$EXIT_CODE" = 2
-          fi
+          # The action fails, but its outputs are set: exit-code, and the directory with the gate's own outputs.
+          test "$EXIT_CODE" = 2
+          test "$(cat "$OUTPUT_DIRECTORY/exit-code")" = 2
+          test -s "$OUTPUT_DIRECTORY/flowdelta.txt"
+          # A second use of the action in the job writes to a directory of its own.
+          test "$OUTPUT_DIRECTORY" != "$SARIF_DIRECTORY"
+          test -s "$SARIF_DIRECTORY/flowdelta.sarif"

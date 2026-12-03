@@ -8,10 +8,17 @@ branding:
 inputs:
   version:
     description: >-
-      The FlowDelta release to install, such as 0.4.0 or latest. By default, the release this action's tag names,
-      or latest when the action is used at a branch or commit.
+      The FlowDelta release to install, such as 0.4.0, or latest. By default, the release of this action's own
+      source (FlowDeltaVersion.swift), so the action's scripts and the binary always match, also when the action is
+      pinned to a commit.
     required: false
     default: ""
+  verify-attestation:
+    description: >-
+      Also verify the release asset's build provenance attestation with `gh attestation verify`, against this
+      action's repository.
+    required: false
+    default: "false"
   build-from-source:
     description: >-
       Build flowdelta from this action's source with the runner's Swift (6.2 or later) instead of installing a
@@ -46,10 +53,22 @@ inputs:
     default: ""
   comment:
     description: >-
-      On pull requests, post the FlowDelta comment or update the one already there. Needs `pull-requests: write`;
-      without it, as for pull requests from forks, the action only warns.
+      On pull requests, post the FlowDelta comment or update the one this action posted before. Needs
+      `pull-requests: write`; without it, as for pull requests from forks, the action only warns.
     required: false
     default: "true"
+  comment-author:
+    description: >-
+      The login the github-token comments as. Only that author's marked comment is updated, so nobody else's comment
+      is taken over. Set it when github-token is a personal access token or a GitHub App's token.
+    required: false
+    default: github-actions[bot]
+  comment-key:
+    description: >-
+      A key, of letters, digits, dots, dashes and underscores, that keeps this comment apart from other FlowDelta
+      comments on the pull request, such as one per analyzed range.
+    required: false
+    default: ""
   sarif:
     description: >-
       On pull requests, upload the SARIF log to code scanning. Needs `security-events: write`.
@@ -67,7 +86,9 @@ inputs:
 
 outputs:
   exit-code:
-    description: "flowdelta's exit status: 0 ok, 1 error, 2 a fail-on condition holds, 64 usage error."
+    description: >-
+      flowdelta's exit status: 0 ok, 1 error, 2 a fail-on condition holds, 64 usage error. Invalid action inputs
+      also give 64, and a checkout the action cannot analyze 1.
     value: ${{ steps.analyze.outputs.exit-code }}
   output-directory:
     description: The directory every output was written to.
@@ -94,8 +115,8 @@ runs:
       env:
         FLOWDELTA_VERSION: ${{ inputs.version }}
         FLOWDELTA_BUILD_FROM_SOURCE: ${{ inputs.build-from-source }}
+        FLOWDELTA_VERIFY_ATTESTATION: ${{ inputs.verify-attestation }}
         FLOWDELTA_ACTION_REPOSITORY: ${{ github.action_repository }}
-        FLOWDELTA_ACTION_REF: ${{ github.action_ref }}
         FLOWDELTA_REPOSITORY: ${{ github.repository }}
         GH_TOKEN: ${{ inputs.github-token }}
       run: '"$GITHUB_ACTION_PATH/action/install.sh"'
@@ -134,6 +155,8 @@ runs:
         FLOWDELTA_REPOSITORY: ${{ github.repository }}
         FLOWDELTA_PULL_REQUEST: ${{ github.event.pull_request.number }}
         FLOWDELTA_COMMENT_FILE: ${{ steps.analyze.outputs.comment-file }}
+        FLOWDELTA_COMMENT_AUTHOR: ${{ inputs.comment-author }}
+        FLOWDELTA_COMMENT_KEY: ${{ inputs.comment-key }}
         GH_TOKEN: ${{ inputs.github-token }}
       run: '"$GITHUB_ACTION_PATH/action/comment.sh"'
 

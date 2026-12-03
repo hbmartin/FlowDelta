@@ -191,6 +191,16 @@ jobs:
         run: swift build -c release --product flowdelta
       - name: Test the performance gate
         run: python3 -I scripts/test_perf_gate.py
-      - name: Check the budgets
-        # The median of five --timings runs per range, after one warm-up, against scripts/perf-budget.json.
-        run: python3 -I scripts/perf_gate.py
+      - name: Report against the budgets
+        # The median of five --timings runs per range, after one warm-up, against scripts/perf-budget.json. On pull
+        # requests this only reports, in the step summary: shared runners are noisy. release.yml enforces the
+        # budgets. The saved medians can tighten them: perf_gate.py --medians perf-medians.json --record-improvements.
+        run: >-
+          python3 -I scripts/perf_gate.py --machine macos-15 --report-only
+          --summary "$GITHUB_STEP_SUMMARY" --write-medians "$RUNNER_TEMP/perf-medians.json"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: perf-medians
+          path: ${{ runner.temp }}/perf-medians.json
+          if-no-files-found: warn
+          retention-days: 30

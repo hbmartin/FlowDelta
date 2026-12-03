@@ -1,9 +1,10 @@
 name: Release
 
 # Pushing a v* tag builds static musl Linux binaries (x86_64 and arm64) with the Static Linux SDK and a macOS arm64
-# binary, smoke-tests them, and publishes them with SHA256SUMS and build provenance. The tag must name the version
-# flowdelta reports (FlowDeltaVersion.current). Running the workflow by hand is a dry run: it builds, smoke-tests
-# and checksums the same assets, keeps them as workflow artifacts, and publishes nothing.
+# binary, smoke-tests them, checks the performance budgets on macos-15, and publishes them with SHA256SUMS and build
+# provenance. The tag must name the version flowdelta reports (FlowDeltaVersion.current). Running the workflow by hand
+# is a dry run: it builds, smoke-tests, checks the budgets and checksums the same assets, keeps them as workflow
+# artifacts, and publishes nothing.
 on:
   push:
     tags: ["v*"]
@@ -191,6 +192,9 @@ jobs:
             echo "::error::--fail-on any exited $status, not 2."
             exit 1
           fi
+      - name: Check the performance budgets
+        # Blocks the release, and the dry run, when a median is over scripts/perf-budget.json, which is for macos-15.
+        run: python3 -I scripts/perf_gate.py --binary "$BINARY" --machine macos-15 --summary "$GITHUB_STEP_SUMMARY"
       - name: Package
         run: |
           mkdir -p dist/package

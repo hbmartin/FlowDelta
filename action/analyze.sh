@@ -1,9 +1,11 @@
 #!/bin/bash
 
 # Runs one `flowdelta analyze` for the FlowDelta action. It writes the table, every requested format with --emit,
-# and the pull request comment to $RUNNER_TEMP/flowdelta, and records flowdelta's exit status as the `exit-code`
-# output (and in the file `exit-code`) instead of exiting with it, so the summary, comment and SARIF upload still
-# happen when a --fail-on condition holds. It fails itself only for invalid inputs. Written for bash 3.2.
+# and the pull request comment to a new directory under $RUNNER_TEMP, so two uses of the action in one job keep
+# their own outputs, and records flowdelta's exit status as the `exit-code` output (and in the file `exit-code`)
+# instead of exiting with it, so the summary, comment and SARIF upload still happen when a --fail-on condition holds.
+# It fails itself only for invalid inputs (recording exit-code 64, as flowdelta does for a usage error) or a checkout
+# it cannot analyze (exit-code 1). Written for bash 3.2.
 #
 # Environment: FLOWDELTA_BINARY, FLOWDELTA_WORKING_DIRECTORY, FLOWDELTA_BASE, FLOWDELTA_HEAD, FLOWDELTA_FORMATS,
 # FLOWDELTA_JSON_DETAIL, FLOWDELTA_FAIL_ON, FLOWDELTA_EVENT_NAME, FLOWDELTA_PULL_REQUEST_BASE,
@@ -11,15 +13,30 @@
 
 set -euo pipefail
 
-fail() {
+: "${RUNNER_TEMP:?}" "${GITHUB_OUTPUT:?}"
+
+# Records exit status $1 as the `exit-code` output, reports the rest of the arguments as an error, and fails the step.
+stop() {
+    local status=$1
+    shift
+    echo "exit-code=$status" >> "$GITHUB_OUTPUT"
     echo "::error::$*" >&2
     exit 1
 }
 
-: "${RUNNER_TEMP:?}" "${GITHUB_OUTPUT:?}"
-binary=${FLOWDELTA_BINARY:?}
+# An invalid input: flowdelta's usage error status.
+usage_error() {
+    stop 64 "$@"
+}
+
+# A checkout or environment flowdelta cannot work with.
+fail() {
+    stop 1 "$@"
+}
+
+binary=${FLOWDELTA_BINARY:-}
+[[ -n $binary ]] || fail "No flowdelta binary was installed."
 directory=${FLOWDELTA_WORKING_DIRECTORY:-.}
-output="$RUNNER_TEMP/flowdelta"
 
 # The file each format is written to.
 file_name() {
@@ -43,38 +60,37 @@ words() {
 
 # A revision must not look like an option.
 check_revision() {
-    [[ $1 != -* && $1 != *[[:space:]]* ]] || fail "'$1' is not a revision."
+    [[ $1 != -* && $1 != *[[:space:]]* ]] || usage_error "'$1' is not a revision."
 }
+
+if [[ ${FLOWDELTA_EVENT_NAME:-} == pull_request_target ]]; then
+    usage_error "pull_request_target is not supported: it runs with a write token, and analyzing the pull request" \
+        "means checking out its untrusted code. Run the action on pull_request."
+fi
 
 case "${FLOWDELTA_JSON_DETAIL:-summary}" in
     full | summary) ;;
-    *) fail "json-detail must be full or summary, not '${FLOWDELTA_JSON_DETAIL}'." ;;
+    *) usage_error "json-detail must be full or summary, not '${FLOWDELTA_JSON_DETAIL}'." ;;
 esac
 
-[[ -d $directory ]] || fail "working-directory $directory does not exist."
-repository_root=$(git -C "$directory" rev-parse --show-toplevel) || fail "working-directory $directory is not a Git repository."
-
-rm -rf "$output"
-mkdir -p "$output"
-
-arguments=(
-    analyze -C "$directory" --format table -o "$output/flowdelta.txt"
-    --json-detail "${FLOWDELTA_JSON_DETAIL:-summary}"
-)
-# The formats written so far, each between spaces. The comment is always written: it is the step summary too.
+# The formats to write, each between spaces, and flowdelta's arguments for them. The comment is always written: it
+# is the step summary too.
 requested=" table "
+emits=()
 for format in $(words "${FLOWDELTA_FORMATS:-}") pr-comment; do
-    name=$(file_name "$format") \
-        || fail "Unknown format '$format': use table, json, mermaid, markdown, sarif, ranges, codeql-ranges or pr-comment."
+    file_name "$format" > /dev/null \
+        || usage_error "Unknown format '$format': use table, json, mermaid, markdown, sarif, ranges, codeql-ranges" \
+            "or pr-comment."
     [[ $requested == *" $format "* ]] && continue
-    arguments+=(--emit "$format=$output/$name")
     requested="$requested$format "
 done
 
+conditions=()
 for condition in $(words "${FLOWDELTA_FAIL_ON:-}"); do
     case "$condition" in
-        added | removed | modified | affected | behavioral | tangled | any) arguments+=(--fail-on "$condition") ;;
-        *) fail "Unknown fail-on condition '$condition': use added, removed, modified, affected, behavioral, tangled or any." ;;
+        added | removed | modified | affected | behavioral | tangled | any) conditions+=(--fail-on "$condition") ;;
+        *) usage_error "Unknown fail-on condition '$condition': use added, removed, modified, affected, behavioral," \
+            "tangled or any." ;;
     esac
 done
 
@@ -83,19 +99,36 @@ head=${FLOWDELTA_HEAD:-}
 revisions=()
 if [[ -n $base ]]; then
     revisions=("$base" "${head:-HEAD}")
-elif [[ ${FLOWDELTA_EVENT_NAME:-} == pull_request || ${FLOWDELTA_EVENT_NAME:-} == pull_request_target ]]; then
-    [[ -n ${FLOWDELTA_PULL_REQUEST_BASE:-} ]] || fail "The pull request event has no base commit; set base."
+elif [[ ${FLOWDELTA_EVENT_NAME:-} == pull_request ]]; then
+    [[ -n ${FLOWDELTA_PULL_REQUEST_BASE:-} ]] || usage_error "The pull request event has no base commit; set base."
     # Three dots compare from the merge base, as the pull request's diff does.
     revisions=("$FLOWDELTA_PULL_REQUEST_BASE...${head:-${FLOWDELTA_PULL_REQUEST_HEAD:-HEAD}}")
 elif [[ ${FLOWDELTA_EVENT_NAME:-} == push && -n ${FLOWDELTA_PUSH_BEFORE:-} && ! ${FLOWDELTA_PUSH_BEFORE} =~ ^0+$ ]]; then
     revisions=("$FLOWDELTA_PUSH_BEFORE" "${head:-${FLOWDELTA_SHA:-HEAD}}")
 else
-    fail "Set base: this ${FLOWDELTA_EVENT_NAME:-unknown} event names no revisions to compare."
+    usage_error "Set base: this ${FLOWDELTA_EVENT_NAME:-unknown} event names no revisions to compare."
 fi
 for revision in "${revisions[@]}"; do
     check_revision "$revision"
 done
-arguments+=(-- "${revisions[@]}")
+
+[[ -d $directory ]] || fail "working-directory $directory does not exist."
+repository_root=$(git -C "$directory" rev-parse --show-toplevel 2>/dev/null) \
+    || fail "working-directory $directory is not a Git repository."
+if [[ $(git -C "$directory" rev-parse --is-shallow-repository) == true ]]; then
+    fail "The checkout in $directory is shallow, so it may lack the commits to compare. Check it out with" \
+        "fetch-depth: 0 (actions/checkout)."
+fi
+
+output=$(mktemp -d "$RUNNER_TEMP/flowdelta.XXXXXX")
+for format in $requested; do
+    [[ $format == table ]] || emits+=(--emit "$format=$output/$(file_name "$format")")
+done
+arguments=(
+    analyze -C "$directory" --format table -o "$output/flowdelta.txt"
+    --json-detail "${FLOWDELTA_JSON_DETAIL:-summary}"
+    ${emits[@]+"${emits[@]}"} ${conditions[@]+"${conditions[@]}"} -- "${revisions[@]}"
+)
 
 echo "flowdelta ${arguments[*]}"
 set +e
