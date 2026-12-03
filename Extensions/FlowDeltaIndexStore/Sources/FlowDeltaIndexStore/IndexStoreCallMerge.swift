@@ -4,7 +4,8 @@ import FlowDeltaCore
 struct IndexedCall {
     let caller: StableID
     let callee: StableID
-    /// `.index` when both ends were found by their symbols' definitions, `.name` when either matched only by name.
+    /// `.name` when either end matched an internal node only by name; otherwise `.index`, whether an end's symbol
+    /// definition located an internal node or the end is external.
     let resolution: CallResolution
     /// The called symbol's simple name, without its type or parameters.
     let calleeName: String

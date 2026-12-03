@@ -117,40 +117,106 @@ final class IndexStoreCallResolutionTests: XCTestCase {
     }
 
     func testANameFallbackFromProductionCodeSkipsTestPathsButATestSeesThem() throws {
+        // A checkout below a directory named like a test directory is still production code inside the repository.
+        for checkout in ["", "test/specs"] {
+            let fixture = try Fixture(
+                files: [
+                    "App.swift": """
+                    func helper(_ value: Int) -> Int { value }
+                    func caller() -> Int { helper(1) }
+                    func unlisted() -> Int { helper(3) }
+                    """,
+                    "Tests/AppTests/AppTests.swift": """
+                    func testCaller() -> Int { helper(2) }
+                    """
+                ],
+                checkout: checkout
+            )
+            addTeardownBlock { fixture.remove() }
+            // The index has no definition at the test helper's place, so only its name can match it.
+            let testHelper = Fixture.node(
+                id("testHelper"),
+                "helper(_ value: Int)",
+                path: "Tests/AppTests/HelperTests.swift",
+                lines: 0 ... 0
+            )
+            // `unlisted()` is no node, so its calls are read from its file's path rather than from a node's.
+            let graph = CallGraph(
+                nodes: [
+                    testHelper,
+                    Fixture.node(id("caller"), "caller()", path: "App.swift", lines: 1 ... 1),
+                    Fixture.node(
+                        id("testCaller"),
+                        "testCaller()",
+                        path: "Tests/AppTests/AppTests.swift",
+                        lines: 0 ... 0
+                    )
+                ],
+                edges: []
+            )
+
+            let enriched = try fixture.enricher.enrich(graph, sourceFiles: fixture.sourceFiles)
+
+            XCTAssertEqual(
+                enriched.edges.filter { $0.callee == testHelper.id },
+                [CallGraphEdge(caller: id("testCaller"), callee: testHelper.id, state: .retained, resolution: .name)],
+                checkout
+            )
+            let helper = try XCTUnwrap(enriched.nodes.first { $0.external && $0.name == "helper(_:)" }, checkout)
+            XCTAssertTrue(enriched.edges.contains(
+                CallGraphEdge(caller: id("caller"), callee: helper.id, state: .retained, resolution: .index)
+            ), checkout)
+        }
+    }
+
+    func testAnImplicitDefinitionLocatesNoNode() throws {
+        // The struct's implicit `init()` is defined where its name is, on the same line as `groups()`.
         let fixture = try fixture([
-            "App.swift": """
-            func helper(_ value: Int) -> Int { value }
-            func caller() -> Int { helper(1) }
+            "Grid.swift": """
+            struct Grid { func groups() -> [Int] { [] } }
             """,
-            "Tests/AppTests/AppTests.swift": """
-            func testCaller() -> Int { helper(2) }
+            "Build.swift": """
+            func build() -> Grid { Grid() }
             """
         ])
-        // The index has no definition at the test helper's place, so only its name can match it.
-        let testHelper = Fixture.node(
-            id("testHelper"),
-            "helper(_ value: Int)",
-            path: "Tests/AppTests/HelperTests.swift",
-            lines: 0 ... 0
-        )
+        // A range over the whole line, as coarse as a line, holds the implicit definition too.
         let graph = CallGraph(
             nodes: [
-                testHelper,
-                Fixture.node(id("caller"), "caller()", path: "App.swift", lines: 1 ... 1),
-                Fixture.node(id("testCaller"), "testCaller()", path: "Tests/AppTests/AppTests.swift", lines: 0 ... 0)
+                Fixture.node(id("groups"), "Grid.groups()", path: "Grid.swift", lines: 0 ... 0),
+                Fixture.node(id("build"), "build()", path: "Build.swift", lines: 0 ... 0)
+            ],
+            edges: []
+        )
+        let build = fixture.sourceFiles.filter { $0.hasSuffix("/Build.swift") }
+
+        // With Grid.swift among the source files, its definitions are read up front; without it, from the index.
+        for sourceFiles in [fixture.sourceFiles, build] {
+            let enriched = try fixture.enricher.enrich(graph, sourceFiles: sourceFiles)
+
+            XCTAssertFalse(enriched.edges.contains { $0.callee == id("groups") }, "\(enriched.edges)")
+            let initializer = try XCTUnwrap(enriched.nodes.first { $0.external && $0.name == "init()" })
+            XCTAssertTrue(enriched.edges.contains(
+                CallGraphEdge(caller: id("build"), callee: initializer.id, state: .retained, resolution: .index)
+            ))
+        }
+    }
+
+    func testDefinitionsOnOneLineLocateTheNodesWhoseColumnsHoldThem() throws {
+        let fixture = try fixture(["Lib.swift": """
+        func first() -> Int { 1 }; func second() -> Int { first() }
+        """])
+        let graph = CallGraph(
+            nodes: [
+                Fixture.node(id("first"), "first()", path: "Lib.swift", lines: 0 ... 0, columns: 0 ..< 25),
+                Fixture.node(id("second"), "second()", path: "Lib.swift", lines: 0 ... 0, columns: 27 ..< 59)
             ],
             edges: []
         )
 
         let enriched = try fixture.enricher.enrich(graph, sourceFiles: fixture.sourceFiles)
 
-        XCTAssertFalse(enriched.edges.contains { $0.caller == id("caller") && $0.callee == testHelper.id })
-        let helper = try XCTUnwrap(enriched.nodes.first { $0.external && $0.name == "helper(_:)" })
-        XCTAssertTrue(enriched.edges.contains(
-            CallGraphEdge(caller: id("caller"), callee: helper.id, state: .retained, resolution: .index)
-        ))
-        XCTAssertTrue(enriched.edges.contains(
-            CallGraphEdge(caller: id("testCaller"), callee: testHelper.id, state: .retained, resolution: .name)
-        ))
+        XCTAssertEqual(enriched.edges, [
+            CallGraphEdge(caller: id("second"), callee: id("first"), state: .retained, resolution: .index)
+        ])
     }
 }

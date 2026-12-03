@@ -69,10 +69,12 @@ public final class IndexStoreCallGraphEnricher: CallGraphEnriching, @unchecked S
 
     /// Adds the calls that the index records in `sourceFiles` to `graph`, and corrects its edges.
     ///
-    /// Each call's ends are found as `IndexStoreSymbolResolver` describes. A call whose ends were both found by their
-    /// symbols' definitions is `.index`; one with an end matched only by name is `.name`, and a callee's name
-    /// matches a node in a test path only from a caller in a test path. The calls merge into the graph as
-    /// `IndexStoreCallMerge` describes: they confirm the edges they cover, and drop the edges they contradict.
+    /// Each call's ends are found as `IndexStoreSymbolResolver` describes. A call is `.index` when neither end was
+    /// matched only by name, whether its symbol's definition located an internal node or the end is external; one
+    /// with an end matched only by name is `.name`. A callee's name matches a node in a test path only from a caller
+    /// in a test path, judged by the caller's repository-relative path: its node's, or else its file's. The calls
+    /// merge into the graph as `IndexStoreCallMerge` describes: they confirm the edges they cover, and drop the edges
+    /// they contradict.
     public func enrich(_ graph: CallGraph, sourceFiles: [String]) throws -> CallGraph {
         lock.lock()
         defer { lock.unlock() }
@@ -83,8 +85,8 @@ public final class IndexStoreCallGraphEnricher: CallGraphEnriching, @unchecked S
                 $0.roles.contains(.definition) || $0.roles.contains(.declaration)
             },
             definitions: { [database] usr in
-                (database.occurrences(ofUSR: usr, roles: .definition)
-                    + database.occurrences(ofUSR: usr, roles: .declaration)).map(\.location)
+                database.occurrences(ofUSR: usr, roles: .definition)
+                    + database.occurrences(ofUSR: usr, roles: .declaration)
             }
         )
         var calls: [IndexedCall] = []
@@ -92,11 +94,9 @@ public final class IndexStoreCallGraphEnricher: CallGraphEnriching, @unchecked S
             guard let callerRelation = occurrence.relations.first(where: {
                 $0.roles.contains(.calledBy) || $0.roles.contains(.containedBy)
             }) else { continue }
-            let caller = resolver.match(callerRelation.symbol, readerPath: occurrence.location.path)
-            let callee = resolver.match(
-                occurrence.symbol,
-                readerPath: resolver.path(of: caller.id) ?? occurrence.location.path
-            )
+            let filePath = resolver.relativePath(ofIndexed: occurrence.location.path)
+            let caller = resolver.match(callerRelation.symbol, readerPath: filePath)
+            let callee = resolver.match(occurrence.symbol, readerPath: resolver.path(of: caller.id) ?? filePath)
             guard caller.id != callee.id else { continue }
             calls.append(IndexedCall(
                 caller: caller.id,

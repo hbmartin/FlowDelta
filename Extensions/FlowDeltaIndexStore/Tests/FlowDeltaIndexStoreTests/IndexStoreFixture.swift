@@ -9,17 +9,19 @@ struct IndexStoreFixture {
     /// The absolute paths of the module's files, in path order.
     let sourceFiles: [String]
 
-    /// Writes `files`, keyed by paths relative to the fixture's root, and compiles them.
-    init(files: [String: String]) throws {
+    /// Writes `files`, keyed by repository-relative paths, into a checkout at `checkout` below the fixture's root,
+    /// and compiles them.
+    init(files: [String: String], checkout: String = "") throws {
         root = FileManager.default.temporaryDirectory
             .appendingPathComponent("FlowDeltaIndexStoreFixture-\(UUID().uuidString)", isDirectory: true)
         let store = root.appendingPathComponent("index", isDirectory: true)
         let database = root.appendingPathComponent("database", isDirectory: true)
         try FileManager.default.createDirectory(at: store, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: database, withIntermediateDirectories: true)
+        let repository = checkout.isEmpty ? root : root.appendingPathComponent(checkout, isDirectory: true)
         var sources: [String] = []
         for (path, text) in files.sorted(by: { $0.key < $1.key }) {
-            let url = root.appendingPathComponent(path)
+            let url = repository.appendingPathComponent(path)
             try FileManager.default.createDirectory(
                 at: url.deletingLastPathComponent(),
                 withIntermediateDirectories: true
@@ -59,12 +61,14 @@ struct IndexStoreFixture {
         try? FileManager.default.removeItem(at: root)
     }
 
-    /// An internal node of a callable on zero-based `lines` of `path`, which is relative to the fixture's root.
+    /// An internal node of a callable on zero-based `lines` of the repository-relative `path`, from the zero-based
+    /// column `columns.lowerBound` of its first line up to `columns.upperBound` of its last, or over whole lines.
     static func node(
         _ id: StableID,
         _ name: String,
         path: String,
         lines: ClosedRange<Int>,
+        columns: Range<Int> = 0 ..< 1000,
         state: DeltaState = .modified
     ) -> CallGraphNode {
         CallGraphNode(
@@ -72,8 +76,18 @@ struct IndexStoreFixture {
             name: name,
             path: path,
             range: SourceRange(
-                start: SourceLocation(utf8Offset: 0, utf16Offset: 0, line: lines.lowerBound, utf16Column: 0),
-                end: SourceLocation(utf8Offset: 1, utf16Offset: 1, line: lines.upperBound, utf16Column: 1)
+                start: SourceLocation(
+                    utf8Offset: columns.lowerBound,
+                    utf16Offset: columns.lowerBound,
+                    line: lines.lowerBound,
+                    utf16Column: columns.lowerBound
+                ),
+                end: SourceLocation(
+                    utf8Offset: columns.upperBound,
+                    utf16Offset: columns.upperBound,
+                    line: lines.upperBound,
+                    utf16Column: columns.upperBound
+                )
             ),
             state: state
         )
