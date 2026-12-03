@@ -16,13 +16,12 @@ final class CommandRunnerTests: XCTestCase {
         }
     }
 
-    func testHelpListsAnalyzeButNotThePendingSubcommands() {
+    func testHelpListsEverySubcommand() {
         let harness = CommandHarness()
         XCTAssertEqual(harness.run(["--help"]), 0)
         let help = harness.standardOutput.text
-        XCTAssertTrue(help.contains("analyze"), help)
-        for name in ["stack"] {
-            XCTAssertFalse(help.contains(name), "\(name) should be hidden:\n\(help)")
+        for name in ["analyze", "explain", "interdiff", "paths", "stack", "conflicts"] {
+            XCTAssertTrue(help.contains("  \(name) "), "\(name) should be listed:\n\(help)")
         }
         let analyzeHelp = CommandHarness()
         XCTAssertEqual(analyzeHelp.run(["analyze", "--help"]), 0)
@@ -40,15 +39,12 @@ final class CommandRunnerTests: XCTestCase {
         XCTAssertEqual(try named.revisions.spec(), .commits("paths", "HEAD"))
     }
 
-    func testPendingSubcommandsAreUnavailableUsageErrors() {
-        for name in ["stack"] {
+    func testSubcommandsWithoutTheirArgumentsAreUsageErrors() {
+        for name in ["explain", "interdiff", "paths", "stack", "conflicts"] {
             let harness = CommandHarness()
-            XCTAssertEqual(harness.run([name, "main"]), 64, name)
-            XCTAssertEqual(
-                harness.standardError.text,
-                "flowdelta \(name) is not yet available. To analyze a revision named `\(name)`, "
-                    + "run `flowdelta analyze \(name) …`.\n"
-            )
+            XCTAssertEqual(harness.run([name]), 64, name)
+            XCTAssertTrue(harness.standardError.text.hasPrefix("Error: "), harness.standardError.text)
+            XCTAssertTrue(harness.standardError.text.contains("flowdelta \(name)"), harness.standardError.text)
             XCTAssertEqual(harness.standardOutput.text, "")
         }
     }
