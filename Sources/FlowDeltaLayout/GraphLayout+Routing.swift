@@ -4,54 +4,6 @@
 import FlowDeltaCore
 import Foundation
 
-/// Vertical lanes left of the nodes for the edges drawn against the flow, other than self-loops.
-///
-/// Edges take lanes in order of the ranks they span, shortest first, and each takes the lane nearest the nodes that
-/// no edge with an overlapping rank range holds. An inner loop's edge therefore runs nearer the nodes than the loop
-/// around it, and loops whose ranks do not overlap share a lane. Edges that span as many ranks go in order of their
-/// source's x, then their target's: of two edges that leave one rank for one rank, the one whose source is nearer
-/// the lanes takes the inner lane, so the other's drop to its lane does not cross the first's run. This order is
-/// the one with the fewest crossings, since edges spanning as many ranks cross between themselves only where they
-/// share both ranks.
-struct BackEdgeLanes {
-    /// Each control edge's lane, counted outward from the nodes, or -1.
-    let lanes: [Int]
-    let count: Int
-
-    /// - Parameter centers: each item's center x; only their order matters.
-    init(_ graph: LayoutGraph, centers: [CGFloat]) {
-        let ranks = graph.ranks
-        let laneEdges = graph.edges.indices.filter { graph.isReversed[$0] && graph.sources[$0] != graph.targets[$0] }
-        func range(_ edge: Int) -> ClosedRange<Int> {
-            let source = ranks[graph.sources[edge]]
-            let target = ranks[graph.targets[edge]]
-            return min(source, target) ... max(source, target)
-        }
-        var lanes = [Int](repeating: -1, count: graph.edges.count)
-        var occupied: [[ClosedRange<Int>]] = []
-        let bySpan = laneEdges.map { edge in
-            (edge: edge, range: range(edge), ends: (centers[graph.sources[edge]], centers[graph.targets[edge]]))
-        }
-        .sorted { ($0.range.count, $0.ends.0, $0.ends.1, $0.edge) < ($1.range.count, $1.ends.0, $1.ends.1, $1.edge) }
-        for (edge, range, _) in bySpan {
-            if let free = occupied.firstIndex(where: { lane in !lane.contains { $0.overlaps(range) } }) {
-                occupied[free].append(range)
-                lanes[edge] = free
-            } else {
-                lanes[edge] = occupied.count
-                occupied.append([range])
-            }
-        }
-        self.lanes = lanes
-        count = occupied.count
-    }
-
-    /// The x of an edge's lane.
-    func x(of edge: Int, configuration: GraphLayoutConfiguration) -> CGFloat {
-        configuration.contentInsets + CGFloat(count - 1 - lanes[edge]) * configuration.backEdgeLaneSpacing
-    }
-}
-
 /// Long edges to the same terminal share a corridor beyond the rightmost column.
 struct SharedExitLanes {
     let byEdge: [Int: Int]
@@ -73,7 +25,16 @@ struct SharedExitLanes {
 
     /// The x of an edge's corridor, or nil when the edge has none.
     func x(of edge: Int, rightmost: CGFloat, configuration: GraphLayoutConfiguration) -> CGFloat? {
-        byEdge[edge].map { rightmost + CGFloat($0 + 1) * max(4, configuration.backEdgeLaneSpacing) }
+        byEdge[edge].map { rightmost + CGFloat($0 + 1) * Self.spacing(configuration) }
+    }
+
+    /// Where the lanes right of the corridors start counting.
+    func outside(rightmost: CGFloat, configuration: GraphLayoutConfiguration) -> CGFloat {
+        rightmost + CGFloat((byEdge.values.max() ?? -1) + 1) * Self.spacing(configuration)
+    }
+
+    private static func spacing(_ configuration: GraphLayoutConfiguration) -> CGFloat {
+        max(4, configuration.backEdgeLaneSpacing)
     }
 }
 
@@ -115,10 +76,12 @@ struct SelfLoopReach {
 ///   waypoint (or its target) is not straight below, and enters its target's top center. Between gaps it runs
 ///   straight down through its waypoints, which hold a slot of their own in each rank they pass, so it never crosses
 ///   a node.
-/// - An edge drawn against the flow leaves its source's bottom center, runs left to its lane in the gap below the
-///   source's rank, up the lane, and right in the gap above the target's rank to the target's top center.
+/// - An edge drawn against the flow leaves its source's bottom center, runs across to its lane in the gap below the
+///   source's rank, up the lane, and back in the gap above the target's rank to the target's top center.
 /// - An edge in a shared corridor runs right to the corridor below its source's rank, down it, and left above the
 ///   terminal's rank.
+/// - A data dependency leaves and enters beside the centers, and otherwise runs like a forward edge between
+///   adjacent ranks or like a lane edge (see `DataDependencies`).
 /// - A run split to break a cycle of contacts turns down a dogleg between its halves (see `ChannelTracks`).
 /// - A self-loop runs around the node's right side.
 struct EdgeRouter {
@@ -127,6 +90,7 @@ struct EdgeRouter {
     let channels: RouteChannels
     /// Each control edge's lane or corridor x, or nil.
     let sideX: [CGFloat?]
+    let data: DataRoutes
     let selfLoops: SelfLoopReach
     /// Each item's center x, shifted into place.
     let centers: [CGFloat]
@@ -148,6 +112,36 @@ struct EdgeRouter {
         } else {
             RouteChannels.columns(of: layered.chains[edge], centers: centers)
         }
+        return path(from: source, to: target, through: routeX, places: places)
+    }
+
+    /// The route of a data dependency, by its index among the dependencies.
+    func dataRoute(_ dependency: Int) -> [CGPoint] {
+        let source = data.dependencies.sources[dependency]
+        let target = data.dependencies.targets[dependency]
+        guard data.dependencies.shapes[dependency] != .beside else {
+            let from = frames[source]
+            let to = frames[target]
+            let rightward = to.midX > from.midX
+            return [
+                CGPoint(x: rightward ? from.maxX : from.minX, y: from.midY),
+                CGPoint(x: rightward ? to.minX : to.maxX, y: from.midY)
+            ]
+        }
+        let exit = data.exitX[dependency]
+        let entry = data.entryX[dependency]
+        let routeX = data.laneX[dependency].map { [exit, $0, entry] } ?? [exit, entry]
+        return path(from: source, to: target, through: routeX, places: channels.places[graph.edges.count + dependency])
+    }
+
+    /// The route from a source's bottom to a target's top through the x of each step: it turns on each place's
+    /// track from one x to the next.
+    private func path(
+        from source: Int,
+        to target: Int,
+        through routeX: [CGFloat],
+        places: [RouteChannels.Place?]
+    ) -> [CGPoint] {
         var points = [CGPoint(x: routeX[0], y: frames[source].maxY)]
         for (step, place) in places.enumerated() {
             guard let place else { continue }
@@ -218,16 +212,5 @@ struct EdgeRouter {
             result.append(point)
         }
         return result
-    }
-
-    /// The 0.3 elbow for a data dependency: down from the source, across halfway, and down into the target.
-    static func dataRoute(from source: CGRect, to target: CGRect) -> [CGPoint] {
-        let middleY = (source.maxY + target.minY) / 2
-        return [
-            CGPoint(x: source.midX, y: source.maxY),
-            CGPoint(x: source.midX, y: middleY),
-            CGPoint(x: target.midX, y: middleY),
-            CGPoint(x: target.midX, y: target.minY)
-        ]
     }
 }

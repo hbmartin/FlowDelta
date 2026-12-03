@@ -10,7 +10,8 @@ import Foundation
 public struct GraphLayoutConfiguration: Sendable, Hashable {
     public var horizontalSpacing: CGFloat
     public var verticalSpacing: CGFloat
-    /// The distance between back-edge lanes, and between a waypoint and its neighbors in a rank.
+    /// The distance between back-edge lanes, and between a waypoint and its neighbors in a rank. Data-dependency
+    /// lanes run half as far apart, and at least 8 points.
     public var backEdgeLaneSpacing: CGFloat
     public var contentInsets: CGFloat
     public var defaultNodeSize: CGSize
@@ -32,7 +33,7 @@ public struct GraphLayoutConfiguration: Sendable, Hashable {
 
 public struct EdgeRoute: Sendable, Hashable, Identifiable {
     public let id: StableID
-    /// The route's corners in order, from the source to the target. Control-edge routes are orthogonal.
+    /// The route's corners in order, from the source to the target. Every route is orthogonal.
     public let points: [CGPoint]
     /// Whether the edge closes a cycle and is drawn against the flow: a loop's back edge, an edge into a cycle with
     /// more than one entry, an edge that closes a cycle among unreachable nodes, or a self-loop.
@@ -67,7 +68,7 @@ public struct GraphLayoutResult: Sendable, Hashable {
 /// A layered layout for control-flow graphs.
 ///
 /// 1. **Cycles.** Loop back edges come from `LoopForest`; irreducible edges and cycles among unreachable nodes are
-///    broken too (see `LayoutGraph`). These edges are drawn against the flow, in lanes left of the nodes.
+///    broken too (see `LayoutGraph`). These edges are drawn against the flow, in lanes beside the nodes.
 /// 2. **Ranks.** Longest-path ranks, with unreachable nodes moved next to their successors. Each rank's row starts
 ///    `verticalSpacing` below the previous row's tallest node, or further when the routes in the gap need more
 ///    tracks than fit (see `rows`), and nodes are centered vertically in their row.
@@ -76,17 +77,20 @@ public struct GraphLayoutResult: Sendable, Hashable {
 ///    the fewest crossings seen. When that order lists anchored nodes against their anchors' left-to-right order,
 ///    the sweeps run again seeded by the anchors, and anchored nodes keep the anchors' order in every layer.
 /// 4. **Placement.** Medians of placed neighbors, then an order-preserving compaction, then each long edge's
-///    waypoints straightened into a column of their own (see `horizontalCenters`). The result is shifted so the
-///    leftmost node or waypoint starts at the content inset plus one `backEdgeLaneSpacing` per lane. With anchors,
-///    anchored nodes keep their anchored centers and the layout only shifts right, as far as it must to keep that
-///    margin. Laying a graph out again with its own centers as anchors therefore keeps every frame, and repeated
-///    anchored layouts do not drift.
-/// 5. **Routes.** Orthogonal, through the waypoints, with lanes nested by span (see `BackEdgeLanes`). Every turn
-///    between ranks lies on a track of its gap, ordered so that routes sharing neither a source nor a target never
-///    run along each other or turn on each other's lines (see `RouteChannels` and `EdgeRouter`).
+///    waypoints straightened into a column of their own (see `horizontalCenters`). Each lane then takes the side,
+///    left or right, where its turns cross fewer routes (see `SideLanes`), and the result is shifted so the leftmost
+///    node or waypoint starts at the content inset plus the room the left lanes take. With anchors, anchored nodes
+///    keep their anchored centers and the layout only shifts right, as far as it must to keep that margin. Laying a
+///    graph out again with its own centers as anchors therefore keeps every frame, and repeated anchored layouts do
+///    not drift.
+/// 5. **Routes.** Orthogonal, through the waypoints, with lanes nested by span on each side. Every turn between
+///    ranks lies on a track of its gap, ordered so that routes sharing neither a source nor a target never run
+///    along each other or turn on each other's lines (see `RouteChannels` and `EdgeRouter`).
 ///
-/// Data-dependency edges take no part in ranking or ordering; they keep the 0.3 elbow between their nodes. The
-/// output depends only on the graph's content, not on the order of its arrays.
+/// Data-dependency edges take no part in ranking or ordering. They are routed with the control edges, beside the
+/// centers where control edges leave and enter, through data lanes right of the nodes and outside every other lane
+/// when their ranks are not adjacent, so a dotted dependency never hides under a solid edge and never moves a node
+/// sideways (see `DataDependencies`). The output depends only on the graph's content, not on the order of its arrays.
 public struct DominatorAnchoredLayout: Sendable {
     private static let logger = Logger(subsystem: "com.hbmartin.FlowDelta", category: "Layout")
     static let crossingReductionRounds = 4
@@ -126,20 +130,22 @@ public struct DominatorAnchoredLayout: Sendable {
             edgeSpacing: configuration.backEdgeLaneSpacing,
             anchorX: prepared.anchorX
         )
-        let lanes = BackEdgeLanes(prepared, centers: placed)
-        let centers = shifted(placed, prepared, layered, laneCount: lanes.count)
-        let rightmost = zip(centers, layered.widths).map { $0 + $1 / 2 }.max() ?? configuration.contentInsets
-        let sideX = prepared.edges.indices.map { edge in
-            prepared.isReversed[edge] && prepared.sources[edge] != prepared.targets[edge]
-                ? lanes.x(of: edge, configuration: configuration)
-                : sharedExitLanes.x(of: edge, rightmost: rightmost, configuration: configuration)
-        }
+        let sides = sideRoutes(
+            prepared,
+            layered,
+            placed: placed,
+            corridors: sharedExitLanes,
+            dependencies: DataDependencies(graph, prepared, layered: layered)
+        )
+        let centers = sides.centers
+        let sideX = sides.sideX
         let channels = RouteChannels(
             graph: prepared,
             layered: layered,
             centers: centers,
             laneX: { sideX[$0] ?? 0 },
-            corridorX: { sideX[$0] }
+            corridorX: { sideX[$0] },
+            data: sides.data
         )
         let selfLoops = SelfLoopReach(prepared, layered: layered, centers: centers, configuration: configuration)
         let rows = rows(prepared, trackCounts: channels.trackCounts, selfLoops: selfLoops)
@@ -158,12 +164,13 @@ public struct DominatorAnchoredLayout: Sendable {
             layered: layered,
             channels: channels,
             sideX: sideX,
+            data: sides.data,
             selfLoops: selfLoops,
             centers: centers,
             frames: frames,
             bands: rows.bands
         )
-        let result = assemble(graph, prepared, frames: frames, router: router, laneCount: lanes.count)
+        let result = assemble(prepared, frames: frames, router: router, margin: sides.margin)
         Self.logger.debug(
             "Laid out \(prepared.nodeCount) nodes, \(layered.itemCount - prepared.nodeCount) waypoints, \(rows.tops.count) ranks"
         )
@@ -184,15 +191,60 @@ public struct DominatorAnchoredLayout: Sendable {
         return anchored
     }
 
-    /// Item centers, shifted so the leftmost item starts at the inset plus the lane allowance. With anchors, the
-    /// layout only shifts right.
+    /// The lanes beside the nodes: the centers shifted right of the left lanes, each control edge's lane or corridor
+    /// x, each data dependency's route, and where the nodes may start on the left.
+    private func sideRoutes(
+        _ prepared: LayoutGraph,
+        _ layered: LayeredGraph,
+        placed: [CGFloat],
+        corridors: SharedExitLanes,
+        dependencies: DataDependencies
+    ) -> (centers: [CGFloat], sideX: [CGFloat?], data: DataRoutes, margin: CGFloat) {
+        let ports = DataPorts(prepared)
+        let control = prepared.edges.indices.filter {
+            prepared.isReversed[$0] && prepared.sources[$0] != prepared.targets[$0]
+        }
+        let requests = control.map { edge in
+            let source = prepared.sources[edge]
+            let target = prepared.targets[edge]
+            return LaneRequest(
+                edge: edge,
+                source: source,
+                target: target,
+                sourceRank: prepared.ranks[source],
+                targetRank: prepared.ranks[target],
+                ends: (placed[source], placed[target])
+            )
+        }
+        let offset = prepared.edges.count
+        let lanes = SideLanes(
+            control: requests,
+            data: dependencies.laneRequests(offset: offset, ranks: prepared.ranks, centers: placed, ports: ports),
+            edgeCount: offset + dependencies.count,
+            crossings: LaneCrossings(prepared, layered: layered, centers: placed, corridors: corridors)
+        )
+        let margin = configuration.contentInsets + lanes.leftWidth(configuration)
+        let centers = shifted(placed, prepared, layered, margin: margin)
+        let rightmost = zip(centers, layered.widths).map { $0 + $1 / 2 }.max() ?? configuration.contentInsets
+        let rightBase = corridors.outside(rightmost: rightmost, configuration: configuration)
+        func laneX(_ edge: Int) -> CGFloat? {
+            lanes.x(of: edge, nodesLeft: margin, rightBase: rightBase, configuration: configuration)
+        }
+        let sideX = prepared.edges.indices.map { edge in
+            laneX(edge) ?? corridors.x(of: edge, rightmost: rightmost, configuration: configuration)
+        }
+        let data = DataRoutes(dependencies, ports: ports, centers: centers) { laneX(offset + $0) }
+        return (centers, sideX, data, margin)
+    }
+
+    /// Item centers, shifted so the leftmost item starts at `margin`: the inset plus the room the left lanes take.
+    /// With anchors, the layout only shifts right.
     private func shifted(
         _ centers: [CGFloat],
         _ prepared: LayoutGraph,
         _ layered: LayeredGraph,
-        laneCount: Int
+        margin: CGFloat
     ) -> [CGFloat] {
-        let margin = configuration.contentInsets + CGFloat(laneCount) * configuration.backEdgeLaneSpacing
         let leftmost = zip(centers, layered.widths).map { $0 - $1 / 2 }.min() ?? margin
         let shift = prepared.anchorX.contains { $0 != nil } ? max(0, margin - leftmost) : margin - leftmost
         return shift == 0 ? centers : centers.map { $0 + shift }
@@ -253,11 +305,10 @@ public struct DominatorAnchoredLayout: Sendable {
     }
 
     private func assemble(
-        _ graph: ControlFlowGraph,
         _ prepared: LayoutGraph,
         frames: [CGRect],
         router: EdgeRouter,
-        laneCount: Int
+        margin: CGFloat
     ) -> GraphLayoutResult {
         var nodeFrames: [StableID: CGRect] = [:]
         var ranks: [StableID: Int] = [:]
@@ -267,28 +318,23 @@ public struct DominatorAnchoredLayout: Sendable {
             nodeFrames[id] = frames[node]
             ranks[id] = prepared.ranks[node]
         }
-        var maximumX = configuration.contentInsets + CGFloat(laneCount) * configuration.backEdgeLaneSpacing
+        var maximumX = margin
         var maximumY = configuration.contentInsets
         for frame in frames {
             maximumX = max(maximumX, frame.maxX)
             maximumY = max(maximumY, frame.maxY)
         }
         var routes: [StableID: EdgeRoute] = [:]
-        for (edge, flowEdge) in prepared.edges.enumerated() {
-            let points = router.route(edge)
+        let dependencies = router.data.dependencies
+        let all = prepared.edges.map(\.id) + dependencies.ids
+        for (edge, id) in all.enumerated() {
+            let isControl = edge < prepared.edges.count
+            let points = isControl ? router.route(edge) : router.dataRoute(edge - prepared.edges.count)
             for point in points {
                 maximumX = max(maximumX, point.x)
                 maximumY = max(maximumY, point.y)
             }
-            routes[flowEdge.id] = EdgeRoute(id: flowEdge.id, points: points, isBackEdge: prepared.isReversed[edge])
-        }
-        for edge in graph.edges where edge.kind == .dataDependency {
-            guard let source = nodeFrames[edge.source], let target = nodeFrames[edge.target] else { continue }
-            routes[edge.id] = EdgeRoute(
-                id: edge.id,
-                points: EdgeRouter.dataRoute(from: source, to: target),
-                isBackEdge: false
-            )
+            routes[id] = EdgeRoute(id: id, points: points, isBackEdge: isControl && prepared.isReversed[edge])
         }
         return GraphLayoutResult(
             nodeFrames: nodeFrames,
