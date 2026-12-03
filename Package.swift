@@ -40,7 +40,7 @@ var dependencies: [Package.Dependency] = [
 #if os(macOS)
     dependencies += [
         .package(url: "https://github.com/hbmartin/HighlightKit.git", exact: "0.3.0"),
-        .package(url: "https://github.com/pointfreeco/swift-snapshot-testing.git", exact: "1.19.4")
+        .package(url: "https://github.com/pointfreeco/swift-snapshot-testing.git", exact: "1.19.7")
     ]
 #endif
 
