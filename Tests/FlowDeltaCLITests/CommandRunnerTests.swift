@@ -7,11 +7,11 @@ import XCTest
 
 final class CommandRunnerTests: XCTestCase {
     func testVersionFlagPrintsTheCurrentVersion() {
-        XCTAssertEqual(FlowDeltaVersion.current, "0.4.0-dev")
+        XCTAssertEqual(FlowDeltaVersion.current, "0.4.0")
         for arguments in [["--version"], ["analyze", "--version"]] {
             let harness = CommandHarness()
             XCTAssertEqual(harness.run(arguments), 0, "\(arguments)")
-            XCTAssertEqual(harness.standardOutput.text, "0.4.0-dev\n")
+            XCTAssertEqual(harness.standardOutput.text, "0.4.0\n")
             XCTAssertEqual(harness.standardError.text, "")
         }
     }
