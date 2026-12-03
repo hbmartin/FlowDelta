@@ -135,7 +135,7 @@ Package evidence: `notes/009-m2-validation.md` and `notes/010-m2-release-boundar
   - An Okabe–Ito palette with a non-colour cue for every state.
   - A wider graph pane with zoom and Fit.
   - Collapse Unchanged, Paths and Coverage overlays, and a source change gutter.
-  - Accessibility rotors and an Explain popover (M14, pending).
+  - Graph reading order, region groups and state rotors for assistive apps, an Explain popover, and a full Tab loop.
 
 Design: `notes/017-m4-design.md`. Implementation: `notes/018-m4-implementation.md`. Validation: `notes/019-m4-validation.md`. The two `0.3.6` defects that motivated M4 are fixed:
 - `c7a44c1`'s `lowerSwitch` now shows 0 added, 1 removed, 2 modified and 1 affected, with every join retained;
@@ -207,8 +207,7 @@ Compact JSON (about 4.6× smaller) is also deferred, because the goldens are pre
 - **Records.** `notes/018` and `notes/019` record the milestone, and README and this plan are current.
 - **Tagging.** `0.4.0` is tagged only after the root, extension and clean exact-pin consumer gates are green, and only on the maintainer's go-ahead.
 
-Status at `6318736`: the acceptance cases, determinism, performance, CLI smoke matrix, coverage dogfood and package gate pass (`notes/019`). These remain open:
-- M14;
+Status at `6318736`: the acceptance cases, determinism, performance, CLI smoke matrix, coverage dogfood and package gate pass (`notes/019`). M14 then merged (`5c8c708`); its reference snapshot was re-recorded for the zoom buttons. These remain open:
 - the final integration gate;
 - CI for Linux, determinism, the Action and the release dry run;
 - the diagnostic still;

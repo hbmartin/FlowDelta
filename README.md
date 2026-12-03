@@ -217,7 +217,8 @@ Feature commands write text, Markdown or JSON. `explain --at` takes `PATH:LINE`;
 
 - **JSON:** every JSON document now declares `schemaVersion` (1) at its top level, beside the report's keys in the bare shape, so a plain `RevisionFlowDeltaReport` decoder still reads it. `FlowDeltaJSONDocument` reads JSON from 0.3 and earlier, which has no `schemaVersion`, and refuses a newer version. JSON may also carry an `appendices` object, and a summary adds `"detail": "summary"` (see [JSON detail](#json-detail)).
 - **`MatchTier.signature`:** a new match tier for a declaration with the same kind, file, container and name whose parameter clause changed. Such a function is now MODIFIED with its flow delta instead of REMOVED plus ADDED. Exhaustive `switch` statements over `MatchTier` need the new case, and a 0.3 decoder cannot read reports that use it.
-- **`FlowReviewPreferenceChange`:** new cases `collapseUnchanged(Bool)` and `showCoverage(Bool)`, and `FlowNodeCommand` gains `expandRegion` and `collapseRegion`. Exhaustive `switch` statements need them. <!-- TODO(M14): add FlowNodeCommand.explain. -->
+- **`FlowReviewPreferenceChange`:** new cases `collapseUnchanged(Bool)` and `showCoverage(Bool)`, and `FlowNodeCommand` gains `expandRegion`, `collapseRegion` and `explain`, appended in that order. Exhaustive `switch` statements need them. `FlowNodeMenuContext` gains `canExplain` (default `false`); when it is set, the menu offers Explain Change… right after Show Source.
+- **`FlowExplainer.explain(node:in:of:)`:** new. It explains one node of a function delta the caller already holds, so a node ID that another function also has is not ambiguous. Pass the function and file as the report holds them, not filtered for noise.
 - **CLI:** the table hides UNCHANGED rows unless you pass `--show-unchanged`, and on a terminal it is colored and fitted to the width. `analyze` is now a subcommand, and also the default, so 0.3 command lines still work unless their first argument is a revision named like a subcommand. Usage errors exit 64.
 - **`UnifiedDiffParser`** moved from `FlowDeltaGit` to `FlowDeltaCore`.
 - **Results:** a 0.4 report of the same revisions differs from a 0.3 one, by design:
@@ -281,11 +282,12 @@ Set `delegate` to a `FlowDeltaReviewViewDelegate` to observe rendered state thro
 
 The graph pane starts with about 62% of the width it shares with the source pane, and takes the width a growing window adds while the triage list and the source pane keep theirs. A divider the reviewer drags stays where they put it. Before / After splits the graph pane evenly between the base and target graphs and fits each graph into its half, never above actual size; returning to Delta restores the Delta graph's zoom.
 
-A bar over the graph pane holds the overlay controls and Fit:
+A bar over the graph pane holds the overlay controls, zoom and Fit:
 
 - **Collapse Unchanged** collapses the fully unchanged regions of the Delta graph into summary nodes. `setCollapsesUnchanged(_:)` sets it from the host.
 - **Paths** lists the function's changed execution paths to highlight one. It stays disabled until the review has paths.
 - **Coverage** marks changed nodes that no test runs. It is enabled once the review has coverage; `setShowsCoverage(_:)` keeps a saved choice until then.
+- **Zoom Out** and **Zoom In** step the zoom, as ⌘− and ⌘+ do.
 - **Fit** scales each whole graph into its pane, up to 200%, and keeps it fitted as the pane resizes until the reviewer zooms. Large graphs can fit below 25%.
 
 `state` includes `collapsesUnchanged`, `showsCoverage` and `highlightedPathID`, each nil while off, so state saved by 0.3 hosts restores with the overlays off. Restore saved overlays with the two setters.
@@ -307,7 +309,34 @@ Graphs zoom from 25% to 200% with a trackpad pinch or, while focus is inside the
 
 The review view adopts the Aqua appearance by default, even inside a Dark Mode window. A host can allow Dark Aqua by setting `appearance` itself, to Dark Aqua or to `nil` to follow its window: the Snow Leopard chrome, graph nodes, legend and source pane all have light and dark colors, and the function header and the graph bar draw in system colors.
 
-Node context menus offer Show Source, Forward or Backward Slice from Here and Clear Slice (delta presentation only), Copy Label and Copy Location, and Review Function for call nodes. An armed slice pauses during a walkthrough and resumes when the review shows its original function in Delta after Done. Done leaves the last function visible. Choosing Forward or Backward Slice from Here ends the walkthrough and draws the requested slice immediately. In the focused graph, the arrow keys, Home and End move between nodes, and Return shows the selected node's source. When Slice controls are available, Space toggles the slice and Escape clears it. Tab moves from the triage list through the enabled graph controls, the graph, and the source.
+Node context menus offer these commands:
+
+- Show Source, then Explain Change… on control-flow nodes in Delta and Before/After;
+- Forward or Backward Slice from Here, and Clear Slice (delta presentation only);
+- Copy Label and Copy Location;
+- Review Function, for call nodes;
+- Expand Region or Collapse Region, while Collapse Unchanged is on.
+
+An armed slice pauses during a walkthrough and resumes when the review shows its original function in Delta after Done. Done leaves the last function visible. Choosing Forward or Backward Slice from Here ends the walkthrough and draws the requested slice immediately.
+
+Keys in the focused graph:
+
+- The arrow keys, Home and End move between nodes.
+- Return expands a selected summary, or shows the selected node's source.
+- ⌘I explains the selected node.
+- When Slice controls are available, Space toggles the slice and Escape clears it.
+
+Tab moves through the whole review in visual order:
+
+1. the header controls;
+2. the tangled and walkthrough bars;
+3. the triage list;
+4. Presentation, Slice and Slice Direction;
+5. the graph bar: Collapse Unchanged, Paths, Coverage, Zoom Out, Zoom In and Fit;
+6. the graph, or both graphs in Before/After;
+7. the source.
+
+AppKit skips hidden and disabled controls, and skips buttons unless Full Keyboard Access is on.
 
 Accessibility identifiers:
 
@@ -315,14 +344,16 @@ Accessibility identifiers:
 |---|---|
 | `FlowDelta.Review` | The review view |
 | `FlowDelta.Review.Revisions`, `.Summary` | Header labels |
-| `FlowDelta.Review.Triage` | Triage table |
+| `FlowDelta.Review.Triage`, `.TriageGroup.<row>` | Triage table and its group heading rows |
 | `FlowDelta.Review.Function` | Selected function label |
 | `FlowDelta.Review.Presentation` | Delta / Before & After / Calls control |
 | `FlowDelta.Review.Slice`, `.SliceDirection` | Slice checkbox and direction control |
-| `FlowDelta.Review.Graph`, `.ComparisonGraph` | Main graph and, in before/after, the target graph |
+| `FlowDelta.Review.Graph`, `.ComparisonGraph` | Main graph and, in before/after, the target graph, read as groups named "Flow graph" and "Target flow graph" |
+| `FlowDelta.Review.GraphRegion.<regionID>` | A drawn, uncollapsed region of a graph, read as a group |
 | `FlowDelta.Review.CollapseUnchanged`, `.Paths`, `.Coverage` | Overlay controls in the graph bar |
-| `FlowDelta.Review.Fit` | Fit button in the graph bar |
-| `FlowDelta.Review.Source` | Source text view |
+| `FlowDelta.Review.ZoomOut`, `.ZoomIn`, `.Fit` | Zoom and Fit buttons in the graph bar |
+| `FlowDelta.Review.Legend` | Graph legend |
+| `FlowDelta.Review.Source`, `.SourceGutter` | Source text view and its change gutter |
 | `FlowDelta.Review.Noise`, `.HiddenNoise` | Noise pop-up and the "N hidden — Show" link |
 | `FlowDelta.Review.GroupByConcern` | Group by Concern checkbox |
 | `FlowDelta.Review.TangledBanner`, `.TangledBanner.Message`, `.TangledBanner.Group` | Tangled revision banner, its message and its Group by Concern button |
@@ -330,13 +361,29 @@ Accessibility identifiers:
 | `FlowDelta.Review.WalkthroughBar`, `.Walkthrough.Previous`, `.Walkthrough.Next`, `.Walkthrough.Step`, `.Walkthrough.Narration`, `.Walkthrough.Done` | Walkthrough bar and its controls |
 | `FlowDelta.Review.NodeMenu.<command>` | Node context menu items, e.g. `forwardSlice` |
 | node stable ID | Each graph node (an accessibility button) |
+| `FlowDelta.Review.Explanation`, `.Explanation.Node.<deltaID>`, `.Explanation.Copy` | Explain popover, its lines that name a node, and its Copy button |
 
-<!--
-TODO(M14): insert M14's accessibility table here (rotors, identifiers such as FlowDelta.Review.GraphRegion.<id>
-and FlowDelta.Review.Explanation, actions and shortcuts) and its short Explain paragraph. Then update the node
-context menu list and the Tab order sentence above with the Explain command, its shortcut and the graph bar and
-header controls in the Tab loop.
--->
+How VoiceOver and other assistive apps read a graph:
+
+| Element | How it reads |
+|---|---|
+| Graph | A group named "Flow graph" ("Target flow graph" for the target side of Before/After). Nodes read top to bottom by layout rank, then left to right, then in source order. |
+| Region | Each region that is drawn and not collapsed is a group, `FlowDelta.Review.GraphRegion.<regionID>`. Its label gives the construct, the size and the changes, such as "for loop, 6 nodes, 2 changed". A collapsed summary reads as one node inside the region that holds it. Before/After groups each side by its own regions. |
+| Node | A button whose identifier is its stable ID. Its actions are Press (select), Show Menu and Explain. A summary node has only "Expand <construct>", such as "Expand for loop". |
+| Rotors | Added, Removed, Modified and Affected on a delta graph. Untested appears while Coverage is on and some changed node is untested or partly tested. Rotors move in reading order in both directions, wrap around, and select the node as a click would. Hidden noise is drawn unchanged, so it is never Modified. |
+| Shortcuts | ⌘I explains the selected node of the focused graph. Escape closes the Explain popover and returns focus to the graph. ⌘+ (or ⌘=), ⌘− and ⌘0 zoom. |
+
+**Explain Change…** opens a popover beside the node. You can open it from the node menu, with ⌘I, or with the Explain accessibility action, and it works in Delta and Before/After.
+
+The popover shows the same explanation as `flowdelta explain`, under the review's noise policy and with any coverage and paths the host set:
+
+- the node's state and match;
+- its noise;
+- its causes, back to the triggers;
+- what it affects;
+- its slices, coverage, changed paths and walkthrough steps.
+
+A line that names a node is a button that selects that node, expanding a collapsed region if needed. The other lines are selectable text, and Copy copies the whole explanation as text.
 
 ## Development
 
