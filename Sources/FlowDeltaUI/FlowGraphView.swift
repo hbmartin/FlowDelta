@@ -39,16 +39,16 @@ public final class FlowGraphView: NSView {
     static let transitionAnimationKey = "flowdelta.stagedTransition"
     private let canvasLayer = CALayer()
     private var edgeContainer = CALayer()
-    private var nodeViews: [StableID: FlowNodeView] = [:]
-    private var activeNodeIDs: Set<StableID> = []
+    private(set) var nodeViews: [StableID: FlowNodeView] = [:]
+    private(set) var activeNodeIDs: Set<StableID> = []
     private var pendingRemoval: [StableID: UUID] = [:]
     /// Edge layers replaced by an animated display and still fading out.
     private var fadingEdges: [CALayer] = []
-    private var currentLayout: GraphLayoutResult?
-    private var currentGraph: ControlFlowGraph?
+    private(set) var currentLayout: GraphLayoutResult?
+    private(set) var currentGraph: ControlFlowGraph?
     /// A node to reveal once the view has a visible size.
     private var pendingRevealID: String?
-    private var nodeDecorations: [StableID: FlowNodeDecoration] = [:]
+    private(set) var nodeDecorations: [StableID: FlowNodeDecoration] = [:]
     private var edgeStates: [StableID: DeltaState] = [:]
     private var selectedNode: StableID?
     private var emphasizedNodes: Set<StableID>?
@@ -57,6 +57,8 @@ public final class FlowGraphView: NSView {
     private(set) var displayCount = 0
     /// Whether the graph has keyboard focus. In the key window, the system focus ring then marks the selected node.
     private var hasKeyboardFocus = false
+    /// What assistive apps read: region groups, reading order and rotors.
+    let accessibilityModel = FlowGraphAccessibilityModel()
     var scheduleAnimationCleanup: (TimeInterval, @escaping @MainActor () -> Void) -> Void = { duration, cleanup in
         DispatchQueue.main.asyncAfter(deadline: .now() + duration) { cleanup() }
     }
@@ -181,6 +183,7 @@ public final class FlowGraphView: NSView {
         }
 
         currentLayout = layout
+        accessibilityModel.graphDidChange()
         canvasLayer.frame = CGRect(origin: .zero, size: layout.contentSize)
         nextEdges.frame = canvasLayer.bounds
         frame.size = layout.contentSize
@@ -261,7 +264,7 @@ public final class FlowGraphView: NSView {
     }
 
     /// Selects a node as a click or a key would, and tells the delegate.
-    private func choose(_ id: StableID, takeFocus: Bool = false) {
+    func choose(_ id: StableID, takeFocus: Bool = false) {
         guard activeNodeIDs.contains(id) else { return }
         selectedNode = id
         updateNodeEmphasis()
@@ -289,6 +292,7 @@ public final class FlowGraphView: NSView {
         layer = canvasLayer
         updateCanvasColor()
         canvasLayer.addSublayer(edgeContainer)
+        configureAccessibility()
     }
 
     override public func viewDidChangeEffectiveAppearance() {

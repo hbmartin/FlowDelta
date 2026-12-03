@@ -551,3 +551,61 @@ final class ExplanationRendererLabelTests: XCTestCase {
         XCTAssertTrue(targetText.contains("└─ Node: `let doubled = value * 3` (modified, line 7)\n"), targetText)
     }
 }
+
+// MARK: Shared outline
+
+extension ExplanationRendererTests {
+    /// The review view shows the outline FlowDeltaCore builds; the renderer's text is that outline, byte for byte, and
+    /// each line that names a node of the function records the node's delta ID for the popover's buttons.
+    func testTextIsTheCoreOutlineTheReviewShows() throws {
+        let explanation = explanation(node: node)
+        XCTAssertEqual(ExplanationRenderer().text(explanation), FlowExplanationOutline.text(explanation))
+        XCTAssertEqual(
+            FlowExplanationOutline.textLines(explanation),
+            ExplanationRenderer().text(explanation).split(separator: "\n").map(String.init)
+        )
+
+        let branches = FlowExplanationOutline.branches(for: explanation)
+        XCTAssertEqual(branches.map(\.title), ["Function", "Node"])
+        XCTAssertTrue(branches.allSatisfy { $0.nodeID == nil }, "The function and node lines name no other node")
+        let triggers = try XCTUnwrap(branches[0].children.first { $0.title == "Triggers" })
+        XCTAssertEqual(triggers.children.map(\.nodeID), [id("g"), id("i")])
+        let nodeChildren = branches[1].children
+        let causes = try XCTUnwrap(nodeChildren.first { $0.title == "Causes" })
+        XCTAssertEqual(causes.children.map(\.nodeID), [id("g"), id("fee")])
+        XCTAssertEqual(causes.children.last?.children.first?.nodeID, id("x"))
+        XCTAssertEqual(causes.children.last?.children.first?.children.first?.nodeID, id("i"))
+        let backward = try XCTUnwrap(nodeChildren.first { $0.title == "Backward slice" })
+        XCTAssertEqual(backward.children.map(\.nodeID), [id("g"), id("i"), id("p")])
+        XCTAssertTrue(nodeChildren.filter { $0.title == "Coverage" || $0.title == "Paths" }.allSatisfy {
+            $0.nodeID == nil
+        })
+    }
+
+    func testACauseTheFunctionLacksNamesNoNode() throws {
+        let missing = FlowExplainCause(
+            nodeID: StableID(rawValue: "gone"),
+            links: [FlowExplainLink(basis: .control, explanation: "")],
+            end: .missing
+        )
+        let lone = FlowNodeExplanation(
+            id: id("ret"),
+            kind: .basicBlock,
+            label: "return fee",
+            state: .affected,
+            reportedState: .affected,
+            causes: [missing],
+            forwardSlice: FlowExplainSlice(nodeCount: 1, changedNodes: []),
+            backwardSlice: FlowExplainSlice(nodeCount: 1, changedNodes: [])
+        )
+        let causes = try XCTUnwrap(
+            FlowExplanationOutline.branches(for: explanation(node: lone))[1].children.first { $0.title == "Causes" }
+        )
+        XCTAssertEqual(causes.children.count, 1)
+        XCTAssertNil(causes.children.first?.nodeID)
+        XCTAssertEqual(
+            FlowExplanationOutline.line(causes.children[0], markdown: false),
+            "control from node gone — not in this function"
+        )
+    }
+}

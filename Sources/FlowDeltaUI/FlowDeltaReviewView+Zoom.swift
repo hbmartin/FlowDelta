@@ -190,6 +190,30 @@ extension FlowDeltaReviewView {
         zoomToFit()
     }
 
+    /// The Zoom Out and Zoom In buttons for the graph pane's bar, before Fit.
+    func configureZoomButtons() -> [NSButton] {
+        let buttons = [
+            (zoomOutButton, #selector(zoomOutPressed(_:)), "minus.magnifyingglass", "Zoom Out", "⌘−"),
+            (zoomInButton, #selector(zoomInPressed(_:)), "plus.magnifyingglass", "Zoom In", "⌘+")
+        ]
+        for (button, action, symbol, label, shortcut) in buttons {
+            ReviewViewComponents.configureBarButton(button, target: self, action: action)
+            button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)
+            button.imagePosition = .imageOnly
+            button.setAccessibilityLabel(label)
+            button.toolTip = "\(label) one step (\(shortcut)). ⌘0 shows actual size."
+        }
+        return buttons.map(\.0)
+    }
+
+    @objc func zoomOutPressed(_: NSButton) {
+        zoomOut()
+    }
+
+    @objc func zoomInPressed(_: NSButton) {
+        zoomIn()
+    }
+
     /// Before / After fits both graphs, never above actual size, and Delta gets back the zoom it had.
     func comparisonPaneDidMove() {
         if comparisonGraphIsVisible {

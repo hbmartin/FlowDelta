@@ -96,6 +96,8 @@ extension FlowDeltaReviewView {
         if presentation != .delta {
             endWalkthroughSilently()
         }
+        // The node the popover points at may leave the graph.
+        closeExplanation(returningFocus: false)
         guard let function = currentFunction else {
             updateSliceFocus()
             return
@@ -172,8 +174,10 @@ extension FlowDeltaReviewView {
             edgeStates: projection.edgeStates,
             animated: animated
         )
-        decorateCollapsedSummaries()
         currentProjection = projection
+        decorateCollapsedSummaries()
+        decorateExplainActions(in: graphView)
+        groupDeltaRegions(of: function, projection: projection)
         currentLayout = layout
         Self.logger.debug(
             "Rendered \(function.displayName, privacy: .public) delta with \(projection.graph.nodes.count) projected nodes"
@@ -191,11 +195,15 @@ extension FlowDeltaReviewView {
         })
         if let old = function.oldGraph {
             display(old, in: graphView, decorations: oldDecorations)
+            groupRegions(of: old, in: graphView, states: oldDecorations.compactMapValues(\.state))
+            decorateExplainActions(in: graphView)
         } else {
             displayPlaceholder("Added function", in: graphView)
         }
         if let new = function.newGraph {
             display(new, in: comparisonGraphView, decorations: newDecorations)
+            groupRegions(of: new, in: comparisonGraphView, states: newDecorations.compactMapValues(\.state))
+            decorateExplainActions(in: comparisonGraphView)
         } else {
             displayPlaceholder("Removed function", in: comparisonGraphView)
         }

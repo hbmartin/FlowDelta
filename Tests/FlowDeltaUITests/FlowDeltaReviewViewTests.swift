@@ -234,7 +234,8 @@ final class FlowDeltaReviewViewTests: XCTestCase {
 
         let menu = try XCTUnwrap(view.contextMenu(forNodeWithStableID: node))
         XCTAssertEqual(menu.items.map { $0.isSeparatorItem ? "-" : $0.title }, [
-            "Show Source", "-", "Forward Slice from Here", "Backward Slice from Here", "-", "Copy Label",
+            "Show Source", "Explain Change…", "-", "Forward Slice from Here", "Backward Slice from Here", "-",
+            "Copy Label",
             "Copy Location",
             "-", "Host Command"
         ])
@@ -357,11 +358,17 @@ final class FlowDeltaReviewViewTests: XCTestCase {
             XCTAssertTrue(identifiers.contains(identifier), identifier)
         }
         let table = try XCTUnwrap(view.descendants(of: NSTableView.self).first)
-        let collapse = try XCTUnwrap(table.nextKeyView)
-        XCTAssertEqual(collapse.accessibilityIdentifier(), "FlowDelta.Review.CollapseUnchanged")
-        let fit = try XCTUnwrap(collapse.nextKeyView)
-        XCTAssertEqual(fit.accessibilityIdentifier(), "FlowDelta.Review.Fit")
-        let graph = try XCTUnwrap(fit.nextKeyView as? FlowGraphView)
+        // ReviewTabLoopTests documents the whole loop; the triage list leads to the detail header, then the graph bar.
+        var next = try XCTUnwrap(table.nextKeyView)
+        for identifier in [
+            "FlowDelta.Review.Presentation", "FlowDelta.Review.Slice", "FlowDelta.Review.SliceDirection",
+            "FlowDelta.Review.CollapseUnchanged", "FlowDelta.Review.Paths", "FlowDelta.Review.Coverage",
+            "FlowDelta.Review.ZoomOut", "FlowDelta.Review.ZoomIn", "FlowDelta.Review.Fit"
+        ] {
+            XCTAssertEqual(next.accessibilityIdentifier(), identifier)
+            next = try XCTUnwrap(next.nextKeyView)
+        }
+        let graph = try XCTUnwrap(next as? FlowGraphView)
         XCTAssertEqual(graph.accessibilityIdentifier(), "FlowDelta.Review.Graph")
         XCTAssertEqual(graph.nextKeyView?.accessibilityIdentifier(), "FlowDelta.Review.Source")
         view.setPresentation(.beforeAfter)

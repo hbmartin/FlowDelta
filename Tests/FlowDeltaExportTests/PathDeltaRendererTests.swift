@@ -355,4 +355,22 @@ final class PathDeltaRendererTests: XCTestCase {
         XCTAssertTrue(PathDeltaRenderer().text(report).contains("\n  \(summary)\n"))
         XCTAssertTrue(PathDeltaRenderer().markdown(report).contains("\n\(summary)\n"))
     }
+
+    /// The review's Paths pop-up writes routes with FlowDeltaCore's route text; each path line of the text is that
+    /// route after its marker, byte for byte.
+    func testPathLinesAreTheCoreRouteTheReviewShows() {
+        let lines = PathDeltaRenderer().text(Self.report).split(separator: "\n").map(String.init)
+        for change in Self.shipping.paths {
+            let line = "  \(FlowPathRouteText.marker(for: change.kind)) \(FlowPathRouteText.route(of: change))"
+            XCTAssertTrue(lines.contains(line), line)
+        }
+        let retargeted = Self.shipping.paths[2]
+        XCTAssertTrue(PathDeltaRenderer().markdown(Self.report).contains(
+            "- **Retargeted:** \(FlowPathRouteText.route(of: retargeted))\n"
+        ))
+        XCTAssertEqual(
+            FlowPathRouteText.route(of: retargeted, branchText: { "<\($0)>" }),
+            "`guard isValid` <else> → `throw Failure()` → error exit (was `return -1`)"
+        )
+    }
 }

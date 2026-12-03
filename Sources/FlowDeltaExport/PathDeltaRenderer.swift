@@ -14,7 +14,7 @@ import Foundation
 /// revisions, function names and paths are never cut. Text escapes control characters for the terminal.
 public struct PathDeltaRenderer: Sendable {
     /// The most terminal columns a label takes; longer labels end in "…".
-    static let labelLimit = 60
+    static let labelLimit = FlowPathRouteText.labelLimit
 
     public init() {}
 
@@ -114,12 +114,7 @@ public struct PathDeltaRenderer: Sendable {
     }
 
     static func marker(for kind: FlowPathChangeKind) -> String {
-        switch kind {
-        case .added: "+"
-        case .removed: "−"
-        case .retargeted: "~"
-        case .modified: "±"
-        }
+        FlowPathRouteText.marker(for: kind)
     }
 
     private static func title(for kind: FlowPathChangeKind) -> String {
@@ -133,82 +128,13 @@ public struct PathDeltaRenderer: Sendable {
 
     // MARK: Routes
 
-    /// The change's decisions and branches, then where it ends; a retargeted path adds where it used to end.
+    /// The change's route, from FlowDeltaCore, as the review's Paths pop-up shows it too; Markdown escapes branch
+    /// labels and edge kinds.
     private func route(of change: FlowPathChange, markdown: Bool = false) -> String {
-        var labels: [StableID: String] = [:]
-        for step in change.steps where labels[step.nodeID] == nil {
-            labels[step.nodeID] = step.label
-        }
-        let signature = change.signature
-        let lastDecision = signature.decisions.last?.nodeID
-        var parts: [String] = signature.decisions.enumerated().map { index, decision in
-            let branch = branch(decision.branch, markdown: markdown)
-            let isStart = index == 0 && !signature.startsAtEntry && decision.nodeID == signature.start
-            return isStart ? branch : "\(code(labels[decision.nodeID])) \(branch)"
-        }
-        parts.append(ending(change.terminal, lastDecision: lastDecision, labels: labels))
-        var route = parts.joined(separator: " → ")
-        if !signature.startsAtEntry {
-            let startLabel = labels[signature.start]
-                ?? (change.terminal.headerID == signature.start ? change.terminal.headerLabel : nil)
-            route = "from \(code(startLabel)): " + route
-        }
-        if let old = change.oldTerminal {
-            let oldDecision = (change.oldSignature ?? signature).decisions.last?.nodeID
-            route += " (was \(ending(old, lastDecision: oldDecision, labels: labels)))"
-        }
-        return route
-    }
-
-    /// Where a path ends: its last statement, unless that is its last decision, then how it leaves.
-    private func ending(_ terminal: FlowPathTerminal, lastDecision: StableID?, labels: [StableID: String]) -> String {
-        let statement = terminal.lastStatementID.flatMap { $0 == lastDecision ? nil : code(labels[$0]) }
-        let leaving: String? = switch terminal.kind {
-        case .exit: statement == nil ? "exit" : nil
-        case .errorExit: "error exit"
-        case .loopBack: "back to \(code(terminal.headerLabel))"
-        case .deadEnd: "stops"
-        }
-        return [statement, leaving].compactMap(\.self).joined(separator: " → ")
-    }
-
-    /// A switch case as a code span, another label on one line and cut like a statement, or else the edge kind.
-    private func branch(_ branch: FlowPathBranch, markdown: Bool) -> String {
-        if branch.kind == .switchCase, let label = branch.label {
-            return code(label)
-        }
-        let text = branch.label.map(Self.shortened) ?? Self.branchName(branch.kind)
-        return markdown ? escaped(text) : text
-    }
-
-    private static func branchName(_ kind: FlowEdgeKind) -> String {
-        switch kind {
-        case .fallthrough: "next"
-        case .conditionTrue: "true"
-        case .conditionFalse: "false"
-        case .switchCase: "case"
-        case .loopBack: "repeat"
-        case .breakFlow: "break"
-        case .continueFlow: "continue"
-        case .returnFlow: "return"
-        case .throwFlow: "throws"
-        case .deferredFlow: "defer"
-        case .catchFlow: "catch"
-        case .dataDependency: "data"
-        }
+        markdown ? FlowPathRouteText.route(of: change, branchText: escaped) : FlowPathRouteText.route(of: change)
     }
 
     // MARK: Text
-
-    /// A code span of a statement label, shortened.
-    private func code(_ label: String?) -> String {
-        FlowWalkthrough.code(Self.shortened(label ?? ""))
-    }
-
-    /// The label on one line, with runs of whitespace as one space, cut to `labelLimit` columns.
-    private static func shortened(_ label: String) -> String {
-        DisplayWidth.truncate(label.split(whereSeparator: \.isWhitespace).joined(separator: " "), toWidth: labelLimit)
-    }
 
     private static let markdownPunctuation: Set<Character> = ["\\", "`", "*", "_", "[", "]", "<", ">", "~", "|", "&"]
 
