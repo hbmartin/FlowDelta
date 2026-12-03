@@ -30,12 +30,18 @@ struct ReviewPathsMenuKey: Hashable {
 }
 
 extension FlowDeltaReviewView {
-    /// The displayed function's path delta, when the path report covers the displayed report.
+    /// The displayed function's path delta, when the path report covers the displayed report. Functions that share
+    /// the displayed function's ID, such as overloads that differ only in their return type, are told apart by their
+    /// steps' node IDs.
     var currentPathDelta: FlowPathDelta? {
         guard let paths = overlays.paths, let currentReport, let currentFunction,
               paths.base == currentReport.base, paths.target == currentReport.target
         else { return nil }
-        return paths.functions.first { $0.id == currentFunction.id }
+        let candidates = paths.functions.filter { $0.id == currentFunction.id }
+        let nodeIDs = Set(currentFunction.nodes.map(\.id))
+        return candidates.first { delta in
+            delta.paths.contains { $0.steps.contains { nodeIDs.contains($0.nodeID) } }
+        } ?? candidates.first { $0.paths.isEmpty }
     }
 
     /// The highlighted path, when the displayed function lists it.
@@ -88,10 +94,9 @@ extension FlowDeltaReviewView {
     }
 
     func applyPathReport(_ report: FlowPathDeltaReport?) {
-        let shown = highlightedPathNodeIDs()
         overlays.paths = report
         reloadPathsMenu()
-        drawPathChange(from: shown)
+        updateSliceFocus()
     }
 
     func applyHighlightedPath(_ id: String?) {
@@ -99,19 +104,8 @@ extension FlowDeltaReviewView {
         if change != nil, armedSliceDirection != nil {
             applySlice(nil)
         }
-        let shown = highlightedPathNodeIDs()
         overlays.highlightedPathID = change?.id.rawValue
-        drawPathChange(from: shown)
-    }
-
-    /// Draws a change of the highlighted path's nodes from `shown`. Collapse Unchanged keeps the path's nodes out of
-    /// its summaries, so while it is on Delta is drawn again; otherwise only the emphasis changes.
-    private func drawPathChange(from shown: Set<StableID>?) {
-        if overlays.collapsesUnchanged, highlightedPathNodeIDs() != shown {
-            redrawDeltaOverlays()
-        } else {
-            updateSliceFocus()
-        }
+        updateSliceFocus()
     }
 
     /// What the Paths pop-up should list paths for now.
@@ -130,9 +124,10 @@ extension FlowDeltaReviewView {
     }
 
     /// Brings the Paths overlay up to date after the review changed what it shows: reloads the pop-up when the
-    /// displayed function changed, drops a highlight the function does not list or that a slice replaced, selects
-    /// the highlighted path's item and emphasizes its edges. The slice focus calls it first, after every change of
-    /// function, presentation, slice or walkthrough. It reports nothing; the caller reports the state it leaves.
+    /// displayed function changed, drops a highlight the function does not list or that a slice replaced, draws
+    /// Delta again when Collapse Unchanged folded it around other path nodes, selects the highlighted path's item and
+    /// emphasizes its edges. The slice focus calls it first, after every change of function, presentation, slice,
+    /// path or walkthrough. It reports nothing; the caller reports the state it leaves.
     func syncPathOverlay() {
         if listedPathsMenuKey != currentPathsMenuKey {
             reloadPathsMenu()
@@ -140,12 +135,50 @@ extension FlowDeltaReviewView {
         if overlays.highlightedPathID != nil, highlightedPathChange == nil || armedSliceDirection != nil {
             overlays.highlightedPathID = nil
         }
+        guard !redrawForPathFold() else { return }
         let item = overlays.highlightedPathID.flatMap { id in
             pathsPopUp.itemArray.firstIndex { ($0.representedObject as? String) == id }
         }
         pathsPopUp.selectItem(at: item ?? 0)
         graphView.emphasizeEdges(withStableIDs: highlightedPathEdgeIDs().map { Set($0.map(\.rawValue)) })
     }
+
+    /// Collapse Unchanged keeps the highlighted path's nodes unfolded when Delta is drawn. Once the graph was drawn,
+    /// the path's nodes can change without a drawing: a walkthrough starts or ends, a slice replaces the path, or
+    /// another path is chosen. Then Delta is drawn again, so the regions the path runs through unfold and the others
+    /// fold, and this returns true. The nodes are recorded first, so the drawing does not draw again. Nothing is
+    /// recorded while nothing folds.
+    private func redrawForPathFold() -> Bool {
+        guard overlays.collapsesUnchanged, presentation == .delta, currentFunction != nil else {
+            overlays.drawnPath = ReviewDrawnPath()
+            return false
+        }
+        let drawn = ReviewDrawnPath(
+            display: graphView.displayCount,
+            function: currentPathsMenuKey,
+            nodeIDs: highlightedPathNodeIDs()
+        )
+        guard overlays.drawnPath.display == drawn.display else {
+            overlays.drawnPath = drawn
+            return false
+        }
+        // Another function is about to be drawn, with its own path.
+        guard overlays.drawnPath.function == drawn.function, overlays.drawnPath.nodeIDs != drawn.nodeIDs else {
+            return false
+        }
+        overlays.drawnPath = drawn
+        // The drawing ends by synchronizing the overlay again.
+        withoutReportingChanges { redrawDeltaOverlays() }
+        return true
+    }
+}
+
+/// The highlighted path's nodes Collapse Unchanged kept unfolded when the graph was last drawn: which drawing that
+/// was, for which function, and the nodes.
+struct ReviewDrawnPath: Hashable {
+    var display = 0
+    var function: ReviewPathsMenuKey?
+    var nodeIDs: Set<StableID>?
 }
 
 /// One step of a path to the next, as an edge's endpoints.
