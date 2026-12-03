@@ -43,6 +43,31 @@ final class PathsCommandTests: XCTestCase {
         XCTAssertTrue(capped.functions[0].truncated)
     }
 
+    func testFunctionIsPickedFromTheReportAsAnalyzedThenShownUnderTheNoisePolicy() throws {
+        let fixture = try temporaryGitFixture()
+        let source = "function f(a, b) {\n    let total=a+b;\n    use(total);\n    return 1;\n}\n\n"
+            + "function g() {\n    return 1;\n}\n"
+        try fixture.write(source, to: "f.js")
+        try fixture.commit("base")
+        try fixture.write(
+            source.replacingOccurrences(of: "total=a+b;", with: "total = a + b;")
+                .replacingOccurrences(of: "return 1;", with: "return 2;"),
+            to: "f.js"
+        )
+        try fixture.commit("target")
+        let report = try fixture.report(["HEAD~1"])
+        let function = try XCTUnwrap(report.functionDeltas.first { $0.displayName.hasPrefix("f(") })
+        let shown = FlowNoiseFilter.apply(.hideCosmetic, to: function)
+        XCTAssertFalse(shown.hiddenNodeIDs.isEmpty)
+
+        let result = fixture.run(["paths", "--format", "json", "--function", "f", "--noise", "hide-cosmetic", "HEAD~1"])
+        XCTAssertEqual(result.status, 0, result.error)
+        let narrowed = try decode(FlowPathDeltaReport.self, from: result.output)
+        XCTAssertEqual(narrowed.functions, [FlowPathDelta(function: shown.function, options: FlowPathOptions())])
+        let everything = PathsCommand.paths(of: report, noise: .hideCosmetic)
+        XCTAssertEqual(everything.functions.filter { $0.id == function.id }, narrowed.functions)
+    }
+
     func testAFunctionNameThatMatchesNothingOrSeveralFunctionsListsCandidates() throws {
         let fixture = try gradesFixture()
         let missing = fixture.run(["paths", "--function", "nothing", "HEAD~1"])
