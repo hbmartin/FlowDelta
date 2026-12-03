@@ -79,30 +79,50 @@ struct MemberDefinition {
 
     let entity: StableID
     let member: String
-    /// The name of the type the member belongs to.
+    /// The last name of the type the member belongs to.
     let container: String
+    /// The full path of that type (`MemberIndex.typePath(of:)`).
+    let typePath: [String]
+    /// The definer's file.
+    let path: String
     let family: MemberFamily
     /// Whether the member is the method entity itself, rather than a declaration in a type's or method's body.
     let isMethod: Bool
+    /// Whether the member is a Swift enum case or `static` or `class` property, which an implicit member expression
+    /// such as `.empty` can name.
+    let isTypeLevel: Bool
     let change: Change
     /// Whether both the base and the target declare the definer.
     let isModified: Bool
+    /// Whether the definer is in a test path (`SourcePathRole.isTest`), which only test readers link to.
+    let isTest: Bool
 }
 
 /// A member that a changed entity starts or stops reading.
 struct MemberUse {
     let entity: StableID
     let member: String
-    let family: MemberFamily
-    /// The receivers that the side reading the member more often reads it through more often: the target's, for a
-    /// read that starts.
+    /// The receivers that one side reads the member through more often than the other side does: the target, for a
+    /// read that starts. Never empty.
     let receivers: Set<MemberReceiver>
-    /// The type the reader is or is in.
-    let selfType: String?
     /// The identifiers in the reader's tokens and declaration header, which name the type an implicit member reads.
     let names: Set<String>
     /// Whether the reader stops reading the member, rather than starts.
     let isGone: Bool
+    /// Whether the reader reads the member through a Swift key path such as `\.depth`, which can name an instance
+    /// member, unlike an implicit member expression such as `.empty`.
+    let readsKeyPath: Bool
+    /// Where the reader is on the side that reads the member more often: the base, for a read that stops.
+    let scope: MemberScope
+
+    var family: MemberFamily {
+        scope.family
+    }
+
+    /// Whether the reader is in a test path (`SourcePathRole.isTest`), so that it sees test definers too.
+    var isTest: Bool {
+        scope.isTest
+    }
 }
 
 /// A revision's changed entities' member definitions and uses, and the member index of its analyzed files.
@@ -144,10 +164,9 @@ struct MemberRevision {
         else { return [] }
         let old = change.old.flatMap { MemberDeclarations.isLocal($0, in: olds) ? nil : $0 }
         let new = change.new.flatMap { MemberDeclarations.isLocal($0, in: news) ? nil : $0 }
-        var changes = MemberDeclarations.changes(
-            from: old.map { MemberDeclarations.declarations(in: $0, language: language, entities: olds) } ?? [:],
-            to: new.map { MemberDeclarations.declarations(in: $0, language: language, entities: news) } ?? [:]
-        )
+        let before = old.map { MemberDeclarations.declarations(in: $0, language: language, entities: olds) } ?? [:]
+        let after = new.map { MemberDeclarations.declarations(in: $0, language: language, entities: news) } ?? [:]
+        var changes = MemberDeclarations.changes(from: before, to: after)
         var methods: Set<String> = []
         let oldMethod = old.flatMap(MemberDeclarations.methodName(of:))
         let newMethod = new.flatMap(MemberDeclarations.methodName(of:))
@@ -163,16 +182,22 @@ struct MemberRevision {
             changes[newMethod] = MemberDeclarations.hasSameSignature(old, as: new) ? .body : .changed
             methods.insert(newMethod)
         }
+        let isTest = SourcePathRole.isTest(entity.path)
+        let typePath = MemberIndex.typePath(of: entity)
         return changes.keys.sorted().compactMap { name in
             changes[name].map { kind in
                 MemberDefinition(
                     entity: id,
                     member: name,
                     container: container,
+                    typePath: typePath,
+                    path: entity.path,
                     family: MemberFamily(language),
                     isMethod: methods.contains(name),
+                    isTypeLevel: (after[name] ?? before[name])?.isTypeLevel ?? false,
                     change: kind,
-                    isModified: change.old != nil && change.new != nil
+                    isModified: change.old != nil && change.new != nil,
+                    isTest: isTest
                 )
             }
         }
@@ -190,26 +215,32 @@ struct MemberRevision {
         guard let entity = change.new ?? change.old, let language = SourceLanguage(path: entity.path) else {
             return []
         }
+        let family = MemberFamily(language)
         let before = change.old.map { base.reads(of: $0, language: language) }
         let after = change.new.map { target.reads(of: $0, language: language) }
         func changed(_ reads: MemberReads?, over other: MemberReads?, isGone: Bool) -> [MemberUse] {
-            guard let reads else { return [] }
+            guard let reads, let reader = isGone ? change.old : change.new else { return [] }
+            let scope = MemberScope(of: reader, family: family, side: isGone ? .base : .target)
             return reads.receivers.keys.sorted().compactMap { member in
-                let receivers = reads.receivers[member] ?? []
-                let former = other?.receivers[member] ?? []
-                guard receivers.count > former.count else { return nil }
-                // Only the receivers that the side reads more often say which type the new reads are about.
-                let added = receivers.filter { receiver in
-                    receivers.count { $0 == receiver } > former.count { $0 == receiver }
+                // Only the receivers that the side reads more often say which type the new reads are about, even
+                // when the other side reads the member as often through other receivers.
+                var surplus: [MemberReceiver: Int] = [:]
+                for receiver in reads.receivers[member] ?? [] {
+                    surplus[receiver, default: 0] += 1
                 }
+                for receiver in other?.receivers[member] ?? [] {
+                    surplus[receiver, default: 0] -= 1
+                }
+                let added = Set(surplus.filter { $0.value > 0 }.keys)
+                guard !added.isEmpty else { return nil }
                 return MemberUse(
                     entity: id,
                     member: member,
-                    family: MemberFamily(language),
-                    receivers: Set(added),
-                    selfType: reads.selfType,
+                    receivers: added,
                     names: reads.names,
-                    isGone: isGone
+                    isGone: isGone,
+                    readsKeyPath: reads.keyPathMembers.contains(member),
+                    scope: scope
                 )
             }
         }
