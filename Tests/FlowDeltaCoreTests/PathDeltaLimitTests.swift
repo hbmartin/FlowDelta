@@ -202,7 +202,9 @@ final class PathDeltaLimitTests: XCTestCase {
         XCTAssertFalse(delta.paths.isEmpty)
         XCTAssertLessThanOrEqual(delta.paths.count, 64)
         XCTAssertEqual(Set(delta.paths.map(\.kind)), [.modified])
-        XCTAssertLessThan(elapsed, .milliseconds(500), "Counting and searching 5,000 nodes took \(elapsed)")
+        // A guard against exponential search, not a benchmark: enumerating 2^40 paths would take hours, while the
+        // bounded search takes about 0.1 s. The bound leaves room for a debug build on a loaded machine.
+        XCTAssertLessThan(elapsed, .seconds(2), "Counting and searching 5,000 nodes took \(elapsed)")
     }
 
     func testCountsSaturateInsteadOfOverflowing() {
