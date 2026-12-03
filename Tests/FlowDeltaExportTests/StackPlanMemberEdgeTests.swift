@@ -32,7 +32,10 @@ final class StackPlanMemberEdgeTests: XCTestCase {
         let text = FlowStackPlanRenderer().text(plan)
 
         XCTAssertTrue(
-            text.contains("   After 1 (required): lowerSwitch() uses a member that SyntaxNode() adds or changes\n"),
+            text.contains(
+                "   After 1 (required): lowerSwitch() and SyntaxNode() share a member that one adds, changes or removes"
+                    + " and the other uses\n"
+            ),
             text
         )
     }
