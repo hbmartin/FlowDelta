@@ -94,6 +94,7 @@ struct RewriteEquivalence {
         var previous: SyntaxNode?
         for (oldChild, newChild) in zip(oldChildren, newChildren) {
             let isName = grammar.isNameContext(oldChild, in: old, after: previous)
+                || grammar.isLiteralKey(oldChild, in: old)
             guard let rules = compare(oldChild, newChild, variable: variable && !isName) else { return nil }
             result.formUnion(rules)
             previous = oldChild
