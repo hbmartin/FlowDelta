@@ -1,0 +1,25 @@
+{
+  "headroom": 2.0,
+  "runs": 5,
+  "warmup": 1,
+  "ranges": [
+    {
+      "name": "3af3d1d",
+      "base": "3af3d1d~1",
+      "target": "3af3d1d",
+      "budgets": {
+        "firstFunctionDeltaMs": 1000,
+        "parseAndTriagePerFileMs": 200
+      }
+    },
+    {
+      "name": "c5bb248..ba43e54",
+      "base": "c5bb248",
+      "target": "ba43e54",
+      "budgets": {
+        "firstFunctionDeltaMs": 1000,
+        "parseAndTriagePerFileMs": 200
+      }
+    }
+  ]
+}
