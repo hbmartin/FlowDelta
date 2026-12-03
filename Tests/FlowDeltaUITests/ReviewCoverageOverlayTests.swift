@@ -1,4 +1,5 @@
 import AppKit
+import FlowDeltaAnalysis
 import FlowDeltaCore
 @testable import FlowDeltaUI
 import XCTest
@@ -106,6 +107,62 @@ final class ReviewCoverageOverlayTests: XCTestCase {
         XCTAssertFalse(try XCTUnwrap(view.sourceView.displayedMarks).marks.contains { $0.kind == .untested })
     }
 
+    func testCoverageOfFunctionsSharingAnIDMarksEach() throws {
+        let report = try makeOverloadReport()
+        let view = FlowDeltaReviewView(frame: CGRect(x: 0, y: 0, width: 1280, height: 820))
+        view.display(report)
+        let lines = (0 ..< 12).map { LineCoverage(line: $0, hits: 0) }
+        let coverage = FlowCoverageReport(
+            report: report,
+            coverage: CoverageData(files: [FileCoverage(path: overloadFixturePath, lines: lines)])
+        )
+        XCTAssertEqual(coverage.functions.count, 2)
+        XCTAssertEqual(Set(coverage.functions.map(\.id)).count, 1, "The overloads share a function-delta ID")
+        view.setCoverage(coverage)
+        view.setShowsCoverage(true)
+
+        for row in overloadRows(in: view) {
+            view.selectTriageRow(row)
+            let function = try XCTUnwrap(view.currentFunction)
+            let badged = badgedNodes(in: view)
+            XCTAssertFalse(badged.isEmpty, function.displayName)
+            XCTAssertTrue(badged.isSubset(of: Set(function.nodes.map(\.id.rawValue))), function.displayName)
+            let marks = try XCTUnwrap(view.sourceView.displayedMarks)
+            let ownLines = Set(function.nodes.compactMap { $0.new?.sourceRanges.first?.start.line })
+            let untested = Set(marks.marks.filter { $0.kind == .untested }.map(\.line))
+            XCTAssertFalse(untested.isDisjoint(with: ownLines), function.displayName)
+        }
+    }
+
+    func testTheUntestedCountAndMarksFollowTheNoisePolicy() throws {
+        let report = try makeFormattingReport()
+        let view = FlowDeltaReviewView(frame: CGRect(x: 0, y: 0, width: 1280, height: 820))
+        view.display(report)
+        let lines = (0 ..< 4).map { LineCoverage(line: $0, hits: 0) }
+        let coverage = FlowCoverageReport(
+            report: report,
+            coverage: CoverageData(files: [FileCoverage(path: "Sources/Price.swift", lines: lines)])
+        )
+        view.setCoverage(coverage)
+        view.setShowsCoverage(true)
+        let all = try XCTUnwrap(view.coverageCounts)
+        XCTAssertEqual(all.untested, coverage.untestedChanges.count, "Every line of the function is uncovered")
+        XCTAssertEqual(view.coverageButton.title, "Coverage (\(all.untested) untested)")
+        let untestedLines = {
+            Set(view.sourceView.displayedMarks?.marks.filter { $0.kind == .untested }.map(\.line) ?? [])
+        }
+        XCTAssertTrue(untestedLines().contains(1), "`let y = x + 1` changed only its formatting")
+
+        view.setNoise(.hideFormatting)
+
+        let shown = try XCTUnwrap(view.coverageCounts)
+        XCTAssertEqual(shown.untested, all.untested - 1)
+        XCTAssertEqual(shown.changed, all.changed - 1)
+        XCTAssertEqual(view.coverageButton.title, "Coverage (\(shown.untested) untested)")
+        XCTAssertFalse(untestedLines().contains(1), "Delta badges no hidden change, so the gutter marks none")
+        XCTAssertTrue(untestedLines().contains(2))
+    }
+
     func testTheGraphBarFitsTheUntestedCountInANarrowPane() throws {
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 860, height: 600),
@@ -148,9 +205,25 @@ final class ReviewCoverageOverlayTests: XCTestCase {
         )
     }
 
+    /// A review of `price`, whose first statement changed only its formatting and whose return changed.
+    private func makeFormattingReport() throws -> RevisionFlowDeltaReport {
+        let old = "func price(_ x: Int) -> Int {\n    let y = x+1\n    return y * 2\n}\n"
+        let new = "func price(_ x: Int) -> Int {\n    let y = x + 1\n    return y * 3\n}\n"
+        let base = RevisionIdentity("base")
+        let target = RevisionIdentity("target")
+        return try FlowDeltaAnalyzer().analyze(RevisionComparison(
+            base: base,
+            target: target,
+            files: [FileComparison(
+                old: SourceSnapshot(path: "Sources/Price.swift", revision: base, language: .swift, text: old),
+                new: SourceSnapshot(path: "Sources/Price.swift", revision: target, language: .swift, text: new)
+            )]
+        ))
+    }
+
     /// The nodes of the Delta graph drawn with an untested or partly tested badge.
     private func badgedNodes(in view: FlowDeltaReviewView) -> Set<String> {
-        Set(view.renderedGraphNodeStableIDs.filter { id in
+        Set(view.currentGraphNodeStableIDs.filter { id in
             let texts = view.graphView.nodeView(withStableID: id)?.badgeTexts ?? []
             return texts.contains(FlowStateCue.Badge.untested.text) || texts
                 .contains(FlowStateCue.Badge.partlyTested.text)
