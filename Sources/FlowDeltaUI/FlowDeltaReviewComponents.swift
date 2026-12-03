@@ -356,3 +356,26 @@ final class LegendSwatch: NSView {
         return (palette.label, palette.fill(for: state, kind: .basicBlock))
     }
 }
+
+/// A pop-up button cell that cuts a title too long for it by its `lineBreakMode`, such as in the middle to keep both
+/// ends. AppKit cuts a pop-up's title at its tail whatever the cell's line break mode.
+final class LineBreakingPopUpButtonCell: NSPopUpButtonCell {
+    override func drawTitle(_ title: NSAttributedString, withFrame frame: NSRect, in controlView: NSView) -> NSRect {
+        guard title.length > 0, title.size().width > frame.width else {
+            return super.drawTitle(title, withFrame: frame, in: controlView)
+        }
+        let cut = NSMutableAttributedString(attributedString: title)
+        let style = (title.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)?
+            .mutableCopy() as? NSMutableParagraphStyle ?? NSMutableParagraphStyle()
+        style.lineBreakMode = lineBreakMode
+        cut.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: cut.length))
+        if !isEnabled {
+            cut.addAttribute(.foregroundColor, value: NSColor.disabledControlTextColor, range: NSRange(
+                location: 0,
+                length: cut.length
+            ))
+        }
+        cut.draw(with: frame, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+        return frame
+    }
+}

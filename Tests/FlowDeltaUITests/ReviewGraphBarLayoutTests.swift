@@ -58,6 +58,30 @@ final class ReviewGraphBarLayoutTests: XCTestCase {
         XCTAssertEqual(view.pathsPopUp.accessibilityValue() as? String, "Paths")
     }
 
+    /// Two titles too long for the pop-up that differ only at their ends draw differently, so the drawn title keeps
+    /// its end; cut at the tail, both would draw the same.
+    func testThePathsPopUpDrawsTheEndOfALongTitle() throws {
+        let (view, report) = try makeReview(width: 1280)
+        view.setPathReport(FlowPathDeltaReport(report: report))
+        choosePath(at: 2, in: view)
+        view.layoutSubtreeIfNeeded()
+        let item = try XCTUnwrap(view.pathsPopUp.selectedItem)
+        let start = "± guard !items.isEmpty passes → for items done → if priority false → "
+
+        let drawn = try ["return total", "return 0"].map { end in
+            item.title = start + end
+            view.pathsPopUp.synchronizeTitleAndSelectedItem()
+            XCTAssertGreaterThan(
+                view.pathsPopUp.attributedTitle.size().width,
+                view.pathsPopUp.frame.width,
+                "The title is too long for the pop-up"
+            )
+            return try image(of: view.pathsPopUp)
+        }
+
+        XCTAssertNotEqual(drawn[0], drawn[1], "The pop-up draws the end of its title")
+    }
+
     func testThePathsMenuShowsPlainTextWithoutCodeSpans() throws {
         let (view, report) = try makeReview(width: 1280)
         view.setPathReport(FlowPathDeltaReport(report: report))
@@ -90,6 +114,15 @@ final class ReviewGraphBarLayoutTests: XCTestCase {
     /// The frames of the triage list, the detail pane, the graph pane and the source pane.
     private func paneFrames(in view: FlowDeltaReviewView) -> [CGRect] {
         (view.mainSplit.arrangedSubviews + view.detailSplit.arrangedSubviews).map(\.frame)
+    }
+
+    /// The pixels `view` draws.
+    private func image(of view: NSView) throws -> Data {
+        let representation = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: representation)
+        return try XCTUnwrap(representation.bitmapData.map {
+            Data(bytes: $0, count: representation.bytesPerRow * representation.pixelsHigh)
+        })
     }
 
     private func choosePath(at index: Int, in view: FlowDeltaReviewView) {
