@@ -1,4 +1,5 @@
 import AppKit
+import FlowDeltaAnalysis
 import FlowDeltaCore
 @testable import FlowDeltaUI
 import XCTest
@@ -119,6 +120,66 @@ final class ReviewExplainTests: XCTestCase {
         XCTAssertEqual(explanation, try expectedExplanation(of: id, in: view))
     }
 
+    func testCoverageAndPathsOfAnotherRevisionRangeAreNotExplained() throws {
+        let (_, view) = try windowedReview()
+        let first = try XCTUnwrap(view.currentReport)
+        view.setCoverage(FlowCoverageReport(
+            report: first,
+            coverage: CoverageData(files: [FileCoverage(
+                path: "Sources/Checkout/Shipping.swift",
+                lines: (0 ..< 19).map { LineCoverage(line: $0, hits: 1) }
+            )])
+        ))
+        view.setPathReport(FlowPathDeltaReport(report: first))
+        XCTAssertTrue(try view.explainNode(withStableID: affectedNode(in: view), in: view.graphView))
+        XCTAssertNotNil(view.explanationController?.explanation.node?.coverage, "The first report's own coverage")
+        XCTAssertNotNil(view.explanationController?.explanation.node?.paths, "The first report's own paths")
+        view.closeExplanation(returningFocus: false)
+
+        // The same files between other revisions: the host has not yet replaced the first report's coverage or paths.
+        let second = RevisionFlowDeltaReport(
+            base: RevisionIdentity("other-base"),
+            target: RevisionIdentity("other-target"),
+            files: first.files
+        )
+        view.display(second)
+        XCTAssertNotNil(view.overlays.coverage)
+        XCTAssertNotNil(view.overlays.paths)
+        let id = try affectedNode(in: view)
+        XCTAssertTrue(view.explainNode(withStableID: id, in: view.graphView))
+        let explanation = try XCTUnwrap(view.explanationController?.explanation)
+        XCTAssertNil(explanation.node?.coverage)
+        XCTAssertNil(explanation.node?.paths)
+        let file = try XCTUnwrap(view.currentFile)
+        let function = try XCTUnwrap(file.functionDeltas.first { $0.id == view.currentFunction?.id })
+        XCTAssertEqual(
+            explanation,
+            try FlowExplainer(report: second, options: FlowExplainOptions(noise: view.noisePolicy))
+                .explain(node: StableID(rawValue: id), in: function, of: file)
+        )
+    }
+
+    func testBeforeAfterExplainsTheNodeOfTheSideAsked() throws {
+        let view = FlowDeltaReviewView(frame: CGRect(x: 0, y: 0, width: 1280, height: 820))
+        view.reducesMotionOverride = true
+        let (report, removed, added) = try Self.sharedNodeIDReport()
+        view.display(report)
+        view.setPresentation(.beforeAfter)
+        let shared = try XCTUnwrap(removed.old?.id)
+        XCTAssertEqual(added.new?.id, shared, "The base and target nodes share an ID")
+        XCTAssertTrue(view.graphView.containsNode(withStableID: shared.rawValue))
+        XCTAssertTrue(view.comparisonGraphView.containsNode(withStableID: shared.rawValue))
+
+        XCTAssertEqual(view.explainableNodeID(shared.rawValue, in: view.graphView), removed.id)
+        XCTAssertEqual(view.explainableNodeID(shared.rawValue, in: view.comparisonGraphView), added.id)
+        XCTAssertEqual(view.explanation(ofNode: shared.rawValue, in: view.graphView)?.node?.id, removed.id)
+        XCTAssertEqual(view.explanation(ofNode: shared.rawValue, in: view.comparisonGraphView)?.node?.id, added.id)
+
+        view.setPresentation(.delta)
+        XCTAssertNil(view.explainableNodeID(shared.rawValue, in: view.graphView), "Delta draws delta IDs")
+        XCTAssertEqual(view.explainableNodeID(added.id.rawValue, in: view.graphView), added.id)
+    }
+
     func testNodeLinesAreButtonsThatSelectTheirNode() throws {
         let (window, view) = try windowedReview()
         let id = try affectedNode(in: view)
@@ -150,7 +211,11 @@ final class ReviewExplainTests: XCTestCase {
         window.makeFirstResponder(view.tableView)
         XCTAssertTrue(view.explainNode(withStableID: id, in: view.graphView))
         let controller = try XCTUnwrap(view.explanationController)
-        controller.cancelOperation(nil)
+        let popoverWindow = try XCTUnwrap(controller.view.window, "The popover is on screen")
+        XCTAssertFalse(popoverWindow === window)
+        XCTAssertTrue(popoverWindow.firstResponder === controller.view, "The explanation has focus")
+
+        popoverWindow.sendEvent(Self.escape(in: popoverWindow))
         XCTAssertNil(view.explanationPopover)
         XCTAssertTrue(window.firstResponder === view.graphView)
         XCTAssertEqual(view.graphView.selectedStableID, id)
@@ -231,6 +296,39 @@ final class ReviewExplainTests: XCTestCase {
         return try explainer.explain(node: StableID(rawValue: id), in: function, of: file)
     }
 
+    /// A review of `pick`, whose `defer` gave way to a `do`-`catch`, rewritten so a removed base node and an added
+    /// target node share a graph ID, as two revisions' independent IDs may.
+    private static func sharedNodeIDReport() throws
+        -> (report: RevisionFlowDeltaReport, removed: FlowNodeDelta, added: FlowNodeDelta)
+    {
+        let old = "func pick() -> Int {\n    defer { cleanup() }\n    return 0\n}\n"
+        let new = "func pick() -> Int {\n    do { try run() } catch { recover() }\n    return 0\n}\n"
+        let base = RevisionIdentity("base")
+        let target = RevisionIdentity("target")
+        let analyzed = try FlowDeltaAnalyzer().analyze(RevisionComparison(
+            base: base,
+            target: target,
+            files: [FileComparison(
+                old: SourceSnapshot(path: "Sources/Pick.swift", revision: base, language: .swift, text: old),
+                new: SourceSnapshot(path: "Sources/Pick.swift", revision: target, language: .swift, text: new)
+            )]
+        ))
+        let nodes = try XCTUnwrap(analyzed.files.first?.functionDeltas.first?.nodes)
+        let removedID = try XCTUnwrap(nodes.first { $0.state == .removed }?.old?.id, "\(nodes.map(\.state))")
+        let addedID = try XCTUnwrap(nodes.first { $0.state == .added }?.new?.id, "\(nodes.map(\.state))")
+        let json = try XCTUnwrap(String(data: JSONEncoder().encode(analyzed), encoding: .utf8))
+        let report = try JSONDecoder().decode(
+            RevisionFlowDeltaReport.self,
+            from: Data(json.replacingOccurrences(of: addedID.rawValue, with: removedID.rawValue).utf8)
+        )
+        let rewritten = try XCTUnwrap(report.files.first?.functionDeltas.first?.nodes)
+        return try (
+            report,
+            XCTUnwrap(rewritten.first { $0.old?.id == removedID }),
+            XCTUnwrap(rewritten.first { $0.new?.id == removedID })
+        )
+    }
+
     private func explainItemExists(in view: FlowDeltaReviewView, for id: String) -> Bool {
         view.contextMenu(forNodeWithStableID: id)?.items.contains {
             $0.identifier?.rawValue == "FlowDelta.Review.NodeMenu.explain"
@@ -248,6 +346,21 @@ final class ReviewExplainTests: XCTestCase {
             return [view]
         }
         return view.subviews.flatMap(leaves(of:))
+    }
+
+    private static func escape(in window: NSWindow) -> NSEvent {
+        NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: window.windowNumber,
+            context: nil,
+            characters: "\u{1B}",
+            charactersIgnoringModifiers: "\u{1B}",
+            isARepeat: false,
+            keyCode: 53
+        )!
     }
 
     private static func commandI(modifiers: NSEvent.ModifierFlags = .command) -> NSEvent {
