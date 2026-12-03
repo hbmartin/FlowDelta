@@ -11,7 +11,8 @@ func checkRegroupCancellation() throws(CancellationError) {
     }
 }
 
-/// Groups a revision's entity changes by concern, using calls, name references and shared types as evidence.
+/// Groups a revision's entity changes by concern, using calls, name references, member uses and shared types as
+/// evidence.
 public struct HeuristicConcernGrouper: Sendable {
     private static let logger = Logger(subsystem: "com.flowdelta", category: "Concerns")
     private let typeScopes: TypeScopeCache
@@ -110,7 +111,11 @@ public struct HeuristicConcernGrouper: Sendable {
                 }
             }
         }
-        // 3. Leftover singletons join the first entity in the same file and type.
+        // 3. A changed entity's new use of a member that another changed entity adds or changes.
+        for (user, definer) in Self.memberLinks(in: report, members: members, behavioral: behavioral) {
+            join(user, definer, .reference)
+        }
+        // 4. Leftover singletons join the first entity in the same file and type.
         for index in behavioral where groups.size(of: index) == 1 {
             let keys = members[index].typeKeys
             guard !keys.isEmpty,
