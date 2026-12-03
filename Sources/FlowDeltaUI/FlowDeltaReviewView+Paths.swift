@@ -146,6 +146,7 @@ extension FlowDeltaReviewView {
             pathsPopUp.itemArray.firstIndex { ($0.representedObject as? String) == id }
         }
         pathsPopUp.selectItem(at: item ?? 0)
+        describeChosenPath()
         graphView.emphasizeEdges(withStableIDs: highlightedPathEdgeIDs().map { Set($0.map(\.rawValue)) })
     }
 

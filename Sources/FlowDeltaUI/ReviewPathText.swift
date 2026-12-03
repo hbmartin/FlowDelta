@@ -1,10 +1,11 @@
 import FlowDeltaCore
 
-/// A path change in one line, as the path delta's plain-text rendering (`PathDeltaRenderer` in FlowDeltaExport) writes
-/// it, from the route text both share in FlowDeltaCore: a kind marker (`+` added, `−` removed, `~` retargeted, `±`
-/// modified), then the decisions and branches joined with ` → `, then where the path ends, such as
-/// ``+ `guard !items.isEmpty` else → `return 0` ``. A path that starts at a loop header begins with "from" and the
-/// header, and a retargeted path ends with where it used to end.
+/// A path change in one line for the Paths pop-up, from the route text the path delta's rendering
+/// (`PathDeltaRenderer` in FlowDeltaExport) shares in FlowDeltaCore: a kind marker (`+` added, `−` removed, `~`
+/// retargeted, `±` modified), then the decisions and branches joined with ` → `, then where the path ends, such as
+/// "+ guard !items.isEmpty else → return 0". A menu does not render code spans, so statements are plain text. A path
+/// that starts at a loop header begins with "from" and the header, and a retargeted path ends with where it used to
+/// end.
 ///
 /// Labels are cut to `labelLimit` columns, and a menu title to `lineLimit`, each ending in "…".
 enum ReviewPathText {
@@ -35,6 +36,6 @@ enum ReviewPathText {
 
     /// The change's decisions and branches, then where it ends; a retargeted path adds where it used to end.
     static func route(of change: FlowPathChange) -> String {
-        FlowPathRouteText.route(of: change)
+        FlowPathRouteText.route(of: change, style: .plain)
     }
 }
