@@ -171,6 +171,7 @@ extension FlowDeltaReviewView {
         tangledBanner.isHidden = groupsByConcernEnabled || currentReport?.isTangled != true
         tangledBanner.messageLabel.stringValue = "This revision mixes \(behavioral) separate behavioral concerns."
         walkthroughButton.isEnabled = currentReport != nil
+        updateOverlayControls()
     }
 
     // MARK: Walkthrough
