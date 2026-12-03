@@ -67,100 +67,53 @@ public final class IndexStoreCallGraphEnricher: CallGraphEnriching, @unchecked S
         )
     }
 
+    /// Adds the calls that the index records in `sourceFiles` to `graph`, and corrects its edges.
+    ///
+    /// Each call's ends are found as `IndexStoreSymbolResolver` describes. A call is `.index` when neither end was
+    /// matched only by name, whether its symbol's definition located an internal node or the end is external; one
+    /// with an end matched only by name is `.name`. A callee's name matches a node in a test path only from a caller
+    /// in a test path, judged by the caller's repository-relative path: its node's, or else its file's. The calls
+    /// merge into the graph as `IndexStoreCallMerge` describes: they confirm the edges they cover, and drop the edges
+    /// they contradict.
     public func enrich(_ graph: CallGraph, sourceFiles: [String]) throws -> CallGraph {
         lock.lock()
         defer { lock.unlock() }
-        var nodes = Dictionary(uniqueKeysWithValues: graph.nodes.map { ($0.id, $0) })
-        var edges = Dictionary(uniqueKeysWithValues: graph.edges.map { ($0.id, $0) })
-        let internalNodes = graph.nodes.filter { !$0.external }
-        let internalByCanonicalName = Dictionary(grouping: internalNodes) { canonicalName($0.name) }
-        let internalBySimpleName = Dictionary(grouping: internalNodes) { simpleName($0.name) }
-        var externalByCanonicalName = Dictionary(grouping: graph.nodes.filter(\.external)) {
-            canonicalName($0.name)
+        let occurrences = sourceFiles.sorted().flatMap { database.symbolOccurrences(inFilePath: $0) }
+        var resolver = IndexStoreSymbolResolver(
+            graph: graph,
+            sourceDefinitions: occurrences.filter {
+                $0.roles.contains(.definition) || $0.roles.contains(.declaration)
+            },
+            definitions: { [database] usr in
+                database.occurrences(ofUSR: usr, roles: .definition)
+                    + database.occurrences(ofUSR: usr, roles: .declaration)
+            }
+        )
+        var calls: [IndexedCall] = []
+        for occurrence in occurrences where occurrence.roles.contains(.call) {
+            guard let callerRelation = occurrence.relations.first(where: {
+                $0.roles.contains(.calledBy) || $0.roles.contains(.containedBy)
+            }) else { continue }
+            let filePath = resolver.relativePath(ofIndexed: occurrence.location.path)
+            let caller = resolver.match(callerRelation.symbol, readerPath: filePath)
+            let callee = resolver.match(occurrence.symbol, readerPath: resolver.path(of: caller.id) ?? filePath)
+            guard caller.id != callee.id else { continue }
+            calls.append(IndexedCall(
+                caller: caller.id,
+                callee: callee.id,
+                resolution: caller.resolution == .index && callee.resolution == .index ? .index : .name,
+                calleeName: IndexStoreSymbolResolver.simpleName(occurrence.symbol.name)
+            ))
         }
-        var resolvedUSR: [String: StableID] = [:]
-
-        func internalNode(at location: SymbolLocation) -> StableID? {
-            let matches = internalNodes.filter { node in
-                guard let path = node.path, let range = node.range else { return false }
-                let indexedPath = URL(fileURLWithPath: location.path).resolvingSymlinksInPath().standardized.path
-                let nodePath = URL(fileURLWithPath: path).resolvingSymlinksInPath().standardized.path
-                let pathMatches = indexedPath == nodePath || indexedPath.hasSuffix("/\(path)")
-                let line = max(0, location.line - 1)
-                return pathMatches && range.start.line <= line && line <= range.end.line
-            }
-            return matches.count == 1 ? matches.first?.id : nil
-        }
-
-        for path in sourceFiles.sorted() {
-            for occurrence in database.symbolOccurrences(inFilePath: path)
-                where occurrence.roles.contains(.definition) || occurrence.roles.contains(.declaration)
-            {
-                if let nodeID = internalNode(at: occurrence.location) {
-                    resolvedUSR[occurrence.symbol.usr] = nodeID
-                }
-            }
-        }
-
-        func nodeID(for symbol: Symbol) -> StableID {
-            if let existing = resolvedUSR[symbol.usr] {
-                return existing
-            }
-            let definitions = database.occurrences(ofUSR: symbol.usr, roles: .definition)
-                + database.occurrences(ofUSR: symbol.usr, roles: .declaration)
-            for occurrence in definitions {
-                if let match = internalNode(at: occurrence.location) {
-                    resolvedUSR[symbol.usr] = match
-                    return match
-                }
-            }
-            let canonical = canonicalName(symbol.name)
-            if let matches = internalByCanonicalName[canonical], matches.count == 1, let match = matches.first {
-                resolvedUSR[symbol.usr] = match.id
-                return match.id
-            }
-            let simple = simpleName(symbol.name)
-            if let matches = internalBySimpleName[simple], matches.count == 1, let match = matches.first {
-                resolvedUSR[symbol.usr] = match.id
-                return match.id
-            }
-            if let existing = externalByCanonicalName[canonical]?.map(\.id).min() {
-                resolvedUSR[symbol.usr] = existing
-                return existing
-            }
-            let id = StableID(namespace: "indexstore-call-node", components: [symbol.usr])
-            resolvedUSR[symbol.usr] = id
-            let node = CallGraphNode(id: id, name: symbol.name, state: .retained, external: true)
-            externalByCanonicalName[canonical, default: []].append(node)
-            nodes[id] = node
-            return id
-        }
-
-        for path in sourceFiles.sorted() {
-            for occurrence in database.symbolOccurrences(inFilePath: path) where occurrence.roles.contains(.call) {
-                guard let callerRelation = occurrence.relations.first(where: {
-                    $0.roles.contains(.calledBy) || $0.roles.contains(.containedBy)
-                }) else { continue }
-                let caller = nodeID(for: callerRelation.symbol)
-                let callee = nodeID(for: occurrence.symbol)
-                guard caller != callee else { continue }
-                let edge = CallGraphEdge(caller: caller, callee: callee, state: .retained)
-                edges[edge.id] = edges[edge.id] ?? edge
-            }
-        }
-        let enriched = CallGraph(nodes: Array(nodes.values), edges: Array(edges.values))
+        let enriched = IndexStoreCallMerge.merge(
+            calls,
+            into: graph,
+            addedNodes: Array(resolver.addedNodes.values),
+            locatedNodes: resolver.locatedNodes
+        )
         Self.logger.notice(
             "IndexStoreDB enriched call graph from \(sourceFiles.count) files to \(enriched.nodes.count) nodes and \(enriched.edges.count) edges"
         )
         return enriched
-    }
-
-    private func simpleName(_ name: String) -> String {
-        let withoutParameters = name.split(separator: "(", maxSplits: 1).first.map(String.init) ?? name
-        return withoutParameters.split(separator: ".").last.map(String.init) ?? withoutParameters
-    }
-
-    private func canonicalName(_ name: String) -> String {
-        name.filter { !$0.isWhitespace }
     }
 }
