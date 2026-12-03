@@ -85,6 +85,8 @@ final class JSONDetailTests: XCTestCase {
         let fixture = try reviewFixture()
         let (_, summary) = try saveBothDetails(fixture)
         let output = try temporaryDirectory()
+        let coverage = output.appendingPathComponent("coverage.lcov")
+        try "SF:Review.swift\nDA:1,1\nend_of_record\n".write(to: coverage, atomically: true, encoding: .utf8)
         for arguments in [
             ["--format", "json"],
             ["--format", "json", "--json-detail", "summary"],
@@ -92,16 +94,30 @@ final class JSONDetailTests: XCTestCase {
             ["--format", "mermaid"],
             ["--emit", "sarif=\(output.path)/out.sarif"],
             ["--walkthrough"],
-            ["--noise", "hide-formatting"]
+            ["--noise", "hide-formatting"],
+            ["--paths"],
+            ["--coverage", coverage.path]
         ] {
             let harness = fixture.harness()
             XCTAssertEqual(harness.run(["--report", summary.path] + arguments), 1, "\(arguments)")
             let error = harness.standardError.text
             XCTAssertTrue(error.hasPrefix("Error: \(summary.path) is a summary report"), error)
             XCTAssertTrue(error.contains("--json-detail full"), error)
-            for command in ["explain", "paths", "interdiff"] {
+            for command in ["--paths", "--coverage", "explain", "paths", "interdiff", "stack"] {
                 XCTAssertTrue(error.contains(command), "\(command): \(error)")
             }
+            XCTAssertEqual(harness.standardOutput.text, "", "\(arguments)")
+        }
+        for arguments in [
+            ["paths", "--report", summary.path],
+            ["explain", "--function", "check", "--report", summary.path],
+            ["stack", "--report", summary.path],
+            ["interdiff", "--from-report", summary.path, "--to-report", summary.path]
+        ] {
+            let harness = fixture.harness()
+            XCTAssertEqual(harness.run(arguments), 1, "\(arguments)")
+            let error = harness.standardError.text
+            XCTAssertTrue(error.hasPrefix("Error: \(summary.path) is a summary report"), "\(arguments): \(error)")
             XCTAssertEqual(harness.standardOutput.text, "", "\(arguments)")
         }
         let loader = ReportLoader(context: fixture.harness().context)

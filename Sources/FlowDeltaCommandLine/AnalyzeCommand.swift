@@ -160,7 +160,10 @@ struct AnalyzeCommand: ContextualCommand {
     private func loadReport(context: CommandContext, timings: inout StageTimings) throws -> RevisionFlowDeltaReport {
         if let report {
             return try timings.measure("readReport") {
-                try ReportLoader(context: context).load(report, allowingSummary: output.rendersFromSummary)
+                try ReportLoader(context: context).load(
+                    report,
+                    allowingSummary: output.rendersFromSummary && !features.paths && features.coverage.coverage.isEmpty
+                )
             }
         }
         let spec = try revisions.spec()

@@ -67,8 +67,8 @@ enum ReportLoaderError: Error, Equatable, CustomStringConvertible {
             """
             \(path) is a summary report (--json-detail summary), which has no flow graphs, syntax or sources. From \
             a summary, analyze --report writes only table output, with --noise show-all and without --walkthrough, \
-            and checks --fail-on. Other formats, --walkthrough, other --noise policies, and the explain, paths and \
-            interdiff commands need a report saved with --json-detail full.
+            --paths or --coverage, and checks --fail-on. Other formats, those options, other --noise policies, and \
+            the explain, paths, interdiff and stack commands need a report saved with --json-detail full.
             """
         }
     }
