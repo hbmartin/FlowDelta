@@ -14,14 +14,7 @@ public struct SourceEntityExtractor: Sendable {
             return SwiftEntityExtractor().entities(in: tree)
         }
         var result: [SourceEntity] = []
-        visit(
-            tree.root,
-            language: tree.snapshot.language,
-            containers: [],
-            insideCallable: false,
-            path: tree.snapshot.path,
-            result: &result
-        )
+        visit(tree.root, language: tree.snapshot.language, path: tree.snapshot.path, result: &result)
         let sorted = result.sorted {
             ($0.path, $0.range.start, $0.qualifiedName) < ($1.path, $1.range.start, $1.qualifiedName)
         }
@@ -31,43 +24,27 @@ public struct SourceEntityExtractor: Sendable {
         return sorted
     }
 
-    private func visit(
-        _ node: SyntaxNode,
-        language: SourceLanguage,
-        containers: [String],
-        insideCallable: Bool,
-        path: String,
-        result: inout [SourceEntity]
-    ) {
-        if let declaration = declaration(
-            for: node,
-            language: language,
-            containers: containers,
-            insideCallable: insideCallable,
-            path: path
-        ) {
-            result.append(declaration.entity)
-            for child in node.children {
-                visit(
-                    child,
-                    language: language,
-                    containers: declaration.childContainers,
-                    insideCallable: insideCallable || declaration.callable,
-                    path: path,
-                    result: &result
-                )
-            }
-            return
-        }
-        for child in node.children {
-            visit(
-                child,
+    /// Appends the entities declared at and below `root` in preorder, with an explicit stack so that no nesting can
+    /// overflow the thread's.
+    private func visit(_ root: SyntaxNode, language: SourceLanguage, path: String, result: inout [SourceEntity]) {
+        var pending = [(node: root, containers: [String](), insideCallable: false)]
+        while let (node, containers, insideCallable) = pending.popLast() {
+            var childContainers = containers
+            var childIsInsideCallable = insideCallable
+            if let declaration = declaration(
+                for: node,
                 language: language,
                 containers: containers,
                 insideCallable: insideCallable,
-                path: path,
-                result: &result
-            )
+                path: path
+            ) {
+                result.append(declaration.entity)
+                childContainers = declaration.childContainers
+                childIsInsideCallable = insideCallable || declaration.callable
+            }
+            pending.append(contentsOf: node.children.reversed().map {
+                ($0, childContainers, childIsInsideCallable)
+            })
         }
     }
 

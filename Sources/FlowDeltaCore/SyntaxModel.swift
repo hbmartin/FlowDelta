@@ -33,20 +33,35 @@ public struct SyntaxNode: Codable, Hashable, Sendable, Identifiable {
         self.children = children
     }
 
+    /// The node and every node below it, in preorder.
     public var descendants: [SyntaxNode] {
-        [self] + children.flatMap(\.descendants)
-    }
-
-    public var height: Int {
-        1 + (children.map(\.height).max() ?? 0)
-    }
-
-    public var normalizedTokens: [String] {
-        if children.isEmpty {
-            let token = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            return token.isEmpty || kind == "comment" ? [] : [token]
+        var result: [SyntaxNode] = []
+        var pending = [self]
+        while let node = pending.popLast() {
+            result.append(node)
+            pending.append(contentsOf: node.children.reversed())
         }
-        return children.flatMap(\.normalizedTokens)
+        return result
+    }
+
+    /// The number of nodes on the longest path from the node down to a leaf, counting both.
+    public var height: Int {
+        var height = 0
+        var pending = [(node: self, depth: 1)]
+        while let (node, depth) = pending.popLast() {
+            height = max(height, depth)
+            pending.append(contentsOf: node.children.map { ($0, depth + 1) })
+        }
+        return height
+    }
+
+    /// The trimmed text of each leaf in source order, leaving out empty leaves and comments.
+    public var normalizedTokens: [String] {
+        descendants.compactMap { node in
+            guard node.children.isEmpty else { return nil }
+            let token = node.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            return token.isEmpty || node.kind == "comment" ? nil : token
+        }
     }
 
     /// A digest of the node's kinds, text and shape. Two subtrees with equal digests differ at most in whitespace
@@ -55,7 +70,26 @@ public struct SyntaxNode: Codable, Hashable, Sendable, Identifiable {
     /// A leaf contributes its kind and `structuralLeafText`; an inner node its kind, its children's digests and,
     /// when there is any, its `uncoveredTextLabel`.
     public var structuralDigest: String {
-        combinedDigest(childDigests: children.map(\.structuralDigest))
+        var nodes: [SyntaxNode] = []
+        var parents: [Int] = []
+        var pending = [(node: self, parent: -1)]
+        while let (node, parent) = pending.popLast() {
+            let position = nodes.count
+            nodes.append(node)
+            parents.append(parent)
+            pending.append(contentsOf: node.children.reversed().map { ($0, position) })
+        }
+        // A reversed preorder reaches every node after all of its descendants and a node's children last to first.
+        var childDigests = [[String]](repeating: [], count: nodes.count)
+        var digest = ""
+        for position in nodes.indices.reversed() {
+            digest = nodes[position].combinedDigest(childDigests: childDigests[position].reversed())
+            childDigests[position] = []
+            if parents[position] >= 0 {
+                childDigests[parents[position]].append(digest)
+            }
+        }
+        return digest
     }
 
     /// The node's structural digest from its children's, in order: the one formula behind `structuralDigest` and
@@ -86,11 +120,16 @@ public struct SyntaxNode: Codable, Hashable, Sendable, Identifiable {
         children.first { $0.fieldName == fieldName }
     }
 
+    /// The first node of this kind in preorder, the node itself included.
     public func firstDescendant(kind: String) -> SyntaxNode? {
-        if self.kind == kind {
-            return self
+        var pending = [self]
+        while let node = pending.popLast() {
+            if node.kind == kind {
+                return node
+            }
+            pending.append(contentsOf: node.children.reversed())
         }
-        return children.lazy.compactMap { $0.firstDescendant(kind: kind) }.first
+        return nil
     }
 }
 
