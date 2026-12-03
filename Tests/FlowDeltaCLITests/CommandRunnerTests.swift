@@ -21,7 +21,7 @@ final class CommandRunnerTests: XCTestCase {
         XCTAssertEqual(harness.run(["--help"]), 0)
         let help = harness.standardOutput.text
         XCTAssertTrue(help.contains("analyze"), help)
-        for name in ["explain", "interdiff", "paths", "stack", "conflicts"] {
+        for name in ["explain", "interdiff", "stack", "conflicts"] {
             XCTAssertFalse(help.contains(name), "\(name) should be hidden:\n\(help)")
         }
         let analyzeHelp = CommandHarness()
@@ -35,13 +35,13 @@ final class CommandRunnerTests: XCTestCase {
         XCTAssertTrue(try FlowDeltaCommand.parseAsRoot(["main"]) is AnalyzeCommand)
         XCTAssertTrue(try FlowDeltaCommand.parseAsRoot(["-C", "/tmp", "main"]) is AnalyzeCommand)
         XCTAssertTrue(try FlowDeltaCommand.parseAsRoot(["analyze", "main"]) is AnalyzeCommand)
-        XCTAssertTrue(try FlowDeltaCommand.parseAsRoot(["paths"]) is PathsCommand)
+        XCTAssertTrue(try FlowDeltaCommand.parseAsRoot(["paths", "main"]) is PathsCommand)
         let named = try XCTUnwrap(FlowDeltaCommand.parseAsRoot(["analyze", "paths"]) as? AnalyzeCommand)
         XCTAssertEqual(try named.revisions.spec(), .commits("paths", "HEAD"))
     }
 
     func testPendingSubcommandsAreUnavailableUsageErrors() {
-        for name in ["explain", "interdiff", "paths", "stack", "conflicts"] {
+        for name in ["explain", "interdiff", "stack", "conflicts"] {
             let harness = CommandHarness()
             XCTAssertEqual(harness.run([name, "main"]), 64, name)
             XCTAssertEqual(
