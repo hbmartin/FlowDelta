@@ -17,6 +17,12 @@ public final class FlowSourceView: NSView {
     let gutterView = FlowSourceGutterView()
     private var snapshot: SourceSnapshot?
 
+    /// The font of text the highlighter could not color, made once: the 12-point monospaced system font, or when the
+    /// system cannot make it, the user's fixed-pitch font, then the system font.
+    static let plainTextFont = NSFont.monospacedSystemFontIfAvailable(ofSize: 12, weight: .regular)
+        ?? NSFont.userFixedPitchFont(ofSize: 12)
+        ?? .systemFont(ofSize: 12)
+
     /// Supplies the gutter's marks for each snapshot the pane displays; nil, or nil marks, leave the gutter empty.
     public var marksProvider: ((SourceSnapshot) -> FlowSourceMarks?)? {
         didSet { reloadMarks() }
@@ -77,10 +83,7 @@ public final class FlowSourceView: NSView {
             theme: .xcode
         )
         textView.textStorage?.setAttributedString(
-            highlighted ?? NSAttributedString(
-                string: snapshot.text,
-                attributes: [.font: NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)]
-            )
+            highlighted ?? NSAttributedString(string: snapshot.text, attributes: [.font: Self.plainTextFont])
         )
         textView.setSelectedRange(NSRange(location: 0, length: 0))
         gutterView.textDidChange()
