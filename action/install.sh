@@ -1,13 +1,15 @@
 #!/bin/bash
 
-# Installs flowdelta for the FlowDelta action: a release binary checked against the release's SHA256SUMS, or a
-# release build of the action's own source. Writes `binary=<path>` to GITHUB_OUTPUT and adds its directory to
-# GITHUB_PATH. Written for bash 3.2, which macOS runners may use.
+# Installs flowdelta for the FlowDelta action: a release binary checked against the release's SHA256SUMS (and, when
+# asked, its build provenance attestation), or a release build of the action's own source. Without a version, it
+# installs the release of the action's own source (FlowDeltaVersion.swift), so the scripts and the binary match;
+# `latest` only when asked. Writes `binary=<path>` to GITHUB_OUTPUT and adds its directory to GITHUB_PATH. Written for
+# bash 3.2, which macOS runners may use.
 #
 # Environment: FLOWDELTA_VERSION (empty, latest, 0.4.0 or v0.4.0), FLOWDELTA_BUILD_FROM_SOURCE (true or false),
-# FLOWDELTA_ACTION_REPOSITORY and FLOWDELTA_ACTION_REF (the action's repository and ref, empty for `uses: ./`),
-# FLOWDELTA_REPOSITORY (the workflow's repository), GH_TOKEN, RUNNER_TEMP, GITHUB_ACTION_PATH, GITHUB_OUTPUT and
-# GITHUB_PATH.
+# FLOWDELTA_VERIFY_ATTESTATION (true or false), FLOWDELTA_ACTION_REPOSITORY (the action's repository, empty for
+# `uses: ./`), FLOWDELTA_REPOSITORY (the workflow's repository), GH_TOKEN, RUNNER_TEMP, GITHUB_ACTION_PATH,
+# GITHUB_OUTPUT and GITHUB_PATH.
 
 set -euo pipefail
 
@@ -55,15 +57,21 @@ build_from_source() {
     binary="$(swift build -c release --package-path "$source_root" --scratch-path "$scratch" --show-bin-path)/flowdelta"
 }
 
+# The version of the action's own source: FlowDeltaVersion.current.
+source_version() {
+    local file="${GITHUB_ACTION_PATH:?}/Sources/FlowDeltaCore/FlowDeltaVersion.swift"
+    [[ -f $file ]] || fail "The action's source has no $file; set version."
+    sed -n 's/.*static let current = "\([^"]*\)".*/\1/p' "$file" | head -n 1
+}
+
 # The release tag to install: v-prefixed, or `latest`.
 release_tag() {
     local version=${FLOWDELTA_VERSION:-}
     if [[ -z $version ]]; then
-        local ref=${FLOWDELTA_ACTION_REF:-}
-        if [[ $ref =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$ ]]; then
-            version=$ref
-        else
-            version=latest
+        version=$(source_version)
+        if [[ $version == *-dev* ]]; then
+            fail "This action's source is the development version $version, which has no release. Set version" \
+                "to a release (or latest), or set build-from-source: true."
         fi
     fi
     if [[ $version == latest ]]; then
@@ -110,6 +118,16 @@ install_release() {
     actual=$(sha256 "$directory/$asset")
     [[ $actual == "$expected" ]] || fail "$asset does not match SHA256SUMS: expected $expected, got $actual."
     echo "$asset matches SHA256SUMS ($actual)"
+    case "${FLOWDELTA_VERIFY_ATTESTATION:-false}" in
+        true)
+            command -v gh >/dev/null 2>&1 || fail "verify-attestation needs the GitHub CLI (gh)."
+            gh attestation verify "$directory/$asset" --repo "$repository" \
+                || fail "$asset has no valid build provenance attestation from $repository."
+            echo "$asset has a valid build provenance attestation from $repository"
+            ;;
+        false) ;;
+        *) fail "verify-attestation must be true or false, not '${FLOWDELTA_VERIFY_ATTESTATION}'." ;;
+    esac
     tar -xzf "$directory/$asset" -C "$directory/bin" flowdelta
     binary="$directory/bin/flowdelta"
     if [[ $tag != latest ]]; then

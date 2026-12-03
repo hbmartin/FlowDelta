@@ -43,7 +43,7 @@ swift build -c release --product flowdelta
 
 ### GitHub Action
 
-The repository is also a composite action. It installs the release binary for the runner (checked against `SHA256SUMS`) or builds the CLI from source, runs `flowdelta analyze` once with an `--emit` for every format you ask for, writes the pull request comment as the job's step summary, posts or updates that comment on the pull request, optionally uploads SARIF to code scanning, and then exits with flowdelta's status, so `fail-on` fails the job only once everything else is done.
+The repository is also a composite action, for `pull_request` and `push` workflows. It installs the release binary for the runner (checked against `SHA256SUMS`) or builds the CLI from source, runs `flowdelta analyze` once with an `--emit` for every format you ask for, writes the pull request comment as the job's step summary, posts or updates that comment on the pull request, optionally uploads SARIF to code scanning, and then exits with flowdelta's status, so `fail-on` fails the job only once everything else is done.
 
 ```yaml
 on:
@@ -71,18 +71,23 @@ jobs:
 
 | Input | Default | Meaning |
 |---|---|---|
-| `version` | the action's tag, else `latest` | The release to install, such as `0.4.0`. Set it when you pin the action to a commit. |
+| `version` | the release of the action's own source | The release to install, such as `0.4.0`, or `latest`. By default the action installs the version its own `FlowDeltaVersion.swift` names, so its scripts and the binary match even when you pin the action to a commit. |
+| `verify-attestation` | `false` | Also check the asset's build provenance with `gh attestation verify --repo` the action's repository. |
 | `build-from-source` | `false` | Build the action's source with the runner's Swift 6.2 or later instead. On macOS the action picks Xcode 26 when the default Xcode is older. |
 | `base`, `head` | the pull request's merge base and head; on a push, the commit before it and the pushed commit | The revisions to compare. With only `base`, `head` is `HEAD`. |
 | `formats` | `table` | Formats to write, separated by commas or spaces: `table`, `json`, `mermaid`, `markdown`, `sarif`, `ranges`, `codeql-ranges`, `pr-comment`. The table and the comment are always written. |
 | `json-detail` | `summary` | `full` or `summary` (see [JSON detail](#json-detail)). |
 | `fail-on` | none | `fail-on` conditions, separated by commas or spaces. |
-| `comment` | `true` | Post or update the comment on pull requests. Without `pull-requests: write`, as on pull requests from forks, the action only warns. |
+| `comment` | `true` | Post the comment on pull requests, or update the one the action posted before. Without `pull-requests: write`, as on pull requests from forks, the action only warns. |
+| `comment-author` | `github-actions[bot]` | The login `github-token` comments as. Only that author's marked comment is updated, so a comment someone else starts with the marker is never taken over. Set it for a personal access token or a GitHub App token. |
+| `comment-key` | none | Letters, digits, dots, dashes and underscores that go into the comment's marker, so two uses of the action (say, for two ranges) keep separate comments. |
 | `sarif` | `false` | Upload the SARIF log on pull requests (`github/codeql-action/upload-sarif`, category `flowdelta`). |
 | `working-directory` | `.` | The checked-out repository to analyze. |
 | `github-token` | `github.token` | The token that downloads the release and posts the comment and SARIF. |
 
-Its outputs are `exit-code`, `output-directory`, `table-file`, `comment-file`, `json-file` and `sarif-file`. Inputs reach the action's scripts only through environment variables, revisions that start with `-` are refused, and every format and condition is checked against the lists above before flowdelta runs.
+Its outputs are `exit-code`, `output-directory`, `table-file`, `comment-file`, `json-file` and `sarif-file`. Each use of the action writes to a new directory under `RUNNER_TEMP`, so two uses in one job keep their own outputs. `exit-code` is set even when the action fails: flowdelta's status, 64 for an invalid input, or 1 for a checkout it cannot analyze, such as a shallow one (check out with `fetch-depth: 0`).
+
+Inputs reach the action's scripts only through environment variables, revisions that start with `-` are refused, and every format, condition, author and key is checked before anything runs. `pull_request_target` is not supported: it runs with a write token, and analyzing a pull request means checking out its untrusted code. Use `pull_request`, where pull requests from forks get a read-only token and the comment step only warns.
 
 ## Quick start
 
@@ -103,7 +108,7 @@ flowdelta paths [REV…|--report F] [--function NAME] [--limit N] [--noise P] [-
 flowdelta explain (--node ID | --function NAME | --at PATH:LINE [--base|--target]) [REV…|--report F]
                   [--coverage FILE]… [--coverage-format lcov|go] [--coverage-root DIR] [--paths]
 flowdelta interdiff <b1..h1> <b2..h2> | --from-report A.json --to-report B.json  [--all]
-flowdelta stack [REV…|--report F] [--merge N,M]… [--move NAME:N]… [--alignment files|hunks|mixed]
+flowdelta stack [REV…|--report F] [--merge N,M]… [--move NAME:N|NAME:CONCERN-ID]… [--alignment files|hunks|mixed]
                 [--script git|graphite] [--branch-prefix P]
 flowdelta conflicts <A> <B> [--base REV] [--max-findings N] [--exit-code]
 ```
@@ -141,9 +146,9 @@ By default, the table written to standard output or `-o` is colored and fitted t
 
 ### JSON detail
 
-`--json-detail full|summary` (default `full`) applies to every JSON output. Full JSON holds every node, edge, graph, syntax tree and source, and runs to hundreds of megabytes for a large range: about 1.09 GB for `c5bb248..ba43e54` (46 files). A summary keeps what a review or a gate reads and drops the rest; the same range is about 6.5 MB, 168 times smaller.
+`--json-detail full|summary` (default `full`) applies to every JSON output. Full JSON holds every node, edge, graph, syntax tree and source, and runs to hundreds of megabytes: about 422 MB for `3af3d1d~1..3af3d1d` (14 files) and 1.09 GB for `c5bb248..ba43e54` (46 files). About three quarters of its bytes are pretty-print indentation, and most of the content is the entities' syntax trees. A summary keeps what a review or a gate reads and drops the rest: about 1.7 MB and 6.6 MB for those ranges, 250 and 165 times smaller. Use `--json-detail summary` in CI unless a later step needs the graphs.
 
-A summary declares `"schemaVersion": 1` and `"detail": "summary"`. It keeps each file's entity changes and, per changed function, its counts, classifications, noise level, and the id, kind, label, state, base and target ranges, noise and causality of every node that is not retained, and the control and data edges that are not retained. It also keeps concerns, diagnostics, the walkthrough and appendices. It leaves out retained nodes and edges, the base and target graphs, syntax trees and sources.
+A summary declares `"schemaVersion": 1` and `"detail": "summary"`. It keeps each file's entity changes and, per changed function, its counts, classifications, noise level, and the id, kind, label, state, base and target ranges, noise and causality of every node that is not retained, and the control and data edges that are not retained. Under `endpoints` it lists a stub (id, kind, label and ranges) of each retained node those edges leave or enter, so no kept edge dangles. It also keeps concerns, diagnostics, the walkthrough and appendices. It leaves out retained nodes and edges, the base and target graphs, syntax trees and sources.
 
 `analyze --report` reads a summary back for table output with `--noise show-all`, without `--walkthrough`, `--paths` or `--coverage`, and checks `--fail-on`, with the same results as the full report. Anything else, and the `paths`, `explain`, `interdiff` and `stack` commands, needs a report saved with `--json-detail full`, and says so. Libraries write a summary with `FlowDeltaReportExporter.jsonSummary(_:options:appendices:)`, decode it as `FlowDeltaJSONSummary`, and rebuild a reduced report with its `report` property. Decoding a summary as `FlowDeltaJSONDocument` throws `FlowDeltaJSONDetailError.summary`.
 
@@ -164,7 +169,7 @@ A summary declares `"schemaVersion": 1` and `"detail": "summary"`. It keeps each
 |---|---|
 | 0 | Success. |
 | 1 | An error while loading, analyzing or writing, or a feature command's lookup that matches nothing or several things (the candidates go to standard error). |
-| 2 | A `--fail-on` condition holds, or `conflicts --exit-code` found something, after every output is written. |
+| 2 | A `--fail-on` gate that tripped, or `conflicts --exit-code` with findings, after every output is written. |
 | 64 | A usage error. |
 
 ### Timings
@@ -190,10 +195,10 @@ A summary declares `"schemaVersion": 1` and `"detail": "summary"`. It keeps each
 - `paths` lists the execution paths each changed function adds, removes or changes. Paths come from the syntax alone, so some may be infeasible at run time.
 - `explain` says why a node, a function or a source line is in the delta: its triggers, causality and, with `--coverage`, whether tests run it.
 - `interdiff` compares two iterations of a change, such as before and after a force-push, with range-diff markers. Saved reports (`--from-report`, `--to-report`) are compared without Git, so a function a rebase renamed or moved is followed only in the range form.
-- `stack` plans a change as a stack of smaller branches, one per concern. Slices are numbered bottom first, and `--merge` and `--move` use the numbers of the plan before any edits. `--script` prints a POSIX `sh` script and never runs it; the script needs a file-aligned plan and committed revisions, refuses to run over uncommitted changes, and never pushes.
+- `stack` plans a change as a stack of smaller branches, one per concern. Slices are numbered bottom first, and `--merge` and `--move` name them by the numbers of the plan before any edits, or by the concern IDs its JSON lists (`--move NAME:CONCERN-ID`). `--script` prints a POSIX `sh` script and never runs it; the script needs a file-aligned plan and committed revisions, refuses to run over uncommitted changes, and never pushes.
 - `conflicts` previews where two branches' changes may interact once merged. Findings are prompts to read code together; they never decide how a merge turns out.
 
-Feature commands write text, Markdown or JSON.
+Feature commands write text, Markdown or JSON. `explain --at` takes `PATH:LINE`; a column is a usage error. `conflicts` and `interdiff` exit 1 when one of the analyses they compare failed, after writing their output; for `conflicts` that wins over `--exit-code`.
 
 ## Interop formats
 
@@ -313,16 +318,18 @@ Coverage is enforced from an Xcode result bundle with `scripts/check_coverage.py
 Release gates, which CI also runs:
 
 ```sh
-python3 -I scripts/perf_gate.py           # the median of 5 release --timings runs per range against scripts/perf-budget.json
+python3 -I scripts/perf_gate.py --report-only   # medians of 5 release --timings runs against scripts/perf-budget.json
 python3 -I scripts/test_perf_gate.py      # its unit tests, with fake timings
 scripts/determinism_digests.sh OUT_DIR    # SHA-256 of the full and summary JSON of the acceptance ranges
 scripts/check_determinism.sh 3af3d1d~1 3af3d1d c7a44c1~1 c7a44c1   # identical JSON across processes
 action/test.sh .build/release/flowdelta   # the GitHub Action's scripts, with a fake gh
 ```
 
-`perf_gate.py` checks parse and triage per file (budget: under 200 ms) and the time to the first function delta (under 1 s) on `3af3d1d~1..3af3d1d` and `c5bb248..ba43e54`. `--record-improvements` lowers a budget to the measured median times the budget's headroom when that is lower; it never raises one. The `determinism` job in `verify.yml` compares the digests from macOS and Linux, and `action-test.yml` runs the action, built from source, on pull requests.
+`perf_gate.py` checks three medians on `3af3d1d~1..3af3d1d` (14 files) and `c5bb248..ba43e54` (46 files): parse and triage per file (budget: under 200 ms), the time from the start of the analysis to the first function delta, and the wait for that delta once every file is triaged (under 250 ms). The first delta comes only after the last file is triaged, so its time is about the whole parse and triage plus that wait, and its budget has to cover triaging every file of the range: the plan's 1 s for the 14-file range, and 2 s for the 46-file one, which takes about 0.5 s locally and about 0.75 s on a 3-vCPU runner.
 
-Pushing a `v*` tag that matches `FlowDeltaVersion.current` runs `release.yml`, which builds the static Linux binaries with the Static Linux SDK and the macOS binary, smoke-tests them (the Linux ones in Alpine too), and publishes them with `SHA256SUMS` and build provenance. Running the workflow by hand is a dry run that publishes nothing.
+The budgets are for one machine, the `machine` in `perf-budget.json` (`macos-15`). On pull requests the `performance` job in `verify.yml` only reports, in its step summary, and saves its medians as the `perf-medians` artifact; `release.yml` enforces the budgets, in a dry run too. `--record-improvements` lowers a budget to its median times the headroom, never below the metric's floor and never upwards, and only with medians from that machine: `--machine macos-15` when running there, or `--medians perf-medians.json` from the artifact. The `determinism` job in `verify.yml` compares the digests from macOS and Linux, and `action-test.yml` runs the action, built from source, on pull requests.
+
+Pushing a `v*` tag that matches `FlowDeltaVersion.current` runs `release.yml`, which builds the static Linux binaries with the Static Linux SDK and the macOS binary, smoke-tests them (the Linux ones in Alpine too), checks the performance budgets, and publishes them with `SHA256SUMS` and build provenance. Running the workflow by hand is a dry run that publishes nothing.
 
 IndexStoreDB enrichment is optional and degrades to source-derived call edges. Consumers that deliberately adopt `Extensions/FlowDeltaIndexStore` configure an existing Swift index with `FLOWDELTA_INDEXSTORE_PATH`, a writable `FLOWDELTA_INDEXDATABASE_PATH`, and the active toolchain's `FLOWDELTA_LIBINDEXSTORE_PATH`.
 
