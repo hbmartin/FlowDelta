@@ -35,9 +35,11 @@ final class MemberReferenceIndexTests: XCTestCase {
         )
         XCTAssertEqual(receivers(of: "zero", in: render, reads: reads), [.type("Canvas"), .implicit])
         XCTAssertEqual(receivers(of: "bitWidth", in: render, reads: reads), [.opaque])
-        // The offsets index the same receivers as the reads by name, in source order.
+        // The offsets index the same receivers as the dotted reads by name, in source order. A bare name such as
+        // `make` reads through implicit `self` and has no dotted name's offset.
         XCTAssertEqual(reads.receivers["draw"], [.variable("canvas"), .type("Canvas"), .type("Canvas")])
-        XCTAssertEqual(reads.receiverAt.count, reads.receivers.values.map(\.count).reduce(0, +))
+        XCTAssertEqual(reads.receiverAt.count, 8)
+        XCTAssertEqual(reads.receivers["make"], [.type("Panel")])
         XCTAssertNil(reads.receiverAt[render.body.range.start.utf16Offset])
     }
 

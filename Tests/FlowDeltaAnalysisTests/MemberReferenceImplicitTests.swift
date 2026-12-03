@@ -81,7 +81,161 @@ final class MemberReferenceImplicitTests: XCTestCase {
         }
     }
 
+    // MARK: Implicit self
+
+    func testANewBareReadOfAnAddedOrChangedMemberLinks() throws {
+        let cases: [(member: String, old: String, new: String, read: String)] = [
+            ("width", "", "    var width = 2\n", "height + width"),
+            ("width", "    var width: Int = 2\n", "    var width: Double = 2\n", "height + Int(width)"),
+            ("layout", "", "    func layout() -> Int { 1 }\n", "height + layout()")
+        ]
+        for (member, old, new, read) in cases {
+            let report = try analyzeMembers(panel(members: (old, new), oldDraw: "height", newDraw: read))
+            let definer = member == "layout" ? "layout" : "Panel"
+            XCTAssertEqual(
+                MemberReferences.references(in: report.files),
+                try [MemberReference(
+                    user: changedEntityID("draw", in: report),
+                    definer: changedEntityID(definer, in: report),
+                    member: member
+                )],
+                read
+            )
+        }
+    }
+
+    func testABoundNameThatShadowsTheMemberDoesNotLink() throws {
+        let draws = [
+            "{ let width = 3; return height + width }()",
+            "[1].map { width in width + height }.count",
+            "{ if let width = Optional(3) { return width }; return height }()",
+            "{ for width in [1] { return width }; return height }()",
+            "{ () -> Int in func width() -> Int { 1 }; return width() }()"
+        ]
+        for draw in draws {
+            let report = try analyzeMembers(panel(
+                members: ("", "    var width = 2\n"),
+                oldDraw: "height",
+                newDraw: draw
+            ))
+            XCTAssertEqual(MemberReferences.references(in: report.files), [], draw)
+        }
+
+        // An initializer's parameter is bound by its header.
+        let initializer = try analyzeMembers([(
+            "Panel.swift", .swift,
+            "struct Panel {\n    var height = 1\n    init(width: Int) {\n        height = 1\n    }\n}\n",
+            "struct Panel {\n    var height = 1\n    var width = 2\n    init(width: Int) {\n        height = width\n"
+                + "    }\n}\n"
+        )])
+        XCTAssertEqual(MemberReferences.references(in: initializer.files), [])
+    }
+
+    func testALocalDictionaryDoesNotLinkToATestHelperOfTheSameName() throws {
+        // `99b2584`: a local `groups` dictionary in a `FlowGraphView` method, and a test helper `groups(of:)`. The
+        // helper here also extends `FlowGraphView`, so the bare `groups` would read its own type's member if the
+        // local binding did not hide it.
+        let report = try analyzeMembers([
+            (
+                "Sources/FlowDeltaUI/FlowGraphView+Accessibility.swift", .swift,
+                "extension FlowGraphView {\n"
+                    + "    func setAccessibilityRegions(_ regions: [FlowGraphAccessibilityRegion]) {\n"
+                    + "        accessibilityModel.regions = regions\n    }\n}\n",
+                "extension FlowGraphView {\n"
+                    + "    func setAccessibilityRegions(_ regions: [FlowGraphAccessibilityRegion]) {\n"
+                    + "        var groups: [StableID: FlowGraphRegionGroup] = [:]\n"
+                    + "        for region in regions {\n"
+                    + "            let model = accessibilityModel\n"
+                    + "            let group = model.groups[region.id] ?? model.previousGroups[region.id]\n"
+                    + "                ?? FlowGraphRegionGroup(regionID: region.id, graph: self)\n"
+                    + "            group.setAccessibilityLabel(region.label)\n"
+                    + "            groups[region.id] = group\n"
+                    + "        }\n"
+                    + "        accessibilityModel.regions = regions\n"
+                    + "        accessibilityModel.previousGroups = accessibilityModel.groups.filter {\n"
+                    + "            groups[$0.key] == nil\n"
+                    + "        }\n"
+                    + "        accessibilityModel.groups = groups\n"
+                    + "    }\n}\n"
+            ),
+            (
+                "Tests/FlowDeltaUITests/GraphAccessibilityTestSupport.swift", .swift,
+                "enum GraphAccessibilityReview {}\n",
+                "enum GraphAccessibilityReview {\n    static func groups(of view: FlowGraphView) -> [Int] {\n"
+                    + "        []\n    }\n}\n\nextension FlowGraphView {\n    func groups(of kind: Int) -> [Int] {\n"
+                    + "        []\n    }\n}\n"
+            )
+        ])
+
+        XCTAssertEqual(MemberReferences.references(in: report.files), [])
+    }
+
+    func testRewritingSelfDotAMemberAsTheBareMemberIsNotAChange() throws {
+        let report = try analyzeMembers(panel(
+            members: ("    var width: Int = 2\n", "    var width: Double = 2\n"),
+            oldDraw: "height + self.width",
+            newDraw: "height + width"
+        ))
+
+        XCTAssertEqual(MemberRevision(files: report.files).uses.filter { $0.member == "width" }.map(\.isGone), [])
+        XCTAssertEqual(MemberReferences.references(in: report.files), [])
+    }
+
+    func testABodyOnlyChangeToAnImplicitlyReadMemberGroupsButOrdersNothing() throws {
+        let report = try analyzeMembers(panel(
+            members: ("    var width = 2\n", "    var width = 3\n"),
+            oldDraw: "height",
+            newDraw: "height + width"
+        ))
+
+        XCTAssertEqual(
+            MemberReferences.references(in: report.files),
+            try [MemberReference(
+                user: changedEntityID("draw", in: report),
+                definer: changedEntityID("Panel", in: report),
+                member: "width",
+                isBodyOnly: true
+            )]
+        )
+        XCTAssertEqual(report.concerns?.count, 1)
+        let plan = FlowStackPlanner.plan(report.with(concerns: nil))
+        XCTAssertEqual(plan.edges.filter { $0.strength == .required }, [])
+        XCTAssertFalse(plan.edges.flatMap(\.dependencies).contains { $0.reason == .member })
+    }
+
+    func testImplicitReadsAreLinearInTheBody() throws {
+        let statements = (1 ... 4000).map { "        let v\($0) = width + v\($0 - 1)\n" }.joined()
+        let text = "struct Panel {\n    var width = 1\n    func draw() -> Int {\n        let v0 = 0\n" + statements
+            + "        return v4000\n    }\n}\n"
+        let snapshot = SourceSnapshot(
+            path: "a.swift",
+            revision: RevisionIdentity("target"),
+            language: .swift,
+            text: text
+        )
+        let analysis = try SourceAnalyzer().parse(snapshot, limits: AnalysisLimits())
+        let draw = try XCTUnwrap(analysis.entities.first { $0.name == "draw" })
+
+        let start = Date()
+        let reads = MemberImplicitReads.reads(of: draw)
+        let elapsed = Date().timeIntervalSince(start)
+
+        XCTAssertEqual(reads, Array(repeating: "width", count: 4000))
+        XCTAssertLessThan(elapsed, 1, "implicit reads of a 4000-line body took \(elapsed) s")
+    }
+
     // MARK: Support
+
+    /// A `Panel` whose own body changes from `members.old` to `members.new`, and whose `draw` returns `oldDraw`, then
+    /// `newDraw`, in a file of its own.
+    private func panel(members: (old: String, new: String), oldDraw: String, newDraw: String) -> [MemberSource] {
+        let draw = { (value: String) in "    func draw() -> Int {\n        return \(value)\n    }\n" }
+        return [(
+            "Panel.swift", .swift,
+            "struct Panel {\n    var height = 1\n\(members.old)\(draw(oldDraw))}\n",
+            "struct Panel {\n    var height = 1\n\(members.new)\(draw(newDraw))}\n"
+        )]
+    }
 
     /// The target side's entity with the name, in fixture files analyzed as added.
     private func entity(_ name: String, in sources: [MemberSource]) throws -> SourceEntity {

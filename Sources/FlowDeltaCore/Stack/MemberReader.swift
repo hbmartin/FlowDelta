@@ -1,7 +1,8 @@
 /// The members one side of an entity reads, for `MemberReferences` and call resolution.
 package struct MemberReads: Sendable {
-    /// Each member read after `.` or `?.`, with one receiver per read, in source order. In Python, TypeScript and
-    /// JavaScript, a plain assignment's target is not a read.
+    /// Each member read, with one receiver per read: the names after `.` or `?.` in source order, then in a Swift
+    /// callable in a type the members it reads through implicit `self`, as reads through `.type` of its type. In
+    /// Python, TypeScript and JavaScript, a plain assignment's target is not a read.
     package let receivers: [String: [MemberReceiver]]
     /// The receiver of each name after `.` or `?.`, by the UTF-16 offset in the file where the name's token starts,
     /// such as `foo`'s in `x.foo()`. Unlike `receivers`, it includes the targets of plain assignments. A name that is
@@ -48,6 +49,13 @@ package struct MemberReader: Sendable {
             receiverAt[token.range.start.utf16Offset] = classified
             if !writes.contains(token.range.start.utf16Offset) {
                 receivers[token.text, default: []].append(classified)
+            }
+        }
+        // A bare `width` in a method reads the same member as `self.width`, so rewriting one as the other changes no
+        // read.
+        if context.family == .swift, let selfType = context.selfType {
+            for member in MemberImplicitReads.reads(of: entity) {
+                receivers[member, default: []].append(.type(selfType))
             }
         }
         let names = tokens.map(\.text).filter(MemberReferences.isIdentifier) + (entity.declarationHeader ?? [])
