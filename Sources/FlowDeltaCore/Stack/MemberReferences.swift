@@ -10,12 +10,16 @@ package struct MemberReference: Comparable, Hashable, Sendable {
     package let member: String
     /// Whether the definer removes the member and the user stops reading it, so the user's change lands first.
     package let isRemoval: Bool
+    /// Whether the definer changes only the member's value or body, so the user builds without it: the two are one
+    /// concern, but neither has to land first.
+    package let isBodyOnly: Bool
 
-    package init(user: StableID, definer: StableID, member: String, isRemoval: Bool = false) {
+    package init(user: StableID, definer: StableID, member: String, isRemoval: Bool = false, isBodyOnly: Bool = false) {
         self.user = user
         self.definer = definer
         self.member = member
         self.isRemoval = isRemoval
+        self.isBodyOnly = isBodyOnly
     }
 
     /// The entity whose change lands first: the definer, or the user when the definer removes the member.
@@ -29,8 +33,8 @@ package struct MemberReference: Comparable, Hashable, Sendable {
     }
 
     package static func < (lhs: MemberReference, rhs: MemberReference) -> Bool {
-        (lhs.user, lhs.definer, lhs.member, lhs.isRemoval ? 1 : 0)
-            < (rhs.user, rhs.definer, rhs.member, rhs.isRemoval ? 1 : 0)
+        (lhs.user, lhs.definer, lhs.member, (lhs.isRemoval ? 1 : 0) + (lhs.isBodyOnly ? 2 : 0))
+            < (rhs.user, rhs.definer, rhs.member, (rhs.isRemoval ? 1 : 0) + (rhs.isBodyOnly ? 2 : 0))
     }
 }
 
@@ -44,15 +48,19 @@ package struct MemberReference: Comparable, Hashable, Sendable {
 ///
 /// An entity **adds** a member it declares only in the target, **removes** one it declares only in the base, and
 /// **changes** one whose declaration differs outside its value or body: a method's parameters, results or modifiers,
-/// or a property's type. A method whose body alone changed changes no member, so a new read of it builds without it.
+/// or a property's type. A change to a method's or property's body or value alone is **body-only**: a new read of it
+/// builds without it, so it links only through a typed receiver (the first two rules below), and the link joins a
+/// concern without ordering a stack plan (`MemberReference.isBodyOnly`).
 ///
 /// An entity **starts reading** a member when its target body reads `.name` more often than its base body, and
-/// **stops reading** it in the opposite case. The targets of plain assignments such as `self.x = 1` are writes, not
-/// reads; a compound `self.x += 1` reads too. Only the receivers of the added (or dropped) reads count. A read links to
-/// a definer, other than the reader, that adds or changes the member (for a read that starts) or removes it (for one
-/// that stops), when:
+/// **stops reading** it in the opposite case. In Python, TypeScript and JavaScript, where a plain assignment such as
+/// `self.x = 1` can declare its member, its target is a write, not a read; a compound `self.x += 1` reads too. In Swift
+/// and Go an assignment needs the member's declaration, so it reads it. Only the receivers of the added (or dropped)
+/// reads count. A read links to a definer, other than the reader, that adds or changes the member (for a read that
+/// starts) or removes it (for one that stops), when:
 /// - the receiver is a type: `self`, `this`, `Self`, `cls` or a Go method's receiver inside that type, the type's
-///   name, or a Swift `typealias` of it. A type name that is not the definer's type links nothing.
+///   name, a Swift `typealias` of it, or a call to the type's constructor or to a callable that the analyzed files
+///   declare to return it. A type name that is not the definer's type links nothing.
 /// - the receiver is a variable named after the definer's type with a lowercase first letter, such as `cart`.
 /// - the receiver is another variable, and the definer's type is the only type in the analyzed files, on either side,
 ///   that declares a member of that name, which is new by name (or, for a read that stops, gone by name) and not one
@@ -61,8 +69,9 @@ package struct MemberReference: Comparable, Hashable, Sendable {
 ///   type's body (not as a method) of a type the reader is in or names; or, by the rule for another variable, of a
 ///   type that both sides declare, since a new type's cases may mirror an older type's.
 ///
-/// A call or subscript result, an imported module or package, or a well-known global such as `console` says nothing
-/// about the type, so it links nothing. Readers and definers link only within a language, except that TypeScript and
+/// A subscript result, another call's result, an imported module or package, or a well-known global such as `console`
+/// says nothing about the type, so it links nothing. Readers and definers link only within a language, except that
+/// TypeScript and
 /// JavaScript link to each other.
 package enum MemberReferences {
     /// Member names that standard collections, strings, results, loggers and views share, lowercased, so that a read
@@ -82,12 +91,13 @@ package enum MemberReferences {
         let revision = MemberRevision(files: files)
         var found: Set<MemberReference> = []
         for use in revision.uses {
-            for definer in definers(of: use, among: revision.definitions[use.member] ?? [], in: revision) {
+            for definition in definers(of: use, among: revision.definitions[use.member] ?? [], in: revision) {
                 found.insert(MemberReference(
                     user: use.entity,
-                    definer: definer,
+                    definer: definition.entity,
                     member: use.member,
-                    isRemoval: use.isGone
+                    isRemoval: use.isGone,
+                    isBodyOnly: definition.change == .body
                 ))
             }
         }
@@ -99,25 +109,25 @@ package enum MemberReferences {
         of use: MemberUse,
         among definitions: [MemberDefinition],
         in revision: MemberRevision
-    ) -> Set<StableID> {
+    ) -> [MemberDefinition] {
         let candidates = definitions.filter { definition in
             definition.family == use.family && definition.entity != use.entity
                 && (definition.change == .removed) == use.isGone
         }
         guard !candidates.isEmpty else { return [] }
-        var linked: Set<StableID> = []
+        var linked: [MemberDefinition] = []
         for receiver in use.receivers {
             let matches: [MemberDefinition] = switch receiver {
             case let .type(name):
                 candidates.filter { $0.container == name }
             case .implicit:
-                implicitMatches(candidates.filter { !$0.isMethod }, use: use, revision: revision)
+                implicitMatches(candidates.filter { !$0.isMethod && $0.change != .body }, use: use, revision: revision)
             case .opaque:
                 []
             case let .variable(name):
                 variableMatches(candidates, variable: name, use: use, revision: revision)
             }
-            linked.formUnion(matches.map(\.entity))
+            linked += matches
         }
         return linked
     }
@@ -154,7 +164,7 @@ package enum MemberReferences {
         guard !commonNames.contains(use.member.lowercased()),
               let container = revision.soleContainer(of: use.member, family: use.family, isGone: use.isGone)
         else { return [] }
-        return candidates.filter { $0.container == container && $0.change != .changed }
+        return candidates.filter { $0.container == container && ($0.change == .added || $0.change == .removed) }
     }
 
     /// The name with its first letter lowercased, as a variable named after its type is spelled.

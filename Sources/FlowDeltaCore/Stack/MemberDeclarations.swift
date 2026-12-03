@@ -1,3 +1,12 @@
+/// One member's declarations in an entity.
+struct MemberDeclaration: Equatable {
+    /// The tokens of each declaration without its value, computed body or raw value, so changing those alone keeps
+    /// them.
+    var signatures: Set<String> = []
+    /// Every token of the declarations, in source order.
+    var tokens: [String] = []
+}
+
 /// The members an entity declares, and how a change to it changes them, for `MemberReferences`.
 enum MemberDeclarations {
     /// The type an entity is, by its last name component, or nil when it is not a type.
@@ -29,17 +38,16 @@ enum MemberDeclarations {
         old.declarationHeader == new.declarationHeader
     }
 
-    /// The signatures of the members that a type's own body or a method's assignments declare, by member name. A
-    /// signature leaves out the member's value, computed body or raw value, so changing those alone keeps it.
+    /// The members that a type's own body or a method's assignments declare, by member name.
     static func declarations(
         in entity: SourceEntity,
         language: SourceLanguage,
         entities: [SourceEntity]
-    ) -> [String: Set<String>] {
+    ) -> [String: MemberDeclaration] {
         let isType = ownType(of: entity) != nil
         guard isType || entity.kind == .method else { return [:] }
         let nested = isType ? nestedRanges(in: entity, entities: entities) : []
-        var result: [String: Set<String>] = [:]
+        var result: [String: MemberDeclaration] = [:]
         func visit(_ node: SyntaxNode) {
             if isInside(node, nested) {
                 return
@@ -48,9 +56,11 @@ enum MemberDeclarations {
                 ? MemberSyntax.typeMembers(declaredBy: node, language: language)
                 : MemberSyntax.assignedMembers(declaredBy: node, language: language)
             guard names.isEmpty else {
+                let tokens = leaves(of: node).map(\.text)
                 for name in names where MemberReferences.isIdentifier(name) {
                     let signature = MemberSyntax.signature(of: name, declaredBy: node, language: language)
-                    result[name, default: []].insert(signature.joined(separator: " "))
+                    result[name, default: MemberDeclaration()].signatures.insert(signature.joined(separator: " "))
+                    result[name, default: MemberDeclaration()].tokens += tokens
                 }
                 return
             }
@@ -62,14 +72,16 @@ enum MemberDeclarations {
 
     /// How each member's declarations differ between the sides.
     static func changes(
-        from old: [String: Set<String>],
-        to new: [String: Set<String>]
+        from old: [String: MemberDeclaration],
+        to new: [String: MemberDeclaration]
     ) -> [String: MemberDefinition.Change] {
         var result: [String: MemberDefinition.Change] = [:]
-        for (name, signatures) in new {
+        for (name, declaration) in new {
             if let former = old[name] {
-                if former != signatures {
+                if former.signatures != declaration.signatures {
                     result[name] = .changed
+                } else if former.tokens != declaration.tokens {
+                    result[name] = .body
                 }
             } else {
                 result[name] = .added
@@ -79,6 +91,24 @@ enum MemberDeclarations {
             result[name] = .removed
         }
         return result
+    }
+
+    /// The type a callable declares as its result, when that is a single type name: Swift's and Python's `-> Name`,
+    /// TypeScript's `): Name` and Go's `) Name` or `) *Name`. Nil for any other result.
+    static func resultType(of entity: SourceEntity, language: SourceLanguage) -> String? {
+        guard isCallable(entity.kind), var header = entity.declarationHeader else { return nil }
+        while let last = header.last, ["?", "!", ":", "{"].contains(last) {
+            header.removeLast()
+        }
+        guard let type = header.last, MemberReferences.isIdentifier(type), header.count >= 2 else { return nil }
+        let before = header[header.count - 2]
+        let isResult = switch language {
+        case .swift, .python: before == "->"
+        case .typescript: before == ":" && header.dropLast(2).last == ")"
+        case .go: before == ")" || before == "*" && header.dropLast(2).last == ")"
+        case .javascript: false
+        }
+        return isResult ? type : nil
     }
 
     /// The ranges of the entities declared inside a type, which are not part of the type's own body.

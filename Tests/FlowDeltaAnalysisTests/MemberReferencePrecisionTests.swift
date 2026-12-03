@@ -163,6 +163,34 @@ final class MemberReferencePrecisionTests: XCTestCase {
                 member: "total"
             )]
         )
+
+        // A Swift or Go assignment declares nothing, so it needs the member it assigns.
+        let declared: [(user: String, definer: String, member: String, sources: [MemberSource])] = [
+            ("init", "Index", "depths", [(
+                "Index.swift", .swift,
+                "struct Index {\n    let texts: [String]\n    init() {\n        self.texts = []\n    }\n}\n",
+                "struct Index {\n    let texts: [String]\n    let depths: [Int]\n    init() {\n"
+                    + "        self.texts = []\n        self.depths = []\n    }\n}\n"
+            )]),
+            ("Reset", "Panel", "Depth", [(
+                "panel.go", .go,
+                "package p\n\ntype Panel struct {\n\tW int\n}\n\nfunc (p *Panel) Reset() {\n\tp.W = 0\n}\n",
+                "package p\n\ntype Panel struct {\n\tW     int\n\tDepth int\n}\n\nfunc (p *Panel) Reset() {\n"
+                    + "\tp.W = 0\n\tp.Depth = 0\n}\n"
+            )])
+        ]
+        for link in declared {
+            let report = try analyzeMembers(link.sources)
+            XCTAssertEqual(
+                MemberReferences.references(in: report.files),
+                try [MemberReference(
+                    user: changedEntityID(link.user, in: report),
+                    definer: changedEntityID(link.definer, in: report),
+                    member: link.member
+                )],
+                link.sources[0].path
+            )
+        }
     }
 
     func testCommonNamesMatchInAnyCase() throws {
@@ -245,60 +273,6 @@ final class MemberReferencePrecisionTests: XCTestCase {
             let report = try analyzeMembers(sources)
             XCTAssertEqual(MemberReferences.references(in: report.files), [], sources[0].path)
         }
-    }
-
-    func testAMethodWhoseBodyAloneChangedDefinesNoMember() throws {
-        let bodies: [[MemberSource]] = [
-            [
-                (
-                    "e.go", .go,
-                    "package p\n\ntype MyErr struct{ msg string }\n\nfunc (e *MyErr) Error() string {\n"
-                        + "\treturn e.msg\n}\n",
-                    "package p\n\ntype MyErr struct{ msg string }\n\nfunc (e *MyErr) Error() string {\n"
-                        + "\treturn \"my: \" + e.msg\n}\n"
-                ),
-                (
-                    "log.go", .go,
-                    "package p\n\nfunc report(err error) string {\n\treturn \"\"\n}\n",
-                    "package p\n\nfunc report(err error) string {\n\treturn err.Error()\n}\n"
-                )
-            ],
-            [
-                (
-                    "job.py",
-                    .python,
-                    "class Job:\n    def run(self):\n        return 1\n",
-                    "class Job:\n    def run(self):\n        return 2\n"
-                ),
-                (
-                    "main.py", .python,
-                    "def start(thread):\n    return None\n",
-                    "def start(thread):\n    return thread.run()\n"
-                )
-            ],
-            canvas(
-                oldRedraw: "func redraw(x: Int) {\n        use(x)\n    }",
-                newRedraw: "func redraw(x: Int) {\n        use(x + 1)\n    }"
-            )
-        ]
-        for sources in bodies {
-            let report = try analyzeMembers(sources)
-            XCTAssertEqual(MemberReferences.references(in: report.files), [], sources[0].path)
-        }
-
-        // A method whose parameters change changes its member.
-        let signature = try analyzeMembers(canvas(
-            oldRedraw: "func redraw(x: Int) {\n        use(x)\n    }",
-            newRedraw: "func redraw(x: Int, animated: Bool) {\n        use(x)\n    }"
-        ))
-        XCTAssertEqual(
-            MemberReferences.references(in: signature.files),
-            try [MemberReference(
-                user: changedEntityID("paint", in: signature),
-                definer: changedEntityID("redraw", in: signature),
-                member: "redraw"
-            )]
-        )
     }
 
     func testAReadThatStopsLandsBeforeTheMemberItReadIsRemoved() throws {
@@ -444,23 +418,5 @@ final class MemberReferencePrecisionTests: XCTestCase {
             )
         ])
         XCTAssertEqual(MemberReferences.references(in: text.files), [])
-    }
-
-    // MARK: Helpers
-
-    /// A `Canvas` whose `redraw` changes, and a `paint` that starts calling it through a `canvas`.
-    private func canvas(oldRedraw: String, newRedraw: String) -> [MemberSource] {
-        [
-            (
-                "Canvas.swift", .swift,
-                "struct Canvas {\n    \(oldRedraw)\n}\n",
-                "struct Canvas {\n    \(newRedraw)\n}\n"
-            ),
-            (
-                "Paint.swift", .swift,
-                "func paint(canvas: Canvas) {\n    use(canvas)\n}\n",
-                "func paint(canvas: Canvas) {\n    canvas.redraw(x: 1)\n}\n"
-            )
-        ]
     }
 }

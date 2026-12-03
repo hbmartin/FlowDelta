@@ -1,7 +1,7 @@
 /// The members one side of an entity reads, for `MemberReferences`.
 struct MemberReads {
-    /// Each member read after `.` or `?.`, with one receiver per read, in source order. Assignment targets are not
-    /// reads.
+    /// Each member read after `.` or `?.`, with one receiver per read, in source order. In Python, TypeScript and
+    /// JavaScript, a plain assignment's target is not a read.
     let receivers: [String: [MemberReceiver]]
     /// The type the entity is or is in.
     let selfType: String?
@@ -27,7 +27,12 @@ struct MemberReader {
             ? []
             : MemberDeclarations.nestedRanges(in: entity, entities: entities)
         let tokens = MemberDeclarations.leaves(of: entity.body, outside: nested)
-        let writes = MemberSyntax.writtenMembers(in: entity.body, language: language, outside: nested)
+        // A Python or script assignment such as `self.x = 1` can declare its member; a Swift or Go one needs the
+        // declaration, so it uses the member.
+        let writes = switch MemberFamily(language) {
+        case .python, .script: MemberSyntax.writtenMembers(in: entity.body, language: language, outside: nested)
+        case .swift, .go: Set<Int>()
+        }
         let context = Context(
             family: MemberFamily(language),
             selfType: MemberDeclarations.container(of: entity),
@@ -77,10 +82,13 @@ struct MemberReader {
         }
         guard position >= 0 else { return .opaque }
         let text = tokens[position].text
+        if text == ")" {
+            return callResult(endingAt: position, in: tokens, family: context.family)
+        }
         if context.selfNames.contains(text) {
             return context.selfType.map(MemberReceiver.type) ?? .opaque
         }
-        // A call or subscript result, a literal or `super` names no type.
+        // A subscript result, a literal or `super` names no type.
         guard text != "super", MemberReferences.isIdentifier(text) else { return .opaque }
         // After a keyword, such as Swift's `case .swift:`, the dot starts an implicit member.
         guard tokens[position].isNamed else { return context.family == .swift ? .implicit : .opaque }
@@ -94,6 +102,35 @@ struct MemberReader {
             return .opaque
         }
         return text.first?.isUppercase == true ? .type(text) : .variable(text)
+    }
+}
+
+extension MemberReader {
+    /// The type of the call that ends at `close`: a constructor such as `Canvas()` or `new Canvas()`, or a callable
+    /// whose every declaration in the analyzed files returns the same type name.
+    private func callResult(endingAt close: Int, in tokens: [SyntaxNode], family: MemberFamily) -> MemberReceiver {
+        var depth = 0
+        var index = close
+        while index >= 0 {
+            if tokens[index].text == ")", !tokens[index].isNamed {
+                depth += 1
+            } else if tokens[index].text == "(", !tokens[index].isNamed {
+                depth -= 1
+                if depth == 0 {
+                    break
+                }
+            }
+            index -= 1
+        }
+        guard index > 0, tokens[index - 1].isNamed else { return .opaque }
+        let callee = tokens[index - 1].text
+        if family == .swift, let type = typeNames.aliases[callee] {
+            return .type(type)
+        }
+        if typeNames.declared[family]?.contains(callee) == true || family != .go && callee.first?.isUppercase == true {
+            return .type(callee)
+        }
+        return typeNames.result(of: callee, family: family).map(MemberReceiver.type) ?? .opaque
     }
 }
 
