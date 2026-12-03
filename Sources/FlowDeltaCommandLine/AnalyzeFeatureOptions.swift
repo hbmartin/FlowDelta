@@ -23,7 +23,7 @@ struct AnalyzeFeatureOptions: ParsableArguments {
     ) throws -> [any FlowDeltaExportAppendix] {
         var appendices: [any FlowDeltaExportAppendix] = []
         if paths {
-            try appendices.append(PathDeltaAppendix(PathsCommand.paths(of: report, noise: noise)))
+            appendices.append(PathDeltaAppendix(PathsCommand.paths(of: report, noise: noise)))
         }
         if let coverage = try coverage.coverage(for: report, noise: noise, context: context) {
             appendices.append(CoverageAppendix(coverage.report))

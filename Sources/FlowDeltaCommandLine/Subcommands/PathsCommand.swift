@@ -47,7 +47,8 @@ struct PathsCommand: ContextualCommand {
     func run(context: CommandContext) throws {
         let writer = try output.writer(context: context)
         let report = try source.load(context: context, writesToFile: output.output != nil)
-        let paths = try Self.paths(of: report, noise: noise.noise, function: function, limit: limit)
+        let only = try function.map { try FeatureLookup.functionID(named: $0, in: report, noise: noise.noise) }
+        let paths = Self.paths(of: report, noise: noise.noise, only: only, limit: limit)
         let text = switch output.resolvedFormat {
         case .text: PathDeltaRenderer().text(paths)
         case .markdown: PathDeltaRenderer().markdown(paths)
@@ -60,27 +61,27 @@ struct PathsCommand: ContextualCommand {
         }
     }
 
-    /// The path delta of `report` as `noise` shows it, for every function delta or the one `function` names, with at
-    /// most `limit` changes per function.
+    /// The path delta of `report` as `noise` shows it, for every function delta or only the one with the ID `only`,
+    /// with at most `limit` changes per function.
     static func paths(
         of report: RevisionFlowDeltaReport,
         noise: FlowNoisePolicy,
-        function: String? = nil,
+        only: StableID? = nil,
         limit: Int? = nil
-    ) throws -> FlowPathDeltaReport {
+    ) -> FlowPathDeltaReport {
         var options = FlowPathOptions()
         if let limit {
             options.maximumPathChanges = limit
         }
         let shown = FlowNoiseFilter.apply(noise, to: report)
-        guard let function else {
+        guard let only else {
             return FlowPathDeltaReport(report: shown, options: options)
         }
-        let id = try FeatureLookup.functionID(named: function, in: report, noise: noise)
         return FlowPathDeltaReport(
             base: shown.base,
             target: shown.target,
-            functions: shown.functionDeltas.filter { $0.id == id }.map { FlowPathDelta(function: $0, options: options) }
+            functions: shown.functionDeltas.filter { $0.id == only }
+                .map { FlowPathDelta(function: $0, options: options) }
         )
     }
 }
