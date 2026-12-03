@@ -391,11 +391,12 @@ struct MemberModuleImport: Hashable, Sendable {
     var namespaces: Set<String> = []
 
     /// Whether the file names the module's type `exported` as `local`, or by any name when `local` is nil, through
-    /// this import: by importing it, or by qualifying it with one of the import's namespaces (`qualified`, the names
-    /// the file qualifies with each namespace).
+    /// this import: by importing it, by a default import of the type's own name (`import Card from './Card'`), or by
+    /// qualifying it with one of the import's namespaces (`qualified`, the names the file qualifies with each
+    /// namespace).
     func isNaming(_ exported: String, as local: String?, qualified: [String: Set<String>]) -> Bool {
         let isSameName = local == nil || local == exported
-        if importsAll, isSameName {
+        if isSameName, importsAll || namespaces.contains(exported) {
             return true
         }
         if let local, names[local] == exported {

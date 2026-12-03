@@ -55,7 +55,9 @@ final class MemberReferenceModuleTests: XCTestCase {
                 "src/Card.tsx"
             ),
             // A namespace import counts for the names the file qualifies with it.
-            ("import * as Util from './util';\nimport Card from './Card';\n", "Util.Props", "src/util.ts")
+            ("import * as Util from './util';\nimport Card from './Card';\n", "Util.Props", "src/util.ts"),
+            // A default import of the type's own name counts for that type.
+            ("import Props from './util';\nimport * as Card from './Card';\n", "Props", "src/util.ts")
         ]
         for (imports, parameter, linked) in cases {
             let dialog = { (body: String) in
