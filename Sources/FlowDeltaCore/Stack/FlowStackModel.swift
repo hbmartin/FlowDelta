@@ -24,6 +24,9 @@ public enum FlowStackDependencyReason: String, Codable, CaseIterable, Sendable {
     case removedCall
     /// The dependent's new body names the prerequisite.
     case reference
+    /// The dependent's new body uses a member, such as a property, method or case, that the prerequisite adds or
+    /// changes.
+    case member
 }
 
 /// One changed entity that should land before another.
@@ -40,7 +43,7 @@ public struct FlowStackDependency: Codable, Hashable, Sendable {
         self.reason = reason
     }
 
-    /// Calls are required; references are preferred.
+    /// Calls and member uses are required; references are preferred.
     public var strength: FlowStackEdgeStrength {
         reason == .reference ? .preferred : .required
     }
