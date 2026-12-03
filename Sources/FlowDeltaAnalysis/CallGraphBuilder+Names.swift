@@ -36,26 +36,24 @@ extension CallResolver {
 /// nested types of the same name stay apart. `MemberIndex.typePath(of:)` and `resolve(type:in:)` read the same paths
 /// for member reads; this type keeps the call graph's reading in one place until the two share it.
 struct TypePaths {
-    /// The paths, with those that only test paths declare (index 1) or without them (index 0), by family.
-    private let paths: [[MemberFamily: Set<[String]>]]
-    /// The last names of `paths`, by the same index and family.
-    private let names: [[MemberFamily: Set<String>]]
+    /// The paths by last name and family, with those that only test paths declare (index 1) or without them
+    /// (index 0).
+    private let paths: [[MemberFamily: [String: Set<[String]>]]]
 
     init(_ entities: [SourceEntity]) {
-        var production: [MemberFamily: Set<[String]>] = [:]
-        var all: [MemberFamily: Set<[String]>] = [:]
+        var production: [MemberFamily: [String: Set<[String]>]] = [:]
+        var all: [MemberFamily: [String: Set<[String]>]] = [:]
         for entity in entities {
             guard let language = SourceLanguage(path: entity.path) else { continue }
             let isType = entity.kind == .type || entity.kind == .typeExtension
             let path = Self.normalized(entity.resolvedContainerPath + (isType ? [entity.name] : []))
-            guard !path.isEmpty else { continue }
-            all[MemberFamily(language), default: []].insert(path)
+            guard let last = path.last else { continue }
+            all[MemberFamily(language), default: [:]][last, default: []].insert(path)
             if !SourcePathRole.isTest(entity.path) {
-                production[MemberFamily(language), default: []].insert(path)
+                production[MemberFamily(language), default: [:]][last, default: []].insert(path)
             }
         }
         paths = [production, all]
-        names = paths.map { byFamily in byFamily.mapValues { Set($0.compactMap(\.last)) } }
     }
 
     /// A container path with each dotted name split into its parts and generic arguments dropped, such as
@@ -68,7 +66,7 @@ struct TypePaths {
 
     /// Whether a type of the name is declared, by a path that a caller in or outside tests can see.
     func declares(_ name: String, family: MemberFamily, includingTests: Bool) -> Bool {
-        names[includingTests ? 1 : 0][family]?.contains(name) == true
+        paths[includingTests ? 1 : 0][family]?[name] != nil
     }
 
     /// Whether a type of the name can hold a callee for a caller in or outside tests: any type for a caller in tests,
@@ -83,9 +81,8 @@ struct TypePaths {
     /// innermost type around the caller whose path ends in `type`; else the innermost declared path of `type` inside
     /// one of those types or at the top level; else the only declared path that ends in `type`.
     func path(of type: [String], from scope: [String], family: MemberFamily, includingTests: Bool) -> [String]? {
-        guard let last = type.last, declares(last, family: family, includingTests: includingTests),
-              let declared = paths[includingTests ? 1 : 0][family]
-        else { return nil }
+        // The declared paths that end in the type's last name.
+        guard let last = type.last, let declared = paths[includingTests ? 1 : 0][family]?[last] else { return nil }
         for length in stride(from: scope.count, through: type.count, by: -1)
             where scope[..<length].suffix(type.count).elementsEqual(type)
         {
