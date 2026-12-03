@@ -52,14 +52,15 @@ package struct MemberReference: Comparable, Hashable, Sendable {
 /// builds without it, so it links only through a typed receiver (the first two rules below), and the link joins a
 /// concern without ordering a stack plan (`MemberReference.isBodyOnly`).
 ///
-/// An entity **starts reading** a member when its target body reads `.name` more often than its base body, and
-/// **stops reading** it in the opposite case. In Python, TypeScript and JavaScript, where a plain assignment such as
-/// `self.x = 1` can declare its member, its target is a write, not a read; a compound `self.x += 1` reads too. In Swift
-/// and Go an assignment needs the member's declaration, so it reads it. A Swift callable in a type also reads each
-/// bare name that it does not bind, as `self.name` (`MemberImplicitReads`), so rewriting one as the other is neither a
-/// start nor a stop. A TypeScript or JavaScript destructuring such as `const {width} = frame` reads `frame.width`.
-/// Only the receivers of the added (or dropped) reads count. A read links to a definer, other than the reader, that
-/// adds or changes the member (for a read that starts) or removes it (for one that stops), when:
+/// An entity **starts reading** a member when its target body reads `.name` through some receiver more often than its
+/// base body does, and **stops reading** it when its base body does so: rewriting `x.name` as `y.name` does both. In
+/// Python, TypeScript and JavaScript, where a plain assignment such as `self.x = 1` can declare its member, its target
+/// is a write, not a read; a compound `self.x += 1` reads too. In Swift and Go an assignment needs the member's
+/// declaration, so it reads it. A Swift callable in a type also reads each bare name that it does not bind, as
+/// `self.name` (`MemberImplicitReads`), so rewriting one as the other is neither a start nor a stop. A TypeScript or
+/// JavaScript destructuring such as `const {width} = frame` reads `frame.width`. Only the receivers of the added (or
+/// dropped) reads count. A read links to a definer, other than the reader, that adds or changes the member (for a
+/// read that starts) or removes it (for one that stops), when:
 /// - the receiver is a type: `self`, `this`, `Self`, `cls` or a Go method's receiver inside that type, the type's
 ///   name, a Swift `typealias` of it, or a call to the type's constructor or to a callable that the analyzed files
 ///   declare to return it. A type name that is not the definer's type links nothing.

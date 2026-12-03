@@ -223,6 +223,43 @@ final class MemberReferenceImplicitTests: XCTestCase {
         XCTAssertEqual(MemberReferences.references(in: report.files), [])
     }
 
+    func testMovingABareReadToAnotherTypeStartsAndStopsReads() throws {
+        // `10287d7`: the tests' own `detailedReport()` moves to `SummaryFixture`, so a bare call becomes a qualified
+        // one. The test reads the member as often as before, but through another type.
+        let report = try analyzeMembers([
+            (
+                "Tests/KitTests/SummaryTests.swift", .swift,
+                "final class SummaryTests {\n    func testRun() {\n        _ = detailedReport()\n    }\n\n"
+                    + "    private func detailedReport() -> Int {\n        1\n    }\n}\n",
+                "final class SummaryTests {\n    func testRun() {\n        _ = SummaryFixture.detailedReport()\n"
+                    + "    }\n}\n"
+            ),
+            (
+                "Tests/KitTests/SummaryFixture.swift", .swift,
+                "",
+                "enum SummaryFixture {\n    static func detailedReport() -> Int {\n        1\n    }\n}\n"
+            )
+        ])
+        let testRun = try changedEntityID("testRun", in: report)
+
+        XCTAssertEqual(
+            MemberReferences.references(in: report.files),
+            try [
+                MemberReference(
+                    user: testRun,
+                    definer: changedEntityID("detailedReport", in: "SummaryFixture", of: report),
+                    member: "detailedReport"
+                ),
+                MemberReference(
+                    user: testRun,
+                    definer: changedEntityID("detailedReport", in: "SummaryTests", of: report),
+                    member: "detailedReport",
+                    isRemoval: true
+                )
+            ].sorted()
+        )
+    }
+
     func testABodyOnlyChangeToAnImplicitlyReadMemberGroupsButOrdersNothing() throws {
         let report = try analyzeMembers(panel(
             members: ("    var width = 2\n", "    var width = 3\n"),

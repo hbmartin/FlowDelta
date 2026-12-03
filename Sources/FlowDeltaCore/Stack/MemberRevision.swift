@@ -96,8 +96,8 @@ struct MemberUse {
     let entity: StableID
     let member: String
     let family: MemberFamily
-    /// The receivers that the side reading the member more often reads it through more often: the target's, for a
-    /// read that starts.
+    /// The receivers that one side reads the member through more often than the other side does: the target, for a
+    /// read that starts. Never empty.
     let receivers: Set<MemberReceiver>
     /// The type the reader is or is in.
     let selfType: String?
@@ -202,22 +202,22 @@ struct MemberRevision {
         func changed(_ reads: MemberReads?, over other: MemberReads?, isGone: Bool) -> [MemberUse] {
             guard let reads else { return [] }
             return reads.receivers.keys.sorted().compactMap { member in
-                let receivers = reads.receivers[member] ?? []
-                let former = other?.receivers[member] ?? []
-                guard receivers.count > former.count else { return nil }
-                // Only the receivers that the side reads more often say which type the new reads are about.
+                // Only the receivers that the side reads more often say which type the new reads are about, even
+                // when the other side reads the member as often through other receivers.
                 var surplus: [MemberReceiver: Int] = [:]
-                for receiver in receivers {
+                for receiver in reads.receivers[member] ?? [] {
                     surplus[receiver, default: 0] += 1
                 }
-                for receiver in former {
+                for receiver in other?.receivers[member] ?? [] {
                     surplus[receiver, default: 0] -= 1
                 }
+                let added = Set(surplus.filter { $0.value > 0 }.keys)
+                guard !added.isEmpty else { return nil }
                 return MemberUse(
                     entity: id,
                     member: member,
                     family: MemberFamily(language),
-                    receivers: Set(surplus.filter { $0.value > 0 }.keys),
+                    receivers: added,
                     selfType: reads.selfType,
                     names: reads.names,
                     isGone: isGone,

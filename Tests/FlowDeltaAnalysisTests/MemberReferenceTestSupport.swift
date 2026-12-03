@@ -34,4 +34,16 @@ extension XCTestCase {
             name
         )
     }
+
+    /// The ID of the changed entity with the name whose container path, joined with dots, is `container`, such as
+    /// `State` in `FeatureA`.
+    func changedEntityID(_ name: String, in container: String, of report: RevisionFlowDeltaReport) throws -> StableID {
+        try XCTUnwrap(
+            report.entityChanges.first { change in
+                guard change.kind != .unchanged, let entity = change.new ?? change.old else { return false }
+                return entity.name == name && entity.resolvedContainerPath.joined(separator: ".") == container
+            }?.entityID,
+            "\(container).\(name)"
+        )
+    }
 }
