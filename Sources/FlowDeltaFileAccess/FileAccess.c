@@ -38,7 +38,22 @@ int flowdelta_copy_access_acl(int source, int destination) {
 
 #elif defined(__linux__)
 #include <stdlib.h>
+#include <sys/syscall.h>
 #include <sys/xattr.h>
+
+// musl declares no renameat2 wrapper, so call the system call directly. It behaves the same with glibc.
+#ifndef RENAME_NOREPLACE
+#define RENAME_NOREPLACE (1 << 0)
+#endif
+
+static int rename_no_replace(int staging, const char *name, int parent, const char *destination) {
+#if defined(SYS_renameat2)
+    return (int) syscall(SYS_renameat2, staging, name, parent, destination, RENAME_NOREPLACE);
+#else
+    errno = ENOSYS;
+    return -1;
+#endif
+}
 
 static const char *const access_acl = "system.posix_acl_access";
 static const char *const remote_acls[] = {
@@ -102,7 +117,7 @@ int flowdelta_install_new_file(int staging, const char *name, int parent, const 
         return 0;
     }
 #elif defined(__linux__)
-    if (renameat2(staging, name, parent, destination, RENAME_NOREPLACE) == 0) {
+    if (rename_no_replace(staging, name, parent, destination) == 0) {
         return 0;
     }
 #endif
