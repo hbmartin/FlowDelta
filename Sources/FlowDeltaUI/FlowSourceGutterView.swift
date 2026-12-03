@@ -294,10 +294,13 @@ final class FlowSourceGutterView: NSRulerView {
 /// A marked line of the gutter, as assistive apps read it. Its line, label, role and parent are fixed when it is made,
 /// so any thread may read them. On the main thread its frame is asked of the gutter each time, so it follows the line
 /// as the text scrolls. On another thread, where the gutter's text cannot be laid out, its frame is the one read last
-/// on the main thread, or the line's frame when the element was made.
+/// on the main thread, and zero before the first. Making an element asks nothing of the layout manager, so marking a
+/// long file leaves its text to be laid out as it is shown.
 final class FlowSourceGutterLineElement: NSAccessibilityElement {
     /// A line's frame in the gutter and on screen.
     private struct Frames {
+        static let zero = Frames(inGutter: .zero, onScreen: .zero)
+
         var inGutter: NSRect
         var onScreen: NSRect
     }
@@ -306,14 +309,13 @@ final class FlowSourceGutterLineElement: NSAccessibilityElement {
     private let label: String
     private weak var gutter: FlowSourceGutterView?
     /// The frames read last on the main thread.
-    private let lastFrames: Mutex<Frames>
+    private let lastFrames = Mutex(Frames.zero)
 
     @MainActor
     init(line: Int, label: String, gutter: FlowSourceGutterView) {
         self.line = line
         self.label = label
         self.gutter = gutter
-        lastFrames = Mutex(FlowSourceGutterLineElement.frames(ofLine: line, in: gutter))
         super.init()
     }
 
@@ -353,7 +355,7 @@ final class FlowSourceGutterLineElement: NSAccessibilityElement {
     @MainActor
     private static func frames(ofLine line: Int, in gutter: FlowSourceGutterView?) -> Frames {
         guard let gutter, let rect = gutter.lineRect(forLine: line) else {
-            return Frames(inGutter: .zero, onScreen: .zero)
+            return .zero
         }
         let frame = rect.isEmpty ? rect.insetBy(dx: 0, dy: -1) : rect
         return Frames(inGutter: frame, onScreen: NSAccessibility.screenRect(fromView: gutter, rect: frame))

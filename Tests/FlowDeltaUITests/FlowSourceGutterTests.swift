@@ -265,7 +265,7 @@ final class FlowSourceGutterTests: XCTestCase {
     }
 
     /// Assistive apps may ask on another thread. The element then reads its label and the frame read last on the
-    /// main thread, rather than trapping on the gutter's main-thread layout.
+    /// main thread, zero before the first, rather than trapping on the gutter's main-thread layout.
     func testALineElementCanBeReadOffTheMainThread() async throws {
         let (pane, gutter) = try makePane(lines: 300, marks: [Mark(kind: .modified, line: 250)])
         let element = try XCTUnwrap(gutter.lineAccessibilityElements().first as? FlowSourceGutterLineElement)
@@ -275,7 +275,8 @@ final class FlowSourceGutterTests: XCTestCase {
         XCTAssertEqual(created.label, "Line 251: modified")
         XCTAssertEqual(created.role, .staticText)
         XCTAssertEqual(created.parent, ObjectIdentifier(gutter))
-        XCTAssertGreaterThan(created.frameInParent.height, 0, "The frame the line had when the element was made")
+        XCTAssertEqual(created.frameInParent, .zero, "No frame was read on the main thread yet")
+        XCTAssertEqual(created.frame, .zero)
 
         let before = element.read()
         XCTAssertTrue(before.onMainThread)
@@ -294,6 +295,23 @@ final class FlowSourceGutterTests: XCTestCase {
         XCTAssertEqual(offAfter.frameInParent, after.frameInParent, "The frame read last on the main thread")
         XCTAssertEqual(offAfter.frame, after.frame)
         XCTAssertEqual(offAfter.label, "Line 251: modified")
+    }
+
+    /// Marks near the end of a long file leave its text to be laid out as it is shown: making the line elements
+    /// asks nothing of the layout manager.
+    func testMarkingALongFileLeavesItsTextUnlaidOut() throws {
+        let lines = 1500
+        let pane = FlowSourceView(frame: CGRect(x: 0, y: 0, width: 500, height: 300))
+        let marks = [Mark(kind: .modified, line: lines - 2), Mark(kind: .added, line: lines - 1)]
+        pane.marksProvider = { snapshot in
+            FlowSourceMarks(path: snapshot.path, side: .target, lineCount: lines, marks: marks)
+        }
+        pane.display(snapshot(lines: lines), title: "Target source")
+
+        XCTAssertEqual(pane.gutterView.lineAccessibilityElements().count, 2)
+        let layoutManager = try XCTUnwrap(pane.textView.layoutManager)
+        let length = pane.textView.string.utf16.count
+        XCTAssertLessThan(layoutManager.firstUnlaidCharacterIndex(), length / 10, "Laid out of \(length)")
     }
 
     /// The glyph's font follows the line's height from 7 to 10 points, so a taller line draws a larger glyph.
