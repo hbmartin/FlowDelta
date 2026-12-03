@@ -1,4 +1,4 @@
-import FlowDeltaAnalysis
+@testable import FlowDeltaAnalysis
 import FlowDeltaCore
 import XCTest
 
@@ -35,6 +35,32 @@ final class RewriteClassifierTests: XCTestCase {
             swift
         )
         XCTAssertFalse(moved.nodes.contains { $0.noise == .rewrite }, "a replacement elsewhere")
+    }
+
+    /// A replaced statement that ends a loop body moves the back edge from the old statement to the new one, and
+    /// one that starts a `repeat` body moves the back edge into it; an equivalent statement leaves the loop as it was.
+    func testAReplacedStatementInALoopBodyDoesNotChangeTheLoop() throws {
+        let swift = RewriteSample.swift
+        let loops = [
+            ("for item in items {\n        ", "\n    }"),
+            ("repeat {\n        ", "\n    } while x > c"),
+            ("while x > c {\n        ", "\n    }")
+        ]
+        for (header, footer) in loops {
+            let function = try analyze(
+                swift.body("var x = a\n    \(header)x = x & b\(footer)\n    return x"),
+                swift.body("var x = a\n    \(header)x &= b\(footer)\n    return x"),
+                swift
+            )
+            XCTAssertEqual(FlowNoiseFilter.noiseLevel(of: function), .rewrite, header)
+            XCTAssertEqual(function.classifications, [], header)
+            // The added and removed statements stand for each other, so neither is a change of its own.
+            let lookup = DeltaNodeLookup(function.nodes)
+            let added = try XCTUnwrap(function.nodes.first { $0.state == .added }?.new)
+            let removed = try XCTUnwrap(function.nodes.first { $0.state == .removed }?.old)
+            XCTAssertTrue(lookup.isUnchanged(new: added.id), header)
+            XCTAssertTrue(lookup.isUnchanged(old: removed.id), header)
+        }
     }
 
     func testCompoundAssignmentKeepsItsValueAndChecksMemberTargets() throws {
@@ -83,6 +109,8 @@ final class RewriteClassifierTests: XCTestCase {
             ("a != b", "b != a"),
             ("a.count >= limit", "limit <= a.count")
         ]
+        // Python and scripts compare identifiers only where it cannot call user code; see below and
+        // `RewriteSoundnessTests.testAPythonComparisonIsNotCommuted`.
         for language in [RewriteSample.swift, .go] {
             for (old, new) in pairs {
                 XCTAssertEqual(

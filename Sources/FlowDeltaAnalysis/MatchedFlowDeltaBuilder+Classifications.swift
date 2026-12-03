@@ -16,11 +16,12 @@ extension MatchedFlowDeltaBuilder {
     ///   `loopBack` edge into a header that is not unchanged, or out of a loop decision that is not. A *loop
     ///   decision* is the entry of a recorded `loop` region or a loop header the graph's loop forest finds, when it is
     ///   a decision, or a decision whose back edge returns to a header that is not one, as a `repeat`-`while`
-    ///   condition. A node is unchanged when it is retained, affected, or modified only by noise. A statement added at
+    ///   condition. A node is unchanged when it is retained, affected, or changed only by noise. A statement added at
     ///   the end of a loop body, which moves the body's back edge, is not a loop change.
     /// - `errorPathAdded`: an added `throwFlow` edge that a statement now throws through, directly or through the
-    ///   `defer` or `finally` copies it runs on the way: the statement is added, or modified without noise from one
-    ///   that could not throw. An edge that only moved, to a new `catch` or through a new `defer`, does not count.
+    ///   `defer` or `finally` copies it runs on the way: the statement is added, or modified from one that could not
+    ///   throw, without noise (so not by a rewrite, which may add or remove a statement). An edge that only moved, to
+    ///   a new `catch` or through a new `defer`, does not count.
     /// - `earlyReturnAdded`: an added `return` that skips statements: some region that contains it in the new graph,
     ///   innermost first, has a continuation from which a statement is reached through structural nodes only. A new
     ///   final `return`, or returns that end every branch of a statement the function ends with, are not early.
@@ -281,9 +282,11 @@ struct DeltaNodeLookup {
         node(new: id).map(Self.isUnchanged) == true
     }
 
-    /// Whether the node's own statement is the same: retained, affected, or modified only by noise.
+    /// Whether the node's own statement is the same: retained, affected, or changed only by noise. A statement a
+    /// rewrite adds or removes counts, because it stands for an equivalent one on the other side, as when Swift's
+    /// `x = x & m` becomes `x &= m` and the two do not pair.
     private static func isUnchanged(_ node: FlowNodeDelta) -> Bool {
-        node.state == .retained || node.state == .affected || (node.state == .modified && node.noise != nil)
+        node.state == .retained || node.state == .affected || node.noise != nil
     }
 }
 

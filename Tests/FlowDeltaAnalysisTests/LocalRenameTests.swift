@@ -73,6 +73,19 @@ final class LocalRenameTests: XCTestCase {
         }
     }
 
+    /// Two edges between the same statements pair by their renamed symbols, not by their old ones.
+    func testDataEdgesBetweenTheSameStatementsPairThroughTheRenames() throws {
+        let old = "package run\n\nfunc run() int {\n\ta, b := f()\n\treturn g(a, b)\n}\n"
+        let new = "package run\n\nfunc run() int {\n\ty, x := f()\n\treturn g(y, x)\n}\n"
+        let function = try analyze(old, new, .go)
+        XCTAssertEqual(renames(in: function), ["a": "y", "b": "x"])
+        let edges = try XCTUnwrap(function.dataFlow).edges
+        XCTAssertEqual(
+            edges.map { "\($0.state) \($0.old?.symbol ?? "-") \($0.new?.symbol ?? "-")" }.sorted(),
+            ["retained a y", "retained b x"]
+        )
+    }
+
     func testLoopAndBlockLocalsRenameToo() throws {
         let old = "package run\n\nfunc Total(items []Item) int {\n\tn := 0\n\tfor _, it := range items {\n"
             + "\t\tn += it.Price\n\t}\n\treturn n\n}\n"
@@ -181,6 +194,69 @@ final class LocalRenameTests: XCTestCase {
         XCTAssertNil(FlowNoiseFilter.noiseLevel(of: function))
     }
 
+    // MARK: Names and their reach
+
+    /// A struct literal's key names a field, so renaming the local beside it changes which field is set.
+    func testAGoLiteralKeyIsNotALocal() throws {
+        let old = "package run\n\nfunc run(a int) Range {\n\tlo := a\n\treturn Range{lo: lo}\n}\n"
+        let function = try analyze(old, renamed(old, "lo", to: "hi"), .go)
+        let result = try XCTUnwrap(function.nodes.first { $0.new?.label.hasPrefix("return") == true })
+        XCTAssertNil(result.noise, "`Range{hi: hi}` sets another field")
+        XCTAssertNil(FlowNoiseFilter.noiseLevel(of: function))
+    }
+
+    func testAShorthandPropertyIsAUseOfItsLocal() throws {
+        let old = "function run(a) {\n  const t = a.b;\n  return [t, { t }];\n}\n"
+        let new = "function run(a) {\n  return [a.b, { t }];\n}\n"
+        let function = try analyze(old, new, .javascript)
+        XCTAssertFalse(function.nodes.contains { $0.noise == .rewrite }, "`{ t }` reads t too")
+    }
+
+    /// An `if let` binding does not reach its `else`, a `guard let` binding does not reach the guard's own `else`,
+    /// and a `case let` binding does not reach its initializer: the `a` there is another variable.
+    func testASwiftConditionalBindingReachesOnlyWhereItHolds() throws {
+        let samples = [
+            "func run(v: Int?) -> Int {\n    if let a = v {\n        return a\n    } else {\n        return a\n"
+                + "    }\n}\n",
+            "func run(v: Int?) -> Int {\n    guard let a = v else {\n        return a\n    }\n    return a\n}\n",
+            "func run() -> Int {\n    if case let .some(a) = a {\n        return a\n    }\n    return 0\n}\n"
+        ]
+        for old in samples {
+            let function = try analyze(old, renamed(old, "a", to: "b"), .swift)
+            XCTAssertEqual(renames(in: function), [:], old)
+            XCTAssertNil(FlowNoiseFilter.noiseLevel(of: function), old)
+        }
+        let pattern = "func run(v: Int?) -> Int {\n    if case let .some(a) = v {\n        return a\n    }\n"
+            + "    return 0\n}\n"
+        let function = try analyze(pattern, renamed(pattern, "a", to: "b"), .swift)
+        XCTAssertEqual(renames(in: function), ["a": "b"], "a case pattern binds its names")
+        XCTAssertEqual(FlowNoiseFilter.noiseLevel(of: function), .rewrite)
+    }
+
+    /// Swift's `String` equality is canonical equivalence, but a literal's scalars are its value.
+    func testLiteralsCompareByScalars() throws {
+        let old = "def run(a):\n    label = a\n    return label + \"\u{E9}\"\n"
+        let new = "def run(a):\n    name = a\n    return name + \"e\u{301}\"\n"
+        let function = try analyze(old, new, .python)
+        let result = try XCTUnwrap(function.nodes.first { $0.new?.label.hasPrefix("return") == true })
+        XCTAssertNil(result.noise)
+        XCTAssertNil(FlowNoiseFilter.noiseLevel(of: function))
+    }
+
+    /// Python reads identifiers in NFKC, so `ﬁle` is `file`; Swift reads `` `y` `` as `y`.
+    func testNamesCompareAsTheLanguageReadsThem() throws {
+        let python = "def run(a):\n    x = a\n    return x + file\n"
+        let ligature = try analyze(python, renamed(python, "x", to: "\u{FB01}le"), .python)
+        XCTAssertEqual(renames(in: ligature), [:], "the new name is the global's")
+        XCTAssertNil(FlowNoiseFilter.noiseLevel(of: ligature))
+        let swift = "func run(a: Int) -> Int {\n    let x = a\n    return x + y\n}\n"
+        let escaped = try analyze(swift, renamed(swift, "x", to: "`y`"), .swift)
+        XCTAssertEqual(renames(in: escaped), [:], "the new name is the property's")
+        XCTAssertNil(FlowNoiseFilter.noiseLevel(of: escaped))
+    }
+
+    /// Repeated runs in one process share a hash seed, so the result is also compared with a fixed expectation,
+    /// which each test process, with its own seed, must meet.
     func testRenamesAreDeterministic() throws {
         let old = """
         def summarize(rows, threshold):
@@ -197,6 +273,29 @@ final class LocalRenameTests: XCTestCase {
             XCTAssertEqual(try analyze(old, new, .python), first)
         }
         XCTAssertEqual(renames(in: first), ["result": "names", "total": "score_sum"])
+        let nodes = first.nodes.filter { $0.state != .retained }.map { node in
+            "\(node.state) \(node.noise.map { "\($0)" } ?? "-") \((node.new ?? node.old)?.label ?? "")"
+        }
+        let edges = try XCTUnwrap(first.dataFlow).edges.map { edge in
+            "\(edge.state) \(edge.old?.symbol ?? "-") \(edge.new?.symbol ?? "-")"
+        }
+        XCTAssertEqual(nodes.sorted(), [
+            "modified rewrite names = []",
+            "modified rewrite names.append(row.name)",
+            "modified rewrite return names, score_sum",
+            "modified rewrite score_sum += row.score",
+            "modified rewrite score_sum = 0"
+        ])
+        XCTAssertEqual(edges.sorted(), [
+            "retained result names",
+            "retained result names",
+            "retained row row",
+            "retained row row",
+            "retained rows rows",
+            "retained total score_sum",
+            "retained total score_sum",
+            "retained total score_sum"
+        ])
     }
 
     // MARK: Support

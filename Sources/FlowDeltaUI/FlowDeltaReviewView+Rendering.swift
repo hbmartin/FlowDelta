@@ -169,6 +169,7 @@ extension FlowDeltaReviewView {
             edgeStates: projection.edgeStates,
             animated: animated
         )
+        decorateCollapsedSummaries()
         currentProjection = projection
         currentLayout = layout
         Self.logger.debug(

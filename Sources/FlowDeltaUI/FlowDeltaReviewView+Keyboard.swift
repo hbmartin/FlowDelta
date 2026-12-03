@@ -2,14 +2,17 @@ import AppKit
 import FlowDeltaCore
 import OSLog
 
-/// Keyboard review: Return shows the selected node's source, Space toggles its slice, Escape clears the slice.
-/// Arrows, Home and End move between nodes inside FlowGraphView.
+/// Keyboard review: Return expands a selected summary or shows the selected node's source, Space toggles its slice,
+/// Escape clears the slice. Arrows, Home and End move between nodes inside FlowGraphView.
 extension FlowDeltaReviewView {
     public func flowGraphView(_ view: FlowGraphView, perform command: FlowGraphKeyCommand) -> Bool {
         Self.logger.debug("Graph key command \(command.rawValue)")
         switch command {
         case .activate:
             guard let stableID = view.selectedStableID else { return false }
+            if view === graphView, expandSummary(withStableID: stableID) {
+                return true
+            }
             flowGraphView(view, didSelectNodeWithStableID: stableID)
             window?.makeFirstResponder(sourceView.textView)
             reportStateChange(.user)
@@ -71,6 +74,8 @@ extension FlowDeltaReviewView {
         walkthroughBar.setAccessibilityLabel("Walkthrough")
         graphView.setAccessibilityLabel("Flow graph")
         comparisonGraphView.setAccessibilityLabel("Target flow graph")
+        // Configured here because this runs once, as the view is built.
+        configureSummaryExpansion()
     }
 
     /// Tab moves through the triage list, enabled graph controls, visible graphs, and the source.

@@ -9,17 +9,21 @@ public struct FlowNodeDecoration: Hashable, Sendable {
     public var coverage: CoverageStatus?
     /// How many nodes a summary node stands for, when it replaces a collapsed region.
     public var summaryCount: Int?
+    /// The construct a summary node stands for, such as "for loop", when it replaces a collapsed region. Added in 0.4.
+    public var summaryConstruct: String?
 
     public init(
         state: DeltaState? = nil,
         confidence: MatchConfidence? = nil,
         coverage: CoverageStatus? = nil,
-        summaryCount: Int? = nil
+        summaryCount: Int? = nil,
+        summaryConstruct: String? = nil
     ) {
         self.state = state
         self.confidence = confidence
         self.coverage = coverage
         self.summaryCount = summaryCount
+        self.summaryConstruct = summaryConstruct
     }
 
     /// One decoration per node delta, carrying its state and pairing confidence.
