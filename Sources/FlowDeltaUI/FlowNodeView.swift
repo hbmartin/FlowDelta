@@ -32,6 +32,8 @@ final class FlowNodeView: NSView {
     /// The badges and the summary caption, in drawing order.
     private(set) var badgeLayers: [CALayer] = []
     var onSelect: ((StableID, Bool) -> Void)?
+    /// VoiceOver moved its focus to the node, as it does to a rotor's result.
+    var onAccessibilityFocus: ((StableID) -> Void)?
     var menuProvider: ((StableID) -> NSMenu?)?
     private let metrics: FlowNodeMetrics
     private var label = ""
@@ -330,6 +332,13 @@ final class FlowNodeView: NSView {
     override func accessibilityPerformPress() -> Bool {
         onSelect?(stableID, false)
         return true
+    }
+
+    override func setAccessibilityFocused(_ focused: Bool) {
+        super.setAccessibilityFocused(focused)
+        if focused {
+            onAccessibilityFocus?(stableID)
+        }
     }
 
     /// Like Finder, a secondary click selects the node before showing its menu.

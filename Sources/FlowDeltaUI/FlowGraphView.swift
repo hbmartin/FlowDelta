@@ -330,6 +330,9 @@ public final class FlowGraphView: NSView {
         nodeView.onSelect = { [weak self] id, clicked in
             self?.choose(id, takeFocus: clicked)
         }
+        nodeView.onAccessibilityFocus = { [weak self] id in
+            self?.accessibilityDidFocusNode(id)
+        }
         nodeView.menuProvider = { [weak self] id in
             guard let self, activeNodeIDs.contains(id) else { return nil }
             return menuForNode(withStableID: id.rawValue)

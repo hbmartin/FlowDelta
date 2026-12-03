@@ -5,12 +5,13 @@ import FlowDeltaCore
 import XCTest
 
 /// The graph's custom rotors walk the added, removed, modified, affected and untested nodes in reading order, both
-/// ways and around, and moving to a result selects it as a click would.
+/// ways, ending at the last and first result. A search changes nothing; VoiceOver focusing a result selects it as a
+/// click would.
 @MainActor
 final class GraphRotorTests: XCTestCase {
     private typealias Review = GraphAccessibilityReview
 
-    func testEachStateRotorWalksItsNodesInReadingOrderBothWaysAndAround() throws {
+    func testEachStateRotorWalksItsNodesInReadingOrderBothWaysAndStopsAtTheEnds() throws {
         let view = try Review.shipping(in: self)
         let graph = view.graphView
         XCTAssertEqual(graph.accessibilityCustomRotors().map(\.label), ["Added", "Removed", "Modified", "Affected"])
@@ -32,15 +33,13 @@ final class GraphRotorTests: XCTestCase {
                 XCTAssertNil(search(rotor, from: nil, .next), label)
                 continue
             }
-            XCTAssertEqual(
-                search(rotor, from: graph.nodeView(withStableID: last), .next)?.stableID.rawValue,
-                first,
-                "\(label) wraps forward"
-            )
-            XCTAssertEqual(
-                search(rotor, from: graph.nodeView(withStableID: first), .previous)?.stableID.rawValue,
-                last,
-                "\(label) wraps backward"
+            // VoiceOver lists a rotor's items by searching until nil, so the search must not wrap.
+            XCTAssertNil(search(rotor, from: graph.nodeView(withStableID: last), .next), "\(label) ends")
+            XCTAssertNil(search(rotor, from: graph.nodeView(withStableID: first), .previous), "\(label) starts")
+            let lastLabel = try XCTUnwrap(graph.nodeView(withStableID: last)?.accessibilityLabel())
+            XCTAssertNil(
+                search(rotor, from: graph.nodeView(withStableID: last), .next, filter: lastLabel),
+                "\(label) ends while filtering too"
             )
         }
         XCTAssertGreaterThan(found, 2)
@@ -58,22 +57,72 @@ final class GraphRotorTests: XCTestCase {
         let before = try XCTUnwrap(order[..<index].last, "A node reads before the first modified one")
         let rotor = try namedRotor("Modified", of: graph)
         XCTAssertEqual(search(rotor, from: graph.nodeView(withStableID: before.rawValue), .next)?.stableID, first)
-        XCTAssertEqual(
-            search(rotor, from: graph.nodeView(withStableID: before.rawValue), .previous)?.stableID,
-            changed.last,
-            "Nothing modified reads before it, so the search wraps"
+        XCTAssertNil(
+            search(rotor, from: graph.nodeView(withStableID: before.rawValue), .previous),
+            "Nothing modified reads before it"
         )
     }
 
-    func testMovingToAResultSelectsItAsAClickWould() throws {
+    func testASearchFromARegionGroupStartsAtTheGroup() throws {
+        let view = try Review.nestedLoop()
+        let graph = view.graphView
+        let order = graph.accessibilityNodeOrder
+        let group = try XCTUnwrap(
+            Review.groups(of: graph).compactMap { $0 as? FlowGraphRegionGroup }.first { group in
+                guard let first = group.members.first, let index = order.firstIndex(of: first.stableID) else {
+                    return false
+                }
+                return index > 0
+            },
+            "A group reads after the first node"
+        )
+        let firstMember = try XCTUnwrap(group.members.first?.stableID)
+        let start = try XCTUnwrap(order.firstIndex(of: firstMember))
+        var checked = 0
+        for label in graph.accessibilityCustomRotors().map(\.label) {
+            let rotor = try namedRotor(label, of: graph)
+            let results = Set(walk(rotor, .next, steps: 50))
+            let atOrAfter = order[start...].first { results.contains($0.rawValue) }
+            let before = order[..<start].last { results.contains($0.rawValue) }
+            XCTAssertEqual(search(rotor, fromElement: group, .next)?.stableID, atOrAfter, "\(label) from the group")
+            XCTAssertEqual(search(rotor, fromElement: group, .previous)?.stableID, before, "\(label) before it")
+            checked += atOrAfter == nil ? 0 : 1
+        }
+        XCTAssertGreaterThan(checked, 0, "Some rotor finds a node in or after the group")
+    }
+
+    func testSearchingChangesNothing() throws {
+        let view = try Review.shipping(in: self)
+        let recorder = ReviewStateRecorder()
+        view.delegate = recorder
+        let selection = view.graphView.selectedStableID
+        let source = view.sourceView.textView.selectedRange()
+        for label in view.graphView.accessibilityCustomRotors().map(\.label) {
+            let rotor = try namedRotor(label, of: view.graphView)
+            _ = walk(rotor, .next, steps: 20)
+            _ = walk(rotor, .previous, steps: 20)
+            _ = search(rotor, from: nil, .next, filter: "a")
+        }
+        XCTAssertTrue(recorder.states.isEmpty, "\(recorder.causes)")
+        XCTAssertEqual(view.graphView.selectedStableID, selection)
+        XCTAssertEqual(view.sourceView.textView.selectedRange(), source)
+    }
+
+    func testFocusingAResultSelectsItAsAClickWould() throws {
         let view = try Review.shipping(in: self)
         let clicked = try Review.shipping(in: self)
         let rotor = try namedRotor("Modified", of: view.graphView)
-        let node = try XCTUnwrap(search(rotor, from: nil, .next))
-        let id = node.stableID.rawValue
+        let selected = view.graphView.selectedStableID
+        let id = try XCTUnwrap(walk(rotor, .next, steps: 20).first { $0 != selected })
+        let node = try XCTUnwrap(view.graphView.nodeView(withStableID: id))
+        XCTAssertEqual(view.graphView.selectedStableID, selected, "The search alone selects nothing")
 
+        let recorder = ReviewStateRecorder()
+        view.delegate = recorder
+        node.setAccessibilityFocused(true)
         XCTAssertEqual(view.graphView.selectedStableID, id)
         XCTAssertEqual(view.state.selectedNodeStableID, id)
+        XCTAssertEqual(recorder.states.last?.selectedNodeStableID, id)
         _ = try XCTUnwrap(clicked.graphView.nodeView(withStableID: id)).accessibilityPerformPress()
         XCTAssertEqual(view.sourceView.textView.selectedRange(), clicked.sourceView.textView.selectedRange())
         XCTAssertNotEqual(view.sourceView.textView.selectedRange().length, 0, "The source shows the node")
@@ -160,6 +209,16 @@ final class GraphRotorTests: XCTestCase {
     private func search(
         _ rotor: NSAccessibilityCustomRotor,
         from current: FlowNodeView?,
+        _ direction: NSAccessibilityCustomRotor.SearchDirection,
+        filter: String = ""
+    ) -> FlowNodeView? {
+        search(rotor, fromElement: current, direction, filter: filter)
+    }
+
+    /// The node a rotor search from any element lands on.
+    private func search(
+        _ rotor: NSAccessibilityCustomRotor,
+        fromElement current: (any NSAccessibilityElementProtocol)?,
         _ direction: NSAccessibilityCustomRotor.SearchDirection,
         filter: String = ""
     ) -> FlowNodeView? {
