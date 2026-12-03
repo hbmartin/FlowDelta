@@ -33,6 +33,8 @@ public final class FlowGraphView: NSView {
     static let removedEdgeDashPattern: [NSNumber] = [5, 3]
     /// The width of every edge but a back edge.
     static let edgeLineWidth: CGFloat = 1.5
+    /// The opacity of a node or edge outside the emphasized ones.
+    static let dimmedOpacity: Float = 0.20
     private let canvasLayer = CALayer()
     private var edgeContainer = CALayer()
     private var nodeViews: [StableID: FlowNodeView] = [:]
@@ -46,6 +48,7 @@ public final class FlowGraphView: NSView {
     private var edgeStates: [StableID: DeltaState] = [:]
     private var selectedNode: StableID?
     private var emphasizedNodes: Set<StableID>?
+    private var emphasizedEdges: Set<StableID>?
     /// Whether the graph has keyboard focus. In the key window, the system focus ring then marks the selected node.
     private var hasKeyboardFocus = false
     var scheduleAnimationCleanup: (TimeInterval, @escaping @MainActor () -> Void) -> Void = { duration, cleanup in
@@ -195,6 +198,13 @@ public final class FlowGraphView: NSView {
         nodeViews[StableID(rawValue: stableID)]
     }
 
+    /// Each edge layer's opacity, by layer name.
+    var edgeOpacities: [String: Float] {
+        Dictionary(uniqueKeysWithValues: (edgeContainer.sublayers ?? []).compactMap { layer in
+            layer.name.map { ($0, layer.opacity) }
+        })
+    }
+
     /// Each edge layer's stroke color, by layer name.
     var edgeStrokeColors: [String: CGColor] {
         Dictionary(uniqueKeysWithValues: (edgeContainer.sublayers ?? []).compactMap { layer in
@@ -211,6 +221,11 @@ public final class FlowGraphView: NSView {
 
     public var emphasizedStableIDs: Set<String>? {
         emphasizedNodes.map { Set($0.map(\.rawValue)) }
+    }
+
+    /// The edges drawn at full strength while the rest are dimmed, or nil when every edge is.
+    public var emphasizedEdgeStableIDs: Set<String>? {
+        emphasizedEdges.map { Set($0.map(\.rawValue)) }
     }
 
     /// The context menu the delegate supplies for a node, or nil when it supplies none.
@@ -243,6 +258,13 @@ public final class FlowGraphView: NSView {
 
     public func emphasizeNodes(withStableIDs stableIDs: Set<String>?) {
         emphasizedNodes = stableIDs.map { Set($0.map(StableID.init(rawValue:))) }
+        updateNodeEmphasis()
+    }
+
+    /// Dims every edge but those with `stableIDs`, as `emphasizeNodes(withStableIDs:)` dims nodes; nil draws every
+    /// edge at full strength. The choice holds across `display` calls.
+    public func emphasizeEdges(withStableIDs stableIDs: Set<String>?) {
+        emphasizedEdges = stableIDs.map { Set($0.map(StableID.init(rawValue:))) }
         updateNodeEmphasis()
     }
 
@@ -306,7 +328,7 @@ public final class FlowGraphView: NSView {
                 path.addLine(to: point)
             }
             let layer = CAShapeLayer()
-            layer.name = "edge:\(edge.id.rawValue)"
+            layer.name = Self.edgeLayerName(edge.id)
             layer.path = path
             layer.fillColor = nil
             let state = edgeStates[edge.id]
@@ -381,9 +403,19 @@ public final class FlowGraphView: NSView {
             nodeView.isSelected = id == selectedNode
             // The focus ring and the node's own ring would show as two rings, so the focus ring replaces it.
             nodeView.showsFocusRing = drawsFocusRing && id == selectedNode
-            nodeView.rootLayer.opacity = emphasizedNodes.map { $0.contains(id) ? 1 : 0.20 } ?? 1
+            nodeView.rootLayer.opacity = emphasizedNodes.map { $0.contains(id) ? 1 : Self.dimmedOpacity } ?? 1
+        }
+        let dimmedEdgeNames = emphasizedEdges.map { emphasized in
+            Set((currentGraph?.edges ?? []).filter { !emphasized.contains($0.id) }.map { Self.edgeLayerName($0.id) })
+        } ?? []
+        for layer in edgeContainer.sublayers ?? [] {
+            layer.opacity = layer.name.map(dimmedEdgeNames.contains) == true ? Self.dimmedOpacity : 1
         }
         CATransaction.commit()
+    }
+
+    private static func edgeLayerName(_ id: StableID) -> String {
+        "edge:\(id.rawValue)"
     }
 }
 
