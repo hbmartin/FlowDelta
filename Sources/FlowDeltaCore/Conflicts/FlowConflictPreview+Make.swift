@@ -11,7 +11,8 @@ public extension FlowConflictPreview {
     ///
     /// Findings that pair the same two changes collapse to the most severe kind. The findings are ranked (see
     /// `FlowConflictFinding.ranks(before:)`) and cut to `options.maxFindings`, counting the rest in `omittedCount`.
-    /// Throws `baseMismatch` when the reports compare against different bases.
+    /// The errors either report's analysis recorded are kept in `diagnostics`, labeled with the branch. Throws
+    /// `baseMismatch` when the reports compare against different bases.
     static func make(
         left: RevisionFlowDeltaReport,
         right: RevisionFlowDeltaReport,
@@ -34,7 +35,8 @@ public extension FlowConflictPreview {
             left: left.target,
             right: right.target,
             findings: kept,
-            omittedCount: ranked.count - kept.count
+            omittedCount: ranked.count - kept.count,
+            diagnostics: left.analysisErrors(labeled: "Left branch") + right.analysisErrors(labeled: "Right branch")
         )
     }
 }

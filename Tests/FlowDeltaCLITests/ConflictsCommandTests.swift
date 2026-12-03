@@ -56,6 +56,30 @@ final class ConflictsCommandTests: XCTestCase {
         XCTAssertEqual(given.output, implied.output)
     }
 
+    func testAFailedAnalysisExitsWith1EvenWithExitCode() throws {
+        let fixture = try branchesFixture()
+        try fixture.git("checkout", "-q", "-b", "big", "main")
+        let doubled = Self.base.replacingOccurrences(of: "return total", with: "return total * 2")
+        try fixture.write(doubled, to: "Cart.swift")
+        try fixture.write(unanalyzableSwiftFile, to: "Big.swift")
+        try fixture.commit("big")
+
+        let result = fixture.run(["conflicts", "--exit-code", "--format", "json", "a", "big"])
+        XCTAssertEqual(result.status, 1, result.error)
+        XCTAssertTrue(
+            result.error.hasPrefix("Analysis failed in Big.swift: Right branch: Could not analyze Big.swift: "),
+            result.error
+        )
+        let preview = try decode(FlowConflictPreview.self, from: result.output)
+        XCTAssertFalse(preview.findings.isEmpty)
+        XCTAssertEqual(preview.diagnostics?.map(\.path), ["Big.swift"])
+        XCTAssertEqual(preview.diagnostics?.map(\.severity), [.error])
+
+        let healthy = fixture.run(["conflicts", "--format", "json", "a", "b"])
+        XCTAssertNil(try decode(FlowConflictPreview.self, from: healthy.output).diagnostics)
+        XCTAssertFalse(healthy.output.contains("\"diagnostics\""))
+    }
+
     func testAnUnknownBranchIsAnErrorAndBadArgumentsAreUsageErrors() throws {
         let fixture = try branchesFixture()
         let unknown = fixture.run(["conflicts", "a", "missing"])
