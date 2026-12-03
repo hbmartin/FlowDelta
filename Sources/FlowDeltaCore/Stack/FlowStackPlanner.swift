@@ -4,9 +4,11 @@
 /// behavioral slice per file (see `FlowConcernEditing`), and a changed file without changed entities, such as one
 /// whose imports changed, gets a behavioral slice of its own.
 ///
-/// Slices are ordered by the call graph and by name references:
+/// Slices are ordered by the call graph, member uses and name references:
 /// - A **required** edge puts a callee's slice before the slice of a caller that calls it in the target, and puts the
 ///   slice of a caller that stops calling a removed function before the slice that removes it.
+/// - A **required** edge puts the slice of an entity that adds or changes a member, such as a computed property in
+///   an extension, before the slice of an entity whose new body starts using it (see `MemberReferences`).
 /// - A **preferred** edge puts the slice of an entity that a concern's `reference` link names before the slice of
 ///   the entity that names it. Preferred edges are kept in a fixed order while they leave the order acyclic.
 /// - Slices whose required edges form a cycle collapse into one slice, which records the dependencies that closed
@@ -55,7 +57,8 @@ public enum FlowStackPlanner {
         )
     }
 
-    /// The call and reference dependencies between changed entities, sorted by prerequisite, dependent and reason.
+    /// The call, member and reference dependencies between changed entities, sorted by prerequisite, dependent and
+    /// reason.
     static func dependencies(in report: RevisionFlowDeltaReport, index: StackEntityIndex) -> [FlowStackDependency] {
         var entityOfCallNode: [StableID: StableID] = [:]
         for id in index.order {
@@ -73,6 +76,14 @@ public enum FlowStackPlanner {
             } else if index.entries[callee]?.change.kind == .removed {
                 found.insert(FlowStackDependency(prerequisite: caller, dependent: callee, reason: .removedCall))
             }
+        }
+        for reference in MemberReferences.references(in: report.files) {
+            guard index.entries[reference.user] != nil, index.entries[reference.definer] != nil else { continue }
+            found.insert(FlowStackDependency(
+                prerequisite: reference.definer,
+                dependent: reference.user,
+                reason: .member
+            ))
         }
         for link in (report.concerns ?? []).flatMap(\.links) where link.reason == .reference {
             guard link.from != link.to, index.entries[link.from] != nil, index.entries[link.to] != nil else { continue }

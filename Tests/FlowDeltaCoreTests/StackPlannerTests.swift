@@ -134,6 +134,15 @@ final class StackPlannerTests: XCTestCase {
         ])
     }
 
+    func testMemberUsesAreRequiredAndRoundTripAsJSON() throws {
+        let member = FlowStackDependency(prerequisite: id("type"), dependent: id("user"), reason: .member)
+        XCTAssertEqual(member.strength, .required)
+        XCTAssertEqual(FlowStackDependencyReason.allCases, [.call, .removedCall, .reference, .member])
+        let data = try JSONEncoder().encode(member)
+        XCTAssertEqual(String(bytes: data, encoding: .utf8)?.contains(#""reason":"member""#), true)
+        XCTAssertEqual(try JSONDecoder().decode(FlowStackDependency.self, from: data), member)
+    }
+
     func testRequiredCycleCollapsesIntoOneSliceThatRecordsTheCycle() {
         let alpha = Fixture.change(.modified, "alpha", path: "A.swift", lines: 0 ... 2)
         let beta = Fixture.change(.modified, "beta", path: "B.swift", lines: 0 ... 2)

@@ -95,7 +95,8 @@ struct StackCommand: ContextualCommand {
     }
 
     /// The plan of `report` after the merges, then the moves. Slice numbers and names refer to the plan without
-    /// edits, and edits follow the concerns earlier edits replaced.
+    /// edits, and edits follow the concerns earlier edits replaced. A move into a numbered slice joins the first of
+    /// that slice's concerns an earlier move has not emptied.
     func editedPlan(_ report: RevisionFlowDeltaReport) throws -> FlowStackPlan {
         let division = alignment.alignment
         guard !merge.isEmpty || !move.isEmpty else {
@@ -108,8 +109,8 @@ struct StackCommand: ContextualCommand {
         }
         for edit in move {
             let member = try edit.memberID(in: unedited)
-            let concerns = try edit.slice.concernIDs(in: unedited)
-            try editing.move(member: member, to: concerns[0])
+            let destination = try edit.slice.moveDestination(in: unedited, after: editing, for: edit.member)
+            try editing.move(member: member, to: destination)
         }
         return FlowStackPlanner.plan(editing.report, alignment: division)
     }

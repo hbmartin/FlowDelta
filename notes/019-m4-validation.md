@@ -91,7 +91,11 @@ The summary is 247× and 165× smaller on the two larger ranges, as the README s
 
 ## CLI smoke matrix
 
-Run with `smoke.py` over the release binary at load average 23–46. **123 of 123 runs exited as expected, and every output passed its structural check.** The full table is `notes/artifacts/m4-validation/cli-smoke-results.md`.
+Run with `smoke.py` over the release binary at `6318736`, at load average 23–46. **123 of 123 runs exited as expected, and every output passed its structural check.**
+
+After G1, I updated two cases to the plan G1 produces, and reran the matrix at `67ac828` (load average 58–72): **123 of 123 again.** That run's table is `notes/artifacts/m4-validation/cli-smoke-results.md`.
+
+`smoke.py` now refuses an output directory that is not empty, and exits 1 unless every run passes. The bots that reviewed PR #27 asked for both.
 
 Real history covers four kinds of change:
 - `c7a44c1` and `3af3d1d` (Swift);
@@ -130,7 +134,7 @@ Scratch repositories are made by `scratch.sh`:
   - unique `relatedLocations`, and string `partialFingerprints`;
   - at least one location per result, which GitHub needs.
 
-  All passed: 2 results for `c7a44c1` (`FD1001`, `FD1003`), 52 for `3af3d1d` and 23 for `10b891a`.
+  All passed: 2 results for `c7a44c1` (`FD1001`, `FD1003`), 52 for `3af3d1d` and 23 for `10b891a`. After G1, `c7a44c1` has 1 (`FD1001`), and the others are unchanged.
 - **Reading reports back.**
   - `--report` with a summary or a full report writes the same table as the analysis.
   - From a summary, `--walkthrough`, `--format ranges` and `paths` are refused with exit 1, and each message names `--json-detail full`.
@@ -154,7 +158,9 @@ Scratch repositories are made by `scratch.sh`:
   - `interdiff` on the scratch topic shows `! Cart.total` and `> Cart.count()`, from ranges and from saved reports. It also runs on real history.
   - `stack` writes text, JSON and Markdown, and handles `--merge`, `--move` and `--script graphite`. `--script git` on the plan for `3af3d1d`, which is not file-aligned, exits 1.
   - `conflicts` writes text, JSON and Markdown, and handles `--max-findings`, `--base` and real history. `--exit-code` exits 2 when there are findings.
-- **Stack script, run only in the temporary clone.** The `git` script for `c7a44c1` created `smoke/1-…` and `smoke/2-syntaxnode`, and the top branch matches `c7a44c1` exactly. Running it again refuses, because the branches exist. See defect 1 for the bottom branch.
+- **Stack script, run only in the temporary clone.** Running the script again refuses, because the branches exist.
+  - **At `6318736`.** The `git` script for `c7a44c1` created `smoke/1-…` and `smoke/2-syntaxnode`, and the top branch matches `c7a44c1` exactly. See defect 1 for the bottom branch.
+  - **At `67ac828`.** `c7a44c1` plans as one slice, so the script creates one branch, identical to `c7a44c1`. The case now checks that no branch uses `flowCaseSourceHeader` before a branch defines it. `--merge 1,2` moved to `3af3d1d`, because `c7a44c1` has no second slice.
 
 ## Coverage dogfood
 
@@ -192,17 +198,22 @@ The tests ran at load average 6 → 4. The export step that followed overlapped 
 | --- | --- | --- |
 | `changeguard` | committed synthetic fixtures | `noiseSafety.hiddenChangingRate` 0.0000 (limit 0.02), `analysis.errorRate` 0 |
 | `core` | committed synthetic fixtures | control and data precision, recall and F1 1.0000; `data.resolutionRate` 1.0000 |
-| `flowdelta-tangles` | this repository's history (12 synthetic tangles) | `concerns.meanARI` 0.4377, `concerns.tangledShare` 0.9167, `analysis.errorRate` 0, mean 203 ms and p95 372 ms per comparison |
+| `flowdelta-tangles` | this repository's history (12 synthetic tangles) | At `6318736`: `concerns.meanARI` 0.4377, `concerns.tangledShare` 0.9167, `analysis.errorRate` 0, mean 203 ms and p95 372 ms per comparison. After G1: `concerns.meanARI` 0.5239 (G1's run). |
 | `pyref` | not fetched | skipped |
 | `atomiccommitbench`, `refdiff-js`, `gumtree-pairs` | stubs | skipped with their recorded reasons |
 
-The synthetic numbers check the adapters, not FlowDelta's accuracy. The real ChangeGuard, CoRe and PyRef runs need `fetch --allow-network` and run only in the weekly `benchmarks.yml` workflow. No `baseline.json` exists yet, so `compare` has nothing to gate against. A mean ARI of 0.44 on the tangles is the measured starting point for concern grouping; defect 2 shows one way it splits a single intent.
+The synthetic numbers check the adapters, not FlowDelta's accuracy. The real ChangeGuard, CoRe and PyRef runs need `fetch --allow-network` and run only in the weekly `benchmarks.yml` workflow. No `baseline.json` exists yet, so `compare` has nothing to gate against. A mean ARI of 0.44 on the tangles was the starting point for concern grouping. Defect 2 showed one way it split a single intent. G1's member links raised it to 0.52, though one tangle's score dropped because of an earlier link across commits.
 
 ## Defects found during validation
 
-D6 does not edit `Sources/` or `Tests/`, so both defects were reported, not fixed here. **They are being fixed in unit G1.**
+D6 does not edit `Sources/` or `Tests/`, so it reported both defects rather than fixing them. **Unit G1 fixed both (`7675a81`, `a7bbee8`; merged `67ac828`).** `notes/018` describes the fix.
 
-> **Outcome (integrator):** _to be filled in when G1 merges: the fix, its commit and the tests that pin it._
+Both defects had one cause: nothing linked a change that starts using a member to the change that adds that member. G1's `MemberReferences` now finds those links, under these precision rules:
+- the receiver names the definer's type, or the definer is unique and the name is not a common one;
+- the use is new in this revision;
+- links stay within one language.
+
+Concern grouping joins linked behavioral changes, and the stack planner adds a required `member` edge so the definition lands first.
 
 1. **A stack plan can land a use before its definition.**
    - **Repro:**
@@ -212,10 +223,19 @@ D6 does not edit `Sources/` or `Tests/`, so both defects were reported, not fixe
      ```
    - **What happens.** Slice 1, `GenericControlFlowBuilder` with `lowerSwitch`, uses `branch.flowCaseSourceHeader`. Slice 2, `SyntaxNode`, defines it. So the bottom branch `smoke/1-genericcontrolflowbuilder-and-1-related-change` names `flowCaseSourceHeader` in `SourceControlFlowBuilder.swift`, but no file on it defines that property. The branch would not compile; I checked with `git grep`, not by building.
    - **Cause.** `FlowStackPlanner` takes required edges only from the call graph, and preferred edges only from concern `reference` links. A computed property inside an extension is not an entity of its own, and a member access is not a call, so nothing links the two slices.
-   - **Possible fix (not trivial).** Add a required edge when a slice's changed statements name a member that another slice's changed container adds. Failing that, have `stack` warn when a later slice adds a name an earlier slice uses.
+   - **Outcome: fixed in G1 (`7675a81`).**
+     - A member use is a required `member` dependency, so a definition's slice lands before the slice that uses it. `StackPlannerTests`, `StackPlanMemberEdgeTests` and `MemberReferenceTests` pin it.
+     - In `c7a44c1` the two changes now share one concern, so the plan is one slice holding both. G1 checked that every branch passes `swift build` in a clone.
+     - The smoke matrix at `67ac828` confirms that no branch uses `flowCaseSourceHeader` before defining it.
 2. **A one-intent commit reads as tangled.** In `c7a44c1`, the same split makes `--group-by-concern` report "Tangled revision: 2 separate behavioral concerns". SARIF emits an `FD1003` note, and `--fail-on tangled` trips.
    - **Repro:** `flowdelta --group-by-concern c7a44c1~1 c7a44c1`, or `flowdelta --fail-on tangled c7a44c1~1 c7a44c1`, which exits 2.
    - **Cause.** Concern grouping joins on calls and bare-identifier references only, by design since 0.3. Grouping is a documented heuristic risk (`notes/014`), but in 0.4 it now also drives SARIF, the gate and stack plans.
+   - **Outcome: fixed in G1 (`a7bbee8`).** Grouping's new step 3 joins behavioral changes that a member use links. I confirmed each of these on the release build at `67ac828`:
+     - `c7a44c1` is one behavioral concern;
+     - `--fail-on tangled` exits 0;
+     - SARIF has only `FD1001`.
+
+     `3af3d1d` went from 11 concerns to 9 (9 confirmed). The UI fixture still groups as 4 concerns, which is correct.
 
 ## Observations
 
@@ -287,8 +307,14 @@ Every other README claim matched `--help` and behavior:
 
 ## Accepted risks and deferrals
 
-- **Heuristics.** Concern grouping and stack ordering are heuristic (defects 1 and 2). Path delta paths come from syntax and may be infeasible. Conflict findings are prompts, not verdicts.
+- **Heuristics.** Concern grouping and stack ordering are heuristic. G1 fixed defects 1 and 2, but member links rely on receivers and names, not types:
+  - A new `.name` read on an unrelated receiver still links when only one changed entity defines that name and the name is not on the common list.
+  - A use whose receiver names no type misses when several changes define the name. Path delta paths come from syntax and may be infeasible. Conflict findings are prompts, not verdicts.
 - **Lexical facts.** Def-use is per statement and intraprocedural. Swift, TypeScript and JavaScript facts are syntax leaves, not full binding rules.
+- **VoiceOver not run.** Nobody ran real VoiceOver over the 0.4 review. The accessibility tests drive the AppKit accessibility API directly. They check reading order, region groups, node actions, rotor searches and that focusing a result selects it.
+  - **Unverified.** Whether VoiceOver sets `AXFocused` on the node a rotor moves to. Since `d545f84`, rotor searches select nothing, and a node is selected only when it is focused (`setAccessibilityFocused`).
+  - **Effect if it does not.** VoiceOver would read the rotor's result, but the review's selection, source pane and host state would not follow it.
+  - **Check.** A manual VoiceOver pass over the rotors would settle it.
 - **JSON size.** Full JSON is large (1.09 GB for 46 files). Use `--json-detail summary` in CI. Compact JSON is deferred.
 - **Deferred beyond 0.4.0:**
   - MCP tools and agent context export;

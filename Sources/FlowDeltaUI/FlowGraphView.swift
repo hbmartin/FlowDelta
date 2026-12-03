@@ -46,8 +46,9 @@ public final class FlowGraphView: NSView {
     private var fadingEdges: [CALayer] = []
     private(set) var currentLayout: GraphLayoutResult?
     private(set) var currentGraph: ControlFlowGraph?
-    /// A node to reveal once the view has a visible size.
-    private var pendingRevealID: String?
+    /// A function's start to reveal as the clip view takes its size; see `revealStart(entry:keeping:)`.
+    private var pendingReveal: (entry: StableID, keeping: StableID?)?
+    private var revealGeneration = 0
     private(set) var nodeDecorations: [StableID: FlowNodeDecoration] = [:]
     private var edgeStates: [StableID: DeltaState] = [:]
     private var selectedNode: StableID?
@@ -330,6 +331,9 @@ public final class FlowGraphView: NSView {
         nodeView.onSelect = { [weak self] id, clicked in
             self?.choose(id, takeFocus: clicked)
         }
+        nodeView.onAccessibilityFocus = { [weak self] id in
+            self?.accessibilityDidFocusNode(id)
+        }
         nodeView.menuProvider = { [weak self] id in
             guard let self, activeNodeIDs.contains(id) else { return nil }
             return menuForNode(withStableID: id.rawValue)
@@ -442,31 +446,45 @@ public final class FlowGraphView: NSView {
 // MARK: Keyboard
 
 public extension FlowGraphView {
-    /// Replays a reveal requested before the enclosing clip view had a size.
+    /// Replays a reveal while the enclosing clip view takes its size.
     override func resize(withOldSuperviewSize oldSize: NSSize) {
         super.resize(withOldSuperviewSize: oldSize)
-        if let pendingRevealID {
-            revealNode(withStableID: pendingRevealID)
+        if let pendingReveal {
+            revealStart(entry: pendingReveal.entry, keeping: pendingReveal.keeping)
         }
     }
 
-    /// Scrolls so a node is centered horizontally and near the top, as when a function is first shown. Before the view
-    /// has a visible size, the reveal waits for its next layout.
-    func revealNode(withStableID stableID: String) {
-        guard let frame = currentLayout?.nodeFrames[StableID(rawValue: stableID)] else { return }
-        let visible = visibleRect
-        guard visible.width > 0, visible.height > 0 else {
-            pendingRevealID = stableID
+    /// Scrolls as when a function is first shown: the entry node near the top and, while the entry and `keeping`
+    /// still show in full that way, the graph's leading edge with the back-edge lanes left of the nodes. Otherwise
+    /// the entry is centered horizontally.
+    ///
+    /// A pane often passes through other sizes in the layout pass that first sizes it, so the reveal waits for a
+    /// visible size and then follows each new size until the run loop turns or the graph scrolls to a node.
+    func revealStart(entry: StableID, keeping key: StableID?) {
+        guard let layout = currentLayout, let entryFrame = layout.nodeFrames[entry] else {
+            pendingReveal = nil
             return
         }
-        pendingRevealID = nil
-        let origin = CGPoint(x: frame.midX - visible.width / 2, y: frame.minY - 24)
-        scrollToVisible(CGRect(origin: origin, size: visible.size))
+        pendingReveal = (entry, key)
+        let visible = visibleRect
+        guard visible.width > 0, visible.height > 0 else { return }
+        revealGeneration += 1
+        let generation = revealGeneration
+        DispatchQueue.main.async { [weak self] in
+            if let self, revealGeneration == generation {
+                pendingReveal = nil
+            }
+        }
+        let shown = [entryFrame] + [key.flatMap { layout.nodeFrames[$0] }].compactMap(\.self)
+        let fromLeadingEdge = shown.allSatisfy { $0.maxX <= visible.width }
+        let originX = fromLeadingEdge ? 0 : entryFrame.midX - visible.width / 2
+        scrollToVisible(CGRect(origin: CGPoint(x: originX, y: entryFrame.minY - 24), size: visible.size))
     }
 
     /// Scrolls a node into view, with a margin so its neighbors show too.
     func scrollNode(withStableIDToVisible stableID: String) {
         guard let frame = currentLayout?.nodeFrames[StableID(rawValue: stableID)] else { return }
+        pendingReveal = nil
         scrollToVisible(frame.insetBy(dx: -24, dy: -24))
     }
 
@@ -478,9 +496,7 @@ public extension FlowGraphView {
         if target != selectedNode {
             choose(target)
         }
-        if let frame = currentLayout.nodeFrames[target] {
-            scrollToVisible(frame.insetBy(dx: -24, dy: -24))
-        }
+        scrollNode(withStableIDToVisible: target.rawValue)
         if let nodeView = nodeViews[target] {
             NSAccessibility.post(element: nodeView, notification: .focusedUIElementChanged)
         }

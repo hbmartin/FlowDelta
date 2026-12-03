@@ -20,14 +20,37 @@ final class ReviewTabLoopTests: XCTestCase {
     ]
 
     func testTabVisitsTheReviewInVisualOrder() throws {
-        let (_, view) = try windowedReview()
+        let (window, view) = try windowedReview()
         XCTAssertEqual(chain(from: view.hiddenNoiseButton).map { $0.accessibilityIdentifier() }, Self.loop)
+        XCTAssertTrue(view.sourceView.textView.nextKeyView === view.hiddenNoiseButton, "The loop closes")
+        XCTAssertTrue(window.initialFirstResponder === view.tableView, "So AppKit keeps the loop when showing it")
+
+        // Tab from the source wraps to the first control that can take focus, ahead of the graph.
+        XCTAssertTrue(window.makeFirstResponder(view.sourceView.textView))
+        window.selectNextKeyView(nil)
+        let focused = try XCTUnwrap(window.firstResponder as? NSView)
+        let index = try XCTUnwrap(Self.loop.firstIndex(of: focused.accessibilityIdentifier()))
+        XCTAssertLessThan(index, try XCTUnwrap(Self.loop.firstIndex(of: "FlowDelta.Review.Graph")))
 
         view.setPresentation(.beforeAfter)
         var expected = Self.loop
         expected.insert("FlowDelta.Review.ComparisonGraph", at: expected.count - 1)
         XCTAssertEqual(chain(from: view.hiddenNoiseButton).map { $0.accessibilityIdentifier() }, expected)
         view.setPresentation(.delta)
+        XCTAssertEqual(chain(from: view.hiddenNoiseButton).map { $0.accessibilityIdentifier() }, Self.loop)
+    }
+
+    func testAHostsInitialFirstResponderIsKept() throws {
+        let view = FlowDeltaReviewView(frame: CGRect(x: 0, y: 0, width: 1280, height: 820))
+        view.reducesMotionOverride = true
+        try view.display(makeShippingReport())
+        let window = NSWindow(contentRect: view.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.initialFirstResponder = view.sourceView.textView
+        window.contentView = view
+        window.orderFront(nil)
+        addTeardownBlock { @MainActor in window.close() }
+        XCTAssertTrue(window.initialFirstResponder === view.sourceView.textView)
         XCTAssertEqual(chain(from: view.hiddenNoiseButton).map { $0.accessibilityIdentifier() }, Self.loop)
     }
 
@@ -114,6 +137,9 @@ final class ReviewTabLoopTests: XCTestCase {
         let window = NSWindow(contentRect: view.frame, styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = view
+        // AppKit may rebuild a window's key view loop when it first shows it; the loop checked is the one shown.
+        window.orderFront(nil)
+        window.displayIfNeeded()
         view.layoutSubtreeIfNeeded()
         addTeardownBlock { @MainActor in window.close() }
         return (window, view)

@@ -32,8 +32,15 @@ extension FlowDeltaReviewView {
             animated: currentProjection != nil && !reducesMotion,
             restoring: selection
         )
-        if !sameFunction, presentation == .delta, let entry = currentProjection?.graph.entryID {
-            graphView.revealNode(withStableID: entry.rawValue)
+        if !sameFunction, presentation == .delta, let projection = currentProjection {
+            // Open on the graph's leading edge, with its loop lanes, when that still shows where the review starts.
+            let firstChange = graphView.nodeReadingOrder.first { id in
+                [.added, .removed, .modified].contains(projection.states[id])
+            }
+            graphView.revealStart(
+                entry: projection.graph.entryID,
+                keeping: graphView.selectedStableID.map(StableID.init(rawValue:)) ?? firstChange
+            )
         }
     }
 
