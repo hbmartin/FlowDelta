@@ -46,7 +46,15 @@ final class StackCommandTests: XCTestCase {
         try moved.move(member: second.id, to: unedited.slices[1].concernIDs[0])
         let expectedMove = FlowStackPlanner.plan(moved.report, alignment: .mixed)
         XCTAssertTrue(expectedMove.isFileAligned)
-        for value in ["second:2", "second():2", "\(second.id.rawValue):2"] {
+        let target = unedited.slices[1].concernIDs[0].rawValue
+        XCTAssertTrue(target.hasPrefix("concern:"), target)
+        for value in [
+            "second:2",
+            "second():2",
+            "\(second.id.rawValue):2",
+            "second:\(target)",
+            "\(second.id.rawValue):\(target)"
+        ] {
             let result = fixture.run(["stack", "--move", value, "--format", "json", "HEAD~1"])
             XCTAssertEqual(result.status, 0, result.error)
             XCTAssertEqual(try decode(FlowStackPlan.self, from: result.output), expectedMove, value)
@@ -163,6 +171,10 @@ final class StackCommandTests: XCTestCase {
             ["stack", "--move", "second", "HEAD~1"],
             ["stack", "--move", ":1", "HEAD~1"],
             ["stack", "--move", "second:", "HEAD~1"],
+            ["stack", "--move", "second:two", "HEAD~1"],
+            ["stack", "--move", "second:concern:", "HEAD~1"],
+            ["stack", "--script", "git", "--branch-prefix", "a..b", "HEAD~1"],
+            ["stack", "--script", "git", "--branch-prefix", "", "HEAD~1"],
             ["stack", "--alignment", "lines", "HEAD~1"],
             ["stack", "--report", "report.json", "HEAD~1"]
         ] {

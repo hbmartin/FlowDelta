@@ -236,8 +236,10 @@ public struct FlowStackScriptRenderer: Sendable {
             && revision != RevisionIdentity.index.value && revision != RevisionIdentity.workingTree.value
     }
 
-    /// A prefix of ASCII letters, digits, `-`, `_`, `.` and `/` whose components are valid in a Git branch name.
-    private static func isValidBranchPrefix(_ prefix: String) -> Bool {
+    /// Whether `prefix` makes valid Git branch names, as `render` requires: ASCII letters, digits, `-`, `_`, `.` and
+    /// `/`, not starting with `-` and without `..`, in `/`-separated components that are not empty, do not start
+    /// with `.` and do not end with `.lock`.
+    public static func isValidBranchPrefix(_ prefix: String) -> Bool {
         let allowed = prefix.unicodeScalars.allSatisfy { isASCIIAlphanumeric($0) || "-_./".unicodeScalars.contains($0) }
         guard allowed, !prefix.isEmpty, !prefix.hasPrefix("-"), !prefix.contains("..") else { return false }
         return prefix.split(separator: "/", omittingEmptySubsequences: false).allSatisfy { component in
