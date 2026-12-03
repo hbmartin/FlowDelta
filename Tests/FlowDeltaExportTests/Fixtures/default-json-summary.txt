@@ -1,0 +1,198 @@
+{
+  "base" : {
+    "value" : "base"
+  },
+  "detail" : "summary",
+  "diagnostics" : [
+
+  ],
+  "files" : [
+    {
+      "diagnostics" : [
+
+      ],
+      "entityChanges" : [
+        {
+          "confidence" : {
+            "score" : 1,
+            "tier" : "exactName"
+          },
+          "kind" : "modified",
+          "new" : {
+            "id" : "entity",
+            "kind" : "function",
+            "name" : "review",
+            "path" : "Review.swift",
+            "qualifiedName" : "review(\"quoted\")",
+            "range" : {
+              "end" : {
+                "line" : 0,
+                "utf16Column" : 5,
+                "utf16Offset" : 5,
+                "utf8Offset" : 5
+              },
+              "start" : {
+                "line" : 0,
+                "utf16Column" : 0,
+                "utf16Offset" : 0,
+                "utf8Offset" : 0
+              }
+            }
+          },
+          "old" : {
+            "id" : "entity",
+            "kind" : "function",
+            "name" : "review",
+            "path" : "Review.swift",
+            "qualifiedName" : "review(\"quoted\")",
+            "range" : {
+              "end" : {
+                "line" : 0,
+                "utf16Column" : 5,
+                "utf16Offset" : 5,
+                "utf8Offset" : 5
+              },
+              "start" : {
+                "line" : 0,
+                "utf16Column" : 0,
+                "utf16Offset" : 0,
+                "utf8Offset" : 0
+              }
+            }
+          }
+        }
+      ],
+      "functions" : [
+        {
+          "change" : {
+            "confidence" : {
+              "score" : 1,
+              "tier" : "exactName"
+            },
+            "kind" : "modified",
+            "new" : {
+              "id" : "entity",
+              "kind" : "function",
+              "name" : "review",
+              "path" : "Review.swift",
+              "qualifiedName" : "review(\"quoted\")",
+              "range" : {
+                "end" : {
+                  "line" : 0,
+                  "utf16Column" : 5,
+                  "utf16Offset" : 5,
+                  "utf8Offset" : 5
+                },
+                "start" : {
+                  "line" : 0,
+                  "utf16Column" : 0,
+                  "utf16Offset" : 0,
+                  "utf8Offset" : 0
+                }
+              }
+            },
+            "old" : {
+              "id" : "entity",
+              "kind" : "function",
+              "name" : "review",
+              "path" : "Review.swift",
+              "qualifiedName" : "review(\"quoted\")",
+              "range" : {
+                "end" : {
+                  "line" : 0,
+                  "utf16Column" : 5,
+                  "utf16Offset" : 5,
+                  "utf8Offset" : 5
+                },
+                "start" : {
+                  "line" : 0,
+                  "utf16Column" : 0,
+                  "utf16Offset" : 0,
+                  "utf8Offset" : 0
+                }
+              }
+            }
+          },
+          "classifications" : [
+
+          ],
+          "counts" : {
+            "added" : 0,
+            "affected" : 1,
+            "modified" : 0,
+            "removed" : 0
+          },
+          "dataEdges" : [
+
+          ],
+          "edges" : [
+
+          ],
+          "id" : "function",
+          "name" : "review(\"quoted\")",
+          "nodes" : [
+            {
+              "causality" : [
+                {
+                  "affectedID" : "node:affected",
+                  "basis" : "control",
+                  "explanation" : "Control context changed.",
+                  "triggerID" : "node:raw"
+                },
+                {
+                  "affectedID" : "node:affected",
+                  "basis" : "data",
+                  "explanation" : "Reaching definition changed.",
+                  "triggerID" : "node:raw"
+                }
+              ],
+              "id" : "node:affected",
+              "kind" : "basicBlock",
+              "label" : "return value",
+              "newRanges" : [
+                {
+                  "end" : {
+                    "line" : 0,
+                    "utf16Column" : 5,
+                    "utf16Offset" : 5,
+                    "utf8Offset" : 5
+                  },
+                  "start" : {
+                    "line" : 0,
+                    "utf16Column" : 0,
+                    "utf16Offset" : 0,
+                    "utf8Offset" : 0
+                  }
+                }
+              ],
+              "oldRanges" : [
+                {
+                  "end" : {
+                    "line" : 0,
+                    "utf16Column" : 5,
+                    "utf16Offset" : 5,
+                    "utf8Offset" : 5
+                  },
+                  "start" : {
+                    "line" : 0,
+                    "utf16Column" : 0,
+                    "utf16Offset" : 0,
+                    "utf8Offset" : 0
+                  }
+                }
+              ],
+              "state" : "affected"
+            }
+          ]
+        }
+      ],
+      "language" : "swift",
+      "newPath" : "Review.swift",
+      "oldPath" : "Review.swift"
+    }
+  ],
+  "schemaVersion" : 1,
+  "target" : {
+    "value" : "target"
+  }
+}
