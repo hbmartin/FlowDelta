@@ -1,8 +1,9 @@
 /// The members one side of an entity reads, for `MemberReferences` and call resolution.
 package struct MemberReads: Sendable {
     /// Each member read, with one receiver per read: the names after `.` or `?.` in source order, then in a Swift
-    /// callable in a type the members it reads through implicit `self`, as reads through `.type` of its type. In
-    /// Python, TypeScript and JavaScript, a plain assignment's target is not a read.
+    /// callable in a type the members it reads through implicit `self`, as reads through `.type` of its type, and in
+    /// TypeScript and JavaScript the members its destructurings name, through the destructured value. In Python,
+    /// TypeScript and JavaScript, a plain assignment's target is not a read.
     package let receivers: [String: [MemberReceiver]]
     /// The receiver of each name after `.` or `?.`, by the UTF-16 offset in the file where the name's token starts,
     /// such as `foo`'s in `x.foo()`. Unlike `receivers`, it includes the targets of plain assignments. A name that is
@@ -51,12 +52,22 @@ package struct MemberReader: Sendable {
                 receivers[token.text, default: []].append(classified)
             }
         }
-        // A bare `width` in a method reads the same member as `self.width`, so rewriting one as the other changes no
-        // read.
-        if context.family == .swift, let selfType = context.selfType {
-            for member in MemberImplicitReads.reads(of: entity) {
-                receivers[member, default: []].append(.type(selfType))
+        switch context.family {
+        case .swift:
+            // A bare `width` in a method reads the same member as `self.width`, so rewriting one as the other changes
+            // no read.
+            if let selfType = context.selfType {
+                for member in MemberImplicitReads.reads(of: entity) {
+                    receivers[member, default: []].append(.type(selfType))
+                }
             }
+        case .script:
+            let destructured = destructuredReads(of: entity, language: language, in: (tokens, nested), context: context)
+            for read in destructured {
+                receivers[read.member, default: []].append(read.receiver)
+            }
+        case .python, .go:
+            break
         }
         let names = tokens.map(\.text).filter(MemberReferences.isIdentifier) + (entity.declarationHeader ?? [])
         return MemberReads(receivers: receivers, receiverAt: receiverAt, selfType: context.selfType, names: Set(names))
@@ -85,6 +96,33 @@ package struct MemberReader: Sendable {
             selfType: MemberDeclarations.container(of: entity),
             selfNames: selfNames(of: entity, language: language)
         )
+    }
+
+    /// The members that the entity's destructurings read, in source order, each with the receiver of the expression
+    /// it destructures: `.variable("frame")` for `const {width} = frame`.
+    private func destructuredReads(
+        of entity: SourceEntity,
+        language: SourceLanguage,
+        in body: (tokens: [SyntaxNode], nested: [SourceRange]),
+        context: Context
+    ) -> [(member: String, receiver: MemberReceiver)] {
+        let tokens = body.tokens
+        let destructurings = MemberSyntax.destructuredMembers(in: entity.body, language: language, outside: body.nested)
+        guard !destructurings.isEmpty else { return [] }
+        var tokenAt: [Int: Int] = [:]
+        for index in tokens.indices where tokenAt[tokens[index].range.start.utf16Offset] == nil {
+            tokenAt[tokens[index].range.start.utf16Offset] = index
+        }
+        return destructurings.flatMap { destructuring in
+            // The value's last token ends the expression, as the token before a dot ends a receiver.
+            var last = destructuring.value
+            while let child = last.children.last(where: { !$0.kind.hasSuffix("comment") }) {
+                last = child
+            }
+            let classified = tokenAt[last.range.start.utf16Offset]
+                .map { receiver(at: $0, in: tokens, context: context) } ?? .opaque
+            return destructuring.members.filter(MemberReferences.isIdentifier).map { ($0, classified) }
+        }
     }
 
     /// The ranges of the entities declared inside a type, which its reads leave out; none for any other entity.

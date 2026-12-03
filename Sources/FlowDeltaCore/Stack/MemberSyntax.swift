@@ -91,6 +91,58 @@ enum MemberSyntax {
         return result
     }
 
+    /// A TypeScript or JavaScript destructuring that reads members of a value, such as `const {a, b: c} = value`.
+    struct Destructuring {
+        /// The members it reads, in source order.
+        let members: [String]
+        /// The expression whose members it reads.
+        let value: SyntaxNode
+    }
+
+    /// The destructurings in the node that read members: a declarator such as `const {a, b: c, d = 1} = value` and
+    /// an assignment such as `({a} = value)`, each reading its shorthand names, its plain keys and the names it
+    /// gives defaults. A rest pattern, a computed or quoted key and the names inside a nested pattern read nothing,
+    /// and a parameter's pattern has no value to read from.
+    static func destructuredMembers(
+        in node: SyntaxNode,
+        language: SourceLanguage,
+        outside excluded: [SourceRange]
+    ) -> [Destructuring] {
+        guard language == .typescript || language == .javascript else { return [] }
+        var result: [Destructuring] = []
+        func visit(_ node: SyntaxNode) {
+            if MemberDeclarations.isInside(node, excluded) {
+                return
+            }
+            let parts: (pattern: SyntaxNode?, value: SyntaxNode?) = switch node.kind {
+            case "variable_declarator": (node.firstChild(fieldName: "name"), node.firstChild(fieldName: "value"))
+            case "assignment_expression": (node.firstChild(fieldName: "left"), node.firstChild(fieldName: "right"))
+            default: (nil, nil)
+            }
+            if let pattern = parts.pattern, pattern.kind == "object_pattern", let value = parts.value {
+                result.append(Destructuring(members: patternMembers(of: pattern), value: value))
+            }
+            node.children.forEach(visit)
+        }
+        visit(node)
+        return result
+    }
+
+    /// The members an object pattern names at its own level.
+    private static func patternMembers(of pattern: SyntaxNode) -> [String] {
+        pattern.children.compactMap { property in
+            let name: SyntaxNode? = switch property.kind {
+            case "shorthand_property_identifier_pattern": property
+            case "pair_pattern": property.firstChild(fieldName: "key")
+            case "object_assignment_pattern": property.firstChild(fieldName: "left")
+            default: nil
+            }
+            guard let name, name.kind == "shorthand_property_identifier_pattern" || name.kind == "property_identifier"
+            else { return nil }
+            return name.text
+        }
+    }
+
     /// The fields that hold a declaration's value rather than its signature.
     private static let valueFields: Set<String> = ["value", "computed_value", "right", "raw_value"]
 
