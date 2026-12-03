@@ -88,9 +88,10 @@ extension FlowDeltaReviewView {
     }
 
     func applyPathReport(_ report: FlowPathDeltaReport?) {
+        let shown = highlightedPathNodeIDs()
         overlays.paths = report
         reloadPathsMenu()
-        updateSliceFocus()
+        drawPathChange(from: shown)
     }
 
     func applyHighlightedPath(_ id: String?) {
@@ -98,8 +99,19 @@ extension FlowDeltaReviewView {
         if change != nil, armedSliceDirection != nil {
             applySlice(nil)
         }
+        let shown = highlightedPathNodeIDs()
         overlays.highlightedPathID = change?.id.rawValue
-        updateSliceFocus()
+        drawPathChange(from: shown)
+    }
+
+    /// Draws a change of the highlighted path's nodes from `shown`. Collapse Unchanged keeps the path's nodes out of
+    /// its summaries, so while it is on Delta is drawn again; otherwise only the emphasis changes.
+    private func drawPathChange(from shown: Set<StableID>?) {
+        if overlays.collapsesUnchanged, highlightedPathNodeIDs() != shown {
+            redrawDeltaOverlays()
+        } else {
+            updateSliceFocus()
+        }
     }
 
     /// What the Paths pop-up should list paths for now.

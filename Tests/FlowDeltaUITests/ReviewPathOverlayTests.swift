@@ -1,4 +1,5 @@
 import AppKit
+import FlowDeltaAnalysis
 import FlowDeltaCore
 import FlowDeltaLayout
 @testable import FlowDeltaUI
@@ -205,6 +206,39 @@ final class ReviewPathOverlayTests: XCTestCase {
         XCTAssertNil(view.graphView.emphasizedEdgeStableIDs)
     }
 
+    func testCollapsingUnchangedRegionsKeepsTheHighlightedPathOnScreen() throws {
+        let (view, report) = try makeCheckoutReview()
+        let recorder = ReviewStateRecorder()
+        view.delegate = recorder
+        view.setPathReport(FlowPathDeltaReport(report: report))
+        view.setCollapsesUnchanged(true)
+        let folded = Set(view.renderedGraphNodeStableIDs)
+        XCTAssertFalse(view.overlays.regionCollapse.summaries.isEmpty, "Collapse Unchanged folds a region")
+        let paths = try displayedPaths(of: view, in: report)
+        var unfolded = false
+
+        for index in paths.indices {
+            recorder.events = []
+            choosePath(at: index + 2, in: view)
+            let nodes = try XCTUnwrap(view.highlightedPathNodeIDs()).map(\.rawValue)
+            unfolded = unfolded || !Set(nodes).isSubset(of: folded)
+            for node in nodes {
+                XCTAssertTrue(view.graphView.containsNode(withStableID: node), "Path \(index) hides \(node)")
+                XCTAssertFalse(view.isCollapsedSummary(node))
+            }
+            XCTAssertEqual(view.emphasizedGraphNodeStableIDs, Set(nodes), "Path \(index)")
+            let edges = try XCTUnwrap(view.highlightedPathEdgeIDs()).map(\.rawValue)
+            XCTAssertFalse(edges.isEmpty, "Path \(index)")
+            XCTAssertEqual(view.graphView.emphasizedEdgeStableIDs, Set(edges), "Path \(index)")
+            XCTAssertEqual(recorder.events, [.state(view.state, .user)], "Path \(index)")
+        }
+        XCTAssertTrue(unfolded, "A path runs through a region Collapse Unchanged folds")
+
+        choosePath(at: 0, in: view)
+        XCTAssertEqual(Set(view.renderedGraphNodeStableIDs), folded, "Without a path the region folds again")
+        XCTAssertNil(view.emphasizedGraphNodeStableIDs)
+    }
+
     func testOnlyDeltaDrawsThePath() throws {
         let (view, report) = try makeReview()
         view.setPathReport(FlowPathDeltaReport(report: report))
@@ -306,6 +340,39 @@ final class ReviewPathOverlayTests: XCTestCase {
         let view = FlowDeltaReviewView(frame: CGRect(x: 0, y: 0, width: 1280, height: 820))
         let report = try makeShippingReport()
         view.display(report)
+        return (view, report)
+    }
+
+    /// A review of `checkout`, whose unchanged loop Collapse Unchanged folds while the call after it changed.
+    private func makeCheckoutReview() throws -> (FlowDeltaReviewView, RevisionFlowDeltaReport) {
+        let old = """
+        func checkout(_ items: [Item]) -> Int {
+            var total = 0
+            for item in items {
+                if item.isTaxable {
+                    total += item.price + item.tax
+                } else {
+                    total += item.price
+                }
+            }
+            log(total)
+            return total
+        }
+        """
+        let new = old.replacingOccurrences(of: "log(total)", with: "audit(total)")
+        let base = RevisionIdentity("base")
+        let target = RevisionIdentity("target")
+        let report = try FlowDeltaAnalyzer().analyze(RevisionComparison(
+            base: base,
+            target: target,
+            files: [FileComparison(
+                old: SourceSnapshot(path: "Checkout.swift", revision: base, language: .swift, text: old),
+                new: SourceSnapshot(path: "Checkout.swift", revision: target, language: .swift, text: new)
+            )]
+        ))
+        let view = FlowDeltaReviewView(frame: CGRect(x: 0, y: 0, width: 1280, height: 820))
+        view.display(report)
+        XCTAssertTrue(view.displayedFunctionName.hasPrefix("checkout"))
         return (view, report)
     }
 
