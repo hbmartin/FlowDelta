@@ -43,7 +43,7 @@ swift build -c release --product flowdelta
 
 ### GitHub Action
 
-The repository is also a composite action, for `pull_request` and `push` workflows. It installs the release binary for the runner (checked against `SHA256SUMS`) or builds the CLI from source, runs `flowdelta analyze` once with an `--emit` for every format you ask for, writes the pull request comment as the job's step summary, posts or updates that comment on the pull request, optionally uploads SARIF to code scanning, and then exits with flowdelta's status, so `fail-on` fails the job only once everything else is done.
+The repository is also a composite action, for `pull_request` and `push` workflows. It checks every input, installs the release binary for the runner (checked against `SHA256SUMS`) or builds the CLI from source, runs `flowdelta analyze` once with an `--emit` for every format you ask for, writes the pull request comment as the job's step summary, posts or updates that comment on the pull request, optionally uploads SARIF to code scanning, and then exits with flowdelta's status, so `fail-on` fails the job only once everything else is done.
 
 ```yaml
 on:
@@ -85,9 +85,9 @@ jobs:
 | `working-directory` | `.` | The checked-out repository to analyze. |
 | `github-token` | `github.token` | The token that downloads the release and posts the comment and SARIF. |
 
-Its outputs are `exit-code`, `output-directory`, `table-file`, `comment-file`, `json-file` and `sarif-file`. Each use of the action writes to a new directory under `RUNNER_TEMP`, so two uses in one job keep their own outputs. `exit-code` is set even when the action fails: flowdelta's status, 64 for an invalid input, or 1 for a checkout it cannot analyze, such as a shallow one (check out with `fetch-depth: 0`).
+Its outputs are `exit-code`, `output-directory`, `table-file`, `comment-file`, `json-file` and `sarif-file`. Each use of the action writes to a new directory under `RUNNER_TEMP`, so two uses in one job keep their own outputs. `exit-code` is set on every path, also when the action fails, and the action ends with it: flowdelta's status (0, 1 for an error, 2 when a `fail-on` condition holds, 64 for a usage error); 64 for an invalid input, which the action refuses before it installs anything; 1 when flowdelta cannot be installed or the checkout cannot be analyzed, such as a shallow one (check out with `fetch-depth: 0`); and 1 when writing the step summary, commenting or uploading SARIF fails after flowdelta exited 0. A comment refused with HTTP 403, as on pull requests from forks, is only a warning.
 
-Inputs reach the action's scripts only through environment variables, revisions that start with `-` are refused, and every format, condition, author and key is checked before anything runs. `pull_request_target` is not supported: it runs with a write token, and analyzing a pull request means checking out its untrusted code. Use `pull_request`, where pull requests from forks get a read-only token and the comment step only warns.
+Inputs reach the action's scripts only through environment variables, revisions that start with `-` are refused, and every input (versions, switches, revisions, formats, conditions, author and key) is checked before anything is installed or run. `pull_request_target` is not supported: it runs with a write token, and analyzing a pull request means checking out its untrusted code. Use `pull_request`, where pull requests from forks get a read-only token and the comment step only warns.
 
 ## Quick start
 
