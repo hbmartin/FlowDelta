@@ -7,20 +7,20 @@ extension CallResolver {
     /// assignment, `for`, `with … as`, `except … as` and `:=` targets. A bare call of one calls the bound value rather
     /// than a function of the same name. Scopes are not told apart, which can only leave a call unresolved. Swift
     /// bindings are `MemberImplicitReads.boundNames`.
+    ///
+    /// The walks keep their own stacks, so that however deeply the body nests they never run out of the thread's.
     static func localBindings(in body: SyntaxNode, language: SourceLanguage) -> Set<String> {
         guard let binders = binderFields[MemberFamily(language)] else { return [] }
         var names: Set<String> = []
-        func visit(_ node: SyntaxNode) {
+        var pending = [body]
+        while let node = pending.popLast() {
             if let fields = binders[node.kind] {
                 for child in node.children where fields.contains(child.fieldName ?? "*") {
                     collectBindings(in: child, into: &names)
                 }
             }
-            for child in node.children {
-                visit(child)
-            }
+            pending.append(contentsOf: node.children)
         }
-        visit(body)
         return names
     }
 
@@ -45,17 +45,17 @@ extension CallResolver {
     /// The names a binding target binds: a name, or the names inside a destructuring pattern, other than its keys,
     /// types and default values.
     private static func collectBindings(in target: SyntaxNode, into names: inout Set<String>) {
-        if target.kind == "identifier" || target.kind == "shorthand_property_identifier_pattern" {
-            names.insert(target.text)
-            return
-        }
-        guard patternKinds.contains(target.kind) else { return }
-        for child in target.children {
-            let field = child.fieldName ?? ""
-            let isTarget = field == "value" ? target.kind == "pair_pattern" : !["key", "right", "type"].contains(field)
-            if isTarget {
-                collectBindings(in: child, into: &names)
+        var pending = [target]
+        while let node = pending.popLast() {
+            if node.kind == "identifier" || node.kind == "shorthand_property_identifier_pattern" {
+                names.insert(node.text)
+                continue
             }
+            guard patternKinds.contains(node.kind) else { continue }
+            pending.append(contentsOf: node.children.filter { child in
+                let field = child.fieldName ?? ""
+                return field == "value" ? node.kind == "pair_pattern" : !["key", "right", "type"].contains(field)
+            })
         }
     }
 

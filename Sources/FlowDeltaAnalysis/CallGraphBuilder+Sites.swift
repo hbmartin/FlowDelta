@@ -35,20 +35,22 @@ extension CallGraphBuilder {
     /// A call names its callee only when its callee expression is a name or a member access. A subscript or index
     /// (Swift reads `groups[key]` as a call with brackets), another call's result, a parenthesized expression, a
     /// closure, `super` or any other expression gives no call site.
+    ///
+    /// The walk keeps its own stack, so that however deeply the body nests it never runs out of the thread's.
     static func callSites(in body: SyntaxNode, language: SourceLanguage) -> [CallSite] {
         var sites: [CallSite] = []
-        func visit(_ node: SyntaxNode, isRoot: Bool) {
-            if !isRoot, nestedCallableKinds.contains(node.kind) {
-                return
+        // The nodes still to visit, the next one last: each node's children go on in reverse, so that they come off
+        // in source order.
+        var pending: [(node: SyntaxNode, isRoot: Bool)] = [(body, true)]
+        while let next = pending.popLast() {
+            if !next.isRoot, nestedCallableKinds.contains(next.node.kind) {
+                continue
             }
-            if let site = callSite(of: node, language: language) {
+            if let site = callSite(of: next.node, language: language) {
                 sites.append(site)
             }
-            for child in node.children {
-                visit(child, isRoot: false)
-            }
+            pending.append(contentsOf: next.node.children.reversed().map { ($0, false) })
         }
-        visit(body, isRoot: true)
         return sites
     }
 
