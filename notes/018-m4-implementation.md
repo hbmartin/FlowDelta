@@ -426,7 +426,7 @@ M4 ships as `0.4.0`. It was built against the design in `notes/017-m4-design.md`
   - the unavailable-subcommand placeholder is gone;
   - conflict previews list their diagnostics.
 
-### M14: graph accessibility and Explain (`e7642cb`–`b564ad9`; merged `5c8c708`)
+### M14: graph accessibility and Explain (`e7642cb`–`b564ad9`; merged `5c8c708`; review `063ff37`)
 
 M14 ran in wave 6 alongside this record. It merged into `claude/m4-next` at `5c8c708`, just before this record's first version did (`38d8199`).
 
@@ -444,7 +444,8 @@ M14 ran in wave 6 alongside this record. It merged into `claude/m4-next` at `5c8
   - The graph is an accessibility group, "Flow graph", whose children read top to bottom by layout rank, then left to right, then in source order.
   - Each maximal region that is drawn and not collapsed is a group element, `FlowDelta.Review.GraphRegion.<regionID>`. It is named by its construct, size and changes, such as "for loop, 6 nodes, 2 changed". A collapsed summary is a leaf inside the region that holds it.
   - Group elements keep their identity across renders and compute their frames live, so they follow scrolling and zooming. Before/After groups each side by its own regions.
-  - Custom rotors Added, Removed, Modified and Affected walk the nodes in reading order in both directions and wrap around. Untested (untested or partly tested) appears while Coverage badges some node. Moving to a result selects it as a click would.
+  - Custom rotors Added, Removed, Modified and Affected walk the nodes in reading order. Untested (untested or partly tested) appears while Coverage badges some node.
+  - After the review fixes (`d545f84`), rotors move in reading order in both directions and stop at the first and last result. Moving to a result changes nothing until VoiceOver focuses it, which selects it as a click would. A search from a region group starts at the group. As first merged, rotors wrapped around and selected each result they moved to.
   - Hidden noise is drawn unchanged, so it is never Modified.
 - **Explain popover (`a09d8f1`).** Explain Change… opens a popover beside a node. It comes from the node menu (control-flow nodes of the function, in Delta and Before/After), from ⌘I on the focused graph's selection, or from each such node's Explain accessibility action. Summaries keep only their Expand action.
   - It shows `FlowExplainer`'s explanation under the review's noise policy, with the coverage and paths the host supplied, laid out as the Core outline the CLI prints.
@@ -462,6 +463,19 @@ M14 ran in wave 6 alongside this record. It merged into `claude/m4-next` at `5c8
   - Every control stays in the loop, and AppKit skips hidden and disabled ones. This closes the follow-up that the graph bar, presentation and slice controls were missing from the Tab loop.
   - New Zoom Out and Zoom In buttons before Fit step the zoom as ⌘− and ⌘+ do. The reference snapshot was re-recorded; the only change is the two zoom buttons.
 - **Popover help and Swift 6.2 (`b564ad9`).** The Explain popover gains accessibility help. Locals that shadowed a member their initializer uses were renamed, because Swift 6.2 rejects them; this is the same toolchain gap as `d4a4db7`.
+- **Review fixes (`063ff37`).**
+  - **Explain (`803099a`).**
+    - Explain uses only the coverage and paths of the shown revisions (`displayedCoverage` and the new `displayedPathReport`, the guards the overlays already use). Before, it took the host's coverage and paths even when they covered another revision range.
+    - In Before/After, each graph matches the IDs it draws: base IDs in the base graph, target IDs in the target graph. The delta ID goes to the explainer, so it explains the node on the side that was asked. A removed node and an added node that share a graph ID are no longer confused.
+  - **Rotors and region groups (`d545f84`).**
+    - Rotor searches have no side effects. VoiceOver runs searches repeatedly, for VO-U and type-ahead, and each selection used to update the source and report state to the host.
+    - AppKit cannot tell listing from moving, so searches return nil at the ends instead of wrapping.
+    - A group asked directly first refreshes through the graph, so it never lists nodes from before a redraw. A group the graph no longer reads lists none.
+    - Region groups now conform to `NSAccessibilityElementProtocol`. Before, the graph's navigation order silently dropped them.
+  - **Tab loop (`0ef308e`).**
+    - The source view leads back to the first header control, so the loop closes.
+    - A window first shown without an initial first responder rebuilt the key view loop over the review's own. The review now names the triage list as the window's `initialFirstResponder` when the host has not named one. The loop tests order the window front and check the loop AppKit keeps.
+  - **Tests.** The fixes add 8 test methods and replace 2, a net 6, all in the UI bundle. The two replaced rotor tests are changed assertions: rotors now stop at the ends rather than wrapping, and focusing a result selects it rather than moving to it.
 - **Tests.** M14 adds 34 test methods:
   - UI 25: `GraphAccessibilityTests`, `GraphRotorTests`, `ReviewExplainTests` and `ReviewTabLoopTests`;
   - Core 6: `ExplainFunctionNodeTests` and `FlowNodeMenuTests`;
@@ -518,7 +532,7 @@ M14 ran in wave 6 alongside this record. It merged into `claude/m4-next` at `5c8
   - Git 46;
   - Layout 31.
 
-  M14 adds 34 test methods (UI 25, Core 6, Export 3), so the source has 1,429 at `38d8199`. That is a source count; this record did not run the suite there.
+  M14 adds 34 test methods (UI 25, Core 6, Export 3), and its review fixes 6 more in UI, so the source has 1,435 at `063ff37` (UI 202). That is a source count; this record did not run the suite there.
 - **Unit tests.** Each unit started from failing tests named in its brief.
 - **Minimality and determinism.** The minimality suite pins the c7a44c1 and 3af3d1d acceptance cases.
 - **Goldens.** The default table, Mermaid and Markdown goldens are unchanged since 0.3. New goldens pin full JSON, summary JSON and SARIF.
