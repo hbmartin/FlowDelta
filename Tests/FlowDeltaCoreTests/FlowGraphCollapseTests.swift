@@ -319,7 +319,7 @@ final class FlowGraphCollapseTests: XCTestCase {
             [.showSource, nil, .copyLabel, .copyLocation],
             "Only Delta draws summaries"
         )
-        XCTAssertEqual(Array(FlowNodeCommand.allCases.suffix(2)), [.expandRegion, .collapseRegion])
+        XCTAssertEqual(Array(FlowNodeCommand.allCases.dropFirst(7).prefix(2)), [.expandRegion, .collapseRegion])
     }
 
     func testCollapsingTwoThousandNodesIsFast() {

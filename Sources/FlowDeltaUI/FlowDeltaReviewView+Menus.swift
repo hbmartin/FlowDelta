@@ -100,6 +100,8 @@ extension FlowDeltaReviewView {
         case .expandRegion, .collapseRegion:
             performRegionCommand(command, on: target.stableID, in: graph)
             return
+        case .explain:
+            return
         }
         reportStateChange(.user)
     }
@@ -125,6 +127,7 @@ extension FlowDeltaReviewView {
         case .copyLocation: "Copy Location"
         case .expandRegion: "Expand Region"
         case .collapseRegion: "Collapse Region"
+        case .explain: "Explain Change…"
         }
     }
 

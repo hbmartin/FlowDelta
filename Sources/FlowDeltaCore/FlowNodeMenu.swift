@@ -12,6 +12,8 @@ public enum FlowNodeCommand: String, CaseIterable, Sendable {
     case expandRegion
     /// Added in 0.4: fold again the expanded region the node sits in.
     case collapseRegion
+    /// Added in 0.4: explain why the node is in the delta, in place.
+    case explain
 }
 
 /// What the context menu of one graph node depends on.
@@ -27,6 +29,8 @@ public struct FlowNodeMenuContext: Hashable, Sendable {
     public var isCollapsedSummary: Bool
     /// The node sits in a region the reviewer expanded, which can collapse again. Added in 0.4.
     public var canCollapseRegion: Bool
+    /// The review can explain the node: a control-flow node of the displayed function delta. Added in 0.4.
+    public var canExplain: Bool
 
     public init(
         presentation: FlowReviewPresentation,
@@ -35,7 +39,8 @@ public struct FlowNodeMenuContext: Hashable, Sendable {
         isSliceActive: Bool,
         hasReviewableFunction: Bool = false,
         isCollapsedSummary: Bool = false,
-        canCollapseRegion: Bool = false
+        canCollapseRegion: Bool = false,
+        canExplain: Bool = false
     ) {
         self.presentation = presentation
         self.isCallNode = isCallNode
@@ -44,6 +49,7 @@ public struct FlowNodeMenuContext: Hashable, Sendable {
         self.hasReviewableFunction = hasReviewableFunction
         self.isCollapsedSummary = isCollapsedSummary
         self.canCollapseRegion = canCollapseRegion
+        self.canExplain = canExplain
     }
 }
 
@@ -61,7 +67,7 @@ public enum FlowNodeMenu {
                 groups.append((context.isCollapsedSummary ? [.expandRegion] : [])
                     + (context.canCollapseRegion ? [.collapseRegion] : []))
             }
-            groups.append(context.hasSourceLocation ? [.showSource] : [])
+            groups.append((context.hasSourceLocation ? [.showSource] : []) + (context.canExplain ? [.explain] : []))
             // Slices follow control and data causality, which only the delta presentation draws.
             if context.presentation == .delta {
                 groups.append([.forwardSlice, .backwardSlice] + (context.isSliceActive ? [.clearSlice] : []))
