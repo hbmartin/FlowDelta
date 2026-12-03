@@ -93,14 +93,8 @@ public struct HeuristicConcernGrouper: Sendable {
         let behavioral = members.indices.filter { members[$0].kind == .behavioral }
 
         // 1. Calls between changed entities.
-        let indexByCallNode = Dictionary(
-            behavioral.map { (CallGraphNode.stableID(for: members[$0].change), $0) },
-            uniquingKeysWith: { first, _ in first }
-        )
-        for edge in report.callGraph?.edges ?? [] {
-            if let caller = indexByCallNode[edge.caller], let callee = indexByCallNode[edge.callee], caller != callee {
-                join(caller, callee, .call)
-            }
+        for (caller, callee) in Self.callLinks(in: report, members: members, behavioral: behavioral) {
+            join(caller, callee, .call)
         }
         // 2. A changed entity's new body naming another changed entity.
         for first in behavioral {
