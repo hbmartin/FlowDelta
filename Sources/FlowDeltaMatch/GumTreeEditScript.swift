@@ -5,8 +5,8 @@ extension GumTreeMatching {
     /// The mappings and the edit operations they imply.
     ///
     /// - `delete`: an unmapped old node; `insert`: an unmapped new node.
-    /// - `update`: two mapped leaves whose trimmed text differs, or two mapped inner nodes whose uncovered text
-    ///   (`SyntaxNode.uncoveredTextLabel`) differs.
+    /// - `update`: two mapped nodes whose own text differs: a leaf's trimmed text, an inner node's uncovered text
+    ///   (`SyntaxNode.uncoveredText`); see `isUpdated`.
     /// - `move`: a mapped node whose parent maps elsewhere, or whose parent maps to its new parent but
     ///   which falls outside the longest run of siblings that kept their relative order.
     ///
@@ -116,21 +116,14 @@ extension GumTreeMatching {
         return inRun
     }
 
-    private static func trimmed(_ text: String) -> String {
-        text.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    /// Whether two mapped nodes changed their own text: two leaves their trimmed text, two inner nodes the text
-    /// none of their children covers.
+    /// Whether two mapped nodes changed their own text. Two inner nodes compare the text none of their children
+    /// covers, gap by gap; a leaf compares its trimmed text with the other node's own text, so a leaf that became an
+    /// inner node, as `"Hello"` became `"Bye\n"`, is updated when the text around the new children changed.
     private func isUpdated(old oldNode: Int, new newNode: Int) -> Bool {
-        switch (old.isLeaf(oldNode), new.isLeaf(newNode)) {
-        case (true, true):
-            Self.trimmed(old.texts[oldNode]) != Self.trimmed(new.texts[newNode])
-        case (false, false):
-            old.uncoveredTexts[oldNode] != new.uncoveredTexts[newNode]
-        default:
-            false
+        if !old.isLeaf(oldNode), !new.isLeaf(newNode) {
+            return old.uncoveredTexts[oldNode] != new.uncoveredTexts[newNode]
         }
+        return old.ownTexts[oldNode] != new.ownTexts[newNode]
     }
 
     private static func operationOrder(_ lhs: EditOperation, _ rhs: EditOperation) -> Bool {

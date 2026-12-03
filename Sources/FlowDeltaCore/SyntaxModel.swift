@@ -63,13 +63,14 @@ public struct SyntaxNode: Codable, Hashable, Sendable, Identifiable {
         return StableDigest.hex(body)
     }
 
-    /// The text a leaf contributes to its digest: named leaves such as string contents keep their whitespace,
-    /// anonymous tokens are trimmed and comments contribute nothing.
+    /// The text a leaf contributes to its digest: named leaves such as string contents keep their whitespace, with
+    /// each `\r\n` read as `\n` as the languages read their literals; anonymous tokens are trimmed and comments
+    /// contribute nothing.
     public var structuralLeafText: String {
         if kind == "comment" {
             ""
         } else if isNamed {
-            text
+            Self.unifyingLineBreaks(text)
         } else {
             text.trimmingCharacters(in: .whitespacesAndNewlines)
         }

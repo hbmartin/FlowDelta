@@ -64,6 +64,35 @@ final class StructuralDigestTests: XCTestCase {
         XCTAssertNotEqual(clause("throws").structuralDigest, clause("rethrows").structuralDigest)
         XCTAssertEqual(clause(" a  b ").uncoveredTextLabel, "{0:3:a b}")
         XCTAssertNil(clause(" \\\n ").uncoveredTextLabel)
+        // A hidden `;` ends a Swift statement; like a line break, it only separates.
+        XCTAssertNil(clause(" ; ").uncoveredTextLabel)
+        XCTAssertEqual(clause("a;b").uncoveredTextLabel, "{0:3:a b}")
+    }
+
+    func testLiteralLineBreaksReadAsLF() {
+        XCTAssertEqual(stringContent("a\r\nb").structuralDigest, stringContent("a\nb").structuralDigest)
+        XCTAssertNotEqual(stringContent("a\r\nb").structuralDigest, stringContent("ab").structuralDigest)
+        XCTAssertEqual(
+            node("string_fragment", 0, "a\r\nb").structuralDigest,
+            node("string_fragment", 0, "a\nb").structuralDigest
+        )
+        XCTAssertEqual(node("string_fragment", 0, "a\r\nb").structuralLeafText, "a\nb")
+    }
+
+    /// Python's `f"{v = }"` prints `v = ` before the value, so the text up to the `=` and after it counts.
+    func testASelfDocumentingInterpolationKeepsItsSpelling() {
+        func interpolation(_ expression: String, _ equals: String) -> SyntaxNode {
+            let open = node("{", 0, "{", isNamed: false)
+            let name = node("identifier", 1 + expression.prefix { $0 == " " }.utf16.count, "v")
+            let sign = node("=", 1 + expression.utf16.count, "=", isNamed: false)
+            let closeStart = 1 + expression.utf16.count + equals.utf16.count
+            let close = node("}", closeStart, "}", isNamed: false)
+            return node("interpolation", 0, "{\(expression)\(equals)}", children: [open, name, sign, close])
+        }
+        XCTAssertEqual(interpolation("v", "=").uncoveredTextLabel, "{=:2:v=}")
+        XCTAssertEqual(interpolation("v ", "= ").uncoveredTextLabel, "{=:4:v = }")
+        XCTAssertNotEqual(interpolation("v", "=").structuralDigest, interpolation("v ", "=").structuralDigest)
+        XCTAssertNotEqual(interpolation("v", "=").structuralDigest, interpolation("v", "= ").structuralDigest)
     }
 
     /// Hand-built trees often leave every range empty; then no text is uncovered.
