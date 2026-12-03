@@ -246,6 +246,36 @@ final class FlowGraphCollapseTests: XCTestCase {
         )
     }
 
+    func testRegionCommandsLeadTheMenuOnDelta() {
+        func context(_ presentation: FlowReviewPresentation, summary: Bool, expanded: Bool) -> FlowNodeMenuContext {
+            FlowNodeMenuContext(
+                presentation: presentation,
+                isCallNode: false,
+                hasSourceLocation: true,
+                isSliceActive: false,
+                isCollapsedSummary: summary,
+                canCollapseRegion: expanded
+            )
+        }
+        let rest: [FlowNodeCommand?] = [.showSource, nil, .forwardSlice, .backwardSlice, nil, .copyLabel, .copyLocation]
+
+        XCTAssertEqual(
+            FlowNodeMenu.commands(for: context(.delta, summary: true, expanded: false)),
+            [.expandRegion, nil] + rest
+        )
+        XCTAssertEqual(
+            FlowNodeMenu.commands(for: context(.delta, summary: false, expanded: true)),
+            [.collapseRegion, nil] + rest
+        )
+        XCTAssertEqual(FlowNodeMenu.commands(for: context(.delta, summary: false, expanded: false)), rest)
+        XCTAssertEqual(
+            FlowNodeMenu.commands(for: context(.beforeAfter, summary: true, expanded: true)),
+            [.showSource, nil, .copyLabel, .copyLocation],
+            "Only Delta draws summaries"
+        )
+        XCTAssertEqual(Array(FlowNodeCommand.allCases.suffix(2)), [.expandRegion, .collapseRegion])
+    }
+
     func testCollapsingTwoThousandNodesIsFast() {
         let function = CollapseFixture.manyLoops(count: 250)
         XCTAssertGreaterThanOrEqual(function.nodes.count, 2000)
