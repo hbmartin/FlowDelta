@@ -33,6 +33,7 @@ My own runs at `6318736`:
 - **Instrumented suite.** `swift test --enable-code-coverage` passed every bundle, **1,395 XCTest cases with 0 failures**: Analysis 453, Core 357, Export 201, UI 171, CLI 136, Git 46 and Layout 31.
   - The count is one more than the gate's 1,394. `6318736` adds `testADecodedGraphThatRepeatsANodeIDBuildsOneDeltaPerID`, so the gate's count probably came from just before it.
   - The command still exited 1, from its coverage export; see [Coverage dogfood](#coverage-dogfood).
+- **Action scripts.** `/bin/bash action/test.sh .build/release/flowdelta` passed all 105 checks in 2.9 s, at load average 4.3. It runs under macOS's bash 3.2, the bash the Action may get, and uses a fake `gh`, so it never touches the network. It does not replace `action-test.yml`.
 - **Minimality suite.** All 30 cases in `Tests/FlowDeltaAnalysisTests/Fixtures/Minimality/` have `pending: []`.
 - **Goldens.** `git diff 4c18584 6318736 -- Tests/FlowDeltaExportTests/Fixtures/` only adds `default-json.txt`, `default-json-summary.txt` and `default-sarif.txt`. The default table, Mermaid and Markdown goldens are byte-identical to `0.3.6`.
 
@@ -218,7 +219,7 @@ Nothing was fixed here; D6 does not edit `Sources/` or `Tests/`.
    - **Effect.** It errs toward keeping more CodeQL alerts.
    - **README.** It now says this.
    - **Possible fix.** Intersect those lines with the file's diff hunks when the report has them.
-4. **Explain and report JSON use 0-based lines.** Text and Markdown, SARIF, ranges and `--at` use 1-based lines. `FlowExplanation.newLine` and `SourceRange` document this, but the README did not; it now says so.
+4. **Explain and report JSON use 0-based lines.** The feature commands' text and Markdown, SARIF, ranges and `--at` use 1-based lines. `FlowExplanation.oldLine` and `newLine` document this, but `SourceLocation.line` does not, and neither did the README; the README now does.
 5. **`swift test --enable-code-coverage` fails at its export step on this machine**, as described in [Coverage dogfood](#coverage-dogfood). Use the lcov export above, or the `xcodebuild` result bundle that `check_coverage.py` reads.
 
 ## README corrections
