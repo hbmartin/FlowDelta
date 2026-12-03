@@ -173,6 +173,7 @@ extension FlowDeltaReviewView {
             animated: animated
         )
         decorateCollapsedSummaries()
+        groupDeltaRegions(of: function, projection: projection)
         currentProjection = projection
         currentLayout = layout
         Self.logger.debug(
@@ -191,11 +192,13 @@ extension FlowDeltaReviewView {
         })
         if let old = function.oldGraph {
             display(old, in: graphView, decorations: oldDecorations)
+            groupRegions(of: old, in: graphView, states: oldDecorations.compactMapValues(\.state))
         } else {
             displayPlaceholder("Added function", in: graphView)
         }
         if let new = function.newGraph {
             display(new, in: comparisonGraphView, decorations: newDecorations)
+            groupRegions(of: new, in: comparisonGraphView, states: newDecorations.compactMapValues(\.state))
         } else {
             displayPlaceholder("Removed function", in: comparisonGraphView)
         }
