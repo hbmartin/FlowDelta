@@ -43,6 +43,11 @@ func runWithoutGit(_ arguments: [String], in directory: URL) -> CommandResult {
     return CommandResult(status: status, output: harness.standardOutput.text, error: harness.standardError.text)
 }
 
+/// A Swift file with more syntax nodes than the analysis parses, so analyzing it records an error.
+let unanalyzableSwiftFile = "func big() -> Int {\n    var total = 0\n"
+    + String(repeating: "    total += 1\n", count: 20000)
+    + "    return total\n}\n"
+
 /// Decodes `text` as JSON of `type`.
 func decode<Document: Decodable>(_: Document.Type, from text: String) throws -> Document {
     try JSONDecoder().decode(Document.self, from: Data(text.utf8))

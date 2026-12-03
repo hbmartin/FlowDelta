@@ -193,7 +193,10 @@ public struct FlowInterdiff: Codable, Hashable, Sendable {
     public let rows: [FlowInterdiffRow]
     /// The number of functions both iterations change the same way, listed in `rows` or not.
     public let unchangedCount: Int
-    /// Limits that were hit and comparisons that fell back to whole bodies, sorted by path and message.
+    /// Limits that were hit, comparisons that fell back to whole bodies, and the errors either iteration's analysis
+    /// reported, each message starting with the iteration, sorted by path and message. Code an analysis failed on
+    /// looks unchanged or removed, so rows there are missing or wrong. Only those analysis errors have severity
+    /// `.error`.
     public let diagnostics: [AnalysisDiagnostic]
 
     public init(

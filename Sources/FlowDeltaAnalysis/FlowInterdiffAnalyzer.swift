@@ -101,6 +101,8 @@ public struct FlowInterdiffAnalyzer: Sendable {
             rows: options.includeUnchanged ? rows : rows.filter { $0.marker != .same },
             unchangedCount: unchangedCount,
             diagnostics: compared.flatMap(\.diagnostics)
+                + previous.analysisErrors(labeled: "Previous iteration")
+                + current.analysisErrors(labeled: "New iteration")
         )
     }
 

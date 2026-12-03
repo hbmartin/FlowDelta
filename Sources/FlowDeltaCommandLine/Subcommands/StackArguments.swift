@@ -60,18 +60,23 @@ struct StackMergeArgument: ExpressibleByArgument, Hashable {
     }
 }
 
-/// One `stack --move` value: a changed entity, by qualified name or ID, then `:` and the slice to move it to. The
-/// last `:` separates them, so a name may hold colons, as Swift's argument labels do.
+/// One `stack --move` value: a changed entity, by qualified name or ID, then `:` and the slice to move it to, by
+/// number or concern ID. A name or ID may hold colons, as Swift's argument labels and every ID do, so the slice is
+/// either a concern ID at the end (`<namespace>:<digest>:<digest>`, its namespace ending in `concern`) or else the
+/// digits after the last `:`.
 struct StackMoveArgument: ExpressibleByArgument, Hashable {
     let member: String
     let slice: StackSliceReference
 
     init?(argument: String) {
-        guard let separator = argument.lastIndex(of: ":"),
-              let slice = StackSliceReference(argument[argument.index(after: separator)...])
+        let parts = argument.split(separator: ":", omittingEmptySubsequences: false)
+        let sliceParts = parts.count >= 4 && parts[parts.count - 3].hasSuffix("concern") ? 3 : 1
+        let member = parts.dropLast(sliceParts).joined(separator: ":")
+        let text = parts.suffix(sliceParts).joined(separator: ":")
+        guard parts.count > sliceParts, !member.isEmpty, !text.isEmpty,
+              sliceParts == 3 || text.allSatisfy(\.isASCIIDigit),
+              let slice = StackSliceReference(Substring(text))
         else { return nil }
-        let member = String(argument[..<separator])
-        guard !member.isEmpty else { return nil }
         self.member = member
         self.slice = slice
     }
@@ -146,7 +151,8 @@ enum StackScriptArgument: String, CaseIterable, ExpressibleByArgument {
     }
 }
 
-private extension Character {
+extension Character {
+    /// Whether this is one of the digits 0 to 9, as slice numbers and line numbers are written.
     var isASCIIDigit: Bool {
         isASCII && isNumber
     }

@@ -7,8 +7,8 @@ import Foundation
 /// | --- | --- |
 /// | 0 | Success, help, the version, or a reader that closed standard output early |
 /// | 1 | An error while loading, analyzing or writing |
-/// | 2 | Reserved for a `--fail-on` gate |
-/// | 64 | A usage error, including a subcommand that is not yet available |
+/// | 2 | A `--fail-on` gate that tripped, or `conflicts --exit-code` with findings |
+/// | 64 | A usage error |
 package struct CommandRunner: Sendable {
     package let context: CommandContext
 
@@ -25,7 +25,7 @@ package struct CommandRunner: Sendable {
         do {
             command = try FlowDeltaCommand.parseAsRoot(arguments)
         } catch {
-            return finishParsing(arguments, with: error)
+            return finish(with: error)
         }
         do {
             if let command = command as? any ContextualCommand {
@@ -40,20 +40,6 @@ package struct CommandRunner: Sendable {
         } catch {
             return finish(with: error)
         }
-    }
-
-    /// Reports arguments that do not parse. When they start with an unavailable subcommand's name, the message says
-    /// how to analyze a revision of that name, as `flowdelta <name> …` did before the subcommand existed.
-    private func finishParsing(_ arguments: [String], with error: any Error) -> Int32 {
-        let status = FlowDeltaCommand.exitCode(for: error).rawValue
-        guard status != EXIT_SUCCESS,
-              let name = arguments.first,
-              FlowDeltaCommand.configuration.subcommands.contains(where: {
-                  ($0 as? any UnavailableCommand.Type)?.configuration.commandName == name
-              })
-        else { return finish(with: error) }
-        write(unavailableCommandMessage(name), to: context.standardError)
-        return ExitCode.validationFailure.rawValue
     }
 
     /// Reports a usage error a command found while running, such as two outputs naming one file.

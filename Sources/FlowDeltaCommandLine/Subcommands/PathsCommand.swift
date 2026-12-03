@@ -47,7 +47,9 @@ struct PathsCommand: ContextualCommand {
     func run(context: CommandContext) throws {
         let writer = try output.writer(context: context)
         let report = try source.load(context: context, writesToFile: output.output != nil)
-        let only = try function.map { try FeatureLookup.functionID(named: $0, in: report, noise: noise.noise) }
+        let only = try report.lookUp(context: context) {
+            try function.map { try FeatureLookup.functionID(named: $0, in: report, noise: noise.noise) }
+        }
         let delta = Self.paths(of: report, noise: noise.noise, only: only, limit: limit)
         let text = switch output.resolvedFormat {
         case .text: PathDeltaRenderer().text(delta)

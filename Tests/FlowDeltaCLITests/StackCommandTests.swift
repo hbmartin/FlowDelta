@@ -46,7 +46,15 @@ final class StackCommandTests: XCTestCase {
         try moved.move(member: second.id, to: unedited.slices[1].concernIDs[0])
         let expectedMove = FlowStackPlanner.plan(moved.report, alignment: .mixed)
         XCTAssertTrue(expectedMove.isFileAligned)
-        for value in ["second:2", "second():2", "\(second.id.rawValue):2"] {
+        let target = unedited.slices[1].concernIDs[0].rawValue
+        XCTAssertTrue(target.hasPrefix("concern:"), target)
+        for value in [
+            "second:2",
+            "second():2",
+            "\(second.id.rawValue):2",
+            "second:\(target)",
+            "\(second.id.rawValue):\(target)"
+        ] {
             let result = fixture.run(["stack", "--move", value, "--format", "json", "HEAD~1"])
             XCTAssertEqual(result.status, 0, result.error)
             XCTAssertEqual(try decode(FlowStackPlan.self, from: result.output), expectedMove, value)
@@ -119,6 +127,21 @@ final class StackCommandTests: XCTestCase {
         XCTAssertEqual(try fixture.git("diff", "--stat", head, "stack/2-double-and-2-related-changes"), "")
     }
 
+    func testANameThatMatchesNothingAfterAFailedAnalysisReportsTheFailureFirst() throws {
+        let fixture = try sharedFileFixture()
+        try fixture.write(unanalyzableSwiftFile, to: "Big.swift")
+        try fixture.commit("big")
+
+        let result = fixture.run(["stack", "--move", "big:1", "HEAD~2"])
+        XCTAssertEqual(result.status, 1)
+        XCTAssertEqual(result.error, """
+        Analysis failed in Big.swift: Could not analyze Big.swift: nodeLimitExceeded(limit: 100000).
+        Error: No changed entity is named big.
+
+        """)
+        XCTAssertEqual(result.output, "")
+    }
+
     func testWorkingStateTargetsAndBadPrefixesCannotBeScripted() throws {
         let fixture = try sharedFileFixture()
         let worktree = fixture.run(["stack", "--merge", "1,2", "--script", "git", "--worktree", "HEAD~1"])
@@ -163,6 +186,10 @@ final class StackCommandTests: XCTestCase {
             ["stack", "--move", "second", "HEAD~1"],
             ["stack", "--move", ":1", "HEAD~1"],
             ["stack", "--move", "second:", "HEAD~1"],
+            ["stack", "--move", "second:two", "HEAD~1"],
+            ["stack", "--move", "second:concern:", "HEAD~1"],
+            ["stack", "--script", "git", "--branch-prefix", "a..b", "HEAD~1"],
+            ["stack", "--script", "git", "--branch-prefix", "", "HEAD~1"],
             ["stack", "--alignment", "lines", "HEAD~1"],
             ["stack", "--report", "report.json", "HEAD~1"]
         ] {

@@ -14,7 +14,8 @@ struct InterdiffCommand: ContextualCommand {
         as reports saved with flowdelta --format json (--from-report and --to-report). Rows follow range-diff: \
         = both iterations change the function alike, ! differently, < only the previous one, > only the new one. \
         Saved reports are compared without Git, so a function a rebase renamed or moved is followed only within \
-        files whose base both reports have. Exit status: 0 on success, 1 on an error, and 64 on a usage error.
+        files whose base both reports have. Exit status: 0 on success, 1 on an error (including an analysis that \
+        failed, after the output is written), and 64 on a usage error.
         """
     )
 
@@ -80,7 +81,11 @@ struct InterdiffCommand: ContextualCommand {
         case .markdown: InterdiffRenderer().markdown(interdiff)
         case .json: try InterdiffRenderer().json(interdiff)
         }
-        try writer.finish(text)
+        let closed = try writer.write(text)
+        try AnalysisFailure.exit(interdiff.diagnostics.analysisFailure, context: context)
+        if closed {
+            throw OutputWriterError.brokenPipe
+        }
     }
 
     /// Compares the saved reports, or else analyzes both ranges and compares them.

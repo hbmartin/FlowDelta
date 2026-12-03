@@ -60,6 +60,21 @@ final class PathsCommandTests: XCTestCase {
         """)
     }
 
+    func testALookupMissAfterAFailedAnalysisReportsTheFailureFirst() throws {
+        let fixture = try gradesFixture()
+        try fixture.write(unanalyzableSwiftFile, to: "Big.swift")
+        try fixture.commit("big")
+
+        let missing = fixture.run(["paths", "--function", "big", "HEAD~2"])
+        XCTAssertEqual(missing.status, 1)
+        XCTAssertEqual(missing.error, """
+        Analysis failed in Big.swift: Could not analyze Big.swift: nodeLimitExceeded(limit: 100000).
+        Error: Nothing in the delta matches `big`.
+
+        """)
+        XCTAssertEqual(missing.output, "")
+    }
+
     func testReportReadsASavedAnalysisWithoutGit() throws {
         let fixture = try gradesFixture()
         let saved = try fixture.saveReport(["HEAD~1"], as: "report.json")
