@@ -12,29 +12,38 @@ struct CallLabels: Hashable, Sendable {
     /// also takes the unlabeled arguments after it. Each trailing closure then fills a later parameter: the first
     /// one whatever that parameter's label, and each later one by its label. Every parameter left over has a default
     /// value or is variadic.
+    ///
+    /// It walks the parameters once, keeping how many arguments, parenthesized ones first and then trailing
+    /// closures, the parameters so far can take, so it takes time proportional to the parameters times the
+    /// arguments.
     func accepts(_ parameters: [CallParameter]) -> Bool {
-        fills(parameters[...], from: 0)
-    }
-
-    private var count: Int {
-        arguments.count + trailingClosures.count
-    }
-
-    /// Whether the arguments from `argument` on, parenthesized ones first and then trailing closures, fill the
-    /// parameters.
-    private func fills(_ parameters: ArraySlice<CallParameter>, from argument: Int) -> Bool {
-        guard argument < count else { return parameters.allSatisfy(\.isOptional) }
-        guard let parameter = parameters.first else { return false }
-        let rest = parameters.dropFirst()
-        if parameter.isOptional, fills(rest, from: argument) {
-            return true
+        let count = arguments.count + trailingClosures.count
+        // Whether the parameters so far can take exactly the first `n` arguments, by `n`.
+        var takes = [Bool](repeating: false, count: count + 1)
+        takes[0] = true
+        for parameter in parameters {
+            var next = [Bool](repeating: false, count: count + 1)
+            for argument in takes.indices where takes[argument] {
+                if parameter.isOptional {
+                    next[argument] = true
+                }
+                if argument < count, fits(argument, parameter) {
+                    next[end(of: argument, filling: parameter)] = true
+                }
+            }
+            takes = next
         }
-        guard fits(argument, parameter) else { return false }
+        return takes[count]
+    }
+
+    /// Where the arguments that a parameter takes from `argument` on end: after that argument, and for a variadic
+    /// parameter after the unlabeled parenthesized arguments that follow it.
+    private func end(of argument: Int, filling parameter: CallParameter) -> Int {
         var next = argument + 1
         while parameter.isVariadic, next < arguments.count, arguments[next] == "_" {
             next += 1
         }
-        return fills(rest, from: next)
+        return next
     }
 
     private func fits(_ argument: Int, _ parameter: CallParameter) -> Bool {
@@ -148,9 +157,13 @@ extension CallGraphBuilder {
         var parameters: [Substring] = []
         var depth = 0
         var start = clause.startIndex
+        var previous: Character = " "
         for index in clause.indices {
+            defer { previous = clause[index] }
             switch clause[index] {
             case "(", "[", "<", "{": depth += 1
+            // The `>` of a function type's `->` closes nothing.
+            case ">" where previous == "-": break
             case ")", "]", ">", "}": depth = max(depth - 1, 0)
             case "," where depth == 0:
                 parameters.append(clause[start ..< index])
@@ -171,7 +184,8 @@ extension CallGraphBuilder {
     }
 
     /// Whether each parameter in a Swift declaration header's parameter clause has a default value (`= …`), or nil
-    /// when the header has no clause.
+    /// when the header has no clause. Brackets nest, and so do a type's generic `<…>`, but not the `<` and `>` of a
+    /// default value such as `1 < 2`. A literal is one token, whatever commas it holds.
     static func defaultedParameters(inHeader tokens: [String]) -> [Bool]? {
         guard let open = parameterClauseStart(in: tokens) else { return nil }
         var defaults: [Bool] = []
@@ -180,12 +194,16 @@ extension CallGraphBuilder {
         var isEmpty = true
         for token in tokens[(open + 1)...] {
             switch token {
-            case "(", "[", "<", "{":
+            case "(", "[", "{":
+                depth += 1
+            case "<" where !isDefaulted:
                 depth += 1
             case ")" where depth == 0:
                 return isEmpty ? defaults : defaults + [isDefaulted]
-            case ")", "]", ">", "}":
-                depth -= 1
+            case ")", "]", "}":
+                depth = max(depth - 1, 0)
+            case ">" where !isDefaulted:
+                depth = max(depth - 1, 0)
             case "," where depth == 0:
                 defaults.append(isDefaulted)
                 isDefaulted = false

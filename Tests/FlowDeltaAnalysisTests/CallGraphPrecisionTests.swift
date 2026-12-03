@@ -60,12 +60,15 @@ final class CallGraphPrecisionTests: XCTestCase {
                 func observesWithoutAName() { observe { _ in } }
                 func describe(of value: Int) -> String { "" }
                 func refersByLabel() { _ = [1].map(describe(of:)) }
+                func compare(_ strict: Bool = 1 < 2, by key: Int = 0) {}
+                func comparesByDefault() { compare() }
             }
             """)
         ])
 
         let edges = callEdges(in: report.callGraph).filter { $0.hasPrefix("Planner.") }
         XCTAssertEqual(edges, [
+            "Planner.comparesByDefault -> Planner.compare receiver added",
             "Planner.gathersNone -> Planner.gather receiver added",
             "Planner.gathersSeveral -> Planner.gather receiver added",
             "Planner.missesAnArgument -> ?schedule - added",
@@ -98,6 +101,35 @@ final class CallGraphPrecisionTests: XCTestCase {
         let labels = CallLabels(arguments: ["_", "_", "_"], trailingClosures: [nil])
         XCTAssertTrue(labels.accepts(parameters ?? []))
         XCTAssertFalse(CallLabels(arguments: ["b"], trailingClosures: [nil]).accepts(parameters ?? []))
+    }
+
+    func testDefaultValuesMayCompareAndParameterTypesMayTakeFunctions() {
+        func defaults(_ header: String) -> [Bool]? {
+            CallGraphBuilder.defaultedParameters(inHeader: header.split(separator: " ").map(String.init))
+        }
+
+        XCTAssertEqual(defaults("func ( _ strict : Bool = 1 < 2 , by key : Int ) -> Bool"), [true, false])
+        XCTAssertEqual(defaults("func ( _ strict : Bool = 2 > 1 , by key : Int = 0 )"), [true, true])
+        XCTAssertEqual(defaults("func ( map : Dictionary < Int , Int > = [ : ] , other : Int )"), [true, false])
+        XCTAssertEqual(
+            CallGraphBuilder.parameterClause(ofQualifiedName: "f(g: Foo<(A) -> B, C>,h: Int)"),
+            ["g: Foo<(A) -> B, C>", "h: Int"]
+        )
+    }
+
+    func testLabelMatchingStaysFastWithManyDefaultedParameters() {
+        // Forty defaulted unlabeled parameters before `z:`: trying every way to skip them would never finish.
+        let parameters = Array(repeating: CallParameter(label: "_", isDefaulted: true), count: 40)
+            + [CallParameter(label: "z")]
+        let unlabeled = Array(repeating: "_", count: 20)
+        let matched = expectation(description: "the labels are matched")
+        DispatchQueue.global().async {
+            XCTAssertFalse(CallLabels(arguments: unlabeled + ["q"]).accepts(parameters))
+            XCTAssertTrue(CallLabels(arguments: unlabeled + ["z"]).accepts(parameters))
+            XCTAssertTrue(CallLabels(arguments: ["z"]).accepts(parameters))
+            matched.fulfill()
+        }
+        wait(for: [matched], timeout: 10)
     }
 
     func testGoArgumentCountsMustFit() throws {
