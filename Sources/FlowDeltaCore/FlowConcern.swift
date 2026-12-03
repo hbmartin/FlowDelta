@@ -12,7 +12,8 @@ public enum FlowConcernKind: String, Codable, CaseIterable, Sendable {
 public enum FlowConcernLinkReason: String, Codable, CaseIterable, Sendable {
     /// One calls the other.
     case call
-    /// One's new body names the other.
+    /// One's new body names the other, or starts or stops using a member, such as a property, method or case, that
+    /// the other adds, changes or removes.
     case reference
     /// Neither had another link, and both are in the same file and type.
     case sameType

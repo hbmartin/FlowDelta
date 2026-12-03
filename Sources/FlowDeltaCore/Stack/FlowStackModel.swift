@@ -24,8 +24,9 @@ public enum FlowStackDependencyReason: String, Codable, CaseIterable, Sendable {
     case removedCall
     /// The dependent's new body names the prerequisite.
     case reference
-    /// The dependent's new body uses a member, such as a property, method or case, that the prerequisite adds or
-    /// changes.
+    /// One adds, changes or removes a member, such as a property, method or case, that the other's body starts or
+    /// stops using. The one that adds or changes it is the prerequisite; when it removes the member, the one that
+    /// stops using it is.
     case member
 }
 
