@@ -94,7 +94,7 @@ struct StackMoveArgument: ExpressibleByArgument, Hashable {
                 message: matches.isEmpty
                     ? "No changed entity is named \(member)."
                     : "\(member) names \(matches.count) changed entities:",
-                candidates: matches.map { "\($0.qualifiedName) in \($0.path):\($0.line + 1) (\($0.id.rawValue))" }
+                details: matches.map { "\($0.qualifiedName) in \($0.path):\($0.line + 1) (\($0.id.rawValue))" }
             )
         }
         return matches[0].id

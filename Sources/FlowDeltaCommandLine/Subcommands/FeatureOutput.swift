@@ -73,22 +73,22 @@ struct FeatureNoiseOptions: ParsableArguments {
     var noise: FlowNoisePolicy = .showAll
 }
 
-/// The error a lookup on the analyzed data fails with, such as a name that matches no function or several: its
-/// message and the candidates to choose from, one per line. It exits with status 1, as other errors do, since the
-/// command line was well formed.
+/// The error a lookup in the analyzed data fails with, such as a name that matches no function or several: its
+/// message, then indented details such as the candidates to choose from, one per line, with control characters
+/// escaped. It exits with status 1, as other errors do, since the command line itself was well formed.
 struct FeatureLookupError: Error, CustomStringConvertible {
     let message: String
-    var candidates: [String] = []
+    var details: [String] = []
 
     var description: String {
-        ([message] + candidates.map { "  " + $0 }).map(TextTable.escapingControlCharacters).joined(separator: "\n")
+        ([message] + details.map { "  " + $0 }).map(TextTable.escapingControlCharacters).joined(separator: "\n")
     }
 }
 
-/// Markdown punctuation escaping, for names and messages a feature subcommand writes outside a code span.
+/// Markdown for feature documents whose renderers write only text.
 enum FeatureMarkdown {
-    /// A fenced code block holding `text`, with a fence longer than any run of backticks in it.
-    static func codeBlock(_ text: String, language: String = "text") -> String {
+    /// A fenced `text` code block holding `text`, with a fence longer than any run of backticks in it.
+    static func codeBlock(_ text: String) -> String {
         var longest = 0
         var run = 0
         for character in text {
@@ -97,6 +97,6 @@ enum FeatureMarkdown {
         }
         let fence = String(repeating: "`", count: max(3, longest + 1))
         let body = text.hasSuffix("\n") ? text : text + "\n"
-        return "\(fence)\(language)\n\(body)\(fence)\n"
+        return "\(fence)text\n\(body)\(fence)\n"
     }
 }

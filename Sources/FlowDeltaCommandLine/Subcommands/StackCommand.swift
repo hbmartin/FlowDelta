@@ -121,7 +121,7 @@ struct StackCommand: ContextualCommand {
         } catch let .notFileAligned(files) {
             throw FeatureLookupError(
                 message: FlowStackScriptError.notFileAligned(sharedFiles: files).description,
-                candidates: [
+                details: [
                     "Run flowdelta stack without --script to see the slices, then join slices with --merge n,m or "
                         + "move an entity with --move name:n."
                 ]

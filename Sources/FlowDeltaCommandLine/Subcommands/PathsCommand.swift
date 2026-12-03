@@ -110,7 +110,7 @@ enum FeatureLookup {
             let noun = candidates.contains { $0.nodeID != nil } ? "nodes" : "functions"
             throw FeatureLookupError(
                 message: "\(query) matches \(candidates.count) \(noun):",
-                candidates: candidates.map { candidate in
+                details: candidates.map { candidate in
                     candidate.nodeID.map { "\(candidate.description) (--node \($0.rawValue))" }
                         ?? candidate.description
                 }
