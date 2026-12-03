@@ -122,6 +122,18 @@ final class ExplainCommandTests: XCTestCase {
         XCTAssertEqual(replay.output, direct.output)
     }
 
+    func testALocationWithAColumnIsAUsageErrorThatSaysSo() throws {
+        let result = try runWithoutGit(["explain", "--at", "./Shop.swift:4:9", "HEAD~1"], in: temporaryDirectory())
+        XCTAssertEqual(result.status, 64)
+        XCTAssertTrue(
+            result.error.hasPrefix(
+                "Error: --at ./Shop.swift:4:9 has a column, which explain does not take. Give path:line, "
+                    + "such as Shop.swift:4.\n"
+            ),
+            result.error
+        )
+    }
+
     func testUsageErrorsExitWith64() throws {
         let directory = try temporaryDirectory()
         for arguments in [
@@ -130,6 +142,7 @@ final class ExplainCommandTests: XCTestCase {
             ["explain", "--at", "Shop.swift", "HEAD~1"],
             ["explain", "--at", "Shop.swift:0", "HEAD~1"],
             ["explain", "--at", ":4", "HEAD~1"],
+            ["explain", "--at", "Shop.swift:4:9", "HEAD~1"],
             ["explain", "--function", "total", "--base", "HEAD~1"],
             ["explain", "--at", "Shop.swift:4", "--base", "--target", "HEAD~1"],
             ["explain", "--function", "total", "--coverage-root", "/build", "HEAD~1"],

@@ -151,7 +151,8 @@ enum StackScriptArgument: String, CaseIterable, ExpressibleByArgument {
     }
 }
 
-private extension Character {
+extension Character {
+    /// Whether this is one of the digits 0 to 9, as slice numbers and line numbers are written.
     var isASCIIDigit: Bool {
         isASCII && isNumber
     }

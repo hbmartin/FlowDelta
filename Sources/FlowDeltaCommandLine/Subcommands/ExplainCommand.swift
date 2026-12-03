@@ -66,6 +66,11 @@ struct ExplainCommand: ContextualCommand {
         if side != nil, at == nil {
             throw ValidationError("--base and --target choose the side of an --at line.")
         }
+        if let at, at.hasColumn {
+            throw ValidationError(
+                "--at \(at.argument) has a column, which explain does not take. Give path:line, such as Shop.swift:4."
+            )
+        }
     }
 
     /// What the options ask to explain.
@@ -115,6 +120,11 @@ struct ExplainCommand: ContextualCommand {
 struct ExplainLocation: ExpressibleByArgument, Hashable {
     let path: String
     let line: Int
+    /// The argument as given.
+    let argument: String
+    /// Whether the path ends in `:` and digits, as `path:line:column` does. `explain` takes no column, so its
+    /// `validate()` rejects this.
+    let hasColumn: Bool
 
     init?(argument: String) {
         guard let separator = argument.lastIndex(of: ":"),
@@ -128,6 +138,11 @@ struct ExplainLocation: ExpressibleByArgument, Hashable {
         guard !path.isEmpty else { return nil }
         self.path = String(path)
         self.line = line
+        self.argument = argument
+        hasColumn = path.lastIndex(of: ":").map { colon in
+            let digits = path[path.index(after: colon)...]
+            return !digits.isEmpty && digits.allSatisfy(\.isASCIIDigit)
+        } ?? false
     }
 }
 
