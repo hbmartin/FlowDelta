@@ -68,6 +68,15 @@ struct OutputOptions: ParsableArguments {
     )
     var width: Int?
 
+    @Option(
+        name: .long,
+        help: """
+        JSON detail: full (every node, edge, graph and source) or summary (changed nodes and edges, counts, \
+        concerns and causality only; far smaller). Applies to every json output.
+        """
+    )
+    var jsonDetail: FlowDeltaJSONDetail = .full
+
     @OptionGroup var formats: FormatOptions
 
     func validate() throws {
@@ -116,9 +125,16 @@ struct OutputOptions: ParsableArguments {
         plannedOutputs.contains { $0.format == format }
     }
 
+    /// Whether every output comes out of a saved summary (`--json-detail summary`) as it would from the full
+    /// report: only table output, under the noise the summary was saved with (`--noise show-all`) and without
+    /// `--walkthrough`. `--fail-on` gates a summary as it gates the full report.
+    var rendersFromSummary: Bool {
+        noise == .showAll && !walkthrough && plannedOutputs.allSatisfy { $0.format == .table }
+    }
+
     /// Renders `report` and `appendices` once per format and options, and pairs each rendering with its
     /// destinations. `terminal` decides the tables' style and width; `paths` gives the range formats the
-    /// repository's root and every changed path.
+    /// repository's root and every changed path. JSON is a summary under `--json-detail summary`.
     func render(
         _ report: RevisionFlowDeltaReport,
         appendices: [any FlowDeltaExportAppendix],
@@ -133,7 +149,9 @@ struct OutputOptions: ParsableArguments {
             if let text = rendered[key] {
                 return RenderedOutput(text: text, destination: planned.destination)
             }
-            let text = try planned.format.render(report, options: options, settings: settings, appendices: appendices)
+            let text = try planned.format == .json && jsonDetail == .summary
+                ? FlowDeltaReportExporter().jsonSummary(report, options: options, appendices: appendices)
+                : planned.format.render(report, options: options, settings: settings, appendices: appendices)
             rendered[key] = text
             return RenderedOutput(text: text, destination: planned.destination)
         }
@@ -159,6 +177,13 @@ struct EmitTarget: ExpressibleByArgument, Hashable {
         guard !path.isEmpty else { return nil }
         self.format = format
         self.path = path
+    }
+}
+
+extension FlowDeltaJSONDetail: ExpressibleByArgument {
+    /// Help shows the spelling `--json-detail` accepts rather than the Swift case name.
+    public var defaultValueDescription: String {
+        rawValue
     }
 }
 

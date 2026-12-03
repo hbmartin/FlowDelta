@@ -1,0 +1,109 @@
+name: Action test
+
+# Runs this repository's FlowDelta action, built from source, the way a pull request workflow would: a table run on
+# the pull request's own change, a SARIF run, and a gate that must trip with exit code 2. It neither comments nor
+# uploads SARIF, so it needs only read access and works on pull requests from forks. action/test.sh covers the
+# comment and install scripts against a fake gh.
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: action-test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  action:
+    name: action (build from source)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          # Both revisions of every run must be in the clone.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Table run on this pull request
+        id: table
+        uses: ./
+        with:
+          build-from-source: "true"
+          comment: "false"
+
+      - name: Check the table run
+        env:
+          EXIT_CODE: ${{ steps.table.outputs.exit-code }}
+          TABLE_FILE: ${{ steps.table.outputs.table-file }}
+          COMMENT_FILE: ${{ steps.table.outputs.comment-file }}
+        run: |
+          test "$EXIT_CODE" = 0
+          test -f "$TABLE_FILE"
+          head -n 1 "$COMMENT_FILE" | grep -qxF '<!-- flowdelta:pr-comment -->'
+
+      - name: Test the action's scripts
+        # The table run put the flowdelta it built on PATH.
+        run: action/test.sh "$(command -v flowdelta)"
+
+      - name: SARIF run
+        id: sarif
+        uses: ./
+        with:
+          build-from-source: "true"
+          base: 3af3d1d~1
+          head: 3af3d1d
+          formats: sarif,json
+          comment: "false"
+          sarif: "false"
+
+      - name: Check the SARIF run
+        env:
+          EXIT_CODE: ${{ steps.sarif.outputs.exit-code }}
+          SARIF_FILE: ${{ steps.sarif.outputs.sarif-file }}
+          JSON_FILE: ${{ steps.sarif.outputs.json-file }}
+        run: |
+          test "$EXIT_CODE" = 0
+          python3 -I - "$SARIF_FILE" "$JSON_FILE" <<'PYTHON'
+          import json
+          import sys
+
+          with open(sys.argv[1], encoding="utf-8") as handle:
+              log = json.load(handle)
+          if log.get("version") != "2.1.0" or len(log.get("runs", [])) != 1:
+              sys.exit("not a SARIF 2.1.0 log with one run")
+          run = log["runs"][0]
+          if run["tool"]["driver"]["name"] != "FlowDelta" or not run.get("results"):
+              sys.exit("the SARIF run is not FlowDelta's or has no results")
+          print(f"SARIF: {len(run['results'])} results")
+
+          with open(sys.argv[2], encoding="utf-8") as handle:
+              report = json.load(handle)
+          if report.get("detail") != "summary" or report.get("schemaVersion") != 1 or not report.get("files"):
+              sys.exit("the JSON is not a schemaVersion 1 summary with files")
+          print(f"JSON summary: {len(report['files'])} files")
+          PYTHON
+
+      - name: Gate run
+        id: gate
+        continue-on-error: true
+        uses: ./
+        with:
+          build-from-source: "true"
+          base: 3af3d1d~1
+          head: 3af3d1d
+          fail-on: any
+          comment: "false"
+
+      - name: Check that the gate tripped with exit code 2
+        env:
+          OUTCOME: ${{ steps.gate.outcome }}
+          EXIT_CODE: ${{ steps.gate.outputs.exit-code }}
+        run: |
+          echo "outcome: $OUTCOME, exit-code output: ${EXIT_CODE:-none}"
+          test "$OUTCOME" = failure
+          test "$(cat "$RUNNER_TEMP/flowdelta/exit-code")" = 2
+          if [ -n "$EXIT_CODE" ]; then
+            test "$EXIT_CODE" = 2
+          fi

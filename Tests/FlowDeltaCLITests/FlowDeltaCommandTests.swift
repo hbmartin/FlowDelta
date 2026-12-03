@@ -130,7 +130,7 @@ final class FlowDeltaCommandTests: XCTestCase {
         )
         XCTAssertEqual(try analyze(["--show-unchanged", "base"]).output.exportOptions, .default)
         XCTAssertThrowsError(try analyze(["--noise", "hide-everything", "base"]))
-        XCTAssertEqual(FlowDeltaCommand.configuration.version, "0.4.0-dev")
+        XCTAssertEqual(FlowDeltaCommand.configuration.version, "0.4.0")
     }
 
     func testHelpShowsTheNoiseDefaultAsTheSpellingTheParserAccepts() throws {

@@ -1,0 +1,156 @@
+name: FlowDelta
+description: Review how a change alters control and data flow, comment on the pull request, and gate on it.
+branding:
+  icon: git-pull-request
+  color: purple
+
+# Every input reaches the scripts through `env`, never through an expression inside `run`.
+inputs:
+  version:
+    description: >-
+      The FlowDelta release to install, such as 0.4.0 or latest. By default, the release this action's tag names,
+      or latest when the action is used at a branch or commit.
+    required: false
+    default: ""
+  build-from-source:
+    description: >-
+      Build flowdelta from this action's source with the runner's Swift (6.2 or later) instead of installing a
+      release binary. Releases cover Linux x86_64 and arm64 and macOS arm64.
+    required: false
+    default: "false"
+  base:
+    description: >-
+      The base revision. By default, the pull request's base, compared from its merge base with the head as GitHub
+      does, or on a push the commit before it.
+    required: false
+    default: ""
+  head:
+    description: The target revision. By default, the pull request's head or the pushed commit; HEAD with a base.
+    required: false
+    default: ""
+  formats:
+    description: >-
+      The formats to write, separated by commas or spaces: table, json, mermaid, markdown, sarif, ranges,
+      codeql-ranges and pr-comment. The table and the pull request comment are always written.
+    required: false
+    default: table
+  json-detail:
+    description: JSON detail, full or summary. Summary leaves out graphs, syntax and sources, so it stays small.
+    required: false
+    default: summary
+  fail-on:
+    description: >-
+      Conditions that fail the action with exit code 2 once everything else is done, separated by commas or spaces:
+      added, removed, modified, affected, behavioral, tangled or any. Empty never fails on what the change does.
+    required: false
+    default: ""
+  comment:
+    description: >-
+      On pull requests, post the FlowDelta comment or update the one already there. Needs `pull-requests: write`;
+      without it, as for pull requests from forks, the action only warns.
+    required: false
+    default: "true"
+  sarif:
+    description: >-
+      On pull requests, upload the SARIF log to code scanning. Needs `security-events: write`.
+    required: false
+    default: "false"
+  working-directory:
+    description: >-
+      The Git repository to analyze, checked out with the history both revisions need (`fetch-depth: 0`).
+    required: false
+    default: "."
+  github-token:
+    description: The token that downloads the release and posts the comment and SARIF.
+    required: false
+    default: ${{ github.token }}
+
+outputs:
+  exit-code:
+    description: "flowdelta's exit status: 0 ok, 1 error, 2 a fail-on condition holds, 64 usage error."
+    value: ${{ steps.analyze.outputs.exit-code }}
+  output-directory:
+    description: The directory every output was written to.
+    value: ${{ steps.analyze.outputs.output-directory }}
+  table-file:
+    description: The table.
+    value: ${{ steps.analyze.outputs.table-file }}
+  comment-file:
+    description: The pull request comment, which is also the step summary.
+    value: ${{ steps.analyze.outputs.comment-file }}
+  json-file:
+    description: The JSON report, when formats include json.
+    value: ${{ steps.analyze.outputs.json-file }}
+  sarif-file:
+    description: The SARIF log, when formats include sarif.
+    value: ${{ steps.analyze.outputs.sarif-file }}
+
+runs:
+  using: composite
+  steps:
+    - name: Install flowdelta
+      id: install
+      shell: bash
+      env:
+        FLOWDELTA_VERSION: ${{ inputs.version }}
+        FLOWDELTA_BUILD_FROM_SOURCE: ${{ inputs.build-from-source }}
+        FLOWDELTA_ACTION_REPOSITORY: ${{ github.action_repository }}
+        FLOWDELTA_ACTION_REF: ${{ github.action_ref }}
+        FLOWDELTA_REPOSITORY: ${{ github.repository }}
+        GH_TOKEN: ${{ inputs.github-token }}
+      run: '"$GITHUB_ACTION_PATH/action/install.sh"'
+
+    - name: Analyze
+      id: analyze
+      shell: bash
+      env:
+        FLOWDELTA_BINARY: ${{ steps.install.outputs.binary }}
+        FLOWDELTA_WORKING_DIRECTORY: ${{ inputs.working-directory }}
+        FLOWDELTA_BASE: ${{ inputs.base }}
+        FLOWDELTA_HEAD: ${{ inputs.head }}
+        FLOWDELTA_FORMATS: ${{ inputs.formats }}
+        FLOWDELTA_JSON_DETAIL: ${{ inputs.json-detail }}
+        FLOWDELTA_FAIL_ON: ${{ inputs.fail-on }}
+        FLOWDELTA_EVENT_NAME: ${{ github.event_name }}
+        FLOWDELTA_PULL_REQUEST_BASE: ${{ github.event.pull_request.base.sha }}
+        FLOWDELTA_PULL_REQUEST_HEAD: ${{ github.event.pull_request.head.sha }}
+        FLOWDELTA_PUSH_BEFORE: ${{ github.event.before }}
+        FLOWDELTA_SHA: ${{ github.sha }}
+      run: '"$GITHUB_ACTION_PATH/action/analyze.sh"'
+
+    - name: Write the step summary
+      if: always() && steps.analyze.outputs.comment-file != ''
+      shell: bash
+      env:
+        FLOWDELTA_COMMENT_FILE: ${{ steps.analyze.outputs.comment-file }}
+      run: cat "$FLOWDELTA_COMMENT_FILE" >> "$GITHUB_STEP_SUMMARY"
+
+    - name: Comment on the pull request
+      if: >-
+        inputs.comment == 'true' && github.event_name == 'pull_request'
+        && steps.analyze.outputs.comment-file != ''
+      shell: bash
+      env:
+        FLOWDELTA_REPOSITORY: ${{ github.repository }}
+        FLOWDELTA_PULL_REQUEST: ${{ github.event.pull_request.number }}
+        FLOWDELTA_COMMENT_FILE: ${{ steps.analyze.outputs.comment-file }}
+        GH_TOKEN: ${{ inputs.github-token }}
+      run: '"$GITHUB_ACTION_PATH/action/comment.sh"'
+
+    - name: Upload SARIF
+      if: >-
+        inputs.sarif == 'true' && github.event_name == 'pull_request'
+        && steps.analyze.outputs.sarif-file != ''
+      uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+      with:
+        sarif_file: ${{ steps.analyze.outputs.sarif-file }}
+        checkout_path: ${{ steps.analyze.outputs.repository-root }}
+        category: flowdelta
+        token: ${{ inputs.github-token }}
+
+    - name: Exit with flowdelta's status
+      if: always() && steps.analyze.outcome == 'success'
+      shell: bash
+      env:
+        FLOWDELTA_EXIT_CODE: ${{ steps.analyze.outputs.exit-code }}
+      run: '"$GITHUB_ACTION_PATH/action/finish.sh"'
