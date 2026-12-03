@@ -137,12 +137,15 @@ struct AnalysisPipeline: Sendable {
         return ChangeFlow(delta: delta, old: old, new: new, diagnostic: nil)
     }
 
-    /// The call graph of every entity change; it reads no function delta.
+    /// The call graph of every entity change, which reads each file's snapshots and changes but no function delta.
     ///
     /// The builder stops early when the task is cancelled; this then throws `CancellationError` rather than return
     /// a partial graph.
     func callGraph(for revision: TriagedRevision) throws -> CallGraph {
-        let graph = stages.buildCallGraph(revision.changes)
+        let files = zip(revision.files, revision.fileChanges).map { file, changes in
+            FileFlowDelta(comparison: file.comparison, entityChanges: changes, functionDeltas: [])
+        }
+        let graph = stages.buildCallGraph(files)
         try Task.checkCancellation()
         return graph
     }
