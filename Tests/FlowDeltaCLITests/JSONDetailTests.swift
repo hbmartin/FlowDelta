@@ -81,6 +81,56 @@ final class JSONDetailTests: XCTestCase {
         XCTAssertEqual(tripped, [.added, .removed, .modified, .affected, .behavioral, .tangled, .any])
     }
 
+    /// On a real analysis of a switch whose case patterns change, the summary keeps both sides of each modified case
+    /// edge, and reads back to the full report's tables and gates.
+    func testASavedSummaryWithModifiedEdgesRendersAndGatesAsTheFullReport() throws {
+        let fixture = try temporaryGitFixture()
+        let base = """
+        func pick(_ x: Int) -> Int {
+            switch x {
+            case 1:
+                return 10
+            case 3:
+                return 30
+            default:
+                return 0
+            }
+        }
+
+        """
+        try fixture.write(base, to: "Pick.swift")
+        try fixture.commit("base")
+        let target = base.replacingOccurrences(of: "case 1:", with: "case 2:")
+            .replacingOccurrences(of: "case 3:", with: "case  3:")
+        try fixture.write(target, to: "Pick.swift")
+        try fixture.commit("target")
+        let (full, summary) = try saveBothDetails(fixture)
+        let edges = try JSONDecoder().decode(FlowDeltaJSONSummary.self, from: Data(contentsOf: summary))
+            .files.flatMap(\.functions).flatMap(\.edges)
+        let modified = edges.filter { $0.state == .modified }
+        XCTAssertFalse(modified.isEmpty, "\(edges)")
+        for edge in modified {
+            XCTAssertNotNil(edge.oldSource, edge.id.rawValue)
+            XCTAssertNotNil(edge.oldTarget, edge.id.rawValue)
+        }
+        XCTAssertTrue(modified.contains { $0.oldLabel != $0.label }, "\(modified)")
+        for options in [[], ["--group-by-concern"], ["--show-unchanged"]] {
+            let fromFull = fixture.harness()
+            XCTAssertEqual(fromFull.run(["--report", full.path] + options), 0, fromFull.standardError.text)
+            let fromSummary = fixture.harness()
+            XCTAssertEqual(fromSummary.run(["--report", summary.path] + options), 0, fromSummary.standardError.text)
+            XCTAssertEqual(fromSummary.standardOutput.text, fromFull.standardOutput.text, "\(options)")
+        }
+        for condition in FlowDeltaGate.Condition.allCases {
+            let arguments = ["--fail-on", condition.rawValue]
+            let fromFull = fixture.harness()
+            let status = fromFull.run(["--report", full.path] + arguments)
+            let fromSummary = fixture.harness()
+            XCTAssertEqual(fromSummary.run(["--report", summary.path] + arguments), status, condition.rawValue)
+            XCTAssertEqual(fromSummary.standardError.text, fromFull.standardError.text, condition.rawValue)
+        }
+    }
+
     func testASavedSummaryNamesWhatNeedsFullDetail() throws {
         let fixture = try reviewFixture()
         let (_, summary) = try saveBothDetails(fixture)
