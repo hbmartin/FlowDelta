@@ -35,11 +35,15 @@ public final class FlowGraphView: NSView {
     static let edgeLineWidth: CGFloat = 1.5
     /// The opacity of a node or edge outside the emphasized ones.
     static let dimmedOpacity: Float = 0.20
+    /// The key of the animation that moves a node through an animated display.
+    static let transitionAnimationKey = "flowdelta.stagedTransition"
     private let canvasLayer = CALayer()
     private var edgeContainer = CALayer()
     private var nodeViews: [StableID: FlowNodeView] = [:]
     private var activeNodeIDs: Set<StableID> = []
     private var pendingRemoval: [StableID: UUID] = [:]
+    /// Edge layers replaced by an animated display and still fading out.
+    private var fadingEdges: [CALayer] = []
     private var currentLayout: GraphLayoutResult?
     private var currentGraph: ControlFlowGraph?
     /// A node to reveal once the view has a visible size.
@@ -162,10 +166,17 @@ public final class FlowGraphView: NSView {
             animateEdges(from: previousEdges, to: nextEdges, duration: duration)
             scheduleCleanup(duration: duration, outgoingIDs: outgoingIDs, previousEdges: previousEdges)
         } else {
-            previousEdges.removeFromSuperlayer()
+            // A display without animation ends every transition still running, so nothing moves or fades after it.
+            for edges in fadingEdges + [previousEdges] {
+                edges.removeFromSuperlayer()
+            }
+            fadingEdges = []
             pendingRemoval.removeAll()
             for id in Set(nodeViews.keys).subtracting(nextIDs) {
                 nodeViews.removeValue(forKey: id)?.removeFromSuperview()
+            }
+            for nodeView in nodeViews.values {
+                nodeView.rootLayer.removeAnimation(forKey: Self.transitionAnimationKey)
             }
         }
 
@@ -182,9 +193,11 @@ public final class FlowGraphView: NSView {
         for id in outgoingIDs {
             pendingRemoval[id] = transition
         }
+        fadingEdges.append(previousEdges)
         scheduleAnimationCleanup(duration) { [weak self] in
             previousEdges.removeFromSuperlayer()
             guard let self else { return }
+            fadingEdges.removeAll { $0 === previousEdges }
             for id in outgoingIDs where pendingRemoval[id] == transition {
                 pendingRemoval.removeValue(forKey: id)
                 nodeViews.removeValue(forKey: id)?.removeFromSuperview()
@@ -375,7 +388,7 @@ public final class FlowGraphView: NSView {
             group.animations = [position, bounds, opacity]
             group.duration = duration
             group.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-            nodeView.rootLayer.add(group, forKey: "flowdelta.stagedTransition")
+            nodeView.rootLayer.add(group, forKey: Self.transitionAnimationKey)
         }
     }
 
@@ -417,7 +430,7 @@ public final class FlowGraphView: NSView {
         CATransaction.commit()
     }
 
-    private static func edgeLayerName(_ id: StableID) -> String {
+    static func edgeLayerName(_ id: StableID) -> String {
         "edge:\(id.rawValue)"
     }
 }

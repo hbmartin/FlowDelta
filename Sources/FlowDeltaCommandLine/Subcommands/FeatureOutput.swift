@@ -58,13 +58,6 @@ struct FeatureOutputWriter {
         }
         return false
     }
-
-    /// Writes `text`, ending the run cleanly when standard output's reader left early.
-    func finish(_ text: String) throws {
-        if try write(text) {
-            throw OutputWriterError.brokenPipe
-        }
-    }
 }
 
 /// The `--noise` policy a feature subcommand shows changes under.

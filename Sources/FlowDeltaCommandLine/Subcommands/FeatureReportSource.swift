@@ -102,22 +102,50 @@ struct AnalysisOptions: ParsableArguments {
     }
 }
 
+extension Sequence<AnalysisDiagnostic> {
+    /// The first error among the diagnostics, as `analyze` prints an analysis failure, or nil when there is none.
+    var analysisFailure: String? {
+        first { $0.severity == .error }.map { error in
+            let location = error.path.map { " in \($0)" } ?? ""
+            return TextTable.escapingControlCharacters("Analysis failed\(location): \(error.message)")
+        }
+    }
+}
+
 extension RevisionFlowDeltaReport {
     /// The first error an analysis reported, for the report or one of its files, as `analyze` prints it, or nil when
     /// the analysis succeeded.
     var analysisFailure: String? {
-        let error = diagnostics.first { $0.severity == .error }
-            ?? files.lazy.flatMap(\.diagnostics).first { $0.severity == .error }
-        return error.map { error in
-            let location = error.path.map { " in \($0)" } ?? ""
-            return TextTable.escapingControlCharacters("Analysis failed\(location): \(error.message)")
-        }
+        diagnostics.analysisFailure ?? files.lazy.flatMap(\.diagnostics).analysisFailure
     }
 
     /// Writes the analysis failure, if any, to standard error and exits with status 1, as `analyze` does once its
     /// outputs are written.
     func exitIfAnalysisFailed(context: CommandContext) throws {
-        guard let failure = analysisFailure else { return }
+        try AnalysisFailure.exit(analysisFailure, context: context)
+    }
+
+    /// Runs a lookup in the report, such as finding a function by name, or other work that reads it. When that
+    /// fails and the analysis failed too, writes the analysis failure to standard error before the lookup's error,
+    /// since what the analysis could not read is missing from the report.
+    func lookUp<Found>(context: CommandContext, _ lookup: () throws -> Found) throws -> Found {
+        do {
+            return try lookup()
+        } catch {
+            if let failure = analysisFailure {
+                try? context.standardError.write(failure + "\n")
+            }
+            throw error
+        }
+    }
+}
+
+/// How a feature subcommand ends when an analysis behind its output failed.
+enum AnalysisFailure {
+    /// Writes `failure`, if any, to standard error and exits with status 1, as `analyze` does once its outputs are
+    /// written. It comes before any status 2 that options such as `--exit-code` ask for.
+    static func exit(_ failure: String?, context: CommandContext) throws {
+        guard let failure else { return }
         try? context.standardError.write(failure + "\n")
         throw ExitCode(1)
     }

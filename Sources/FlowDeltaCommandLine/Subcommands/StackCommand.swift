@@ -64,12 +64,16 @@ struct StackCommand: ContextualCommand {
         if script != nil, output.format != nil {
             throw ValidationError("--script writes a shell script, so it takes no --format.")
         }
+        if let branchPrefix, !FlowStackScriptRenderer.isValidBranchPrefix(branchPrefix) {
+            throw ValidationError(Self.invalidPrefixMessage(branchPrefix))
+        }
     }
 
     func run(context: CommandContext) throws {
         let writer = try output.writer(context: context)
         let report = try source.load(context: context, writesToFile: output.output != nil)
-        let closed = try writer.write(render(editedPlan(report)))
+        let text = try report.lookUp(context: context) { try render(editedPlan(report)) }
+        let closed = try writer.write(text)
         try report.exitIfAnalysisFailed(context: context)
         if closed {
             throw OutputWriterError.brokenPipe
@@ -110,6 +114,10 @@ struct StackCommand: ContextualCommand {
         return FlowStackPlanner.plan(editing.report, alignment: division)
     }
 
+    private static func invalidPrefixMessage(_ prefix: String) -> String {
+        "--branch-prefix \(prefix.isEmpty ? "\"\"" : prefix) does not make valid Git branch names."
+    }
+
     /// The script that creates `plan`'s branches. A plan the script cannot follow is an error that says what to
     /// change; a prefix that makes invalid branch names is a usage error.
     static func script(for plan: FlowStackPlan, flavor: FlowStackScriptFlavor, branchPrefix: String?) throws -> String {
@@ -117,7 +125,7 @@ struct StackCommand: ContextualCommand {
         do {
             return try FlowStackScriptRenderer().render(plan, options: options)
         } catch .invalidBranchPrefix {
-            throw ValidationError("--branch-prefix \(options.branchPrefix) does not make valid Git branch names.")
+            throw ValidationError(invalidPrefixMessage(options.branchPrefix))
         } catch let .notFileAligned(files) {
             throw FeatureLookupError(
                 message: FlowStackScriptError.notFileAligned(sharedFiles: files).description,

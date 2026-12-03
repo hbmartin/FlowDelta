@@ -10,8 +10,9 @@ struct ConflictsCommand: ContextualCommand {
         abstract: "Preview where two branches' changes may interact once merged.",
         discussion: """
         Both branches are analyzed against their merge base, or --base. Findings are review prompts that point at \
-        code to read together; they never decide how a merge turns out. Exit status: 0 on success, 1 on an error, \
-        2 with --exit-code when there are findings (after the output is written), and 64 on a usage error.
+        code to read together; they never decide how a merge turns out. Exit status: 0 on success, 1 on an error \
+        (including an analysis that failed, after the output is written), 2 with --exit-code when there are \
+        findings (after the output is written), and 64 on a usage error.
         """
     )
 
@@ -58,6 +59,7 @@ struct ConflictsCommand: ContextualCommand {
         case .json: try ConflictPreviewRenderer().json(preview)
         }
         let closed = try writer.write(text)
+        try AnalysisFailure.exit((preview.diagnostics ?? []).analysisFailure, context: context)
         if exitCode, !preview.findings.isEmpty || preview.omittedCount > 0 {
             throw ExitCode(2)
         }

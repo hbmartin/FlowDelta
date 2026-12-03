@@ -52,7 +52,8 @@ struct GumTreeInterner {
 /// `parents`, `sizes` and every per-node array are indexed by that number. The root is node 0.
 struct GumTreeTreeIndex {
     let ids: [StableID]
-    let texts: [String]
+    /// What an update compares: a leaf's trimmed text, or the trimmed text no child of an inner node covers.
+    let ownTexts: [String]
     /// An inner node's interned `SyntaxNode.uncoveredTextLabel`; -1 for a leaf or an inner node without one.
     let uncoveredTexts: [Int]
     let parents: [Int]
@@ -111,6 +112,7 @@ struct GumTreeTreeIndex {
         var shapes = Array(repeating: 0, count: count)
         var tokens = Array(repeating: -1, count: count)
         var uncoveredTexts = Array(repeating: -1, count: count)
+        var ownTexts = Array(repeating: "", count: count)
         var isomorphismCounts: [Int: Int] = [:]
         for node in (0 ..< count).reversed() {
             let syntax = nodes[node]
@@ -121,6 +123,7 @@ struct GumTreeTreeIndex {
                 let label = interner.string(syntax.structuralLeafText)
                 isomorphism[node] = interner.isomorphismClass(kind: kind, label: label, children: [])
                 shapes[node] = interner.shapeClass(kind: kind, children: [])
+                ownTexts[node] = syntax.text.trimmingCharacters(in: .whitespacesAndNewlines)
                 if let token = Self.token(of: syntax) {
                     tokens[node] = interner.string(token)
                 }
@@ -131,6 +134,8 @@ struct GumTreeTreeIndex {
                 }
                 if let uncovered = syntax.uncoveredTextLabel {
                     uncoveredTexts[node] = interner.string(uncovered)
+                    ownTexts[node] = syntax.uncoveredText.map(\.text).joined()
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
                 }
                 isomorphism[node] = interner.isomorphismClass(
                     kind: kind,
@@ -152,7 +157,7 @@ struct GumTreeTreeIndex {
         }
 
         ids = nodes.map(\.id)
-        texts = nodes.map(\.text)
+        self.ownTexts = ownTexts
         self.uncoveredTexts = uncoveredTexts
         self.parents = parents
         self.children = children

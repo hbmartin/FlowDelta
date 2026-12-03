@@ -51,6 +51,40 @@ final class InterdiffCommandTests: XCTestCase {
         XCTAssertEqual(saved.output, ranges.output)
     }
 
+    func testAFailedAnalysisOfEitherIterationExitsWith1() throws {
+        let fixture = try iterationsFixture()
+        try fixture.git("checkout", "-q", "-b", "v3", "v2")
+        try fixture.write(unanalyzableSwiftFile, to: "Big.swift")
+        try fixture.commit("v3")
+
+        let ranges = fixture.run(["interdiff", "--format", "json", "main..v1", "main..v3"])
+        XCTAssertEqual(ranges.status, 1, ranges.error)
+        XCTAssertTrue(
+            ranges.error.hasPrefix("Analysis failed in Big.swift: New iteration: Could not analyze Big.swift: "),
+            ranges.error
+        )
+        let interdiff = try decode(FlowInterdiff.self, from: ranges.output)
+        XCTAssertEqual(interdiff.diagnostics.filter { $0.severity == .error }.map(\.path), ["Big.swift"])
+
+        let healthy = fixture.run(["analyze", "--format", "json", "-o", "v1.json", "main..v1"])
+        XCTAssertEqual(healthy.status, 0, healthy.error)
+        let failed = fixture.run(["analyze", "--format", "json", "-o", "v3.json", "main..v3"])
+        XCTAssertEqual(failed.status, 1, failed.error)
+        let saved = try runWithoutGit(
+            [
+                "interdiff", "--from-report", fixture.directory.appending(path: "v3.json").path,
+                "--to-report", fixture.directory.appending(path: "v1.json").path
+            ],
+            in: temporaryDirectory()
+        )
+        XCTAssertEqual(saved.status, 1, saved.error)
+        XCTAssertTrue(
+            saved.error.hasPrefix("Analysis failed in Big.swift: Previous iteration: Could not analyze Big.swift: "),
+            saved.error
+        )
+        XCTAssertTrue(saved.output.contains("Big.swift"), saved.output)
+    }
+
     func testAnUnknownRevisionIsAnErrorAndBadArgumentsAreUsageErrors() throws {
         let fixture = try iterationsFixture()
         let unknown = fixture.run(["interdiff", "main..v1", "main..missing"])

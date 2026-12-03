@@ -1,5 +1,4 @@
 import AppKit
-import FlowDeltaAnalysis
 import FlowDeltaCore
 @testable import FlowDeltaUI
 import XCTest
@@ -8,16 +7,16 @@ import XCTest
 /// the node menu or an accessibility action expand again.
 @MainActor
 final class ReviewRegionCollapseTests: XCTestCase {
-    private static let summaryPrefix = "flow-collapse-summary:"
+    private typealias Review = RegionCollapseReview
 
     func testTogglingCollapseReducesTheNodeCount() throws {
-        let view = try makeView()
+        let view = try Review.makeView()
         let expanded = view.renderedGraphNodeCount
-        let loopNodes = try loopMemberIDs(in: view)
+        let loopNodes = try Review.loopMemberIDs(in: view)
 
         view.collapseUnchangedButton.performClick(nil)
 
-        let summary = try summaryID(in: view)
+        let summary = try Review.summaryID(in: view)
         XCTAssertLessThan(view.renderedGraphNodeCount, expanded)
         XCTAssertEqual(view.renderedGraphNodeCount, expanded - loopNodes.count + 1)
         XCTAssertTrue(view.currentGraphNodeStableIDs.contains(summary))
@@ -27,17 +26,24 @@ final class ReviewRegionCollapseTests: XCTestCase {
         view.collapseUnchangedButton.performClick(nil)
         XCTAssertEqual(view.renderedGraphNodeCount, expanded)
         XCTAssertFalse(view.currentGraphNodeStableIDs.contains(summary))
+
+        view.reducesMotionOverride = false
+        view.graphView.scheduleAnimationCleanup = { _, cleanup in cleanup() }
+        view.collapseUnchangedButton.performClick(nil)
+        XCTAssertTrue(view.graphView.hasActiveNodeAnimations(), "Without Reduce Motion the toggle animates")
+        XCTAssertEqual(view.renderedGraphNodeCount, expanded - loopNodes.count + 1)
     }
 
     func testASummaryIsDecoratedAndReadsAsCollapsed() throws {
-        let view = try makeView()
-        let loopNodes = try loopMemberIDs(in: view)
+        let view = try Review.makeView()
+        let loopNodes = try Review.loopMemberIDs(in: view)
         view.setCollapsesUnchanged(true)
-        let summary = try summaryID(in: view)
+        let summary = try Review.summaryID(in: view)
         let node = try XCTUnwrap(view.graphView.nodeView(withStableID: summary))
 
         XCTAssertFalse(node.stackLayer.isHidden)
         XCTAssertEqual(node.badgeTexts, ["\(loopNodes.count) nodes"])
+        XCTAssertEqual(view.overlays.regionCollapse.summaries[StableID(rawValue: summary)]?.label, "for \u{2026}")
         XCTAssertEqual(node.accessibilityLabel(), "Collapsed: for loop, \(loopNodes.count) unchanged nodes")
         let decoration = try XCTUnwrap(view.decorations(for: XCTUnwrap(view.currentProjection))[StableID(
             rawValue: summary
@@ -48,9 +54,9 @@ final class ReviewRegionCollapseTests: XCTestCase {
     }
 
     func testTheAccessibilityActionExpandsAndSurvivesARestyle() throws {
-        let view = try makeView()
+        let view = try Review.makeView()
         view.setCollapsesUnchanged(true)
-        let summary = try summaryID(in: view)
+        let summary = try Review.summaryID(in: view)
         let node = try XCTUnwrap(view.graphView.nodeView(withStableID: summary))
         let label = node.accessibilityLabel()
 
@@ -66,10 +72,10 @@ final class ReviewRegionCollapseTests: XCTestCase {
     }
 
     func testReturnExpandsTheSelectedSummaryAndSelectsItsEntry() throws {
-        let view = try makeView()
-        let header = try loopHeaderID(in: view)
+        let view = try Review.makeView()
+        let header = try Review.loopHeaderID(in: view)
         view.setCollapsesUnchanged(true)
-        let summary = try summaryID(in: view)
+        let summary = try Review.summaryID(in: view)
         view.selectGraphNode(withStableID: summary)
 
         view.graphView.keyDown(with: Self.keyEvent("\r", code: 36))
@@ -77,7 +83,7 @@ final class ReviewRegionCollapseTests: XCTestCase {
         XCTAssertFalse(view.currentGraphNodeStableIDs.contains(summary))
         XCTAssertTrue(view.currentGraphNodeStableIDs.contains(header))
         XCTAssertEqual(view.selectedGraphNodeStableID, header)
-        let inner = try XCTUnwrap(view.currentGraphNodeStableIDs.first { $0.hasPrefix(Self.summaryPrefix) })
+        let inner = try Review.summaryID(in: view)
         XCTAssertEqual(
             view.graphView.nodeView(withStableID: inner)?.accessibilityLabel(),
             "Collapsed: if statement, 3 unchanged nodes",
@@ -90,10 +96,9 @@ final class ReviewRegionCollapseTests: XCTestCase {
     }
 
     func testADoubleClickExpandsASummaryAndASingleClickOnlySelectsIt() throws {
-        let view = try makeView()
-        view.overlays.regionCollapse.reducesMotion = true
+        let view = try Review.makeView()
         view.setCollapsesUnchanged(true)
-        let summary = try summaryID(in: view)
+        let summary = try Review.summaryID(in: view)
         let node = try XCTUnwrap(view.graphView.nodeView(withStableID: summary))
         let point = CGPoint(x: node.frame.midX, y: node.frame.midY)
         let recognizer = try XCTUnwrap(view.graphView.gestureRecognizers.compactMap {
@@ -119,10 +124,10 @@ final class ReviewRegionCollapseTests: XCTestCase {
     }
 
     func testTheMenuExpandsASummaryAndCollapsesTheRegionAgain() throws {
-        let view = try makeView()
-        let header = try loopHeaderID(in: view)
+        let view = try Review.makeView()
+        let header = try Review.loopHeaderID(in: view)
         view.setCollapsesUnchanged(true)
-        let summary = try summaryID(in: view)
+        let summary = try Review.summaryID(in: view)
 
         let menu = try XCTUnwrap(view.contextMenu(forNodeWithStableID: summary))
         let expand = try XCTUnwrap(menu.items.firstIndex { item in
@@ -148,11 +153,10 @@ final class ReviewRegionCollapseTests: XCTestCase {
     }
 
     func testExpandingAnimatesFromTheSummaryUnlessReduceMotionIsOn() throws {
-        let view = try makeView()
-        let header = try loopHeaderID(in: view)
-        view.overlays.regionCollapse.reducesMotion = true
+        let view = try Review.makeView()
+        let header = try Review.loopHeaderID(in: view)
         view.setCollapsesUnchanged(true)
-        var summary = try summaryID(in: view)
+        var summary = try Review.summaryID(in: view)
         XCTAssertTrue(view.expandSummary(withStableID: summary))
         XCTAssertFalse(view.graphView.hasActiveNodeAnimations(), "Reduce Motion expands without animation")
 
@@ -160,46 +164,57 @@ final class ReviewRegionCollapseTests: XCTestCase {
         view.graphView.selectNode(withStableID: nil)
         view.setCollapsesUnchanged(false)
         view.setCollapsesUnchanged(true)
-        summary = try summaryID(in: view)
+        summary = try Review.summaryID(in: view)
         let summaryFrame = try XCTUnwrap(view.currentLayout?.nodeFrames[StableID(rawValue: summary)])
-        view.overlays.regionCollapse.reducesMotion = false
+        let collapsedEdges = try Set(XCTUnwrap(view.currentProjection).graph.edges.map {
+            FlowGraphView.edgeLayerName($0.id)
+        })
+        view.reducesMotionOverride = false
+        view.graphView.scheduleAnimationCleanup = { _, _ in }
         XCTAssertTrue(view.expandSummary(withStableID: summary))
 
         XCTAssertTrue(view.graphView.hasActiveNodeAnimations())
         let headerView = try XCTUnwrap(view.graphView.nodeView(withStableID: header))
         let group = try XCTUnwrap(headerView.rootLayer
-            .animation(forKey: "flowdelta.stagedTransition") as? CAAnimationGroup)
+            .animation(forKey: FlowGraphView.transitionAnimationKey) as? CAAnimationGroup)
         let position = try XCTUnwrap(group.animations?.first as? CAKeyframeAnimation)
         let start = try XCTUnwrap(position.values?.first as? NSValue).pointValue
         XCTAssertEqual(start.x, summaryFrame.midX, accuracy: 0.5, "The region's nodes start inside the summary")
         XCTAssertEqual(start.y, summaryFrame.midY, accuracy: 0.5)
+        XCTAssertTrue(
+            try edgeLayers(in: view.graphView).contains { Set($0.compactMap(\.name)) == collapsedEdges },
+            "The edges fade from the collapsed graph's, so none blink out as the expansion starts"
+        )
+
+        view.reducesMotionOverride = true
+        XCTAssertTrue(view.collapseExpandedRegion(containing: header))
+        XCTAssertFalse(view.graphView.hasActiveNodeAnimations(), "A display without motion ends the expansion")
+        XCTAssertEqual(view.renderedGraphNodeCount, view.currentGraphNodeStableIDs.count)
+        XCTAssertEqual(try edgeLayers(in: view.graphView).count, 1)
     }
 
     func testTheSelectionNeverCollapses() throws {
-        let view = try makeView()
-        let header = try loopHeaderID(in: view)
-        let branch = try XCTUnwrap(view.currentGraphNodeStableIDs.first { id in
-            view.graphView.nodeView(withStableID: id)?.accessibilityLabel()?.contains("item.price + item.tax") == true
-        })
+        let view = try Review.makeView()
+        let header = try Review.loopHeaderID(in: view)
+        let branch = try Review.nodeID(labeled: "item.price + item.tax", in: view).rawValue
 
         view.selectGraphNode(withStableID: branch)
         view.setCollapsesUnchanged(true)
         XCTAssertEqual(view.selectedGraphNodeStableID, branch)
-        XCTAssertFalse(view.currentGraphNodeStableIDs.contains { $0.hasPrefix(Self.summaryPrefix) })
+        XCTAssertEqual(Review.summaryIDs(in: view), [])
 
         view.selectGraphNode(withStableID: header)
         view.setCollapsesUnchanged(false)
         view.setCollapsesUnchanged(true)
         XCTAssertEqual(view.selectedGraphNodeStableID, header)
         XCTAssertFalse(view.currentGraphNodeStableIDs.contains(branch), "The if inside the selected loop collapses")
-        XCTAssertEqual(view.currentGraphNodeStableIDs.filter { $0.hasPrefix(Self.summaryPrefix) }.count, 1)
+        XCTAssertEqual(Review.summaryIDs(in: view).count, 1)
     }
 
     func testExpandedRegionsCloseWhenCollapseTurnsOffOrTheFunctionChanges() throws {
-        let view = try makeView()
-        view.overlays.regionCollapse.reducesMotion = true
+        let view = try Review.makeView()
         view.setCollapsesUnchanged(true)
-        let summary = try summaryID(in: view)
+        let summary = try Review.summaryID(in: view)
         view.expandSummary(withStableID: summary)
         XCTAssertFalse(view.currentGraphNodeStableIDs.contains(summary))
 
@@ -217,16 +232,26 @@ final class ReviewRegionCollapseTests: XCTestCase {
         view.selectTriageRow(row)
         view.selectTriageRow(current)
         XCTAssertTrue(view.currentGraphNodeStableIDs.contains(summary), "Another function forgets expansions")
+
+        view.expandSummary(withStableID: summary)
+        view.setPresentation(.beforeAfter)
+        view.selectTriageRow(row)
+        view.selectTriageRow(current)
+        view.setPresentation(.delta)
+        XCTAssertTrue(
+            view.currentGraphNodeStableIDs.contains(summary),
+            "Another function shown outside Delta forgets them too"
+        )
     }
 
     func testStateAndPreferencesReportOnlyTheToggle() throws {
-        let view = try makeView()
+        let view = try Review.makeView()
         let recorder = ReviewStateRecorder()
         view.delegate = recorder
         let before = view.state
 
         view.collapseUnchangedButton.performClick(nil)
-        let summary = try summaryID(in: view)
+        let summary = try Review.summaryID(in: view)
         view.expandSummary(withStableID: summary)
 
         XCTAssertEqual(recorder.preferences, [.collapseUnchanged(true)])
@@ -238,13 +263,11 @@ final class ReviewRegionCollapseTests: XCTestCase {
     }
 
     func testASliceEmphasizesSummariesHoldingSliceMembers() throws {
-        let view = try makeView()
-        let start = try XCTUnwrap(view.currentGraphNodeStableIDs.first { id in
-            view.graphView.nodeView(withStableID: id)?.accessibilityLabel()?.contains("var total = 0") == true
-        })
+        let view = try Review.makeView()
+        let start = try Review.nodeID(labeled: "var total = 0", in: view).rawValue
         view.selectGraphNode(withStableID: start)
         view.setCollapsesUnchanged(true)
-        let summary = try summaryID(in: view)
+        let summary = try Review.summaryID(in: view)
 
         view.setSlice(.forward)
         XCTAssertEqual(view.emphasizedGraphNodeStableIDs?.contains(summary), true)
@@ -255,67 +278,14 @@ final class ReviewRegionCollapseTests: XCTestCase {
         XCTAssertLessThan(view.graphView.nodeView(withStableID: summary)?.rootLayer.opacity ?? 1, 1)
     }
 
-    // MARK: Fixtures
+    // MARK: Helpers
 
-    /// A review of `checkout`, whose loop is unchanged while the call after it changed.
-    private func makeView() throws -> FlowDeltaReviewView {
-        let old = """
-        func checkout(_ items: [Item]) -> Int {
-            var total = 0
-            for item in items {
-                if item.isTaxable {
-                    total += item.price + item.tax
-                } else {
-                    total += item.price
-                }
-            }
-            log(total)
-            return total
-        }
-
-        func refund(_ amount: Int) -> Int { amount - 1 }
-        """
-        let new = old
-            .replacingOccurrences(of: "log(total)", with: "audit(total)")
-            .replacingOccurrences(of: "amount - 1", with: "amount - 2")
-        let base = RevisionIdentity("base")
-        let target = RevisionIdentity("target")
-        let report = try FlowDeltaAnalyzer().analyze(RevisionComparison(
-            base: base,
-            target: target,
-            files: [FileComparison(
-                old: SourceSnapshot(path: "Checkout.swift", revision: base, language: .swift, text: old),
-                new: SourceSnapshot(path: "Checkout.swift", revision: target, language: .swift, text: new)
-            )]
-        ))
-        let view = FlowDeltaReviewView(frame: CGRect(x: 0, y: 0, width: 1280, height: 820))
-        view.display(report)
-        if !view.displayedFunctionName.hasPrefix("checkout") {
-            let row = try XCTUnwrap(view.triageRowsWithFunctions.first { row in
-                view.selectTriageRow(row)
-                return view.displayedFunctionName.hasPrefix("checkout")
-            })
-            view.selectTriageRow(row)
-        }
-        return view
-    }
-
-    private func summaryID(in view: FlowDeltaReviewView) throws -> String {
-        let summaries = view.currentGraphNodeStableIDs.filter { $0.hasPrefix(Self.summaryPrefix) }
-        XCTAssertEqual(summaries.count, 1, "\(view.currentGraphNodeStableIDs)")
-        return try XCTUnwrap(summaries.first)
-    }
-
-    /// The loop's delta nodes, from the analyzer's recorded regions.
-    private func loopMemberIDs(in view: FlowDeltaReviewView) throws -> [String] {
-        let function = try XCTUnwrap(view.currentFunction)
-        let loop = try XCTUnwrap(FlowGraphCollapse.regions(of: function).first { $0.kind == .loop })
-        return loop.nodeIDs.map(\.rawValue)
-    }
-
-    private func loopHeaderID(in view: FlowDeltaReviewView) throws -> String {
-        let function = try XCTUnwrap(view.currentFunction)
-        return try XCTUnwrap(FlowGraphCollapse.regions(of: function).first { $0.kind == .loop }?.entryID.rawValue)
+    /// The edge layers of each edge container the graph draws, the current one and any still fading out.
+    private func edgeLayers(in graph: FlowGraphView) throws -> [[CALayer]] {
+        let nodeLayers = graph.subviews.compactMap(\.layer)
+        return try XCTUnwrap(graph.layer?.sublayers)
+            .filter { layer in !nodeLayers.contains { $0 === layer } }
+            .map { $0.sublayers ?? [] }
     }
 
     private func mouseDown(at point: CGPoint, clickCount: Int) throws -> NSEvent {
@@ -355,12 +325,5 @@ private final class StubClickRecognizer: NSClickGestureRecognizer {
 
     override func location(in _: NSView?) -> NSPoint {
         fixedLocation
-    }
-}
-
-private extension FlowDeltaReviewView {
-    /// The triage rows that show a function.
-    var triageRowsWithFunctions: [Int] {
-        rows.indices.filter { rows[$0].entity?.function != nil }
     }
 }

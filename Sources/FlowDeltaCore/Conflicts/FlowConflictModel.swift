@@ -199,14 +199,20 @@ public struct FlowConflictPreview: Codable, Hashable, Sendable {
     public let findings: [FlowConflictFinding]
     /// How many findings the `maxFindings` limit left out.
     public let omittedCount: Int
+    /// The errors either branch's analysis reported, such as a file it could not parse or a function whose flow it
+    /// could not build, each message starting with the branch, sorted by path, message and ID; nil when both
+    /// analyses succeeded. Code an analysis failed on looks unchanged or removed, so findings there are missing or
+    /// wrong. Added in 0.4.
+    public let diagnostics: [AnalysisDiagnostic]?
 
-    /// Sorts `findings` in rank order.
+    /// Sorts `findings` in rank order and `diagnostics` by path, message and ID, keeping nil for none.
     public init(
         base: RevisionIdentity,
         left: RevisionIdentity,
         right: RevisionIdentity,
         findings: [FlowConflictFinding],
-        omittedCount: Int = 0
+        omittedCount: Int = 0,
+        diagnostics: [AnalysisDiagnostic] = []
     ) {
         schemaVersion = Self.currentSchemaVersion
         self.base = base
@@ -214,5 +220,8 @@ public struct FlowConflictPreview: Codable, Hashable, Sendable {
         self.right = right
         self.findings = findings.sorted { $0.ranks(before: $1) }
         self.omittedCount = omittedCount
+        self.diagnostics = diagnostics.isEmpty ? nil : diagnostics.sorted {
+            ($0.path ?? "", $0.message, $0.id) < ($1.path ?? "", $1.message, $1.id)
+        }
     }
 }

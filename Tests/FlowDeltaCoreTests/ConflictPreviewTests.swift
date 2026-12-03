@@ -122,6 +122,43 @@ final class ConflictPreviewTests: XCTestCase {
         }
     }
 
+    func testEachBranchsAnalysisErrorsAreKeptOnceAndLabeled() throws {
+        let edits = overlappingEdits
+        let error = AnalysisDiagnostic(
+            severity: .error,
+            code: .resourceLimit,
+            message: "Could not analyze Big.swift: too big.",
+            path: "Big.swift"
+        )
+        let warning = AnalysisDiagnostic(severity: .warning, code: .partialParse, message: "Parsed.", path: "Big.swift")
+        let broken = FileFlowDelta(
+            comparison: FileComparison(
+                old: nil,
+                new: SourceSnapshot(path: "Big.swift", revision: edits.right.target, language: .swift, text: "x\n")
+            ),
+            entityChanges: [],
+            functionDeltas: [],
+            diagnostics: [error, warning]
+        )
+        // An analysis lists a file's errors on the file and again on the report.
+        let right = RevisionFlowDeltaReport(
+            base: edits.right.base,
+            target: edits.right.target,
+            files: edits.right.files + [broken],
+            diagnostics: [error]
+        )
+
+        let preview = try FlowConflictPreview.make(left: edits.left, right: right)
+        let healthy = try FlowConflictPreview.make(left: edits.left, right: edits.right)
+
+        XCTAssertEqual(preview.diagnostics?.map(\.message), ["Right branch: Could not analyze Big.swift: too big."])
+        XCTAssertEqual(preview.diagnostics?.map(\.severity), [.error])
+        XCTAssertEqual(preview.diagnostics?.map(\.path), ["Big.swift"])
+        XCTAssertEqual(preview.findings, healthy.findings)
+        XCTAssertNil(healthy.diagnostics)
+        XCTAssertEqual(try JSONDecoder().decode(FlowConflictPreview.self, from: JSONEncoder().encode(preview)), preview)
+    }
+
     func testEditsInDifferentFunctionsProduceNothing() throws {
         let other = Fixture.straight("audit", path: "Sources/Audit.swift", statements: ["log(total)", "flush()"])
         let result = try FlowConflictPreview.make(

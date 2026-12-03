@@ -90,6 +90,24 @@ final class ExplainCommandTests: XCTestCase {
         XCTAssertEqual(node.error, "Error: Nothing in the delta matches node 0000.\n")
     }
 
+    func testALookupMissAfterAFailedAnalysisReportsTheFailureFirst() throws {
+        let fixture = try shopFixture()
+        try fixture.write(unanalyzableSwiftFile, to: "Big.swift")
+        try fixture.commit("big")
+
+        for (query, miss) in [(["--function", "big"], "`big`"), (["--at", "Big.swift:3"], "Big.swift:3")] {
+            let result = fixture.run(["explain"] + query + ["HEAD~2"])
+            XCTAssertEqual(result.status, 1, "\(query)")
+            let expected = """
+            Analysis failed in Big.swift: Could not analyze Big.swift: nodeLimitExceeded(limit: 100000).
+            Error: Nothing in the delta matches \(miss).
+
+            """
+            XCTAssertEqual(result.error, expected, "\(query)")
+            XCTAssertEqual(result.output, "", "\(query)")
+        }
+    }
+
     func testReportReadsASavedAnalysisWithoutGit() throws {
         let fixture = try shopFixture()
         let saved = try fixture.saveReport(["HEAD~1"], as: "report.json")
@@ -104,6 +122,18 @@ final class ExplainCommandTests: XCTestCase {
         XCTAssertEqual(replay.output, direct.output)
     }
 
+    func testALocationWithAColumnIsAUsageErrorThatSaysSo() throws {
+        let result = try runWithoutGit(["explain", "--at", "./Shop.swift:4:9", "HEAD~1"], in: temporaryDirectory())
+        XCTAssertEqual(result.status, 64)
+        XCTAssertTrue(
+            result.error.hasPrefix(
+                "Error: --at ./Shop.swift:4:9 has a column, which explain does not take. Give path:line, "
+                    + "such as Shop.swift:4.\n"
+            ),
+            result.error
+        )
+    }
+
     func testUsageErrorsExitWith64() throws {
         let directory = try temporaryDirectory()
         for arguments in [
@@ -112,6 +142,7 @@ final class ExplainCommandTests: XCTestCase {
             ["explain", "--at", "Shop.swift", "HEAD~1"],
             ["explain", "--at", "Shop.swift:0", "HEAD~1"],
             ["explain", "--at", ":4", "HEAD~1"],
+            ["explain", "--at", "Shop.swift:4:9", "HEAD~1"],
             ["explain", "--function", "total", "--base", "HEAD~1"],
             ["explain", "--at", "Shop.swift:4", "--base", "--target", "HEAD~1"],
             ["explain", "--function", "total", "--coverage-root", "/build", "HEAD~1"],

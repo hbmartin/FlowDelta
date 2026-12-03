@@ -175,11 +175,11 @@ public extension FlowNodeDecoration {
             let isUnchanged = state == nil || state == .retained
             let nodes = "\(summaryCount) \(isUnchanged ? "unchanged " : "")\(summaryCount == 1 ? "node" : "nodes")"
             let summary = "Collapsed: \(summaryConstruct ?? text), \(nodes)"
-            guard let state, !isUnchanged else { return summary }
-            return "\(Self.spokenName(of: state)). \(summary)"
+            guard let changedState = state, !isUnchanged else { return summary }
+            return "\(Self.spokenName(of: changedState)). \(summary)"
         }
-        guard let state else { return text }
-        return "\(Self.spokenName(of: state)). \(text)"
+        guard let nodeState = state else { return text }
+        return "\(Self.spokenName(of: nodeState)). \(text)"
     }
 
     /// The accessibility help of `node` with this decoration: its state, its cues and how it was paired. A structural
