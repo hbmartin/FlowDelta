@@ -202,15 +202,15 @@ extension FlowDeltaReviewView {
     /// Draws the graph as it will look expanded, with the summary's nodes still inside its frame, so the next
     /// animated display moves them out of it.
     private func stageExpansion(of summary: FlowCollapsedRegion) {
-        guard let function = currentFunction, let layout = currentLayout,
-              let frame = layout.nodeFrames[summary.id]
+        guard let function = currentFunction, let collapsedLayout = currentLayout,
+              let summaryFrame = collapsedLayout.nodeFrames[summary.id]
         else { return }
         let next = displayedProjection(for: function)
         var frames: [StableID: CGRect] = [:]
         for node in next.graph.nodes {
-            frames[node.id] = layout.nodeFrames[node.id] ?? frame
+            frames[node.id] = collapsedLayout.nodeFrames[node.id] ?? summaryFrame
         }
-        frames[summary.id] = frame
+        frames[summary.id] = summaryFrame
         let summaryNode = FlowNode(id: summary.id, kind: .basicBlock, label: summary.label, sourceOrder: 0)
         let staged = ControlFlowGraph(
             entityID: next.graph.entityID,
@@ -222,10 +222,12 @@ extension FlowDeltaReviewView {
         )
         var stagedDecorations = decorations(for: next)
         stagedDecorations[summary.id] = summary.decoration
-        graphView.display(
-            graph: staged,
-            layout: GraphLayoutResult(nodeFrames: frames, edgeRoutes: [:], contentSize: layout.contentSize, ranks: [:]),
-            decorations: stagedDecorations
+        let stagedLayout = GraphLayoutResult(
+            nodeFrames: frames,
+            edgeRoutes: [:],
+            contentSize: collapsedLayout.contentSize,
+            ranks: [:]
         )
+        graphView.display(graph: staged, layout: stagedLayout, decorations: stagedDecorations)
     }
 }

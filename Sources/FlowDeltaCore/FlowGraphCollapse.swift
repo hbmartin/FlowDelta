@@ -48,7 +48,8 @@ public struct FlowCollapsedRegion: Hashable, Sendable, Identifiable {
 /// label and state are the members' when they agree, otherwise `fallthrough`, none and `modified`; a merged data
 /// edge names every symbol, sorted. Merged edges take IDs derived from their two ends. The result is for display:
 /// its base and target graphs are the original ones. Everything is sorted with total orders, so the output does not
-/// depend on input order, and the work is linear in the size of the function and its regions.
+/// depend on input order. With recorded regions the work is linear in the size of the function and its regions;
+/// recovering hammocks for an older report costs what `FlowGraphAnalysis` does.
 public struct FlowGraphCollapse: Sendable {
     /// The fewest nodes a region needs before it collapses.
     public static let minimumNodeCount = 3
@@ -88,12 +89,12 @@ public struct FlowGraphCollapse: Sendable {
             expanded: expandedRegionIDs
         )
         var owner = [Int](repeating: -1, count: index.nodes.count)
-        var summaryByNodeID: [StableID: Int] = [:]
+        var hiddenBy: [StableID: Int] = [:]
         var collapsed: [FlowCollapsedRegion] = []
         for (summary, choice) in chosen.enumerated() {
             for position in choice.positions {
                 owner[position] = summary
-                summaryByNodeID[index.nodes[position].id] = summary
+                hiddenBy[index.nodes[position].id] = summary
             }
             collapsed.append(Self.collapsedRegion(choice.region, positions: choice.positions, in: index))
         }
@@ -102,7 +103,7 @@ public struct FlowGraphCollapse: Sendable {
         self.protectedNodeIDs = protectedNodeIDs
         self.expandedRegionIDs = expandedRegionIDs
         collapsedRegions = collapsed
-        self.summaryByNodeID = summaryByNodeID
+        summaryByNodeID = hiddenBy
         self.function = chosen.isEmpty ? function : CollapseRewriter(
             index: index,
             owner: owner,
