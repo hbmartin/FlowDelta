@@ -1,0 +1,273 @@
+name: Release
+
+# Pushing a v* tag builds static musl Linux binaries (x86_64 and arm64) with the Static Linux SDK and a macOS arm64
+# binary, smoke-tests them, and publishes them with SHA256SUMS and build provenance. The tag must name the version
+# flowdelta reports (FlowDeltaVersion.current). Running the workflow by hand is a dry run: it builds, smoke-tests
+# and checksums the same assets, keeps them as workflow artifacts, and publishes nothing.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # The Static Linux SDK must match the container's Swift exactly: swift:6.2.4-noble, pinned below.
+  STATIC_SDK_URL: https://download.swift.org/swift-6.2.4-release/static-sdk/swift-6.2.4-RELEASE/swift-6.2.4-RELEASE_static-linux-0.1.0.artifactbundle.tar.gz
+  STATIC_SDK_CHECKSUM: 24bdf84495dd31a6de2eb679647c1982b747bfbfe1a2060c779d84dcecd902a4
+
+jobs:
+  linux:
+    name: build (Linux ${{ matrix.arch }})
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    # swift:6.2.4-noble, pinned to its multi-platform image index.
+    container: swift:6.2.4-noble@sha256:27e5cc21c07d96c69772d5ac5051c96fbb5c0ea4732ffcc598f173d8a29e4670
+    permissions:
+      contents: read
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Install the Static Linux SDK
+        run: swift sdk install "$STATIC_SDK_URL" --checksum "$STATIC_SDK_CHECKSUM"
+      - name: Build
+        run: |
+          swift build -c release --product flowdelta --swift-sdk "$ARCH-swift-linux-musl"
+          echo "BINARY=$(swift build -c release --swift-sdk "$ARCH-swift-linux-musl" --show-bin-path)/flowdelta" \
+            >> "$GITHUB_ENV"
+      - name: Check the version
+        run: |
+          version=$("$BINARY" --version)
+          echo "flowdelta $version"
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::The tag $GITHUB_REF_NAME does not match flowdelta's version $version (FlowDeltaVersion.current)."
+            exit 1
+          fi
+      - name: Package
+        run: |
+          mkdir -p dist/package
+          cp "$BINARY" LICENSE.txt README.md dist/package/
+          tar -czf "dist/flowdelta-linux-$ARCH.tar.gz" -C dist/package flowdelta LICENSE.txt README.md
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: flowdelta-linux-${{ matrix.arch }}
+          path: dist/flowdelta-linux-${{ matrix.arch }}.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  linux-smoke:
+    name: smoke test (Linux ${{ matrix.arch }})
+    needs: linux
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    timeout-minutes: 20
+    env:
+      ARCH: ${{ matrix.arch }}
+      # alpine:3.24.4, pinned to its multi-platform image index: musl and no glibc, so only a static binary runs.
+      ALPINE: alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          # The smoke test analyzes this repository's history.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: flowdelta-linux-${{ matrix.arch }}
+          path: ${{ runner.temp }}/asset
+      - name: Unpack
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          tar -xzf "$RUNNER_TEMP/asset/flowdelta-linux-$ARCH.tar.gz" -C "$RUNNER_TEMP/bin" flowdelta
+      - name: Check that the binary is static
+        run: |
+          file "$RUNNER_TEMP/bin/flowdelta"
+          file "$RUNNER_TEMP/bin/flowdelta" | grep -q 'statically linked'
+          if ldd "$RUNNER_TEMP/bin/flowdelta" 2>&1 | grep -q '=>'; then
+            echo "::error::flowdelta links shared libraries."
+            exit 1
+          fi
+      - name: Smoke test on the runner
+        run: |
+          binary="$RUNNER_TEMP/bin/flowdelta"
+          "$binary" analyze -C . --format json --json-detail summary -o "$RUNNER_TEMP/summary.json" -- 3af3d1d~1 3af3d1d
+          python3 -I - "$RUNNER_TEMP/summary.json" <<'PYTHON'
+          import json
+          import sys
+
+          with open(sys.argv[1], encoding="utf-8") as handle:
+              report = json.load(handle)
+          if report.get("detail") != "summary" or not report.get("files"):
+              sys.exit("flowdelta wrote no summary with files")
+          print(f"flowdelta summary JSON parsed: {len(report['files'])} files")
+          PYTHON
+          status=0
+          "$binary" analyze -C . --fail-on any -- 3af3d1d~1 3af3d1d > /dev/null || status=$?
+          if [ "$status" != 2 ]; then
+            echo "::error::--fail-on any exited $status, not 2."
+            exit 1
+          fi
+      - name: Smoke test in Alpine
+        run: |
+          docker run --rm --network none -v "$RUNNER_TEMP/bin:/flowdelta:ro" "$ALPINE" /flowdelta/flowdelta --version
+          docker run --rm -v "$RUNNER_TEMP/bin:/flowdelta:ro" "$ALPINE" sh -euc '
+            apk add --no-cache git > /dev/null
+            git init -q /repository
+            cd /repository
+            git config user.name FlowDelta
+            git config user.email flowdelta@example.com
+            printf "func value(_ x: Int) -> Int {\n    if x > 0 {\n        return 1\n    }\n    return 0\n}\n" > Value.swift
+            git add Value.swift
+            git commit -qm base
+            sed -i "s/x > 0/x > 1/" Value.swift
+            git commit -qam target
+            /flowdelta/flowdelta analyze HEAD~1 HEAD | tee /tmp/table.txt
+            grep -q MODIFIED /tmp/table.txt
+            status=0
+            /flowdelta/flowdelta analyze --fail-on modified HEAD~1 HEAD > /dev/null || status=$?
+            test "$status" = 2
+          '
+
+  macos:
+    name: build (macOS arm64)
+    runs-on: macos-15
+    permissions:
+      contents: read
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Select Xcode 26
+        run: sudo xcode-select -s /Applications/Xcode_26.0.app
+      - name: Build
+        run: |
+          swift build -c release --product flowdelta
+          echo "BINARY=$(swift build -c release --show-bin-path)/flowdelta" >> "$GITHUB_ENV"
+      - name: Check the version
+        run: |
+          version=$("$BINARY" --version)
+          echo "flowdelta $version"
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::The tag $GITHUB_REF_NAME does not match flowdelta's version $version (FlowDeltaVersion.current)."
+            exit 1
+          fi
+      - name: Smoke test
+        run: |
+          binary=$BINARY
+          lipo -archs "$binary" | grep -qx arm64
+          "$binary" analyze -C . --format json --json-detail summary -o "$RUNNER_TEMP/summary.json" -- 3af3d1d~1 3af3d1d
+          status=0
+          "$binary" analyze -C . --fail-on any -- 3af3d1d~1 3af3d1d > /dev/null || status=$?
+          if [ "$status" != 2 ]; then
+            echo "::error::--fail-on any exited $status, not 2."
+            exit 1
+          fi
+      - name: Package
+        run: |
+          mkdir -p dist/package
+          cp "$BINARY" LICENSE.txt README.md dist/package/
+          tar -czf dist/flowdelta-macos-arm64.tar.gz -C dist/package flowdelta LICENSE.txt README.md
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: flowdelta-macos-arm64
+          path: dist/flowdelta-macos-arm64.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  checksums:
+    name: checksums
+    needs: [linux-smoke, macos]
+    runs-on: ubuntu-24.04
+    permissions: {}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          pattern: flowdelta-*
+          path: dist
+          merge-multiple: true
+      - name: Write SHA256SUMS
+        working-directory: dist
+        run: |
+          expected="flowdelta-linux-aarch64.tar.gz flowdelta-linux-x86_64.tar.gz flowdelta-macos-arm64.tar.gz"
+          actual=$(printf '%s\n' flowdelta-*.tar.gz | sort | tr '\n' ' ' | sed 's/ $//')
+          if [ "$actual" != "$expected" ]; then
+            echo "::error::Expected the assets $expected, got $actual."
+            exit 1
+          fi
+          sha256sum flowdelta-*.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+          sha256sum --check SHA256SUMS
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: release-assets
+          path: |
+            dist/flowdelta-*.tar.gz
+            dist/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: publish
+    # Only a pushed v* tag publishes; a dry run stops after the checksums.
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: checksums
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write # creates the release and uploads its assets
+      id-token: write # signs the build provenance with the workflow's OIDC identity
+      attestations: write # stores the provenance attestation
+    timeout-minutes: 10
+    environment: release
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: release-assets
+          path: dist
+      - name: Verify the assets
+        working-directory: dist
+        run: sha256sum --check SHA256SUMS
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: dist/SHA256SUMS
+      - name: Publish the release
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          flags=()
+          case "$GITHUB_REF_NAME" in
+            *-*) flags+=(--prerelease) ;;
+          esac
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "FlowDelta ${GITHUB_REF_NAME#v}" --generate-notes "${flags[@]}" \
+            flowdelta-linux-x86_64.tar.gz flowdelta-linux-aarch64.tar.gz flowdelta-macos-arm64.tar.gz SHA256SUMS

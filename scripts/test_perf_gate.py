@@ -12,6 +12,8 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
+# Loading perf_gate.py must not leave a __pycache__ directory in scripts/.
+sys.dont_write_bytecode = True
 SPEC = importlib.util.spec_from_file_location("perf_gate", Path(__file__).resolve().parent / "perf_gate.py")
 assert SPEC is not None and SPEC.loader is not None
 perf_gate = importlib.util.module_from_spec(SPEC)

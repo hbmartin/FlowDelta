@@ -51,7 +51,8 @@ inputs:
     required: false
     default: "true"
   sarif:
-    description: On pull requests, upload the SARIF log to code scanning. Needs `security-events: write`.
+    description: >-
+      On pull requests, upload the SARIF log to code scanning. Needs `security-events: write`.
     required: false
     default: "false"
   working-directory:
