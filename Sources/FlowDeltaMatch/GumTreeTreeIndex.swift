@@ -25,7 +25,8 @@ struct GumTreeInterner {
         return id
     }
 
-    /// The class of subtrees with this kind, leaf label and child classes: equal classes are isomorphic.
+    /// The class of subtrees with this kind, label and child classes: equal classes are isomorphic. A leaf's label is
+    /// its text and an inner node's its uncovered text, or -1 when it has none.
     mutating func isomorphismClass(kind: Int, label: Int, children: [Int]) -> Int {
         Self.intern(ClassKey(kind: kind, label: label, children: children), in: &isomorphismClasses)
     }
@@ -51,7 +52,10 @@ struct GumTreeInterner {
 /// `parents`, `sizes` and every per-node array are indexed by that number. The root is node 0.
 struct GumTreeTreeIndex {
     let ids: [StableID]
-    let texts: [String]
+    /// What an update compares: a leaf's trimmed text, or the trimmed text no child of an inner node covers.
+    let ownTexts: [String]
+    /// An inner node's interned `SyntaxNode.uncoveredTextLabel`; -1 for a leaf or an inner node without one.
+    let uncoveredTexts: [Int]
     let parents: [Int]
     let children: [[Int]]
     /// The node's index among its parent's children; 0 for the root.
@@ -65,7 +69,7 @@ struct GumTreeTreeIndex {
     /// Node numbers in post-order.
     let postOrder: [Int]
     let kinds: [Int]
-    /// Kind, leaf label and children: equal values mean isomorphic subtrees.
+    /// Kind, leaf label or uncovered text, and children: equal values mean isomorphic subtrees.
     let isomorphism: [Int]
     /// Kind and child shapes without labels: equal values mean the subtrees differ at most in leaf text.
     let shapes: [Int]
@@ -107,6 +111,8 @@ struct GumTreeTreeIndex {
         var isomorphism = Array(repeating: 0, count: count)
         var shapes = Array(repeating: 0, count: count)
         var tokens = Array(repeating: -1, count: count)
+        var uncoveredTexts = Array(repeating: -1, count: count)
+        var ownTexts = Array(repeating: "", count: count)
         var isomorphismCounts: [Int: Int] = [:]
         for node in (0 ..< count).reversed() {
             let syntax = nodes[node]
@@ -114,9 +120,10 @@ struct GumTreeTreeIndex {
             let childNodes = children[node]
             kinds[node] = kind
             if childNodes.isEmpty {
-                let label = interner.string(Self.label(of: syntax))
+                let label = interner.string(syntax.structuralLeafText)
                 isomorphism[node] = interner.isomorphismClass(kind: kind, label: label, children: [])
                 shapes[node] = interner.shapeClass(kind: kind, children: [])
+                ownTexts[node] = syntax.text.trimmingCharacters(in: .whitespacesAndNewlines)
                 if let token = Self.token(of: syntax) {
                     tokens[node] = interner.string(token)
                 }
@@ -125,9 +132,14 @@ struct GumTreeTreeIndex {
                     sizes[node] += sizes[child]
                     heights[node] = max(heights[node], heights[child] + 1)
                 }
+                if let uncovered = syntax.uncoveredTextLabel {
+                    uncoveredTexts[node] = interner.string(uncovered)
+                    ownTexts[node] = syntax.uncoveredText.map(\.text).joined()
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                }
                 isomorphism[node] = interner.isomorphismClass(
                     kind: kind,
-                    label: -1,
+                    label: uncoveredTexts[node],
                     children: childNodes.map { isomorphism[$0] }
                 )
                 shapes[node] = interner.shapeClass(kind: kind, children: childNodes.map { shapes[$0] })
@@ -145,7 +157,8 @@ struct GumTreeTreeIndex {
         }
 
         ids = nodes.map(\.id)
-        texts = nodes.map(\.text)
+        self.ownTexts = ownTexts
+        self.uncoveredTexts = uncoveredTexts
         self.parents = parents
         self.children = children
         self.siblingIndices = siblingIndices
@@ -175,18 +188,6 @@ struct GumTreeTreeIndex {
     /// The subtree's leaf tokens, sorted so two bags compare by merging.
     func tokenBag(of node: Int) -> [Int] {
         tokens[node ..< node + sizes[node]].filter { $0 >= 0 }.sorted()
-    }
-
-    /// The leaf text that isomorphism compares, matching `SyntaxNode.structuralDigest`: named leaves
-    /// keep their whitespace, anonymous tokens are trimmed and comment contents are ignored.
-    private static func label(of leaf: SyntaxNode) -> String {
-        if leaf.kind == "comment" {
-            ""
-        } else if leaf.isNamed {
-            leaf.text
-        } else {
-            leaf.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        }
     }
 
     /// The token that similarity compares, matching `SyntaxNode.normalizedTokens`.

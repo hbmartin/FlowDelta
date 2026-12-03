@@ -49,22 +49,31 @@ public struct SyntaxNode: Codable, Hashable, Sendable, Identifiable {
         return children.flatMap(\.normalizedTokens)
     }
 
+    /// A digest of the node's kinds, text and shape. Two subtrees with equal digests differ at most in whitespace
+    /// between tokens and the text of `comment` nodes.
+    ///
+    /// A leaf contributes its kind and `structuralLeafText`; an inner node its kind, its children's digests and,
+    /// when there is any, its `uncoveredTextLabel`.
     public var structuralDigest: String {
-        let body: String
-        if children.isEmpty {
-            // Named leaves such as string contents keep their whitespace; anonymous tokens are trimmed.
-            let token = if kind == "comment" {
-                ""
-            } else if isNamed {
-                text
-            } else {
-                text.trimmingCharacters(in: .whitespacesAndNewlines)
-            }
-            body = "\(kind):\(token)"
+        let body = if children.isEmpty {
+            "\(kind):\(structuralLeafText)"
         } else {
-            body = "\(kind)[\(children.map(\.structuralDigest).joined(separator: ","))]"
+            "\(kind)[\(children.map(\.structuralDigest).joined(separator: ","))]\(uncoveredTextLabel ?? "")"
         }
         return StableDigest.hex(body)
+    }
+
+    /// The text a leaf contributes to its digest: named leaves such as string contents keep their whitespace, with
+    /// each `\r\n` read as `\n` as the languages read their literals; anonymous tokens are trimmed and comments
+    /// contribute nothing.
+    public var structuralLeafText: String {
+        if kind == "comment" {
+            ""
+        } else if isNamed {
+            Self.unifyingLineBreaks(text)
+        } else {
+            text.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
     }
 
     public func firstChild(fieldName: String) -> SyntaxNode? {

@@ -11,25 +11,27 @@ Given a base revision and target revision, FlowDelta produces:
 1. entity triage for added, removed, modified, moved, renamed, and unchanged declarations;
 2. confidence-bearing syntax correspondence and insert/delete/update/move edits;
 3. statement-level control-flow graphs for changed Swift, TypeScript/JavaScript, Python, and Go callables;
-4. Swift and TypeScript/JavaScript def-use deltas plus syntax-derived and optionally index-enriched call graphs;
+4. def-use deltas for every language, plus syntax-derived and optionally index-enriched call graphs;
 5. a matched graph delta with added, removed, retained, modified, and basis-labeled affected nodes;
-6. native AppKit review views and portable table, JSON, Mermaid, and Markdown artifacts.
+6. native AppKit review views and portable table, JSON, Mermaid, and Markdown artifacts, plus SARIF, affected-range, CodeQL and pull request comment exports;
+7. review lenses over the same delta: changed execution paths, interdiffs between iterations, stack plans, conflict previews, coverage gaps and per-node explanations.
 
-`affected` is always basis-labeled. M2 supports control and data context; call claims retain their syntax or optional IndexStoreDB-extension provenance.
+`affected` is always basis-labeled. M2 supports control and data context; since M4, control context follows control dependence rather than reachability. Call claims retain their syntax or optional IndexStoreDB-extension provenance.
 
 ## Architecture
 
 | Layer | Target | Responsibility |
 | --- | --- | --- |
-| Input | `FlowDeltaGit` | Pluggable `RevisionProvider`; default shell-free Git process provider |
+| Model | `FlowDeltaCore` | Report, delta and review-state values; graph analysis (dominators, control dependence, loops, regions); noise, walkthrough, coverage, path, explanation, stack, interdiff and conflict documents |
+| Input | `FlowDeltaGit` | Pluggable `RevisionProvider` and `RevisionSpecProvider` (commits, ranges, index, working tree); default shell-free Git process provider |
 | Parse | `FlowDeltaParse` | Exact-pinned tree-sitter grammars → normalized package-owned IR |
 | Triage/match | `FlowDeltaMatch` | entity cascade and GumTree-style syntax mapping |
-| Flow | `FlowDeltaFlow` | bounded statement-level CFG lowering and lexical def-use |
-| Delta | `FlowDeltaAnalysis` | revision orchestration, CFG/data projection, basis-labeled causality, call graph |
-| Layout | `FlowDeltaLayout` | deterministic dominator-anchored ranks and back-edge lanes |
+| Flow | `FlowDeltaFlow` | bounded statement-level CFG lowering with recorded synthesis roles, regions and kills; def-use from syntax |
+| Delta | `FlowDeltaAnalysis` | staged, lazy and concurrent revision orchestration, CFG/data projection, basis-labeled causality, rewrite noise, concern grouping, call graph, interdiff and conflict analysis |
+| Layout | `FlowDeltaLayout` | deterministic layered layout: dominator-anchored ranks, waypoints for long edges, crossing reduction and nested back-edge lanes |
 | Present | `FlowDeltaUI` | AppKit, accessible layer-backed node views, Core Animation, highlighted source |
 | Enrich | `Extensions/FlowDeltaIndexStore` | Separately resolved, optional IndexStoreDB-backed Swift call resolution |
-| Interop | `FlowDeltaExport`, `flowdelta` | table/JSON/Mermaid/Markdown and CLI |
+| Interop | `FlowDeltaExport`, `flowdelta` | table/JSON (full and summary)/Mermaid/Markdown, SARIF, ranges, CodeQL extension, pull request comment, `--fail-on` gate; the CLI and its feature commands; a composite GitHub Action |
 
 The pipeline escalates lazily from cheap triage to function analysis. Hard file, blob, syntax, node, and edge limits degrade the affected scope instead of taking down the whole report.
 
@@ -37,8 +39,9 @@ The pipeline escalates lazily from cheap triage to function analysis. Hard file,
 
 - IDs use package-owned deterministic hashing, never Swift's randomized `Hasher`.
 - Revision-independent syntax IDs preserve unchanged positions across revisions.
-- Entity matching runs exact overload-qualified name, structural body hash, then token Dice ≥ 0.80.
-- Syntax matching runs unique identical-subtree anchors, bottom-up Dice, then conservative unique-child alignment.
+- Entity matching runs exact overload-qualified name, changed signature (same kind, file, container and name), structural body hash, then token Dice ≥ 0.80. Ambiguous candidates solve an optimal assignment, and every order breaks ties by path, position and ID.
+- Syntax matching runs top-down identical-subtree anchors by height, post-order bottom-up Dice, then sibling recovery: LCS on isomorphism and shape hashes, unique kinds, and order-preserving token alignment.
+- Flow nodes pair by a ladder: entry and exit, reorders, projected syntax mappings, IDs, synthesized nodes by role and owner, then unique labels. Edges pair independently of hashing order.
 - Flow correspondence projects syntax mappings; every heuristic mapping retains its confidence.
 - Presentation and animation use matched delta IDs, so one graph—not two unrelated pictures—is the diff.
 
@@ -104,6 +107,53 @@ Package evidence: `notes/009-m2-validation.md` and `notes/010-m2-release-boundar
 
 0.3.2 fixes the defects that the review of 0.3.1 found: Swift `self.` and JSX text in noise, declaration headers and a type's literals in matching and grouping, Go block scopes and Python definition-time reads in data flow, and git that ignores SIGTERM: `notes/016-0.3.2-review-fixes.md`. GitX pins 0.3.2.
 
+### M4 — correctness, reach and review lenses (0.4.0; release gate open)
+
+- **Correctness.**
+  - Signature-aware entity matching.
+  - An indexed GumTree with sibling recovery.
+  - Builder-recorded synthesis roles, regions and kills.
+  - Header-only decisions.
+  - Def-use from syntax leaves.
+  - A node-pairing ladder that keeps unchanged joins.
+  - Behavior-preserving rewrites as `.rewrite` noise.
+  - `affected` through control dependence, with data mechanisms.
+  - A 30-case delta-minimality suite with no pending cases.
+  - Output that is byte-identical across processes.
+- **Platform and interop.**
+  - Linux builds and CI.
+  - Batched Git loading and revision ranges, including the index and working tree.
+  - A staged, lazy and concurrent analyzer with events.
+  - A root CLI with `analyze` as the default.
+  - SARIF, affected ranges, a CodeQL extension, scoped Mermaid and pull request comments.
+  - `--fail-on` gates, colour and width, `--timings`, and summary JSON.
+  - A composite GitHub Action, static release binaries and performance and determinism gates.
+  - A separately resolved benchmark package.
+- **Lenses and UI.**
+  - Coverage gaps, path delta, interdiff, stack plans, conflict previews and explanations, as Core documents and as CLI commands.
+  - Layered layout with waypoints and nested back-edge lanes.
+  - An Okabe–Ito palette with a non-colour cue for every state.
+  - A wider graph pane with zoom and Fit.
+  - Collapse Unchanged, Paths and Coverage overlays, and a source change gutter.
+  - Graph reading order, region groups and state rotors for assistive apps, an Explain popover, and a full Tab loop.
+
+Design: `notes/017-m4-design.md`. Implementation: `notes/018-m4-implementation.md`. Validation: `notes/019-m4-validation.md`. The two `0.3.6` defects that motivated M4 are fixed:
+- `c7a44c1`'s `lowerSwitch` now shows 0 added, 1 removed, 2 modified and 1 affected, with every join retained;
+- `3af3d1d`'s changed signatures are MODIFIED through the `signature` tier.
+
+Deferred beyond 0.4.0:
+- MCP tools and agent context export;
+- the LLM claim checker;
+- a "since last reviewed" cache;
+- interdiff, conflict and stack-editing UIs;
+- hunk-level stack scripts;
+- SMT path feasibility;
+- full Brandes–Köpf layout;
+- a gh-stack flavour;
+- full Swift, TypeScript and JavaScript binding rules.
+
+Compact JSON (about 4.6× smaller) is also deferred, because the goldens are pretty-printed. GitX adopts 0.4.0 separately.
+
 ## M1 release gate
 
 - All tests pass in debug and release configurations.
@@ -134,9 +184,39 @@ Package evidence: `notes/009-m2-validation.md` and `notes/010-m2-release-boundar
 - A current native diagnostic still is inspected; no screen recording is required.
 - `0.3.0` is tagged only after the root, extension and clean exact-pin consumer gates are green.
 
+## M4 release gate
+
+- **Suites.** Debug and release suites pass on macOS, the separately resolved extension passes, and the Linux job passes on x86_64 and arm64.
+- **Goldens.** Default table, Mermaid and Markdown output stays byte-identical to the 0.3 goldens. The full JSON, summary JSON and SARIF goldens pass.
+- **Minimality.** The delta-minimality suite has no pending cases and no spurious or missed nodes. On the release CLI:
+  - `flowdelta --format mermaid c7a44c1~1 c7a44c1` shows `lowerSwitch` with 0 added, 1 removed, 2 modified and 1 affected (data), every "after for" join retained and no classification;
+  - `flowdelta 3af3d1d~1 3af3d1d` shows `collectSyntax`, `steps` and `choose` MODIFIED with tier `signature`, while the new overloads stay ADDED.
+- **Determinism.** JSON is byte-identical across separate processes (`scripts/check_determinism.sh`), between `--jobs 1` and concurrent analysis, and between macOS and Linux (the `determinism` job).
+- **Performance.** Release timings meet `scripts/perf-budget.json` on `macos-15`: under 200 ms per file to parse and triage, under 1 s to the first delta for the 14-file range, and under 2 s for the 46-file range. `release.yml` enforces them.
+- **CLI smoke matrix.** A release run on real history covers:
+  - every new flag, format and subcommand;
+  - `--staged` and `--worktree` in a scratch clone;
+  - `stack --script` run in a temporary clone.
+
+  Every JSON output parses, SARIF is checked structurally against 2.1.0, and the coverage dogfood runs on FlowDelta's own lcov.
+- **Distribution.** The Action passes `action-test.yml` on a pull request, and `release.yml` passes a dry run.
+- **Native UI.**
+  - AppKit tests cover every new control, the accessibility rotors and the Explain popover, with Reduce Motion on and off.
+  - The reference snapshot is re-recorded deliberately, and a current diagnostic still, `notes/artifacts/m4-reference-review.png`, is inspected. No screen recording is required.
+- **Style and coverage.** The pinned formatter and strict linter pass. Library coverage and every tracked file stay above the ratcheted floors, on macOS and on Linux.
+- **Records.** `notes/018` and `notes/019` record the milestone, and README and this plan are current.
+- **Tagging.** `0.4.0` is tagged only after the root, extension and clean exact-pin consumer gates are green, and only on the maintainer's go-ahead.
+
+Status at `6318736`: the acceptance cases, determinism, performance, CLI smoke matrix, coverage dogfood and package gate pass (`notes/019`). M14 then merged (`5c8c708`); its reference snapshot was re-recorded for the zoom buttons. These remain open:
+- the final integration gate;
+- CI for Linux, determinism, the Action and the release dry run;
+- the diagnostic still;
+- the consumer gate;
+- the coverage ratchet.
+
 ## Constraints and accepted risks
 
-- Swift 6.2, macOS 15+, arm64, SwiftPM.
+- Swift 6.2 and SwiftPM. macOS 15+ on arm64 for everything; since M4, also Linux on x86_64 and arm64 for the CLI and every library except `FlowDeltaUI`. Git 2.30+ at run time.
 - No JavaScript runtime, server, telemetry, SwiftUI, WebKit, ObjectiveGit, SwiftSyntax, IndexStoreDB, or ELK dependency in M1.
 - AST matching is heuristic; confidence is never hidden.
 - Generated/very large inputs are bounded and diagnostically skipped.

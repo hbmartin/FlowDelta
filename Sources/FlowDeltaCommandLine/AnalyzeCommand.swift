@@ -81,7 +81,7 @@ struct AnalyzeCommand: ContextualCommand {
         let outputs = try timings.measure("render") {
             try output.render(
                 report,
-                appendices: features.appendices(for: report),
+                appendices: features.appendices(for: report, noise: output.noise, context: context),
                 terminal: Terminal(context: context),
                 paths: paths
             )
@@ -159,7 +159,12 @@ struct AnalyzeCommand: ContextualCommand {
     /// The saved report `--report` names, or else a new analysis of the revisions.
     private func loadReport(context: CommandContext, timings: inout StageTimings) throws -> RevisionFlowDeltaReport {
         if let report {
-            return try timings.measure("readReport") { try ReportLoader(context: context).load(report) }
+            return try timings.measure("readReport") {
+                try ReportLoader(context: context).load(
+                    report,
+                    allowingSummary: output.rendersFromSummary && !features.paths && features.coverage.coverage.isEmpty
+                )
+            }
         }
         let spec = try revisions.spec()
         let repositoryURL = repository.repositoryURL(in: context)

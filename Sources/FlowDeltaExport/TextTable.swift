@@ -1,3 +1,5 @@
+import FlowDeltaCore
+
 /// A plain-text table whose columns line up by terminal display width (see ``DisplayWidth``).
 ///
 /// It renders a header row, a rule of dashes, then each section: an optional `▸ heading` line and its rows. Columns
@@ -70,31 +72,7 @@ public struct TextTable: Hashable, Sendable {
     /// could otherwise make a terminal show text in another order than it has. Text without them is returned
     /// unchanged.
     package static func escapingControlCharacters(_ text: String) -> String {
-        guard text.unicodeScalars.contains(where: isEscaped) else { return text }
-        var escaped = ""
-        for scalar in text.unicodeScalars {
-            if isEscaped(scalar) {
-                escaped += "\\u{\(String(scalar.value, radix: 16, uppercase: true))}"
-            } else {
-                escaped.unicodeScalars.append(scalar)
-            }
-        }
-        return escaped
-    }
-
-    private static func isEscaped(_ scalar: Unicode.Scalar) -> Bool {
-        switch scalar.properties.generalCategory {
-        case .control, .lineSeparator, .paragraphSeparator: true
-        case .format: isBidirectionalControl(scalar.value)
-        default: false
-        }
-    }
-
-    private static func isBidirectionalControl(_ value: UInt32) -> Bool {
-        switch value {
-        case 0x061C, 0x200E, 0x200F, 0x202A ... 0x202E, 0x2066 ... 0x2069: true
-        default: false
-        }
+        TerminalText.escapingControlCharacters(text)
     }
 
     private var escapedHeader: [String] {

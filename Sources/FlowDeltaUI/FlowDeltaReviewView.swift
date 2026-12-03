@@ -46,6 +46,9 @@ public final class FlowDeltaReviewView: NSView, NSTableViewDataSource, NSTableVi
     let walkthroughStepLabel = NSTextField(labelWithString: "")
     let walkthroughDoneButton = NSButton(title: "Done", target: nil, action: nil)
     let fitButton = NSButton(title: "Fit", target: nil, action: nil)
+    /// Zoom the graphs out or in one step, as ⌘− and ⌘+ do.
+    let zoomOutButton = NSButton(title: "", target: nil, action: nil)
+    let zoomInButton = NSButton(title: "", target: nil, action: nil)
     let collapseUnchangedButton = NSButton(checkboxWithTitle: "Collapse Unchanged", target: nil, action: nil)
     /// Picks the execution path to highlight. The paths overlay fills it in `reloadPathsMenu()`.
     let pathsPopUp = NSPopUpButton(frame: .zero, pullsDown: false)
@@ -60,13 +63,18 @@ public final class FlowDeltaReviewView: NSView, NSTableViewDataSource, NSTableVi
     var walkthroughIndex: Int?
     var sliceArm: ReviewSliceArm?
     var currentReport: RevisionFlowDeltaReport?
-    var currentFunction: FunctionFlowDelta?
+    var currentFunction: FunctionFlowDelta? {
+        didSet { forgetExpandedRegions(ifLeaving: oldValue) }
+    }
+
     var currentProjection: FunctionDeltaProjection?
     /// The overlays drawn on the Delta presentation.
     var overlays = ReviewOverlayState()
     var currentLayout: GraphLayoutResult?
     var currentFile: FileFlowDelta?
     var callNodesByID: [StableID: CallGraphNode] = [:]
+    /// The open Explain popover and the graph whose node it explains.
+    var explanationPopover: (popover: NSPopover, graph: FlowGraphView)?
     /// Follows review state changes and supplies extra graph node menu items.
     public weak var delegate: (any FlowDeltaReviewViewDelegate)?
     /// Where Copy Label and Copy Location put their text.
@@ -80,6 +88,14 @@ public final class FlowDeltaReviewView: NSView, NSTableViewDataSource, NSTableVi
     var comparisonPaneNeedsEvenSplit = false
     /// The Delta graph's zoom while Before / After fits its graphs, so leaving Before / After restores it.
     var deltaZoom: (magnification: CGFloat, fitLimit: CGFloat?)?
+    /// Overrides the system's Reduce Motion setting for every graph transition the review draws; nil follows the
+    /// system.
+    var reducesMotionOverride: Bool?
+
+    /// Whether graph transitions are drawn at once rather than animated.
+    var reducesMotion: Bool {
+        reducesMotionOverride ?? ReviewViewComponents.prefersReducedMotion
+    }
 
     override public init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -200,12 +216,9 @@ public final class FlowDeltaReviewView: NSView, NSTableViewDataSource, NSTableVi
             if graphView.containsNode(withStableID: stableID) {
                 graphView.selectNode(withStableID: stableID)
                 flowGraphView(graphView, didSelectNodeWithStableID: stableID)
-            } else if presentation == .delta,
-                      let projectedID = currentProjection?.deltaID(forSourceID: StableID(rawValue: stableID)),
-                      graphView.containsNode(withStableID: projectedID.rawValue)
-            {
-                graphView.selectNode(withStableID: projectedID.rawValue)
-                flowGraphView(graphView, didSelectNodeWithStableID: projectedID.rawValue)
+            } else if let projectedID = revealDeltaNode(forStableID: stableID) {
+                graphView.selectNode(withStableID: projectedID)
+                flowGraphView(graphView, didSelectNodeWithStableID: projectedID)
             } else if comparisonGraphIsVisible, comparisonGraphView.containsNode(withStableID: stableID) {
                 comparisonGraphView.selectNode(withStableID: stableID)
                 flowGraphView(comparisonGraphView, didSelectNodeWithStableID: stableID)

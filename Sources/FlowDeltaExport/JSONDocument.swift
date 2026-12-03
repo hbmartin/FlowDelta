@@ -12,6 +12,8 @@ public struct FlowDeltaExportDocument: Codable, Hashable, Sendable {
 /// The bare shape writes `schemaVersion` beside the report's own keys, so a plain `RevisionFlowDeltaReport` decoder
 /// still reads it. Decoding accepts either shape, with or without `schemaVersion`, so JSON from FlowDelta 0.3 and
 /// earlier reads too. Either shape may also carry an `appendices` object at its top level (see ``appendices``).
+/// A summary (``FlowDeltaJSONSummary``, `"detail": "summary"`) is not a document: decoding one throws
+/// ``FlowDeltaJSONDetailError/summary``.
 public struct FlowDeltaJSONDocument: Codable, Hashable, Sendable {
     /// The JSON schema version this build writes. It changes when a change to the JSON could break a reader.
     public static let currentSchemaVersion = 1
@@ -47,11 +49,13 @@ public struct FlowDeltaJSONDocument: Codable, Hashable, Sendable {
         case report
         case walkthrough
         case appendices
+        /// Read only to refuse a summary; a document never writes it.
+        case detail
     }
 
     /// Reads the walkthrough shape when the top level has a `report` key, and the bare shape otherwise. Throws
     /// `DecodingError.dataCorrupted` for a `schemaVersion` newer than `currentSchemaVersion`, which this build
-    /// cannot promise to read correctly.
+    /// cannot promise to read correctly, and ``FlowDeltaJSONDetailError/summary`` for a summary.
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         schemaVersion = try container.decodeIfPresent(Int.self, forKey: .schemaVersion)
@@ -62,6 +66,9 @@ public struct FlowDeltaJSONDocument: Codable, Hashable, Sendable {
                 debugDescription: "The JSON declares schemaVersion \(schemaVersion), but this FlowDelta reads up to "
                     + "schemaVersion \(Self.currentSchemaVersion)."
             )
+        }
+        if try container.decodeIfPresent(FlowDeltaJSONDetail.self, forKey: .detail) == .summary {
+            throw FlowDeltaJSONDetailError.summary
         }
         if container.contains(.report) {
             report = try container.decode(RevisionFlowDeltaReport.self, forKey: .report)

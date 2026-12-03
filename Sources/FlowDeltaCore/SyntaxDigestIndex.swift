@@ -32,10 +32,11 @@ public struct SyntaxDigestIndex: Hashable, Sendable {
         var childDigests = [[String]](repeating: [], count: nodes.count)
         for position in nodes.indices.reversed() {
             let node = nodes[position]
+            let childList = childDigests[position].reversed().joined(separator: ",")
             let digest = if node.children.isEmpty {
-                StableDigest.hex("\(node.kind):\(Self.leafLabel(of: node))")
+                StableDigest.hex("\(node.kind):\(node.structuralLeafText)")
             } else {
-                StableDigest.hex("\(node.kind)[\(childDigests[position].reversed().joined(separator: ","))]")
+                StableDigest.hex("\(node.kind)[\(childList)]\(node.uncoveredTextLabel ?? "")")
             }
             childDigests[position] = []
             digests[position] = digest
@@ -74,17 +75,5 @@ public struct SyntaxDigestIndex: Hashable, Sendable {
     /// The structural digest of the first node with this ID.
     public func digest(of id: StableID) -> String? {
         positions[id].map { digests[$0] }
-    }
-
-    /// The text a leaf contributes, as `SyntaxNode.structuralDigest` reads it: named leaves keep their whitespace,
-    /// anonymous tokens are trimmed and comments contribute nothing.
-    private static func leafLabel(of leaf: SyntaxNode) -> String {
-        if leaf.kind == "comment" {
-            ""
-        } else if leaf.isNamed {
-            leaf.text
-        } else {
-            leaf.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        }
     }
 }

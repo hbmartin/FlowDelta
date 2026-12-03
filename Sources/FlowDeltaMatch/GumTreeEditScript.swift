@@ -5,7 +5,8 @@ extension GumTreeMatching {
     /// The mappings and the edit operations they imply.
     ///
     /// - `delete`: an unmapped old node; `insert`: an unmapped new node.
-    /// - `update`: two mapped leaves whose trimmed text differs.
+    /// - `update`: two mapped nodes whose own text differs: a leaf's trimmed text, an inner node's uncovered text
+    ///   (`SyntaxNode.uncoveredText`); see `isUpdated`.
     /// - `move`: a mapped node whose parent maps elsewhere, or whose parent maps to its new parent but
     ///   which falls outside the longest run of siblings that kept their relative order.
     ///
@@ -36,9 +37,7 @@ extension GumTreeMatching {
                 newID: newID,
                 confidence: MatchConfidence(tier: .gumTree, score: scores[oldNode])
             ))
-            if old.isLeaf(oldNode), new.isLeaf(newNode), Self.trimmed(old.texts[oldNode])
-                != Self.trimmed(new.texts[newNode])
-            {
+            if isUpdated(old: oldNode, new: newNode) {
                 operations.append(EditOperation(kind: .update, oldID: oldID, newID: newID))
             }
         }
@@ -117,8 +116,14 @@ extension GumTreeMatching {
         return inRun
     }
 
-    private static func trimmed(_ text: String) -> String {
-        text.trimmingCharacters(in: .whitespacesAndNewlines)
+    /// Whether two mapped nodes changed their own text. Two inner nodes compare the text none of their children
+    /// covers, gap by gap; a leaf compares its trimmed text with the other node's own text, so a leaf that became an
+    /// inner node, as `"Hello"` became `"Bye\n"`, is updated when the text around the new children changed.
+    private func isUpdated(old oldNode: Int, new newNode: Int) -> Bool {
+        if !old.isLeaf(oldNode), !new.isLeaf(newNode) {
+            return old.uncoveredTexts[oldNode] != new.uncoveredTexts[newNode]
+        }
+        return old.ownTexts[oldNode] != new.ownTexts[newNode]
     }
 
     private static func operationOrder(_ lhs: EditOperation, _ rhs: EditOperation) -> Bool {

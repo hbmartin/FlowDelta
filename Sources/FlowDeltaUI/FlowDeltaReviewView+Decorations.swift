@@ -8,6 +8,7 @@ extension FlowDeltaReviewView {
         for (id, nodeDelta) in projection.nodeDeltas {
             decorations[id]?.confidence = nodeDelta.confidence
         }
+        applyRegionSummaries(to: &decorations, projection: projection)
         applyCoverage(to: &decorations, projection: projection)
         return decorations
     }

@@ -9,19 +9,32 @@ import Foundation
 /// - **Compound assignment.** `x op= e` for `x = x op e`, for `+ - * / % & | ^ << >>`, where `x` is a variable or a
 ///   member chain on one where the language permits it, and `e` is the same expression, alone or in parentheses. The
 ///   operand order stays as written, so `x = e - x` is not `x -= e`, and `x = e + x` is not `x += e` either,
-///   because `+` joins strings. Python is left out: `x += e` mutates a list in place.
+///   because `+` joins strings. In Swift and Go `e` must be pure, because `x op= e` may read `x` after `e` runs;
+///   JavaScript and TypeScript read `x` first either way. Python is left out: `x += e` mutates a list in place.
 /// - **Commuted comparison.** `a < b` for `b > a`, `<=` for `>=`, and `==`, `!=`, `===` or `!==` with its operands
-///   swapped, when reading the operands in the other order preserves evaluation and comparison dispatch.
+///   swapped, when reading the operands in the other order preserves evaluation and comparison dispatch. In Python
+///   only two literals of one kind qualify: `a < b` asks `a.__lt__` first and `b > a` asks `b.__gt__`, and either
+///   may be defined alone or differently.
 /// - **Consistent local rename.** Statements equal under the function's `LocalRenameMap`.
-/// - **Inlined or extracted local.** A declaration `t = e` of a pure `e` whose one use is in the statement right
-///   after it (its only successor, which has no other predecessor) is removed and `t` replaced there by `e` or
-///   `(e)`, or the reverse. Both the declaration and the use are rewrites. The use must not move `e` past an
-///   effect: nothing before `t` in the statement (anything at all in Go, which leaves operand order open) may call,
-///   assign or otherwise act, and `t` may not sit in a closure, a comprehension, the right of `&&`, `||` or `??`, or
-///   a branch of a conditional expression.
+/// - **Inlined or extracted local.** A declaration `t = e` of a pure `e` (Swift's `let`, not `var`) whose one use,
+///   as data flow shows, is in the statement right after it (its only successor, which has no other predecessor)
+///   is removed and `t` replaced there by `e` or `(e)`, or the reverse. Both the declaration and the use are
+///   rewrites. The use must only read `t`, run exactly when the declaration would have, after nothing that acts,
+///   where `e`'s names mean the same; `LocalUse` lists the conditions.
 ///
 /// A modified node is a rewrite only when every pair of its compared syntax trees is equivalent under these rules
 /// and at least one rule was needed; anything else keeps its classification.
+///
+/// The rules read syntax, not types, so they assume operators keep their conventional meaning:
+/// - a Swift `op=` does what `op` and `=` do. A class can overload `+=` to mutate its instance in place while `+`
+///   makes a new one, and then `x = x + e` and `x += e` differ for other references to `x`;
+/// - a Swift or script comparison and its mirror agree: `a < b` is `b > a`, which holds for `Comparable`'s
+///   defaults and for numbers and strings, but not for a type that defines both operators inconsistently;
+/// - script operands convert without effects. `a < b` converts `a` first and `b > a` converts `b` first, which
+///   differs only when `valueOf` or `toString` acts;
+/// - outside JavaScript and TypeScript, which count a member read as an effect, a member read in an inlined value
+///   has no effect, so a getter runs the same either way. The use rules keep it at the same moment, but a getter
+///   that depends on the order of other reads in the statement could still tell.
 struct FlowRewriteClassifier {
     /// How the function's locals were renamed; data edges compare their symbols through it.
     let renames: LocalRenameMap
@@ -31,16 +44,17 @@ struct FlowRewriteClassifier {
     struct Context {
         let grammar: RewriteGrammar
         let noise: FlowNoiseClassifier
-        let oldGraph: ControlFlowGraph
-        let newGraph: ControlFlowGraph
-        let oldData: DataFlowGraph?
-        let newData: DataFlowGraph?
+        let oldGraph: GraphIndex
+        let newGraph: GraphIndex
+        /// Each side's data edges by their definition, or nil when the side has no data flow.
+        let oldData: [StableID: [DataFlowEdge]]?
+        let newData: [StableID: [DataFlowEdge]]?
         let oldScan: RewriteBodyScan
         let newScan: RewriteBodyScan
         let oldParameters: Set<String>
         let newParameters: Set<String>
 
-        func graph(onTarget: Bool) -> ControlFlowGraph {
+        func graph(onTarget: Bool) -> GraphIndex {
             onTarget ? newGraph : oldGraph
         }
 
@@ -48,18 +62,44 @@ struct FlowRewriteClassifier {
             onTarget ? newScan : oldScan
         }
 
-        func data(onTarget: Bool) -> DataFlowGraph? {
-            onTarget ? newData : oldData
+        /// The data edges from the definition `id`, or nil when the side has no data flow.
+        func dataEdges(from id: StableID, onTarget: Bool) -> [DataFlowEdge]? {
+            (onTarget ? newData : oldData).map { $0[id] ?? [] }
         }
 
         func isLocal(_ node: SyntaxNode, onTarget: Bool) -> Bool {
-            let name = RewriteGrammar.nameKey(node.text)
+            let name = grammar.nameKey(node.text)
             let parameters = onTarget ? newParameters : oldParameters
             let offset = node.range.start.utf16Offset
-            let scan = scan(onTarget: onTarget)
-            guard !scan.hasDynamicScope else { return false }
-            return parameters.contains(name) || scan.bindings[name, default: []]
+            let bodyScan = scan(onTarget: onTarget)
+            guard !bodyScan.hasDynamicScope else { return false }
+            return parameters.contains(name) || bodyScan.bindings[name, default: []]
                 .contains { $0.covers(offset) }
+        }
+    }
+
+    /// A flow graph's nodes and edges by node ID, built once so each rule reads a node's neighbors in constant time.
+    struct GraphIndex {
+        private(set) var nodes: [StableID: FlowNode] = [:]
+        private(set) var outgoing: [StableID: [FlowEdge]] = [:]
+        private(set) var incoming: [StableID: [FlowEdge]] = [:]
+
+        init(_ graph: ControlFlowGraph) {
+            for node in graph.nodes where nodes[node.id] == nil {
+                nodes[node.id] = node
+            }
+            for edge in graph.edges {
+                outgoing[edge.source, default: []].append(edge)
+                incoming[edge.target, default: []].append(edge)
+            }
+        }
+
+        func outgoing(from id: StableID) -> [FlowEdge] {
+            outgoing[id] ?? []
+        }
+
+        func incoming(to id: StableID) -> [FlowEdge] {
+            incoming[id] ?? []
         }
     }
 
@@ -90,26 +130,27 @@ struct FlowRewriteClassifier {
             old: oldScan,
             new: newScan,
             mappings: mappings,
-            parameters: Self.parameterNames(of: old).union(Self.parameterNames(of: new))
+            parameters: Self.parameterNames(of: old, grammar: grammar)
+                .union(Self.parameterNames(of: new, grammar: grammar))
         )
         context = Context(
             grammar: grammar,
             noise: noise,
-            oldGraph: oldGraph,
-            newGraph: newGraph,
-            oldData: oldDataGraph,
-            newData: newDataGraph,
+            oldGraph: GraphIndex(oldGraph),
+            newGraph: GraphIndex(newGraph),
+            oldData: oldDataGraph.map { Dictionary(grouping: $0.edges, by: \.definition) },
+            newData: newDataGraph.map { Dictionary(grouping: $0.edges, by: \.definition) },
             oldScan: oldScan,
             newScan: newScan,
-            oldParameters: Set((old.parameterNames ?? []).map(RewriteGrammar.nameKey)),
-            newParameters: Set((new.parameterNames ?? []).map(RewriteGrammar.nameKey))
+            oldParameters: Set((old.parameterNames ?? []).map(grammar.nameKey)),
+            newParameters: Set((new.parameterNames ?? []).map(grammar.nameKey))
         )
     }
 
     /// The entity's parameter names, and every word of the parameter clause in its qualified name, which covers
     /// the languages whose entities do not list their parameters, as name keys. Extra words only rule out more
     /// renames.
-    static func parameterNames(of entity: SourceEntity) -> Set<String> {
+    static func parameterNames(of entity: SourceEntity, grammar: RewriteGrammar) -> Set<String> {
         var result = entity.parameterNames ?? []
         let name = entity.qualifiedName
         if let opening = name.firstIndex(of: "("), let closing = name.lastIndex(of: ")"), opening < closing {
@@ -117,7 +158,7 @@ struct FlowRewriteClassifier {
             let words = clause.split { !($0.isLetter || $0.isNumber || $0 == "_" || $0 == "$") }
             result += words.map(String.init)
         }
-        return Set(result.map(RewriteGrammar.nameKey))
+        return Set(result.map(grammar.nameKey))
     }
 
     /// Sets `noise = .rewrite` on the drafts whose change is an equivalent rewrite.

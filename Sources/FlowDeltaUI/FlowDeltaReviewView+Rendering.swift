@@ -29,7 +29,7 @@ extension FlowDeltaReviewView {
         functionLabel.stringValue = function.displayName
             + (classifications.isEmpty ? "" : " — \(classifications)")
         renderCurrentMode(
-            animated: currentProjection != nil && !ReviewViewComponents.prefersReducedMotion,
+            animated: currentProjection != nil && !reducesMotion,
             restoring: selection
         )
         if !sameFunction, presentation == .delta, let entry = currentProjection?.graph.entryID {
@@ -71,6 +71,7 @@ extension FlowDeltaReviewView {
     }
 
     func updateSliceFocus() {
+        syncPathOverlay()
         sliceButton.isEnabled = sliceControlsAvailable
         sliceDirectionControl.isEnabled = sliceControlsAvailable
         sliceButton.state = sliceControlsAvailable && armedSliceDirection != nil ? .on : .off
@@ -79,7 +80,9 @@ extension FlowDeltaReviewView {
             sliceDirectionControl.selectedSegment = armedSliceDirection.segmentIndex
         }
         guard let id = sliceOrigin, let currentProjection, let armedSliceDirection else {
-            graphView.emphasizeNodes(withStableIDs: currentWalkthroughEmphasis)
+            graphView.emphasizeNodes(
+                withStableIDs: currentWalkthroughEmphasis ?? highlightedPathNodeIDs().map { Set($0.map(\.rawValue)) }
+            )
             comparisonGraphView.emphasizeNodes(withStableIDs: nil)
             return
         }
@@ -93,11 +96,14 @@ extension FlowDeltaReviewView {
         if presentation != .delta {
             endWalkthroughSilently()
         }
+        // The node the popover points at may leave the graph.
+        closeExplanation(returningFocus: false)
         guard let function = currentFunction else {
             updateSliceFocus()
             return
         }
         let transferFocus = presentation != .beforeAfter && window?.firstResponder === comparisonGraphView
+        let previousSummaries = overlays.regionCollapse.summaries
         callNodesByID = [:]
         graphView.emphasizeNodes(withStableIDs: nil)
         comparisonGraphView.emphasizeNodes(withStableIDs: nil)
@@ -110,8 +116,10 @@ extension FlowDeltaReviewView {
             renderDelta(function, animated: animated)
         }
         restoreCurrentFunctionSource()
-        if !restorePausedSlice(), let selection, graphView.containsNode(withStableID: selection) {
-            restoreGraphSelection(selection)
+        if !restorePausedSlice(),
+           let restoredID = selection.flatMap({ drawnNodeID(standingFor: $0, after: previousSummaries) })
+        {
+            restoreGraphSelection(restoredID)
         }
         updateSliceFocus()
         if transferFocus {
@@ -167,6 +175,9 @@ extension FlowDeltaReviewView {
             animated: animated
         )
         currentProjection = projection
+        decorateCollapsedSummaries()
+        decorateExplainActions(in: graphView)
+        groupDeltaRegions(of: function, projection: projection)
         currentLayout = layout
         Self.logger.debug(
             "Rendered \(function.displayName, privacy: .public) delta with \(projection.graph.nodes.count) projected nodes"
@@ -184,11 +195,15 @@ extension FlowDeltaReviewView {
         })
         if let old = function.oldGraph {
             display(old, in: graphView, decorations: oldDecorations)
+            groupRegions(of: old, in: graphView, states: oldDecorations.compactMapValues(\.state))
+            decorateExplainActions(in: graphView)
         } else {
             displayPlaceholder("Added function", in: graphView)
         }
         if let new = function.newGraph {
             display(new, in: comparisonGraphView, decorations: newDecorations)
+            groupRegions(of: new, in: comparisonGraphView, states: newDecorations.compactMapValues(\.state))
+            decorateExplainActions(in: comparisonGraphView)
         } else {
             displayPlaceholder("Removed function", in: comparisonGraphView)
         }

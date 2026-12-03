@@ -2,7 +2,7 @@ import AppKit
 import FlowDeltaCore
 
 /// The graph pane's bar: the overlay controls leading and Fit trailing. Collapse Unchanged and Coverage toggle their
-/// overlays on Delta; Paths waits for the paths overlay to fill it.
+/// overlays on Delta; Paths highlights one of the displayed function's changed paths.
 extension FlowDeltaReviewView {
     func configureGraphBar() -> NSView {
         let bar = ReviewChromeView()
@@ -14,7 +14,7 @@ extension FlowDeltaReviewView {
         stack.detachesHiddenViews = true
         stack.translatesAutoresizingMaskIntoConstraints = false
         stack.setViews(configureOverlayControls(), in: .leading)
-        stack.setViews([configureFitButton()], in: .trailing)
+        stack.setViews(configureZoomButtons() + [configureFitButton()], in: .trailing)
         bar.addSubview(stack)
         NSLayoutConstraint.activate([
             bar.heightAnchor.constraint(equalToConstant: 28),
@@ -39,26 +39,66 @@ extension FlowDeltaReviewView {
         coverageButton.toolTip = "Mark changed nodes that no test runs, when the review has coverage"
         pathsPopUp.controlSize = .small
         pathsPopUp.font = NSFont.systemFont(ofSize: NSFont.smallSystemFontSize)
-        pathsPopUp.toolTip = "Highlight one changed execution path through the function"
+        pathsPopUp.toolTip = Self.pathsToolTip
         pathsPopUp.setAccessibilityLabel("Paths")
+        pathsPopUp.autoenablesItems = false
+        pathsPopUp.target = self
+        pathsPopUp.action = #selector(pathsPopUpChanged(_:))
+        (pathsPopUp.cell as? NSPopUpButtonCell)?.lineBreakMode = .byTruncatingTail
+        pathsPopUp.widthAnchor.constraint(lessThanOrEqualToConstant: 200).isActive = true
+        sourceView.marksProvider = { [weak self] snapshot in self?.sourceMarks(for: snapshot) }
         reloadPathsMenu()
         updateOverlayControls()
         return [collapseUnchangedButton, pathsPopUp, coverageButton]
     }
 
-    /// Fills the Paths pop-up for the displayed function. Until the paths overlay lists paths here, it holds a
-    /// disabled placeholder.
+    private static let pathsToolTip = "Highlight one changed execution path through the function"
+
+    /// Fills the Paths pop-up with the displayed function's changed paths, after a "Paths" item that highlights none.
+    /// Without paths it holds only that item and is disabled. The first item records what the list was made for.
     func reloadPathsMenu() {
         pathsPopUp.removeAllItems()
-        pathsPopUp.addItem(withTitle: "Paths")
-        pathsPopUp.isEnabled = false
+        let menu = pathsPopUp.menu ?? NSMenu()
+        let none = NSMenuItem(title: "Paths", action: nil, keyEquivalent: "")
+        none.representedObject = currentPathsMenuKey
+        menu.addItem(none)
+        guard let delta = currentPathDelta, !delta.paths.isEmpty else {
+            pathsPopUp.isEnabled = false
+            pathsPopUp.toolTip = overlays.paths == nil
+                ? Self.pathsToolTip
+                : "No execution path through this function changed"
+            return
+        }
+        none.toolTip = "Highlight no path"
+        menu.addItem(.separator())
+        for change in delta.paths {
+            let item = NSMenuItem(title: ReviewPathText.title(for: change), action: nil, keyEquivalent: "")
+            item.representedObject = change.id.rawValue
+            item.toolTip = "\(ReviewPathText.name(of: change.kind)): \(ReviewPathText.route(of: change))"
+            menu.addItem(item)
+        }
+        if delta.paths.count < delta.changeCounts.total {
+            let more = NSMenuItem(
+                title: "\(delta.paths.count) of \(delta.changeCounts.total) changed paths shown",
+                action: nil,
+                keyEquivalent: ""
+            )
+            more.isEnabled = false
+            menu.addItem(.separator())
+            menu.addItem(more)
+        }
+        pathsPopUp.isEnabled = true
+        pathsPopUp.toolTip = Self.pathsToolTip
     }
 
-    /// Brings the overlay controls up to date with `overlays`. Coverage keeps a saved choice while it is unavailable.
+    /// Brings the overlay controls up to date with `overlays`. Coverage keeps a saved choice while it is unavailable,
+    /// and counts the report's untested changes when it is available.
     func updateOverlayControls() {
         collapseUnchangedButton.state = overlays.collapsesUnchanged ? .on : .off
         coverageButton.state = overlays.showsCoverage ? .on : .off
-        coverageButton.isEnabled = overlays.coverage != nil
+        coverageButton.isEnabled = displayedCoverage != nil
+        coverageButton.title = coverageButtonTitle
+        coverageButton.setAccessibilityHelp(coverageSummary)
         configureKeyViewLoop()
     }
 
@@ -84,6 +124,7 @@ extension FlowDeltaReviewView {
         overlays.showsCoverage = shows
         updateOverlayControls()
         redrawDeltaOverlays()
+        sourceView.reloadMarks()
     }
 
     /// Draws Delta again with the current overlays, keeping the selection, the slice and the walkthrough's emphasis.
@@ -91,7 +132,7 @@ extension FlowDeltaReviewView {
     func redrawDeltaOverlays() {
         guard presentation == .delta, currentFunction != nil else { return }
         renderCurrentMode(
-            animated: !ReviewViewComponents.prefersReducedMotion,
+            animated: !reducesMotion,
             restoring: graphView.selectedStableID
         )
     }

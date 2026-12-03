@@ -33,21 +33,32 @@ public final class FlowGraphView: NSView {
     static let removedEdgeDashPattern: [NSNumber] = [5, 3]
     /// The width of every edge but a back edge.
     static let edgeLineWidth: CGFloat = 1.5
+    /// The opacity of a node or edge outside the emphasized ones.
+    static let dimmedOpacity: Float = 0.20
+    /// The key of the animation that moves a node through an animated display.
+    static let transitionAnimationKey = "flowdelta.stagedTransition"
     private let canvasLayer = CALayer()
     private var edgeContainer = CALayer()
-    private var nodeViews: [StableID: FlowNodeView] = [:]
-    private var activeNodeIDs: Set<StableID> = []
+    private(set) var nodeViews: [StableID: FlowNodeView] = [:]
+    private(set) var activeNodeIDs: Set<StableID> = []
     private var pendingRemoval: [StableID: UUID] = [:]
-    private var currentLayout: GraphLayoutResult?
-    private var currentGraph: ControlFlowGraph?
+    /// Edge layers replaced by an animated display and still fading out.
+    private var fadingEdges: [CALayer] = []
+    private(set) var currentLayout: GraphLayoutResult?
+    private(set) var currentGraph: ControlFlowGraph?
     /// A node to reveal once the view has a visible size.
     private var pendingRevealID: String?
-    private var nodeDecorations: [StableID: FlowNodeDecoration] = [:]
+    private(set) var nodeDecorations: [StableID: FlowNodeDecoration] = [:]
     private var edgeStates: [StableID: DeltaState] = [:]
     private var selectedNode: StableID?
     private var emphasizedNodes: Set<StableID>?
+    private var emphasizedEdges: Set<StableID>?
+    /// How many graphs the view has displayed. Each display adds one.
+    private(set) var displayCount = 0
     /// Whether the graph has keyboard focus. In the key window, the system focus ring then marks the selected node.
     private var hasKeyboardFocus = false
+    /// What assistive apps read: region groups, reading order and rotors.
+    let accessibilityModel = FlowGraphAccessibilityModel()
     var scheduleAnimationCleanup: (TimeInterval, @escaping @MainActor () -> Void) -> Void = { duration, cleanup in
         DispatchQueue.main.asyncAfter(deadline: .now() + duration) { cleanup() }
     }
@@ -107,6 +118,7 @@ public final class FlowGraphView: NSView {
         animated: Bool = false,
         duration: TimeInterval = 0.6
     ) {
+        displayCount += 1
         nodeDecorations = decorations
         self.edgeStates = edgeStates
         let previousLayout = currentLayout
@@ -156,14 +168,22 @@ public final class FlowGraphView: NSView {
             animateEdges(from: previousEdges, to: nextEdges, duration: duration)
             scheduleCleanup(duration: duration, outgoingIDs: outgoingIDs, previousEdges: previousEdges)
         } else {
-            previousEdges.removeFromSuperlayer()
+            // A display without animation ends every transition still running, so nothing moves or fades after it.
+            for edges in fadingEdges + [previousEdges] {
+                edges.removeFromSuperlayer()
+            }
+            fadingEdges = []
             pendingRemoval.removeAll()
             for id in Set(nodeViews.keys).subtracting(nextIDs) {
                 nodeViews.removeValue(forKey: id)?.removeFromSuperview()
             }
+            for nodeView in nodeViews.values {
+                nodeView.rootLayer.removeAnimation(forKey: Self.transitionAnimationKey)
+            }
         }
 
         currentLayout = layout
+        accessibilityModel.graphDidChange()
         canvasLayer.frame = CGRect(origin: .zero, size: layout.contentSize)
         nextEdges.frame = canvasLayer.bounds
         frame.size = layout.contentSize
@@ -176,9 +196,11 @@ public final class FlowGraphView: NSView {
         for id in outgoingIDs {
             pendingRemoval[id] = transition
         }
+        fadingEdges.append(previousEdges)
         scheduleAnimationCleanup(duration) { [weak self] in
             previousEdges.removeFromSuperlayer()
             guard let self else { return }
+            fadingEdges.removeAll { $0 === previousEdges }
             for id in outgoingIDs where pendingRemoval[id] == transition {
                 pendingRemoval.removeValue(forKey: id)
                 nodeViews.removeValue(forKey: id)?.removeFromSuperview()
@@ -193,6 +215,13 @@ public final class FlowGraphView: NSView {
     /// The view drawing a node, if the graph shows it.
     func nodeView(withStableID stableID: String) -> FlowNodeView? {
         nodeViews[StableID(rawValue: stableID)]
+    }
+
+    /// Each edge layer's opacity, by layer name.
+    var edgeOpacities: [String: Float] {
+        Dictionary(uniqueKeysWithValues: (edgeContainer.sublayers ?? []).compactMap { layer in
+            layer.name.map { ($0, layer.opacity) }
+        })
     }
 
     /// Each edge layer's stroke color, by layer name.
@@ -213,6 +242,11 @@ public final class FlowGraphView: NSView {
         emphasizedNodes.map { Set($0.map(\.rawValue)) }
     }
 
+    /// The edges drawn at full strength while the rest are dimmed, or nil when every edge is.
+    public var emphasizedEdgeStableIDs: Set<String>? {
+        emphasizedEdges.map { Set($0.map(\.rawValue)) }
+    }
+
     /// The context menu the delegate supplies for a node, or nil when it supplies none.
     public func menuForNode(withStableID stableID: String) -> NSMenu? {
         delegate?.flowGraphView?(self, menuForNodeWithStableID: stableID)
@@ -230,7 +264,7 @@ public final class FlowGraphView: NSView {
     }
 
     /// Selects a node as a click or a key would, and tells the delegate.
-    private func choose(_ id: StableID, takeFocus: Bool = false) {
+    func choose(_ id: StableID, takeFocus: Bool = false) {
         guard activeNodeIDs.contains(id) else { return }
         selectedNode = id
         updateNodeEmphasis()
@@ -246,11 +280,19 @@ public final class FlowGraphView: NSView {
         updateNodeEmphasis()
     }
 
+    /// Dims every edge but those with `stableIDs`, as `emphasizeNodes(withStableIDs:)` dims nodes; nil draws every
+    /// edge at full strength. The choice holds across `display` calls.
+    public func emphasizeEdges(withStableIDs stableIDs: Set<String>?) {
+        emphasizedEdges = stableIDs.map { Set($0.map(StableID.init(rawValue:))) }
+        updateNodeEmphasis()
+    }
+
     private func configureLayerTree() {
         wantsLayer = true
         layer = canvasLayer
         updateCanvasColor()
         canvasLayer.addSublayer(edgeContainer)
+        configureAccessibility()
     }
 
     override public func viewDidChangeEffectiveAppearance() {
@@ -306,7 +348,7 @@ public final class FlowGraphView: NSView {
                 path.addLine(to: point)
             }
             let layer = CAShapeLayer()
-            layer.name = "edge:\(edge.id.rawValue)"
+            layer.name = Self.edgeLayerName(edge.id)
             layer.path = path
             layer.fillColor = nil
             let state = edgeStates[edge.id]
@@ -350,7 +392,7 @@ public final class FlowGraphView: NSView {
             group.animations = [position, bounds, opacity]
             group.duration = duration
             group.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-            nodeView.rootLayer.add(group, forKey: "flowdelta.stagedTransition")
+            nodeView.rootLayer.add(group, forKey: Self.transitionAnimationKey)
         }
     }
 
@@ -381,9 +423,19 @@ public final class FlowGraphView: NSView {
             nodeView.isSelected = id == selectedNode
             // The focus ring and the node's own ring would show as two rings, so the focus ring replaces it.
             nodeView.showsFocusRing = drawsFocusRing && id == selectedNode
-            nodeView.rootLayer.opacity = emphasizedNodes.map { $0.contains(id) ? 1 : 0.20 } ?? 1
+            nodeView.rootLayer.opacity = emphasizedNodes.map { $0.contains(id) ? 1 : Self.dimmedOpacity } ?? 1
+        }
+        let dimmedEdgeNames = emphasizedEdges.map { emphasized in
+            Set((currentGraph?.edges ?? []).filter { !emphasized.contains($0.id) }.map { Self.edgeLayerName($0.id) })
+        } ?? []
+        for layer in edgeContainer.sublayers ?? [] {
+            layer.opacity = layer.name.map(dimmedEdgeNames.contains) == true ? Self.dimmedOpacity : 1
         }
         CATransaction.commit()
+    }
+
+    static func edgeLayerName(_ id: StableID) -> String {
+        "edge:\(id.rawValue)"
     }
 }
 

@@ -41,12 +41,14 @@ extension FlowRewriteClassifier {
             guard let partner = partners.partner(of: id, onTarget: onTarget) else { return nil }
             return onTarget ? id.rawValue : partner.id.rawValue
         }
-        var result = [node.kind.rawValue]
-        for edge in context.graph(onTarget: onTarget).edges where edge.source == node.id || edge.target == node.id {
-            let isOutgoing = edge.source == node.id
-            guard let neighbor = newID(isOutgoing ? edge.target : edge.source) else { return nil }
-            result.append("\(isOutgoing ? "out" : "in") \(edge.kind.rawValue) \(neighbor) \(edge.label ?? "")")
+        let graph = context.graph(onTarget: onTarget)
+        var result: [String] = []
+        for (isOutgoing, edges) in [(true, graph.outgoing(from: node.id)), (false, graph.incoming(to: node.id))] {
+            for edge in edges {
+                guard let neighbor = newID(isOutgoing ? edge.target : edge.source) else { return nil }
+                result.append("\(isOutgoing ? "out" : "in") \(edge.kind.rawValue) \(neighbor) \(edge.label ?? "")")
+            }
         }
-        return [result[0]] + result.dropFirst().sorted()
+        return [node.kind.rawValue] + result.sorted()
     }
 }

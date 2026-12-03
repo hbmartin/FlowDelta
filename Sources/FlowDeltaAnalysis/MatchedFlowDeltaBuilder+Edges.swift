@@ -41,8 +41,8 @@ extension MatchedFlowDeltaBuilder {
     }
 
     /// Pairs each old data edge with a new edge between the nodes its definition and use paired with. Edges that
-    /// also keep their symbol pair first; see `EdgePairing` for the order. A paired edge is retained when its old
-    /// symbol is renamed to its new one, as a consistently renamed local is.
+    /// also keep their symbol, read through `renames`, pair first; see `EdgePairing` for the order. A paired edge is
+    /// retained when its old symbol is renamed to its new one, as a consistently renamed local is.
     func buildDataEdgeDeltas(
         pairs: [NodePair],
         oldGraph: DataFlowGraph?,
@@ -58,8 +58,8 @@ extension MatchedFlowDeltaBuilder {
                 return EdgeEnds(source: definition, target: use, kind: "")
             },
             newKey: { EdgeEnds(source: $0.definition, target: $0.use, kind: "") },
-            oldDetail: { renames.targetKey(for: $0.symbol) },
-            newDetail: { RewriteGrammar.nameKey($0.symbol) },
+            oldDetail: { renames.renamed($0.symbol) },
+            newDetail: { renames.key($0.symbol) },
             id: \.id
         )
         var result = pairing.pairs.map { old, new in
@@ -162,6 +162,7 @@ struct EdgeEnds: Hashable {
 /// with, and its kind. Old edges are visited in order of their detail (a label or symbol, nil first) and then ID,
 /// and each takes the first free candidate in the same order. A first pass takes only candidates with an equal
 /// detail, so an edge that kept its label is never displaced by one that changed it; a second pass pairs the rest.
+/// An old edge's detail can be read as the new graph would spell it, so that a renamed symbol still counts as kept.
 enum EdgePairing {
     struct Result<Edge> {
         var pairs: [(old: Edge, new: Edge)] = []

@@ -87,3 +87,120 @@ jobs:
               sys.exit("flowdelta wrote JSON without a files list")
           print(f"flowdelta JSON parsed: {len(report['files'])} files")
           PYTHON
+
+  # The jobs below gate a release on determinism across platforms and on performance. Each sets its own
+  # least-privilege permissions and pins its actions and container.
+  determinism-macos:
+    name: determinism (macOS)
+    runs-on: macos-15
+    permissions:
+      contents: read
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          # The acceptance ranges are in this repository's history.
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Select Xcode 26
+        run: sudo xcode-select -s /Applications/Xcode_26.0.app
+      - name: Build
+        run: swift build -c release --product flowdelta
+      - name: Hash the JSON of the acceptance ranges
+        run: scripts/determinism_digests.sh "$RUNNER_TEMP/determinism"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: determinism-macos
+          path: ${{ runner.temp }}/determinism
+          if-no-files-found: error
+          retention-days: 7
+
+  determinism-linux:
+    name: determinism (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    # swift:6.2-noble, pinned to its multi-platform image index.
+    container: swift:6.2-noble@sha256:27e5cc21c07d96c69772d5ac5051c96fbb5c0ea4732ffcc598f173d8a29e4670
+    permissions:
+      contents: read
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Trust the checkout
+        # The job runs as root in the container, while the runner's user owns the mounted workspace.
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - name: Build
+        run: swift build -c release --product flowdelta
+      - name: Hash the JSON of the acceptance ranges
+        run: scripts/determinism_digests.sh "$RUNNER_TEMP/determinism"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: determinism-${{ matrix.runner }}
+          path: ${{ runner.temp }}/determinism
+          if-no-files-found: error
+          retention-days: 7
+
+  determinism:
+    name: determinism (across platforms)
+    needs: [determinism-macos, determinism-linux]
+    runs-on: ubuntu-24.04
+    permissions: {}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          pattern: determinism-*
+          path: determinism
+      - name: Compare the digests
+        working-directory: determinism
+        run: |
+          reference=determinism-macos/digests.txt
+          cat "$reference"
+          status=0
+          for digests in */digests.txt; do
+            if ! diff -u "$reference" "$digests"; then
+              echo "::error::$digests differs from macOS; the artifacts keep each platform's summary JSON."
+              status=1
+            fi
+          done
+          exit "$status"
+
+  performance:
+    name: performance
+    runs-on: macos-15
+    permissions:
+      contents: read
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Select Xcode 26
+        run: sudo xcode-select -s /Applications/Xcode_26.0.app
+      - name: Build
+        run: swift build -c release --product flowdelta
+      - name: Test the performance gate
+        run: python3 -I scripts/test_perf_gate.py
+      - name: Report against the budgets
+        # The median of five --timings runs per range, after one warm-up, against scripts/perf-budget.json. On pull
+        # requests this only reports, in the step summary: shared runners are noisy. release.yml enforces the
+        # budgets. The saved medians can tighten them: perf_gate.py --medians perf-medians.json --record-improvements.
+        run: >-
+          python3 -I scripts/perf_gate.py --machine macos-15 --report-only
+          --summary "$GITHUB_STEP_SUMMARY" --write-medians "$RUNNER_TEMP/perf-medians.json"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: perf-medians
+          path: ${{ runner.temp }}/perf-medians.json
+          if-no-files-found: warn
+          retention-days: 30
