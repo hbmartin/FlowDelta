@@ -132,7 +132,7 @@ New report files written with `--output` or `--emit` are private to their owner.
 Three options shape a review; without them the table, Mermaid, and Markdown output is unchanged:
 
 - `--noise hide-formatting|hide-cosmetic` shows formatting-only (and, for `hide-cosmetic`, optional-syntax) node changes as retained and says how many it hid. Equivalent rewrites such as `a += b` for `a = a + b` are never hidden.
-- `--group-by-concern` orders the triage by concern group (behavioral groups joined by calls, name references, and shared types; then renames, moves, and rewrites; then cosmetic changes) and notes a tangled revision that mixes behavioral concerns.
+- `--group-by-concern` orders the triage by concern group (behavioral groups joined by calls, name references, new uses of a changed member, and shared types; then renames, moves, and rewrites; then cosmetic changes) and notes a tangled revision that mixes behavioral concerns.
 - `--walkthrough` appends ordered review steps with narration to table, Markdown, and JSON output. JSON then becomes `{"report": …, "walkthrough": […]}`.
 
 Libraries get the same choices through `FlowDeltaExportOptions`, and the pure `FlowNoiseFilter`, `FlowWalkthrough`, and `RevisionFlowDeltaReport.concerns` APIs.
@@ -197,7 +197,11 @@ Report and explanation JSON keep source positions as the model stores them, 0-ba
 - `paths` lists the execution paths each changed function adds, removes or changes. Paths come from the syntax alone, so some may be infeasible at run time.
 - `explain` says why a node, a function or a source line is in the delta: its triggers, causality and, with `--coverage`, whether tests run it.
 - `interdiff` compares two iterations of a change, such as before and after a force-push, with range-diff markers. Saved reports (`--from-report`, `--to-report`) are compared without Git, so a function a rebase renamed or moved is followed only in the range form.
-- `stack` plans a change as a stack of smaller branches, one per concern. Slices are numbered bottom first, and `--merge` and `--move` name them by the numbers of the plan before any edits, or by the concern IDs its JSON lists (`--move NAME:CONCERN-ID`). `--script` prints a POSIX `sh` script and never runs it; the script needs a file-aligned plan and committed revisions, refuses to run over uncommitted changes, and never pushes.
+- `stack` plans a change as a stack of smaller branches, one per concern. Slices are numbered bottom first, and `--merge` and `--move` name them by the numbers of the plan before any edits, or by the concern IDs its JSON lists (`--move NAME:CONCERN-ID`). A slice lands after the slices it depends on:
+  - **Required edges.** A callee lands before its new caller (`call`). A caller that stops calling a removed function lands before the removal (`removedCall`). The change that adds or changes a member lands before the change whose new body starts using it (`member`); a member here is a property, method, enum case or field.
+  - **Preferred edges.** A name a slice's new body references lands first when the order allows (`reference`).
+
+  `--script` prints a POSIX `sh` script and never runs it; the script needs a file-aligned plan and committed revisions, refuses to run over uncommitted changes, and never pushes.
 - `conflicts` previews where two branches' changes may interact once merged. Findings are prompts to read code together; they never decide how a merge turns out.
 
 Feature commands write text, Markdown or JSON. `explain --at` takes `PATH:LINE`; a column is a usage error. `conflicts` and `interdiff` exit 1 when one of the analyses they compare failed, after writing their output; for `conflicts` that wins over `--exit-code`.
@@ -259,6 +263,15 @@ Matching confidence is part of the model and exports. Nodes labeled `affected` c
 Def-use is per statement and intraprocedural: it does not follow aliasing, fields or calls, and a Python name declared `global` or `nonlocal` is not treated as local.
 
 Analysis has hard changed-file, blob, syntax-node, flow-node, and flow-edge limits. A file or function can degrade to diagnostics while the remainder of the report stays usable. Only an exceeded limit is reported as `resourceLimit`; any other failure to analyze a file is `internalInvariant`.
+
+Concern grouping and stack ordering are heuristics, built from evidence in the syntax.
+
+Member uses link one change to another in both. A member use links when a change's new body reads `.name` more often than its base body did, and another change adds or changes that member: a property, method, enum case or field. It links only when one of these holds:
+
+- the receiver names the defining type: `self`, `this`, `Self` or `cls` inside it, the type's name, or that name with a lowercase first letter;
+- the defining change is the only one for that name, and the name is not one of about 50 common names such as `count`.
+
+Links stay within one language. TypeScript and JavaScript count as one language.
 
 Analyzed reports save versioned `concernTypeScopes` so `HeuristicConcernGrouper` can reuse them after a JSON round trip. In Swift, compare the report's `concernScopeVersion` with `RevisionFlowDeltaReport.currentConcernScopeVersion` to identify older resolver versions. Report equality and hashing include the saved scopes and their version. Version 2 includes branch-aware Swift extension lookup and improved nested scope resolution. Regrouping still trusts saved version 1 scopes. If a version 1 report was affected by an earlier Swift extension resolution bug, reanalyze the comparison with its original bindings and supplemental snapshots.
 
