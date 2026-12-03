@@ -98,6 +98,48 @@ enum LayoutFixture {
         )
     }
 
+    /// The target graph of the review fixture's `shippingTotal`, as the analyzer builds it, with the sizes the review
+    /// measures for its labels:
+    ///
+    /// ```swift
+    /// func shippingTotal(_ items: [Item], priority: Bool) -> Int {
+    ///     guard !items.isEmpty else { return 0 }
+    ///     var total = 0
+    ///     for item in items {
+    ///         if item.requiresTax {
+    ///             total += item.price + item.tax
+    ///         } else {
+    ///             total += item.price
+    ///         }
+    ///     }
+    ///     if priority { total += 15 }
+    ///     return total
+    /// }
+    /// ```
+    static func shippingTarget() -> (graph: ControlFlowGraph, sizes: [StableID: CGSize]) {
+        let graph = graph(
+            [
+                "entry", "guard", "return0", "varTotal", "forItems", "afterFor", "ifTax", "addTax", "addPrice",
+                "ifPriority", "add15", "returnTotal", "exit", "error"
+            ],
+            [
+                ("entry", "guard", .fallthrough), ("guard", "varTotal", .conditionTrue),
+                ("guard", "return0", .conditionFalse), ("return0", "exit", .returnFlow),
+                ("varTotal", "forItems", .fallthrough), ("forItems", "ifTax", .conditionTrue),
+                ("forItems", "afterFor", .conditionFalse), ("ifTax", "addTax", .conditionTrue),
+                ("ifTax", "addPrice", .conditionFalse), ("addTax", "forItems", .loopBack),
+                ("addPrice", "forItems", .loopBack), ("afterFor", "ifPriority", .fallthrough),
+                ("ifPriority", "add15", .conditionTrue), ("ifPriority", "returnTotal", .conditionFalse),
+                ("add15", "returnTotal", .fallthrough), ("returnTotal", "exit", .returnFlow)
+            ],
+            errorExit: "error"
+        )
+        var sizes = Dictionary(uniqueKeysWithValues: graph.nodes.map { ($0.id, CGSize(width: 132, height: 40)) })
+        sizes[id("guard")] = CGSize(width: 147, height: 40)
+        sizes[id("addTax")] = CGSize(width: 192, height: 40)
+        return (graph, sizes)
+    }
+
     /// A random graph whose nodes `n0…` are all reachable from `n0`: each node after the first has an edge from an
     /// earlier node, plus `extraEdgeCount` random edges of any kind.
     static func randomReachable(
