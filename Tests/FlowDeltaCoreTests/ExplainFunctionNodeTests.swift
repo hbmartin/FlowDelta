@@ -22,8 +22,9 @@ final class ExplainFunctionNodeTests: XCTestCase {
 
     func testNodesSharedWithAnotherFunctionAreNotAmbiguous() throws {
         let function = ExplainFixture.shippingTotal
+        // A distinct ID, so the explanation shows which of the two functions it came from.
         let copy = FunctionFlowDelta(
-            id: function.id,
+            id: StableID(rawValue: "\(function.id.rawValue).copy"),
             entityChange: function.entityChange,
             editScript: nil,
             oldGraph: function.oldGraph,
@@ -50,6 +51,8 @@ final class ExplainFunctionNodeTests: XCTestCase {
         XCTAssertEqual(explanation.node?.id, deltaID("x"))
         XCTAssertEqual(explanation.query, .node(id: deltaID("x")))
         XCTAssertEqual(explanation.function.id, copy.id)
+        XCTAssertNotEqual(explanation.function.id, function.id)
+        XCTAssertEqual(try explainer.explain(node: deltaID("x"), in: function, of: file).function.id, function.id)
     }
 
     func testANodeTheFunctionLacksIsNotFound() throws {

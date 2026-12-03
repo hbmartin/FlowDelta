@@ -83,6 +83,11 @@ extension FlowGraphView {
             group.setAccessibilityLabel(region.label)
             groups[region.id] = group
         }
+        // A group the graph no longer reads holds no nodes, so an assistive app still asking it finds none.
+        let known = Array(accessibilityModel.groups.values) + Array(accessibilityModel.previousGroups.values)
+        for group in known where groups[group.regionID] == nil {
+            group.members = []
+        }
         accessibilityModel.regions = regions
         accessibilityModel.previousGroups = accessibilityModel.groups.filter { groups[$0.key] == nil }
         accessibilityModel.groups = groups
@@ -142,8 +147,16 @@ extension FlowGraphView {
             children.append(group)
             nodes.append(contentsOf: views.map(\.stableID))
         }
+        for (region, group) in accessibilityModel.groups where !emitted.contains(region) {
+            group.members = []
+        }
         accessibilityModel.cache = (children, nodes)
         return (children, nodes)
+    }
+
+    /// Brings the children and each group's nodes up to date with the displayed graph.
+    func refreshAccessibilityContent() {
+        _ = accessibilityContent()
     }
 
     /// The rotors that have something to find: the delta states on a delta graph, and Untested while some node is
@@ -167,12 +180,14 @@ extension FlowGraphView {
         return made
     }
 
-    /// The rotor's result after (or before) `current` in reading order, wrapping around, among nodes whose label
-    /// contains `filter`. Moving there selects the node as a click would and scrolls it into view. Nil when the rotor
-    /// finds nothing.
-    func moveToRotorResult(
+    /// The rotor's next (or previous) result in reading order among nodes whose label contains `filter`: after (or
+    /// before) the node `anchor` names, at or after (or before) the first node of the region it names, or the first
+    /// (or last) result without one. Nil past the last (or first) result: VoiceOver also lists a rotor's items by
+    /// searching until nil, and cannot tell that apart from moving. The search changes nothing; VoiceOver focusing the
+    /// result selects it.
+    func rotorResult(
         _ kind: FlowGraphRotor,
-        from current: StableID?,
+        from anchor: FlowGraphRotorAnchor?,
         forward: Bool,
         filter: String = ""
     ) -> FlowNodeView? {
@@ -183,24 +198,41 @@ extension FlowGraphView {
             guard !filter.isEmpty else { return true }
             return nodeViews[id]?.accessibilityLabel()?.localizedCaseInsensitiveContains(filter) == true
         }
-        guard let first = results.first, let last = results.last else { return nil }
-        let position = current.flatMap { order.firstIndex(of: $0) }
-        let index: Int = if let position {
-            forward ? results.first { $0 > position } ?? first : results.last { $0 < position } ?? last
+        // Positions between nodes: a node sits at 2i + 1, so its region starts just before its first node, at 2i.
+        let position: Int? = switch anchor {
+        case let .node(id):
+            order.firstIndex(of: id).map { 2 * $0 + 1 }
+        case let .region(id):
+            accessibilityModel.groups[id]?.members.first.flatMap { order.firstIndex(of: $0.stableID) }.map { 2 * $0 }
+        case nil:
+            nil
+        }
+        let index: Int? = if let position, forward {
+            results.first(where: { 2 * $0 + 1 > position })
+        } else if let position {
+            results.last(where: { 2 * $0 + 1 < position })
         } else {
-            forward ? first : last
+            forward ? results.first : results.last
         }
-        let target = order[index]
-        if target != currentSelection {
-            choose(target)
-        }
-        scrollNode(withStableIDToVisible: target.rawValue)
-        return nodeViews[target]
+        return index.flatMap { nodeViews[order[$0]] }
     }
 
-    private var currentSelection: StableID? {
-        selectedStableID.map(StableID.init(rawValue:))
+    /// VoiceOver moved to a node, as it does to a rotor's result: select it as a click would and scroll it into view.
+    func accessibilityDidFocusNode(_ id: StableID) {
+        guard activeNodeIDs.contains(id) else { return }
+        if id.rawValue != selectedStableID {
+            choose(id, takeFocus: true)
+        } else if window?.firstResponder !== self {
+            window?.makeFirstResponder(self)
+        }
+        scrollNode(withStableIDToVisible: id.rawValue)
     }
+}
+
+/// Where a rotor search starts: a node, or a region group whose nodes the search may land on.
+enum FlowGraphRotorAnchor: Hashable, Sendable {
+    case node(StableID)
+    case region(StableID)
 }
 
 public extension FlowGraphView {
@@ -220,7 +252,7 @@ public extension FlowGraphView {
 /// A region of the graph as assistive apps read it: a group of its nodes in reading order, named by its construct and
 /// changes. Its frame is asked of the graph each time, so it follows scrolling and zooming. Assistive apps ask on the
 /// main thread.
-final class FlowGraphRegionGroup: NSAccessibilityElement {
+final class FlowGraphRegionGroup: NSAccessibilityElement, NSAccessibilityElementProtocol {
     let regionID: StableID
     private weak var graph: FlowGraphView?
     /// The region's node views, in reading order.
@@ -232,7 +264,6 @@ final class FlowGraphRegionGroup: NSAccessibilityElement {
         self.graph = graph
         super.init()
         setAccessibilityRole(.group)
-        setAccessibilityIdentifier("FlowDelta.Review.GraphRegion.\(regionID.rawValue)")
         setAccessibilityParent(graph)
     }
 
@@ -252,25 +283,37 @@ final class FlowGraphRegionGroup: NSAccessibilityElement {
         return parts.joined(separator: ", ")
     }
 
+    /// Named for the protocol that lets the graph list the group among the children it navigates.
+    override func accessibilityIdentifier() -> String {
+        "FlowDelta.Review.GraphRegion.\(regionID.rawValue)"
+    }
+
     override func accessibilityChildren() -> [Any]? {
-        members
+        currentMembers()
     }
 
     override func accessibilityChildrenInNavigationOrder() -> [any NSAccessibilityElementProtocol]? {
-        members
+        currentMembers()
     }
 
     override func accessibilityFrameInParentSpace() -> NSRect {
-        let members = members
+        let members = currentMembers()
         return MainActor.assumeIsolated { Self.bounds(of: members) }
     }
 
     override func accessibilityFrame() -> NSRect {
-        let (members, graph) = (members, graph)
+        let (members, graph) = (currentMembers(), graph)
         return MainActor.assumeIsolated {
             guard let graph else { return .zero }
             return NSAccessibility.screenRect(fromView: graph, rect: Self.bounds(of: members))
         }
+    }
+
+    /// The members as the graph now draws them, even when the graph was redrawn since anyone asked for its children.
+    private func currentMembers() -> [FlowNodeView] {
+        let graph = graph
+        MainActor.assumeIsolated { graph?.refreshAccessibilityContent() }
+        return members
     }
 
     /// The union of the members' frames in the graph.
@@ -296,12 +339,19 @@ final class FlowGraphRotorSearch: NSObject, NSAccessibilityCustomRotorItemSearch
         _: NSAccessibilityCustomRotor,
         resultFor searchParameters: NSAccessibilityCustomRotor.SearchParameters
     ) -> NSAccessibilityCustomRotor.ItemResult? {
-        let current = (searchParameters.currentItem?.targetElement as? FlowNodeView)?.stableID
+        let current = searchParameters.currentItem?.targetElement
+        let anchor: FlowGraphRotorAnchor? = if let node = current as? FlowNodeView {
+            .node(node.stableID)
+        } else if let group = current as? FlowGraphRegionGroup {
+            .region(group.regionID)
+        } else {
+            nil
+        }
         let forward = searchParameters.searchDirection != .previous
         let filter = searchParameters.filterString
         let (graph, kind) = (graph, kind)
         let target = MainActor.assumeIsolated {
-            graph?.moveToRotorResult(kind, from: current, forward: forward, filter: filter)
+            graph?.rotorResult(kind, from: anchor, forward: forward, filter: filter)
         }
         return target.map(NSAccessibilityCustomRotor.ItemResult.init(targetElement:))
     }

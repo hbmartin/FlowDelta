@@ -82,8 +82,9 @@ extension FlowDeltaReviewView {
     }
 
     /// Tab moves through the review in visual order: the header controls, the tangled and walkthrough bars, the
-    /// triage list, the detail header, the graph bar, the graphs on screen and the source. AppKit skips hidden and
-    /// disabled controls, and buttons unless Full Keyboard Access is on, so every control stays in the loop.
+    /// triage list, the detail header, the graph bar, the graphs on screen and the source, then back to the header.
+    /// AppKit skips hidden and disabled controls, and buttons unless Full Keyboard Access is on, so every control
+    /// stays in the loop.
     func configureKeyViewLoop() {
         let views: [NSView] = [
             hiddenNoiseButton, noisePopUp, groupCheckbox, walkthroughButton,
@@ -98,5 +99,17 @@ extension FlowDeltaReviewView {
         }
         graphView.nextKeyView = comparisonGraphIsVisible ? comparisonGraphView : sourceView.textView
         comparisonGraphView.nextKeyView = comparisonGraphIsVisible ? sourceView.textView : nil
+        sourceView.textView.nextKeyView = hiddenNoiseButton
+    }
+}
+
+public extension FlowDeltaReviewView {
+    /// A window first shown without an initial first responder replaces every key view loop in it with one of its
+    /// own. Starting in the triage list keeps the review's loop; a host that names its own first responder keeps it.
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if let window, window.initialFirstResponder == nil {
+            window.initialFirstResponder = tableView
+        }
     }
 }

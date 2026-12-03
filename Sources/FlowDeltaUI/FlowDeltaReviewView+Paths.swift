@@ -30,13 +30,19 @@ struct ReviewPathsMenuKey: Hashable {
 }
 
 extension FlowDeltaReviewView {
+    /// The host's path report, when it covers the displayed report's revisions.
+    var displayedPathReport: FlowPathDeltaReport? {
+        guard let paths = overlays.paths, let currentReport,
+              paths.base == currentReport.base, paths.target == currentReport.target
+        else { return nil }
+        return paths
+    }
+
     /// The displayed function's path delta, when the path report covers the displayed report. Functions that share
     /// the displayed function's ID, such as overloads that differ only in their return type, are told apart by their
     /// steps' node IDs.
     var currentPathDelta: FlowPathDelta? {
-        guard let paths = overlays.paths, let currentReport, let currentFunction,
-              paths.base == currentReport.base, paths.target == currentReport.target
-        else { return nil }
+        guard let paths = displayedPathReport, let currentFunction else { return nil }
         let candidates = paths.functions.filter { $0.id == currentFunction.id }
         let nodeIDs = Set(currentFunction.nodes.map(\.id))
         return candidates.first { delta in

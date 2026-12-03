@@ -161,6 +161,39 @@ final class GraphAccessibilityTests: XCTestCase {
         XCTAssertEqual(group.accessibilityChildren()?.count, outer.nodeIDs.count)
     }
 
+    func testAGroupAskedDirectlyAfterARedrawReadsTheNodesNowDrawn() throws {
+        let view = try Review.nestedLoop()
+        let regions = try FlowGraphCollapse.regions(of: XCTUnwrap(view.currentFunction))
+        let outer = try XCTUnwrap(regions.first { $0.kind == .if && $0.parentID == nil })
+        let loop = try XCTUnwrap(regions.first { $0.kind == .loop })
+        let group = try XCTUnwrap(Review.groups(of: view.graphView).first)
+        let expanded = (group.accessibilityChildren() ?? []).compactMap { $0 as? FlowNodeView }
+        XCTAssertEqual(expanded.count, outer.nodeIDs.count)
+        let children = Review.children(of: view.graphView)
+        let navigation = (view.graphView.accessibilityChildrenInNavigationOrder() ?? []).compactMap { $0 as? NSObject }
+        XCTAssertEqual(navigation.count, children.count, "Groups are navigated too")
+        XCTAssertTrue(zip(navigation, children).allSatisfy { $0 === $1 })
+
+        // VoiceOver may hold the group and ask it again without first asking the graph for its children.
+        view.setCollapsesUnchanged(true)
+        let collapsed = (group.accessibilityChildren() ?? []).compactMap { $0 as? FlowNodeView }
+        XCTAssertEqual(collapsed.count, outer.nodeIDs.count - loop.nodeIDs.count + 1)
+        XCTAssertTrue(collapsed.allSatisfy { $0.superview === view.graphView }, "Each member is drawn")
+        XCTAssertTrue(collapsed.allSatisfy { !loop.nodeIDs.contains($0.stableID) }, "Folded nodes are not read")
+        XCTAssertEqual(
+            group.accessibilityFrame(),
+            try NSAccessibility.screenRect(
+                fromView: view.graphView,
+                rect: collapsed.dropFirst().reduce(XCTUnwrap(collapsed.first).frame) { $0.union($1.frame) }
+            )
+        )
+        XCTAssertEqual(group.accessibilityChildrenInNavigationOrder()?.count, collapsed.count)
+
+        // A group the graph no longer reads holds nothing.
+        try view.display(makeShippingReport())
+        XCTAssertEqual(group.accessibilityChildren()?.count, 0)
+    }
+
     func testRegionFramesFollowScrollingAndZooming() throws {
         let frame = CGRect(x: 0, y: 0, width: 1280, height: 820)
         let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)

@@ -12,17 +12,26 @@ extension FlowDeltaReviewView {
     }
 
     /// The delta ID of a node of `view` the review can explain: a control-flow node of the displayed function, in
-    /// Delta or Before/After. Collapsed summaries, call nodes and placeholders cannot be explained.
+    /// Delta or Before/After. Collapsed summaries, call nodes and placeholders cannot be explained. Each graph is
+    /// matched on the IDs it draws: delta IDs in Delta, base IDs in Before/After's base graph and target IDs in its
+    /// target graph, so a base and a target node that share an ID are never confused.
     func explainableNodeID(_ stableID: String, in view: FlowGraphView) -> StableID? {
-        guard presentation != .calls, view === graphView || view === comparisonGraphView,
-              let function = currentFunction, !isCollapsedSummary(stableID)
-        else { return nil }
+        guard let function = currentFunction, !isCollapsedSummary(stableID) else { return nil }
         let id = StableID(rawValue: stableID)
-        return function.nodes.first { $0.id == id || $0.old?.id == id || $0.new?.id == id }?.id
+        switch presentation {
+        case .delta where view === graphView:
+            return function.nodes.first { $0.id == id }?.id
+        case .beforeAfter where view === graphView:
+            return function.nodes.first { $0.old?.id == id }?.id
+        case .beforeAfter where view === comparisonGraphView:
+            return function.nodes.first { $0.new?.id == id }?.id
+        default:
+            return nil
+        }
     }
 
     /// The explanation of a node of `view`, from the report as analyzed, under the noise policy and with the
-    /// coverage and paths the host supplied.
+    /// coverage and paths the host supplied for the displayed revisions.
     func explanation(ofNode stableID: String, in view: FlowGraphView) -> FlowExplanation? {
         guard let deltaID = explainableNodeID(stableID, in: view), let report = currentReport, let file = currentFile,
               let shown = currentFunction
@@ -30,13 +39,14 @@ extension FlowDeltaReviewView {
         // Overloads may share an ID; the node tells them apart.
         let function = file.functionDeltas.first { $0.id == shown.id && $0.nodes.contains { $0.id == deltaID } }
             ?? shown
+        // Coverage or paths of another revision range say nothing about this report.
         let explainer = FlowExplainer(report: report, options: FlowExplainOptions(
             noise: noisePolicy,
-            coverage: overlays.coverage,
-            paths: overlays.paths
+            coverage: displayedCoverage,
+            paths: displayedPathReport
         ))
         do {
-            return try explainer.explain(node: StableID(rawValue: stableID), in: function, of: file)
+            return try explainer.explain(node: deltaID, in: function, of: file)
         } catch {
             Self.logger.error("Could not explain node \(stableID, privacy: .public): \(error, privacy: .public)")
             return nil
