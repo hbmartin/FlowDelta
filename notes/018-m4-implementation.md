@@ -659,8 +659,13 @@ G2 also adds the two member reads that G1 missed: JavaScript and TypeScript dest
   - The boundary applies to call resolution, to G1's member links (`MemberReferences.definers`) and to the IndexStore enricher's name matches.
   - This alone keeps `99b2584`'s production code away from `groups(of:)`, even if a name were unique.
 - **Planner strength (A4).** A call that the target keeps or adds is a required `call` edge only when the caller needs the callee's change.
-  - A `name` call needs a callee that is added, since the name may belong to another declaration.
-  - Any other call, including one without a resolution, needs a callee that is added, renamed or moved, or whose declaration header or parameter clause changed. A callee without a header on either side, as in reports made before 0.3.2, keeps the old rule and is required.
+  - Any call needs a callee that is added or renamed, since the caller calls a name that only the target declares.
+  - A `name` call needs nothing else. A match by name alone is too weak to force an order, even for a callee whose signature changed, since the name may belong to another declaration.
+  - Any other call, including one without a resolution, also needs a callee that moved or whose interface may have changed:
+    - a TypeScript or JavaScript callee always may. Its header misses an inferred result type, and an added `export`, which sits in the enclosing `export_statement` rather than in the declaration;
+    - so may a callee without a header on either side, as in reports made before 0.3.2;
+    - so may a callee whose header is empty on either side. That is a declaration without a body field, whose whole text is its body: a Swift protocol requirement or subscript, or a TypeScript interface method;
+    - any other callee changes its interface when its declaration header or parameter clause changes.
   - Otherwise the call orders nothing. A callee whose body alone changed still groups with its caller, but is not its prerequisite, as G1's rule 5 does for members.
   - A move is required because it changes the import path in Go, Python, TypeScript and JavaScript, and can change the module in Swift.
   - `removedCall` and the dependency reasons are unchanged.
@@ -669,9 +674,10 @@ G2 also adds the two member reads that G1 missed: JavaScript and TypeScript dest
   - **Destructuring.** In JavaScript and TypeScript, `const {width} = frame` and `({width} = frame)` read `frame.width`, and `const {w: width} = frame` reads `frame.w`. The value is the receiver. Rest patterns, computed keys, nested patterns and destructured parameters read nothing.
   - **Implicit `self`.** In a Swift callable declared in a type, a bare identifier reads the type's member when nothing in the callable binds that name: a parameter, a header identifier, a pattern, a local, a `for` item, a closure parameter, a nested function, `catch`'s `error`, or `newValue` and `oldValue`. Bindings are collected over the whole body, ignoring scope, which can only miss a link. The read is recorded like `self.x`, so rewriting `self.x` as `x` is neither a start nor a stop.
 - **IndexStore enricher (A7).**
-  - A call whose ends were both found by their symbols' definitions is `index`. One with an end matched only by name is `name`.
+  - A symbol's definition locates the internal node whose range holds it, columns included on the range's first and last lines. Implicit definitions locate nothing: a struct's synthesized `init()` sits at the type's name, and on a one-line type it would locate the method beside it.
+  - A call is `name` when an end matched an internal node only by name. Otherwise it is `index`, whether each end's definition located an internal node or the end is external.
   - An `index` call upgrades the source edge for the same pair to `index`, and keeps its state.
-  - Names match only nodes that no definition in the analyzed files located, since a located node is known by its own symbol. A caller outside test paths never matches a node in a test path by name.
+  - Names match only nodes that no definition in the analyzed files located, since a located node is known by its own symbol. A caller outside test paths never matches a node in a test path by name. The caller's path is repository-relative: its node's path, or else its file's path below the checkout, so a checkout inside a `test` directory is still production code.
   - An edge that the target keeps or adds gives way when the index contradicts it:
     - an edge to an external `N`, when the index links the same caller to an internal node named `N`;
     - a `name` edge to a located node, when the index records the same caller calling a different symbol with that node's simple name.
@@ -699,10 +705,13 @@ G2 also adds the two member reads that G1 missed: JavaScript and TypeScript dest
   | `99b2584` | 3 | TBD |
   | `3af3d1d` | 9 | TBD |
 - **Tests.** G2 adds TBD test methods:
-  - **Core TBD:** WU-1's resolution, boundary and member-index tests, and WU-3's 6 planner tests: a body-only callee, a changed header, a changed parameter clause, a renamed or moved callee, `name` calls, and callees without headers.
-  - **Analysis TBD:** WU-1's member-read tests and WU-2's call-site and resolution tests, in all four languages.
-  - **IndexStore extension 6:** 4 against a compiled index (`index` edges and upgrades, an external name giving way, a `name` edge that a USR contradicts, and the boundary), and 2 of the merge rules.
-  - The CLI cycle fixture (`StackCommandTests`) now also renames `ping`'s parameter, so its calls with the moved `pong` still close a required cycle.
+  - **Core TBD:** WU-1's resolution, boundary and member-index tests, and WU-3's 9 planner tests:
+    - a body-only callee, a changed header, a changed parameter clause, a renamed or moved callee;
+    - `name` calls to a new or renamed callee, and to a callee that both sides declare;
+    - callees with an empty header, TypeScript and JavaScript callees, and callees without headers.
+  - **Analysis TBD:** WU-1's member-read tests, WU-2's call-site and resolution tests in all four languages, and WU-3's 2 stack plans: a Swift protocol requirement whose result type changes, and a TypeScript function whose inferred result type changes, each landing before its caller.
+  - **IndexStore extension 8:** 6 against a compiled index, and 2 of the merge rules. The 6 cover `index` edges and upgrades, an external name giving way, a `name` edge that a USR contradicts, the boundary (in a checkout inside a `test` directory too), implicit definitions, and two definitions on one line.
+  - The CLI cycle fixture (`StackCommandTests`) now also renames `ping`'s parameter. That restores its cycle with the moved `pong` through the planner's conservative rule: ping's header changes and pong moves, though Swift would build either way.
 
 ## PR #27 review fixes
 
