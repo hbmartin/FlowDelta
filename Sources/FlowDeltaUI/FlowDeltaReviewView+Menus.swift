@@ -19,7 +19,9 @@ extension FlowDeltaReviewView {
             isCallNode: callNode != nil,
             hasSourceLocation: location != nil,
             isSliceActive: sliceControlsAvailable && armedSliceDirection != nil,
-            hasReviewableFunction: callNode.flatMap { reviewRow(forCallNode: $0.id) } != nil
+            hasReviewableFunction: callNode.flatMap { reviewRow(forCallNode: $0.id) } != nil,
+            isCollapsedSummary: view === graphView && isCollapsedSummary(stableID),
+            canCollapseRegion: view === graphView && expandedRegion(containing: stableID) != nil
         )
         let menu = NSMenu(title: "Flow Node")
         menu.autoenablesItems = false
@@ -95,8 +97,21 @@ extension FlowDeltaReviewView {
             copy(callNodesByID[id]?.name ?? flowNode(id, in: graph)?.label)
         case .copyLocation:
             copy(callNodesByID[id].flatMap(callLocation(of:)) ?? flowLocation(of: id, in: graph))
+        case .expandRegion, .collapseRegion:
+            performRegionCommand(command, on: target.stableID, in: graph)
+            return
         }
         reportStateChange(.user)
+    }
+
+    /// Expands a summary or collapses its region again. Both report their own state change.
+    private func performRegionCommand(_ command: FlowNodeCommand, on stableID: String, in graph: FlowGraphView) {
+        guard graph === graphView else { return }
+        if command == .expandRegion {
+            expandSummary(withStableID: stableID)
+        } else {
+            collapseExpandedRegion(containing: stableID)
+        }
     }
 
     private static func title(of command: FlowNodeCommand) -> String {
@@ -108,6 +123,8 @@ extension FlowDeltaReviewView {
         case .clearSlice: "Clear Slice"
         case .copyLabel: "Copy Label"
         case .copyLocation: "Copy Location"
+        case .expandRegion: "Expand Region"
+        case .collapseRegion: "Collapse Region"
         }
     }
 
