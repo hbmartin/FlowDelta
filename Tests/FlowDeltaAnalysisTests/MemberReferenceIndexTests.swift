@@ -138,6 +138,44 @@ final class MemberReferenceIndexTests: XCTestCase {
         XCTAssertNil(index.reader(forPath: "b.js", side: .target))
     }
 
+    func testACallWhoseArgumentInterpolatesAStringStillNamesItsType() throws {
+        // Swift opens an interpolation with `\(` or `\#(` and closes it with a plain `)`.
+        let source = """
+        struct Canvas {
+            var width = 1
+        }
+        struct Panel {
+            func render(n: Int) -> Int {
+                Canvas(label: "\\(n)").width + Canvas(label: #"\\#(n)"#).width + Canvas(label: "(").width
+            }
+        }
+
+        """
+        let report = try analyzeMembers([("a.swift", .swift, "", source)])
+        let render = try entity("render", in: report, side: .target)
+        let reads = try XCTUnwrap(MemberIndex(files: report.files).reads(of: render, side: .target))
+
+        XCTAssertEqual(receivers(of: "width", in: render, reads: reads), Array(repeating: .type("Canvas"), count: 3))
+    }
+
+    func testCallResultsAreLinearInTheBody() throws {
+        // Each line reads a member of a call whose argument interpolates a string.
+        let statements = (1 ... 3000).map { "        let v\($0) = Canvas(label: \"\\(v\($0 - 1))\").width\n" }
+        let source = "struct Canvas {\n    var width = 1\n}\nstruct Panel {\n    func render() -> Int {\n"
+            + "        let v0 = 0\n" + statements.joined() + "        return v3000\n    }\n}\n"
+        let report = try analyzeMembers([("a.swift", .swift, "", source)])
+        let render = try entity("render", in: report, side: .target)
+        let index = MemberIndex(files: report.files)
+
+        let start = Date()
+        let reads = try XCTUnwrap(index.reads(of: render, side: .target))
+        let elapsed = Date().timeIntervalSince(start)
+
+        XCTAssertEqual(reads.receivers["width"], Array(repeating: .type("Canvas"), count: 3000))
+        // About 0.1 s in a debug build; when an interpolation's `)` sent each scan back to the body's start, 9 s.
+        XCTAssertLessThan(elapsed, 1, "the member reads of a 3000-line body took \(elapsed) s")
+    }
+
     func testTheIndexDoesNotDependOnFileOrder() throws {
         let report = try analyzeMembers([
             ("a.swift", .swift, "struct Old {}\n", Self.swiftSource),

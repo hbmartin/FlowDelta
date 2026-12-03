@@ -194,13 +194,15 @@ package struct MemberReader: Sendable {
 extension MemberReader {
     /// The type of the call that ends at `close`: a constructor such as `Canvas()` or `new Canvas()`, or a callable
     /// whose every declaration in the analyzed files returns the same type name.
+    ///
+    /// It scans back to the matching `(`, so the work is the call's length.
     private func callResult(endingAt close: Int, in tokens: [SyntaxNode], family: MemberFamily) -> MemberReceiver {
         var depth = 0
         var index = close
         while index >= 0 {
             if tokens[index].text == ")", !tokens[index].isNamed {
                 depth += 1
-            } else if tokens[index].text == "(", !tokens[index].isNamed {
+            } else if Self.opensParenthesis(tokens[index]) {
                 depth -= 1
                 if depth == 0 {
                     break
@@ -217,6 +219,12 @@ extension MemberReader {
             return .type(callee)
         }
         return typeNames.result(of: callee, family: family).map(MemberReceiver.type) ?? .opaque
+    }
+
+    /// Whether the token opens what a plain `)` closes: `(`, or a Swift string interpolation's `\(` or `\#(`. A `(`
+    /// inside a string literal is part of a named token, so it opens nothing.
+    private static func opensParenthesis(_ token: SyntaxNode) -> Bool {
+        token.isNamed ? token.kind == "raw_str_interpolation_start" : token.text == "(" || token.text == "\\("
     }
 }
 
