@@ -4,11 +4,13 @@ import Foundation
 /// Compares old and new syntax trees, allowing the rewrites that keep behavior. Two trees are equivalent when they
 /// have the same kinds, leaves and shape, except where
 /// - a local's name changes as `renames` says;
-/// - `x op= e` stands for `x = x op e` (or `x = x op (e)`), `x` being a variable or a member chain on one;
-/// - a comparison of two pure operands is written the other way round: `a < b` as `b > a`, `a == b` as `b == a`;
+/// - `x op= e` stands for `x = x op e` (or `x = x op (e)`), `x` being a variable or a member chain on one (a local
+///   in scripts), and `e` pure in Swift and Go;
+/// - a comparison of two pure operands is written the other way round, `a < b` as `b > a` or `a == b` as `b == a`,
+///   where that cannot change which user code runs: in Python only for two literals of one kind;
 /// - `substitution` replaces a local with the expression it was bound to, alone or in parentheses.
 ///
-/// Comments are skipped; literals compare by their text. The comparison returns the rules it needed, so equal trees
+/// Comments are skipped; literals compare by their scalars. The comparison returns the rules it needed, so equal trees
 /// return an empty set and trees that differ otherwise return nil.
 struct RewriteEquivalence {
     struct Rules: OptionSet, Hashable {
@@ -40,8 +42,10 @@ struct RewriteEquivalence {
         }
         let rules = grammar.rules
         if rules.literalKinds.contains(old.kind) || rules.literalKinds.contains(new.kind) {
-            return old.kind == new.kind && FlowNoiseClassifier.literalToken(of: old)
-                == FlowNoiseClassifier.literalToken(of: new) ? [] : nil
+            // By scalars: `String` equality would take `é` and `e` followed by U+0301 for one value.
+            let before = FlowNoiseClassifier.literalToken(of: old).map { Array($0.unicodeScalars) }
+            let after = FlowNoiseClassifier.literalToken(of: new).map { Array($0.unicodeScalars) }
+            return old.kind == new.kind && before == after ? [] : nil
         }
         if old.children.isEmpty || new.children.isEmpty {
             return compareLeaves(old, new, variable: variable)
@@ -55,7 +59,7 @@ struct RewriteEquivalence {
     private func substitute(_ substitution: Substitution, _ old: SyntaxNode, _ new: SyntaxNode) -> Rules? {
         let local = substitution.isOld ? old : new
         guard local.children.isEmpty, grammar.variableKinds.contains(local.kind),
-              RewriteGrammar.nameKey(local.text) == substitution.name
+              grammar.nameKey(local.text) == substitution.name
         else { return nil }
         let other = substitution.isOld ? new : old
         for candidate in [other] + (grammar.parenthesized(other).map { [$0] } ?? []) {
@@ -72,8 +76,8 @@ struct RewriteEquivalence {
     private func compareLeaves(_ old: SyntaxNode, _ new: SyntaxNode, variable: Bool) -> Rules? {
         guard old.children.isEmpty, new.children.isEmpty, old.kind == new.kind else { return nil }
         // Keys compare by scalars; see `RewriteGrammar.nameKey`.
-        let oldKey = RewriteGrammar.nameKey(old.text)
-        let newKey = RewriteGrammar.nameKey(new.text)
+        let oldKey = grammar.nameKey(old.text)
+        let newKey = grammar.nameKey(new.text)
         guard variable, grammar.variableKinds.contains(old.kind) else {
             return oldKey == newKey ? [] : nil
         }
@@ -118,7 +122,10 @@ struct RewriteEquivalence {
         compoundIsOld: Bool
     ) -> Rules? {
         let op = String(compound.op.dropLast())
+        // Swift and Go may read the target after the value runs, so an impure value could change what it reads.
+        let readsTargetFirst = grammar.language == .javascript || grammar.language == .typescript
         guard RewriteGrammar.compoundOperators.contains(op), grammar.isPlainTarget(compound.target),
+              readsTargetFirst || grammar.isPure(compound.value),
               let binary = grammar.binary(grammar.parenthesized(plain.value) ?? plain.value), binary.op == op
         else { return nil }
         if grammar.isScript {
@@ -161,6 +168,10 @@ struct RewriteEquivalence {
             }
         }
         guard let kind = grammar.scalarKind(comparison.left) else { return false }
+        // Python's `None < None` raises an error that names the operator, which the mirror changes.
+        if grammar.language == .python, kind == "none", comparison.op != "==", comparison.op != "!=" {
+            return false
+        }
         return grammar.scalarKind(comparison.right) == kind
     }
 }

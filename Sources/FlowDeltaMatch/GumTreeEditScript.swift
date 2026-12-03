@@ -5,7 +5,8 @@ extension GumTreeMatching {
     /// The mappings and the edit operations they imply.
     ///
     /// - `delete`: an unmapped old node; `insert`: an unmapped new node.
-    /// - `update`: two mapped leaves whose trimmed text differs.
+    /// - `update`: two mapped leaves whose trimmed text differs, or two mapped inner nodes whose uncovered text
+    ///   (`SyntaxNode.uncoveredTextLabel`) differs.
     /// - `move`: a mapped node whose parent maps elsewhere, or whose parent maps to its new parent but
     ///   which falls outside the longest run of siblings that kept their relative order.
     ///
@@ -36,9 +37,7 @@ extension GumTreeMatching {
                 newID: newID,
                 confidence: MatchConfidence(tier: .gumTree, score: scores[oldNode])
             ))
-            if old.isLeaf(oldNode), new.isLeaf(newNode), Self.trimmed(old.texts[oldNode])
-                != Self.trimmed(new.texts[newNode])
-            {
+            if isUpdated(old: oldNode, new: newNode) {
                 operations.append(EditOperation(kind: .update, oldID: oldID, newID: newID))
             }
         }
@@ -119,6 +118,19 @@ extension GumTreeMatching {
 
     private static func trimmed(_ text: String) -> String {
         text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Whether two mapped nodes changed their own text: two leaves their trimmed text, two inner nodes the text
+    /// none of their children covers.
+    private func isUpdated(old oldNode: Int, new newNode: Int) -> Bool {
+        switch (old.isLeaf(oldNode), new.isLeaf(newNode)) {
+        case (true, true):
+            Self.trimmed(old.texts[oldNode]) != Self.trimmed(new.texts[newNode])
+        case (false, false):
+            old.uncoveredTexts[oldNode] != new.uncoveredTexts[newNode]
+        default:
+            false
+        }
     }
 
     private static func operationOrder(_ lhs: EditOperation, _ rhs: EditOperation) -> Bool {

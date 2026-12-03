@@ -160,7 +160,7 @@ final class FlowStateCueTests: XCTestCase {
         XCTAssertEqual(FlowNodeDecoration().accessibilityLabel(for: "a\nb"), "a, b")
         XCTAssertEqual(
             FlowNodeDecoration(state: .retained, summaryCount: 4).accessibilityLabel(for: "loop body"),
-            "Unchanged. loop body, 4 nodes"
+            "Collapsed: loop body, 4 unchanged nodes"
         )
     }
 
