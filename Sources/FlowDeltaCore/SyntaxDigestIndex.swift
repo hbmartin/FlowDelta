@@ -32,12 +32,7 @@ public struct SyntaxDigestIndex: Hashable, Sendable {
         var childDigests = [[String]](repeating: [], count: nodes.count)
         for position in nodes.indices.reversed() {
             let node = nodes[position]
-            let childList = childDigests[position].reversed().joined(separator: ",")
-            let digest = if node.children.isEmpty {
-                StableDigest.hex("\(node.kind):\(node.structuralLeafText)")
-            } else {
-                StableDigest.hex("\(node.kind)[\(childList)]\(node.uncoveredTextLabel ?? "")")
-            }
+            let digest = node.combinedDigest(childDigests: childDigests[position].reversed())
             childDigests[position] = []
             digests[position] = digest
             let parent = parents[position]
