@@ -70,6 +70,8 @@ public final class FlowDeltaReviewView: NSView, NSTableViewDataSource, NSTableVi
     var currentLayout: GraphLayoutResult?
     var currentFile: FileFlowDelta?
     var callNodesByID: [StableID: CallGraphNode] = [:]
+    /// The open Explain popover and the graph whose node it explains.
+    var explanationPopover: (popover: NSPopover, graph: FlowGraphView)?
     /// Follows review state changes and supplies extra graph node menu items.
     public weak var delegate: (any FlowDeltaReviewViewDelegate)?
     /// Where Copy Label and Copy Location put their text.

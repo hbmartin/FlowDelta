@@ -21,7 +21,8 @@ extension FlowDeltaReviewView {
             isSliceActive: sliceControlsAvailable && armedSliceDirection != nil,
             hasReviewableFunction: callNode.flatMap { reviewRow(forCallNode: $0.id) } != nil,
             isCollapsedSummary: view === graphView && isCollapsedSummary(stableID),
-            canCollapseRegion: view === graphView && expandedRegion(containing: stableID) != nil
+            canCollapseRegion: view === graphView && expandedRegion(containing: stableID) != nil,
+            canExplain: explainableNodeID(stableID, in: view) != nil
         )
         let menu = NSMenu(title: "Flow Node")
         menu.autoenablesItems = false
@@ -39,6 +40,11 @@ extension FlowDeltaReviewView {
             item.tag = FlowNodeCommand.allCases.firstIndex(of: command) ?? 0
             item.representedObject = target
             item.identifier = NSUserInterfaceItemIdentifier("FlowDelta.Review.NodeMenu.\(command.rawValue)")
+            if command == .explain {
+                // ⌘I explains the focused graph's selection; the menu shows the shortcut.
+                item.keyEquivalent = "i"
+                item.keyEquivalentModifierMask = .command
+            }
             menu.addItem(item)
         }
         let extra = delegate?.flowDeltaReviewView(self, menuItemsForNodeWithStableID: stableID) ?? []
@@ -101,6 +107,7 @@ extension FlowDeltaReviewView {
             performRegionCommand(command, on: target.stableID, in: graph)
             return
         case .explain:
+            explainNode(withStableID: target.stableID, in: graph)
             return
         }
         reportStateChange(.user)

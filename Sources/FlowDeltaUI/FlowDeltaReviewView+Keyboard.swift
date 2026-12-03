@@ -28,9 +28,10 @@ extension FlowDeltaReviewView {
         return true
     }
 
-    /// Zoom shortcuts come first, so ⌘+, ⌘− and ⌘0 zoom the graph wherever focus is inside the review.
+    /// Zoom shortcuts come first, so ⌘+, ⌘− and ⌘0 zoom the graph wherever focus is inside the review. ⌘I explains
+    /// the focused graph's selection.
     override public func performKeyEquivalent(with event: NSEvent) -> Bool {
-        performZoomKeyEquivalent(event) || super.performKeyEquivalent(with: event)
+        performZoomKeyEquivalent(event) || performExplainKeyEquivalent(event) || super.performKeyEquivalent(with: event)
     }
 
     /// Stable identifiers hosts and UI tests can query; see README "Embedding".

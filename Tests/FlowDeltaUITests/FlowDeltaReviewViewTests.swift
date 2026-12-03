@@ -234,7 +234,8 @@ final class FlowDeltaReviewViewTests: XCTestCase {
 
         let menu = try XCTUnwrap(view.contextMenu(forNodeWithStableID: node))
         XCTAssertEqual(menu.items.map { $0.isSeparatorItem ? "-" : $0.title }, [
-            "Show Source", "-", "Forward Slice from Here", "Backward Slice from Here", "-", "Copy Label",
+            "Show Source", "Explain Change…", "-", "Forward Slice from Here", "Backward Slice from Here", "-",
+            "Copy Label",
             "Copy Location",
             "-", "Host Command"
         ])
