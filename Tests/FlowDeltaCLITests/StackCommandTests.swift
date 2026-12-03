@@ -61,6 +61,35 @@ final class StackCommandTests: XCTestCase {
         }
     }
 
+    func testMovesToASliceUseItsOriginalNumberAfterEarlierMovesEmptiedItsFirstConcern() throws {
+        let fixture = try cycleFixture()
+        let report = try fixture.report(["HEAD~1"])
+        let unedited = FlowStackPlanner.plan(report, alignment: .mixed)
+        XCTAssertEqual(unedited.slices.map(\.concernIDs.count), [2, 1])
+        let members = unedited.slices.flatMap(\.members)
+        let ping = try XCTUnwrap(members.first { $0.qualifiedName.hasPrefix("ping") }).id
+        let solo = try XCTUnwrap(members.first { $0.qualifiedName.hasPrefix("solo") }).id
+        XCTAssertEqual(unedited.slices[0].members.first?.id, ping)
+        let pongConcern = unedited.slices[0].concernIDs[1]
+
+        // Moving ping out empties slice 1's first concern; slice 1 still holds pong's.
+        var editing = FlowConcernEditing(report: report)
+        try editing.move(member: ping, to: unedited.slices[1].concernIDs[0])
+        try editing.move(member: solo, to: pongConcern)
+        let twoMoves = FlowStackPlanner.plan(editing.report, alignment: .mixed)
+        try editing.move(member: ping, to: XCTUnwrap(editing.currentID(of: pongConcern)))
+        let threeMoves = FlowStackPlanner.plan(editing.report, alignment: .mixed)
+        for (moves, expected) in [(["ping:2", "solo:1"], twoMoves), (["ping:2", "solo:1", "ping:1"], threeMoves)] {
+            let result = fixture.run(["stack"] + moves.flatMap { ["--move", $0] } + ["--format", "json", "HEAD~1"])
+            XCTAssertEqual(result.status, 0, "\(moves): \(result.error)")
+            XCTAssertEqual(try decode(FlowStackPlan.self, from: result.output), expected, "\(moves)")
+        }
+
+        let emptied = fixture.run(["stack", "--move", "solo:1", "--move", "ping:2", "HEAD~1"])
+        XCTAssertEqual(emptied.status, 1)
+        XCTAssertEqual(emptied.error, "Error: Earlier moves left slice 2 without changes, so it cannot take ping.\n")
+    }
+
     func testSlicesAndNamesThatMatchNothingAreErrors() throws {
         let fixture = try sharedFileFixture()
         for (arguments, message) in [
@@ -197,6 +226,25 @@ final class StackCommandTests: XCTestCase {
             XCTAssertEqual(result.status, 64, "\(arguments): \(result.error)")
             XCTAssertEqual(result.output, "", "\(arguments)")
         }
+    }
+
+    /// A repository whose last commit changes `ping(_:)`, moves `pong(_:)` unchanged from Ping.swift to Pong.swift,
+    /// and changes `solo()`. Since ping and pong call each other, the plan's first slice holds both ping's behavioral
+    /// concern and pong's refactoring concern, in that order; its second slice holds solo.
+    private func cycleFixture() throws -> GitFixture {
+        let fixture = try temporaryGitFixture()
+        let pong = "func pong(_ n: Int) -> Int {\n    if n <= 0 { return 1 }\n    return ping(n - 1)\n}\n"
+        let ping = { (comparison: String) in
+            "func ping(_ n: Int) -> Int {\n    if n \(comparison) 0 { return 0 }\n    return pong(n - 1)\n}\n"
+        }
+        try fixture.write(ping("<=") + "\n" + pong, to: "Ping.swift")
+        try fixture.write("func solo() -> Int {\n    return 1\n}\n", to: "Solo.swift")
+        try fixture.commit("base")
+        try fixture.write(ping("<"), to: "Ping.swift")
+        try fixture.write(pong, to: "Pong.swift")
+        try fixture.write("func solo() -> Int {\n    return 2\n}\n", to: "Solo.swift")
+        try fixture.commit("target")
+        return fixture
     }
 
     /// A repository whose last commit changes `double(_:)` in Math.swift, `label()` in Labels.swift, and in

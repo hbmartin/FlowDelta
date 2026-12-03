@@ -159,6 +159,63 @@ final class ConflictPreviewTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode(FlowConflictPreview.self, from: JSONEncoder().encode(preview)), preview)
     }
 
+    func testErrorsWithTheSameMessageAtDifferentPlacesAreAllKept() throws {
+        let edits = overlappingEdits
+        func error(_ path: String, line: Int) -> AnalysisDiagnostic {
+            let start = SourceLocation(utf8Offset: line * 10, utf16Offset: line * 10, line: line, utf16Column: 0)
+            let end = SourceLocation(utf8Offset: line * 10 + 5, utf16Offset: line * 10 + 5, line: line, utf16Column: 5)
+            return AnalysisDiagnostic(
+                severity: .error,
+                code: .resourceLimit,
+                message: "Could not build a flow.",
+                path: path,
+                range: SourceRange(start: start, end: end)
+            )
+        }
+        let file = { (path: String, diagnostics: [AnalysisDiagnostic]) in
+            FileFlowDelta(
+                comparison: FileComparison(
+                    old: nil,
+                    new: SourceSnapshot(path: path, revision: edits.right.target, language: .swift, text: "x\n")
+                ),
+                entityChanges: [],
+                functionDeltas: [],
+                diagnostics: diagnostics
+            )
+        }
+        let errors = [error("A.swift", line: 1), error("A.swift", line: 7), error("B.swift", line: 1)]
+        let right = RevisionFlowDeltaReport(
+            base: edits.right.base,
+            target: edits.right.target,
+            files: edits.right.files + [file("A.swift", Array(errors.prefix(2))), file("B.swift", [errors[2]])],
+            diagnostics: errors
+        )
+
+        let preview = try FlowConflictPreview.make(left: edits.left, right: right)
+
+        XCTAssertEqual(preview.diagnostics?.map(\.path), ["A.swift", "A.swift", "B.swift"])
+        XCTAssertEqual(Set(preview.diagnostics?.compactMap(\.range?.start.line) ?? []), [1, 7])
+        XCTAssertEqual(Set(preview.diagnostics?.map(\.message) ?? []), ["Right branch: Could not build a flow."])
+    }
+
+    func testThePreviousInitializerStillMakesAPreviewWithoutDiagnostics() {
+        let make: (RevisionIdentity, RevisionIdentity, RevisionIdentity, [FlowConflictFinding], Int)
+            -> FlowConflictPreview = FlowConflictPreview.init(base:left:right:findings:omittedCount:)
+        let preview = make(RevisionIdentity("base"), RevisionIdentity("left"), RevisionIdentity("right"), [], 3)
+
+        XCTAssertEqual(preview.omittedCount, 3)
+        XCTAssertNil(preview.diagnostics)
+        XCTAssertEqual(
+            FlowConflictPreview(
+                base: RevisionIdentity("base"),
+                left: RevisionIdentity("left"),
+                right: RevisionIdentity("right"),
+                findings: []
+            ).omittedCount,
+            0
+        )
+    }
+
     func testEditsInDifferentFunctionsProduceNothing() throws {
         let other = Fixture.straight("audit", path: "Sources/Audit.swift", statements: ["log(total)", "flush()"])
         let result = try FlowConflictPreview.make(

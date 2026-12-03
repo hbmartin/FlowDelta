@@ -161,7 +161,13 @@ final class RewriteSoundnessTests: XCTestCase {
             ),
             inline("o?.g(t)\n    return 0", "o?.g(a * b)\n    return 0", "an optional chain"),
             inline("assert(t > 0)\n    return 0", "assert(a * b > 0)\n    return 0", "an autoclosure"),
-            inline("precondition(t > 0)\n    return 0", "precondition(a * b > 0)\n    return 0", "an autoclosure")
+            inline("precondition(t > 0)\n    return 0", "precondition(a * b > 0)\n    return 0", "an autoclosure"),
+            inline("Swift.assert(t > 0)\n    return 0", "Swift.assert(a * b > 0)\n    return 0", "a qualified assert"),
+            inline(
+                "Swift.precondition(t > 0)\n    return 0",
+                "Swift.precondition(a * b > 0)\n    return 0",
+                "a qualified precondition"
+            )
         ])
         let script = RewriteSample.javascript
         try assertNoRewrite([RewritePair(
@@ -170,6 +176,60 @@ final class RewriteSoundnessTests: XCTestCase {
             script.body("o?.g(a * b);\n  return 0;"),
             "an optional chain"
         )])
+    }
+
+    /// A Go map literal's bare key reads a variable, and the syntax cannot tell a map from a struct, whose bare key
+    /// names a field. A key counts as a use, and nothing is substituted into one.
+    func testAGoCompositeLiteralKeyCountsAsAUse() throws {
+        func run(_ body: String) -> String {
+            "package run\n\nfunc run(x int) map[int]int {\n\t\(body)\n}\n"
+        }
+        try assertNoRewrite([
+            RewritePair(.go, run("t := x\n\treturn map[int]int{t: t}"), run("return map[int]int{t: x}"), "a key read"),
+            RewritePair(.go, run("t := x\n\treturn map[int]int{t: 1}"), run("return map[int]int{x: 1}"), "a map key"),
+            RewritePair(.go, run("t := x\n\treturn S{t: 1}"), run("return S{x: 1}"), "a struct field")
+        ])
+        try assertRewrite(RewritePair(
+            .go,
+            run("t := x\n\treturn map[int]int{1: t}"),
+            run("return map[int]int{1: x}"),
+            "a value"
+        ))
+    }
+
+    /// `typeof missing` is `"undefined"`, but reading `missing` into a local first throws a ReferenceError.
+    func testAValueThatReadsANameIsNotMovedIntoTypeof() throws {
+        let script = RewriteSample.javascript
+        let moved = RewritePair(
+            script,
+            script.body("const t = missing;\n  return typeof t;"),
+            script.body("return typeof missing;"),
+            "typeof"
+        )
+        try assertNoRewrite([moved, moved.reversed()])
+        try assertRewrite(RewritePair(
+            script,
+            script.body("const t = \"s\";\n  return typeof t;"),
+            script.body("return typeof \"s\";"),
+            "a literal reads no name"
+        ))
+    }
+
+    /// A computed key, `[k]`, converts `k` with its `toString` before the values after it run.
+    func testAComputedPropertyKeyActsBeforeTheValuesAfterIt() throws {
+        let script = RewriteSample.javascript
+        try assertNoRewrite([RewritePair(
+            script,
+            script.body("const t = a;\n  return { [c]: 1, v: t };"),
+            script.body("return { [c]: 1, v: a };"),
+            "a computed key"
+        )])
+        try assertRewrite(RewritePair(
+            script,
+            script.body("const t = a;\n  return { k: 1, v: t };"),
+            script.body("return { k: 1, v: a };"),
+            "a plain key"
+        ))
     }
 
     /// Without data flow, or for a Python `global`, the one use cannot be confirmed.

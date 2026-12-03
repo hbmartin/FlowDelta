@@ -55,10 +55,16 @@ public struct SyntaxNode: Codable, Hashable, Sendable, Identifiable {
     /// A leaf contributes its kind and `structuralLeafText`; an inner node its kind, its children's digests and,
     /// when there is any, its `uncoveredTextLabel`.
     public var structuralDigest: String {
+        combinedDigest(childDigests: children.map(\.structuralDigest))
+    }
+
+    /// The node's structural digest from its children's, in order: the one formula behind `structuralDigest` and
+    /// `SyntaxDigestIndex`.
+    public func combinedDigest(childDigests: [String]) -> String {
         let body = if children.isEmpty {
             "\(kind):\(structuralLeafText)"
         } else {
-            "\(kind)[\(children.map(\.structuralDigest).joined(separator: ","))]\(uncoveredTextLabel ?? "")"
+            "\(kind)[\(childDigests.joined(separator: ","))]\(uncoveredTextLabel ?? "")"
         }
         return StableDigest.hex(body)
     }

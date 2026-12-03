@@ -13,10 +13,16 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.dont_write_bytecode = True  # keep __pycache__ out of notes/artifacts
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import checks  # noqa: E402
 
+if len(sys.argv) != 5:
+    sys.exit(__doc__.strip().splitlines()[-1])
 FD, REPO, SCRATCH, OUT = (Path(argument).resolve() for argument in sys.argv[1:5])
+# A reused output directory could hold an earlier run's files, which later checks would then read.
+if OUT.exists() and (not OUT.is_dir() or any(OUT.iterdir())):
+    sys.exit(f"{OUT} already exists and is not an empty directory. Remove it, or choose another output directory.")
 OUT.mkdir(parents=True, exist_ok=True)
 R1 = ("c7a44c1~1", "c7a44c1")
 R2 = ("3af3d1d~1", "3af3d1d")
@@ -282,7 +288,8 @@ run("interdiff: real history (c7a44c1~2..~1 vs c7a44c1~2..c7a44c1)", ["interdiff
 run("stack: text", ["stack", *R1], 0, asserts=[("file-aligned", lambda o, e: "File-aligned: yes" in o)])
 run("stack: json", ["stack", "--format", "json", "-o", str(out("stack.json")), *R1], 0,
     outputs=[(out("stack.json"), "json")])
-run("stack: markdown --merge 1,2", ["stack", "--format", "markdown", "--merge", "1,2", *R1], 0)
+# Since G1, c7a44c1 is one concern and plans as one slice, so merging is tried on 3af3d1d.
+run("stack: markdown --merge 1,2 (3af3d1d)", ["stack", "--format", "markdown", "--merge", "1,2", *R2], 0)
 run("stack: --move SyntaxNode:1", ["stack", "--move", "SyntaxNode:1", *R1], 0)
 run("stack: --script graphite", ["stack", "--script", "graphite", *R1], 0)
 run("stack: --script git on a plan that is not file-aligned → 1", ["stack", "--script", "git", *R2], 1)
@@ -304,14 +311,20 @@ stack_clone = SCRATCH / "clone-stack"
 script = subprocess.run(["sh", str(out("stack.sh"))], cwd=stack_clone, capture_output=True, text=True)
 problems = [] if script.returncode == 0 else [f"exit {script.returncode}: {script.stderr.strip()[:300]}"]
 branches = git("for-each-ref", "--format=%(refname:short)", "refs/heads/smoke/", cwd=stack_clone).splitlines()
-if len(branches) != 2:
-    problems.append(f"branches {branches}")
+notes: list[str] = []
+if not branches:
+    problems.append("the script created no branches")
 else:
     if git("diff", "--name-only", "c7a44c1", branches[-1], cwd=stack_clone):
         problems.append("the top branch differs from c7a44c1")
-    bottom = git("grep", "-l", "flowCaseSourceHeader", branches[0], "--", "Sources", cwd=stack_clone).splitlines()
-    notes = [f"branches {branches}; top == c7a44c1; bottom branch files naming flowCaseSourceHeader: "
-             f"{[path.split(':', 1)[1] for path in bottom]}"]
+    # Defect 1 in notes/019: a branch must not use lowerSwitch's new property before a branch defines it.
+    for branch in branches:
+        uses = git("grep", "-l", "flowCaseSourceHeader", branch, "--", "Sources", cwd=stack_clone)
+        defined = subprocess.run(["git", "grep", "-q", "var flowCaseSourceHeader", branch, "--", "Sources"],
+                                 cwd=stack_clone).returncode == 0
+        if uses and not defined:
+            problems.append(f"{branch} uses flowCaseSourceHeader without defining it")
+    notes = [f"branches {branches}; top == c7a44c1; no branch uses flowCaseSourceHeader before defining it"]
 results.append({"case": "stack: run the git script in a temporary clone", "argv": f"sh {out('stack.sh')}",
                 "cwd": os.path.relpath(stack_clone, REPO), "exit": script.returncode, "expect": 0,
                 "ok": not problems, "problems": problems, "notes": notes if not problems else [], "stdout_bytes": 0})
@@ -331,3 +344,4 @@ for index, result in enumerate(results, 1):
     status = "pass" if result["ok"] else "FAIL: " + "; ".join(result["problems"])
     notes = (" — " + "; ".join(result["notes"])) if result["notes"] else ""
     print(f"| {index} | {result['case']} | {result['exit']} ({result['expect']}) | {status}{notes} |")
+sys.exit(0 if passed == len(results) else 1)

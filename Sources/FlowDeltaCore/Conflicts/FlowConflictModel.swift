@@ -205,14 +205,25 @@ public struct FlowConflictPreview: Codable, Hashable, Sendable {
     /// wrong. Added in 0.4.
     public let diagnostics: [AnalysisDiagnostic]?
 
-    /// Sorts `findings` in rank order and `diagnostics` by path, message and ID, keeping nil for none.
+    /// Sorts `findings` in rank order, with no diagnostics.
+    public init(
+        base: RevisionIdentity,
+        left: RevisionIdentity,
+        right: RevisionIdentity,
+        findings: [FlowConflictFinding],
+        omittedCount: Int = 0
+    ) {
+        self.init(base: base, left: left, right: right, findings: findings, omittedCount: omittedCount, diagnostics: [])
+    }
+
+    /// Sorts `findings` in rank order and `diagnostics` by path, message and ID, keeping nil for none. Added in 0.4.
     public init(
         base: RevisionIdentity,
         left: RevisionIdentity,
         right: RevisionIdentity,
         findings: [FlowConflictFinding],
         omittedCount: Int = 0,
-        diagnostics: [AnalysisDiagnostic] = []
+        diagnostics: [AnalysisDiagnostic]
     ) {
         schemaVersion = Self.currentSchemaVersion
         self.base = base

@@ -16,7 +16,9 @@ import Foundation
 /// - not sit under a new binding of a name the value reads, such as `if let x = …` for a value that reads `x`;
 /// - in JavaScript and TypeScript, not be a callee or a template's tag, where the value could change the call's
 ///   `this` (`h(e)` has none, `o.h(e)` has `o`) or make an indirect `eval` direct, nor an argument or index of an
-///   optional chain; and nothing before it may convert a value, as `+x` or `a < b` can call `valueOf`.
+///   optional chain; and nothing before it may convert a value, as `+x` or `a < b` can call `valueOf`, or a computed
+///   key `[k]` can call `toString`; nor be the operand of `typeof` when the value reads a name, since `typeof missing`
+///   hides the ReferenceError that reading `missing` into the local throws.
 struct LocalUse {
     let roots: [SyntaxNode]
     let path: [SyntaxNode]
@@ -38,7 +40,7 @@ struct LocalUse {
     /// Whether replacing this use with the local's value, or the value with a use, keeps behavior.
     func keepsBehavior(inlining local: FlowRewriteClassifier.LocalDeclaration, scan: RewriteBodyScan) -> Bool {
         isReadOnly && !isConditional && !actsFirst && !rebindsNames(in: local.value, scan: scan)
-            && !changesScriptEvaluation
+            && !changesScriptEvaluation && !hidesReferenceError(local.value)
     }
 
     private var offset: Int {
@@ -154,6 +156,15 @@ struct LocalUse {
         }
     }
 
+    /// In JavaScript and TypeScript, whether the use is in the operand of `typeof` while the value reads a name.
+    /// `typeof missing` is `"undefined"` for a name nothing declares, where reading it anywhere else throws.
+    private func hidesReferenceError(_ value: SyntaxNode) -> Bool {
+        guard grammar.isScript, !grammar.variableNames(in: value).isEmpty else { return false }
+        return path.contains {
+            $0.kind == "unary_expression" && $0.firstChild(fieldName: "operator")?.text == "typeof"
+        }
+    }
+
     private static func hasOptionalChain(_ node: SyntaxNode) -> Bool {
         if node.children.contains(where: { $0.kind == "optional_chain" || $0.kind == "?." }) {
             return true
@@ -163,8 +174,12 @@ struct LocalUse {
         }
     }
 
-    /// Whether a script expression can convert an operand to a primitive, which may call `valueOf` or `toString`.
+    /// Whether a script expression can convert an operand to a primitive, which may call `valueOf` or `toString`:
+    /// an arithmetic or comparison operator, or a computed property key, which `ToPropertyKey` converts.
     private static func canConvertInScript(_ node: SyntaxNode, grammar: RewriteGrammar) -> Bool {
+        if node.kind == "computed_property_name" {
+            return true
+        }
         if node.kind == "unary_expression" {
             return ["+", "-", "~"].contains(node.firstChild(fieldName: "operator")?.text ?? "")
         }
@@ -286,12 +301,20 @@ extension RewriteGrammar {
             && (node.fieldName == "function" || significantChildren(of: parent).first?.id == node.id)
     }
 
-    /// Whether `node` calls a standard Swift function whose arguments are autoclosures, such as `assert`.
+    /// Whether `node` calls a standard Swift function whose arguments are autoclosures, such as `assert`, by its name
+    /// alone or qualified by its module, as `Swift.assert` or `XCTest.XCTAssertEqual`.
     func isAutoclosureCall(_ node: SyntaxNode) -> Bool {
         guard language == .swift, node.kind == "call_expression",
-              let callee = significantChildren(of: node).first, callee.children.isEmpty
+              let callee = significantChildren(of: node).first
         else { return false }
-        return Self.autoclosureFunctions.contains(callee.text) || callee.text.hasPrefix("XCTAssert")
+        var name = callee.text.filter { !$0.isWhitespace }
+        if callee.kind == "navigation_expression" {
+            guard let module = ["Swift.", "XCTest."].first(where: { name.hasPrefix($0) }) else { return false }
+            name.removeFirst(module.count)
+        } else if !callee.children.isEmpty {
+            return false
+        }
+        return Self.autoclosureFunctions.contains(name) || name.hasPrefix("XCTAssert")
     }
 
     /// The keys of the variables `node` reads.

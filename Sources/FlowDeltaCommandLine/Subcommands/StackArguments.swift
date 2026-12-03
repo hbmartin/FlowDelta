@@ -47,6 +47,25 @@ enum StackSliceReference: Hashable, CustomStringConvertible {
             return ids
         }
     }
+
+    /// The concern a move of `member` into the slice joins, after the edits `editing` made. A numbered slice gives
+    /// the first of its concerns in `plan`, which has no edits, that is still live, followed to the concern that now
+    /// holds it; a concern ID is passed on for the move to follow. Throws when earlier moves emptied every concern of
+    /// a numbered slice.
+    func moveDestination(
+        in plan: FlowStackPlan,
+        after editing: FlowConcernEditing,
+        for member: String
+    ) throws -> StableID {
+        let ids = try concernIDs(in: plan)
+        guard case let .number(number) = self else { return ids[0] }
+        guard let live = ids.lazy.compactMap(editing.currentID(of:)).first else {
+            throw FeatureLookupError(
+                message: "Earlier moves left slice \(number) without changes, so it cannot take \(member)."
+            )
+        }
+        return live
+    }
 }
 
 /// One `stack --merge` value: two or more slices, separated by commas.

@@ -1,7 +1,7 @@
 # M4 CLI smoke matrix
 
-Release `flowdelta` 0.4.0 at `6318736`, run on 2026-12-02 at 18:34 (load average 23–46, with M14 building).
-Command, from the repository root after `swift build -c release`:
+Release `flowdelta` 0.4.0 at `67ac828` (after G1), run on 2026-12-03 at 08:05 (load average 58–72, with other
+units building). Command, from the repository root after `swift build -c release`, into a new output directory:
 
 ```sh
 bash notes/artifacts/m4-validation/scratch.sh "$PWD/.build/m4-tmp/scratch" "$PWD"
@@ -9,7 +9,13 @@ python3 -I notes/artifacts/m4-validation/smoke.py .build/release/flowdelta . .bu
 ```
 
 **123 of 123 runs passed.** Each row checks the exit status, and every JSON, SARIF, ranges, CodeQL and
-pull request comment output is parsed and structurally checked (`checks.py`).
+pull request comment output is parsed and structurally checked (`checks.py`). `smoke.py` refuses an output
+directory that is not empty, and exits 1 unless every run passes.
+
+The first run, at `6318736`, also passed 123 of 123, but showed both defects in `notes/019`. `c7a44c1` was
+two concerns, with `FD1001` and `FD1003` in SARIF. Its git stack script made two branches, and the bottom one used
+`flowCaseSourceHeader` without defining it. Since G1, `c7a44c1` is one concern and one slice, so `--merge 1,2`
+runs on `3af3d1d` instead. Row 122 now checks that no branch uses the property before a branch defines it.
 
 | # | Case | Exit (expected) | Result |
 |---|---|---|---|
@@ -30,13 +36,13 @@ pull request comment output is parsed and structurally checked (`checks.py`).
 | 15 | fmt c7a44c1: mermaid changed scope | 0 (0) | pass |
 | 16 | fmt c7a44c1: markdown | 0 (0) | pass |
 | 17 | fmt c7a44c1: json summary | 0 (0) | pass |
-| 18 | fmt c7a44c1: sarif | 0 (0) | pass — c7a44c1.sarif: 2 results, rules ['FD1001', 'FD1003'] |
+| 18 | fmt c7a44c1: sarif | 0 (0) | pass — c7a44c1.sarif: 1 results, rules ['FD1001'] |
 | 19 | fmt c7a44c1: ranges changed | 0 (0) | pass |
 | 20 | fmt c7a44c1: ranges impact | 0 (0) | pass |
 | 21 | fmt c7a44c1: ranges functions | 0 (0) | pass |
 | 22 | fmt c7a44c1: codeql-ranges | 0 (0) | pass |
 | 23 | fmt c7a44c1: pr-comment | 0 (0) | pass |
-| 24 | fmt c7a44c1: one run, seven --emit | 0 (0) | pass — log.sarif: 2 results, rules ['FD1001', 'FD1003'] |
+| 24 | fmt c7a44c1: one run, seven --emit | 0 (0) | pass — log.sarif: 1 results, rules ['FD1001'] |
 | 25 | fmt c7a44c1: --report summary → table | 0 (0) | pass |
 | 26 | fmt 3af3d1d: table | 0 (0) | pass |
 | 27 | fmt 3af3d1d: mermaid | 0 (0) | pass |
@@ -123,7 +129,7 @@ pull request comment output is parsed and structurally checked (`checks.py`).
 | 108 | interdiff: real history (c7a44c1~2..~1 vs c7a44c1~2..c7a44c1) | 0 (0) | pass |
 | 109 | stack: text | 0 (0) | pass |
 | 110 | stack: json | 0 (0) | pass |
-| 111 | stack: markdown --merge 1,2 | 0 (0) | pass |
+| 111 | stack: markdown --merge 1,2 (3af3d1d) | 0 (0) | pass |
 | 112 | stack: --move SyntaxNode:1 | 0 (0) | pass |
 | 113 | stack: --script graphite | 0 (0) | pass |
 | 114 | stack: --script git on a plan that is not file-aligned → 1 | 1 (1) | pass |
@@ -134,5 +140,5 @@ pull request comment output is parsed and structurally checked (`checks.py`).
 | 119 | conflicts: markdown --max-findings 1 | 0 (0) | pass |
 | 120 | conflicts: --base main | 0 (0) | pass |
 | 121 | conflicts: real history (A1 tip vs A2 tip) | 0 (0) | pass |
-| 122 | stack: run the git script in a temporary clone | 0 (0) | pass — branches ['smoke/1-genericcontrolflowbuilder-and-1-related-change', 'smoke/2-syntaxnode']; top == c7a44c1; bottom branch files naming flowCaseSourceHeader: ['Sources/FlowDeltaFlow/SourceControlFlowBuilder.swift'] |
+| 122 | stack: run the git script in a temporary clone | 0 (0) | pass — branches ['smoke/1-genericcontrolflowbuilder-and-2-related-changes']; top == c7a44c1; no branch uses flowCaseSourceHeader before defining it |
 | 123 | stack: rerunning the script refuses existing branches | 1 (1) | pass |

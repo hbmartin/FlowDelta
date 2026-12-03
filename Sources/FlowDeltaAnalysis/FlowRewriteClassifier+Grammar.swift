@@ -64,7 +64,7 @@ struct RewriteGrammar {
         case .go:
             variableKinds = ["identifier"]
             nameKinds = ["type_identifier", "qualified_type", "label_name", "field_identifier", "type_arguments"]
-            // A composite literal's bare key is a field name, or a map key variable; see `isLiteralKey`.
+            // A composite literal's bare key is a field name or reads a variable; see `isLiteralKey`.
             nameFields = []
             assignmentKinds = ["assignment_statement"]
             scopeKinds = [
@@ -247,18 +247,19 @@ struct RewriteGrammar {
     }
 
     /// Whether `child` of `parent` names something other than a variable: a member after a dot, a label, a type.
+    /// A Go composite literal's bare key is not one: it may read a variable; see `isLiteralKey`.
     func isNameContext(_ child: SyntaxNode, in parent: SyntaxNode, after previous: SyntaxNode?) -> Bool {
-        if nameKinds.contains(child.kind) || child.kind.hasSuffix("_type") || isLabel(child, in: parent)
-            || isLiteralKey(child, in: parent)
-        {
+        if nameKinds.contains(child.kind) || child.kind.hasSuffix("_type") || isLabel(child, in: parent) {
             return true
         }
         return isMember(after: previous)
     }
 
-    /// Whether `child` is a Go composite literal's bare identifier key. In a struct literal it names a field, so it
-    /// compares as written; in a map literal it reads a variable, which comparing as written only rules out more.
-    /// It stays a mentioned name, so no local is renamed to it.
+    /// Whether `child` is a Go composite literal's bare identifier key. In a map literal it reads a variable; in a
+    /// struct literal it names a field. The syntax does not say which, as `S{t: 1}` may build either, so a key is
+    /// read both ways, which only rules out more: it counts as a use of its name wherever uses are counted, and it
+    /// compares as written, so no rename or substitution applies there. It stays a mentioned name, so no local is
+    /// renamed to it.
     func isLiteralKey(_ child: SyntaxNode, in parent: SyntaxNode) -> Bool {
         guard language == .go, parent.kind == "keyed_element" else { return false }
         let named = significantChildren(of: parent).filter(\.isNamed)
