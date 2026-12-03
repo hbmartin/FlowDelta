@@ -121,8 +121,13 @@ public struct DatasetEntry: Codable, Hashable, Sendable {
         for artifact in artifacts ?? [] {
             problems += artifact.problems(in: name)
         }
-        for repository in repositories ?? [] where !repository.url.hasPrefix("https://") {
-            problems.append("\(name) repository '\(repository.name)' needs an https URL")
+        for repository in repositories ?? [] {
+            if !repository.url.hasPrefix("https://") {
+                problems.append("\(name) repository '\(repository.name)' needs an https URL")
+            }
+            if !isPlainName(repository.name) {
+                problems.append("\(name) repository '\(repository.name)' needs a plain directory name")
+            }
         }
         return problems
     }
@@ -188,14 +193,20 @@ public struct DatasetArtifact: Codable, Hashable, Sendable {
         if !url.hasPrefix("https://") {
             problems.append("\(dataset) artifact '\(name)' needs an https URL")
         }
-        if name.isEmpty || name.contains("/") || name.hasPrefix(".") {
+        if !isPlainName(name) {
             problems.append("\(dataset) artifact '\(name)' needs a plain directory name")
         }
-        if let fileName, fileName.isEmpty || fileName.contains("/") || fileName.hasPrefix(".") {
-            problems.append("\(dataset) artifact '\(name)' needs a plain file name")
+        // The stored name comes from the URL when `fileName` is absent, so check the name actually used.
+        if !isPlainName(storedFileName) {
+            problems.append("\(dataset) artifact '\(name)' stores '\(storedFileName)', which needs a plain file name")
         }
         return problems
     }
+}
+
+/// Whether `name` is a single path component that is neither hidden nor `.` or `..`.
+func isPlainName(_ name: String) -> Bool {
+    !name.isEmpty && !name.contains("/") && !name.contains("\\") && !name.hasPrefix(".")
 }
 
 /// A repository whose commits a dataset's cases name.

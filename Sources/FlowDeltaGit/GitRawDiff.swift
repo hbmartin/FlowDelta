@@ -25,6 +25,7 @@ struct GitRawChange: Equatable, Sendable {
     let oldPath: String?
     let newPath: String?
     var origin = Origin.diff
+    var isTypeChange = false
 
     /// Whether either side is a submodule commit rather than a file.
     var isGitlink: Bool {
@@ -33,12 +34,19 @@ struct GitRawChange: Equatable, Sendable {
 
     /// The old path when its language is supported.
     var supportedOld: (path: String, language: SourceLanguage)? {
-        oldPath.flatMap { path in SourceLanguage(path: path).map { (path, $0) } }
+        supported(path: oldPath, mode: oldMode)
     }
 
     /// The new path when its language is supported.
     var supportedNew: (path: String, language: SourceLanguage)? {
-        newPath.flatMap { path in SourceLanguage(path: path).map { (path, $0) } }
+        supported(path: newPath, mode: newMode)
+    }
+
+    private func supported(path: String?, mode: String) -> (path: String, language: SourceLanguage)? {
+        guard !isTypeChange || mode.hasPrefix("100"), let path, let language = SourceLanguage(path: path) else {
+            return nil
+        }
+        return (path, language)
     }
 
     /// The distinct paths that select this change in `git diff`, sorted.
@@ -72,7 +80,8 @@ enum GitRawDiff {
     static let rawContentOptions = ["--no-ext-diff", "--no-textconv"]
 
     /// The options that make `git diff` print the change list this type reads.
-    static let options = ["--raw", "-z", "--no-abbrev"] + rawContentOptions + ["--find-renames", "--diff-filter=ACDMR"]
+    static let options = ["--raw", "-z", "--no-abbrev"] + rawContentOptions
+        + ["--find-renames", "--diff-filter=ACDMRTU"]
 
     /// Adds untracked files to a commit-to-working-tree change list.
     ///
@@ -124,7 +133,8 @@ enum GitRawDiff {
             let (oldPath, newPath): (String?, String?) = switch status {
             case "A": (nil, first)
             case "D": (first, nil)
-            case "M", "R", "C": (first, second)
+            case "M", "R", "C", "T": (first, second)
+            case "U": throw UnmergedIndexError(paths: [first])
             default: throw GitRevisionProviderError.malformedNameStatus
             }
             changes.append(GitRawChange(
@@ -133,7 +143,8 @@ enum GitRawDiff {
                 oldObjectID: String(header[2]),
                 newObjectID: String(header[3]),
                 oldPath: oldPath,
-                newPath: newPath
+                newPath: newPath,
+                isTypeChange: status == "T"
             ))
             index += 1 + pathCount
         }
@@ -145,10 +156,28 @@ enum GitRawDiff {
         try data.split(separator: 0, omittingEmptySubsequences: true).map(decode)
     }
 
+    /// Each unmerged index record has mode, object and stage before the first tab, then a literal path.
+    static func unmergedPaths(_ data: Data) throws -> [String] {
+        let paths = try parsePaths(data).map { entry in
+            guard let tab = entry.firstIndex(of: "\t") else { throw GitRevisionProviderError.malformedNameStatus }
+            return String(entry[entry.index(after: tab)...])
+        }
+        return Set(paths).sorted()
+    }
+
     private static func decode(_ field: Data) throws -> String {
         guard let value = String(data: field, encoding: .utf8) else {
             throw GitRevisionProviderError.invalidUTF8(context: "name status")
         }
         return value
+    }
+}
+
+struct UnmergedIndexError: Error, Sendable, CustomStringConvertible {
+    let paths: [String]
+
+    var description: String {
+        let names = paths.map { String(reflecting: $0) }.joined(separator: ", ")
+        return "Resolve unmerged index entries before comparing the index or working tree: \(names)."
     }
 }

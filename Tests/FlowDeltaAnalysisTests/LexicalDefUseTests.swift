@@ -4,6 +4,32 @@ import XCTest
 
 /// Def-use for Swift, TypeScript and JavaScript, read from identifier leaves instead of source text.
 final class LexicalDefUseTests: XCTestCase {
+    func testScriptCompoundAssignmentReadsTheOldTargetBeforeEvaluatingTheRightSide() throws {
+        let edges = try edges(path: "run.js", language: .javascript, text: """
+        function run(x) {
+          x += (x = 10);
+          return x;
+        }
+        """)
+        XCTAssertTrue(edges.contains { $0.matches("x", "Entry", "x +=") })
+        XCTAssertTrue(edges.contains { $0.matches("x", "x +=", "return x") })
+    }
+
+    func testNestedConditionalWritesAndBlockBindingsPreserveCaptures() throws {
+        let edges = try edges(path: "run.ts", language: .typescript, text: """
+        function run(flag: boolean, x: number, y: number) {
+          const read = () => {
+            if (flag) x = 1;
+            if (flag) { let y = 2; consume(y); }
+            return x + y;
+          };
+          return read();
+        }
+        """)
+        XCTAssertTrue(edges.contains { $0.matches("x", "Entry", "const read") })
+        XCTAssertTrue(edges.contains { $0.matches("y", "Entry", "const read") })
+    }
+
     func testArgumentLabelsMembersKeysAndTypesAreNotUses() throws {
         let swift = try edges(path: "run.swift", language: .swift, text: """
         func run(branch: Int) {

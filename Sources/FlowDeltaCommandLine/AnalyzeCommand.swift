@@ -1,5 +1,6 @@
 @preconcurrency import ArgumentParser
 import FlowDeltaCore
+import FlowDeltaExport
 import Foundation
 
 /// `flowdelta analyze`: analyzes two revisions, or reads a saved report, and writes the report in one or more
@@ -88,12 +89,22 @@ struct AnalyzeCommand: ContextualCommand {
         let standardOutputClosed = try timings.measure("write") {
             try write(outputs, with: writer, context: context)
         }
-        let tripped = gate.trippedConditions(in: report, noise: output.noise)
+        let error = report.diagnostics.first { $0.severity == .error }
+            ?? report.files.lazy.flatMap(\.diagnostics).first { $0.severity == .error }
+        let tripped = error == nil ? gate.trippedConditions(in: report, noise: output.noise) : []
+        if let error {
+            let location = error.path.map { " in \($0)" } ?? ""
+            let message = "Analysis failed\(location): \(error.message)"
+            try? context.standardError.write(TextTable.escapingControlCharacters(message) + "\n")
+        }
         if !tripped.isEmpty {
             try? context.standardError.write(GateOptions.message(for: tripped))
         }
         if self.timings {
             try? context.standardError.write(timings.json())
+        }
+        if error != nil {
+            throw ExitCode(1)
         }
         if !tripped.isEmpty {
             throw ExitCode(2)

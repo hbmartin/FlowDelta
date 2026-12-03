@@ -112,6 +112,7 @@ struct RewriteBodyScan {
     /// The offsets of each name's uses in variable positions, apart from its declarations.
     private(set) var uses: [String: [Int]] = [:]
     private(set) var bindings: [String: [Binding]] = [:]
+    private(set) var hasDynamicScope = false
 
     let grammar: RewriteGrammar
     private let body: Range<Int>
@@ -138,6 +139,9 @@ struct RewriteBodyScan {
     private mutating func walk(_ node: SyntaxNode, ancestors: inout [SyntaxNode], variable: Bool, member: Bool) {
         if grammar.rules.commentKinds.contains(node.kind) {
             return
+        }
+        if grammar.isScript, node.kind == "with_statement" {
+            hasDynamicScope = true
         }
         if node.children.isEmpty {
             record(node, ancestors: ancestors, variable: variable, member: member)

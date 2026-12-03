@@ -32,6 +32,10 @@ struct RewriteGrammar {
     /// Kinds that begin a lexical scope for the names declared directly inside them.
     let scopeKinds: Set<String>
 
+    var isScript: Bool {
+        language == .javascript || language == .typescript
+    }
+
     init(language: SourceLanguage) {
         self.language = language
         rules = LanguageProfile.profile(for: language).noise
@@ -218,10 +222,28 @@ struct RewriteGrammar {
 
     /// Whether `node` itself, apart from its children, does more than read.
     func hasEffect(_ node: SyntaxNode) -> Bool {
+        if isScript, node.kind == "member_expression" {
+            // A plain property access may invoke a getter or proxy trap.
+            return true
+        }
         if Self.effectKinds.contains(node.kind) {
             return true
         }
         return node.children.isEmpty && !node.isNamed && Self.effectTokens.contains(node.text)
+    }
+
+    /// Literal expressions whose comparison cannot call user code in JavaScript or Python.
+    func scalarKind(_ expression: SyntaxNode) -> String? {
+        let node = parenthesized(expression) ?? expression
+        if node.kind == "string", let first = node.text.first, first == "'" || first == "\"" {
+            return node.kind
+        }
+        switch node.kind {
+        case "true", "false": return "bool"
+        case "number" where isScript: return node.text.hasSuffix("n") ? "bigint" : "number"
+        case "integer", "float", "none", "null": return node.kind
+        default: return nil
+        }
     }
 
     /// Whether `child` of `parent` names something other than a variable: a member after a dot, a label, a type.

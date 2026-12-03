@@ -7,14 +7,14 @@ import Foundation
 /// It runs once per function, after nodes are paired and classified and before any causality, and only reads the
 /// function's bodies, graphs, data flow and syntax mapping, so the result is deterministic. It recognizes:
 /// - **Compound assignment.** `x op= e` for `x = x op e`, for `+ - * / % & | ^ << >>`, where `x` is a variable or a
-///   member chain on one (no call or subscript) and `e` is the same expression, alone or in parentheses. The
+///   member chain on one where the language permits it, and `e` is the same expression, alone or in parentheses. The
 ///   operand order stays as written, so `x = e - x` is not `x -= e`, and `x = e + x` is not `x += e` either,
 ///   because `+` joins strings. In Swift and Go `e` must be pure, because `x op= e` may read `x` after `e` runs;
 ///   JavaScript and TypeScript read `x` first either way. Python is left out: `x += e` mutates a list in place.
 /// - **Commuted comparison.** `a < b` for `b > a`, `<=` for `>=`, and `==`, `!=`, `===` or `!==` with its operands
-///   swapped, when neither operand calls, assigns, awaits, tries, increments, constructs, yields or subscripts.
-///   Python is left out: `a < b` asks `a.__lt__` first and `b > a` asks `b.__gt__`, and either may be defined
-///   alone or differently.
+///   swapped, when reading the operands in the other order preserves evaluation and comparison dispatch. In Python
+///   only two literals of one kind qualify: `a < b` asks `a.__lt__` first and `b > a` asks `b.__gt__`, and either
+///   may be defined alone or differently.
 /// - **Consistent local rename.** Statements equal under the function's `LocalRenameMap`.
 /// - **Inlined or extracted local.** A declaration `t = e` of a pure `e` (Swift's `let`, not `var`) whose one use,
 ///   as data flow shows, is in the statement right after it (its only successor, which has no other predecessor)
@@ -32,8 +32,9 @@ import Foundation
 ///   defaults and for numbers and strings, but not for a type that defines both operators inconsistently;
 /// - script operands convert without effects. `a < b` converts `a` first and `b > a` converts `b` first, which
 ///   differs only when `valueOf` or `toString` acts;
-/// - a member read in an inlined value has no effect, so a getter runs the same either way. The use rules keep it
-///   at the same moment, but a getter that depends on the order of other reads in the statement could still tell.
+/// - outside JavaScript and TypeScript, which count a member read as an effect, a member read in an inlined value
+///   has no effect, so a getter runs the same either way. The use rules keep it at the same moment, but a getter
+///   that depends on the order of other reads in the statement could still tell.
 struct FlowRewriteClassifier {
     /// How the function's locals were renamed; data edges compare their symbols through it.
     let renames: LocalRenameMap
@@ -50,6 +51,8 @@ struct FlowRewriteClassifier {
         let newData: [StableID: [DataFlowEdge]]?
         let oldScan: RewriteBodyScan
         let newScan: RewriteBodyScan
+        let oldParameters: Set<String>
+        let newParameters: Set<String>
 
         func graph(onTarget: Bool) -> GraphIndex {
             onTarget ? newGraph : oldGraph
@@ -62,6 +65,16 @@ struct FlowRewriteClassifier {
         /// The data edges from the definition `id`, or nil when the side has no data flow.
         func dataEdges(from id: StableID, onTarget: Bool) -> [DataFlowEdge]? {
             (onTarget ? newData : oldData).map { $0[id] ?? [] }
+        }
+
+        func isLocal(_ node: SyntaxNode, onTarget: Bool) -> Bool {
+            let name = grammar.nameKey(node.text)
+            let parameters = onTarget ? newParameters : oldParameters
+            let offset = node.range.start.utf16Offset
+            let bodyScan = scan(onTarget: onTarget)
+            guard !bodyScan.hasDynamicScope else { return false }
+            return parameters.contains(name) || bodyScan.bindings[name, default: []]
+                .contains { $0.covers(offset) }
         }
     }
 
@@ -128,7 +141,9 @@ struct FlowRewriteClassifier {
             oldData: oldDataGraph.map { Dictionary(grouping: $0.edges, by: \.definition) },
             newData: newDataGraph.map { Dictionary(grouping: $0.edges, by: \.definition) },
             oldScan: oldScan,
-            newScan: newScan
+            newScan: newScan,
+            oldParameters: Set((old.parameterNames ?? []).map(grammar.nameKey)),
+            newParameters: Set((new.parameterNames ?? []).map(grammar.nameKey))
         )
     }
 
@@ -172,7 +187,13 @@ struct FlowRewriteClassifier {
               let after = context.noise.comparedSyntax(of: new, onTarget: true),
               !before.isEmpty, before.count == after.count
         else { return nil }
-        let equivalence = RewriteEquivalence(grammar: context.grammar, renames: renames, substitution: substitution)
+        let equivalence = RewriteEquivalence(
+            grammar: context.grammar,
+            renames: renames,
+            oldLocal: { context.isLocal($0, onTarget: false) },
+            newLocal: { context.isLocal($0, onTarget: true) },
+            substitution: substitution
+        )
         var result: RewriteEquivalence.Rules = []
         for (lhs, rhs) in zip(before, after) {
             guard let rules = equivalence.compare(lhs.node, rhs.node) else { return nil }

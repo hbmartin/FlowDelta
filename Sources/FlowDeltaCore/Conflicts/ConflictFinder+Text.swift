@@ -94,7 +94,7 @@ extension ConflictFinder {
             guard let header = ConflictDeclaration.headerChange(function.entityChange) else { continue }
             items[old.path, default: []].append(ConflictTextItem(
                 key: header.key,
-                lines: old.conflictHeaderLines(baseText: side.baseTexts[old.path]),
+                lines: old.declarationHeaderLines(in: side.baseTexts[old.path]),
                 isInsertion: false,
                 functionID: old.id,
                 functionName: function.conflictShortName,
@@ -139,7 +139,7 @@ extension ConflictFinder {
         if isTextual(change) {
             return old.range.start.line ... max(old.range.start.line, old.range.end.line)
         }
-        return ConflictDeclaration.headerChange(change) == nil ? nil : old.conflictHeaderLines(baseText: baseText)
+        return ConflictDeclaration.headerChange(change) == nil ? nil : old.declarationHeaderLines(in: baseText)
     }
 
     /// Whether a declaration change outside function deltas counts its whole base range: a top-level binding or a

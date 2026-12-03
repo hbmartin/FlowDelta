@@ -181,16 +181,24 @@ final class RunningGit: @unchecked Sendable {
         self.process = process
     }
 
-    /// Sends SIGTERM, then SIGKILL if git is still running after the grace period, so a git or wrapper that ignores
-    /// SIGTERM cannot keep a cancelled comparison waiting. Foundation reaps the process and reports its exit.
+    /// Sends SIGTERM, then SIGKILL if Git is still running after the grace period. Foundation reaps the process
+    /// and reports its exit.
     func terminate() {
         guard process.isRunning else { return }
         let pid = process.processIdentifier
-        process.terminate()
+        guard pid > 0 else { return }
+        #if os(Linux)
+            // Linux Foundation waits for a socket inherited by Git and its helpers. Only signal an isolated
+            // Git process group so those helpers can release it without signalling our own process group.
+            let target = getpgid(pid) == pid ? -pid : pid
+        #else
+            let target = pid
+        #endif
+        kill(target, SIGTERM)
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + Self.terminationGracePeriod) { [self] in
             guard process.isRunning else { return }
             Self.logger.error("git \(pid, privacy: .public) ignored SIGTERM; sending SIGKILL")
-            kill(pid, SIGKILL)
+            kill(target, SIGKILL)
         }
     }
 }

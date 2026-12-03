@@ -49,9 +49,23 @@ final class FlowPaletteTests: XCTestCase {
 
     func testTriageAndLegendTextMeetsAAContrastOnItsBackground() {
         for (name, palette, appearance) in variants {
-            let background = resolved(.controlBackgroundColor, in: appearance)
-            for kind in EntityChangeKind.allCases where kind != .unchanged {
-                assertContrast(palette.text(for: kind), background, "\(name) \(kind)")
+            // Triage rows alternate their backgrounds, which in Dark Aqua are translucent over the table's.
+            let table = resolved(.controlBackgroundColor, in: appearance)
+            let rows = [table] + NSColor.alternatingContentBackgroundColors.map {
+                composited(resolved($0, in: appearance), over: table)
+            }
+            for (index, row) in rows.enumerated() {
+                for kind in EntityChangeKind.allCases where kind != .unchanged {
+                    assertContrast(palette.text(for: kind), row, "\(name) \(kind) on row background \(index)")
+                }
+            }
+            // The legend sits in the function header, which draws the window background.
+            let header = resolved(.windowBackgroundColor, in: appearance)
+            let legendNames = resolved(ReviewLegend.nameColor, in: appearance)
+            assertContrast(composited(legendNames, over: header), header, "\(name) legend names")
+            for state in DeltaState.allCases {
+                guard let glyph = LegendSwatch.glyphColors(for: state, in: palette) else { continue }
+                assertContrast(glyph.text, glyph.background, "\(name) \(state) swatch glyph")
             }
         }
     }
@@ -80,7 +94,7 @@ final class FlowPaletteTests: XCTestCase {
                     palette.fill(for: state, kind: .basicBlock),
                     palette.halfFill(for: state)
                 )
-                XCTAssertGreaterThanOrEqual(ratio, 1.4, "\(name) \(state)")
+                XCTAssertGreaterThanOrEqual(ratio ?? 0, 1.4, "\(name) \(state)")
             }
         }
     }
@@ -96,6 +110,15 @@ final class FlowPaletteTests: XCTestCase {
             let source = palette.sourceHeader
             assertContrast(composited(secondary, over: source), source, "\(name) source title", minimum: 3)
         }
+    }
+
+    /// A color with no sRGB form has no luminance, so a contrast check on it fails rather than passing as black.
+    func testAColorWithoutAnSRGBFormHasNoContrast() {
+        let pattern = NSColor(patternImage: NSImage(size: NSSize(width: 1, height: 1)))
+        XCTAssertNil(FlowPalette.relativeLuminance(pattern))
+        XCTAssertNil(FlowPalette.contrast(pattern, .white))
+        XCTAssertNil(FlowPalette.contrast(.white, pattern))
+        XCTAssertEqual(try XCTUnwrap(FlowPalette.contrast(.black, .white)), 21, accuracy: 0.01)
     }
 
     func testThePaletteFollowsTheAppearance() {
@@ -127,7 +150,9 @@ final class FlowPaletteTests: XCTestCase {
         file: StaticString = #filePath,
         line: UInt = #line
     ) {
-        let ratio = FlowPalette.contrast(foreground, background)
+        guard let ratio = FlowPalette.contrast(foreground, background) else {
+            return XCTFail("\(message): a color has no sRGB form", file: file, line: line)
+        }
         XCTAssertGreaterThanOrEqual(ratio, minimum, "\(message): \(ratio)", file: file, line: line)
     }
 
@@ -154,13 +179,16 @@ final class FlowPaletteTests: XCTestCase {
     }
 
     private func srgb(_ color: NSColor, in name: NSAppearance.Name) -> [CGFloat] {
-        var components: [CGFloat] = []
-        NSAppearance(named: name)?.performAsCurrentDrawingAppearance {
-            let converted = NSColor(cgColor: color.cgColor)?.usingColorSpace(.sRGB)
-            components = [
-                converted?.redComponent ?? -1, converted?.greenComponent ?? -1, converted?.blueComponent ?? -1
-            ].map { ($0 * 1000).rounded() / 1000 }
+        guard let appearance = NSAppearance(named: name) else { return [] }
+        var converted: NSColor?
+        appearance.performAsCurrentDrawingAppearance {
+            converted = NSColor(cgColor: color.cgColor)?.usingColorSpace(.sRGB)
         }
-        return components
+        let components: [CGFloat] = [
+            converted?.redComponent ?? -1,
+            converted?.greenComponent ?? -1,
+            converted?.blueComponent ?? -1
+        ]
+        return components.map { ($0 * 1000).rounded() / 1000 }
     }
 }

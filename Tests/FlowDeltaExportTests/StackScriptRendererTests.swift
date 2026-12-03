@@ -84,7 +84,7 @@ final class StackScriptRendererTests: XCTestCase {
         \#(checks)
         \#(trap)
         # 1/2 [cosmetic] Formatting and cosmetic changes
-        git checkout -q -b 'stack/1-formatting-and-cosmetic-changes' "$base_commit"
+        git checkout -q --no-overwrite-ignore -b 'stack/1-formatting-and-cosmetic-changes' "$base_commit"
         created="$created "'stack/1-formatting-and-cosmetic-changes'
         git checkout -q "$target_commit" -- 'Q.swift'
         git commit -q -m 'Formatting and cosmetic changes' -m 'FlowDelta stack slice 1 of 2 (cosmetic).'

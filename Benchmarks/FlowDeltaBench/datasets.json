@@ -111,7 +111,7 @@
         "url": "https://github.com/hbmartin/FlowDelta/blob/main/LICENSE.txt",
         "notes": "The commits are this repository's own history, so nothing is downloaded."
       },
-      "notes": "Each pair combines two non-merge commits that modify disjoint Swift files: every file is compared between its own commit and that commit's parent. Needs a full clone (fetch-depth 0).",
+      "notes": "Each pair combines two non-merge commits that modify disjoint Swift files: every file is compared between its own commit and that commit's parent. Every commit is reachable from origin/main at 4c18584, so squash or rebase merges cannot remove them. Needs a full clone (fetch-depth 0); a missing commit fails the dataset.",
       "tangles": [
         ["4741e1c3fa10ce06872d373940cb47bc67631ecb", "e183511854e6124a63217c976828933804cb8634"],
         ["d382e971e6ac8354b755366b526fb166a8904252", "c7a44c16db8024ab2a64f437e5c961dcda59d616"],

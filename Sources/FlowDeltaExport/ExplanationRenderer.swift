@@ -3,16 +3,18 @@ import Foundation
 
 /// Renders an explanation as a text tree, Markdown lists or JSON.
 ///
-/// Text and Markdown share one tree: the function, with its change, classifications, node counts, top triggers and
-/// concern, then the node, with its state, match, noise, causes, the nodes it affects, its slices, coverage, changed
-/// paths and walkthrough steps. Text draws the tree with `├─`, `└─` and `│`, as Nx and pnpm draw dependency trees;
-/// Markdown nests it as lists under a `##` heading. Children keep the explanation's order, so causes follow their
-/// triggers' reading order, then ID.
+/// Text and Markdown share one tree: for a location, the side its line was read on; the function, with its change,
+/// classifications, node counts, top triggers and concern; then the node, with its state, match, noise, causes,
+/// the nodes it affects, its slices, coverage, changed paths and walkthrough steps. Text draws the tree with `├─`,
+/// `└─` and `│`, as Nx and pnpm draw dependency trees; Markdown nests it as lists under a `##` heading. Children keep
+/// the explanation's order, so causes follow their triggers' reading order, then ID.
 ///
-/// Lines are 1-based, and a line only the base has is a "base line". Statement labels are shown on one line as code
-/// spans, cut to `labelLimit` terminal columns; function names and paths are never cut, and are code spans in
-/// Markdown only. Every line has its control characters escaped, as table output does, and Markdown escapes its
-/// inline punctuation outside code spans.
+/// Lines are 1-based, and a line only the base has, or that the explanation read in the base, is a "base line".
+/// Statement labels are shown on one line as code spans, with control characters escaped and then cut to
+/// `labelLimit` terminal columns, escapes included and never split. Function names and paths are never cut, and are
+/// code spans in Markdown only. Walkthrough narrations are shown whole, as the walkthrough writes them for the
+/// review view. Every line has its control and bidirectional formatting characters escaped, as table output does,
+/// and Markdown escapes its inline punctuation outside code spans.
 public struct ExplanationRenderer: Sendable {
     /// The most terminal columns a label takes; longer labels end in "…".
     static let labelLimit = 60
@@ -122,9 +124,23 @@ public struct ExplanationRenderer: Sendable {
 
     // MARK: Text
 
-    /// The label on one line, with runs of whitespace as one space, cut to `labelLimit` columns.
+    /// The label on one line, with runs of whitespace as one space and control characters escaped, cut to
+    /// `labelLimit` columns between characters, so an escape is kept whole or left out.
     static func shortened(_ label: String) -> String {
-        DisplayWidth.truncate(label.split(whereSeparator: \.isWhitespace).joined(separator: " "), toWidth: labelLimit)
+        let text = label.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        let escaped = TextTable.escapingControlCharacters(text)
+        guard DisplayWidth.columns(of: escaped) > labelLimit else { return escaped }
+        let available = labelLimit - DisplayWidth.columns(of: DisplayWidth.ellipsis)
+        var result = ""
+        var used = 0
+        for character in text {
+            let piece = TextTable.escapingControlCharacters(String(character))
+            let width = DisplayWidth.columns(of: piece)
+            guard used + width <= available else { break }
+            result += piece
+            used += width
+        }
+        return result + DisplayWidth.ellipsis
     }
 
     private static func oneLine(_ text: String) -> String {
@@ -149,12 +165,27 @@ public struct ExplanationRenderer: Sendable {
 // MARK: Branches
 
 extension ExplanationRenderer {
-    /// The function's branch, then the node's when the explanation has one.
+    /// The location's branch for a location, the function's, then the node's when the explanation has one.
     func branches(for explanation: FlowExplanation) -> [Branch] {
-        [functionBranch(explanation.function)] + (explanation.node.map { [nodeBranch($0)] } ?? [])
+        let side = explanation.side
+        let location = locationBranch(explanation).map { [$0] } ?? []
+        let node = explanation.node.map { [nodeBranch($0, side: side)] } ?? []
+        return location + [functionBranch(explanation.function, side: side)] + node
     }
 
-    private func functionBranch(_ function: FlowFunctionExplanation) -> Branch {
+    /// The line a location query named and the side it was read on, saying why when the base stood in for the target.
+    private func locationBranch(_ explanation: FlowExplanation) -> Branch? {
+        guard case let .location(path, line, asked) = explanation.query, let side = explanation.side else {
+            return nil
+        }
+        var parts: [Part] = [.name("\(path):\(line)"), .text(" in the \(side.rawValue)")]
+        if side == .base, asked == nil {
+            parts.append(.text(", as no target function covers the line"))
+        }
+        return Branch(title: "Location", parts: parts)
+    }
+
+    private func functionBranch(_ function: FlowFunctionExplanation, side: FlowExplainSide?) -> Branch {
         let change = function.change
         var children = [Branch(title: "Change", parts: changeParts(change))]
         if !function.classifications.isEmpty {
@@ -184,15 +215,23 @@ extension ExplanationRenderer {
         if let concern = function.concern {
             children.append(Branch(title: "Concern", parts: [.text("\(concern.title) (\(concern.kind.rawValue))")]))
         }
-        var head: [Part] = [.name(function.name)]
-        if !function.path.isEmpty {
-            let line = change.newLine ?? change.oldLine
-            head += [.text(" at "), .name(line.map { "\(function.path):\($0 + 1)" } ?? function.path)]
-            if change.newLine == nil, change.oldLine != nil {
-                head.append(.text(" in the base"))
-            }
-        }
-        return Branch(title: "Function", parts: head, children: children)
+        return Branch(
+            title: "Function",
+            parts: [.name(function.name)] + declaration(of: function, side: side),
+            children: children
+        )
+    }
+
+    /// Where the function is declared: in the base when the explanation was read there or the target lacks it,
+    /// otherwise in the target.
+    private func declaration(of function: FlowFunctionExplanation, side: FlowExplainSide?) -> [Part] {
+        let change = function.change
+        let onBase = (side == .base || change.newLine == nil) && change.oldLine != nil
+        let path = onBase ? change.oldPath ?? function.path : function.path
+        guard !path.isEmpty else { return [] }
+        let line = onBase ? change.oldLine : change.newLine
+        return [.text(" at "), .name(line.map { "\(path):\($0 + 1)" } ?? path)]
+            + (onBase ? [.text(" in the base")] : [])
     }
 
     /// The change's kind, where it came from when its name or path changed, and how it was matched.
@@ -211,7 +250,7 @@ extension ExplanationRenderer {
         return parts
     }
 
-    private func nodeBranch(_ node: FlowNodeExplanation) -> Branch {
+    private func nodeBranch(_ node: FlowNodeExplanation, side: FlowExplainSide?) -> Branch {
         var state = node.state.rawValue
         if node.state != node.reportedState {
             state += ", reported \(node.reportedState.rawValue)"
@@ -249,7 +288,10 @@ extension ExplanationRenderer {
                 )
             }
         ))
-        let location = Self.line(new: node.newLine, old: node.oldLine).map { ", \($0)" } ?? ""
+        let line = side == .base && node.oldLine != nil
+            ? Self.line(new: nil, old: node.oldLine)
+            : Self.line(new: node.newLine, old: node.oldLine)
+        let location = line.map { ", \($0)" } ?? ""
         return Branch(
             title: "Node",
             parts: [.code(node.label), .text(" (\(state)\(location))")],

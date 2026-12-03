@@ -32,7 +32,8 @@ public struct FlowStackPlanRenderer: Sendable {
         if !plan.diagnostics.isEmpty {
             blocks.append(["Notes:"] + plan.diagnostics.map { "  \($0.message)" })
         }
-        return blocks.map { $0.joined(separator: "\n") }.joined(separator: "\n\n") + "\n"
+        return blocks.map { $0.map(TextTable.escapingControlCharacters).joined(separator: "\n") }
+            .joined(separator: "\n\n") + "\n"
     }
 
     /// Pretty-printed JSON with sorted keys, ending in a newline.
@@ -94,10 +95,11 @@ public struct FlowStackPlanRenderer: Sendable {
         var lines = ["\(number). \(slice.title) [\(slice.kind.rawValue)]"]
         let kinds = slice.members.map { $0.change.rawValue.uppercased() }
         let kindWidth = kinds.map(\.count).max() ?? 0
-        let nameWidth = slice.members.map(\.qualifiedName.count).max() ?? 0
-        for (member, kind) in zip(slice.members, kinds) {
+        let names = slice.members.map { TextTable.escapingControlCharacters($0.qualifiedName) }
+        let nameWidth = names.map(\.count).max() ?? 0
+        for (member, (kind, name)) in zip(slice.members, zip(kinds, names)) {
             lines.append(
-                "   \(pad(kind, kindWidth))  \(pad(member.qualifiedName, nameWidth))  \(member.path):\(member.line + 1)"
+                "   \(pad(kind, kindWidth))  \(pad(name, nameWidth))  \(member.path):\(member.line + 1)"
             )
         }
         if !slice.files.isEmpty {
@@ -128,7 +130,9 @@ public struct FlowStackPlanRenderer: Sendable {
         for file in plan.sharedFiles {
             lines.append("  \(file.path) (\(context.slices(file.sliceIDs)))")
             // The `literal` magic keeps Git from reading a name such as `[ab].swift` as a pattern.
-            lines.append("    git add -p -- \(ShellQuote.quote(":(literal)" + file.path))")
+            if TextTable.escapingControlCharacters(file.path) == file.path {
+                lines.append("    git add -p -- \(ShellQuote.quote(":(literal)" + file.path))")
+            }
             let inFile = hunks.filter { $0.path == file.path }.sorted {
                 ($0.newLines.start, $0.oldLines.start) < ($1.newLines.start, $1.oldLines.start)
             }

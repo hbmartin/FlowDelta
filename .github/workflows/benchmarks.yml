@@ -34,6 +34,7 @@ jobs:
         with:
           # The tangle dataset reads this repository's history.
           fetch-depth: 0
+          persist-credentials: false
       - name: Select Xcode 26
         working-directory: .
         run: sudo xcode-select -s /Applications/Xcode_26.0.app
@@ -45,6 +46,7 @@ jobs:
           if [ -n "$DATASET" ]; then args=(--dataset "$DATASET"); fi
           .build/release/flowdelta-bench fetch --allow-network "${args[@]}"
       - name: Run
+        # Exits 1 when a dataset failed or a metric broke its limit, and 2 when every dataset was skipped.
         run: |
           args=()
           if [ -n "$DATASET" ]; then args=(--dataset "$DATASET"); fi
@@ -60,8 +62,10 @@ jobs:
           if-no-files-found: warn
       - name: Compare with the baseline
         run: |
+          args=()
+          if [ -n "$DATASET" ]; then args=(--dataset "$DATASET"); fi
           if [ -f baseline.json ]; then
-            .build/release/flowdelta-bench compare baseline.json "$RESULTS" --tolerance 0.02
+            .build/release/flowdelta-bench compare baseline.json "$RESULTS" --tolerance 0.02 "${args[@]}"
           else
             echo "::notice::No Benchmarks/FlowDeltaBench/baseline.json yet; skipping compare (see Benchmarks/README.md)."
           fi
@@ -69,7 +73,8 @@ jobs:
   linux:
     name: benchmarks (Linux)
     runs-on: ubuntu-24.04
-    container: swift:6.2-noble
+    # swift:6.2-noble, pinned to its multi-platform image index.
+    container: swift:6.2-noble@sha256:27e5cc21c07d96c69772d5ac5051c96fbb5c0ea4732ffcc598f173d8a29e4670
     timeout-minutes: 120
     defaults:
       run:
@@ -87,6 +92,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           fetch-depth: 0
+          persist-credentials: false
       - name: Trust the checkout
         # The job runs as root in the container, while the runner's user owns the mounted workspace.
         working-directory: /
@@ -99,6 +105,7 @@ jobs:
           if [ -n "$DATASET" ]; then args=(--dataset "$DATASET"); fi
           .build/release/flowdelta-bench fetch --allow-network "${args[@]}"
       - name: Run
+        # Exits 1 when a dataset failed or a metric broke its limit, and 2 when every dataset was skipped.
         run: |
           args=()
           if [ -n "$DATASET" ]; then args=(--dataset "$DATASET"); fi
@@ -114,8 +121,10 @@ jobs:
           if-no-files-found: warn
       - name: Compare with the baseline
         run: |
+          args=()
+          if [ -n "$DATASET" ]; then args=(--dataset "$DATASET"); fi
           if [ -f baseline.json ]; then
-            .build/release/flowdelta-bench compare baseline.json "$RESULTS" --tolerance 0.02
+            .build/release/flowdelta-bench compare baseline.json "$RESULTS" --tolerance 0.02 "${args[@]}"
           else
             echo "::notice::No Benchmarks/FlowDeltaBench/baseline.json yet; skipping compare (see Benchmarks/README.md)."
           fi

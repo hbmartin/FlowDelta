@@ -79,8 +79,8 @@ final class RewriteSoundnessTests: XCTestCase {
         ))
         try assertRewrite(RewritePair(
             .javascript,
-            "function run() {\n  const t = this.box;\n  t.n = 1;\n  return 0;\n}\n",
-            "function run() {\n  this.box.n = 1;\n  return 0;\n}\n",
+            "function run(o) {\n  const t = o;\n  t.n = 1;\n  return 0;\n}\n",
+            "function run(o) {\n  o.n = 1;\n  return 0;\n}\n",
             "a script local holds a reference"
         ))
     }
@@ -99,13 +99,14 @@ final class RewriteSoundnessTests: XCTestCase {
             "function run(): number {\n  this.tag`x`;\n  return 0;\n}\n",
             "a tagged template"
         )
-        try assertNoRewrite([inline, tagged, inline.reversed(), tagged.reversed()])
-        try assertRewrite(RewritePair(
+        // Even a plain function stays: a callee could be `eval`, which runs directly only under its own name.
+        let plain = RewritePair(
             .javascript,
             "function run(e) {\n  const h = onClick;\n  h(e);\n  return 0;\n}\n",
             "function run(e) {\n  onClick(e);\n  return 0;\n}\n",
-            "a plain function needs no `this`"
-        ))
+            "any callee"
+        )
+        try assertNoRewrite([inline, tagged, inline.reversed(), tagged.reversed(), plain])
     }
 
     /// The value's names must mean the same at the use: `t = x` cannot move under a new binding of `x`.
@@ -139,8 +140,8 @@ final class RewriteSoundnessTests: XCTestCase {
         )])
         try assertRewrite(RewritePair(
             .javascript,
-            "function run(a, o) {\n  const t = o.k;\n  a[t] = bump(o);\n  return 0;\n}\n",
-            "function run(a, o) {\n  a[o.k] = bump(o);\n  return 0;\n}\n",
+            "function run(a, o, k) {\n  const t = k;\n  a[t] = bump(o);\n  return 0;\n}\n",
+            "function run(a, o, k) {\n  a[k] = bump(o);\n  return 0;\n}\n",
             "JavaScript evaluates the target first"
         ))
     }
@@ -221,7 +222,10 @@ final class RewriteSoundnessTests: XCTestCase {
     /// Python asks the left operand first: `a < b` calls `a.__lt__`, but `b > a` calls `b.__gt__`.
     func testAPythonComparisonIsNotCommuted() throws {
         let python = RewriteSample.python
-        try assertNoRewrite([RewritePair(python, python.condition("a < b"), python.condition("b > a"), "Python")])
+        try assertNoRewrite([
+            RewritePair(python, python.condition("a < b"), python.condition("b > a"), "Python"),
+            RewritePair(python, python.condition("None < None"), python.condition("None > None"), "the error names <")
+        ])
     }
 
     // MARK: Support

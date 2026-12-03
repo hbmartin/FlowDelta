@@ -214,6 +214,13 @@ public struct SourceEntityExtractor: Sendable {
 
     /// Receiver, parameter and named-result names for the languages whose data flow reads syntax.
     static func parameterNames(in declaration: SyntaxNode, language: SourceLanguage) -> [String]? {
+        if language == .javascript || language == .typescript {
+            let callable = declaration.firstChild(fieldName: "value") ?? declaration
+            if let parameter = callable.firstChild(fieldName: "parameter") {
+                return scriptParameterNames(parameter)
+            }
+            return callable.firstChild(fieldName: "parameters").map { $0.children.flatMap(scriptParameterNames) }
+        }
         guard let rules = LanguageProfile.profile(for: language).binding else { return nil }
         let lists = ["receiver", "parameters", "result"].compactMap { declaration.firstChild(fieldName: $0) }
         var names: [String] = []
@@ -223,6 +230,24 @@ public struct SourceEntityExtractor: Sendable {
             }
         }
         return names.filter { !rules.ignoredNames.contains($0) }
+    }
+
+    private static func scriptParameterNames(_ parameter: SyntaxNode) -> [String] {
+        switch parameter.kind {
+        case "identifier", "shorthand_property_identifier_pattern":
+            [parameter.text]
+        case "required_parameter", "optional_parameter":
+            (parameter.firstChild(fieldName: "pattern") ?? parameter.firstChild(fieldName: "name"))
+                .map(scriptParameterNames) ?? []
+        case "assignment_pattern", "object_assignment_pattern":
+            parameter.firstChild(fieldName: "left").map(scriptParameterNames) ?? []
+        case "pair_pattern":
+            parameter.firstChild(fieldName: "value").map(scriptParameterNames) ?? []
+        case "rest_pattern", "object_pattern", "array_pattern":
+            parameter.children.flatMap(scriptParameterNames)
+        default:
+            []
+        }
     }
 
     /// Named results, which a bare `return` reads, for the languages whose data flow reads syntax.

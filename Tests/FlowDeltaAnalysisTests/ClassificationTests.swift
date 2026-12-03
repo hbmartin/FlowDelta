@@ -55,6 +55,27 @@ final class ClassificationTests: XCTestCase {
         XCTAssertEqual(function.classifications, [.conditionChanged])
     }
 
+    func testUnpairedConditionReplacedInPlaceIsAConditionChange() throws {
+        let function = try Probe.function(Self.guarded(before: false), Self.replacedGuards(before: false))
+
+        // One `if` gives way to two that share almost no tokens with it, so GumTree maps neither to it and the
+        // decisions stay unpaired. The first new `if` takes the old one's place: same kind, region and predecessor.
+        XCTAssertEqual(Self.changedDecisions(function), [
+            "added if list.isEmpty && cache.count >= limit && !paused",
+            "added if session.isExpired || token == nil",
+            "removed if a > 0"
+        ])
+        XCTAssertEqual(function.classifications, [.branchAdded, .branchRemoved, .conditionChanged])
+    }
+
+    func testUnpairedConditionsAtDifferentPlacesAreNotAConditionChange() throws {
+        let function = try Probe.function(Self.guarded(before: true), Self.replacedGuards(before: false))
+
+        // The same decisions, but the old `if` came after `y()` and the new ones come before it: no shared anchor.
+        XCTAssertEqual(Self.changedDecisions(function).count, 3)
+        XCTAssertEqual(function.classifications, [.branchAdded, .branchRemoved])
+    }
+
     func testConditionRemovedAboveAndLoopAddedBelowAreNotAConditionChange() throws {
         let function = try Probe.function("""
         func run(a: Int, list: [Int]) {
@@ -354,6 +375,34 @@ final class ClassificationTests: XCTestCase {
     }
 
     // MARK: Fixtures
+
+    /// `if a > 0 { x() }` with `y()` after it, or before it.
+    static func guarded(before: Bool) -> String {
+        let decision = "    if a > 0 {\n        x()\n    }\n"
+        return "func run(a: Int, list: [Int]) {\n" + (before ? "    y()\n" + decision : decision + "    y()\n") + "}\n"
+    }
+
+    /// Two long `if` statements, sharing almost no tokens with `guarded`'s, with `y()` after them, or before them.
+    static func replacedGuards(before: Bool) -> String {
+        let decisions = """
+            if list.isEmpty && cache.count >= limit && !paused {
+                reset(cache: cache, limit: limit)
+            }
+            if session.isExpired || token == nil {
+                renew(session, using: credentials)
+            }
+
+        """
+        let body = before ? "    y()\n" + decisions : decisions + "    y()\n"
+        return "func run(a: Int, list: [Int]) {\n" + body + "}\n"
+    }
+
+    /// The added and removed decisions, as `state label`, sorted.
+    static func changedDecisions(_ function: FunctionFlowDelta) -> [String] {
+        function.nodes.filter { node in
+            (node.state == .added || node.state == .removed) && (node.new ?? node.old)?.kind == .condition
+        }.map { "\($0.state.rawValue) \(Probe.label(of: $0))" }.sorted()
+    }
 
     /// `for i in 0 ..< n { body }`, with the body indented by eight spaces.
     static func loop(body: String) -> String {

@@ -4,6 +4,55 @@ import Foundation
 import XCTest
 
 final class GitRevisionSpecProviderTests: XCTestCase {
+    func testStagedTypeChangeUsesOnlyTheRegularSourceSide() async throws {
+        let repository = try TemporaryGitRepository()
+        try repository.write("func value() {}\n", to: "Value.swift")
+        try repository.commit("base")
+        try repository.remove("Value.swift")
+        try FileManager.default.createSymbolicLink(
+            at: repository.url.appendingPathComponent("Value.swift"),
+            withDestinationURL: URL(fileURLWithPath: "Renamed.swift", relativeTo: repository.url)
+        )
+        try repository.git(["add", "Value.swift"])
+        let comparison = try await GitCLIRevisionProvider().comparison(
+            repositoryURL: repository.url, spec: RevisionSpec(base: .commit("HEAD"), target: .index)
+        )
+        XCTAssertEqual(comparison.files.count, 1)
+        XCTAssertEqual(comparison.files.first?.old?.text, "func value() {}\n")
+        XCTAssertNil(comparison.files.first?.new)
+    }
+
+    func testAnUnmergedIndexIsAnErrorForLiveComparisons() async throws {
+        let repository = try TemporaryGitRepository()
+        let path = "Merge Me.swift"
+        try repository.write("let value = 0\n", to: path)
+        try repository.commit("base")
+        let base = try repository.objectID("HEAD")
+        try repository.git(["checkout", "-qb", "other"])
+        try repository.write("let value = 1\n", to: path)
+        try repository.commit("other")
+        try repository.git(["checkout", "-qb", "current", base])
+        try repository.write("let value = 2\n", to: path)
+        try repository.commit("current")
+        XCTAssertThrowsError(try repository.gitData(["merge", "--no-edit", "other"]))
+
+        let provider = GitCLIRevisionProvider()
+        for spec in try [
+            RevisionSpec(base: .commit("HEAD"), target: .index),
+            RevisionSpec(base: .index, target: .workingTree),
+            RevisionSpec(base: .commit("HEAD"), target: .workingTree)
+        ] {
+            do {
+                _ = try await provider.comparison(repositoryURL: repository.url, spec: spec)
+                XCTFail("Expected unmerged index error")
+            } catch let error as UnmergedIndexError {
+                XCTAssertEqual(error.paths, [path])
+            }
+        }
+        let committed = try await provider.comparison(repositoryURL: repository.url, base: base, target: "HEAD")
+        XCTAssertEqual(committed.files.map(\.path), [path])
+    }
+
     func testLegacyCommitAPIProducesIdenticalComparison() async throws {
         let repository = try TemporaryGitRepository()
         for index in 0 ..< 12 {

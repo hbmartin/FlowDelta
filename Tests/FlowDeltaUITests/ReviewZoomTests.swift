@@ -28,7 +28,7 @@ final class ReviewZoomTests: XCTestCase {
         XCTAssertEqual(GraphZoom.step(.zoomOut, from: 1.05), 1)
         XCTAssertEqual(GraphZoom.step(.zoomIn, from: 2), 2)
         XCTAssertEqual(GraphZoom.step(.zoomOut, from: 0.25), 0.25)
-        XCTAssertEqual(GraphZoom.fit(CGSize(width: 2000, height: 500), in: CGSize(width: 400, height: 400)), 0.25)
+        XCTAssertEqual(GraphZoom.fit(CGSize(width: 2000, height: 500), in: CGSize(width: 400, height: 400)), 0.2)
         XCTAssertEqual(GraphZoom.fit(CGSize(width: 100, height: 50), in: CGSize(width: 400, height: 400)), 2)
         XCTAssertEqual(GraphZoom.fit(CGSize(width: 800, height: 200), in: CGSize(width: 400, height: 400)), 0.5)
         XCTAssertEqual(GraphZoom.fit(CGSize(width: 100, height: 50), in: CGSize(width: 400, height: 400), upTo: 1), 1)
@@ -46,6 +46,17 @@ final class ReviewZoomTests: XCTestCase {
         XCTAssertEqual(view.graphMagnification, 0.25, accuracy: 0.001)
         view.zoomToActualSize()
         XCTAssertEqual(view.graphMagnification, 1, accuracy: 0.001)
+    }
+
+    func testFitCanShowADocumentBelowTheManualZoomFloor() {
+        let scroll = ReviewGraphScrollView(frame: CGRect(x: 0, y: 0, width: 400, height: 400))
+        scroll.configure(document: NSView(frame: CGRect(x: 0, y: 0, width: 2000, height: 500)))
+        scroll.fitDocument()
+        XCTAssertLessThan(scroll.magnification, 0.25)
+        assertWholeGraphVisible(in: scroll)
+        scroll.zoom(to: GraphZoom.step(.zoomIn, from: scroll.magnification))
+        XCTAssertEqual(scroll.magnification, 0.25, accuracy: 0.001)
+        XCTAssertEqual(scroll.minMagnification, 0.25)
     }
 
     func testFitShowsTheWholeGraphAndFollowsThePaneUntilTheReviewerZooms() throws {

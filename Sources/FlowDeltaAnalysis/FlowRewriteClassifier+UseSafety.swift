@@ -14,7 +14,9 @@ import Foundation
 ///   anywhere in it in Go, which leaves operand order open, or in a Python or Swift assignment whose target holds
 ///   the use, because the assigned value runs first;
 /// - not sit under a new binding of a name the value reads, such as `if let x = …` for a value that reads `x`;
-/// - in JavaScript and TypeScript, not be called when the value is a member: `h(e)` has no `this`, `o.h(e)` does.
+/// - in JavaScript and TypeScript, not be a callee or a template's tag, where the value could change the call's
+///   `this` (`h(e)` has none, `o.h(e)` has `o`) or make an indirect `eval` direct, nor an argument or index of an
+///   optional chain; and nothing before it may convert a value, as `+x` or `a < b` can call `valueOf`.
 struct LocalUse {
     let roots: [SyntaxNode]
     let path: [SyntaxNode]
@@ -36,7 +38,7 @@ struct LocalUse {
     /// Whether replacing this use with the local's value, or the value with a use, keeps behavior.
     func keepsBehavior(inlining local: FlowRewriteClassifier.LocalDeclaration, scan: RewriteBodyScan) -> Bool {
         isReadOnly && !isConditional && !actsFirst && !rebindsNames(in: local.value, scan: scan)
-            && !callsWithoutThis(local.value)
+            && !changesScriptEvaluation
     }
 
     private var offset: Int {
@@ -102,10 +104,12 @@ struct LocalUse {
     /// Whether anything that acts runs before the use, or anywhere in the statement where order is open.
     private var actsFirst: Bool {
         let onPath = Set(path.map(\.id))
-        let isScript = grammar.language == .javascript || grammar.language == .typescript
-        let anywhere = grammar.language == .go || (!isScript && isInAssignmentTarget)
+        let anywhere = grammar.language == .go || (!grammar.isScript && isInAssignmentTarget)
         func acts(_ node: SyntaxNode) -> Bool {
-            if !onPath.contains(node.id), grammar.hasEffect(node), anywhere || node.range.start.utf16Offset < offset {
+            let converts = grammar.isScript && Self.canConvertInScript(node, grammar: grammar)
+            if !onPath.contains(node.id), grammar.hasEffect(node) || converts,
+               anywhere || node.range.start.utf16Offset < offset
+            {
                 return true
             }
             return node.children.contains(where: acts)
@@ -133,20 +137,39 @@ struct LocalUse {
         return roots.contains(where: binds)
     }
 
-    /// In JavaScript and TypeScript, whether the use is called or tags a template while the value is a member, so
-    /// the call would bind `this` to the member's object where the local's call bound none.
-    private func callsWithoutThis(_ value: SyntaxNode) -> Bool {
-        guard grammar.language == .javascript || grammar.language == .typescript else { return false }
-        var inner = value
-        while let unwrapped = grammar.parenthesized(inner) {
-            inner = unwrapped
+    /// In JavaScript and TypeScript, whether moving the value changes how the expression around the use evaluates:
+    /// a callee or a template's tag may lose or gain its `this`, or turn an indirect `eval` into a direct one, and
+    /// the arguments or index of an optional chain run only when its base is not nullish.
+    private var changesScriptEvaluation: Bool {
+        guard grammar.isScript else { return false }
+        return zip(path, path.dropFirst()).contains { parent, child in
+            switch (parent.kind, child.fieldName) {
+            case ("call_expression", "function"?):
+                true
+            case ("call_expression", "arguments"?), ("subscript_expression", "index"?):
+                Self.hasOptionalChain(parent)
+            default:
+                false
+            }
         }
-        guard inner.kind == "member_expression" || inner.kind == "subscript_expression" else { return false }
-        var index = path.count - 1
-        while index > 0, grammar.parenthesized(path[index - 1])?.id == path[index].id {
-            index -= 1
+    }
+
+    private static func hasOptionalChain(_ node: SyntaxNode) -> Bool {
+        if node.children.contains(where: { $0.kind == "optional_chain" || $0.kind == "?." }) {
+            return true
         }
-        return index > 0 && path[index - 1].kind == "call_expression" && path[index].fieldName == "function"
+        return node.children.contains {
+            ($0.fieldName == "function" || $0.fieldName == "object") && hasOptionalChain($0)
+        }
+    }
+
+    /// Whether a script expression can convert an operand to a primitive, which may call `valueOf` or `toString`.
+    private static func canConvertInScript(_ node: SyntaxNode, grammar: RewriteGrammar) -> Bool {
+        if node.kind == "unary_expression" {
+            return ["+", "-", "~"].contains(node.firstChild(fieldName: "operator")?.text ?? "")
+        }
+        guard node.kind == "binary_expression", let op = grammar.binary(node)?.op else { return false }
+        return !["===", "!==", "&&", "||", "??"].contains(op)
     }
 
     // MARK: Walks
