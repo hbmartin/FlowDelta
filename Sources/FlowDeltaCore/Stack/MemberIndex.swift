@@ -6,8 +6,8 @@
 /// A function declared inside another callable declares no member.
 ///
 /// Types are known by their full paths (`typePath(of:)`), such as `["FeatureA", "State"]`, so that types which share a
-/// last name stay apart; `resolve(type:in:)` says which one a name means where a reader is, and `canSee(type:in:from:)`
-/// whether a reader can name a TypeScript, JavaScript, Python or Go type that several files declare.
+/// last name stay apart; `resolve(type:in:)` says which one a name means where a reader is, and
+/// `canSee(type:in:from:named:)` whether the reader can name the type that a given file declares or extends.
 package struct MemberIndex: Sendable {
     /// A side of the revision.
     package enum Side: Hashable, Sendable {
@@ -38,13 +38,18 @@ package struct MemberIndex: Sendable {
             includingTests ? all : production
         }
 
-        mutating func insert(type path: [String], unit: String, family: MemberFamily, isTest: Bool) {
+        /// Records a type path, and the unit that declares it, if any.
+        mutating func insert(type path: [String], unit: String?, family: MemberFamily, isTest: Bool) {
             guard let last = path.last else { return }
             all.types[family, default: [:]][last, default: []].insert(path)
-            all.units[family, default: [:]][path, default: []].insert(unit)
+            if let unit {
+                all.units[family, default: [:]][path, default: []].insert(unit)
+            }
             if !isTest {
                 production.types[family, default: [:]][last, default: []].insert(path)
-                production.units[family, default: [:]][path, default: []].insert(unit)
+                if let unit {
+                    production.units[family, default: [:]][path, default: []].insert(unit)
+                }
             }
         }
 
@@ -199,7 +204,10 @@ package struct MemberIndex: Sendable {
     /// declare by that name. Nil when they declare none or several. A reader outside test paths ignores the types
     /// that only test paths declare.
     package func resolve(type name: String, in scope: MemberScope) -> [String]? {
-        let parts = name.split(separator: ".").map(String.init)
+        // A script or Python file can import a type under another name.
+        let isImported = scope.family == .script || scope.family == .python
+        let written = isImported ? reader(forPath: scope.path, side: scope.side)?.importedName(of: name) ?? name : name
+        let parts = written.split(separator: ".").map(String.init)
         guard let last = parts.last else { return nil }
         let known = declarations(scope.side).tables(includingTests: scope.isTest).types[scope.family]?[last] ?? []
         for depth in stride(from: scope.typePath.count, through: 0, by: -1) {
@@ -212,27 +220,99 @@ package struct MemberIndex: Sendable {
         return named.count == 1 ? named.first : nil
     }
 
-    /// Whether the scope can name the type at the path as the one that the file at `path` declares or extends. A
-    /// Swift module's types share one namespace, and so do those of a type path that only one file declares; a
-    /// TypeScript, JavaScript or Python type that several files declare is the reader's own when its file declares
-    /// one, and otherwise one in a file whose module the reader's file imports; a Go type that several package
-    /// directories declare is the one in the reader's package. A reader outside test paths ignores test paths.
-    package func canSee(type typePath: [String], in path: String, from scope: MemberScope) -> Bool {
-        guard scope.family != .swift else { return true }
-        let units = declarations(scope.side).tables(includingTests: scope.isTest).units[scope.family]?[typePath] ?? []
-        let unit = Self.unit(of: path, family: scope.family)
-        let own = Self.unit(of: scope.path, family: scope.family)
-        guard units.count > 1, unit != own else { return true }
-        // The reader's own declaration hides the others, and Go names another package's type with its package.
-        guard scope.family != .go, !units.contains(own) else { return false }
-        let modules = reader(forPath: scope.path, side: scope.side)?.modules ?? []
-        return modules.contains { MemberImports.module($0, importedBy: scope.path, is: path, family: scope.family) }
+    /// Whether the scope can name the type at the path as the one that the file at `path` declares or extends, when it
+    /// names it `name` (nil for a read that names no type, such as one through a variable that only one type's members
+    /// fit).
+    ///
+    /// - Swift: a type that several SwiftPM modules (`swiftModule(ofPath:)`) declare is the reader's module's own,
+    ///   if it declares one, or else the one of the only such module the reader's file imports; an extension in
+    ///   another module extends the type that its own file sees by that rule. A path outside that layout sees every
+    ///   type, as does every path when one module declares the type.
+    /// - TypeScript, JavaScript and Python: a type in another file only through an import of that file's module that
+    ///   names it, as `name` when given (`{ Props }`, `{ Props as P }` for `P`, Python's `from m import Props` or `*`),
+    ///   or through a namespace or default import, or Python's `import m`, that the file qualifies it with
+    ///   (`Util.Props`); never when the reader's own file declares a type of that path.
+    /// - Go: only a type in the reader's own package directory.
+    ///
+    /// A reader outside test paths ignores the declarations in test paths.
+    package func canSee(type typePath: [String], in path: String, from scope: MemberScope, named name: String? = nil)
+        -> Bool
+    {
+        switch scope.family {
+        case .swift: canSeeSwiftType(typePath, in: path, from: scope)
+        case .go: Self.directory(of: path) == Self.directory(of: scope.path)
+        case .script, .python: canSeeImportedType(typePath, in: path, from: scope, named: name)
+        }
     }
 
-    /// The unit a family's type names belong to: a Go file's package directory, or any other file itself.
-    private static func unit(of path: String, family: MemberFamily) -> String {
-        guard family == .go else { return path }
-        return path.lastIndex(of: "/").map { String(path[..<$0]) } ?? ""
+    /// The SwiftPM module of a Swift file: the directory after the first `Sources` or `Tests` directory of its path,
+    /// such as `App` for `Sources/App/Views/Frame.swift`, or nil for a path laid out otherwise. Call resolution reads
+    /// a path's module alike.
+    package static func swiftModule(ofPath path: String) -> String? {
+        swiftUnit(ofPath: path).flatMap { $0.split(separator: "/").last.map(String.init) }
+    }
+
+    private func canSeeSwiftType(_ typePath: [String], in path: String, from scope: MemberScope) -> Bool {
+        let declaring = units(declaring: typePath, in: scope)
+        guard declaring.count > 1, let own = Self.swiftUnit(ofPath: scope.path), let unit = Self.swiftUnit(ofPath: path)
+        else { return true }
+        let seen = swiftUnit(among: declaring, seenFrom: own, at: scope.path, side: scope.side)
+        return seen != nil && seen == swiftUnit(among: declaring, seenFrom: unit, at: path, side: scope.side)
+    }
+
+    /// Which of the modules that declare a type a file in the module `unit` means by the type's name: its own, or else
+    /// the only one that the file imports.
+    private func swiftUnit(among declaring: Set<String>, seenFrom unit: String, at path: String, side: Side)
+        -> String?
+    {
+        if declaring.contains(unit) {
+            return unit
+        }
+        let imports = reader(forPath: path, side: side)?.imports ?? []
+        let imported = declaring.filter { imports.contains(String($0.split(separator: "/").last ?? "")) }
+        return imported.count == 1 ? imported.first : nil
+    }
+
+    private func canSeeImportedType(_ typePath: [String], in path: String, from scope: MemberScope, named name: String?)
+        -> Bool
+    {
+        guard path != scope.path else { return true }
+        guard let exported = typePath.first, !units(declaring: typePath, in: scope).contains(scope.path),
+              let importer = reader(forPath: scope.path, side: scope.side)
+        else { return false }
+        // A file reaches a nested type through its outermost type, which is what it imports.
+        let local = typePath.count == 1 ? name : nil
+        return importer.moduleImports.contains { statement in
+            statement.isNaming(exported, as: local, qualified: importer.qualifiedNames)
+                && MemberImports.module(statement.module, importedBy: scope.path, is: path, family: scope.family)
+        }
+    }
+
+    /// The units that declare the type on the scope's side: Swift modules' directories, TypeScript, JavaScript and
+    /// Python files, and Go package directories.
+    private func units(declaring typePath: [String], in scope: MemberScope) -> Set<String> {
+        declarations(scope.side).tables(includingTests: scope.isTest).units[scope.family]?[typePath] ?? []
+    }
+
+    /// The unit that a type declared in the file belongs to, or nil for a Swift file outside the SwiftPM layout.
+    private static func unit(of path: String, family: MemberFamily) -> String? {
+        switch family {
+        case .swift: swiftUnit(ofPath: path)
+        case .go: directory(of: path)
+        case .script, .python: path
+        }
+    }
+
+    /// The directory of a Swift file's SwiftPM module, such as `Sources/App`, or nil for a path laid out otherwise.
+    private static func swiftUnit(ofPath path: String) -> String? {
+        let parts = path.split(separator: "/")
+        guard let root = parts.firstIndex(where: { $0 == "Sources" || $0 == "Tests" }), root + 2 < parts.count
+        else { return nil }
+        return parts[...(root + 1)].joined(separator: "/")
+    }
+
+    private static func directory(of path: String) -> String {
+        path.lastIndex(of: "/").map { String(path[..<$0]) } ?? ""
     }
 
     private func declarations(_ side: Side) -> Declarations {
@@ -256,9 +336,11 @@ package struct MemberIndex: Sendable {
             if let result = MemberDeclarations.resultType(of: entity, language: language) {
                 typeNames.insert(result: result, of: entity.name, family: family)
             }
-            let typePath = typePath(of: entity)
+            let typePath = Self.typePath(of: entity)
             guard !typePath.isEmpty else { continue }
-            declared.insert(type: typePath, unit: unit(of: entity.path, family: family), family: family, isTest: isTest)
+            // Only a type's declaration, not an extension or a member, says which unit declares it.
+            let unit = entity.kind == .type ? Self.unit(of: entity.path, family: family) : nil
+            declared.insert(type: typePath, unit: unit, family: family, isTest: isTest)
             guard !MemberDeclarations.isLocal(entity, in: entities) else { continue }
             var names = Set(MemberDeclarations.declarations(in: entity, language: language, entities: entities).keys)
             if let method = MemberDeclarations.methodName(of: entity) {
@@ -277,12 +359,12 @@ private struct MemberDeclarationTables {
     var members: [MemberFamily: [String: Set<[String]>]] = [:]
     /// The full paths of the types, by last name.
     var types: [MemberFamily: [String: Set<[String]>]] = [:]
-    /// The files (Go: package directories) that declare or extend each type or are in it, by full path.
+    /// The units that declare each type, by full path: Swift modules' directories, files, and Go package directories.
     var units: [MemberFamily: [[String]: Set<String>]] = [:]
 }
 
-/// Where a reader is, which decides what a type name in it can mean (`MemberIndex.resolve(type:in:)`) and which of
-/// several files' types it can name (`MemberIndex.canSee(type:in:from:)`).
+/// Where a reader is, which decides what a type name in it can mean (`MemberIndex.resolve(type:in:)`) and which
+/// files' types it can name (`MemberIndex.canSee(type:in:from:named:)`).
 package struct MemberScope: Hashable, Sendable {
     /// The reader's file.
     package let path: String

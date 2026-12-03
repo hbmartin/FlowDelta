@@ -70,15 +70,18 @@ package struct MemberReference: Comparable, Hashable, Sendable {
 ///   of `commonNames`.
 /// - the read is a Swift implicit member or key path such as `.python` or `\.depth`, and the definer declares it in a
 ///   type's body (not as a method) of a type the reader is in or names; or, by the rule for another variable, of a
-///   type that both sides declare, since a new type's cases may mirror an older type's.
+///   type that both sides declare, since a new type's cases may mirror an older type's. An implicit member
+///   expression such as `.python` names only an enum case or a `static` or `class` property; a key path names any.
 ///
 /// Types are told apart by their full paths (`MemberIndex.typePath(of:)`), so `FeatureA.State` and `FeatureB.State`
 /// are two types, and a method in an `extension FeatureA.State` reads the first. A type name, including the one a
 /// variable is named after, means the type of that name nested in or around the reader's type, from the innermost
 /// out, then a top-level one, and otherwise the only one (`MemberIndex.resolve(type:in:)`); a name that means several
-/// types links nothing. In TypeScript, JavaScript and Python a type that several files declare is the reader's own
-/// when its file declares one, and otherwise one in a file whose module the reader imports; in Go, the one in the
-/// reader's package directory; a reader that can tell none apart links to none (`MemberIndex.canSee(type:in:from:)`).
+/// types links nothing. A reader links only to a type it can name there (`MemberIndex.canSee(type:in:from:named:)`):
+/// in TypeScript, JavaScript and Python, one in its own file, or one that an import of another file's module names,
+/// by the name the reader writes, or that the reader qualifies with the module's namespace; in Go, one in its own
+/// package directory; in Swift, any type, except that of a type that several SwiftPM modules declare, its own
+/// module's, or else the only one its file imports.
 ///
 /// A subscript result, another call's result, an imported module or package, or a well-known global such as `console`
 /// says nothing about the type, so it links nothing. Readers and definers link only within a language, except that
@@ -131,17 +134,25 @@ package enum MemberReferences {
         let index = revision.index
         var linked: [MemberDefinition] = []
         for receiver in use.receivers {
-            let matches: [MemberDefinition] = switch receiver {
+            switch receiver {
             case let .type(name):
-                candidates.filter { $0.typePath == index.resolve(type: name, in: use.scope) }
+                let type = index.resolve(type: name, in: use.scope)
+                linked += candidates.filter { definition in
+                    definition.typePath == type
+                        && index.canSee(type: definition.typePath, in: definition.path, from: use.scope, named: name)
+                }
             case .implicit:
-                implicitMatches(candidates.filter { !$0.isMethod && $0.change != .body }, use: use, index: index)
+                // An implicit member expression such as `.empty` names a case or a static member; a key path such as
+                // `\.depth` names an instance member.
+                let named = candidates.filter { definition in
+                    !definition.isMethod && definition.change != .body && (definition.isTypeLevel || use.readsKeyPath)
+                }
+                linked += implicitMatches(named, use: use, index: index)
             case .opaque:
-                []
+                break
             case let .variable(name):
-                variableMatches(candidates, variable: name, use: use, index: index)
+                linked += variableMatches(candidates, variable: name, use: use, index: index)
             }
-            linked += matches.filter { index.canSee(type: $0.typePath, in: $0.path, from: use.scope) }
         }
         return linked
     }
@@ -156,7 +167,15 @@ package enum MemberReferences {
     ) -> [MemberDefinition] {
         let named = candidates.filter { lowercasingFirst($0.container) == variable }
         guard !named.isEmpty else { return sole(candidates, use: use, index: index) }
-        return named.filter { $0.typePath == index.resolve(type: $0.container, in: use.scope) }
+        return named.filter { definition in
+            definition.typePath == index.resolve(type: definition.container, in: use.scope)
+                && index.canSee(
+                    type: definition.typePath,
+                    in: definition.path,
+                    from: use.scope,
+                    named: definition.container
+                )
+        }
     }
 
     /// The candidates of the type the reader is in or names, or else those of the sole declaring type, when the base
@@ -170,7 +189,8 @@ package enum MemberReferences {
             definition.typePath == use.scope.typePath || use.names.contains(definition.container)
                 && definition.typePath == index.resolve(type: definition.container, in: use.scope)
         }
-        return named.isEmpty ? sole(candidates.filter(\.isModified), use: use, index: index) : named
+        guard !named.isEmpty else { return sole(candidates.filter(\.isModified), use: use, index: index) }
+        return named.filter { index.canSee(type: $0.typePath, in: $0.path, from: use.scope) }
     }
 
     /// The candidates of the only type in the analyzed files that declares a member new (or, for a read that stops,
@@ -183,7 +203,10 @@ package enum MemberReferences {
         guard !MemberIndex.isCommon(use.member),
               let type = index.soleType(of: use.member, isGone: use.isGone, in: use.scope)
         else { return [] }
-        return candidates.filter { $0.typePath == type && ($0.change == .added || $0.change == .removed) }
+        return candidates.filter { definition in
+            definition.typePath == type && (definition.change == .added || definition.change == .removed)
+                && index.canSee(type: type, in: definition.path, from: use.scope)
+        }
     }
 
     /// The name with its first letter lowercased, as a variable named after its type is spelled: `cart` for `Cart`.

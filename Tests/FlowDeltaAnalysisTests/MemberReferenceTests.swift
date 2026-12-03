@@ -39,24 +39,24 @@ final class MemberReferenceTests: XCTestCase {
             ("shape.ts", .typescript, "class Shape { width = 1; }\n", "class Shape { width = 1; height = 2; }\n"),
             (
                 "area.ts", .typescript,
-                "function area(shape) { return shape.width; }\n",
-                "function area(shape) { return shape.width * shape.height; }\n"
+                "import { Shape } from './shape';\n\nfunction area(shape) { return shape.width; }\n",
+                "import { Shape } from './shape';\n\nfunction area(shape) { return shape.width * shape.height; }\n"
             )
         ]),
         ("Shape", "area", [
             ("shape.js", .javascript, "class Shape { width = 1; }\n", "class Shape { width = 1; height = 2; }\n"),
             (
                 "area.js", .javascript,
-                "function area(shape) { return shape.width; }\n",
-                "function area(shape) { return shape.width * shape.height; }\n"
+                "import { Shape } from './shape';\n\nfunction area(shape) { return shape.width; }\n",
+                "import { Shape } from './shape';\n\nfunction area(shape) { return shape.width * shape.height; }\n"
             )
         ]),
         ("Shape", "area", [
             ("shape.py", .python, "class Shape:\n    width = 1\n", "class Shape:\n    width = 1\n    height = 2\n"),
             (
                 "area.py", .python,
-                "def area(shape):\n    return shape.width\n",
-                "def area(shape):\n    return shape.width * shape.height\n"
+                "from shape import Shape\n\n\ndef area(shape):\n    return shape.width\n",
+                "from shape import Shape\n\n\ndef area(shape):\n    return shape.width * shape.height\n"
             )
         ]),
         ("__init__", "check", [
@@ -67,8 +67,8 @@ final class MemberReferenceTests: XCTestCase {
             ),
             (
                 "check.py", .python,
-                "def check(store):\n    return len(store.items)\n",
-                "def check(store):\n    return len(store.items) < store.limit\n"
+                "from store import Store\n\n\ndef check(store):\n    return len(store.items)\n",
+                "from store import Store\n\n\ndef check(store):\n    return len(store.items) < store.limit\n"
             )
         ]),
         ("Shape", "area", [
@@ -339,9 +339,9 @@ final class MemberReferenceTests: XCTestCase {
         }
         let report = try analyzeMembers(sources)
         let references = MemberReferences.references(in: report.files)
-        // The TypeScript and JavaScript users each read `shape.height` of a `Shape` that two files declare and neither
-        // user imports, so neither links.
-        XCTAssertEqual(references.count, Self.addedMemberFixtures.count - 2)
+        // The TypeScript and JavaScript users each read `shape.height` of a `Shape` that two files declare, and each
+        // links to the one it imports.
+        XCTAssertEqual(references.count, Self.addedMemberFixtures.count)
         XCTAssertEqual(references, references.sorted())
         XCTAssertEqual(MemberReferences.references(in: report.files.reversed()), references)
         let again = try analyzeMembers(sources.reversed())

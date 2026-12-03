@@ -53,32 +53,139 @@ enum MemberImports {
 
     // MARK: Modules
 
-    /// The modules a TypeScript, JavaScript or Python file imports, as written: `./card` from a script's
-    /// `import … from './card'`, `require('./card')` or `import('./card')`, and `app.card` or `.card` from Python's
-    /// `from app.card import …` or `import app.card`. Empty in Swift and Go.
-    static func modules(in text: String, language: SourceLanguage) -> [String] {
+    /// The import statements of a TypeScript, JavaScript or Python file, in source order; none in Swift or Go. A
+    /// script's `import … from '…'` or `import '…'`, across the lines of its list, and `const … = require('…')`;
+    /// Python's `import a.b as c, d` and `from m import a, b as c`, across the lines of a parenthesized list. Python's
+    /// `from m import a` also imports the submodule `m.a`, if there is one, as the namespace `a`.
+    static func moduleImports(in text: String, language: SourceLanguage) -> [MemberModuleImport] {
         switch MemberFamily(language) {
-        case .script:
-            // A multi-line import ends with its `} from '…'`.
-            lines(of: text, containingAnyOf: ["import", "require", " from "]).compactMap { line in
-                quoted(after: " from ", in: line) ?? quoted(after: "from ", in: line)
-                    ?? quoted(after: "require(", in: line) ?? quoted(after: "import(", in: line)
-                    ?? quoted(after: "import ", in: line)
-            }
-        case .python:
-            lines(of: text, containingAnyOf: ["import"]).flatMap { line -> [String] in
-                let trimmed = line.drop { $0 == " " || $0 == "\t" }
-                if trimmed.hasPrefix("from ") {
-                    return trimmed.dropFirst("from ".count).split(separator: " ").prefix(1).map(String.init)
-                }
-                guard trimmed.hasPrefix("import ") else { return [] }
-                return trimmed.dropFirst("import ".count).split(separator: ",").compactMap { clause in
-                    clause.split(separator: " ").first.map(String.init)
-                }
-            }
-        case .swift, .go:
-            []
+        case .script: scriptModuleImports(in: text)
+        case .python: pythonModuleImports(in: text)
+        case .swift, .go: []
         }
+    }
+
+    /// The names that the text qualifies with each of the namespaces, such as `Props` in `Util.Props`: the identifier
+    /// after each `namespace.` that does not continue another name.
+    static func qualifiedNames(in text: String, by namespaces: Set<String>) -> [String: Set<String>] {
+        var result: [String: Set<String>] = [:]
+        for namespace in namespaces {
+            var rest = text.startIndex ..< text.endIndex
+            while let found = text.range(of: namespace + ".", options: .literal, range: rest) {
+                rest = found.upperBound ..< text.endIndex
+                if let before = text[..<found.lowerBound].last, before == "." || isNameCharacter(before) {
+                    continue
+                }
+                let name = text[found.upperBound...].prefix(while: isNameCharacter)
+                if !name.isEmpty {
+                    result[namespace, default: []].insert(String(name))
+                }
+            }
+        }
+        return result
+    }
+
+    private static func isNameCharacter(_ character: Character) -> Bool {
+        character.isLetter || character.isNumber || character == "_" || character == "$"
+    }
+
+    private static func scriptModuleImports(in text: String) -> [MemberModuleImport] {
+        lines(of: text, containingAnyOf: ["import", "require"]).compactMap { line in
+            let start = line.drop { $0 == " " || $0 == "\t" }
+            let isImport = start.hasPrefix("import ") || start.hasPrefix("import{")
+            let isRequire = (start.hasPrefix("const ") || start.hasPrefix("let ") || start.hasPrefix("var "))
+                && start.contains("require(")
+            guard isImport || isRequire else { return nil }
+            // The statement runs on to its module's quoted name, past the lines of a long import list.
+            let statement = text[start.startIndex...].prefix(4000)
+            let head = isRequire
+                ? statement.range(of: "require(")?.upperBound ?? statement.endIndex
+                : statement.startIndex
+            guard let open = statement[head...].firstIndex(where: { $0 == "'" || $0 == "\"" || $0 == "`" }) else {
+                return nil
+            }
+            let name = statement[statement.index(after: open)...].prefix { $0 != statement[open] }
+            guard !name.isEmpty, name.endIndex < statement.endIndex else { return nil }
+            return scriptImport(of: String(name), bindings: statement[..<open], isRequire: isRequire)
+        }
+    }
+
+    /// What `import a, { b, c as d }, * as e from` or `const { f, g: h } = require(` binds.
+    private static func scriptImport(of module: String, bindings: Substring, isRequire: Bool) -> MemberModuleImport {
+        var imported = MemberModuleImport(module: module)
+        var clause = bindings.drop { $0 == " " || $0 == "\t" }
+        if isRequire {
+            clause = clause.drop { $0 != " " }.prefix { $0 != "=" }
+        } else if let from = clause.range(of: "from", options: .backwards) {
+            clause = clause.dropFirst("import".count)[..<from.lowerBound]
+        } else {
+            // `import './styles.css'` binds nothing.
+            return imported
+        }
+        let separators: Set<Character> = [" ", "\t", "\n", "\r", ":"]
+        let braced = clause.firstIndex(of: "{").map { clause[clause.index(after: $0)...].prefix { $0 != "}" } }
+        for item in braced?.split(separator: ",") ?? [] {
+            let words = item.split(whereSeparator: separators.contains).filter { $0 != "type" && $0 != "as" }
+            guard let name = words.first.map(String.init), let local = words.last.map(String.init),
+                  MemberReferences.isIdentifier(name), MemberReferences.isIdentifier(local)
+            else { continue }
+            if name == "default" {
+                imported.namespaces.insert(local)
+            } else {
+                imported.names[local] = name
+            }
+        }
+        for item in clause.prefix(while: { $0 != "{" }).split(separator: ",") {
+            let words = item.split(whereSeparator: separators.contains).filter { $0 != "type" }
+            let local = words.count == 3 && words[0] == "*" && words[1] == "as" ? words[2] : words.count == 1
+                ? words[0]
+                : nil
+            if let local, MemberReferences.isIdentifier(String(local)) {
+                imported.namespaces.insert(String(local))
+            }
+        }
+        return imported
+    }
+
+    private static func pythonModuleImports(in text: String) -> [MemberModuleImport] {
+        lines(of: text, containingAnyOf: ["import"]).flatMap { line -> [MemberModuleImport] in
+            let statement = line.drop { $0 == " " || $0 == "\t" }.prefix { $0 != "#" }
+            if statement.hasPrefix("import ") {
+                return statement.dropFirst("import ".count).split(separator: ",").compactMap { clause in
+                    let words = clause.split(whereSeparator: { " \t\\".contains($0) })
+                    guard let module = words.first else { return nil }
+                    let local = words.count == 3 && words[1] == "as" ? words[2] : module
+                    return MemberModuleImport(module: String(module), namespaces: [String(local)])
+                }
+            }
+            guard statement.hasPrefix("from "), let keyword = statement.range(of: " import ") else { return [] }
+            let module = statement[..<keyword.lowerBound].dropFirst("from".count).trimmingCharacters(in: .whitespaces)
+            var list = String(statement[keyword.upperBound...])
+            if list.drop(while: { $0 == " " }).hasPrefix("("), !list.contains(")") {
+                // A parenthesized list runs on to its `)`, past comments on its lines.
+                let rest = text[line.endIndex...].prefix(4000).prefix { $0 != ")" }
+                list += rest.split(whereSeparator: \.isNewline).map { $0.prefix { $0 != "#" } }.joined(separator: " ")
+            }
+            return pythonImport(of: module, list: list)
+        }
+    }
+
+    /// What `from module import a, b as c` or `from module import *` binds: the names, and each one's submodule.
+    private static func pythonImport(of module: String, list: String) -> [MemberModuleImport] {
+        var imported = MemberModuleImport(module: module)
+        var submodules: [MemberModuleImport] = []
+        for item in list.split(separator: ",") {
+            let words = item.split(whereSeparator: { " \t()\\".contains($0) })
+            if words == ["*"] {
+                imported.importsAll = true
+            }
+            guard let name = words.first.map(String.init), MemberReferences.isIdentifier(name) else { continue }
+            let local = words.count == 3 && words[1] == "as" ? String(words[2]) : name
+            imported.names[local] = name
+            let parent = module.allSatisfy { $0 == "." } ? module : module + "."
+            submodules.append(MemberModuleImport(module: parent + name, namespaces: [local]))
+        }
+        return [imported] + submodules
     }
 
     /// Whether the module that a file at `importer` imports as `module` is the file at `path`. A script's relative
@@ -116,15 +223,6 @@ enum MemberImports {
     }
 
     private static let scriptExtensions = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"]
-
-    /// The quoted text after the first `marker` in the line, past any spaces, or nil when no quote follows it.
-    private static func quoted(after marker: String, in line: Substring) -> String? {
-        guard let found = line.range(of: marker, options: .literal) else { return nil }
-        let rest = line[found.upperBound...].drop { $0 == " " }
-        guard let quote = rest.first, quote == "'" || quote == "\"" || quote == "`" else { return nil }
-        let text = rest.dropFirst().prefix { $0 != quote }
-        return text.isEmpty ? nil : String(text)
-    }
 
     /// The path without the first of the extensions it ends with.
     private static func stem(of path: String, extensions: [String]) -> String {
@@ -274,6 +372,39 @@ enum MemberImports {
             ? String(words[words.count - 1])
             : String(dotted ? first.split(separator: ".").first ?? first : first)
         return MemberReferences.isIdentifier(name) ? name : nil
+    }
+}
+
+/// One import statement of a TypeScript, JavaScript or Python file: the module it names, and the names the file then
+/// gives what the module declares.
+struct MemberModuleImport: Hashable, Sendable {
+    /// The module as written, such as `./card` or `app.card`.
+    let module: String
+    /// The names it imports from the module, by the name each has in the file: `P` for `Props` in
+    /// `{ Props as P }`.
+    var names: [String: String] = [:]
+    /// Whether it imports every name of the module, as Python's `from m import *` does.
+    var importsAll = false
+    /// The names it gives the whole module, which the file qualifies the module's names with: a namespace or default
+    /// import, the variable a whole `require` initializes, or Python's `import a.b` (`a.b`) or `import a.b as c`
+    /// (`c`).
+    var namespaces: Set<String> = []
+
+    /// Whether the file names the module's type `exported` as `local`, or by any name when `local` is nil, through
+    /// this import: by importing it, or by qualifying it with one of the import's namespaces (`qualified`, the names
+    /// the file qualifies with each namespace).
+    func isNaming(_ exported: String, as local: String?, qualified: [String: Set<String>]) -> Bool {
+        let isSameName = local == nil || local == exported
+        if importsAll, isSameName {
+            return true
+        }
+        if let local, names[local] == exported {
+            return true
+        }
+        if local == nil, names.values.contains(exported) {
+            return true
+        }
+        return isSameName && namespaces.contains { qualified[$0]?.contains(exported) == true }
     }
 }
 

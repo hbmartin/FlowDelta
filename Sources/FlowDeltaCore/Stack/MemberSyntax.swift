@@ -24,6 +24,17 @@ enum MemberSyntax {
         }
     }
 
+    /// Whether a declaration in a Swift type's body declares members of the type itself rather than of its instances:
+    /// an enum case, or a property whose modifiers before its name include `static` or `class`. Only these can an
+    /// implicit member expression such as `.empty` name.
+    static func declaresTypeMembers(_ node: SyntaxNode, language: SourceLanguage) -> Bool {
+        guard language == .swift else { return false }
+        guard node.kind != "enum_entry" else { return true }
+        return node.children.prefix { $0.fieldName != "name" }.contains { child in
+            MemberDeclarations.leaves(of: child).contains { $0.text == "static" || $0.text == "class" }
+        }
+    }
+
     /// Whether a method's assignments can declare members in the language: in Python, TypeScript and JavaScript.
     static func declaresAssignedMembers(_ language: SourceLanguage) -> Bool {
         switch language {

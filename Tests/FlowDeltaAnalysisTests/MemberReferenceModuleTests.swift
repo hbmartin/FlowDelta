@@ -44,6 +44,101 @@ final class MemberReferenceModuleTests: XCTestCase {
         }
     }
 
+    func testAModuleCountsOnlyForTheNamesItImports() throws {
+        let cases: [(imports: String, parameter: String, linked: String)] = [
+            // `util` declares a `Props` too, but the file imports only its `helper`.
+            ("import { Props } from './Card';\nimport { helper } from './util';\n", "Props", "src/Card.tsx"),
+            // The file calls the other module's `Props` `OtherProps`, so `props` is `Card`'s.
+            (
+                "import { Props } from './Card';\nimport { Props as OtherProps } from './util';\n",
+                "Props",
+                "src/Card.tsx"
+            ),
+            // A namespace import counts for the names the file qualifies with it.
+            ("import * as Util from './util';\nimport Card from './Card';\n", "Util.Props", "src/util.ts")
+        ]
+        for (imports, parameter, linked) in cases {
+            let dialog = { (body: String) in
+                imports + "\nexport function Dialog(props: \(parameter)) {\n  \(body)\n}\n"
+            }
+            let report = try analyzeMembers([
+                props(in: "src/Card.tsx", adding: "title"),
+                props(in: "src/util.ts", adding: "title"),
+                ("src/Dialog.tsx", .typescript, dialog("return 0;"), dialog("return props.title;"))
+            ])
+
+            XCTAssertEqual(
+                MemberReferences.references(in: report.files),
+                try [MemberReference(
+                    user: changedEntityID("Dialog", in: report),
+                    definer: entityID("Props", at: linked, in: report),
+                    member: "title"
+                )],
+                imports
+            )
+        }
+    }
+
+    func testAPythonModuleImportCountsForTheNamesTheFileQualifiesWithIt() throws {
+        for (statement, annotation, isLinked) in [
+            ("import app.card", "app.card.Props", true),
+            ("import app.card as c", "c.Props", true),
+            ("from app import card", "card.Props", true),
+            ("import app.card", "object", false)
+        ] {
+            let reader = { (body: String) in
+                "\(statement)\n\n\ndef dialog(props: \(annotation)):\n    return \(body)\n"
+            }
+            let report = try analyzeMembers([
+                ("app/card.py", .python, "class Props:\n    name = 1\n", "class Props:\n    name = 1\n    title = 2\n"),
+                ("app/dialog.py", .python, reader("0"), reader("props.title"))
+            ])
+
+            XCTAssertEqual(
+                MemberReferences.references(in: report.files),
+                isLinked
+                    ? try [MemberReference(
+                        user: changedEntityID("dialog", in: report),
+                        definer: entityID("Props", at: "app/card.py", in: report),
+                        member: "title"
+                    )]
+                    : [],
+                statement + " " + annotation
+            )
+        }
+    }
+
+    func testATypeInAnotherFileLinksOnlyThroughAnImportEvenWhenItIsTheOnlyOne() throws {
+        let script = { (body: String) in
+            "import { DialogProps } from './types';\n\nexport function Dialog(props: DialogProps) {\n  \(body)\n}\n"
+        }
+        let python = { (body: String) in "def dialog(props):\n    return \(body)\n" }
+        let go = { (body: String) in "package b\n\nfunc Use(props a.Props) string {\n\treturn \(body)\n}\n" }
+        let sources: [[MemberSource]] = [
+            [
+                props(in: "src/Card.tsx", adding: "title"),
+                ("src/Dialog.tsx", .typescript, script("return 0;"), script("const {title} = props;\n  return title;"))
+            ],
+            [
+                ("app/card.py", .python, "class Props:\n    name = 1\n", "class Props:\n    name = 1\n    title = 2\n"),
+                ("app/dialog.py", .python, python("0"), python("props.title"))
+            ],
+            [
+                (
+                    "a/props.go", .go,
+                    "package a\n\ntype Props struct {\n\tName string\n}\n",
+                    "package a\n\ntype Props struct {\n\tName  string\n\tTitle string\n}\n"
+                ),
+                ("b/use.go", .go, go("\"\""), go("props.Title"))
+            ]
+        ]
+        for files in sources {
+            let report = try analyzeMembers(files)
+
+            XCTAssertEqual(MemberReferences.references(in: report.files), [], files[1].path)
+        }
+    }
+
     func testAPythonModuleSeesTheTypeItImports() throws {
         let module = { (path: String) -> MemberSource in
             (path, .python, "class Props:\n    name = 1\n", "class Props:\n    name = 1\n    title = 2\n")
@@ -126,12 +221,56 @@ final class MemberReferenceModuleTests: XCTestCase {
             }
         }
 
-        let script = "import { A } from './a';\nimport {\n  B,\n} from \"./b\";\nconst c = require('./c');\n"
-            + "import './d';\n"
-        XCTAssertEqual(MemberImports.modules(in: script, language: .typescript), ["./a", "./b", "./c", "./d"])
-        let python = "from app.card import Props\nimport os, app.panel as panel\nfrom . import x\n"
-        XCTAssertEqual(MemberImports.modules(in: python, language: .python), ["app.card", "os", "app.panel", "."])
-        XCTAssertEqual(MemberImports.modules(in: "import Foundation\n", language: .swift), [])
+        let script = """
+        import { A, B as C } from './a';
+        import type {
+          D,
+        } from "./b";
+        const { e, f: g } = require('./c');
+        import './d';
+        import X, * as Y from './e';
+        const Z = require('./f');
+        export { H } from './h';
+        // import { I } from './i';
+
+        """
+        XCTAssertEqual(MemberImports.moduleImports(in: script, language: .typescript), [
+            MemberModuleImport(module: "./a", names: ["A": "A", "C": "B"]),
+            MemberModuleImport(module: "./b", names: ["D": "D"]),
+            MemberModuleImport(module: "./c", names: ["e": "e", "g": "f"]),
+            MemberModuleImport(module: "./d"),
+            MemberModuleImport(module: "./e", namespaces: ["X", "Y"]),
+            MemberModuleImport(module: "./f", namespaces: ["Z"])
+        ])
+        let python = """
+        from app.card import Props, Panel as P  # the card
+        import os, app.panel as panel, app.box
+        from . import (
+            x,
+            y as z,
+        )
+        from m import *
+
+        """
+        XCTAssertEqual(MemberImports.moduleImports(in: python, language: .python), [
+            MemberModuleImport(module: "app.card", names: ["Props": "Props", "P": "Panel"]),
+            MemberModuleImport(module: "app.card.Props", namespaces: ["Props"]),
+            MemberModuleImport(module: "app.card.Panel", namespaces: ["P"]),
+            MemberModuleImport(module: "os", namespaces: ["os"]),
+            MemberModuleImport(module: "app.panel", namespaces: ["panel"]),
+            MemberModuleImport(module: "app.box", namespaces: ["app.box"]),
+            MemberModuleImport(module: ".", names: ["x": "x", "z": "y"]),
+            MemberModuleImport(module: ".x", namespaces: ["x"]),
+            MemberModuleImport(module: ".y", namespaces: ["z"]),
+            MemberModuleImport(module: "m", importsAll: true)
+        ])
+        XCTAssertEqual(MemberImports.moduleImports(in: "import Foundation\n", language: .swift), [])
+        XCTAssertEqual(
+            MemberImports.qualifiedNames(in: "a = Util.Props\nb = xUtil.Other + Util.\nc = app.box.Box", by: [
+                "Util", "app.box"
+            ]),
+            ["Util": ["Props"], "app.box": ["Box"]]
+        )
     }
 
     // MARK: Support

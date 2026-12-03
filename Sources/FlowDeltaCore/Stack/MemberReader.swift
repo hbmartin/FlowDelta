@@ -13,6 +13,9 @@ package struct MemberReads: Sendable {
     package let selfType: String?
     /// The identifiers in the entity's tokens and declaration header.
     package let names: Set<String>
+    /// The members read through a Swift key path such as `\.depth`, which, unlike an implicit member expression such
+    /// as `.empty`, names an instance member.
+    package let keyPathMembers: Set<String>
 }
 
 /// Reads the members that one side of a file's entities read, and what each read's receiver says about its type.
@@ -21,16 +24,29 @@ package struct MemberReader: Sendable {
     private let typeNames: MemberTypeNames
     /// The modules and packages the file imports, by the names its code uses for them.
     package let imports: Set<String>
-    /// The modules a TypeScript, JavaScript or Python file imports, as its imports write them, such as `./card` or
-    /// `app.card`.
-    let modules: [String]
+    /// The import statements of a TypeScript, JavaScript or Python file, in source order.
+    let moduleImports: [MemberModuleImport]
+    /// The names that the file qualifies with each namespace its imports give a module, such as `Props` in
+    /// `Util.Props`.
+    let qualifiedNames: [String: Set<String>]
 
     /// A reader of the entities of one side of a file, whose snapshot gives its imports.
     package init(entities: [SourceEntity], snapshot: SourceSnapshot?, typeNames: MemberTypeNames) {
         self.entities = entities
         self.typeNames = typeNames
         imports = snapshot.map { MemberImports.names(in: $0.text, language: $0.language) } ?? []
-        modules = snapshot.map { MemberImports.modules(in: $0.text, language: $0.language) } ?? []
+        let statements = snapshot.map { MemberImports.moduleImports(in: $0.text, language: $0.language) } ?? []
+        let namespaces = Set(statements.flatMap(\.namespaces))
+        moduleImports = statements
+        qualifiedNames = namespaces.isEmpty
+            ? [:]
+            : snapshot.map { MemberImports.qualifiedNames(in: $0.text, by: namespaces) } ?? [:]
+    }
+
+    /// The name of the type that a script or Python file imports under the name `local`, such as `Props` for `P` from
+    /// `{ Props as P }`, or else `local` itself.
+    func importedName(of local: String) -> String {
+        moduleImports.lazy.compactMap { $0.names[local] }.first ?? local
     }
 
     package func reads(of entity: SourceEntity, language: SourceLanguage) -> MemberReads {
@@ -45,6 +61,7 @@ package struct MemberReader: Sendable {
         let context = readingContext(of: entity, language: language)
         var receivers: [String: [MemberReceiver]] = [:]
         var receiverAt: [Int: MemberReceiver] = [:]
+        var keyPathMembers: Set<String> = []
         for index in tokens.indices.dropFirst() {
             let token = tokens[index]
             let dot = tokens[index - 1]
@@ -52,6 +69,9 @@ package struct MemberReader: Sendable {
             else { continue }
             let classified = receiver(ofDotAt: index - 1, in: tokens, context: context)
             receiverAt[token.range.start.utf16Offset] = classified
+            if classified == .implicit, index >= 2, tokens[index - 2].text == "\\" {
+                keyPathMembers.insert(token.text)
+            }
             if !writes.contains(token.range.start.utf16Offset) {
                 receivers[token.text, default: []].append(classified)
             }
@@ -74,7 +94,13 @@ package struct MemberReader: Sendable {
             break
         }
         let names = tokens.map(\.text).filter(MemberReferences.isIdentifier) + (entity.declarationHeader ?? [])
-        return MemberReads(receivers: receivers, receiverAt: receiverAt, selfType: context.selfType, names: Set(names))
+        return MemberReads(
+            receivers: receivers,
+            receiverAt: receiverAt,
+            selfType: context.selfType,
+            names: Set(names),
+            keyPathMembers: keyPathMembers
+        )
     }
 
     /// The tokens that an entity's reads come from: its body's leaves in source order, without comments and, for a

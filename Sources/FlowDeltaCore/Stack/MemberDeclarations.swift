@@ -5,6 +5,9 @@ struct MemberDeclaration: Equatable {
     var signatures: Set<String> = []
     /// Every token of the declarations, in source order.
     var tokens: [String] = []
+    /// Whether a declaration is a Swift enum case or `static` or `class` property, which an implicit member
+    /// expression such as `.empty` can name (`MemberSyntax.declaresTypeMembers(_:language:)`).
+    var isTypeLevel = false
 }
 
 /// The members an entity declares, and how a change to it changes them, for `MemberReferences`.
@@ -59,10 +62,14 @@ enum MemberDeclarations {
                 : MemberSyntax.assignedMembers(declaredBy: node, language: language)
             guard names.isEmpty else {
                 let tokens = leaves(of: node).map(\.text)
+                let isTypeLevel = isType && MemberSyntax.declaresTypeMembers(node, language: language)
                 for name in names where MemberReferences.isIdentifier(name) {
                     let signature = MemberSyntax.signature(of: name, declaredBy: node, language: language)
                     result[name, default: MemberDeclaration()].signatures.insert(signature.joined(separator: " "))
                     result[name, default: MemberDeclaration()].tokens += tokens
+                    if isTypeLevel {
+                        result[name, default: MemberDeclaration()].isTypeLevel = true
+                    }
                 }
                 return
             }

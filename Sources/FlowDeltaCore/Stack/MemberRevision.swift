@@ -88,6 +88,9 @@ struct MemberDefinition {
     let family: MemberFamily
     /// Whether the member is the method entity itself, rather than a declaration in a type's or method's body.
     let isMethod: Bool
+    /// Whether the member is a Swift enum case or `static` or `class` property, which an implicit member expression
+    /// such as `.empty` can name.
+    let isTypeLevel: Bool
     let change: Change
     /// Whether both the base and the target declare the definer.
     let isModified: Bool
@@ -106,6 +109,9 @@ struct MemberUse {
     let names: Set<String>
     /// Whether the reader stops reading the member, rather than starts.
     let isGone: Bool
+    /// Whether the reader reads the member through a Swift key path such as `\.depth`, which can name an instance
+    /// member, unlike an implicit member expression such as `.empty`.
+    let readsKeyPath: Bool
     /// Where the reader is on the side that reads the member more often: the base, for a read that stops.
     let scope: MemberScope
 
@@ -158,10 +164,9 @@ struct MemberRevision {
         else { return [] }
         let old = change.old.flatMap { MemberDeclarations.isLocal($0, in: olds) ? nil : $0 }
         let new = change.new.flatMap { MemberDeclarations.isLocal($0, in: news) ? nil : $0 }
-        var changes = MemberDeclarations.changes(
-            from: old.map { MemberDeclarations.declarations(in: $0, language: language, entities: olds) } ?? [:],
-            to: new.map { MemberDeclarations.declarations(in: $0, language: language, entities: news) } ?? [:]
-        )
+        let before = old.map { MemberDeclarations.declarations(in: $0, language: language, entities: olds) } ?? [:]
+        let after = new.map { MemberDeclarations.declarations(in: $0, language: language, entities: news) } ?? [:]
+        var changes = MemberDeclarations.changes(from: before, to: after)
         var methods: Set<String> = []
         let oldMethod = old.flatMap(MemberDeclarations.methodName(of:))
         let newMethod = new.flatMap(MemberDeclarations.methodName(of:))
@@ -189,6 +194,7 @@ struct MemberRevision {
                     path: entity.path,
                     family: MemberFamily(language),
                     isMethod: methods.contains(name),
+                    isTypeLevel: (after[name] ?? before[name])?.isTypeLevel ?? false,
                     change: kind,
                     isModified: change.old != nil && change.new != nil,
                     isTest: isTest
@@ -233,6 +239,7 @@ struct MemberRevision {
                     receivers: added,
                     names: reads.names,
                     isGone: isGone,
+                    readsKeyPath: reads.keyPathMembers.contains(member),
                     scope: scope
                 )
             }

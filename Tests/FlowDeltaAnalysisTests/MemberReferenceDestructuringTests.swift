@@ -113,9 +113,11 @@ final class MemberReferenceDestructuringTests: XCTestCase {
 
     // MARK: Support
 
-    /// A `Frame` class that adds `added`, and a `draw(frame)` that starts reading it with `read`.
+    /// A `Frame` class that adds `added`, and a `draw(frame)`, in a file that imports `Frame`, that starts reading it
+    /// with `read`.
     private func frame(language: SourceLanguage, added: String, read: String) -> [MemberSource] {
         let suffix = language == .typescript ? "ts" : "js"
+        let header = "import { Frame } from './frame';\n\n"
         return [
             (
                 "frame.\(suffix)", language,
@@ -124,8 +126,8 @@ final class MemberReferenceDestructuringTests: XCTestCase {
             ),
             (
                 "draw.\(suffix)", language,
-                "export function draw(frame, frames, key) {\n  return 0;\n}\n",
-                "export function draw(frame, frames, key) {\n  \(read)\n}\n"
+                header + "export function draw(frame, frames, key) {\n  return 0;\n}\n",
+                header + "export function draw(frame, frames, key) {\n  \(read)\n}\n"
             )
         ]
     }
