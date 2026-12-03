@@ -72,6 +72,14 @@ package struct MemberReference: Comparable, Hashable, Sendable {
 ///   type's body (not as a method) of a type the reader is in or names; or, by the rule for another variable, of a
 ///   type that both sides declare, since a new type's cases may mirror an older type's.
 ///
+/// Types are told apart by their full paths (`MemberIndex.typePath(of:)`), so `FeatureA.State` and `FeatureB.State`
+/// are two types, and a method in an `extension FeatureA.State` reads the first. A type name, including the one a
+/// variable is named after, means the type of that name nested in or around the reader's type, from the innermost
+/// out, then a top-level one, and otherwise the only one (`MemberIndex.resolve(type:in:)`); a name that means several
+/// types links nothing. In TypeScript, JavaScript and Python a type that several files declare is the reader's own
+/// when its file declares one, and otherwise one in a file whose module the reader imports; in Go, the one in the
+/// reader's package directory; a reader that can tell none apart links to none (`MemberIndex.canSee(type:in:from:)`).
+///
 /// A subscript result, another call's result, an imported module or package, or a well-known global such as `console`
 /// says nothing about the type, so it links nothing. Readers and definers link only within a language, except that
 /// TypeScript and JavaScript link to each other. A reader outside test paths (`SourcePathRole.isTest`) never links to a
@@ -120,32 +128,35 @@ package enum MemberReferences {
                 && (definition.change == .removed) == use.isGone && (use.isTest || !definition.isTest)
         }
         guard !candidates.isEmpty else { return [] }
+        let index = revision.index
         var linked: [MemberDefinition] = []
         for receiver in use.receivers {
             let matches: [MemberDefinition] = switch receiver {
             case let .type(name):
-                candidates.filter { $0.container == name }
+                candidates.filter { $0.typePath == index.resolve(type: name, in: use.scope) }
             case .implicit:
-                implicitMatches(candidates.filter { !$0.isMethod && $0.change != .body }, use: use, revision: revision)
+                implicitMatches(candidates.filter { !$0.isMethod && $0.change != .body }, use: use, index: index)
             case .opaque:
                 []
             case let .variable(name):
-                variableMatches(candidates, variable: name, use: use, revision: revision)
+                variableMatches(candidates, variable: name, use: use, index: index)
             }
-            linked += matches
+            linked += matches.filter { index.canSee(type: $0.typePath, in: $0.path, from: use.scope) }
         }
         return linked
     }
 
-    /// The candidates whose type the variable is named after, or else those of the sole declaring type.
+    /// The candidates whose type the variable is named after, when that name means their type where the reader is,
+    /// or else those of the sole declaring type.
     private static func variableMatches(
         _ candidates: [MemberDefinition],
         variable: String,
         use: MemberUse,
-        revision: MemberRevision
+        index: MemberIndex
     ) -> [MemberDefinition] {
         let named = candidates.filter { lowercasingFirst($0.container) == variable }
-        return named.isEmpty ? sole(candidates, use: use, revision: revision) : named
+        guard !named.isEmpty else { return sole(candidates, use: use, index: index) }
+        return named.filter { $0.typePath == index.resolve(type: $0.container, in: use.scope) }
     }
 
     /// The candidates of the type the reader is in or names, or else those of the sole declaring type, when the base
@@ -153,10 +164,13 @@ package enum MemberReferences {
     private static func implicitMatches(
         _ candidates: [MemberDefinition],
         use: MemberUse,
-        revision: MemberRevision
+        index: MemberIndex
     ) -> [MemberDefinition] {
-        let named = candidates.filter { $0.container == use.selfType || use.names.contains($0.container) }
-        return named.isEmpty ? sole(candidates.filter(\.isModified), use: use, revision: revision) : named
+        let named = candidates.filter { definition in
+            definition.typePath == use.scope.typePath || use.names.contains(definition.container)
+                && definition.typePath == index.resolve(type: definition.container, in: use.scope)
+        }
+        return named.isEmpty ? sole(candidates.filter(\.isModified), use: use, index: index) : named
     }
 
     /// The candidates of the only type in the analyzed files that declares a member new (or, for a read that stops,
@@ -164,17 +178,12 @@ package enum MemberReferences {
     private static func sole(
         _ candidates: [MemberDefinition],
         use: MemberUse,
-        revision: MemberRevision
+        index: MemberIndex
     ) -> [MemberDefinition] {
         guard !MemberIndex.isCommon(use.member),
-              let container = revision.index.soleContainer(
-                  of: use.member,
-                  family: use.family,
-                  isGone: use.isGone,
-                  includingTests: use.isTest
-              )
+              let type = index.soleType(of: use.member, isGone: use.isGone, in: use.scope)
         else { return [] }
-        return candidates.filter { $0.container == container && ($0.change == .added || $0.change == .removed) }
+        return candidates.filter { $0.typePath == type && ($0.change == .added || $0.change == .removed) }
     }
 
     /// The name with its first letter lowercased, as a variable named after its type is spelled: `cart` for `Cart`.

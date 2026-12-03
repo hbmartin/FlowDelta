@@ -15,9 +15,10 @@ enum MemberDeclarations {
         return entity.name.split(separator: ".").last.map(String.init) ?? entity.name
     }
 
-    /// The type the entity is or is declared in, or nil when it is neither.
+    /// The type the entity is or is declared in, by its last name component, such as `Inner` for a method in an
+    /// `extension Outer.Inner`, or nil when it is neither.
     static func container(of entity: SourceEntity) -> String? {
-        ownType(of: entity) ?? entity.resolvedContainerPath.last
+        ownType(of: entity) ?? entity.resolvedContainerPath.last?.split(separator: ".").last.map(String.init)
     }
 
     /// The member a method entity is: its name, or nil when it is not a method.

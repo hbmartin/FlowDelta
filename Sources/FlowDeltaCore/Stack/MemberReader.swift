@@ -21,12 +21,16 @@ package struct MemberReader: Sendable {
     private let typeNames: MemberTypeNames
     /// The modules and packages the file imports, by the names its code uses for them.
     package let imports: Set<String>
+    /// The modules a TypeScript, JavaScript or Python file imports, as its imports write them, such as `./card` or
+    /// `app.card`.
+    let modules: [String]
 
     /// A reader of the entities of one side of a file, whose snapshot gives its imports.
     package init(entities: [SourceEntity], snapshot: SourceSnapshot?, typeNames: MemberTypeNames) {
         self.entities = entities
         self.typeNames = typeNames
         imports = snapshot.map { MemberImports.names(in: $0.text, language: $0.language) } ?? []
+        modules = snapshot.map { MemberImports.modules(in: $0.text, language: $0.language) } ?? []
     }
 
     package func reads(of entity: SourceEntity, language: SourceLanguage) -> MemberReads {

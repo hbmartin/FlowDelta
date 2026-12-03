@@ -79,8 +79,12 @@ struct MemberDefinition {
 
     let entity: StableID
     let member: String
-    /// The name of the type the member belongs to.
+    /// The last name of the type the member belongs to.
     let container: String
+    /// The full path of that type (`MemberIndex.typePath(of:)`).
+    let typePath: [String]
+    /// The definer's file.
+    let path: String
     let family: MemberFamily
     /// Whether the member is the method entity itself, rather than a declaration in a type's or method's body.
     let isMethod: Bool
@@ -95,18 +99,24 @@ struct MemberDefinition {
 struct MemberUse {
     let entity: StableID
     let member: String
-    let family: MemberFamily
     /// The receivers that one side reads the member through more often than the other side does: the target, for a
     /// read that starts. Never empty.
     let receivers: Set<MemberReceiver>
-    /// The type the reader is or is in.
-    let selfType: String?
     /// The identifiers in the reader's tokens and declaration header, which name the type an implicit member reads.
     let names: Set<String>
     /// Whether the reader stops reading the member, rather than starts.
     let isGone: Bool
+    /// Where the reader is on the side that reads the member more often: the base, for a read that stops.
+    let scope: MemberScope
+
+    var family: MemberFamily {
+        scope.family
+    }
+
     /// Whether the reader is in a test path (`SourcePathRole.isTest`), so that it sees test definers too.
-    let isTest: Bool
+    var isTest: Bool {
+        scope.isTest
+    }
 }
 
 /// A revision's changed entities' member definitions and uses, and the member index of its analyzed files.
@@ -168,12 +178,15 @@ struct MemberRevision {
             methods.insert(newMethod)
         }
         let isTest = SourcePathRole.isTest(entity.path)
+        let typePath = MemberIndex.typePath(of: entity)
         return changes.keys.sorted().compactMap { name in
             changes[name].map { kind in
                 MemberDefinition(
                     entity: id,
                     member: name,
                     container: container,
+                    typePath: typePath,
+                    path: entity.path,
                     family: MemberFamily(language),
                     isMethod: methods.contains(name),
                     change: kind,
@@ -196,11 +209,12 @@ struct MemberRevision {
         guard let entity = change.new ?? change.old, let language = SourceLanguage(path: entity.path) else {
             return []
         }
+        let family = MemberFamily(language)
         let before = change.old.map { base.reads(of: $0, language: language) }
         let after = change.new.map { target.reads(of: $0, language: language) }
-        let isTest = SourcePathRole.isTest(entity.path)
         func changed(_ reads: MemberReads?, over other: MemberReads?, isGone: Bool) -> [MemberUse] {
-            guard let reads else { return [] }
+            guard let reads, let reader = isGone ? change.old : change.new else { return [] }
+            let scope = MemberScope(of: reader, family: family, side: isGone ? .base : .target)
             return reads.receivers.keys.sorted().compactMap { member in
                 // Only the receivers that the side reads more often say which type the new reads are about, even
                 // when the other side reads the member as often through other receivers.
@@ -216,12 +230,10 @@ struct MemberRevision {
                 return MemberUse(
                     entity: id,
                     member: member,
-                    family: MemberFamily(language),
                     receivers: added,
-                    selfType: reads.selfType,
                     names: reads.names,
                     isGone: isGone,
-                    isTest: isTest
+                    scope: scope
                 )
             }
         }

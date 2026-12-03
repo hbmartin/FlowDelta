@@ -339,8 +339,9 @@ final class MemberReferenceTests: XCTestCase {
         }
         let report = try analyzeMembers(sources)
         let references = MemberReferences.references(in: report.files)
-        // The TypeScript and JavaScript users each read `shape.height`, which both of their classes add.
-        XCTAssertEqual(references.count, Self.addedMemberFixtures.count + 2)
+        // The TypeScript and JavaScript users each read `shape.height` of a `Shape` that two files declare and neither
+        // user imports, so neither links.
+        XCTAssertEqual(references.count, Self.addedMemberFixtures.count - 2)
         XCTAssertEqual(references, references.sorted())
         XCTAssertEqual(MemberReferences.references(in: report.files.reversed()), references)
         let again = try analyzeMembers(sources.reversed())

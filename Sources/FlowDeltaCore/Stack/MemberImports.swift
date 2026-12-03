@@ -51,6 +51,106 @@ enum MemberImports {
         }
     }
 
+    // MARK: Modules
+
+    /// The modules a TypeScript, JavaScript or Python file imports, as written: `./card` from a script's
+    /// `import … from './card'`, `require('./card')` or `import('./card')`, and `app.card` or `.card` from Python's
+    /// `from app.card import …` or `import app.card`. Empty in Swift and Go.
+    static func modules(in text: String, language: SourceLanguage) -> [String] {
+        switch MemberFamily(language) {
+        case .script:
+            // A multi-line import ends with its `} from '…'`.
+            lines(of: text, containingAnyOf: ["import", "require", " from "]).compactMap { line in
+                quoted(after: " from ", in: line) ?? quoted(after: "from ", in: line)
+                    ?? quoted(after: "require(", in: line) ?? quoted(after: "import(", in: line)
+                    ?? quoted(after: "import ", in: line)
+            }
+        case .python:
+            lines(of: text, containingAnyOf: ["import"]).flatMap { line -> [String] in
+                let trimmed = line.drop { $0 == " " || $0 == "\t" }
+                if trimmed.hasPrefix("from ") {
+                    return trimmed.dropFirst("from ".count).split(separator: " ").prefix(1).map(String.init)
+                }
+                guard trimmed.hasPrefix("import ") else { return [] }
+                return trimmed.dropFirst("import ".count).split(separator: ",").compactMap { clause in
+                    clause.split(separator: " ").first.map(String.init)
+                }
+            }
+        case .swift, .go:
+            []
+        }
+    }
+
+    /// Whether the module that a file at `importer` imports as `module` is the file at `path`. A script's relative
+    /// module resolves from the importer's directory, with or without its extension or an `index` file; a Python
+    /// module's leading dots climb from the importer's package. Any other script module, such as `@/components/card`,
+    /// names a file by its trailing path components, when it has two or more, and a Python module by its dotted ones.
+    static func module(_ module: String, importedBy importer: String, is path: String, family: MemberFamily) -> Bool {
+        switch family {
+        case .script:
+            let file = Self.stem(of: path, extensions: scriptExtensions)
+            let stems = [file] + (file.hasSuffix("/index") ? [String(file.dropLast("/index".count))] : [])
+            var name = Self.stem(of: module, extensions: scriptExtensions)
+            if name.hasPrefix(".") {
+                return stems.contains(normalized(directory(of: importer) + "/" + name))
+            }
+            for alias in ["@/", "~/"] where name.hasPrefix(alias) {
+                name.removeFirst(alias.count)
+            }
+            return name.contains("/") && stems.contains { $0 == name || $0.hasSuffix("/" + name) }
+        case .python:
+            let file = Self.stem(of: path, extensions: [".py"])
+            let stems = [file] + (file.hasSuffix("/__init__") ? [String(file.dropLast("/__init__".count))] : [])
+            let dots = module.prefix { $0 == "." }.count
+            let name = module.dropFirst(dots).replacingOccurrences(of: ".", with: "/")
+            guard dots > 0 else { return stems.contains { $0 == name || $0.hasSuffix("/" + name) } }
+            // One dot is the importer's own package.
+            var parent = directory(of: importer)
+            for _ in 1 ..< dots {
+                parent = directory(of: parent)
+            }
+            return stems.contains(normalized(parent + "/" + name))
+        case .swift, .go:
+            return false
+        }
+    }
+
+    private static let scriptExtensions = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"]
+
+    /// The quoted text after the first `marker` in the line, past any spaces, or nil when no quote follows it.
+    private static func quoted(after marker: String, in line: Substring) -> String? {
+        guard let found = line.range(of: marker, options: .literal) else { return nil }
+        let rest = line[found.upperBound...].drop { $0 == " " }
+        guard let quote = rest.first, quote == "'" || quote == "\"" || quote == "`" else { return nil }
+        let text = rest.dropFirst().prefix { $0 != quote }
+        return text.isEmpty ? nil : String(text)
+    }
+
+    /// The path without the first of the extensions it ends with.
+    private static func stem(of path: String, extensions: [String]) -> String {
+        extensions.first(where: path.hasSuffix).map { String(path.dropLast($0.count)) } ?? path
+    }
+
+    /// The directory of a path, or the empty string at the top level.
+    private static func directory(of path: String) -> String {
+        path.lastIndex(of: "/").map { String(path[..<$0]) } ?? ""
+    }
+
+    /// The path without its `.` components, and without each `..` and the component before it.
+    private static func normalized(_ path: String) -> String {
+        var parts: [Substring] = []
+        for part in path.split(separator: "/") where part != "." {
+            if part == "..", !parts.isEmpty, parts.last != ".." {
+                parts.removeLast()
+            } else {
+                parts.append(part)
+            }
+        }
+        return parts.joined(separator: "/")
+    }
+
+    // MARK: Globals
+
     static func globals(of family: MemberFamily) -> Set<String> {
         switch family {
         case .script: scriptGlobals

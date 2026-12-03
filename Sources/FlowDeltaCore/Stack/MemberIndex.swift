@@ -4,6 +4,10 @@
 ///
 /// A type's members are the declarations in its own body and its method entities, as `MemberReferences` describes.
 /// A function declared inside another callable declares no member.
+///
+/// Types are known by their full paths (`typePath(of:)`), such as `["FeatureA", "State"]`, so that types which share a
+/// last name stay apart; `resolve(type:in:)` says which one a name means where a reader is, and `canSee(type:in:from:)`
+/// whether a reader can name a TypeScript, JavaScript, Python or Go type that several files declare.
 package struct MemberIndex: Sendable {
     /// A side of the revision.
     package enum Side: Hashable, Sendable {
@@ -12,7 +16,7 @@ package struct MemberIndex: Sendable {
 
     /// The types, Swift type aliases and callable result types that the analyzed files declare on either side.
     package let typeNames: MemberTypeNames
-    /// The types that declare each member in the base and the target.
+    /// What the base and the target declare.
     private let base: Declarations
     private let target: Declarations
     /// Each file's readers, in file order.
@@ -25,20 +29,30 @@ package struct MemberIndex: Sendable {
         let target: MemberReader
     }
 
-    /// The types that declare each member on one side, by family: all of them, and those outside test paths.
+    /// What one side declares, by family: all of it, and what test paths do not declare.
     private struct Declarations {
-        private var all: [MemberFamily: [String: Set<String>]] = [:]
-        private var production: [MemberFamily: [String: Set<String>]] = [:]
+        private var all = MemberDeclarationTables()
+        private var production = MemberDeclarationTables()
 
-        mutating func insert(_ container: String, declaring member: String, family: MemberFamily, isTest: Bool) {
-            all[family, default: [:]][member, default: []].insert(container)
+        func tables(includingTests: Bool) -> MemberDeclarationTables {
+            includingTests ? all : production
+        }
+
+        mutating func insert(type path: [String], unit: String, family: MemberFamily, isTest: Bool) {
+            guard let last = path.last else { return }
+            all.types[family, default: [:]][last, default: []].insert(path)
+            all.units[family, default: [:]][path, default: []].insert(unit)
             if !isTest {
-                production[family, default: [:]][member, default: []].insert(container)
+                production.types[family, default: [:]][last, default: []].insert(path)
+                production.units[family, default: [:]][path, default: []].insert(unit)
             }
         }
 
-        func containers(declaring member: String, family: MemberFamily, includingTests: Bool) -> Set<String> {
-            (includingTests ? all : production)[family]?[member] ?? []
+        mutating func insert(member: String, of type: [String], family: MemberFamily, isTest: Bool) {
+            all.members[family, default: [:]][member, default: []].insert(type)
+            if !isTest {
+                production.members[family, default: [:]][member, default: []].insert(type)
+            }
         }
     }
 
@@ -107,26 +121,47 @@ package struct MemberIndex: Sendable {
 
     // MARK: Declarations
 
-    /// The types of the family that declare a member of the name on the side. Without `includingTests`, only the
-    /// declarations outside test paths (`SourcePathRole.isTest`) count, as for a reader outside test paths.
+    /// The last names of the types of the family that declare a member of the name on the side. Without
+    /// `includingTests`, only the declarations outside test paths (`SourcePathRole.isTest`) count, as for a reader
+    /// outside test paths. Types that share a last name count once; `typePaths(declaring:family:side:includingTests:)`
+    /// tells them apart.
     package func containers(
         declaring member: String,
         family: MemberFamily,
         side: Side,
         includingTests: Bool = true
     ) -> Set<String> {
-        (side == .base ? base : target).containers(declaring: member, family: family, includingTests: includingTests)
+        Set(typePaths(declaring: member, family: family, side: side, includingTests: includingTests).compactMap(\.last))
     }
 
-    /// The types of the family that declare a member of the name on either side. Without `includingTests`, only the
-    /// declarations outside test paths count.
+    /// The last names of the types of the family that declare a member of the name on either side. Without
+    /// `includingTests`, only the declarations outside test paths count.
     package func containers(
         declaring member: String,
         family: MemberFamily,
         includingTests: Bool = true
     ) -> Set<String> {
-        containers(declaring: member, family: family, side: .base, includingTests: includingTests)
-            .union(containers(declaring: member, family: family, side: .target, includingTests: includingTests))
+        Set(typePaths(declaring: member, family: family, includingTests: includingTests).compactMap(\.last))
+    }
+
+    /// The full paths of the types of the family that declare a member of the name on the side.
+    package func typePaths(
+        declaring member: String,
+        family: MemberFamily,
+        side: Side,
+        includingTests: Bool = true
+    ) -> Set<[String]> {
+        declarations(side).tables(includingTests: includingTests).members[family]?[member] ?? []
+    }
+
+    /// The full paths of the types of the family that declare a member of the name on either side.
+    package func typePaths(
+        declaring member: String,
+        family: MemberFamily,
+        includingTests: Bool = true
+    ) -> Set<[String]> {
+        typePaths(declaring: member, family: family, side: .base, includingTests: includingTests)
+            .union(typePaths(declaring: member, family: family, side: .target, includingTests: includingTests))
     }
 
     /// Whether a member's name is one that standard collections, strings, results, loggers and views share, so that
@@ -136,15 +171,72 @@ package struct MemberIndex: Sendable {
         MemberReferences.commonNames.contains(member.lowercased())
     }
 
-    /// The only type that declares the member on either side, when only the side a use reads declares it: a member
-    /// new by name for a read that starts, or gone by name for one that stops. Without `includingTests`, only the
-    /// declarations outside test paths count.
-    func soleContainer(of member: String, family: MemberFamily, isGone: Bool, includingTests: Bool) -> String? {
-        let before = containers(declaring: member, family: family, side: .base, includingTests: includingTests)
-        let after = containers(declaring: member, family: family, side: .target, includingTests: includingTests)
+    /// The full path of the only type that declares the member on either side, when only the side a use reads
+    /// declares it: a member new by name for a read that starts, or gone by name for one that stops. A reader outside
+    /// test paths counts only the declarations outside them.
+    func soleType(of member: String, isGone: Bool, in scope: MemberScope) -> [String]? {
+        let before = typePaths(declaring: member, family: scope.family, side: .base, includingTests: scope.isTest)
+        let after = typePaths(declaring: member, family: scope.family, side: .target, includingTests: scope.isTest)
         let (present, absent) = isGone ? (before, after) : (after, before)
         guard absent.isEmpty, present.count == 1 else { return nil }
         return present.first
+    }
+
+    // MARK: Types
+
+    /// The full path of the type an entity is or is declared in, outermost name first, with dotted names such as an
+    /// `extension Outer.Inner`'s split into their parts; empty for an entity in no type. It is the same for a type,
+    /// its extensions and their members: `["Outer", "Inner"]`.
+    package static func typePath(of entity: SourceEntity) -> [String] {
+        let outer = entity.resolvedContainerPath.flatMap { $0.split(separator: ".").map(String.init) }
+        guard entity.kind == .type || entity.kind == .typeExtension else { return outer }
+        return outer + entity.name.split(separator: ".").map(String.init)
+    }
+
+    /// The full path of the type that a type name, such as `State` or `Outer.Inner`, means where the scope is: the
+    /// first type of the name nested in the scope's type or in a type around it, from the innermost out, then a
+    /// top-level type of the name, and otherwise the only type the analyzed files of the scope's side and family
+    /// declare by that name. Nil when they declare none or several. A reader outside test paths ignores the types
+    /// that only test paths declare.
+    package func resolve(type name: String, in scope: MemberScope) -> [String]? {
+        let parts = name.split(separator: ".").map(String.init)
+        guard let last = parts.last else { return nil }
+        let known = declarations(scope.side).tables(includingTests: scope.isTest).types[scope.family]?[last] ?? []
+        for depth in stride(from: scope.typePath.count, through: 0, by: -1) {
+            let path = Array(scope.typePath.prefix(depth)) + parts
+            if known.contains(path) {
+                return path
+            }
+        }
+        let named = known.filter { $0.count >= parts.count && Array($0.suffix(parts.count)) == parts }
+        return named.count == 1 ? named.first : nil
+    }
+
+    /// Whether the scope can name the type at the path as the one that the file at `path` declares or extends. A
+    /// Swift module's types share one namespace, and so do those of a type path that only one file declares; a
+    /// TypeScript, JavaScript or Python type that several files declare is the reader's own when its file declares
+    /// one, and otherwise one in a file whose module the reader's file imports; a Go type that several package
+    /// directories declare is the one in the reader's package. A reader outside test paths ignores test paths.
+    package func canSee(type typePath: [String], in path: String, from scope: MemberScope) -> Bool {
+        guard scope.family != .swift else { return true }
+        let units = declarations(scope.side).tables(includingTests: scope.isTest).units[scope.family]?[typePath] ?? []
+        let unit = Self.unit(of: path, family: scope.family)
+        let own = Self.unit(of: scope.path, family: scope.family)
+        guard units.count > 1, unit != own else { return true }
+        // The reader's own declaration hides the others, and Go names another package's type with its package.
+        guard scope.family != .go, !units.contains(own) else { return false }
+        let modules = reader(forPath: scope.path, side: scope.side)?.modules ?? []
+        return modules.contains { MemberImports.module($0, importedBy: scope.path, is: path, family: scope.family) }
+    }
+
+    /// The unit a family's type names belong to: a Go file's package directory, or any other file itself.
+    private static func unit(of path: String, family: MemberFamily) -> String {
+        guard family == .go else { return path }
+        return path.lastIndex(of: "/").map { String(path[..<$0]) } ?? ""
+    }
+
+    private func declarations(_ side: Side) -> Declarations {
+        side == .base ? base : target
     }
 
     private static func declare(
@@ -156,24 +248,57 @@ package struct MemberIndex: Sendable {
         for entity in entities {
             guard let language = SourceLanguage(path: entity.path) else { continue }
             let family = MemberFamily(language)
+            let isTest = isTestPath[entity.path] ?? SourcePathRole.isTest(entity.path)
+            isTestPath[entity.path] = isTest
             if let type = MemberDeclarations.ownType(of: entity) {
                 typeNames.insert(type, family: family)
             }
             if let result = MemberDeclarations.resultType(of: entity, language: language) {
                 typeNames.insert(result: result, of: entity.name, family: family)
             }
-            guard let container = MemberDeclarations.container(of: entity),
-                  !MemberDeclarations.isLocal(entity, in: entities)
-            else { continue }
+            let typePath = typePath(of: entity)
+            guard !typePath.isEmpty else { continue }
+            declared.insert(type: typePath, unit: unit(of: entity.path, family: family), family: family, isTest: isTest)
+            guard !MemberDeclarations.isLocal(entity, in: entities) else { continue }
             var names = Set(MemberDeclarations.declarations(in: entity, language: language, entities: entities).keys)
             if let method = MemberDeclarations.methodName(of: entity) {
                 names.insert(method)
             }
-            let isTest = isTestPath[entity.path] ?? SourcePathRole.isTest(entity.path)
-            isTestPath[entity.path] = isTest
             for name in names {
-                declared.insert(container, declaring: name, family: family, isTest: isTest)
+                declared.insert(member: name, of: typePath, family: family, isTest: isTest)
             }
         }
+    }
+}
+
+/// What some of one side's files declare, by family.
+private struct MemberDeclarationTables {
+    /// The full paths of the types that declare each member, by member name.
+    var members: [MemberFamily: [String: Set<[String]>]] = [:]
+    /// The full paths of the types, by last name.
+    var types: [MemberFamily: [String: Set<[String]>]] = [:]
+    /// The files (Go: package directories) that declare or extend each type or are in it, by full path.
+    var units: [MemberFamily: [[String]: Set<String>]] = [:]
+}
+
+/// Where a reader is, which decides what a type name in it can mean (`MemberIndex.resolve(type:in:)`) and which of
+/// several files' types it can name (`MemberIndex.canSee(type:in:from:)`).
+package struct MemberScope: Hashable, Sendable {
+    /// The reader's file.
+    package let path: String
+    /// The full path of the type the reader is or is in (`MemberIndex.typePath(of:)`); empty outside any type.
+    package let typePath: [String]
+    package let family: MemberFamily
+    /// The side the reader is read from.
+    package let side: MemberIndex.Side
+    /// Whether the reader is in a test path (`SourcePathRole.isTest`), so that it sees test declarations too.
+    package let isTest: Bool
+
+    package init(of entity: SourceEntity, family: MemberFamily, side: MemberIndex.Side) {
+        path = entity.path
+        typePath = MemberIndex.typePath(of: entity)
+        self.family = family
+        self.side = side
+        isTest = SourcePathRole.isTest(entity.path)
     }
 }
