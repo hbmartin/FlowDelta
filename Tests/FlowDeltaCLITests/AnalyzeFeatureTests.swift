@@ -7,10 +7,13 @@ import XCTest
 final class AnalyzeFeatureTests: XCTestCase {
     func testWithoutFeatureOptionsOutputHasNoAppendices() throws {
         let fixture = try cartFixture()
+        let report = try fixture.report(["HEAD~1"])
         let table = fixture.run(["HEAD~1"])
         XCTAssertEqual(table.status, 0, table.error)
-        XCTAssertFalse(table.output.contains("\nPaths\n"), table.output)
-        XCTAssertFalse(table.output.contains("\nCoverage\n"), table.output)
+        XCTAssertEqual(table.output, try FlowDeltaReportExporter().render(report, format: .table))
+        let markdown = fixture.run(["--format", "markdown", "HEAD~1"])
+        XCTAssertEqual(markdown.status, 0, markdown.error)
+        XCTAssertEqual(markdown.output, try FlowDeltaReportExporter().render(report, format: .markdown))
         let json = fixture.run(["--format", "json", "HEAD~1"])
         let document = try decode(FlowDeltaJSONDocument.self, from: json.output)
         XCTAssertNil(document.appendices)
