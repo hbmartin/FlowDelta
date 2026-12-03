@@ -53,6 +53,25 @@ final class ReviewRegionCollapseTests: XCTestCase {
         XCTAssertEqual(node.accessibilityCustomActions()?.map(\.name), ["Expand for loop"])
     }
 
+    /// The count sits inside the summary's card, under its label, rather than on the card's border.
+    func testASummaryDrawsItsCountInsideTheCardUnderItsLabel() throws {
+        let view = try Review.makeView()
+        view.setCollapsesUnchanged(true)
+        let summary = try Review.summaryID(in: view)
+        let node = try XCTUnwrap(view.graphView.nodeView(withStableID: summary))
+        let caption = try XCTUnwrap(node.badgeLayers.first { $0.name == "badge:summary" })
+
+        XCTAssertTrue(
+            node.rootLayer.bounds.insetBy(dx: 2, dy: 2).contains(caption.frame),
+            "\(caption.frame) is inside \(node.rootLayer.bounds)"
+        )
+        XCTAssertFalse(caption.frame.intersects(node.labelLayer.frame), "The count clears the label")
+        XCTAssertGreaterThan(caption.frame.midY, node.labelLayer.frame.midY, "The count is under the label")
+        let plain = FlowNodeMetrics.shared.size(for: "for \u{2026}")
+        XCTAssertGreaterThan(node.frame.height, plain.height, "The card is taller to hold the count")
+        XCTAssertEqual(node.frame.width, plain.width)
+    }
+
     func testTheAccessibilityActionExpandsAndSurvivesARestyle() throws {
         let view = try Review.makeView()
         view.setCollapsesUnchanged(true)

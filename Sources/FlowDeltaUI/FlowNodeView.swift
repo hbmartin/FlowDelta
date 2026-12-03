@@ -18,6 +18,10 @@ final class FlowNodeView: NSView {
     private static let glyphBadgeSize: CGFloat = 18
     private static let textBadgeHeight: CGFloat = 16
     private static let shadowOpacity: Float = 0.16
+    /// How far a summary's count sits above the card's bottom edge.
+    private static let captionBottomInset: CGFloat = 5
+    /// The height a summary card gains to hold its count under its label.
+    static let summaryCaptionRoom: CGFloat = 18
 
     let stableID: StableID
     let rootLayer = CALayer()
@@ -289,19 +293,24 @@ final class FlowNodeView: NSView {
             let offset = Self.stackOffset * CGFloat(2 - index)
             (card as? CAShapeLayer)?.path = Self.roundedPath(bounds.offsetBy(dx: offset, dy: offset), radius: radius)
         }
-        let layout = metrics.layout(label, width: bounds.width, height: bounds.height)
+        // A summary's count takes a strip along the card's bottom, and its label centers above it.
+        let hasCaption = badgeLayers.contains { $0.name == "badge:summary" }
+        let labelHeight = hasCaption
+            ? max(0, bounds.height - Self.textBadgeHeight - Self.captionBottomInset)
+            : bounds.height
+        let layout = metrics.layout(label, width: bounds.width, height: labelHeight)
         labelLayer.string = layout.text
         labelLayer.frame = CGRect(
             x: FlowNodeMetrics.horizontalPadding,
-            y: ((bounds.height - layout.height) / 2).rounded(),
+            y: ((labelHeight - layout.height) / 2).rounded(),
             width: max(0, bounds.width - 2 * FlowNodeMetrics.horizontalPadding),
             height: layout.height
         )
         placeBadges()
     }
 
-    /// Glyph badges straddle the top edge near the trailing corner; coverage badges straddle the bottom edge at the
-    /// trailing corner, and a summary caption at the leading corner.
+    /// Glyph badges straddle the top edge near the trailing corner and coverage badges the bottom edge at the
+    /// trailing corner. A summary's count sits inside the card, centered under its label.
     private func placeBadges() {
         var trailingTop = bounds.maxX - 14
         var trailingBottom = bounds.maxX - 10
@@ -312,7 +321,7 @@ final class FlowNodeView: NSView {
                 badge.position = CGPoint(x: trailingTop, y: bounds.minY)
                 trailingTop -= size.width + 4
             case "badge:summary":
-                badge.position = CGPoint(x: bounds.minX + 10 + size.width / 2, y: bounds.maxY)
+                badge.position = CGPoint(x: bounds.midX, y: bounds.maxY - Self.captionBottomInset - size.height / 2)
             default:
                 badge.position = CGPoint(x: trailingBottom - size.width / 2, y: bounds.maxY)
                 trailingBottom -= size.width + 4

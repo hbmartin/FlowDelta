@@ -11,7 +11,7 @@ final class ReviewTriageSelectionTests: XCTestCase {
             let view = FlowDeltaReviewView(frame: CGRect(x: 0, y: 0, width: 1280, height: 820))
             view.reducesMotionOverride = true
             view.setGroupsByConcern(grouped)
-            view.display(try makeShippingReport())
+            try view.display(makeShippingReport())
             view.layoutSubtreeIfNeeded()
 
             let row = view.tableView.selectedRow

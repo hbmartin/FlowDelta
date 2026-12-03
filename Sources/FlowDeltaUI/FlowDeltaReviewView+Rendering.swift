@@ -186,7 +186,7 @@ extension FlowDeltaReviewView {
         } ?? [:]
         let layout = layoutEngine.layout(
             graph: projection.graph,
-            nodeSizes: FlowNodeMetrics.shared.sizes(for: projection.graph),
+            nodeSizes: deltaNodeSizes(for: projection.graph),
             anchors: anchors
         )
         graphView.selectNode(withStableID: nil)
