@@ -212,7 +212,7 @@ final class ReviewPathOverlayTests: XCTestCase {
         view.delegate = recorder
         view.setPathReport(FlowPathDeltaReport(report: report))
         view.setCollapsesUnchanged(true)
-        let folded = Set(view.renderedGraphNodeStableIDs)
+        let folded = Set(view.currentGraphNodeStableIDs)
         XCTAssertFalse(view.overlays.regionCollapse.summaries.isEmpty, "Collapse Unchanged folds a region")
         let paths = try displayedPaths(of: view, in: report)
         var unfolded = false
@@ -235,7 +235,7 @@ final class ReviewPathOverlayTests: XCTestCase {
         XCTAssertTrue(unfolded, "A path runs through a region Collapse Unchanged folds")
 
         choosePath(at: 0, in: view)
-        XCTAssertEqual(Set(view.renderedGraphNodeStableIDs), folded, "Without a path the region folds again")
+        XCTAssertEqual(Set(view.currentGraphNodeStableIDs), folded, "Without a path the region folds again")
         XCTAssertNil(view.emphasizedGraphNodeStableIDs)
     }
 

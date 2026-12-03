@@ -427,7 +427,7 @@ public final class FlowGraphView: NSView {
         CATransaction.commit()
     }
 
-    private static func edgeLayerName(_ id: StableID) -> String {
+    static func edgeLayerName(_ id: StableID) -> String {
         "edge:\(id.rawValue)"
     }
 }
