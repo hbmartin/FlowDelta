@@ -1,6 +1,6 @@
 # M4 implementation record
 
-Date: 2026-12-02, with M14 and G1 added on 2026-12-03
+Date: 2026-12-02. M14, G1, the review fixes and the still fixes were added on 2026-12-03.
 
 M4 ships as `0.4.0`. It was built against the design in `notes/017-m4-design.md`, on the integration branch `claude/m4` (merged to `main` as PRs #23 and #24) and then on `claude/m4-next`. Milestone validation follows in `notes/019-m4-validation.md`.
 
@@ -10,7 +10,12 @@ M4 ships as `0.4.0`. It was built against the design in `notes/017-m4-design.md`
 - **Pull requests.**
   - PR #23 (waves 1a–4) and PR #24 merged `claude/m4` into `main` (`836b0e3`). CI passed there on macOS (Xcode 26.0, Swift 6.2) and on both Linux jobs.
   - PR #25, from a separate Codex session, fixed review findings on PR #23 and merged into `claude/m4` before PR #24.
-  - Wave 5 was then merged on `claude/m4-next`, at `6318736`; the size and test counts below are measured there. Wave 6 then merged M14 (`5c8c708`) and this record (`38d8199`).
+  - Wave 5 was then merged on `claude/m4-next`, at `6318736`; the size figures below are measured there. Wave 6 then merged M14 (`5c8c708`) and this record (`38d8199`).
+  - PR #27 merged `claude/m4-next` into `main` at `bef6581`. PR #28 continues from there with:
+    - G1's precision rounds;
+    - L2;
+    - M14's still fixes;
+    - the PR #27 review fixes.
 - **Size.** From `0.3.6` (`4c18584`) to `6318736` there are 265 non-merge commits. They change 579 files, adding 83,112 lines and removing 2,762. `Sources/` gains 33,586 lines and loses 2,486 across 244 files. `Tests/` gains 41,380 lines across 265 files.
 - **Toolchain.** This Mac builds with Swift 6.4.2; CI builds with Swift 6.2. Swift 6.2 rejected a local `width` declared after a closure that calls the method `width(of:)` in the same scope ("circular reference", `d4a4db7`). Every later brief required code that compiles on 6.2.
 
@@ -487,11 +492,17 @@ M14 ran in wave 6 alongside this record. It merged into `claude/m4-next` at `5c8
 
 ## Validation fixes
 
-### G1: member references (`7675a81`, `a7bbee8`; merged `67ac828`)
+Validation added two units to the thirty in `notes/017`:
+- G1, for the defects that `notes/019` found;
+- L2, for the routing that the diagnostic stills showed.
+
+M14 fixed what the stills showed in the review UI.
+
+### G1: member references (`7675a81`, `a7bbee8`; precision rounds `6e1aa6f`, `fca3900`, `ef3f4e0`; merged `67ac828`, `903adb6`, `5b1cb92`)
 
 G1 fixes the two defects that validation found in `c7a44c1` (`notes/019`). `lowerSwitch` started using `branch.flowCaseSourceHeader`, a computed property that the `SyntaxNode` extension adds. A member access is neither a call nor a bare name reference, so neither the concern grouper nor the stack planner linked the two changes.
 
-- **`MemberReferences` (Core, `7675a81`).** It finds, across a revision's changed entities, a new use of `.name` and the change that adds or changes that member.
+- **`MemberReferences` (Core).** It links a change that starts or stops using a member to the change that adds, changes or removes it.
   - **Members.** A method entity, or a declaration in a type's own body that is not an entity of its own:
     - a Swift stored or computed property, protocol property or enum case;
     - a TypeScript or JavaScript field;
@@ -499,44 +510,152 @@ G1 fixes the two defects that validation found in `c7a44c1` (`notes/019`). `lowe
     - a Go struct field or interface method.
 
     A Python `self.name = …` or script `this.name = …` assignment in a method also declares one. Local functions are not members.
-  - **Uses.** A use counts only when it is new: the new body reads `.name` more often than the base body did.
-  - **Precision.** A use links to a definer only when one of these holds:
-    - the receiver names the definer's type (`self`, `this`, `Self` or `cls` inside it, the type's name, or that name with a lowercase first letter);
-    - the definer is the only one for that name, and the name is not one of about 50 common names such as `count`.
-
-    A Swift implicit member such as `.python` links only to a case or property, not to a method.
-  - **Language.** Links stay within one language. TypeScript and JavaScript count as one.
-- **Stack planner (`7675a81`).** Each link becomes a required dependency with the new reason `FlowStackDependencyReason.member`, so the definition's slice lands first. The text plan says "<user> uses a member that <definer> adds or changes".
+  - **The precision rules, as merged at `5b1cb92`:**
+    1. A change links to another when its body starts or stops reading `.name`, and the other adds, changes or removes that member.
+       - "Changes" means its signature or type changed. A change to the body or value alone is body-only.
+       - In Python, TypeScript and JavaScript, plain assignments are writes. In Swift and Go they count as reads, because the member must be declared.
+    2. A typed receiver links only to its own type, body-only changes included. These are typed receivers:
+       - `self`, `this`, `Self` and `cls`, and a Go receiver;
+       - a type name or a Swift typealias;
+       - a constructor call;
+       - a call declared to return the type;
+       - a variable named after the type (`cart` for `Cart`).
+    3. Any other variable links only when the member is new, or gone, by name everywhere in the analyzed files. That means one declaring type, on both sides, counting unchanged entities, and a name that is not on the case-insensitive list of common names. So this rule never links a body-only change.
+       - A Swift implicit member links to the reader's own type or the type it names. Otherwise it uses this rule, and only for a type both sides declare.
+    4. These receivers name no type: subscript and other call results, imports, `super`, keywords, and well-known globals (`console`, `Math`, `os`, `fmt`…). Links stay within one language; TypeScript and JavaScript count as one.
+    5. In stack plans, every link except a body-only one is a required `member` edge.
+       - The definer lands first, or the reader first when the member is removed.
+       - Body-only links group but order nothing (`MemberReference.isBodyOnly`).
+       - Cycles collapse into one slice, as for calls.
+- **Stack planner.** `FlowStackDependencyReason.member` is a new, required reason. The text plan words it "<dependent> and <prerequisite> share a member that one adds, changes or removes and the other uses" (`fca3900`). The first round's wording, "<user> uses a member that <definer> adds or changes", covered only one direction.
 - **Concern grouping (`a7bbee8`).** A new step 3 joins two behavioral changes that `MemberReferences` links, with a `reference` link from the user to the definer. Leftover singletons are now step 4.
-- **Results:**
+- **Review history.**
+  - **First round** (`7675a81`, `a7bbee8`, merged `67ac828`). It fixed `c7a44c1` but over-linked:
+    - its fallback linked any receiver to the only changed definer of a name;
+    - it counted writes as uses;
+    - its list of common names was small and case-sensitive;
+    - a body-only change got a required edge;
+    - a removed member got no edge.
+  - **Independent review** (`ae3f76a`). It found the over-linking on this repository's history.
+  - **Second round** (`6e1aa6f`, `fca3900`, merged `903adb6`). It brought in:
+    - typed receivers;
+    - names that must be new everywhere;
+    - writes, the larger case-insensitive list and the receivers that name no type;
+    - signature-only definers;
+    - the reader-first edge for removed members;
+    - both directions in the plan's wording.
+  - **Third round** (`ef3f4e0`, merged `5b1cb92`).
+    - Body-only changes group through typed receivers, including constructor calls and calls declared to return the type, but order nothing.
+    - Swift and Go assignments count as reads again.
+- **Results**, from G1's final re-verify:
 
-  | Check | Before | After |
+  | Check | Before G1 | After |
   |---|---|---|
-  | `c7a44c1` concerns | 2 (tangled) | 1 |
   | `c7a44c1` `--fail-on tangled` | exits 2 | exits 0 |
   | `c7a44c1` SARIF | `FD1001`, `FD1003` | `FD1001` only |
-  | `c7a44c1` stack plan | use landed before its definition | one slice; G1 checked that every branch passes `swift build` in a clone |
-  | `3af3d1d` concerns | 11 | 9 |
-  | `flowdelta-tangles` meanARI (A9) | 0.4377 | 0.5239 |
+  | `c7a44c1` stack plan | use landed before its definition | one slice; every branch passes `swift build` in a clone |
+  | `flowdelta-tangles` (A9) `concerns.meanARI` | 0.4377 | 0.5219 |
+  | `flowdelta-tangles` (A9) `concerns.tangledShare` | 0.9167 | 0.9167 |
 
-  One tangle's score dropped, because of an earlier link across commits. The UI fixture still groups as 4 concerns, which is correct.
-- **Tests.** G1 adds 9 test methods, and changes no existing assertion:
-  - Analysis 7, in `MemberReferenceTests`:
-    - a member added in one entity and used in another, in Swift, TypeScript, JavaScript, Python (class attribute and `self.` assignment) and Go;
-    - unchanged and common names;
-    - an ambiguous name that links only through its type;
-    - an existing use;
-    - Swift implicit members;
-    - the stack plan's required edge;
-    - determinism.
-  - Core 1: the `member` reason is required and round-trips as JSON.
-  - Export 1: the text plan's member line.
+  The first round's tangledShare of 0.8333 came from its false links.
+
+  | Commit | Concerns after G1 |
+  |---|---|
+  | `c7a44c1` | 1 (was 2, tangled) |
+  | `d545f84` | 1 |
+  | `30d3132` | 1 |
+  | `8f81427` | 1 |
+  | `148986d` | 3 |
+  | `c01fd26` | 3 (2 behavioral) |
+  | `7675a81` | 4 |
+  | `99b2584` | 3 |
+  | `3af3d1d` | 9 (was 11) |
+
+  The UI fixture still groups as 4 concerns, which is correct.
+- **Known gap.** `99b2584`'s stack plan, with its non-source files stripped, still has a `.call` name collision. It comes from the call graph, not from member links.
+- **Tests.** G1 adds 21 test methods and replaces one, a net 20:
+  - **Analysis:** 19 added and 1 replaced (net 18), in `MemberReferenceTests`:
+    - 7 from the first round;
+    - 10 from the second: receivers, writes, common names, receivers that name no type, signature-only definers and the removed-member edge;
+    - 2 from the third, replacing 1: body-only groups and typed call results.
+  - **Core 1:** the `member` reason is required and round-trips as JSON.
+  - **Export 1:** the text plan's member line.
+
+### M14: still fixes (`b49ee20`, `ea7a98b`–`f43453a`; merged `d675b08`, `b9cb3bb`)
+
+Diagnostic stills of the review found these, and M14 fixed them:
+- **Dimming.** Dimmed nodes are opaque and blended toward the canvas. Before, they were 0.2 opacity, so edges showed through their labels. Labels and badge text keep 3:1 contrast or better (`ea7a98b`).
+- **Paths pop-up.**
+  - It keeps a fixed 160 pt width and middle-truncates, with the whole route in its tooltip and accessibility value. AppKit tail-cuts a pop-up's title, so its cell draws the title itself (`cb744c7`).
+  - The panes no longer shift when Coverage or Paths change their titles (`acc88d2`, `2b94ad3`).
+  - Path titles are plain text in the UI; the CLI and reports keep code spans.
+- **Removed functions.** A removed function opens in the base source, titled "Base source", in Delta and Before/After (`3e481f2`).
+- **Error Exit.** An Error Exit that no edge reaches is hidden. Delta, the base graph and the target graph now share this one rule (`3e481f2`).
+- **Header.** The function title truncates, with its whole text in its tooltip, before the legend drops its words (`e3a2d21`).
+- **Collapsed summary.** It shows its node count inside the card, under its label, rather than on its bottom border (`fa6ce5c`).
+- **Opening position.** The graph opens on its leading edge when the entry and first change, or the selection, fit there. It decides at the pane's settled size; otherwise it centers the entry (`b49ee20`).
+- **Triage selection.** A test now pins that the first display selects the shown function's triage row. That row was already selected on screen (`f4252ed`).
+
+The reference snapshot was re-recorded for these deliberately (`f43453a`). M14's still fixes add 19 UI test methods and replace one, a net 18.
+
+### L2: route tracks (`1f7c619`, `f7483af`; merged `d88757d`)
+
+The stills showed that in `shippingTotal`'s target graph, `return 0 -> Exit` read as flowing into `if priority`, and that the nested back-edge lanes were inverted.
+- **Long edges.** They are straightened into as few columns as their layers allow.
+- **Tracks.** Each gap's horizontal runs get their own tracks, at least 8 pt apart.
+  - Edges leaving one node share a run, as do edges entering one node or one corridor.
+  - Where contacts form a cycle, a dogleg splits a run.
+- **Lane ties.** Nested lanes that span as many ranks are ordered by source x, then target x, so they do not cross.
+- **Invariants.** Every layout fixture checks these, and so do 60 random layouts. The random rounds of the geometry, cycle and determinism tests check them too:
+  - no segment passes through a node that is not its endpoint;
+  - unrelated edges never overlap collinearly;
+  - no bend sits on an unrelated route;
+  - no coordinate is negative.
+- **Performance.** The p95 layout time for random 30-node graphs is about 7 ms, against a 16.67 ms budget.
+- **Tests.** L2 adds 4 layout test methods.
+
+## PR #27 review fixes
+
+The bots that reviewed PR #27 (CodeRabbit and Codex) left 19 comments. The integrator routed each to the unit that owned the code.
+
+- **A7** (`ea392fb`, merged `a3f3bb2`; 3 analysis tests).
+  - A Go composite-literal key counts as a read. In a map literal it reads a variable, so `t := x; return map[int]int{t: t}` no longer inlines `t`.
+  - A value that reads a name is not moved into a `typeof` operand, where it would hide the read's ReferenceError.
+  - A computed property key converts its operand, so it acts in order.
+  - Qualified `Swift.assert`, `Swift.precondition` and `XCTest.XCTAssert…` are autoclosure calls, like their bare names.
+  - `structuralDigest` and `SyntaxDigestIndex` share one digest formula, `SyntaxNode.combinedDigest(childDigests:)`.
+- **M13** (`41bc334`, `be06d3e`, `fe7ab57`, merged `7a8f6e0`; 2 CLI and 2 Core tests).
+  - `paths --function` picks the function from the report as analyzed, then applies noise.
+  - A repeated `stack --move` into a numbered slice resolves to that slice's first concern that is still live.
+  - `FlowConflictPreview` keeps its old public initializer as an overload.
+  - Analysis errors are deduplicated by path, range and message, rather than by diagnostic ID.
+- **B8** (`10287d7`, `88c1539`, `39ec948`, `9ba06a1`, `96c7268`, merged `0879ae9`).
+  - **Summary edges.** A modified summary edge keeps both sides: `oldSource`, `oldTarget` and `oldLabel`, or `oldSymbol`, `oldDefinition` and `oldUse` for data edges, with stubs for the base ends. Read-back pairs the base edge correctly, so `--fail-on behavioral` agrees with the full report.
+  - **Noise policy.** A summary records its top-level `noisePolicy`. Read-back refuses one written under a filter, or one that records no policy (`ReportLoaderError.filteredSummary`).
+  - All of these fields are optional, so the schema stays at version 1.
+  - **Action.** `action/validate.sh` runs first and records `exit-code=64` for an invalid input. The last step always sets `exit-code`:
+    - 64 for invalid input;
+    - 1 for an install failure;
+    - the analyze step's status when that step failed;
+    - otherwise flowdelta's status. A 0 becomes 1 when the step summary, comment or SARIF upload fails.
+
+    `action-test.yml` runs invalid inputs end to end.
+  - **`perf_gate.py`.**
+    - Ratcheted limits stay at 1 ms or more.
+    - Medians must name exactly the budget's ranges.
+    - `runs` must be at least 1 and `warmup` at least 0, as whole numbers.
+
+    The fixes add 3 Python unit tests.
+  - **Tests.** 2 CLI tests and 1 Export test, one of them a real switch whose case edges are modified, read back from a summary.
+- **Explain popover.** The bots also flagged it for stale coverage and paths. M14 had already fixed that (`803099a`).
 
 ## Integration fixes
 
 - **`1272bda`.** It lowers only `MatchedFlowDeltaBuilder.swift`'s coverage floor, to 97.20%, with the maintainer's approval. A7 and A8 moved covered code out of the file. The three uncovered regions, interpolations in a debug log, now count for more of a smaller file.
 - **PR #25 (Codex).** Besides the fixes listed by unit, it reports incomplete analyses and keeps Git and export detail (`f3ad387`), and completes keyboard navigation of the graph bar (`308d821`).
 - **`6318736`.** It covers a decoded graph that repeats a node ID.
+- **`4029fdd`.** It bounds the 5,000-node path search test at 2 s, so a loaded debug run cannot trip it.
+- **`4d5d99e`.** In the smoke run, a branch without the stack property is a non-match: `git grep` exiting 1 no longer aborts the run.
 
 ## Compatibility notes for 0.4.0
 
@@ -546,11 +665,11 @@ G1 fixes the two defects that validation found in `c7a44c1` (`notes/019`). `lowe
   - JSON may carry an `appendices` object.
 - **Summary JSON.** `--json-detail summary` writes `"detail": "summary"` beside `schemaVersion`.
   - It keeps, per file, the entity changes.
-  - Per changed function, it keeps the counts, classifications and noise level. It also keeps each node that is not retained, with its id, kind, label, state, ranges, noise and causality, and the control and data edges that are not retained.
+  - Per changed function, it keeps the counts, classifications and noise level. It also keeps each node that is not retained, with its id, kind, label, state, ranges, noise and causality, and the control and data edges that are not retained. A modified edge also keeps its base side: `oldSource`, `oldTarget` and `oldLabel`, or `oldSymbol`, `oldDefinition` and `oldUse`.
   - Under `endpoints`, a stub of each retained node those edges join.
-  - The concerns, diagnostics, walkthrough and appendices.
+  - The concerns, diagnostics, walkthrough and appendices, and the top-level `noisePolicy` it was written under.
 
-  Decode it as `FlowDeltaJSONSummary`. Decoding it as `FlowDeltaJSONDocument` throws `FlowDeltaJSONDetailError.summary`.
+  The base-side fields and `noisePolicy` are optional, so the schema is still version 1. `analyze --report` reads back only a summary written under `show-all`. Decode it as `FlowDeltaJSONSummary`. Decoding it as `FlowDeltaJSONDocument` throws `FlowDeltaJSONDetailError.summary`.
 - **`MatchTier.signature`.** A new case. Exhaustive `switch` statements need it, and a 0.3 binary cannot decode a report that uses it.
 - **Review enums.** `FlowReviewPreferenceChange` gains `collapseUnchanged(Bool)` and `showCoverage(Bool)`, and `FlowNodeCommand` gains `expandRegion`, `collapseRegion` and `explain`, at their ends. Hosts that switch over them exhaustively must add the cases. `FlowNodeMenuContext` gains `canExplain`, default `false`.
 - **`FlowExplainer.explain(node:in:of:)`** (new in 0.4). Explains one node of a function delta the caller holds; pass the function and file unfiltered.
@@ -579,7 +698,14 @@ G1 fixes the two defects that validation found in `c7a44c1` (`notes/019`). `lowe
   - Git 46;
   - Layout 31.
 
-  M14 adds 34 test methods (UI 25, Core 6, Export 3), its review fixes 6 more in UI, and G1 9 more (Analysis 7, Core 1, Export 1). So the source has 1,444 at `67ac828`: Analysis 460, Core 364, Export 205 and UI 202. That is a source count; this record did not run the suite there.
+  After `6318736`, these units added test methods (net counts):
+  - M14: 34 (UI 25, Core 6, Export 3), and 6 more in UI from its review fixes;
+  - G1: 20 (Analysis 18, Core 1, Export 1);
+  - M14's still fixes: 18 in UI;
+  - L2: 4 in Layout;
+  - the PR #27 review fixes: 10 (Analysis 3, CLI 4, Core 2, Export 1), plus 3 Python tests of `perf_gate.py`.
+
+  So the source has 1,487 at `5b1cb92`: Analysis 474, Core 366, UI 220, Export 206, CLI 140, Git 46 and Layout 35. That is a source count; this record did not run the suite there.
 - **Unit tests.** Each unit started from failing tests named in its brief.
 - **Minimality and determinism.** The minimality suite pins the c7a44c1 and 3af3d1d acceptance cases.
 - **Goldens.** The default table, Mermaid and Markdown goldens are unchanged since 0.3. New goldens pin full JSON, summary JSON and SARIF.
