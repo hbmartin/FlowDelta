@@ -64,7 +64,7 @@ struct RewriteGrammar {
         case .go:
             variableKinds = ["identifier"]
             nameKinds = ["type_identifier", "qualified_type", "label_name", "field_identifier", "type_arguments"]
-            // A composite literal's key is a field name or a map key variable, so it stays a variable.
+            // A composite literal's bare key is a field name, or a map key variable; see `isLiteralKey`.
             nameFields = []
             assignmentKinds = ["assignment_statement"]
             scopeKinds = [
@@ -82,14 +82,26 @@ struct RewriteGrammar {
         }
     }
 
-    /// The identifier `text` as a key that compares by Unicode scalars, as compilers compare identifiers: trimmed,
-    /// with each non-ASCII scalar spelled `\u{hex}`. Swift's `String` equality is canonical equivalence, under which
-    /// `é` and `e` followed by U+0301 are one name, though most languages read them as two.
-    static func nameKey(_ text: String) -> String {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.utf8.allSatisfy({ $0 < 0x80 }) else { return trimmed }
+    /// The identifier `text` as a key that compares as the language compares identifiers.
+    func nameKey(_ text: String) -> String {
+        Self.nameKey(text, language: language)
+    }
+
+    /// The identifier `text` as a key that compares as `language` compares identifiers: trimmed, without Swift's
+    /// backticks, in NFKC for Python (which reads identifiers so, making `ﬁle` and `file` one name), and then by
+    /// Unicode scalars, with each non-ASCII scalar spelled `\u{hex}`. Swift's `String` equality is canonical
+    /// equivalence, under which `é` and `e` followed by U+0301 are one name, though most languages read them as two.
+    static func nameKey(_ text: String, language: SourceLanguage?) -> String {
+        var name = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if language == .swift, name.count > 2, name.hasPrefix("`"), name.hasSuffix("`") {
+            name = String(name.dropFirst().dropLast())
+        }
+        guard !name.utf8.allSatisfy({ $0 < 0x80 }) else { return name }
+        if language == .python {
+            name = name.precomposedStringWithCompatibilityMapping
+        }
         var result = ""
-        for scalar in trimmed.unicodeScalars {
+        for scalar in name.unicodeScalars {
             if scalar.isASCII {
                 result.unicodeScalars.append(scalar)
             } else {
@@ -236,10 +248,24 @@ struct RewriteGrammar {
 
     /// Whether `child` of `parent` names something other than a variable: a member after a dot, a label, a type.
     func isNameContext(_ child: SyntaxNode, in parent: SyntaxNode, after previous: SyntaxNode?) -> Bool {
-        if nameKinds.contains(child.kind) || child.kind.hasSuffix("_type") || isLabel(child, in: parent) {
+        if nameKinds.contains(child.kind) || child.kind.hasSuffix("_type") || isLabel(child, in: parent)
+            || isLiteralKey(child, in: parent)
+        {
             return true
         }
         return isMember(after: previous)
+    }
+
+    /// Whether `child` is a Go composite literal's bare identifier key. In a struct literal it names a field, so it
+    /// compares as written; in a map literal it reads a variable, which comparing as written only rules out more.
+    /// It stays a mentioned name, so no local is renamed to it.
+    func isLiteralKey(_ child: SyntaxNode, in parent: SyntaxNode) -> Bool {
+        guard language == .go, parent.kind == "keyed_element" else { return false }
+        let named = significantChildren(of: parent).filter(\.isNamed)
+        guard child.fieldName == "key" || (named.count > 1 && named[0].id == child.id) else { return false }
+        let inner = significantChildren(of: child)
+        let key = child.kind == "literal_element" && inner.count == 1 ? inner[0] : child
+        return key.children.isEmpty && variableKinds.contains(key.kind)
     }
 
     /// Whether `child` of `parent` is an argument, keyword or tuple label, which no binding can shadow.
