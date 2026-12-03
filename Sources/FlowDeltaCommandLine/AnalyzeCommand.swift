@@ -81,7 +81,7 @@ struct AnalyzeCommand: ContextualCommand {
         let outputs = try timings.measure("render") {
             try output.render(
                 report,
-                appendices: features.appendices(for: report),
+                appendices: features.appendices(for: report, noise: output.noise, context: context),
                 terminal: Terminal(context: context),
                 paths: paths
             )
