@@ -304,34 +304,109 @@ Every other README claim matched `--help` and behavior:
 - **PR #28, at `a3f3bb2`.** This head has the A7 review fixes, but not B8's, G1's precision rounds, L2 or M14's still fixes. When I checked on 2026-12-03 at 10:14 PST, `gh` reported PR #28 as merged into `main` (`12b2b25`). In its `Verify` run ([run 47165225554](https://github.com/hbmartin/FlowDelta/actions/runs/47165225554)), every job had passed except the macOS `test`, which was still running.
 - **Still to run.** No CI has run on `5b1cb92`. The `release.yml` dry run is still open.
 
-## Open before tagging
+## Final gate
 
-> **TODO (integrator): final integration gate.** After M14 merges, re-run the full gate on the final candidate:
-> - debug and release suites;
-> - the extension (from a directory named `FlowDelta`);
-> - format and lint;
-> - `check_coverage.py` on a fresh result bundle;
-> - the UI bundle with Reduce Motion on and off;
-> - the acceptance cases;
-> - `check_determinism.sh`;
-> - `perf_gate.py --report-only`;
-> - this smoke matrix.
->
-> Record the commit and the counts here.
+### Final integration gate
+
+The code was at `fb595d7`: `30dd57f`, which has every unit and review round, plus one coverage test. The same day, this Mac's load average was 20–40.
+
+| Check | Result |
+|---|---|
+| Format (pinned SwiftFormat) | 0 files to format |
+| Lint (SwiftLint `--strict`) | 0 violations |
+| `swift test` (Reduce Motion on, this Mac) | 1,490 passed, 0 failed |
+| UI bundle with Reduce Motion forced off | 220 of 220 |
+| Extension, from a directory named `FlowDelta` | 5 tests pass; release build passes |
+| `swift build -c release` | passes |
+| xcodebuild coverage and `check_coverage.py` | 96.46% across 248 files; every floor met (see the ratchet below) |
+| `check_determinism.sh --runs 4` | identical: `3af3d1d` `9819e6e2…ba506a6`, `c7a44c1` `d83cf834…2fb2606a` |
+| Smoke matrix (fresh scratch repositories) | 123 of 123 |
+
+**Acceptance cases:**
+- `c7a44c1`: `lowerSwitch` has 0 added, 1 removed, 2 modified and 1 affected.
+- `3af3d1d`: these are MODIFIED with tier `signature`:
+  - `collectSyntax` (77%);
+  - `steps(for:disambiguate:policy:)` (90%);
+  - `choose(_:takeFocus:)` (81%).
+
+  The two `steps` overloads whose signatures did not change match by `exactName`.
+
+**`perf_gate.py --report-only`.** This Mac is not the budget machine; budgets are for `macos-15`. Every median is within budget:
+
+| Range | `parseAndTriagePerFileMs` | `firstDeltaAfterTriageMs` | `firstFunctionDeltaMs` |
+|---|---|---|---|
+| `3af3d1d` | 18.4 / 200 | 9.8 / 250 | 264.2 / 1000 |
+| `c5bb248..ba43e54` | 12.2 / 200 | 16.9 / 250 | 577.3 / 2000 |
+
+The gate found one coverage regression. `MatchedFlowDeltaBuilder+Causality.swift` measured 98.79% against its 99.07% floor: the reordered-switch-clause path was reached only through an interdiff test. `SwitchCaseReorderTests` now covers it directly, and it fails with that path removed.
+
+### Diagnostic stills
+
+These were rendered after M14's still fixes and L2's routing (`30dd57f`). The first is the re-recorded reference snapshot; the others come from a temporary render test that was deleted afterwards.
+
+| File | Size | Shows |
+|---|---|---|
+| `notes/artifacts/m4-reference-review.png` | 2560×1640 | the 1280×820 reference |
+| `notes/artifacts/m4-review-collapsed.png` | 3200×2000 | Collapse Unchanged on `checkout(_:audit:)` |
+| `notes/artifacts/m4-review-coverage-path.png` | 3200×2000 | Coverage on, with a path highlighted |
+| `notes/artifacts/m4-before-after-target.png` | — | the full Before/After target graph |
+
+Each was inspected at full resolution:
+- **Clipping.** The graph opens on its leading edge, so both loop lanes and every left-hand node are visible. Nothing extends outside the document. Wider graphs continue past the pane's right edge, where you can scroll or use Fit. In the reference still, the data-dependency lanes start there.
+- **Centred labels.** Every node label is centred, including two-line "via control" labels.
+- **Nested back-edge lanes.** The two lanes nest without crossing each other's drops:
+  - In Delta they run left.
+  - In the Before/After target they run right, which avoids the early return's column. The target graph has 0 lane crossings.
+  - In the Delta reference, each lane crosses the shared `if priority` drop once.
+- **State cues.** Each state has a cue besides colour:
+  - added: a `+` badge;
+  - modified: a two-tone fill;
+  - affected: a double ring;
+  - removed: a dashed outline and `−`, plus dashed edges;
+  - untested (with Coverage on): yellow pills.
+
+  Dimmed nodes are opaque, and no edge shows through a dimmed label.
+- **A collapsed summary.** The card reads "for …", with "5 nodes" inside it. Its accessibility label is "Collapsed: for loop, 5 unchanged nodes". Data dependencies run on their own dotted lanes, never along a control edge.
+- **The gutter.** It shows `+`, `~` and `○` marks with change bars, and `!` beside untested lines when Coverage is on.
+
+Earlier stills found these defects, all fixed before this set:
+- **Left-edge clipping:** the initial scroll was set at an intermediate pane width.
+- **Edges showing through dimmed nodes.**
+- **Panes moving:** the panes shifted when Coverage or Paths was turned on.
+- **Backticks** in the Paths pop-up.
+- **Wrong source for removed functions:** they showed the target source.
+- **An isolated Error Exit.**
+- **A route that read as a false join:** `return 0 → Exit` in the target graph.
+- **Crossing loop lanes.**
+- **A data edge hidden under a control edge.**
+
+Known limit: swift-snapshot-testing 1.19.4 throws `-[NSConcreteValue CGRectValue]` instead of reporting a diff on any image mismatch under macOS 27. The library fixed this in 1.19.6. CI (macOS 15) and the comparison itself are unaffected.
+
+### Coverage floor ratchet
+
+`check_coverage.py --record-improvements` ran on the final result bundle (96.46%). Each recorded floor was then set 0.10 points below the measured value, and never below the old floor.
+
+The margin is there because this Mac runs with Reduce Motion on while CI runs with it off. Two local runs on nearly the same tree also differed by 0.02 points. Every floor rose:
+
+| Floor | Before | After | Measured |
+|---|---|---|---|
+| overall | 95.82 | 96.36 | 96.46 |
+| `FlowDeltaAnalyzer.swift` | 98.84 | 99.90 | 100.00 |
+| `MatchedFlowDeltaBuilder+Causality.swift` | 99.07 | 99.50 | 99.60 |
+| `MatchedFlowDeltaBuilder+Pairing.swift` | 98.56 | 98.98 | 99.08 |
+| `MatchedFlowDeltaBuilder.swift` | 97.20 | 97.31 | 97.41 |
+| `GitCLIRevisionProvider.swift` | 98.54 | 98.80 | 98.90 |
+| `FlowDeltaReviewView.swift` | 98.53 | 98.67 | 98.77 |
+
+Two floors were left unchanged on purpose:
+- **Linux** (`coverage-baseline-linux.json`, 90.0): it can be raised only from a CI Linux run.
+- **Performance budgets:** they are raised only from `macos-15` medians.
+
+## Open before tagging
 
 > **TODO (integrator): `release.yml` dry run.** Run it by hand (`workflow_dispatch`) on the final candidate, and record the run URL and result. It builds the static musl binaries, smoke-tests them in Alpine and enforces the performance budgets on `macos-15`. CI has passed for everything else (see [CI](#ci)).
 
-> **TODO (M14 / integrator): diagnostic still.** Re-record the reference snapshot deliberately after M14. Save a current still as `notes/artifacts/m4-reference-review.png`, and inspect it at full resolution for:
-> - no clipping;
-> - centred labels;
-> - nested back-edge lanes;
-> - each state's non-colour cue;
-> - a collapsed summary;
-> - the gutter.
-
 > **TODO (integrator): clean exact-pin consumer gate.** Run a clean executable package that resolves FlowDelta at exact version `0.4.0`, as in `notes/014`. It should link Core, Analysis, Git, Export, Layout and UI, then build and run. This needs the tag, so it runs after the user's go-ahead.
-
-> **TODO (integrator): coverage floor ratchet.** The macOS floor is 95.82% against 96.46% measured. Run `check_coverage.py --record-improvements` on the final result bundle. The Linux floor (`coverage-baseline-linux.json`, 90.0) can be raised only from a CI Linux run. Raise the performance budgets only from `macos-15` medians (`perf_gate.py --medians` from the `perf-medians` artifact), never from this Mac.
 
 ## Accepted risks and deferrals
 
