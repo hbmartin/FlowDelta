@@ -299,7 +299,7 @@ Every other README claim matched `--help` and behavior:
     - `determinism` on macOS and both Linux runners, and `determinism (across platforms)`, which compares their digests;
     - `performance`, report only.
   - **`Action test`** ([run 47136254921](https://github.com/hbmartin/FlowDelta/actions/runs/47136254921)): the Action, built from source, on a pull request.
-- **At `ef4ff66`.** The integrator reports the same jobs all green; I found no run for that commit with `gh`.
+- **At `ef4ff66`.** No CI ran. PR #27 merged at `bef6581` before `ef4ff66` was pushed, so the push started no `pull_request` run. An earlier integrator note called this commit green; that note was wrong, because the checks it read were `bef6581`'s.
 - **Merges.** PR #27 merged at `bef6581` (`main` `336028f`). PR #28 continues from there.
 - **PR #28, at `a3f3bb2`.** This head has the A7 review fixes, but not B8's, G1's precision rounds, L2 or M14's still fixes. When I checked on 2026-12-03 at 10:14 PST, `gh` reported PR #28 as merged into `main` (`12b2b25`). In its `Verify` run ([run 47165225554](https://github.com/hbmartin/FlowDelta/actions/runs/47165225554)), every job had passed except the macOS `test`, which was still running.
 - **Still to run.** No CI has run on `5b1cb92`. The `release.yml` dry run is still open.
