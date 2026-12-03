@@ -1,8 +1,8 @@
 /// Languages whose members can refer to each other's: TypeScript and JavaScript share one family.
-enum MemberFamily: Hashable, Sendable {
+package enum MemberFamily: Hashable, Sendable {
     case swift, script, python, go
 
-    init(_ language: SourceLanguage) {
+    package init(_ language: SourceLanguage) {
         switch language {
         case .swift: self = .swift
         case .typescript, .javascript: self = .script
@@ -13,7 +13,7 @@ enum MemberFamily: Hashable, Sendable {
 }
 
 /// What a member read's receiver says about the type it reads.
-enum MemberReceiver: Hashable {
+package enum MemberReceiver: Hashable, Sendable {
     /// `self`, `this`, `Self`, `cls` or a Go method's receiver, as the reader's type; a known or capitalized type name
     /// or a Swift alias of one; or a constructor call or a call whose result type the analyzed files declare.
     case type(String)
@@ -29,9 +29,11 @@ enum MemberReceiver: Hashable {
 /// The type names that the analyzed files declare on either side, by family, the Swift type aliases they declare,
 /// such as `typealias Review = GraphAccessibilityReview`, and the result types their callables declare. A name that
 /// aliases two types is no alias.
-struct MemberTypeNames {
-    private(set) var declared: [MemberFamily: Set<String>] = [:]
-    private(set) var aliases: [String: String] = [:]
+package struct MemberTypeNames: Sendable {
+    /// The names of the types, by family.
+    package private(set) var declared: [MemberFamily: Set<String>] = [:]
+    /// Each Swift alias's target's last name component, by the alias's name.
+    package private(set) var aliases: [String: String] = [:]
     /// The result types each callable name declares, by family.
     private var results: [MemberFamily: [String: Set<String>]] = [:]
 
@@ -61,7 +63,7 @@ struct MemberTypeNames {
     }
 
     /// The type that every callable of the name declares as its result, or nil when they declare none or several.
-    func result(of callable: String, family: MemberFamily) -> String? {
+    package func result(of callable: String, family: MemberFamily) -> String? {
         guard let types = results[family]?[callable], types.count == 1 else { return nil }
         return types.first
     }
@@ -103,78 +105,32 @@ struct MemberUse {
     let isGone: Bool
 }
 
-/// A revision's member declarations on both sides of its analyzed files, unchanged entities included, and its
-/// changed entities' member definitions and uses.
+/// A revision's changed entities' member definitions and uses, and the member index of its analyzed files.
 struct MemberRevision {
     /// Definitions by member name, in path and source order.
     private(set) var definitions: [String: [MemberDefinition]] = [:]
     /// Uses in path and source order, then member order.
     private(set) var uses: [MemberUse] = []
-    /// The types that declare each member, by family, in the base and the target.
-    private var base: [MemberFamily: [String: Set<String>]] = [:]
-    private var target: [MemberFamily: [String: Set<String>]] = [:]
+    let index: MemberIndex
 
     init(files: [FileFlowDelta]) {
-        var typeNames = MemberTypeNames(files: files)
-        for file in files {
-            Self.index(file.entityChanges.compactMap(\.old), into: &base, typeNames: &typeNames)
-            Self.index(file.entityChanges.compactMap(\.new), into: &target, typeNames: &typeNames)
-        }
-        for file in files {
+        index = MemberIndex(files: files)
+        for (position, file) in files.enumerated() {
             let olds = file.entityChanges.compactMap(\.old)
             let news = file.entityChanges.compactMap(\.new)
-            let readers = (
-                base: MemberReader(entities: olds, snapshot: file.comparison.old, typeNames: typeNames),
-                target: MemberReader(entities: news, snapshot: file.comparison.new, typeNames: typeNames)
-            )
+            let base = index.reader(ofFileAt: position, side: .base)
+            let target = index.reader(ofFileAt: position, side: .target)
             for change in file.entityChanges where change.kind != .unchanged {
                 guard let id = change.entityID else { continue }
                 for definition in Self.definitions(of: change, id: id, base: olds, target: news) {
                     definitions[definition.member, default: []].append(definition)
                 }
-                uses += Self.uses(of: change, id: id, base: readers.base, target: readers.target)
+                uses += Self.uses(of: change, id: id, base: base, target: target)
             }
         }
     }
 
-    /// The only type that declares the member on either side, when only the side a use reads declares it: a member
-    /// new by name for a read that starts, or gone by name for one that stops.
-    func soleContainer(of member: String, family: MemberFamily, isGone: Bool) -> String? {
-        let before = base[family]?[member] ?? []
-        let after = target[family]?[member] ?? []
-        let (present, absent) = isGone ? (before, after) : (after, before)
-        guard absent.isEmpty, present.count == 1 else { return nil }
-        return present.first
-    }
-
-    // MARK: Declarations
-
-    private static func index(
-        _ entities: [SourceEntity],
-        into declared: inout [MemberFamily: [String: Set<String>]],
-        typeNames: inout MemberTypeNames
-    ) {
-        for entity in entities {
-            guard let language = SourceLanguage(path: entity.path) else { continue }
-            let family = MemberFamily(language)
-            if let type = MemberDeclarations.ownType(of: entity) {
-                typeNames.insert(type, family: family)
-            }
-            if let result = MemberDeclarations.resultType(of: entity, language: language) {
-                typeNames.insert(result: result, of: entity.name, family: family)
-            }
-            guard let container = MemberDeclarations.container(of: entity),
-                  !MemberDeclarations.isLocal(entity, in: entities)
-            else { continue }
-            var names = Set(MemberDeclarations.declarations(in: entity, language: language, entities: entities).keys)
-            if let method = MemberDeclarations.methodName(of: entity) {
-                names.insert(method)
-            }
-            for name in names {
-                declared[family, default: [:]][name, default: []].insert(container)
-            }
-        }
-    }
+    // MARK: Definitions
 
     /// The members a change adds, changes or removes, in name order.
     private static func definitions(
