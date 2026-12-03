@@ -1,8 +1,8 @@
 #!/bin/bash
 
-# Tests the FlowDelta action's scripts locally, without GitHub: install.sh against a fake release served by a fake
-# `gh`, analyze.sh against a scratch repository with a real flowdelta, comment.sh against a fake `gh api`, and
-# finish.sh. Run it with the bash the action may get (macOS: /bin/bash 3.2).
+# Tests the FlowDelta action's scripts locally, without GitHub: validate.sh, install.sh against a fake release
+# served by a fake `gh`, analyze.sh against a scratch repository with a real flowdelta, comment.sh against a fake
+# `gh api`, and finish.sh. Run it with the bash the action may get (macOS: /bin/bash 3.2).
 #
 # Usage: action/test.sh [path/to/flowdelta]   (default: .build/debug/flowdelta, built if missing)
 
@@ -126,6 +126,45 @@ exit 0
 FAKE
 chmod +x "$scratch/bin/gh"
 export PATH="$scratch/bin:$PATH" FAKE_GH_LOG="$scratch/gh.log" GH_TOKEN=test-token
+
+# --- validate.sh --------------------------------------------------------------------------------------------------
+
+validate() {
+    env "$@" "$action/validate.sh" > "$scratch/validate.log" 2>&1
+}
+
+runner valid
+check "validate.sh accepts the defaults" validate
+check "validate.sh records no exit code for valid inputs" test -z "$(output_value "$GITHUB_OUTPUT" exit-code)"
+check "validate.sh accepts every valid value" validate FLOWDELTA_VERSION=v0.4.0 FLOWDELTA_VERIFY_ATTESTATION=true \
+    FLOWDELTA_BUILD_FROM_SOURCE=false FLOWDELTA_BASE=main FLOWDELTA_HEAD=HEAD~1 \
+    FLOWDELTA_FORMATS="json, sarif mermaid,markdown ranges codeql-ranges pr-comment table" FLOWDELTA_JSON_DETAIL=full \
+    FLOWDELTA_FAIL_ON="added removed,modified affected behavioral tangled any" FLOWDELTA_COMMENT=false \
+    FLOWDELTA_COMMENT_AUTHOR=octo-user FLOWDELTA_COMMENT_KEY=docs_1.x-y FLOWDELTA_SARIF=true FLOWDELTA_EVENT_NAME=push
+check "validate.sh accepts latest" validate FLOWDELTA_VERSION=latest
+
+# Each case is an assignment and the start of the error it must give, after the last "|".
+for case in "FLOWDELTA_VERSION=../../x|version must be latest or a release" \
+    "FLOWDELTA_VERIFY_ATTESTATION=yes|verify-attestation must be true or false, not 'yes'" \
+    "FLOWDELTA_BUILD_FROM_SOURCE=maybe|build-from-source must be true or false" \
+    "FLOWDELTA_COMMENT=1|comment must be true or false" "FLOWDELTA_SARIF=on|sarif must be true or false" \
+    "FLOWDELTA_BASE=--report=/etc/passwd|base '--report=/etc/passwd' is not a revision" \
+    "FLOWDELTA_HEAD=-x|head '-x' is not a revision" "FLOWDELTA_HEAD=a b|head 'a b' is not a revision" \
+    "FLOWDELTA_FORMATS=table,csv|Unknown format 'csv'" "FLOWDELTA_FORMATS=*|Unknown format '*'" \
+    "FLOWDELTA_JSON_DETAIL=tiny|json-detail must be" "FLOWDELTA_FAIL_ON=everything|Unknown fail-on" \
+    'FLOWDELTA_COMMENT_AUTHOR=x") | .id, ("|Invalid comment-author' "FLOWDELTA_COMMENT_KEY=a b|Invalid comment-key" \
+    "FLOWDELTA_COMMENT_KEY=-->|Invalid comment-key" \
+    "FLOWDELTA_EVENT_NAME=pull_request_target|pull_request_target is not supported"; do
+    bad=${case%|*}
+    runner invalid-input
+    check "validate.sh refuses $bad" fails validate "$bad"
+    check "validate.sh says why it refuses $bad" grep -qF "::error::${case##*|}" "$scratch/validate.log"
+    check "validate.sh records usage error 64 for $bad" test "$(output_value "$GITHUB_OUTPUT" exit-code)" = 64
+done
+runner several
+check "validate.sh refuses several invalid inputs" fails validate FLOWDELTA_BUILD_FROM_SOURCE=maybe \
+    FLOWDELTA_COMMENT_KEY="a b" FLOWDELTA_FAIL_ON="any, everything"
+check "validate.sh reports each of them" test "$(grep -c '::error::' "$scratch/validate.log")" = 3
 
 # --- install.sh ---------------------------------------------------------------------------------------------------
 
@@ -261,7 +300,7 @@ check "analyze.sh records exit code 2" test "$(output_value "$GITHUB_OUTPUT" exi
 outputs=$(output_value "$GITHUB_OUTPUT" output-directory)
 check "analyze.sh keeps the exit code in a file" test "$(cat "$outputs/exit-code")" = 2
 check "analyze.sh passes json-detail full" fails grep -q '"detail"' "$outputs/flowdelta.json"
-check "finish.sh exits with the gate's code" exits 2 env FLOWDELTA_EXIT_CODE=2 "$action/finish.sh"
+gate_status=$(output_value "$GITHUB_OUTPUT" exit-code)
 
 runner push
 check "analyze.sh compares a push from the commit before it" analyze FLOWDELTA_EVENT_NAME=push \
@@ -357,8 +396,51 @@ for bad in "FLOWDELTA_PULL_REQUEST=7;x" 'FLOWDELTA_COMMENT_AUTHOR=x") | .id, ("'
     check "comment.sh calls no API for $bad" test ! -s "$FAKE_GH_LOG"
 done
 
-check "finish.sh exits 0 for success" env FLOWDELTA_EXIT_CODE=0 "$action/finish.sh"
-check "finish.sh fails without a status" fails quietly env FLOWDELTA_EXIT_CODE= "$action/finish.sh"
+# --- finish.sh ----------------------------------------------------------------------------------------------------
+
+# Runs finish.sh after the steps the arguments describe: validate, install, analyze and the step summary succeeded
+# unless an assignment says otherwise, and the comment and SARIF upload were skipped.
+finish() {
+    env FLOWDELTA_VALIDATE_OUTCOME=success FLOWDELTA_INSTALL_OUTCOME=success FLOWDELTA_ANALYZE_OUTCOME=success \
+        FLOWDELTA_SUMMARY_OUTCOME=success FLOWDELTA_COMMENT_OUTCOME=skipped FLOWDELTA_SARIF_OUTCOME=skipped "$@" \
+        "$action/finish.sh" > "$scratch/finish.log" 2>&1
+}
+
+# Each case is the exit code the action must end with and record, and the steps' outcomes and analysis status.
+for case in "0|FLOWDELTA_ANALYZE_EXIT_CODE=0" "2|FLOWDELTA_ANALYZE_EXIT_CODE=$gate_status" \
+    "1|FLOWDELTA_ANALYZE_EXIT_CODE=1" "64|FLOWDELTA_ANALYZE_EXIT_CODE=64" \
+    "64|FLOWDELTA_VALIDATE_OUTCOME=failure FLOWDELTA_INSTALL_OUTCOME=skipped FLOWDELTA_ANALYZE_OUTCOME=skipped" \
+    "1|FLOWDELTA_INSTALL_OUTCOME=failure FLOWDELTA_ANALYZE_OUTCOME=skipped FLOWDELTA_SUMMARY_OUTCOME=skipped" \
+    "64|FLOWDELTA_ANALYZE_OUTCOME=failure FLOWDELTA_ANALYZE_EXIT_CODE=64" \
+    "1|FLOWDELTA_ANALYZE_OUTCOME=failure FLOWDELTA_ANALYZE_EXIT_CODE=1" "1|FLOWDELTA_ANALYZE_OUTCOME=failure" \
+    "1|FLOWDELTA_ANALYZE_EXIT_CODE=" "1|FLOWDELTA_ANALYZE_EXIT_CODE=0 FLOWDELTA_COMMENT_OUTCOME=failure" \
+    "1|FLOWDELTA_ANALYZE_EXIT_CODE=0 FLOWDELTA_SARIF_OUTCOME=failure" \
+    "1|FLOWDELTA_ANALYZE_EXIT_CODE=0 FLOWDELTA_SUMMARY_OUTCOME=failure" \
+    "2|FLOWDELTA_ANALYZE_EXIT_CODE=2 FLOWDELTA_COMMENT_OUTCOME=failure" \
+    "0|FLOWDELTA_ANALYZE_EXIT_CODE=0 FLOWDELTA_COMMENT_OUTCOME=success FLOWDELTA_SARIF_OUTCOME=success" \
+    "1|FLOWDELTA_VALIDATE_OUTCOME=cancelled FLOWDELTA_INSTALL_OUTCOME=skipped FLOWDELTA_ANALYZE_OUTCOME=skipped"; do
+    expected=${case%%|*}
+    read -r -a assignments <<< "${case#*|}"
+    runner finish
+    check "finish.sh exits $expected after ${case#*|}" exits "$expected" finish "${assignments[@]}"
+    check "finish.sh records exit-code $expected after ${case#*|}" \
+        test "$(output_value "$GITHUB_OUTPUT" exit-code)" = "$expected"
+done
+runner finish-comment
+finish FLOWDELTA_ANALYZE_EXIT_CODE=0 FLOWDELTA_COMMENT_OUTCOME=failure || true
+check "finish.sh names the step that failed after a clean analysis" \
+    grep -qF "::error::flowdelta passed, but commenting on the pull request failed." "$scratch/finish.log"
+finish FLOWDELTA_ANALYZE_EXIT_CODE=0 FLOWDELTA_SUMMARY_OUTCOME=failure FLOWDELTA_COMMENT_OUTCOME=failure \
+    FLOWDELTA_SARIF_OUTCOME=failure || true
+check "finish.sh names each step that failed" grep -qF "::error::flowdelta passed, but writing the step summary,\
+ commenting on the pull request and uploading SARIF failed." "$scratch/finish.log"
+runner finish-gate
+finish FLOWDELTA_ANALYZE_EXIT_CODE=2 || true
+check "finish.sh says a fail-on condition holds" grep -q "::error::A FlowDelta fail-on condition holds" \
+    "$scratch/finish.log"
+runner finish-validate
+finish FLOWDELTA_VALIDATE_OUTCOME=failure FLOWDELTA_INSTALL_OUTCOME=skipped FLOWDELTA_ANALYZE_OUTCOME=skipped || true
+check "finish.sh leaves an earlier step's error to that step" fails grep -q "::error::" "$scratch/finish.log"
 
 if (( failures > 0 )); then
     echo "$failures check(s) failed"

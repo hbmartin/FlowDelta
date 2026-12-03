@@ -3,7 +3,8 @@ import FlowDeltaCore
 public extension FlowDeltaJSONSummary {
     /// The summary read back as a report, for the outputs a summary can make: the table, with or without concern
     /// groups and unchanged entities, and `FlowDeltaGate` under the `show-all` policy. Both match the full report
-    /// the summary was written from.
+    /// the summary was written from when ``noisePolicy`` is `show-all`; under another policy they match that
+    /// report with the policy's noise shown as unchanged.
     ///
     /// Nothing else that needs graphs, syntax or sources works from it. Files have empty sources and no diff,
     /// entities have empty bodies, and there is no call graph. Function deltas have only the changed nodes, with the
@@ -23,7 +24,8 @@ public extension FlowDeltaJSONSummary {
 
 public extension FlowDeltaReportExporter {
     /// `report` as summary JSON (``FlowDeltaJSONSummary``), as the noise policy and walkthrough of `options` show
-    /// it, with `appendices` by key as JSON output writes them: pretty-printed with sorted keys and a final newline.
+    /// it, recording that noise policy, with `appendices` by key as JSON output writes them: pretty-printed with
+    /// sorted keys and a final newline.
     /// Throws ``FlowDeltaExportAppendixError`` for an empty or repeated appendix key.
     func jsonSummary(
         _ report: RevisionFlowDeltaReport,
@@ -41,6 +43,7 @@ public extension FlowDeltaReportExporter {
         let context = ExportContext(report: report, options: options)
         return try encode(FlowDeltaJSONSummary(
             report: context.report,
+            noisePolicy: options.noise,
             walkthrough: context.walkthrough,
             appendices: values
         ))
@@ -126,11 +129,15 @@ private extension FlowDeltaJSONSummary.Node {
 }
 
 private extension FlowDeltaJSONSummary.Edge {
+    /// The edge delta, with the base edge's own ends and label when the summary keeps them.
     var edgeDelta: FlowEdgeDelta {
         let edge = FlowEdge(id: id, source: source, target: target, kind: kind, label: label)
+        let base = oldSource.flatMap { source in
+            oldTarget.map { FlowEdge(id: id, source: source, target: $0, kind: kind, label: oldLabel) }
+        }
         return FlowEdgeDelta(
             id: id,
-            old: state == .added ? nil : edge,
+            old: state == .added ? nil : base ?? edge,
             new: state == .removed ? nil : edge,
             state: state
         )
@@ -138,11 +145,15 @@ private extension FlowDeltaJSONSummary.Edge {
 }
 
 private extension FlowDeltaJSONSummary.DataEdge {
+    /// The edge delta, with the base edge's own ends and symbol when the summary keeps them.
     var edgeDelta: DataFlowEdgeDelta {
         let edge = DataFlowEdge(id: id, symbol: symbol, definition: definition, use: use)
+        let base = oldDefinition.flatMap { definition in
+            oldUse.map { DataFlowEdge(id: id, symbol: oldSymbol ?? symbol, definition: definition, use: $0) }
+        }
         return DataFlowEdgeDelta(
             id: id,
-            old: state == .added ? nil : edge,
+            old: state == .added ? nil : base ?? edge,
             new: state == .removed ? nil : edge,
             state: state
         )

@@ -11,6 +11,9 @@
 
 set -euo pipefail
 
+# shellcheck source=action/inputs.sh
+. "$(dirname "${BASH_SOURCE[0]}")/inputs.sh"
+
 invalid() {
     echo "::error::$*" >&2
     exit 1
@@ -27,11 +30,9 @@ key=${FLOWDELTA_COMMENT_KEY:-}
 [[ $repository =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || invalid "Invalid repository '$repository'."
 [[ $number =~ ^[0-9]+$ ]] || invalid "Invalid pull request number '$number'."
 [[ -f $file ]] || invalid "No comment at $file."
-# A GitHub login, or an app's bot login such as github-actions[bot]. The jq filter below names it, so it must be
-# exactly this.
-[[ $author =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,38}(\[bot\])?$ ]] || invalid "Invalid comment-author '$author'."
-[[ -z $key || $key =~ ^[A-Za-z0-9._-]{1,64}$ ]] \
-    || invalid "Invalid comment-key '$key': use up to 64 letters, digits, dots, dashes and underscores."
+# validate.sh has refused both already; the jq filter below names the author, so check again.
+is_login "$author" || invalid "Invalid comment-author '$author'."
+is_comment_key "$key" || invalid "Invalid comment-key '$key': use up to 64 letters, digits, dots, dashes and underscores."
 
 errors=$(mktemp)
 listing=$(mktemp)

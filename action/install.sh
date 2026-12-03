@@ -13,6 +13,9 @@
 
 set -euo pipefail
 
+# shellcheck source=action/inputs.sh
+. "$(dirname "${BASH_SOURCE[0]}")/inputs.sh"
+
 fail() {
     echo "::error::$*" >&2
     exit 1
@@ -76,7 +79,7 @@ release_tag() {
     fi
     if [[ $version == latest ]]; then
         echo latest
-    elif [[ $version =~ ^v?[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$ ]]; then
+    elif is_release "$version"; then
         echo "v${version#v}"
     else
         fail "version must be latest or a release such as 0.4.0, not '$version'."

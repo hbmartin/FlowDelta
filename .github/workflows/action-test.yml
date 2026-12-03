@@ -1,9 +1,10 @@
 name: Action test
 
 # Runs this repository's FlowDelta action, built from source, the way a pull request workflow would: a table run on
-# the pull request's own change, a SARIF run, and a gate that must trip with exit code 2. It neither comments nor
-# uploads SARIF, so it needs only read access and works on pull requests from forks. action/test.sh covers the
-# comment and install scripts against a fake gh.
+# the pull request's own change, a SARIF run, a gate that must trip with exit code 2, and invalid inputs that must
+# end the action with exit code 64 before anything is installed. It neither comments nor uploads SARIF, so it needs
+# only read access and works on pull requests from forks. action/test.sh covers the validate, install, comment and
+# finish scripts, the last against every combination of step outcomes, with a fake gh.
 on:
   pull_request:
 
@@ -112,3 +113,23 @@ jobs:
           # A second use of the action in the job writes to a directory of its own.
           test "$OUTPUT_DIRECTORY" != "$SARIF_DIRECTORY"
           test -s "$SARIF_DIRECTORY/flowdelta.sarif"
+
+      - name: Invalid input run
+        id: invalid
+        continue-on-error: true
+        uses: ./
+        with:
+          build-from-source: maybe
+          comment-key: not a key
+
+      - name: Check that invalid inputs end the action with exit code 64
+        env:
+          OUTCOME: ${{ steps.invalid.outcome }}
+          EXIT_CODE: ${{ steps.invalid.outputs.exit-code }}
+          OUTPUT_DIRECTORY: ${{ steps.invalid.outputs.output-directory }}
+        run: |
+          echo "outcome: $OUTCOME, exit-code output: ${EXIT_CODE:-empty}, outputs in ${OUTPUT_DIRECTORY:-nothing}"
+          test "$OUTCOME" = failure
+          test "$EXIT_CODE" = 64
+          # The inputs were refused before anything was installed or analyzed.
+          test -z "$OUTPUT_DIRECTORY"

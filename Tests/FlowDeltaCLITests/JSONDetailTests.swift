@@ -81,6 +81,56 @@ final class JSONDetailTests: XCTestCase {
         XCTAssertEqual(tripped, [.added, .removed, .modified, .affected, .behavioral, .tangled, .any])
     }
 
+    /// On a real analysis of a switch whose case patterns change, the summary keeps both sides of each modified case
+    /// edge, and reads back to the full report's tables and gates.
+    func testASavedSummaryWithModifiedEdgesRendersAndGatesAsTheFullReport() throws {
+        let fixture = try temporaryGitFixture()
+        let base = """
+        func pick(_ x: Int) -> Int {
+            switch x {
+            case 1:
+                return 10
+            case 3:
+                return 30
+            default:
+                return 0
+            }
+        }
+
+        """
+        try fixture.write(base, to: "Pick.swift")
+        try fixture.commit("base")
+        let target = base.replacingOccurrences(of: "case 1:", with: "case 2:")
+            .replacingOccurrences(of: "case 3:", with: "case  3:")
+        try fixture.write(target, to: "Pick.swift")
+        try fixture.commit("target")
+        let (full, summary) = try saveBothDetails(fixture)
+        let edges = try JSONDecoder().decode(FlowDeltaJSONSummary.self, from: Data(contentsOf: summary))
+            .files.flatMap(\.functions).flatMap(\.edges)
+        let modified = edges.filter { $0.state == .modified }
+        XCTAssertFalse(modified.isEmpty, "\(edges)")
+        for edge in modified {
+            XCTAssertNotNil(edge.oldSource, edge.id.rawValue)
+            XCTAssertNotNil(edge.oldTarget, edge.id.rawValue)
+        }
+        XCTAssertTrue(modified.contains { $0.oldLabel != $0.label }, "\(modified)")
+        for options in [[], ["--group-by-concern"], ["--show-unchanged"]] {
+            let fromFull = fixture.harness()
+            XCTAssertEqual(fromFull.run(["--report", full.path] + options), 0, fromFull.standardError.text)
+            let fromSummary = fixture.harness()
+            XCTAssertEqual(fromSummary.run(["--report", summary.path] + options), 0, fromSummary.standardError.text)
+            XCTAssertEqual(fromSummary.standardOutput.text, fromFull.standardOutput.text, "\(options)")
+        }
+        for condition in FlowDeltaGate.Condition.allCases {
+            let arguments = ["--fail-on", condition.rawValue]
+            let fromFull = fixture.harness()
+            let status = fromFull.run(["--report", full.path] + arguments)
+            let fromSummary = fixture.harness()
+            XCTAssertEqual(fromSummary.run(["--report", summary.path] + arguments), status, condition.rawValue)
+            XCTAssertEqual(fromSummary.standardError.text, fromFull.standardError.text, condition.rawValue)
+        }
+    }
+
     func testASavedSummaryNamesWhatNeedsFullDetail() throws {
         let fixture = try reviewFixture()
         let (_, summary) = try saveBothDetails(fixture)
@@ -128,6 +178,63 @@ final class JSONDetailTests: XCTestCase {
         }
         XCTAssertThrowsError(try loader.load(summary.path, allowingSummary: false)) {
             XCTAssertEqual($0 as? ReportLoaderError, .summary(path: summary.path))
+        }
+    }
+
+    /// A summary written under a noise filter, or one that does not say which policy it was written under, lacks
+    /// the changes the filter hid, so reading it back as `show-all` would understate them. It is refused, gate
+    /// included, and a summary written under `show-all` still reads back.
+    func testASummaryWrittenUnderANoiseFilterIsNotReadBack() throws {
+        let fixture = try reviewFixture()
+        let output = try temporaryDirectory()
+        var saved: [FlowNoisePolicy: URL] = [:]
+        for policy in FlowNoisePolicy.allCases {
+            let path = output.appending(path: "\(policy.rawValue).json")
+            let harness = fixture.harness()
+            let arguments = [
+                "-C", fixture.directory.path, "--format", "json", "--json-detail", "summary", "--noise",
+                policy.rawValue, "-o", path.path, "HEAD~1", "HEAD"
+            ]
+            XCTAssertEqual(harness.run(arguments), 0, harness.standardError.text)
+            saved[policy] = path
+        }
+        let showAll = try XCTUnwrap(saved[.showAll])
+        var object = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(contentsOf: showAll)) as? [String: Any]
+        )
+        XCTAssertEqual(object["noisePolicy"] as? String, "show-all")
+        object["noisePolicy"] = nil
+        let unrecorded = output.appending(path: "unrecorded.json")
+        try JSONSerialization.data(withJSONObject: object).write(to: unrecorded)
+
+        let loader = ReportLoader(context: fixture.harness().context)
+        XCTAssertNoThrow(try loader.load(showAll.path, allowingSummary: true))
+        for policy in [FlowNoisePolicy.hideFormatting, .hideCosmetic] {
+            let path = try XCTUnwrap(saved[policy]).path
+            for arguments in [[], ["--fail-on", "behavioral"], ["--fail-on", "any"]] {
+                let harness = fixture.harness()
+                XCTAssertEqual(harness.run(["--report", path] + arguments), 1, "\(policy) \(arguments)")
+                let error = harness.standardError.text
+                XCTAssertTrue(
+                    error.hasPrefix("Error: \(path) is a summary written with --noise \(policy.rawValue)"),
+                    error
+                )
+                XCTAssertTrue(error.contains("only a summary written with --noise show-all"), error)
+                XCTAssertEqual(harness.standardOutput.text, "")
+            }
+            XCTAssertThrowsError(try loader.load(path, allowingSummary: true)) {
+                XCTAssertEqual($0 as? ReportLoaderError, .filteredSummary(path: path, noise: policy))
+            }
+        }
+        let harness = fixture.harness()
+        XCTAssertEqual(harness.run(["--report", unrecorded.path, "--fail-on", "behavioral"]), 1)
+        let error = harness.standardError.text
+        XCTAssertTrue(
+            error.hasPrefix("Error: \(unrecorded.path) is a summary that does not record its --noise policy"),
+            error
+        )
+        XCTAssertThrowsError(try loader.load(unrecorded.path, allowingSummary: true)) {
+            XCTAssertEqual($0 as? ReportLoaderError, .filteredSummary(path: unrecorded.path, noise: nil))
         }
     }
 

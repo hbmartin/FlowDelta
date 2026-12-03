@@ -194,6 +194,7 @@
       "oldPath" : "Review.swift"
     }
   ],
+  "noisePolicy" : "show-all",
   "schemaVersion" : 1,
   "target" : {
     "value" : "target"
