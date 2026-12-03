@@ -3,7 +3,8 @@ import FlowDeltaCore
 public extension FlowDeltaJSONSummary {
     /// The summary read back as a report, for the outputs a summary can make: the table, with or without concern
     /// groups and unchanged entities, and `FlowDeltaGate` under the `show-all` policy. Both match the full report
-    /// the summary was written from.
+    /// the summary was written from when ``noisePolicy`` is `show-all`; under another policy they match that
+    /// report with the policy's noise shown as unchanged.
     ///
     /// Nothing else that needs graphs, syntax or sources works from it. Files have empty sources and no diff,
     /// entities have empty bodies, and there is no call graph. Function deltas have only the changed nodes, with the
@@ -23,7 +24,8 @@ public extension FlowDeltaJSONSummary {
 
 public extension FlowDeltaReportExporter {
     /// `report` as summary JSON (``FlowDeltaJSONSummary``), as the noise policy and walkthrough of `options` show
-    /// it, with `appendices` by key as JSON output writes them: pretty-printed with sorted keys and a final newline.
+    /// it, recording that noise policy, with `appendices` by key as JSON output writes them: pretty-printed with
+    /// sorted keys and a final newline.
     /// Throws ``FlowDeltaExportAppendixError`` for an empty or repeated appendix key.
     func jsonSummary(
         _ report: RevisionFlowDeltaReport,
@@ -41,6 +43,7 @@ public extension FlowDeltaReportExporter {
         let context = ExportContext(report: report, options: options)
         return try encode(FlowDeltaJSONSummary(
             report: context.report,
+            noisePolicy: options.noise,
             walkthrough: context.walkthrough,
             appendices: values
         ))

@@ -131,6 +131,63 @@ final class JSONDetailTests: XCTestCase {
         }
     }
 
+    /// A summary written under a noise filter, or one that does not say which policy it was written under, lacks
+    /// the changes the filter hid, so reading it back as `show-all` would understate them. It is refused, gate
+    /// included, and a summary written under `show-all` still reads back.
+    func testASummaryWrittenUnderANoiseFilterIsNotReadBack() throws {
+        let fixture = try reviewFixture()
+        let output = try temporaryDirectory()
+        var saved: [FlowNoisePolicy: URL] = [:]
+        for policy in FlowNoisePolicy.allCases {
+            let path = output.appending(path: "\(policy.rawValue).json")
+            let harness = fixture.harness()
+            let arguments = [
+                "-C", fixture.directory.path, "--format", "json", "--json-detail", "summary", "--noise",
+                policy.rawValue, "-o", path.path, "HEAD~1", "HEAD"
+            ]
+            XCTAssertEqual(harness.run(arguments), 0, harness.standardError.text)
+            saved[policy] = path
+        }
+        let showAll = try XCTUnwrap(saved[.showAll])
+        var object = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(contentsOf: showAll)) as? [String: Any]
+        )
+        XCTAssertEqual(object["noisePolicy"] as? String, "show-all")
+        object["noisePolicy"] = nil
+        let unrecorded = output.appending(path: "unrecorded.json")
+        try JSONSerialization.data(withJSONObject: object).write(to: unrecorded)
+
+        let loader = ReportLoader(context: fixture.harness().context)
+        XCTAssertNoThrow(try loader.load(showAll.path, allowingSummary: true))
+        for policy in [FlowNoisePolicy.hideFormatting, .hideCosmetic] {
+            let path = try XCTUnwrap(saved[policy]).path
+            for arguments in [[], ["--fail-on", "behavioral"], ["--fail-on", "any"]] {
+                let harness = fixture.harness()
+                XCTAssertEqual(harness.run(["--report", path] + arguments), 1, "\(policy) \(arguments)")
+                let error = harness.standardError.text
+                XCTAssertTrue(
+                    error.hasPrefix("Error: \(path) is a summary written with --noise \(policy.rawValue)"),
+                    error
+                )
+                XCTAssertTrue(error.contains("only a summary written with --noise show-all"), error)
+                XCTAssertEqual(harness.standardOutput.text, "")
+            }
+            XCTAssertThrowsError(try loader.load(path, allowingSummary: true)) {
+                XCTAssertEqual($0 as? ReportLoaderError, .filteredSummary(path: path, noise: policy))
+            }
+        }
+        let harness = fixture.harness()
+        XCTAssertEqual(harness.run(["--report", unrecorded.path, "--fail-on", "behavioral"]), 1)
+        let error = harness.standardError.text
+        XCTAssertTrue(
+            error.hasPrefix("Error: \(unrecorded.path) is a summary that does not record its --noise policy"),
+            error
+        )
+        XCTAssertThrowsError(try loader.load(unrecorded.path, allowingSummary: true)) {
+            XCTAssertEqual($0 as? ReportLoaderError, .filteredSummary(path: unrecorded.path, noise: nil))
+        }
+    }
+
     func testOutputsThatRenderFromASummary() throws {
         func reads(_ arguments: [String]) throws -> Bool {
             try OutputOptions.parse(arguments).rendersFromSummary

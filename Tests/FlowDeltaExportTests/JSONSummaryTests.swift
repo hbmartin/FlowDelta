@@ -27,7 +27,7 @@ final class JSONSummaryTests: XCTestCase {
         XCTAssertEqual(object["detail"] as? String, "summary")
         XCTAssertEqual(
             object.keys.sorted(),
-            ["base", "concerns", "detail", "diagnostics", "files", "schemaVersion", "target"]
+            ["base", "concerns", "detail", "diagnostics", "files", "noisePolicy", "schemaVersion", "target"]
         )
         for dropped in [
             "\"oldGraph\"",
@@ -86,7 +86,7 @@ final class JSONSummaryTests: XCTestCase {
     func testSummaryRoundTripsThroughItsOwnDecoder() throws {
         let json = try exporter.jsonSummary(SummaryFixture.detailedReport())
         let summary = try JSONDecoder().decode(FlowDeltaJSONSummary.self, from: Data(json.utf8))
-        XCTAssertEqual(summary, FlowDeltaJSONSummary(report: SummaryFixture.detailedReport()))
+        XCTAssertEqual(summary, FlowDeltaJSONSummary(report: SummaryFixture.detailedReport(), noisePolicy: .showAll))
         XCTAssertEqual(summary.schemaVersion, FlowDeltaJSONDocument.currentSchemaVersion)
         XCTAssertEqual(summary.detail, .summary)
         let encoder = JSONEncoder()
@@ -145,12 +145,16 @@ final class JSONSummaryTests: XCTestCase {
         let report = SummaryFixture.noisyReport()
         let shown = try summary(of: report)
         XCTAssertEqual(mixed(shown)?.nodes.map(\.id.rawValue), ["after", "format", "real"])
+        XCTAssertEqual(shown.noisePolicy, .showAll)
+        XCTAssertNil(FlowDeltaJSONSummary(report: report).noisePolicy, "A summary made directly does not know it")
+        XCTAssertEqual(FlowDeltaJSONSummary(report: report, noisePolicy: .hideCosmetic).noisePolicy, .hideCosmetic)
         XCTAssertNil(shown.walkthrough)
         XCTAssertNil(shown.appendices)
 
         let options = FlowDeltaExportOptions(noise: .hideFormatting, includeWalkthrough: true)
         let hidden = try summary(of: report, options: options, appendices: [NoteAppendix(key: "note")])
         XCTAssertEqual(mixed(hidden)?.nodes.map(\.id.rawValue), ["real"])
+        XCTAssertEqual(hidden.noisePolicy, .hideFormatting)
         XCTAssertEqual(
             mixed(hidden)?.counts,
             FlowDeltaJSONSummary.Counts(added: 0, removed: 0, modified: 1, affected: 0)
