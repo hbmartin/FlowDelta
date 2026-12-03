@@ -46,6 +46,11 @@ extension LexicalWalker {
                 define(name.text, declaring: true)
             }
             walkScriptClosure(node)
+        } else if kind == "statement_block" || kind == "switch_body" {
+            let bindings = scriptBlockBindings(node.children)
+            withScriptBindings(bindings) { walker in
+                node.children.forEach { walker.walkScript($0) }
+            }
         } else {
             walkScriptExpression(node)
         }
@@ -73,11 +78,13 @@ extension LexicalWalker {
             left.forEach { walkScript($0) }
             walkAlternatives([{ walker in
                 right.forEach { walker.walkScript($0) }
-                left.forEach { walker.readAndWrite($0) }
+                left.forEach { walker.writeScriptTarget($0) }
             }], exhaustive: false)
         case "augmented_assignment_expression":
+            let left = node.children.filter { $0.fieldName == "left" }
+            left.forEach { walkScript($0) }
             node.children.filter { $0.fieldName == "right" }.forEach { walkScript($0) }
-            node.children.filter { $0.fieldName == "left" }.forEach { readAndWrite($0) }
+            left.forEach { writeScriptTarget($0) }
         case "binary_expression" where Self.shortCircuitOperators.contains(operatorText):
             node.children.filter { $0.fieldName == "left" }.forEach { walkScript($0) }
             let right = node.children.filter { $0.fieldName == "right" }
@@ -90,21 +97,150 @@ extension LexicalWalker {
             }
             walkAlternatives(arms, exhaustive: true)
         case "update_expression":
-            node.children.filter { $0.fieldName == "argument" }.forEach { readAndWrite($0) }
+            for argument in node.children where argument.fieldName == "argument" {
+                walkScript(argument)
+                writeScriptTarget(argument)
+            }
         default:
             node.children.forEach { walkScript($0) }
         }
     }
 
-    /// `x += 1` and `x++` read `x` before writing it; a member or subscript target only reads its operands.
-    private mutating func readAndWrite(_ target: SyntaxNode) {
-        walkScript(target)
+    /// Access to the target's operands has already been recorded.
+    private mutating func writeScriptTarget(_ target: SyntaxNode) {
         if target.kind == "identifier" {
             define(target.text)
         }
     }
 
+    private func scriptBlockBindings(_ statements: [SyntaxNode]) -> Set<String> {
+        var bindings = LexicalWalker(language: language)
+        for statement in statements {
+            switch statement.kind {
+            case "lexical_declaration":
+                for declarator in statement.children where declarator.kind == "variable_declarator" {
+                    if let name = declarator.firstChild(fieldName: "name") {
+                        bindings.bindScript(name, declaring: true)
+                    }
+                }
+            case "function_declaration", "generator_function_declaration", "class_declaration":
+                if let name = statement.firstChild(fieldName: "name") {
+                    bindings.define(name.text, declaring: true)
+                }
+            default:
+                continue
+            }
+        }
+        return bindings.declarations
+    }
+
     // MARK: Headers
+
+    /// Nested constructs share one flow node, so merge their alternatives here instead of in the CFG.
+    mutating func walkNestedScriptConstruct(_ node: SyntaxNode) -> Bool {
+        switch node.kind {
+        case "if_statement":
+            if let condition = node.firstChild(fieldName: "condition") {
+                walkScript(condition)
+            }
+            let arms = ["consequence", "alternative"].compactMap { node.firstChild(fieldName: $0) }
+            walkScriptArms(arms, exhaustive: arms.count == 2)
+        case "while_statement", "do_statement":
+            walkScriptConditionalLoop(node)
+        case "for_statement":
+            walkScriptFor(node)
+        case "for_in_statement":
+            walkScriptForIn(node)
+        case "switch_statement":
+            walkScriptSwitch(node)
+        case "catch_clause":
+            walkScriptCatch(node)
+        default:
+            return false
+        }
+        return true
+    }
+
+    private mutating func walkScriptConditionalLoop(_ node: SyntaxNode) {
+        let body = node.firstChild(fieldName: "body")
+        let condition = node.firstChild(fieldName: "condition")
+        if node.kind == "do_statement" {
+            if let body {
+                walkScript(body)
+            }
+            if let condition {
+                walkScript(condition)
+            }
+        } else {
+            if let condition {
+                walkScript(condition)
+            }
+            if let body {
+                walkScriptArms([body], exhaustive: false)
+            }
+        }
+    }
+
+    private mutating func walkScriptFor(_ node: SyntaxNode) {
+        let initializer = node.children.filter { $0.fieldName == "initializer" }
+        withScriptBindings(scriptBlockBindings(initializer)) { walker in
+            initializer.forEach { walker.walkScript($0) }
+            if let condition = node.firstChild(fieldName: "condition") {
+                walker.walkScript(condition)
+            }
+            let iteration = ["body", "increment"].compactMap { node.firstChild(fieldName: $0) }
+            walker.walkAlternatives([{ branch in iteration.forEach { branch.walkScript($0) } }], exhaustive: false)
+        }
+    }
+
+    private mutating func walkScriptForIn(_ node: SyntaxNode) {
+        if let iterable = node.firstChild(fieldName: "right") {
+            walkScript(iterable)
+        }
+        let target = node.firstChild(fieldName: "left")
+        let kind = node.firstChild(fieldName: "kind")?.text
+        var bindings = LexicalWalker(language: language)
+        if let target, kind == "let" || kind == "const" {
+            bindings.bindScript(target, declaring: true)
+        }
+        withScriptBindings(bindings.declarations) { walker in
+            walker.walkAlternatives([{ branch in
+                if let target {
+                    branch.bindScript(target, declaring: kind != nil)
+                }
+                if let body = node.firstChild(fieldName: "body") {
+                    branch.walkScript(body)
+                }
+            }], exhaustive: false)
+        }
+    }
+
+    private mutating func walkScriptSwitch(_ node: SyntaxNode) {
+        if let value = node.firstChild(fieldName: "value") {
+            walkScript(value)
+        }
+        let arms = node.firstChild(fieldName: "body")?.children.filter {
+            $0.kind == "switch_case" || $0.kind == "switch_default"
+        } ?? []
+        let bindings = scriptBlockBindings(arms.flatMap(\.children))
+        withScriptBindings(bindings) { $0.walkScriptArms(arms, exhaustive: false) }
+    }
+
+    private mutating func walkScriptCatch(_ node: SyntaxNode) {
+        var bindings = LexicalWalker(language: language)
+        if let parameter = node.firstChild(fieldName: "parameter") {
+            bindings.bindScript(parameter, declaring: true)
+        }
+        withScriptBindings(bindings.declarations) { walker in
+            if let body = node.firstChild(fieldName: "body") {
+                walker.walkScript(body)
+            }
+        }
+    }
+
+    private mutating func walkScriptArms(_ arms: [SyntaxNode], exhaustive: Bool) {
+        walkAlternatives(arms.map { arm in { $0.walkScript(arm) } }, exhaustive: exhaustive)
+    }
 
     mutating func walkScriptHeader(of construct: SyntaxNode, roots: [SyntaxNode]) {
         switch construct.kind {

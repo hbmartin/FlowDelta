@@ -32,11 +32,10 @@ public struct BinaryCounts: Codable, Hashable, Sendable {
         Self.ratio(truePositives, truePositives + falseNegatives)
     }
 
-    /// The harmonic mean of precision and recall, or nil when either is undefined.
+    /// The harmonic mean of precision and recall, `2TP / (2TP + FP + FN)`. It is 0 when there are positives but
+    /// nothing was predicted, as in scikit-learn, and nil only when there are neither positives nor predictions.
     public var f1: Double? {
-        guard let precision, let recall else { return nil }
-        guard precision + recall > 0 else { return 0 }
-        return 2 * precision * recall / (precision + recall)
+        Self.ratio(2 * truePositives, 2 * truePositives + falsePositives + falseNegatives)
     }
 
     public var accuracy: Double? {

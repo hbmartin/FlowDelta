@@ -38,7 +38,7 @@ struct LayeredGraph {
     /// Each item's index in its layer.
     private(set) var slots: [Int]
 
-    init(_ graph: LayoutGraph, respectingAnchors: Bool) {
+    init(_ graph: LayoutGraph, respectingAnchors: Bool, sharedExitLanes: [Int: Int] = [:]) {
         nodeCount = graph.nodeCount
         ranks = graph.ranks
         widths = graph.sizes.map(\.width)
@@ -59,7 +59,7 @@ struct LayeredGraph {
         layers = []
         slots = []
         for edge in graph.edges.indices {
-            guard !graph.isReversed[edge] else {
+            guard !graph.isReversed[edge], sharedExitLanes[edge] == nil else {
                 chains.append([])
                 continue
             }

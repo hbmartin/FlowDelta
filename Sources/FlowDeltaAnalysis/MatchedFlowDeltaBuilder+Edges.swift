@@ -18,15 +18,17 @@ extension MatchedFlowDeltaBuilder {
                 return EdgeEnds(source: source, target: target, kind: edge.kind.rawValue)
             },
             newKey: { EdgeEnds(source: $0.source, target: $0.target, kind: $0.kind.rawValue) },
-            detail: \.label,
+            oldDetail: \.label,
+            newDetail: \.label,
             id: \.id
         )
+        let reordered = Self.reorderedClauseEdges(pairing.pairs, nodePairs: pairs)
         var result = pairing.pairs.map { old, new in
             FlowEdgeDelta(
                 id: deltaEdgeID(old: old.id, new: new.id),
                 old: old,
                 new: new,
-                state: old.label == new.label ? .retained : .modified
+                state: old.label == new.label && !reordered.contains(new.id) ? .retained : .modified
             )
         }
         result += pairing.removed.map {
@@ -56,7 +58,8 @@ extension MatchedFlowDeltaBuilder {
                 return EdgeEnds(source: definition, target: use, kind: "")
             },
             newKey: { EdgeEnds(source: $0.definition, target: $0.use, kind: "") },
-            detail: \.symbol,
+            oldDetail: { renames.targetKey(for: $0.symbol) },
+            newDetail: { RewriteGrammar.nameKey($0.symbol) },
             id: \.id
         )
         var result = pairing.pairs.map { old, new in
@@ -74,6 +77,69 @@ extension MatchedFlowDeltaBuilder {
             DataFlowEdgeDelta(id: deltaDataEdgeID(old: nil, new: $0.id), old: nil, new: $0, state: .added)
         }
         return result.sorted { $0.id < $1.id }
+    }
+
+    /// Marks each matched clause that crossed another matched clause of the same dispatcher.
+    private static func reorderedClauseEdges(
+        _ edges: [(old: FlowEdge, new: FlowEdge)],
+        nodePairs: [NodePair]
+    ) -> Set<StableID> {
+        let clauses = Dictionary(
+            nodePairs.filter {
+                $0.old.kind == .switchCase && $0.new.kind == .switchCase
+                    && !CausalitySide.isDefault($0.old) && !CausalitySide.isDefault($0.new)
+            }.map { ($0.new.id, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let dispatches = edges.filter { $0.new.kind == .switchCase && clauses[$0.new.target] != nil }
+        let groups = Dictionary(grouping: dispatches) {
+            $0.new.source
+        }
+        var reordered: Set<StableID> = []
+        for group in groups.values where group.count > 1 {
+            var ordered: [ClausePosition] = []
+            for (_, edge) in group {
+                if let pair = clauses[edge.target] {
+                    ordered.append(ClausePosition(edge: edge.id, pair: pair))
+                }
+            }
+            ordered.sort { lhs, rhs in
+                if lhs.old != rhs.old {
+                    return lhs.old < rhs.old
+                }
+                return lhs.edge < rhs.edge
+            }
+            var latest: (Int, StableID)?
+            for position in ordered {
+                if let latest, position.new < latest {
+                    reordered.insert(position.edge)
+                } else {
+                    latest = position.new
+                }
+            }
+            var earliest: (Int, StableID)?
+            for position in ordered.reversed() {
+                if let earliest, position.new > earliest {
+                    reordered.insert(position.edge)
+                } else {
+                    earliest = position.new
+                }
+            }
+        }
+        return reordered
+    }
+
+    private struct ClausePosition {
+        let edge: StableID
+        let pair: NodePair
+
+        var old: (Int, StableID) {
+            (pair.old.sourceOrder, pair.old.id)
+        }
+
+        var new: (Int, StableID) {
+            (pair.new.sourceOrder, pair.new.id)
+        }
     }
 
     /// The new node ID each old node ID paired with. Pairs are one-to-one by ID; should a caller's pairs repeat an
@@ -108,20 +174,24 @@ enum EdgePairing {
         new: [Edge],
         oldKey: (Edge) -> Key?,
         newKey: (Edge) -> Key,
-        detail: (Edge) -> String?,
+        oldDetail: (Edge) -> String?,
+        newDetail: (Edge) -> String?,
         id: (Edge) -> StableID
     ) -> Result<Edge> {
-        func precedes(_ lhs: Edge, _ rhs: Edge) -> Bool {
-            let left = (detail(lhs) == nil ? 0 : 1, detail(lhs) ?? "", id(lhs))
-            let right = (detail(rhs) == nil ? 0 : 1, detail(rhs) ?? "", id(rhs))
-            return left < right
+        func order(_ edges: [Edge], details: [String?]) -> [Int] {
+            edges.indices.sorted { lhs, rhs in
+                (details[lhs] == nil ? 0 : 1, details[lhs] ?? "", id(edges[lhs]))
+                    < (details[rhs] == nil ? 0 : 1, details[rhs] ?? "", id(edges[rhs]))
+            }
         }
-        let newOrder = new.indices.sorted { precedes(new[$0], new[$1]) }
+        let oldDetails = old.map(oldDetail)
+        let newDetails = new.map(newDetail)
+        let newOrder = order(new, details: newDetails)
         var candidates: [Key: [Int]] = [:]
         for index in newOrder {
             candidates[newKey(new[index]), default: []].append(index)
         }
-        let oldOrder = old.indices.sorted { precedes(old[$0], old[$1]) }
+        let oldOrder = order(old, details: oldDetails)
         let keys = old.map(oldKey)
         var taken = Array(repeating: false, count: new.count)
         var partner: [Int?] = Array(repeating: nil, count: old.count)
@@ -129,7 +199,7 @@ enum EdgePairing {
             for index in oldOrder where partner[index] == nil {
                 guard let key = keys[index], let list = candidates[key] else { continue }
                 let match = list.first { candidate in
-                    !taken[candidate] && (!keepsDetail || detail(new[candidate]) == detail(old[index]))
+                    !taken[candidate] && (!keepsDetail || newDetails[candidate] == oldDetails[index])
                 }
                 guard let match else { continue }
                 taken[match] = true

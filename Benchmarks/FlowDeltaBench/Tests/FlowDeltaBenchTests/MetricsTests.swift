@@ -28,6 +28,15 @@ final class MetricsTests: XCTestCase {
         XCTAssertNil(counts.f1)
     }
 
+    func testF1IsZeroWhenPositivesExistButNothingIsPredicted() {
+        var counts = BinaryCounts()
+        counts.record(predicted: false, actual: true)
+        counts.record(predicted: false, actual: false)
+        XCTAssertNil(counts.precision)
+        XCTAssertEqual(counts.recall, 0)
+        XCTAssertEqual(counts.f1, 0)
+    }
+
     func testAdjustedRandIndexMatchesReferenceValues() throws {
         // Reference values from scikit-learn's adjusted_rand_score documentation.
         XCTAssertEqual(try XCTUnwrap(AdjustedRandIndex.score(truth: [0, 0, 1, 1], predicted: [1, 1, 0, 0])), 1)

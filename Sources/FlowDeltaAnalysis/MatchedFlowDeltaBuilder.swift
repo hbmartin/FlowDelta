@@ -32,18 +32,21 @@ public struct MatchedFlowDeltaBuilder: Sendable {
             newDataGraph: newDataGraph,
             noise: noise
         )
+        let edgeDeltas = buildEdgeDeltas(pairs: pairs, oldGraph: oldGraph, newGraph: newGraph)
+        let reorderedClauses = Set(edgeDeltas.compactMap { edge -> StableID? in
+            guard edge.state == .modified, let new = edge.new, new.kind == .switchCase,
+                  edge.old?.label == new.label
+            else { return nil }
+            return new.target
+        })
         var nodeDeltas = buildNodeDeltas(
             pairs: pairs,
             oldGraph: oldGraph.map(Self.firstNodeOfEachID),
             newGraph: newGraph.map(Self.firstNodeOfEachID),
             noise: noise,
             analyses: analyses,
-            rewrites: rewrites
-        )
-        let edgeDeltas = buildEdgeDeltas(
-            pairs: pairs,
-            oldGraph: oldGraph,
-            newGraph: newGraph
+            rewrites: rewrites,
+            reorderedClauses: reorderedClauses
         )
         let dataEdgeDeltas = buildDataEdgeDeltas(
             pairs: pairs,

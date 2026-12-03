@@ -69,9 +69,18 @@ public enum BenchComparator {
     /// Differences this small are rounding, not change.
     static let epsilon = 1e-9
 
-    public static func compare(baseline: BenchResults, current: BenchResults, tolerance: Double) -> BenchComparison {
+    /// Compares every metric of every dataset in either file, or only of `datasets` when given, as for a run of
+    /// one dataset, whose results lack the others.
+    public static func compare(
+        baseline: BenchResults,
+        current: BenchResults,
+        tolerance: Double,
+        datasets only: Set<String>? = nil
+    ) -> BenchComparison {
         var verdicts: [MetricVerdict] = []
-        let datasets = Set(baseline.datasets.keys).union(current.datasets.keys).sorted()
+        let datasets = Set(baseline.datasets.keys).union(current.datasets.keys)
+            .filter { only?.contains($0) ?? true }
+            .sorted()
         for dataset in datasets {
             let old = baseline.datasets[dataset]?.metrics ?? [:]
             let new = current.datasets[dataset]?.metrics ?? [:]

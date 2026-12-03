@@ -9,6 +9,31 @@ import XCTest
 final class LayoutGeometryTests: XCTestCase {
     private let configuration = GraphLayoutConfiguration()
 
+    func testEarlyReturnsShareOneCorridorToTheExit() throws {
+        let decisions = (0 ..< 50).map { "decision\($0)" }
+        let names = ["entry"] + decisions + ["exit"]
+        var edges: [(String, String, FlowEdgeKind)] = [("entry", decisions[0], .fallthrough)]
+        for (index, decision) in decisions.enumerated() {
+            let next = index + 1 < decisions.count ? decisions[index + 1] : "exit"
+            edges.append((decision, next, .conditionFalse))
+            edges.append((decision, "exit", .returnFlow))
+        }
+        let graph = LayoutFixture.graph(names, edges)
+        let result = DominatorAnchoredLayout().layout(graph: graph)
+        XCTAssertLessThan(result.contentSize.width, 600)
+        XCTAssertEqual(result.edgeRoutes.count, graph.edges.count)
+        try assertRoutesAvoidNodes(graph, result)
+    }
+
+    func testSelfLoopStaysClearOfAdjacentRowsWhenVerticalSpacingIsSmall() throws {
+        let graph = LayoutFixture.graph(
+            ["entry", "body", "exit"],
+            [("entry", "body", .fallthrough), ("body", "body", .loopBack), ("body", "exit", .fallthrough)]
+        )
+        let result = DominatorAnchoredLayout(configuration: .init(verticalSpacing: 5)).layout(graph: graph)
+        try assertRoutesAvoidNodes(graph, result)
+    }
+
     func testTallRowPushesTheNextRowBelowIt() throws {
         // 0.3 placed rank 2 at 2 × (its own height + spacing), inside the 120-point row above it.
         let graph = LayoutFixture.graph(

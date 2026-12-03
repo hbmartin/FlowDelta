@@ -68,6 +68,26 @@ struct BackEdgeLanes {
     }
 }
 
+/// Long edges to the same terminal share a corridor beyond the rightmost column.
+struct SharedExitLanes {
+    let byEdge: [Int: Int]
+
+    init(_ graph: LayoutGraph, terminalIDs: Set<StableID>) {
+        var arrivals: [Int: [Int]] = [:]
+        for edge in graph.edges.indices where !graph.isReversed[edge] {
+            let target = graph.targets[edge]
+            guard terminalIDs.contains(graph.nodeIDs[target]),
+                  graph.ranks[target] - graph.ranks[graph.sources[edge]] > 1
+            else { continue }
+            arrivals[target, default: []].append(edge)
+        }
+        let targets = arrivals.keys.filter { arrivals[$0, default: []].count > 1 }.sorted()
+        byEdge = Dictionary(uniqueKeysWithValues: targets.enumerated().flatMap { lane, target in
+            arrivals[target, default: []].map { ($0, lane) }
+        })
+    }
+}
+
 /// Orthogonal routes for a placed layered graph.
 ///
 /// - A forward edge leaves the bottom center of its source, turns in the middle of each gap between ranks to reach
@@ -80,11 +100,13 @@ struct EdgeRouter {
     let graph: LayoutGraph
     let layered: LayeredGraph
     let lanes: BackEdgeLanes
+    let sharedExitLanes: SharedExitLanes
     let configuration: GraphLayoutConfiguration
     /// Each item's center x, shifted into place.
     let centers: [CGFloat]
     /// Each node's frame, by position.
     let frames: [CGRect]
+    let rightmost: CGFloat
     let rowTops: [CGFloat]
     let rowBottoms: [CGFloat]
 
@@ -92,12 +114,29 @@ struct EdgeRouter {
         let source = graph.sources[edge]
         let target = graph.targets[edge]
         if source == target {
-            return selfLoop(frames[source])
+            return selfLoop(source)
         }
         if graph.isReversed[edge] {
             return laneRoute(edge, source: frames[source], target: frames[target])
         }
+        if let lane = sharedExitLanes.byEdge[edge] {
+            return sharedExitRoute(from: source, to: target, lane: lane)
+        }
         return forwardRoute(layered.chains[edge])
+    }
+
+    private func sharedExitRoute(from source: Int, to target: Int, lane: Int) -> [CGPoint] {
+        let x = rightmost + CGFloat(lane + 1) * max(4, configuration.backEdgeLaneSpacing)
+        let exitY = rowBottoms[graph.ranks[source]] + configuration.verticalSpacing / 3
+        let entryY = rowTops[graph.ranks[target]] - configuration.verticalSpacing / 3
+        return [
+            CGPoint(x: frames[source].midX, y: frames[source].maxY),
+            CGPoint(x: frames[source].midX, y: exitY),
+            CGPoint(x: x, y: exitY),
+            CGPoint(x: x, y: entryY),
+            CGPoint(x: frames[target].midX, y: entryY),
+            CGPoint(x: frames[target].midX, y: frames[target].minY)
+        ]
     }
 
     private func forwardRoute(_ chain: [Int]) -> [CGPoint] {
@@ -133,15 +172,32 @@ struct EdgeRouter {
         ]
     }
 
-    private func selfLoop(_ frame: CGRect) -> [CGPoint] {
-        let reach = min(12, configuration.horizontalSpacing / 3)
+    private func selfLoop(_ node: Int) -> [CGPoint] {
+        let frame = frames[node]
+        let rank = graph.ranks[node]
+        let next = layered.layers[rank].dropFirst(layered.slots[node] + 1).first(where: layered.isNode)
+        let sideRoom = next.map { (frames[$0].minX - frame.maxX) / 2 } ?? 12
+        let reach = max(0, min(12, sideRoom))
+        let upper = rank == 0 ? configuration.contentInsets : rowTops[rank] - rowBottoms[rank - 1]
+        let lower = rank + 1 < rowTops.count ? rowTops[rank + 1] - rowBottoms[rank] : configuration.contentInsets
+        let topY = frame.minY - min(reach, max(0, upper) / 2)
+        let bottomY = frame.maxY + min(reach, max(0, lower) / 2)
+        let laneX = frame.maxX + reach
+        if topY == frame.minY || bottomY == frame.maxY {
+            return [
+                CGPoint(x: frame.maxX, y: frame.midY + frame.height / 4),
+                CGPoint(x: laneX, y: frame.midY + frame.height / 4),
+                CGPoint(x: laneX, y: frame.midY - frame.height / 4),
+                CGPoint(x: frame.maxX, y: frame.midY - frame.height / 4)
+            ]
+        }
         let x = frame.midX + frame.width / 4
         return [
             CGPoint(x: x, y: frame.maxY),
-            CGPoint(x: x, y: frame.maxY + reach),
-            CGPoint(x: frame.maxX + reach, y: frame.maxY + reach),
-            CGPoint(x: frame.maxX + reach, y: frame.minY - reach),
-            CGPoint(x: x, y: frame.minY - reach),
+            CGPoint(x: x, y: bottomY),
+            CGPoint(x: laneX, y: bottomY),
+            CGPoint(x: laneX, y: topY),
+            CGPoint(x: x, y: topY),
             CGPoint(x: x, y: frame.minY)
         ]
     }

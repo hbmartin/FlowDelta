@@ -109,6 +109,50 @@ final class ComparisonTests: XCTestCase {
         XCTAssertEqual(try BenchResults.decode(from: data), original)
     }
 
+    func testComparisonCanBeLimitedToTheDatasetsThatRan() {
+        let baseline = results([
+            "core": ["f1": .rate(0.9, direction: .higherIsBetter)],
+            "changeguard": ["rate": .rate(0, direction: .lowerIsBetter)]
+        ])
+        let current = results(["core": ["f1": .rate(0.9, direction: .higherIsBetter)]])
+
+        XCTAssertTrue(BenchComparator.compare(baseline: baseline, current: current, tolerance: 0.02).failed)
+        let limited = BenchComparator.compare(baseline: baseline, current: current, tolerance: 0.02, datasets: ["core"])
+        XCTAssertFalse(limited.failed)
+        XCTAssertEqual(limited.verdicts.map(\.dataset), ["core"])
+    }
+
+    func testRunVerdictFailsOnFailedDatasetsAndBrokenLimits() {
+        let verdict = RunVerdict(BenchResults(datasets: [
+            "safe": DatasetResult(
+                status: .completed,
+                message: nil,
+                metrics: ["hidden": .rate(0.1, direction: .lowerIsBetter, limit: 0.02)],
+                counts: [:]
+            ),
+            "broken": DatasetResult(status: .failed, message: "boom", metrics: [:], counts: [:]),
+            "stub": .skipped("later")
+        ]))
+
+        XCTAssertEqual(verdict.failures.count, 2, "\(verdict.failures)")
+        XCTAssertTrue(verdict.failures.contains { $0.contains("broken") && $0.contains("boom") })
+        XCTAssertTrue(verdict.failures.contains { $0.contains("safe") && $0.contains("hidden") })
+        XCTAssertFalse(verdict.nothingRan)
+        XCTAssertEqual(verdict.exitCode(allowSkipped: true), RunVerdict.failureExitCode)
+    }
+
+    func testRunVerdictFlagsARunWhereEveryDatasetWasSkipped() {
+        let skipped = RunVerdict(BenchResults(datasets: ["stub": .skipped("later")]))
+        XCTAssertTrue(skipped.nothingRan)
+        XCTAssertEqual(skipped.exitCode(allowSkipped: false), RunVerdict.nothingRanExitCode)
+        XCTAssertEqual(skipped.exitCode(allowSkipped: true), 0)
+        XCTAssertTrue(RunVerdict(BenchResults(datasets: [:])).nothingRan)
+
+        let ran = RunVerdict(results(["core": ["f1": .rate(0.9, direction: .higherIsBetter)]]))
+        XCTAssertEqual(ran.exitCode(allowSkipped: false), 0)
+        XCTAssertNotEqual(RunVerdict.failureExitCode, RunVerdict.nothingRanExitCode)
+    }
+
     private func compare(baseline: [String: BenchMetric], current: [String: BenchMetric]) -> BenchComparison {
         BenchComparator.compare(
             baseline: results(["set": baseline]),

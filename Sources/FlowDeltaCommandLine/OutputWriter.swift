@@ -86,17 +86,13 @@ struct OutputWriter {
             }
         }
         var staged: [StagedFile] = []
-        do {
-            for replacement in replacements {
-                try staged.append(StagedFile(replacement.data, replacing: replacement.file, path: replacement.path))
-            }
-            while let next = staged.first {
-                try next.commit()
-                staged.removeFirst()
-            }
-        } catch {
-            staged.forEach { $0.discard() }
-            throw error
+        for replacement in replacements {
+            let file = try StagedFile(replacement.data, replacing: replacement.file, path: replacement.path)
+            try file.prepareAccess()
+            staged.append(file)
+        }
+        for file in staged {
+            try file.commit()
         }
         for output in inPlace {
             try Self.writeInPlace(output.data, to: output.file, path: output.path)
@@ -118,51 +114,6 @@ struct OutputWriter {
         } catch let OutputWriterError.writeFailed(code) {
             throw OutputWriterError.fileWriteFailed(path: path, reason: FileSystem.message(for: code))
         }
-    }
-}
-
-/// A file's new contents, written in full to a temporary file beside it and not yet renamed over it.
-private struct StagedFile {
-    let path: String
-    let temporary: URL
-    let destination: URL
-
-    init(_ data: Data, replacing destination: URL, path: String) throws {
-        let temporary = destination.deletingLastPathComponent()
-            .appendingPathComponent(".\(destination.lastPathComponent).\(UUID().uuidString).flowdelta")
-        let descriptor = open(temporary.path, O_WRONLY | O_CREAT | O_EXCL, 0o666)
-        guard descriptor >= 0 else {
-            throw OutputWriterError.fileWriteFailed(path: path, reason: FileSystem.message(for: errno))
-        }
-        var failure: (any Error)?
-        do {
-            try FileDescriptorWriter.write(data, to: descriptor)
-        } catch {
-            failure = error
-        }
-        if close(descriptor) != 0, failure == nil {
-            failure = OutputWriterError.writeFailed(code: errno)
-        }
-        if let failure {
-            unlink(temporary.path)
-            guard case let OutputWriterError.writeFailed(code)? = failure as? OutputWriterError else { throw failure }
-            throw OutputWriterError.fileWriteFailed(path: path, reason: FileSystem.message(for: code))
-        }
-        self.path = path
-        self.temporary = temporary
-        self.destination = destination
-    }
-
-    /// Renames the temporary file over the destination.
-    func commit() throws {
-        guard rename(temporary.path, destination.path) == 0 else {
-            throw OutputWriterError.fileWriteFailed(path: path, reason: FileSystem.message(for: errno))
-        }
-    }
-
-    /// Removes the temporary file.
-    func discard() {
-        unlink(temporary.path)
     }
 }
 

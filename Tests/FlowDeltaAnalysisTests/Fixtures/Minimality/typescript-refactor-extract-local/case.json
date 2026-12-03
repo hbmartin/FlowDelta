@@ -2,7 +2,7 @@
   "id": "typescript-refactor-extract-local",
   "language": "typescript",
   "path": "src/cart.ts",
-  "summary": "Extracts a pure single-use local from the return expression: the new declaration and the return are a rewrite, and nothing else changes.",
+  "summary": "Extracts a local containing property accesses that can invoke getters. Keep the new declaration and changed return visible as behavioral.",
   "source": "synthetic",
   "pending": [],
   "entities": [
@@ -27,8 +27,8 @@
         "affected": []
       },
       "classifications": [],
-      "noiseLevel": "rewrite",
-      "concern": "refactoring"
+      "noiseLevel": null,
+      "concern": "behavioral"
     }
   ]
 }

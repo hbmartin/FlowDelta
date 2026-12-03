@@ -63,16 +63,19 @@ public struct FlowExplainer: Sendable {
             query: query,
             noise: options.noise,
             function: context.functionExplanation(),
-            node: target.nodeID.map(context.nodeExplanation)
+            node: target.nodeID.map(context.nodeExplanation),
+            side: target.side
         )
     }
 }
 
-/// What a query resolved to: a function delta in its file, and a node delta in it for a node.
+/// What a query resolved to: a function delta in its file, a node delta in it for a node, and for a location, the
+/// side its line was read on.
 struct FlowExplainTarget {
     let file: FileFlowDelta
     let function: FunctionFlowDelta
     let nodeID: StableID?
+    var side: FlowExplainSide?
 }
 
 /// One function delta as an explanation reads it, under the explainer's noise policy.

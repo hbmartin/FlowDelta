@@ -177,7 +177,7 @@ final class FlowStateCueTests: XCTestCase {
         )
         XCTAssertEqual(
             FlowNodeDecoration(state: .retained, confidence: exact).accessibilityHelp(),
-            "Flow node state: retained. Paired by identity, score 1.00."
+            "Flow node state: unchanged. Paired by identity, score 1.00."
         )
         XCTAssertEqual(FlowNodeDecoration().accessibilityHelp(), "Control-flow node")
     }

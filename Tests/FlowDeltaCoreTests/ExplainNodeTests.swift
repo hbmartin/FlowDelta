@@ -119,13 +119,8 @@ final class ExplainNodeTests: XCTestCase {
 
     func testCoverageComesFromTheReportAndUntestedLinesFromItsRecords() throws {
         let report = ExplainFixture.report()
-        // 0-based lines: guard 1, total 2, for 3, if 4 (its closing brace 6), += 5, fee 8, return 9.
-        let data = CoverageData(files: [FileCoverage(
-            path: "/ci/" + ExplainFixture.path,
-            lines: [(1, 1), (2, 1), (3, 1), (4, 1), (5, 0), (6, 0), (8, 1), (9, 1)].map {
-                LineCoverage(line: $0.0, hits: $0.1)
-            }
-        )])
+        // 0-based lines: guard 1, total 2, for 3, if 4, += 5, fee 8, return 9.
+        let data = coverageData([(1, 1), (2, 1), (3, 1), (4, 1), (5, 0), (8, 1), (9, 1)])
         let coverage = FlowCoverageReport(report: report, coverage: data, options: FlowCoverageOptions(root: "/ci"))
 
         let reportOnly = FlowExplainOptions(coverage: coverage)
@@ -133,7 +128,7 @@ final class ExplainNodeTests: XCTestCase {
             try explain("x", options: reportOnly).node?.coverage,
             FlowExplainNodeCoverage(status: .uncovered, untestedLines: nil)
         )
-        XCTAssertEqual(try explain("i", options: reportOnly).node?.coverage?.status, .partiallyCovered)
+        XCTAssertEqual(try explain("i", options: reportOnly).node?.coverage?.status, .covered)
         XCTAssertEqual(try explain("t", options: reportOnly).node?.coverage?.status, .unknown, "Unchanged")
         XCTAssertEqual(try explain("entry", options: reportOnly).node?.coverage?.status, .notApplicable)
         XCTAssertNil(try explain("p", options: reportOnly).node?.coverage, "A removed node has no target lines")
@@ -145,8 +140,8 @@ final class ExplainNodeTests: XCTestCase {
         )
         XCTAssertEqual(
             try explain("i", options: withRecords).node?.coverage,
-            FlowExplainNodeCoverage(status: .partiallyCovered, untestedLines: [6]),
-            "The nested statement's line counts for the statement, not the condition"
+            FlowExplainNodeCoverage(status: .covered, untestedLines: []),
+            "A condition's lines are its header's, not its body's"
         )
         XCTAssertEqual(
             try explain("t", options: withRecords).node?.coverage,
@@ -156,6 +151,34 @@ final class ExplainNodeTests: XCTestCase {
             try explain("entry", options: withRecords).node?.coverage,
             FlowExplainNodeCoverage(status: .notApplicable, untestedLines: nil)
         )
+    }
+
+    func testAStatementOverSeveralLinesListsItsUntestedLines() throws {
+        // `let total = items.reduce(0) {` … `}` spans lines 2–4, and the tests never ran line 3.
+        let function = ExplainFixture.function(nodes: [ExplainFixture.Node(
+            name: "sum",
+            state: .modified,
+            label: "let total = items.reduce(0) { $0 + $1.price }",
+            lines: 2 ... 4,
+            endColumn: 5
+        )])
+        let report = ExplainFixture.report([function])
+        let data = coverageData([(1, 1), (2, 0), (3, 1)])
+        let coverage = FlowCoverageReport(report: report, coverage: data, options: FlowCoverageOptions(root: "/ci"))
+        let options = FlowExplainOptions(coverage: coverage, coverageData: data)
+
+        XCTAssertEqual(
+            try explain("sum", report: report, options: options).node?.coverage,
+            FlowExplainNodeCoverage(status: .partiallyCovered, untestedLines: [2])
+        )
+    }
+
+    /// Coverage records for the fixture's file under `/ci`, as 0-based lines and their hit counts.
+    private func coverageData(_ lines: [(Int, Int)]) -> CoverageData {
+        CoverageData(files: [FileCoverage(
+            path: "/ci/" + ExplainFixture.path,
+            lines: lines.map { LineCoverage(line: $0.0, hits: $0.1) }
+        )])
     }
 
     func testPathChangesThroughTheNode() throws {
@@ -218,8 +241,8 @@ final class ExplainNodeTests: XCTestCase {
             kind: .modified,
             entityKind: .method,
             confidence: MatchConfidence(tier: .exactName, score: 1),
-            oldName: "Cart.shippingTotal(items:)",
-            newName: "Cart.shippingTotal(items:)",
+            oldName: "Cart.shippingTotal(items: [Item])",
+            newName: "Cart.shippingTotal(items: [Item])",
             oldPath: ExplainFixture.path,
             newPath: ExplainFixture.path,
             oldLine: 0,

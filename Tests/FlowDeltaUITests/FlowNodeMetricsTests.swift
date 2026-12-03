@@ -73,16 +73,60 @@ final class FlowNodeMetricsTests: XCTestCase {
         let graph = makeGraph(labels: ["Entry", "guard !items.isEmpty", "return 0", "return 0", "Exit"])
 
         let first = metrics.sizes(for: graph)
-        let measured = metrics.measurementCount
+        let typeset = metrics.typesetCount
+        let measured = metrics.lineMeasurementCount
         let second = metrics.sizes(for: graph)
 
         XCTAssertEqual(first, second)
         XCTAssertEqual(first.count, 5)
-        XCTAssertEqual(measured, 4, "Each distinct label is measured once")
-        XCTAssertEqual(metrics.measurementCount, measured, "A second pass measures nothing")
+        XCTAssertEqual(typeset, 4, "Each distinct label is typeset once")
+        XCTAssertEqual(measured, 4, "Each distinct label's one line is measured once")
+        XCTAssertEqual(metrics.typesetCount, typeset, "A second pass typesets nothing")
+        XCTAssertEqual(metrics.lineMeasurementCount, measured, "A second pass measures nothing")
 
         let larger = FlowNodeMetrics(font: NSFont.systemFont(ofSize: 18, weight: .medium))
         XCTAssertGreaterThan(larger.size(for: "guard !items.isEmpty").width, first[graph.nodes[1].id]?.width ?? 0)
+    }
+
+    /// Showing new nodes typesets each label once, when it is measured for the layout; drawing the node reuses that
+    /// layout, whatever the node's height allows.
+    func testShowingNewNodesTypesetsEachLabelOnce() {
+        let metrics = FlowNodeMetrics.shared
+        let tag = UUID().uuidString.prefix(8)
+        let short = [
+            "Entry \(tag)", "guard !items.isEmpty \(tag)", "var total = 0\nvia control \(tag)",
+            "let discountedSubtotal = subtotal * rate \(tag)", "Exit \(tag)"
+        ]
+        let truncating = Array(repeating: "item.price", count: 40).joined(separator: " + ") + " \(tag)"
+        let lines = short.map { $0.split(separator: "\n").count }.reduce(0, +)
+        let typeset = metrics.typesetCount
+        let measured = metrics.lineMeasurementCount
+
+        _ = metrics.sizes(for: makeGraph(labels: short))
+        XCTAssertEqual(metrics.typesetCount - typeset, short.count, "Measuring typesets each label once")
+        XCTAssertEqual(metrics.lineMeasurementCount - measured, lines, "and measures each of its lines once")
+
+        let graph = makeGraph(labels: short + [truncating])
+        let sizes = metrics.sizes(for: graph)
+        let measuredTypesets = metrics.typesetCount
+        let measuredLines = metrics.lineMeasurementCount
+        XCTAssertEqual(measuredTypesets - typeset, short.count + 1)
+        let view = FlowGraphView(frame: CGRect(x: 0, y: 0, width: 800, height: 900))
+        let layout = DominatorAnchoredLayout().layout(graph: graph, nodeSizes: sizes)
+        view.display(graph: graph, layout: layout)
+        view.layoutSubtreeIfNeeded()
+        view.display(graph: graph, layout: layout)
+        view.layoutSubtreeIfNeeded()
+
+        XCTAssertEqual(metrics.typesetCount, measuredTypesets, "Drawing reuses the measured layouts")
+        XCTAssertEqual(metrics.lineMeasurementCount, measuredLines, "Drawing measures nothing, even to truncate")
+        for node in graph.nodes {
+            let nodeView = view.nodeView(withStableID: node.id.rawValue)
+            XCTAssertEqual(
+                nodeView?.labelLayer.string as? String,
+                metrics.layout(node.label, width: sizes[node.id]?.width ?? 0).text
+            )
+        }
     }
 
     func testCachedMeasuringCostsFarLessThanTheLayoutItFeeds() {

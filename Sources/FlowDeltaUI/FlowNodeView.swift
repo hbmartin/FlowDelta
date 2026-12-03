@@ -10,7 +10,8 @@ import FlowDeltaCore
 final class FlowNodeView: NSView {
     static let cornerRadius: CGFloat = 9
     static let dashedPattern: [NSNumber] = [6, 4]
-    static let dottedPattern: [NSNumber] = [1, 3]
+    /// Zero-length dashes, which the outline's round caps draw as dots as wide as the line, 4 points apart.
+    static let dottedPattern: [NSNumber] = [0, 4]
     private static let ringInset: CGFloat = 5
     private static let selectionInset: CGFloat = 2.5
     private static let stackOffset: CGFloat = 4
@@ -37,7 +38,17 @@ final class FlowNodeView: NSView {
     private var isJoin = false
 
     var isSelected = false {
-        didSet { Self.withoutAnimation { selectionLayer.isHidden = !isSelected } }
+        didSet { updateSelectionRing() }
+    }
+
+    /// Whether the graph's focus ring marks this node, in place of the node's own selection ring.
+    var showsFocusRing = false {
+        didSet { updateSelectionRing() }
+    }
+
+    /// The node's outline in its superview's coordinates, for a focus ring in the node's shape.
+    var outlineInSuperview: NSBezierPath {
+        NSBezierPath(roundedRect: frame, xRadius: cornerRadius, yRadius: cornerRadius)
     }
 
     /// The corner radius of the node's outline: a capsule for a synthesized join.
@@ -206,7 +217,9 @@ final class FlowNodeView: NSView {
         Self.withoutAnimation(fitLayers)
     }
 
+    /// Does nothing until the view has a size, so a label is never laid out in a node with no room for it.
     private func fitLayers() {
+        guard !bounds.isEmpty else { return }
         let radius = cornerRadius
         let path = Self.roundedPath(bounds, radius: radius)
         fillLayer.path = path
@@ -292,6 +305,22 @@ final class FlowNodeView: NSView {
     override func layout() {
         super.layout()
         layoutLayers()
+    }
+
+    /// Text layers draw their glyphs at a scale of their own, so they follow the window to a screen of another scale.
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        guard let scale = window?.backingScaleFactor else { return }
+        Self.withoutAnimation {
+            labelLayer.contentsScale = scale
+            for badge in badgeLayers {
+                badge.sublayers?.forEach { $0.contentsScale = scale }
+            }
+        }
+    }
+
+    private func updateSelectionRing() {
+        Self.withoutAnimation { selectionLayer.isHidden = !isSelected || showsFocusRing }
     }
 
     override func mouseDown(with event: NSEvent) {

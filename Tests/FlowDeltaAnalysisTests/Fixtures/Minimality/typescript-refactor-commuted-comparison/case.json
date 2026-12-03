@@ -2,7 +2,7 @@
   "id": "typescript-refactor-commuted-comparison",
   "language": "typescript",
   "path": "src/quota.ts",
-  "summary": "Commutes limit < used into used > limit: one rewritten condition, which neither classifies as a condition change nor affects its branches.",
+  "summary": "Swaps comparison operands whose TypeScript annotations do not prove the JavaScript runtime values. Preserve the condition change and its control impact.",
   "source": "synthetic",
   "pending": [],
   "entities": [
@@ -22,11 +22,24 @@
         "modified": [
           "if (used > limit)"
         ],
-        "affected": []
+        "affected": [
+          {
+            "label": "const left = limit - used;",
+            "basis": "control"
+          },
+          {
+            "label": "return 0;",
+            "basis": "control"
+          },
+          {
+            "label": "return left;",
+            "basis": "control"
+          }
+        ]
       },
-      "classifications": [],
-      "noiseLevel": "rewrite",
-      "concern": "refactoring"
+      "classifications": ["conditionChanged"],
+      "noiseLevel": null,
+      "concern": "behavioral"
     }
   ]
 }

@@ -20,7 +20,7 @@ public struct CoverageGapRenderer: Sendable {
         }
         lines += notes(report)
         lines += report.diagnostics.map { "Coverage \($0.severity.rawValue): \($0.message)" }
-        return lines.joined(separator: "\n") + "\n"
+        return lines.map(TextTable.escapingControlCharacters).joined(separator: "\n") + "\n"
     }
 
     /// A Markdown section headed `## Untested changes`, ending in a newline.

@@ -80,7 +80,12 @@ package extension FlowInterdiffRow {
                 nodes = differingNodes(of: iteration, attribution: attribution)
                 if !nodes.isEmpty {
                     reasons.append(.statements)
-                } else if iteration.edges.contains(where: { $0.state == .added || $0.state == .removed }) {
+                }
+                if iteration.edges.contains(where: { edge in
+                    edge.state != .retained
+                        && (nodes.isEmpty || (edge.state == .modified && edge.new?.kind == .switchCase
+                                && edge.old?.label == edge.new?.label))
+                }) {
                     reasons.append(.controlFlow)
                 }
             }

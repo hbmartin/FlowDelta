@@ -86,6 +86,9 @@ extension FlowRewriteClassifier {
         }
         guard paths.count == 1, let path = paths.first, let use = path.last else { return false }
         for (ancestor, child) in zip(path, path.dropFirst()) {
+            if grammar.isScript, Self.changesScriptEvaluation(parent: ancestor, child: child) {
+                return false
+            }
             if RewriteGrammar.deferredKinds.contains(ancestor.kind) {
                 return false
             }
@@ -103,7 +106,8 @@ extension FlowRewriteClassifier {
         let onPath = Set(path.map(\.id))
         let offset = use.range.start.utf16Offset
         func actsFirst(_ node: SyntaxNode) -> Bool {
-            if !onPath.contains(node.id), grammar.hasEffect(node),
+            let canCoerce = grammar.isScript && Self.canCoerceInScript(node, grammar: grammar)
+            if !onPath.contains(node.id), grammar.hasEffect(node) || canCoerce,
                grammar.language == .go || node.range.start.utf16Offset < offset
             {
                 return true
@@ -111,6 +115,35 @@ extension FlowRewriteClassifier {
             return node.children.contains(where: actsFirst)
         }
         return !roots.contains(where: actsFirst)
+    }
+
+    private static func changesScriptEvaluation(parent: SyntaxNode, child: SyntaxNode) -> Bool {
+        switch (parent.kind, child.fieldName) {
+        case ("call_expression", "function"):
+            // A callee substitution can change the receiver or turn an indirect eval into a direct one.
+            true
+        case ("call_expression", "arguments"), ("subscript_expression", "index"):
+            hasOptionalChain(parent)
+        default:
+            false
+        }
+    }
+
+    private static func hasOptionalChain(_ node: SyntaxNode) -> Bool {
+        if node.children.contains(where: { $0.kind == "optional_chain" || $0.kind == "?." }) {
+            return true
+        }
+        return node.children.contains {
+            ($0.fieldName == "function" || $0.fieldName == "object") && hasOptionalChain($0)
+        }
+    }
+
+    private static func canCoerceInScript(_ node: SyntaxNode, grammar: RewriteGrammar) -> Bool {
+        if node.kind == "unary_expression" {
+            return ["+", "-", "~"].contains(node.firstChild(fieldName: "operator")?.text ?? "")
+        }
+        guard node.kind == "binary_expression", let op = grammar.binary(node)?.op else { return false }
+        return !["===", "!==", "&&", "||", "??"].contains(op)
     }
 
     private func collectPaths(

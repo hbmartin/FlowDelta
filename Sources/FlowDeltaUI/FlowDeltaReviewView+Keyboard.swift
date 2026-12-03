@@ -73,13 +73,21 @@ extension FlowDeltaReviewView {
         comparisonGraphView.setAccessibilityLabel("Target flow graph")
     }
 
-    /// Tab moves from the header controls to the triage list, the graph, the target graph when it is shown, and
-    /// the source.
+    /// Tab moves through the triage list, enabled graph controls, visible graphs, and the source.
     func configureKeyViewLoop() {
         noisePopUp.nextKeyView = groupCheckbox
         groupCheckbox.nextKeyView = walkthroughButton
         walkthroughButton.nextKeyView = tableView
-        tableView.nextKeyView = graphView
+        let controls: [NSControl] = [collapseUnchangedButton, pathsPopUp, coverageButton, fitButton]
+        for control in controls {
+            control.nextKeyView = nil
+        }
+        var graphViews: [NSView] = [tableView]
+        graphViews.append(contentsOf: controls.filter { $0.isEnabled && !$0.isHidden })
+        graphViews.append(graphView)
+        for (view, next) in zip(graphViews, graphViews.dropFirst()) {
+            view.nextKeyView = next
+        }
         graphView.nextKeyView = comparisonGraphIsVisible ? comparisonGraphView : sourceView.textView
         comparisonGraphView.nextKeyView = comparisonGraphIsVisible ? sourceView.textView : nil
     }

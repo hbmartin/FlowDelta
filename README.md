@@ -15,6 +15,8 @@ swift run FlowDeltaReference
 
 The default CLI output is an entity triage table followed by per-function flow summaries. `--format json`, `mermaid`, and `markdown` produce portable evidence artifacts.
 
+New report files written with `--output` or `--emit` are private to their owner. Replacing a regular file preserves its existing access permissions.
+
 Three options shape a review; without them the table, Mermaid, and Markdown output is unchanged:
 
 - `--noise hide-formatting|hide-cosmetic` shows formatting-only (and, for `hide-cosmetic`, optional-syntax) node changes as retained and says how many it hid. Equivalent rewrites such as `a += b` for `a = a + b` are never hidden.
@@ -68,15 +70,15 @@ A bar over the graph pane holds the overlay controls and Fit:
 - **Collapse Unchanged** collapses the fully unchanged regions of the Delta graph into summary nodes. `setCollapsesUnchanged(_:)` sets it from the host.
 - **Paths** lists the function's changed execution paths to highlight one. It stays disabled until the review has paths.
 - **Coverage** marks changed nodes that no test runs. It is enabled once the review has coverage; `setShowsCoverage(_:)` keeps a saved choice until then.
-- **Fit** scales each whole graph into its pane, between 25% and 200%, and keeps it fitted as the pane resizes until the reviewer zooms.
+- **Fit** scales each whole graph into its pane, up to 200%, and keeps it fitted as the pane resizes until the reviewer zooms. Large graphs can fit below 25%.
 
 `state` includes `collapsesUnchanged`, `showsCoverage` and `highlightedPathID`, each nil while off, so state saved by 0.3 hosts restores with the overlays off. Restore saved overlays with the two setters.
 
 Graphs zoom from 25% to 200% with a trackpad pinch or, while focus is inside the review, ⌘+ (or ⌘=), ⌘− and ⌘0 (actual size). Hosts can call `zoomIn()`, `zoomOut()`, `zoomToActualSize()` and `zoomToFit()`, and read `graphMagnification`. The graph panes keep their scrollers up unless the system shows overlay scroll bars.
 
-The review view draws Snow Leopard chrome in fixed light colors, so it adopts the Aqua appearance even inside a Dark Mode window. A host that sets `appearance` itself replaces this. The function header and the graph bar draw in system colors and follow that appearance.
+The review view adopts the Aqua appearance by default, even inside a Dark Mode window. A host can allow Dark Aqua by setting `appearance` itself, to Dark Aqua or to `nil` to follow its window: the Snow Leopard chrome, graph nodes, legend and source pane all have light and dark colors, and the function header and the graph bar draw in system colors.
 
-Node context menus offer Show Source, Forward or Backward Slice from Here and Clear Slice (delta presentation only), Copy Label and Copy Location, and Review Function for call nodes. An armed slice pauses during a walkthrough and resumes when the review shows its original function in Delta after Done. Done leaves the last function visible. Choosing Forward or Backward Slice from Here ends the walkthrough and draws the requested slice immediately. In the focused graph, the arrow keys, Home and End move between nodes, and Return shows the selected node's source. When Slice controls are available, Space toggles the slice and Escape clears it. Tab moves from the triage list to the graph and then the source.
+Node context menus offer Show Source, Forward or Backward Slice from Here and Clear Slice (delta presentation only), Copy Label and Copy Location, and Review Function for call nodes. An armed slice pauses during a walkthrough and resumes when the review shows its original function in Delta after Done. Done leaves the last function visible. Choosing Forward or Backward Slice from Here ends the walkthrough and draws the requested slice immediately. In the focused graph, the arrow keys, Home and End move between nodes, and Return shows the selected node's source. When Slice controls are available, Space toggles the slice and Escape clears it. Tab moves from the triage list through the enabled graph controls, the graph, and the source.
 
 Accessibility identifiers:
 

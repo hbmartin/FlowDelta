@@ -5,6 +5,27 @@ import Foundation
 import XCTest
 
 final class OutputWriterTests: XCTestCase {
+    func testRegularOutputPreservesPermissionsAndCreatesPrivateFilesWithLongNames() throws {
+        let directory = try savedReportDirectory()
+        let files = FileManager.default
+        let old = directory.appending(path: "old.json")
+        try Data("original".utf8).write(to: old)
+        try files.setAttributes([.posixPermissions: 0o640], ofItemAtPath: old.path)
+        let new = String(repeating: "x", count: 230) + ".json"
+        let harness = CommandHarness(directory: directory)
+
+        XCTAssertEqual(
+            harness.run(["--report", "report.json", "--format", "json", "-o", "old.json", "--emit", "json=\(new)"]),
+            0,
+            harness.standardError.text
+        )
+        XCTAssertEqual(try files.attributesOfItem(atPath: old.path)[.posixPermissions] as? Int, 0o640)
+        let created = directory.appending(path: new)
+        XCTAssertEqual(try files.attributesOfItem(atPath: created.path)[.posixPermissions] as? Int, 0o600)
+        XCTAssertEqual(try Data(contentsOf: old), try Data(contentsOf: created))
+        XCTAssertEqual(try files.contentsOfDirectory(atPath: directory.path).sorted(), ["old.json", "report.json", new])
+    }
+
     func testOutputsNamingOneFileByCaseAreUsageErrorsOnACaseInsensitiveVolume() throws {
         let directory = try savedReportDirectory()
         try "probe".write(to: directory.appending(path: "Probe"), atomically: true, encoding: .utf8)

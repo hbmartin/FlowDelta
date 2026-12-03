@@ -11,17 +11,18 @@ import Foundation
 public struct TangleAdapter: DatasetAdapter {
     public init() {}
 
-    /// Skips the dataset when the repository lacks a commit, as a shallow clone does.
+    /// Fails the dataset when the repository lacks a commit, as a shallow clone does: the commits are pinned on
+    /// main, so a missing one means the clone, not the dataset, is incomplete.
     public func run(_ dataset: DatasetEntry, context: BenchContext) async throws -> DatasetResult {
         do {
             return try await score(context.limited(dataset.tangles ?? []), context: context)
         } catch let error as TangleError {
-            return .skipped(error.description)
+            return DatasetResult(status: .failed, message: error.description, metrics: [:], counts: [:])
         }
     }
 
     private func score(_ tangles: [[String]], context: BenchContext) async throws -> DatasetResult {
-        var recorder = AnalysisRecorder(limits: context.limits)
+        var recorder = AnalysisRecorder(context: context)
         var scores: [Double] = []
         var flagged = 0
         var overlapping = 0
@@ -161,7 +162,8 @@ enum TangleError: Error, CustomStringConvertible {
     var description: String {
         switch self {
         case let .missingCommit(commit, repository):
-            "commit \(commit) or its parent is not in \(repository); the tangles need a full clone (fetch-depth: 0)"
+            "commit \(commit) or its parent is not in \(repository); the tangles need a full clone that includes "
+                + "origin/main (fetch-depth: 0)"
         }
     }
 }
