@@ -154,12 +154,18 @@ extension FlowDeltaReviewView {
         scroll.borderType = .noBorder
         container.addSubview(scroll)
 
+        // The change column keeps its width and the entity column takes the rest of the pane, so the table never
+        // grows past its clip and a long entity name truncates where its ellipsis shows.
         let change = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("change"))
         change.title = "Change"
         change.width = 78
+        change.resizingMask = []
         let entity = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("entity"))
         entity.title = "Entity"
+        entity.minWidth = 40
         entity.width = 205
+        entity.resizingMask = .autoresizingMask
+        tableView.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
         tableView.addTableColumn(change)
         tableView.addTableColumn(entity)
         tableView.headerView = nil
@@ -169,6 +175,13 @@ extension FlowDeltaReviewView {
         tableView.dataSource = self
         tableView.style = .sourceList
         scroll.documentView = tableView
+        scroll.contentView.postsFrameChangedNotifications = true
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(triageClipDidResize(_:)),
+            name: NSView.frameDidChangeNotification,
+            object: scroll.contentView
+        )
 
         NSLayoutConstraint.activate([
             title.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 10),
@@ -179,6 +192,12 @@ extension FlowDeltaReviewView {
             scroll.bottomAnchor.constraint(equalTo: container.bottomAnchor)
         ])
         return container
+    }
+
+    /// Fits the entity column to the triage pane each time the pane's width changes. Column autoresizing only spreads
+    /// a change of width, so a table that starts wider than its pane would otherwise stay wider.
+    @objc func triageClipDidResize(_: Notification) {
+        tableView.sizeLastColumnToFit()
     }
 
     func configureDetail() -> NSView {
