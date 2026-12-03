@@ -8,6 +8,17 @@ extension CallResolver {
         MemberIndex.isCommon(name) || commonCallNames.contains(name.lowercased())
     }
 
+    /// Whether an argument label is a preposition or another label that the common calls of many types share, such
+    /// as `to` in `move(to:)` or `contentsOf` in `append(contentsOf:)`, and so says nothing about the callee.
+    static func isCommonCallLabel(_ label: String) -> Bool {
+        commonCallLabels.contains(label)
+    }
+
+    private static let commonCallLabels: Set<String> = [
+        "after", "as", "at", "before", "by", "contentsOf", "for", "forKey", "from", "in", "into", "of", "on",
+        "options", "separator", "through", "to", "upTo", "where", "while", "with"
+    ]
+
     /// Method names, lowercased and sorted, that a call through an untyped variable most often makes on a standard
     /// type rather than on one the analyzed files declare, such as `seen.insert(x)` on a `Set` or `path.move(to:)`
     /// on a `Path`.

@@ -46,6 +46,13 @@ struct CallLabels: Hashable, Sendable {
         return next
     }
 
+    /// Whether the call passes no trailing closure and labels some argument in parentheses by what the argument is,
+    /// not by a label that the common calls of many types share, such as `to` in `move(to:)`
+    /// (`CallResolver.isCommonCallLabel`).
+    var namesSomeArgument: Bool {
+        trailingClosures.isEmpty && arguments.contains { $0 != "_" && !CallResolver.isCommonCallLabel($0) }
+    }
+
     private func fits(_ argument: Int, _ parameter: CallParameter) -> Bool {
         guard argument >= arguments.count else { return arguments[argument] == parameter.label }
         return trailingClosures[argument - arguments.count].map { $0 == parameter.label } ?? true
@@ -110,6 +117,15 @@ enum CallParameters: Sendable {
         case .typescript, .javascript, .python:
             return nil
         }
+    }
+
+    /// Whether the call passes exactly one argument in parentheses for each of these Swift parameters, in order, by
+    /// its label, and labels at least one of them by what it is (`CallLabels.namesSomeArgument`).
+    func names(_ site: CallSite) -> Bool {
+        guard case let .labeled(parameters) = self, let labels = site.labels, labels.namesSomeArgument else {
+            return false
+        }
+        return labels.arguments == parameters.map(\.label)
     }
 
     /// Whether the call can pass its arguments to a callable with these parameters. A call that says nothing of its

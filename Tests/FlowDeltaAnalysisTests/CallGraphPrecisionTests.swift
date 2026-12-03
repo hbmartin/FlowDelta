@@ -205,6 +205,39 @@ final class CallGraphPrecisionTests: XCTestCase {
         XCTAssertFalse(CallResolver.isCommonCallName("memoize"))
     }
 
+    func testACommonNameResolvesByNameWhenItsLabelsNameEveryParameter() throws {
+        let report = try analyzeMembers([
+            added("Sources/App/Report.swift", .swift, """
+            struct Report {
+                func with(concerns: [Int]) -> Report { self }
+                func insert(_ key: Int, facts: Int) {}
+                func merge(_ other: Report, keeping: Bool = true) {}
+                func remove(at index: Int) {}
+                func filter(by key: Int, keeping: Bool) {}
+            }
+            func regroup(current: Rep, keys: Set<Int>, list: [Int]) {
+                current.with(concerns: list)
+                keys.insert(1, facts: 2)
+                current.merge(current, keeping: false)
+                current.merge(current)
+                keys.remove(at: 0)
+                keys.filter(by: 1) { _ in true }
+            }
+            """)
+        ])
+
+        // `merge(_:)` leaves a parameter out, `remove(at:)` labels by a preposition that `Array.remove(at:)` shares,
+        // and `filter(by:_:)` passes a trailing closure.
+        XCTAssertEqual(callEdges(in: report, from: ["regroup"]), [
+            "regroup -> ?filter - added",
+            "regroup -> ?merge - added",
+            "regroup -> ?remove - added",
+            "regroup -> Report.insert name added",
+            "regroup -> Report.merge name added",
+            "regroup -> Report.with name added"
+        ])
+    }
+
     // MARK: Nested types
 
     func testNestedTypesWithTheSameNameNeverShareCallees() throws {

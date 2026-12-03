@@ -14,7 +14,9 @@ import FlowDeltaCore
 ///   Swift receiver such as `Outer.Inner` names that path.
 /// - a variable `v`: the callable `N` of the type named after `v`, such as `Cart` for `cart`, as `.receiver`; when
 ///   no type is named after `v`, the callable `N` of the only type that declares a member `N` on either side, unless
-///   `N` is a common name (`isCommonCallName`) or the callable is the caller itself, as `.name`.
+///   the callable is the caller itself or `N` is a common name (`isCommonCallName`) and the call does not pass one
+///   argument for each of the callable's parameters by its label, one of them telling what it is
+///   (`CallParameters.names(_:)`), as `.name`.
 /// - a Go package or Python module the file imports, by its name or an alias: the free function `N` in a directory
 ///   (Go) or file (Python) of that name, as `.direct`.
 /// - a Swift implicit member, `super`, a subscript, an unknown call result or anything else: the external node.
@@ -257,7 +259,10 @@ struct CallResolver {
         if types.declares(type, family: caller.family, includingTests: caller.isTest) {
             return resolveType([type], site: site, for: caller)
         }
-        guard !Self.isCommonCallName(site.name) else { return nil }
+        // A common name says nothing by itself, unless the call names the callable's every parameter by its label and
+        // one of those labels tells what its argument is.
+        let isCommon = Self.isCommonCallName(site.name)
+        guard !isCommon || site.labels?.namesSomeArgument == true else { return nil }
         // The A3 boundary applies before the uniqueness test: a caller outside tests ignores the types that only test
         // paths declare.
         // swiftlint:disable:next todo
@@ -274,7 +279,8 @@ struct CallResolver {
         // Two nested types of the same short name are two types, and a method calling its own name through a
         // variable calls another type's method.
         guard Set(members.map(\.containerPath)).count == 1, let resolved = pick(members, for: site, as: .name),
-              resolved.node != caller.node
+              resolved.node != caller.node,
+              !isCommon || members.allSatisfy({ $0.parameters?.names(site) == true })
         else { return nil }
         return resolved
     }
