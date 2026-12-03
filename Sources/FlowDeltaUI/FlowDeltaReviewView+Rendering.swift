@@ -29,7 +29,7 @@ extension FlowDeltaReviewView {
         functionLabel.stringValue = function.displayName
             + (classifications.isEmpty ? "" : " — \(classifications)")
         renderCurrentMode(
-            animated: currentProjection != nil && !ReviewViewComponents.prefersReducedMotion,
+            animated: currentProjection != nil && !reducesMotion,
             restoring: selection
         )
         if !sameFunction, presentation == .delta, let entry = currentProjection?.graph.entryID {
@@ -101,6 +101,7 @@ extension FlowDeltaReviewView {
             return
         }
         let transferFocus = presentation != .beforeAfter && window?.firstResponder === comparisonGraphView
+        let previousSummaries = overlays.regionCollapse.summaries
         callNodesByID = [:]
         graphView.emphasizeNodes(withStableIDs: nil)
         comparisonGraphView.emphasizeNodes(withStableIDs: nil)
@@ -113,8 +114,10 @@ extension FlowDeltaReviewView {
             renderDelta(function, animated: animated)
         }
         restoreCurrentFunctionSource()
-        if !restorePausedSlice(), let selection, graphView.containsNode(withStableID: selection) {
-            restoreGraphSelection(selection)
+        if !restorePausedSlice(),
+           let restoredID = selection.flatMap({ drawnNodeID(standingFor: $0, after: previousSummaries) })
+        {
+            restoreGraphSelection(restoredID)
         }
         updateSliceFocus()
         if transferFocus {

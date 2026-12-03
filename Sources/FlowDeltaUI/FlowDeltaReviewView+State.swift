@@ -94,7 +94,7 @@ public extension FlowDeltaReviewView {
             presentation: presentation,
             slice: sliceDirection,
             selectedFunctionName: currentFunction?.displayName,
-            selectedNodeStableID: graphView.selectedStableID
+            selectedNodeStableID: reportedGraphSelection
                 ?? (comparisonGraphIsVisible ? comparisonGraphView.selectedStableID : nil),
             noise: noisePolicy,
             groupsByConcern: groupsByConcernEnabled,

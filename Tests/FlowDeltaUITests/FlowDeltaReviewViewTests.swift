@@ -1,7 +1,7 @@
 import AppKit
 import FlowDeltaAnalysis
 import FlowDeltaCore
-import FlowDeltaUI
+@testable import FlowDeltaUI
 import SnapshotTesting
 import XCTest
 
@@ -16,6 +16,8 @@ final class FlowDeltaReviewViewTests: XCTestCase {
             )
         }
         let view = FlowDeltaReviewView(frame: CGRect(x: 0, y: 0, width: 1280, height: 820))
+        // A transition in flight would put nodes between layouts, whatever the machine's Reduce Motion setting.
+        view.reducesMotionOverride = true
         try view.display(makeShippingReport())
         view.layoutSubtreeIfNeeded()
 
