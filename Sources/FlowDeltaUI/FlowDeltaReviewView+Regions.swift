@@ -50,6 +50,15 @@ extension FlowDeltaReviewView {
     }
 
     /// Gives each summary node drawn an accessibility action that expands it. Call it after the graph is displayed.
+    /// The measured size of each node Delta draws. A summary is taller, to hold its count under its label.
+    func deltaNodeSizes(for graph: ControlFlowGraph) -> [StableID: CGSize] {
+        var sizes = FlowNodeMetrics.shared.sizes(for: graph)
+        for id in overlays.regionCollapse.summaries.keys {
+            sizes[id]?.height += FlowNodeView.summaryCaptionRoom
+        }
+        return sizes
+    }
+
     func decorateCollapsedSummaries() {
         for summary in overlays.regionCollapse.summaries.values {
             guard let nodeView = graphView.nodeView(withStableID: summary.id.rawValue) else { continue }

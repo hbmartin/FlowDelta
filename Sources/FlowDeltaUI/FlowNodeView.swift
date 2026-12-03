@@ -17,6 +17,11 @@ final class FlowNodeView: NSView {
     private static let stackOffset: CGFloat = 4
     private static let glyphBadgeSize: CGFloat = 18
     private static let textBadgeHeight: CGFloat = 16
+    private static let shadowOpacity: Float = 0.16
+    /// How far a summary's count sits above the card's bottom edge.
+    private static let captionBottomInset: CGFloat = 5
+    /// The height a summary card gains to hold its count under its label.
+    static let summaryCaptionRoom: CGFloat = 18
 
     let stableID: StableID
     let rootLayer = CALayer()
@@ -42,6 +47,24 @@ final class FlowNodeView: NSView {
     var isSelected = false {
         didSet { updateSelectionRing() }
     }
+
+    /// Whether the node is outside a highlighted path or slice: drawn in solid colors laid over the canvas, which
+    /// still hide the edges under it, with its text at 3:1 contrast on its fill.
+    var isDimmed = false {
+        didSet {
+            guard isDimmed != oldValue, let configuration else { return }
+            effectiveAppearance.performAsCurrentDrawingAppearance {
+                configure(
+                    node: configuration.node,
+                    decoration: configuration.decoration,
+                    palette: configuration.palette
+                )
+            }
+        }
+    }
+
+    /// What the node last showed, to show it again dimmed or not.
+    private var configuration: (node: FlowNode, decoration: FlowNodeDecoration?, palette: FlowPalette)?
 
     /// Whether the graph's focus ring marks this node, in place of the node's own selection ring.
     var showsFocusRing = false {
@@ -92,7 +115,7 @@ final class FlowNodeView: NSView {
         ringLayer.fillColor = nil
         ringLayer.lineWidth = 2
         fillLayer.shadowColor = NSColor.black.cgColor
-        fillLayer.shadowOpacity = 0.16
+        fillLayer.shadowOpacity = Self.shadowOpacity
         fillLayer.shadowRadius = 3
         fillLayer.shadowOffset = CGSize(width: 0, height: 1)
         outlineLayer.fillColor = nil
@@ -126,7 +149,33 @@ final class FlowNodeView: NSView {
     /// Shows `node` with its decoration's state and cue in the palette's colors. Call it with the view's appearance
     /// current, because layer colors are resolved once.
     func configure(node: FlowNode, decoration: FlowNodeDecoration?, palette: FlowPalette) {
+        configuration = (node, decoration, palette)
         Self.withoutAnimation { apply(node: node, decoration: decoration ?? FlowNodeDecoration(), palette: palette) }
+    }
+
+    /// The node's colors, laid over the canvas when the node is dimmed. Call it with the view's appearance current.
+    private func nodeColors(
+        for node: FlowNode,
+        state: DeltaState?,
+        palette: FlowPalette
+    ) -> (fill: NSColor, halfFill: NSColor, stroke: NSColor, label: NSColor) {
+        let fill = palette.fill(for: state, kind: node.kind)
+        let halfFill = palette.halfFill(for: state ?? .retained)
+        guard isDimmed else { return (fill, halfFill, palette.stroke(for: state), palette.label) }
+        let canvas = NSColor.windowBackgroundColor
+        let dimmedFill = FlowPalette.dimmed(fill, over: canvas)
+        let dimmedHalfFill = FlowPalette.dimmed(halfFill, over: canvas)
+        let fills = halfFillLayer.isHidden ? [dimmedFill] : [dimmedFill, dimmedHalfFill]
+        return (
+            dimmedFill,
+            dimmedHalfFill,
+            FlowPalette.dimmed(palette.stroke(for: state), over: canvas),
+            FlowPalette.dimmedText(palette.label, on: fills) ?? palette.label
+        )
+    }
+
+    private func badgeColors(fill: NSColor, text: NSColor) -> (fill: NSColor, text: NSColor) {
+        isDimmed ? FlowPalette.dimmed(fill: fill, text: text, over: .windowBackgroundColor) : (fill, text)
     }
 
     private func apply(node: FlowNode, decoration: FlowNodeDecoration, palette: FlowPalette) {
@@ -135,10 +184,12 @@ final class FlowNodeView: NSView {
         label = node.label
         isJoin = node.synthesis.map { !$0.executesOwner } ?? false
 
-        fillLayer.fillColor = palette.fill(for: state, kind: node.kind).cgColor
-        halfFillLayer.fillColor = palette.halfFill(for: state ?? .retained).cgColor
         halfFillLayer.isHidden = !cue.isHalfFilled
-        let stroke = palette.stroke(for: state).cgColor
+        let colors = nodeColors(for: node, state: state, palette: palette)
+        fillLayer.fillColor = colors.fill.cgColor
+        fillLayer.shadowOpacity = isDimmed ? 0 : Self.shadowOpacity
+        halfFillLayer.fillColor = colors.halfFill.cgColor
+        let stroke = colors.stroke.cgColor
         outlineLayer.strokeColor = stroke
         outlineLayer.lineWidth = state == nil || state == .retained ? 1 : 1.5
         outlineLayer.lineDashPattern = switch cue.outline {
@@ -156,7 +207,7 @@ final class FlowNodeView: NSView {
             card.fillColor = fillLayer.fillColor
             card.strokeColor = stroke
         }
-        labelLayer.foregroundColor = palette.label.cgColor
+        labelLayer.foregroundColor = colors.label.cgColor
         selectionLayer.strokeColor = NSColor.controlAccentColor.cgColor
         makeBadges(for: cue, palette: palette)
         setAccessibilityLabel(decoration.accessibilityLabel(for: node.label))
@@ -168,10 +219,11 @@ final class FlowNodeView: NSView {
         badgeLayers.forEach { $0.removeFromSuperlayer() }
         badgeLayers = cue.badges.map { badge in
             let isGlyph = badge == .added || badge == .removed
+            let colors = badgeColors(fill: palette.badgeFill(badge), text: palette.badgeText(badge))
             return makeBadge(
                 badge.text,
-                fill: palette.badgeFill(badge),
-                textColor: palette.badgeText(badge),
+                fill: colors.fill,
+                textColor: colors.text,
                 font: isGlyph
                     ? NSFont.systemFont(ofSize: 13, weight: .bold)
                     : NSFont.systemFont(ofSize: 9.5, weight: .semibold),
@@ -179,10 +231,11 @@ final class FlowNodeView: NSView {
             )
         }
         if let caption = cue.summaryText {
+            let colors = badgeColors(fill: palette.badgeFill(nil), text: palette.badgeText(nil))
             badgeLayers.append(makeBadge(
                 caption,
-                fill: palette.badgeFill(nil),
-                textColor: palette.badgeText(nil),
+                fill: colors.fill,
+                textColor: colors.text,
                 font: NSFont.systemFont(ofSize: 9.5, weight: .semibold),
                 name: "badge:summary"
             ))
@@ -240,19 +293,24 @@ final class FlowNodeView: NSView {
             let offset = Self.stackOffset * CGFloat(2 - index)
             (card as? CAShapeLayer)?.path = Self.roundedPath(bounds.offsetBy(dx: offset, dy: offset), radius: radius)
         }
-        let layout = metrics.layout(label, width: bounds.width, height: bounds.height)
+        // A summary's count takes a strip along the card's bottom, and its label centers above it.
+        let hasCaption = badgeLayers.contains { $0.name == "badge:summary" }
+        let labelHeight = hasCaption
+            ? max(0, bounds.height - Self.textBadgeHeight - Self.captionBottomInset)
+            : bounds.height
+        let layout = metrics.layout(label, width: bounds.width, height: labelHeight)
         labelLayer.string = layout.text
         labelLayer.frame = CGRect(
             x: FlowNodeMetrics.horizontalPadding,
-            y: ((bounds.height - layout.height) / 2).rounded(),
+            y: ((labelHeight - layout.height) / 2).rounded(),
             width: max(0, bounds.width - 2 * FlowNodeMetrics.horizontalPadding),
             height: layout.height
         )
         placeBadges()
     }
 
-    /// Glyph badges straddle the top edge near the trailing corner; coverage badges straddle the bottom edge at the
-    /// trailing corner, and a summary caption at the leading corner.
+    /// Glyph badges straddle the top edge near the trailing corner and coverage badges the bottom edge at the
+    /// trailing corner. A summary's count sits inside the card, centered under its label.
     private func placeBadges() {
         var trailingTop = bounds.maxX - 14
         var trailingBottom = bounds.maxX - 10
@@ -263,7 +321,7 @@ final class FlowNodeView: NSView {
                 badge.position = CGPoint(x: trailingTop, y: bounds.minY)
                 trailingTop -= size.width + 4
             case "badge:summary":
-                badge.position = CGPoint(x: bounds.minX + 10 + size.width / 2, y: bounds.maxY)
+                badge.position = CGPoint(x: bounds.midX, y: bounds.maxY - Self.captionBottomInset - size.height / 2)
             default:
                 badge.position = CGPoint(x: trailingBottom - size.width / 2, y: bounds.maxY)
                 trailingBottom -= size.width + 4

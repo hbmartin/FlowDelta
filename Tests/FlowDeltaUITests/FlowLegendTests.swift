@@ -40,9 +40,10 @@ final class FlowLegendTests: XCTestCase {
         RunLoop.current.run(until: Date().addingTimeInterval(0.05))
     }
 
-    /// The function title truncates last: at the review's usual size the legend gives up its names first and keeps
-    /// its swatches, and it shows the names again when there is room.
-    func testTheFunctionTitleKeepsItsTextBeforeTheLegendKeepsItsNames() throws {
+    /// The function title truncates first, keeping its whole text in its tooltip and accessibility value: at the
+    /// review's usual size the legend keeps its names, and it gives them up, keeping its swatches, only once the
+    /// title is down to its least width.
+    func testTheLegendKeepsItsNamesUntilTheTitleIsAtItsLeastWidth() throws {
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1280, height: 820),
             styleMask: [.titled, .resizable],
@@ -65,35 +66,36 @@ final class FlowLegendTests: XCTestCase {
         func visibleNames() -> [String] {
             legend.descendants(of: NSTextField.self).filter { !$0.isHiddenOrHasHiddenAncestor }.map(\.stringValue)
         }
-        func assertTitleIsWhole(_ width: CGFloat, line: UInt = #line) {
-            let needed = title.intrinsicContentSize.width
-            XCTAssertGreaterThanOrEqual(
-                title.frame.width,
-                needed - 0.5,
-                "at \(width): \(title.stringValue)",
-                line: line
-            )
+        func assertTitleBeforeLegend(_ width: CGFloat, line: UInt = #line) {
             let titleFrame = title.convert(title.bounds, to: view)
             XCTAssertLessThanOrEqual(titleFrame.maxX, legend.convert(legend.bounds, to: view).minX, line: line)
+            XCTAssertEqual(title.toolTip, title.stringValue, "at \(width)", line: line)
+            XCTAssertEqual(title.accessibilityValue() as? String, title.stringValue, "at \(width)", line: line)
         }
+        let names = ["Added", "Removed", "Modified", "Affected"]
 
         XCTAssertTrue(title.stringValue.hasPrefix("shippingTotal("))
-        assertTitleIsWhole(1280)
-        XCTAssertEqual(visibleNames(), [], "The legend gives up its names first")
-        XCTAssertEqual(legend.descendants(of: LegendSwatch.self).filter { !$0.isHiddenOrHasHiddenAncestor }.count, 4)
-        XCTAssertGreaterThan(legend.frame.width, 0)
+        XCTAssertLessThan(title.frame.width, title.intrinsicContentSize.width, "At 1280 the long title is cut")
+        XCTAssertEqual(visibleNames(), names, "The legend keeps its names while the title can give way")
+        assertTitleBeforeLegend(1280)
 
         window.setContentSize(NSSize(width: 1800, height: 820))
         window.layoutIfNeeded()
-        assertTitleIsWhole(1800)
-        XCTAssertEqual(visibleNames(), ["Added", "Removed", "Modified", "Affected"])
+        XCTAssertGreaterThanOrEqual(title.frame.width, title.intrinsicContentSize.width - 0.5, "Room for all of it")
+        XCTAssertEqual(visibleNames(), names)
+        assertTitleBeforeLegend(1800)
 
-        window.setContentSize(NSSize(width: 1000, height: 820))
+        window.setContentSize(NSSize(width: 700, height: 820))
         window.layoutIfNeeded()
-        XCTAssertLessThan(title.frame.width, title.intrinsicContentSize.width, "Only now does the title truncate")
+        XCTAssertEqual(visibleNames(), [], "The legend gives up its names")
+        let namesWidth = legend.intrinsicContentSize.width - legend.frame.width
+        XCTAssertGreaterThanOrEqual(title.frame.width, 219.5, "The title keeps its least width")
+        XCTAssertLessThan(title.frame.width - namesWidth, 220, "The names would cut the title below its least width")
+        XCTAssertEqual(legend.descendants(of: LegendSwatch.self).filter { !$0.isHiddenOrHasHiddenAncestor }.count, 4)
         for swatch in legend.descendants(of: LegendSwatch.self) {
             XCTAssertTrue(legend.bounds.contains(swatch.convert(swatch.bounds, to: legend)), "\(swatch.state)")
         }
+        assertTitleBeforeLegend(700)
     }
 }
 

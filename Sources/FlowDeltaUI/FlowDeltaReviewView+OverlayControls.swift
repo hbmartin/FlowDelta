@@ -44,19 +44,65 @@ extension FlowDeltaReviewView {
         pathsPopUp.autoenablesItems = false
         pathsPopUp.target = self
         pathsPopUp.action = #selector(pathsPopUpChanged(_:))
-        (pathsPopUp.cell as? NSPopUpButtonCell)?.lineBreakMode = .byTruncatingTail
-        pathsPopUp.widthAnchor.constraint(lessThanOrEqualToConstant: 200).isActive = true
         sourceView.marksProvider = { [weak self] snapshot in self?.sourceMarks(for: snapshot) }
         reloadPathsMenu()
         updateOverlayControls()
+        configureOverlayControlWidths()
         return [collapseUnchangedButton, pathsPopUp, coverageButton]
     }
 
     private static let pathsToolTip = "Highlight one changed execution path through the function"
+    /// The Paths pop-up's width while the graph bar has room for it, whatever path it shows.
+    static let pathsPopUpWidth: CGFloat = 160
+
+    /// The overlay controls change their titles without moving the panes. The Paths pop-up keeps one width and cuts
+    /// its title in the middle. While the graph pane is too narrow for the bar, the pop-up and then the Coverage
+    /// toggle give up width, below the panes' holding priorities, so the dividers stay. They keep the width of their
+    /// titles without a path or coverage, "Paths" and "Coverage", and only then move a divider.
+    private func configureOverlayControlWidths() {
+        let holding = PaneWidthPriority.yielding.rawValue
+        (pathsPopUp.cell as? NSPopUpButtonCell)?.lineBreakMode = .byTruncatingMiddle
+        (coverageButton.cell as? NSButtonCell)?.lineBreakMode = .byTruncatingTail
+        let width = pathsPopUp.widthAnchor.constraint(equalToConstant: Self.pathsPopUpWidth)
+        width.priority = NSLayoutConstraint.Priority(holding - 4)
+        let least = [
+            pathsPopUp.widthAnchor.constraint(greaterThanOrEqualToConstant: pathsPopUp.intrinsicContentSize.width),
+            coverageButton.widthAnchor.constraint(
+                greaterThanOrEqualToConstant: coverageButton.intrinsicContentSize.width
+            )
+        ]
+        least.forEach { $0.priority = .defaultHigh }
+        NSLayoutConstraint.activate(least + [
+            width,
+            pathsPopUp.widthAnchor.constraint(lessThanOrEqualToConstant: Self.pathsPopUpWidth)
+        ])
+        pathsPopUp.setContentHuggingPriority(NSLayoutConstraint.Priority(holding - 10), for: .horizontal)
+        pathsPopUp.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(holding - 10), for: .horizontal)
+        coverageButton.setContentCompressionResistancePriority(
+            NSLayoutConstraint.Priority(holding - 2),
+            for: .horizontal
+        )
+    }
+
+    /// The Paths pop-up's tooltip and accessibility value name its chosen path in full, because its title is cut to
+    /// the pop-up's width.
+    func describeChosenPath() {
+        let id = pathsPopUp.selectedItem?.representedObject as? String
+        if let change = id.flatMap({ id in currentPathDelta?.paths.first { $0.id.rawValue == id } }) {
+            pathsPopUp.toolTip = "\(ReviewPathText.name(of: change.kind)): \(ReviewPathText.route(of: change))"
+            pathsPopUp.setAccessibilityValue(ReviewPathText.fullTitle(for: change))
+        } else {
+            pathsPopUp.toolTip = currentPathDelta?.paths.isEmpty == false || overlays.paths == nil
+                ? Self.pathsToolTip
+                : "No execution path through this function changed"
+            pathsPopUp.setAccessibilityValue(pathsPopUp.titleOfSelectedItem)
+        }
+    }
 
     /// Fills the Paths pop-up with the displayed function's changed paths, after a "Paths" item that highlights none.
     /// Without paths it holds only that item and is disabled. The first item records what the list was made for.
     func reloadPathsMenu() {
+        defer { describeChosenPath() }
         pathsPopUp.removeAllItems()
         let menu = pathsPopUp.menu ?? NSMenu()
         let none = NSMenuItem(title: "Paths", action: nil, keyEquivalent: "")
@@ -64,9 +110,6 @@ extension FlowDeltaReviewView {
         menu.addItem(none)
         guard let delta = currentPathDelta, !delta.paths.isEmpty else {
             pathsPopUp.isEnabled = false
-            pathsPopUp.toolTip = overlays.paths == nil
-                ? Self.pathsToolTip
-                : "No execution path through this function changed"
             return
         }
         none.toolTip = "Highlight no path"
@@ -88,7 +131,6 @@ extension FlowDeltaReviewView {
             menu.addItem(more)
         }
         pathsPopUp.isEnabled = true
-        pathsPopUp.toolTip = Self.pathsToolTip
     }
 
     /// Brings the overlay controls up to date with `overlays`. Coverage keeps a saved choice while it is unavailable,

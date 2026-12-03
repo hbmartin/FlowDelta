@@ -104,7 +104,11 @@ struct FunctionDeltaProjection {
             entryID: entry,
             exitID: exit,
             errorExitID: errorExit
-        )
+        ).withoutUnreachedErrorExit
+        if graph.node(id: errorExit) == nil {
+            states[errorExit] = nil
+            nodeDeltas[errorExit] = nil
+        }
         self.states = states
         self.edgeStates = edgeStates
         self.nodeDeltas = nodeDeltas
@@ -158,5 +162,24 @@ struct FunctionDeltaProjection {
             return id
         }
         return nodes.first?.id ?? StableID(namespace: "empty-flow", components: ["node"])
+    }
+}
+
+extension ControlFlowGraph {
+    /// The graph as the review draws it: without its error exit when no edge reaches it, so a function that throws
+    /// nothing shows no error exit. Delta, the base and the target graph all follow this rule.
+    var withoutUnreachedErrorExit: ControlFlowGraph {
+        guard nodes.contains(where: { $0.id == errorExitID && $0.kind == .errorExit }),
+              !edges.contains(where: { $0.source == errorExitID || $0.target == errorExitID })
+        else { return self }
+        return ControlFlowGraph(
+            entityID: entityID,
+            nodes: nodes.filter { $0.id != errorExitID },
+            edges: edges,
+            entryID: entryID,
+            exitID: exitID,
+            errorExitID: errorExitID,
+            regions: regions
+        )
     }
 }

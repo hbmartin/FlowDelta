@@ -17,7 +17,7 @@ extension FlowDeltaReviewView {
         currentFile = row.file
         currentFunction = row.function.map { FlowNoiseFilter.apply(noisePolicy, to: $0).function }
         guard let function = currentFunction else {
-            functionLabel.stringValue = (row.change.new ?? row.change.old)?.qualifiedName ?? "Entity"
+            showFunctionTitle((row.change.new ?? row.change.old)?.qualifiedName ?? "Entity")
             displayPlaceholder("No callable flow graph")
             currentProjection = nil
             callNodesByID = [:]
@@ -26,8 +26,8 @@ extension FlowDeltaReviewView {
             return
         }
         let classifications = function.classifications.map(\.reviewLabel).joined(separator: ", ")
-        functionLabel.stringValue = function.displayName
-            + (classifications.isEmpty ? "" : " — \(classifications)")
+        showFunctionTitle(function.displayName
+            + (classifications.isEmpty ? "" : " — \(classifications)"))
         renderCurrentMode(
             animated: currentProjection != nil && !reducesMotion,
             restoring: selection
@@ -42,6 +42,13 @@ extension FlowDeltaReviewView {
                 keeping: graphView.selectedStableID.map(StableID.init(rawValue:)) ?? firstChange
             )
         }
+    }
+
+    /// Titles the detail pane. The title is cut to the room the legend leaves, so its tooltip holds all of it, as its
+    /// accessibility value does.
+    func showFunctionTitle(_ title: String) {
+        functionLabel.stringValue = title
+        functionLabel.toolTip = title.isEmpty ? nil : title
     }
 
     @objc func reviewModeChanged(_ sender: NSSegmentedControl) {
@@ -152,8 +159,17 @@ extension FlowDeltaReviewView {
         }
     }
 
+    /// Shows the source the displayed function lives in: the base, selecting the function, when it was removed, and
+    /// otherwise the target, or the base when the file is gone.
     func restoreCurrentFunctionSource() {
         guard let currentFile else { return }
+        if let change = currentFunction?.entityChange, change.new == nil, let removed = change.old,
+           let base = currentFile.comparison.old
+        {
+            sourceView.display(base, title: "Base source")
+            sourceView.highlight(removed.range)
+            return
+        }
         let snapshot = currentFile.comparison.new ?? currentFile.comparison.old
         let title = currentFile.comparison.new == nil ? "Base source" : "Target source"
         sourceView.display(snapshot, title: title)
@@ -170,7 +186,7 @@ extension FlowDeltaReviewView {
         } ?? [:]
         let layout = layoutEngine.layout(
             graph: projection.graph,
-            nodeSizes: FlowNodeMetrics.shared.sizes(for: projection.graph),
+            nodeSizes: deltaNodeSizes(for: projection.graph),
             anchors: anchors
         )
         graphView.selectNode(withStableID: nil)
@@ -200,14 +216,14 @@ extension FlowDeltaReviewView {
         let newDecorations = Dictionary(uniqueKeysWithValues: function.nodes.compactMap { delta in
             delta.new.map { ($0.id, FlowNodeDecoration(state: delta.state, confidence: delta.confidence)) }
         })
-        if let old = function.oldGraph {
+        if let old = function.oldGraph?.withoutUnreachedErrorExit {
             display(old, in: graphView, decorations: oldDecorations)
             groupRegions(of: old, in: graphView, states: oldDecorations.compactMapValues(\.state))
             decorateExplainActions(in: graphView)
         } else {
             displayPlaceholder("Added function", in: graphView)
         }
-        if let new = function.newGraph {
+        if let new = function.newGraph?.withoutUnreachedErrorExit {
             display(new, in: comparisonGraphView, decorations: newDecorations)
             groupRegions(of: new, in: comparisonGraphView, states: newDecorations.compactMapValues(\.state))
             decorateExplainActions(in: comparisonGraphView)
@@ -345,7 +361,7 @@ extension FlowDeltaReviewView {
         currentFunction = nil
         currentProjection = nil
         callNodesByID = [:]
-        functionLabel.stringValue = ""
+        showFunctionTitle("")
         sliceArm = nil
         displayPlaceholder("No changes in this revision")
         sourceView.display(nil, title: "Source")
