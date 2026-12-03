@@ -29,7 +29,8 @@ public enum FlowDeltaJSONDetailError: Error, Equatable, Sendable, CustomStringCo
 ///
 /// It keeps the revisions, diagnostics and concerns, every entity change without the entity's syntax, and for each
 /// function delta its counts, classifications and noise, its changed nodes (ID, kind, label, state, source ranges,
-/// noise and causality) and its changed control and data edges. It leaves out retained nodes and edges, the flow
+/// noise and causality), its changed control and data edges, and a stub (ID, kind, label and ranges) of each
+/// retained node those edges leave or enter, so no edge dangles. It leaves out other retained nodes and edges, the flow
 /// and data-flow graphs, edit scripts, syntax trees, sources, diffs and the call graph. States are as the export's
 /// noise policy shows them, as in full JSON.
 ///
@@ -217,6 +218,9 @@ public extension FlowDeltaJSONSummary {
         public let edges: [Edge]
         /// The def-use edges that are not retained, in ID order.
         public let dataEdges: [DataEdge]
+        /// The retained nodes that `edges` and `dataEdges` leave or enter, as stubs, in ID order. With `nodes`, they
+        /// hold every end of every kept edge.
+        public let endpoints: [Endpoint]
 
         init(_ function: FunctionFlowDelta) {
             let endpoints = NodeEndpoints(function)
@@ -234,6 +238,33 @@ public extension FlowDeltaJSONSummary {
             nodes = function.nodes.filter { $0.state != .retained }.map(Node.init)
             edges = function.edges.compactMap { Edge($0, endpoints: endpoints) }
             dataEdges = (function.dataFlow?.edges ?? []).compactMap { DataEdge($0, endpoints: endpoints) }
+            let kept = Set(nodes.map(\.id))
+            let ends = Set(edges.flatMap { [$0.source, $0.target] } + dataEdges.flatMap { [$0.definition, $0.use] })
+            self.endpoints = function.nodes
+                .filter { ends.contains($0.id) && !kept.contains($0.id) }
+                .map(Endpoint.init)
+                .sorted { $0.id.rawValue < $1.id.rawValue }
+        }
+    }
+
+    /// A retained node that a kept edge leaves or enters: enough to name and place it.
+    struct Endpoint: Codable, Hashable, Sendable {
+        public let id: StableID
+        public let kind: FlowNodeKind
+        /// The target label, or the base label for a node only the base has.
+        public let label: String
+        /// The base node's source ranges, or nil for a node the base does not have.
+        public let oldRanges: [SourceRange]?
+        /// The target node's source ranges, or nil for a node the target does not have.
+        public let newRanges: [SourceRange]?
+
+        init(_ node: FlowNodeDelta) {
+            let shown = node.new ?? node.old
+            id = node.id
+            kind = shown?.kind ?? .basicBlock
+            label = shown?.label ?? ""
+            oldRanges = node.old?.sourceRanges
+            newRanges = node.new?.sourceRanges
         }
     }
 

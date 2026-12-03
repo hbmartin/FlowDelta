@@ -66,12 +66,18 @@ final class JSONSummaryTests: XCTestCase {
         XCTAssertNil(added.oldLabel)
         let affected = try XCTUnwrap(function.nodes.first { $0.id.rawValue == "affected" })
         XCTAssertEqual(affected.causality.map(\.triggerID.rawValue), ["modified"])
-        XCTAssertEqual(function.edges.map(\.id.rawValue), ["edge.modified.added"])
-        XCTAssertEqual(function.edges.first?.source.rawValue, "modified")
-        XCTAssertEqual(function.edges.first?.target.rawValue, "added")
-        XCTAssertEqual(function.dataEdges.map(\.symbol), ["y"])
-        XCTAssertEqual(function.dataEdges.first?.definition.rawValue, "modified")
-        XCTAssertEqual(function.dataEdges.first?.use.rawValue, "affected")
+        XCTAssertEqual(Set(function.edges.map(\.id.rawValue)), ["edge.entry.removed", "edge.modified.added"])
+        let addedEdge = try XCTUnwrap(function.edges.first { $0.id.rawValue == "edge.modified.added" })
+        XCTAssertEqual([addedEdge.source.rawValue, addedEdge.target.rawValue], ["modified", "added"])
+        XCTAssertEqual(Set(function.dataEdges.map(\.symbol)), ["x", "y"])
+        let changedUse = try XCTUnwrap(function.dataEdges.first { $0.symbol == "y" })
+        XCTAssertEqual([changedUse.definition.rawValue, changedUse.use.rawValue], ["modified", "affected"])
+        let entry = try XCTUnwrap(function.endpoints.first)
+        XCTAssertEqual(function.endpoints.map(\.id.rawValue), ["entry"], "Both edges from entry need one stub")
+        XCTAssertEqual(entry.kind, .entry)
+        XCTAssertEqual(entry.label, "entry")
+        XCTAssertEqual(entry.oldRanges, [])
+        XCTAssertEqual(entry.newRanges, [])
         XCTAssertEqual(summary.concerns?.map(\.title), ["Behavior"])
         XCTAssertEqual(summary.diagnostics.map(\.message), ["Partial parse."])
         XCTAssertEqual(file.diagnostics.map(\.message), ["File note."])
@@ -205,6 +211,35 @@ final class JSONSummaryTests: XCTestCase {
         )
     }
 
+    /// Every control and def-use edge a summary keeps ends at a node it keeps, or at the stub of a retained node in
+    /// `endpoints`; and every stub is such an end.
+    func testNoKeptEdgeDangles() throws {
+        let policies: [FlowNoisePolicy] = [.showAll, .hideCosmetic]
+        for (name, report) in [
+            ("detailed", detailedReport()),
+            ("noisy", noisyReport()),
+            ("rewrite", rewriteReport()),
+            ("reordered", reorderedReport()),
+            ("golden", InteropFixture.goldenReport())
+        ] {
+            for noise in policies {
+                let options = FlowDeltaExportOptions(noise: noise)
+                for function in try summary(of: report, options: options).files.flatMap(\.functions) {
+                    let label = "\(name) \(noise) \(function.name)"
+                    let kept = Set(function.nodes.map(\.id))
+                    let stubs = function.endpoints.map(\.id)
+                    XCTAssertEqual(stubs, stubs.sorted { $0.rawValue < $1.rawValue }, label)
+                    XCTAssertEqual(Set(stubs).count, stubs.count, label)
+                    XCTAssertTrue(kept.isDisjoint(with: stubs), label)
+                    let ends = function.edges.flatMap { [$0.source, $0.target] }
+                        + function.dataEdges.flatMap { [$0.definition, $0.use] }
+                    XCTAssertTrue(Set(ends).isSubset(of: kept.union(stubs)), label)
+                    XCTAssertEqual(Set(stubs), Set(ends).subtracting(kept), label)
+                }
+            }
+        }
+    }
+
     func testTheReportOfASummaryKeepsOnlyChangedNodesAndHasNoGraphsOrSources() throws {
         let read = try summary(of: detailedReport()).report
         XCTAssertEqual(read.base, RevisionIdentity("base"))
@@ -217,8 +252,8 @@ final class JSONSummaryTests: XCTestCase {
         XCTAssertNil(function.editScript)
         XCTAssertEqual(function.nodes.map(\.id.rawValue), ["added", "affected", "modified", "removed"])
         XCTAssertEqual(function.nodes.first { $0.id.rawValue == "modified" }?.old?.label, "if x")
-        XCTAssertEqual(function.edges.map(\.state), [.added])
-        XCTAssertEqual(function.dataFlow?.edges.map(\.state), [.modified])
+        XCTAssertEqual(Set(function.edges.map(\.state)), [.added, .removed])
+        XCTAssertEqual(Set(function.dataFlow?.edges.map(\.state) ?? []), [.added, .modified])
         XCTAssertEqual(read.entityChanges.map(\.kind), [.modified, .added, .unchanged])
         XCTAssertEqual(read.entityChanges.first?.new?.body.children, [])
     }
@@ -248,7 +283,8 @@ final class JSONSummaryTests: XCTestCase {
         )
     }
 
-    /// `run()`'s delta: every node state, a changed and a retained edge, a changed data edge and graphs.
+    /// `run()`'s delta: every node state, retained and changed edges, changed data edges and graphs. The removed
+    /// edge and the added data edge leave the retained entry node.
     private func runFunction() -> FunctionFlowDelta {
         let entityID = StableID(rawValue: "entity.run")
         let modified = InteropFixture.node("modified", .modified, line: 3)
@@ -289,6 +325,11 @@ final class JSONSummaryTests: XCTestCase {
             definition: StableID(rawValue: "new.modified"),
             use: StableID(rawValue: "new.affected")
         )
+        let entryDefinition = DataFlowEdge(
+            symbol: "x",
+            definition: StableID(rawValue: "new.entry"),
+            use: StableID(rawValue: "new.added")
+        )
         let graph = ControlFlowGraph(
             entityID: entityID,
             nodes: nodes.compactMap(\.new),
@@ -306,17 +347,16 @@ final class JSONSummaryTests: XCTestCase {
             nodes: nodes,
             edges: [
                 InteropFixture.edge("entry", "modified"),
+                InteropFixture.edge("entry", "removed", .removed),
                 InteropFixture.edge("modified", "added", .added)
             ],
             dataFlow: FunctionDataFlowDelta(
                 oldGraph: DataFlowGraph(entityID: entityID, edges: [oldDefinition]),
-                newGraph: DataFlowGraph(entityID: entityID, edges: [newDefinition]),
-                edges: [DataFlowEdgeDelta(
-                    id: newDefinition.id,
-                    old: oldDefinition,
-                    new: newDefinition,
-                    state: .modified
-                )]
+                newGraph: DataFlowGraph(entityID: entityID, edges: [newDefinition, entryDefinition]),
+                edges: [
+                    DataFlowEdgeDelta(id: newDefinition.id, old: oldDefinition, new: newDefinition, state: .modified),
+                    DataFlowEdgeDelta(id: entryDefinition.id, old: nil, new: entryDefinition, state: .added)
+                ]
             ),
             classifications: [.conditionChanged]
         )
