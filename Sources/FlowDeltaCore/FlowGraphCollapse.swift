@@ -37,18 +37,19 @@ public struct FlowCollapsedRegion: Hashable, Sendable, Identifiable {
 ///
 /// **What collapses.** A region collapses when it has at least ``minimumNodeCount`` nodes; every node is retained,
 /// noise-free and unprotected; none is the entry, the exit or the error exit; every edge between two of its nodes is
-/// retained; the reviewer has not expanded it; and it holds no region the reviewer expanded. Of those, larger regions
-/// are taken first (ties by region ID) and a region overlapping one already taken is skipped, so only maximal regions
-/// collapse and nested ones disappear with them. Expanding a region lets the regions inside it collapse on their own
-/// and keeps every region around it open.
+/// retained; the reviewer has not expanded it; and it holds no other region that is expanded or kept. Of those,
+/// larger regions are taken first (ties by region ID) and a region overlapping one already taken is skipped, so only
+/// maximal regions collapse and nested ones disappear with them. Expanding a region lets the regions inside it
+/// collapse on their own and keeps every region around it open. Keeping a region, such as a selected summary's, keeps
+/// every region around it open while it may still collapse itself.
 ///
 /// **The result.** ``function`` is the delta with each collapsed region's nodes replaced by one retained summary
 /// node, whose label names the construct (the node draws the count), whose source range spans its nodes' ranges on
 /// each side, and whose source order is the earliest of theirs. Edges with an end inside a summary are rerouted to
 /// it; edges inside one disappear. Rerouted edges between the same two drawn nodes merge into one, control and data
-/// apart: its kind,
-/// label and state are the members' when they agree, otherwise `fallthrough`, none and `modified`; a merged data
-/// edge names every symbol, sorted. Merged edges take IDs derived from their two ends. The result is for display:
+/// apart: its kind, label and state are the members' when they agree, otherwise `fallthrough`, none and `modified`;
+/// a merged data edge names every symbol, sorted. Merged edges take IDs derived from their two ends. The result is
+/// for display:
 /// its base and target graphs are the original ones. Everything is sorted with total orders, so the output does not
 /// depend on input order. With recorded regions the work is linear in the size of the function and its regions;
 /// recovering hammocks for an older report costs what `FlowGraphAnalysis` does.
@@ -62,6 +63,8 @@ public struct FlowGraphCollapse: Sendable {
     public let regions: [FlowRegion]
     /// Nodes whose regions never collapse, such as the selection.
     public let protectedNodeIDs: Set<StableID>
+    /// Regions whose summaries stay drawn, such as a selected summary's: no region around one of them collapses.
+    public let keptRegionIDs: Set<StableID>
     /// Regions the reviewer expanded, which stay open.
     public let expandedRegionIDs: Set<StableID>
     /// The regions folded into summaries, sorted by region ID.
@@ -79,6 +82,7 @@ public struct FlowGraphCollapse: Sendable {
     public init(
         _ function: FunctionFlowDelta,
         protecting protectedNodeIDs: Set<StableID> = [],
+        keeping keptRegionIDs: Set<StableID> = [],
         expandedRegionIDs: Set<StableID> = [],
         regions: [FlowRegion]? = nil
     ) {
@@ -88,7 +92,7 @@ public struct FlowGraphCollapse: Sendable {
             sortedRegions,
             in: index,
             protecting: protectedNodeIDs,
-            expanded: expandedRegionIDs
+            holdingOpen: (expanded: expandedRegionIDs, kept: keptRegionIDs)
         )
         var owner = [Int](repeating: -1, count: index.nodes.count)
         var hiddenBy: [StableID: Int] = [:]
@@ -103,6 +107,7 @@ public struct FlowGraphCollapse: Sendable {
         source = function
         self.regions = sortedRegions
         self.protectedNodeIDs = protectedNodeIDs
+        self.keptRegionIDs = keptRegionIDs
         self.expandedRegionIDs = expandedRegionIDs
         collapsedRegions = collapsed
         summaryByNodeID = hiddenBy
@@ -119,6 +124,7 @@ public struct FlowGraphCollapse: Sendable {
         FlowGraphCollapse(
             source,
             protecting: protectedNodeIDs,
+            keeping: keptRegionIDs,
             expandedRegionIDs: expandedRegionIDs.union([regionID]),
             regions: regions
         )
@@ -193,17 +199,19 @@ public struct FlowGraphCollapse: Sendable {
         _ regions: [FlowRegion],
         in index: CollapseNodeIndex,
         protecting protected: Set<StableID>,
-        expanded: Set<StableID>
+        holdingOpen openRegions: (expanded: Set<StableID>, kept: Set<StableID>)
     ) -> [Choice] {
+        let expanded = openRegions.expanded
         let collapsible = index.nodes.indices.map { position in
             let node = index.nodes[position]
             return node.state == .retained && node.noise == nil && !protected.contains(node.id)
                 && !index.boundaries.contains(position) && (node.new ?? node.old)?.isSynthetic == false
         }
         let changedSuccessors = index.changedSuccessors()
-        // Folding a region around one the reviewer opened would hide it again.
-        let openRegions = regions.filter { expanded.contains($0.id) }.compactMap(index.positions(of:))
-            .filter { !$0.isEmpty }
+        // Folding a region around one the reviewer opened, or around a summary that stays drawn, would hide it.
+        let heldRegions = regions.filter { expanded.contains($0.id) || openRegions.kept.contains($0.id) }
+            .compactMap { region in index.positions(of: region).map { (id: region.id, positions: $0) } }
+            .filter { !$0.positions.isEmpty }
         var stamp = [Int](repeating: -1, count: index.nodes.count)
         var candidates: [Choice] = []
         for (number, region) in regions.enumerated() where !expanded.contains(region.id) {
@@ -221,8 +229,10 @@ public struct FlowGraphCollapse: Sendable {
             let changesInside = positions.contains { position in
                 changedSuccessors[position].contains { stamp[$0] == number }
             }
-            let holdsOpenRegion = openRegions.contains { open in open.allSatisfy { stamp[$0] == number } }
-            if !changesInside, !holdsOpenRegion {
+            let holdsAnother = heldRegions.contains { held in
+                held.id != region.id && held.positions.allSatisfy { stamp[$0] == number }
+            }
+            if !changesInside, !holdsAnother {
                 candidates.append(Choice(region: region, positions: positions.sorted()))
             }
         }

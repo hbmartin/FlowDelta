@@ -210,7 +210,7 @@ final class FlowGraphCollapseTests: XCTestCase {
         XCTAssertNil(collapse.collapsedRegion(containing: CollapseFixture.deltaID("a")))
     }
 
-    func testARegionHoldingAnExpandedRegionStaysOpen() {
+    func testARegionHoldingAnExpandedOrKeptRegionStaysOpen() {
         let function = CollapseFixture.loopWithIf()
 
         let collapse = FlowGraphCollapse(function, expandedRegionIDs: [CollapseFixture.regionID("i")])
@@ -222,6 +222,18 @@ final class FlowGraphCollapseTests: XCTestCase {
                 expandedRegionIDs: [CollapseFixture.regionID("i"), CollapseFixture.regionID("h")]
             ).collapsedRegionIDs,
             []
+        )
+        let kept = FlowGraphCollapse(function, keeping: [CollapseFixture.regionID("i")])
+        XCTAssertEqual(
+            kept.collapsedRegionIDs,
+            [CollapseFixture.regionID("i")],
+            "A kept region collapses on its own, and the loop around it stays open"
+        )
+        XCTAssertEqual(kept.keptRegionIDs, [CollapseFixture.regionID("i")])
+        XCTAssertEqual(kept.expanding(regionID: CollapseFixture.regionID("i")).collapsedRegionIDs, [])
+        XCTAssertEqual(
+            FlowGraphCollapse(function, keeping: [CollapseFixture.regionID("h")]).collapsedRegionIDs,
+            [CollapseFixture.regionID("h")]
         )
         let unrelated = StableID(rawValue: "region.elsewhere")
         XCTAssertEqual(
