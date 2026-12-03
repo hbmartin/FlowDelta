@@ -336,7 +336,9 @@ Tab moves through the whole review in visual order:
 6. the graph, or both graphs in Before/After;
 7. the source.
 
-AppKit skips hidden and disabled controls, and skips buttons unless Full Keyboard Access is on.
+Tab from the source returns to the header controls, so the loop closes. AppKit skips hidden and disabled controls, and skips buttons unless Full Keyboard Access is on.
+
+When the host has not set the window's `initialFirstResponder`, the review sets it to the triage list. Otherwise, a window shown for the first time would replace the review's loop with one of its own. A host that turns on `autorecalculatesKeyViewLoop` has its loop rebuilt by AppKit instead, in AppKit's own order.
 
 Accessibility identifiers:
 
@@ -370,7 +372,7 @@ How VoiceOver and other assistive apps read a graph:
 | Graph | A group named "Flow graph" ("Target flow graph" for the target side of Before/After). Nodes read top to bottom by layout rank, then left to right, then in source order. |
 | Region | Each region that is drawn and not collapsed is a group, `FlowDelta.Review.GraphRegion.<regionID>`. Its label gives the construct, the size and the changes, such as "for loop, 6 nodes, 2 changed". A collapsed summary reads as one node inside the region that holds it. Before/After groups each side by its own regions. |
 | Node | A button whose identifier is its stable ID. Its actions are Press (select), Show Menu and Explain. A summary node has only "Expand <construct>", such as "Expand for loop". |
-| Rotors | Added, Removed, Modified and Affected on a delta graph. Untested appears while Coverage is on and some changed node is untested or partly tested. Rotors move in reading order in both directions, wrap around, and select the node as a click would. Hidden noise is drawn unchanged, so it is never Modified. |
+| Rotors | Added, Removed, Modified and Affected on a delta graph. Untested appears while Coverage is on and some changed node is untested or partly tested. Rotors move in reading order in both directions and stop at the first and last result. Moving to a result changes nothing until VoiceOver focuses it, which selects it as a click would. A search from a region group starts at the group. Hidden noise is drawn unchanged, so it is never Modified. |
 | Shortcuts | ⌘I explains the selected node of the focused graph. Escape closes the Explain popover and returns focus to the graph. ⌘+ (or ⌘=), ⌘− and ⌘0 zoom. |
 
 **Explain Change…** opens a popover beside the node. You can open it from the node menu, with ⌘I, or with the Explain accessibility action, and it works in Delta and Before/After.

@@ -289,6 +289,10 @@ Every other README claim matched `--help` and behavior:
 
 - **Heuristics.** Concern grouping and stack ordering are heuristic (defects 1 and 2). Path delta paths come from syntax and may be infeasible. Conflict findings are prompts, not verdicts.
 - **Lexical facts.** Def-use is per statement and intraprocedural. Swift, TypeScript and JavaScript facts are syntax leaves, not full binding rules.
+- **VoiceOver not run.** Nobody ran real VoiceOver over the 0.4 review. The accessibility tests drive the AppKit accessibility API directly. They check reading order, region groups, node actions, rotor searches and that focusing a result selects it.
+  - **Unverified.** Whether VoiceOver sets `AXFocused` on the node a rotor moves to. Since `d545f84`, rotor searches select nothing, and a node is selected only when it is focused (`setAccessibilityFocused`).
+  - **Effect if it does not.** VoiceOver would read the rotor's result, but the review's selection, source pane and host state would not follow it.
+  - **Check.** A manual VoiceOver pass over the rotors would settle it.
 - **JSON size.** Full JSON is large (1.09 GB for 46 files). Use `--json-detail summary` in CI. Compact JSON is deferred.
 - **Deferred beyond 0.4.0:**
   - MCP tools and agent context export;
