@@ -52,12 +52,15 @@ package struct MemberReference: Comparable, Hashable, Sendable {
 /// builds without it, so it links only through a typed receiver (the first two rules below), and the link joins a
 /// concern without ordering a stack plan (`MemberReference.isBodyOnly`).
 ///
-/// An entity **starts reading** a member when its target body reads `.name` more often than its base body, and
-/// **stops reading** it in the opposite case. In Python, TypeScript and JavaScript, where a plain assignment such as
-/// `self.x = 1` can declare its member, its target is a write, not a read; a compound `self.x += 1` reads too. In Swift
-/// and Go an assignment needs the member's declaration, so it reads it. Only the receivers of the added (or dropped)
-/// reads count. A read links to a definer, other than the reader, that adds or changes the member (for a read that
-/// starts) or removes it (for one that stops), when:
+/// An entity **starts reading** a member when its target body reads `.name` through some receiver more often than its
+/// base body does, and **stops reading** it when its base body does so: rewriting `x.name` as `y.name` does both. In
+/// Python, TypeScript and JavaScript, where a plain assignment such as `self.x = 1` can declare its member, its target
+/// is a write, not a read; a compound `self.x += 1` reads too. In Swift and Go an assignment needs the member's
+/// declaration, so it reads it. A Swift callable in a type also reads each bare name that it does not bind, as
+/// `self.name` (`MemberImplicitReads`), so rewriting one as the other is neither a start nor a stop. A TypeScript or
+/// JavaScript destructuring such as `const {width} = frame` reads `frame.width`. Only the receivers of the added (or
+/// dropped) reads count. A read links to a definer, other than the reader, that adds or changes the member (for a
+/// read that starts) or removes it (for one that stops), when:
 /// - the receiver is a type: `self`, `this`, `Self`, `cls` or a Go method's receiver inside that type, the type's
 ///   name, a Swift `typealias` of it, or a call to the type's constructor or to a callable that the analyzed files
 ///   declare to return it. A type name that is not the definer's type links nothing.
@@ -67,12 +70,24 @@ package struct MemberReference: Comparable, Hashable, Sendable {
 ///   of `commonNames`.
 /// - the read is a Swift implicit member or key path such as `.python` or `\.depth`, and the definer declares it in a
 ///   type's body (not as a method) of a type the reader is in or names; or, by the rule for another variable, of a
-///   type that both sides declare, since a new type's cases may mirror an older type's.
+///   type that both sides declare, since a new type's cases may mirror an older type's. An implicit member
+///   expression such as `.python` names only an enum case or a `static` or `class` property; a key path names any.
+///
+/// Types are told apart by their full paths (`MemberIndex.typePath(of:)`), so `FeatureA.State` and `FeatureB.State`
+/// are two types, and a method in an `extension FeatureA.State` reads the first. A type name, including the one a
+/// variable is named after, means the type of that name nested in or around the reader's type, from the innermost
+/// out, then a top-level one, and otherwise the only one (`MemberIndex.resolve(type:in:)`); a name that means several
+/// types links nothing. A reader links only to a type it can name there (`MemberIndex.canSee(type:in:from:named:)`):
+/// in TypeScript, JavaScript and Python, one in its own file, or one that an import of another file's module names,
+/// by the name the reader writes, or that the reader qualifies with the module's namespace; in Go, one in its own
+/// package directory; in Swift, any type, except that of a type that several SwiftPM modules declare, its own
+/// module's, or else the only one its file imports.
 ///
 /// A subscript result, another call's result, an imported module or package, or a well-known global such as `console`
 /// says nothing about the type, so it links nothing. Readers and definers link only within a language, except that
-/// TypeScript and
-/// JavaScript link to each other.
+/// TypeScript and JavaScript link to each other. A reader outside test paths (`SourcePathRole.isTest`) never links to a
+/// definer in one, and for it a type that only test code declares makes no member name ambiguous; a test reader sees
+/// every definer.
 package enum MemberReferences {
     /// Member names that standard collections, strings, results, loggers and views share, lowercased, so that a read
     /// through a variable says nothing about which type it reads. Names compare case-insensitively.
@@ -110,37 +125,57 @@ package enum MemberReferences {
         among definitions: [MemberDefinition],
         in revision: MemberRevision
     ) -> [MemberDefinition] {
+        // A reader outside test paths never links to a test definer, and such a definer makes no name ambiguous.
         let candidates = definitions.filter { definition in
             definition.family == use.family && definition.entity != use.entity
-                && (definition.change == .removed) == use.isGone
+                && (definition.change == .removed) == use.isGone && (use.isTest || !definition.isTest)
         }
         guard !candidates.isEmpty else { return [] }
+        let index = revision.index
         var linked: [MemberDefinition] = []
         for receiver in use.receivers {
-            let matches: [MemberDefinition] = switch receiver {
+            switch receiver {
             case let .type(name):
-                candidates.filter { $0.container == name }
+                let type = index.resolve(type: name, in: use.scope)
+                linked += candidates.filter { definition in
+                    definition.typePath == type
+                        && index.canSee(type: definition.typePath, in: definition.path, from: use.scope, named: name)
+                }
             case .implicit:
-                implicitMatches(candidates.filter { !$0.isMethod && $0.change != .body }, use: use, revision: revision)
+                // An implicit member expression such as `.empty` names a case or a static member; a key path such as
+                // `\.depth` names an instance member.
+                let named = candidates.filter { definition in
+                    !definition.isMethod && definition.change != .body && (definition.isTypeLevel || use.readsKeyPath)
+                }
+                linked += implicitMatches(named, use: use, index: index)
             case .opaque:
-                []
+                break
             case let .variable(name):
-                variableMatches(candidates, variable: name, use: use, revision: revision)
+                linked += variableMatches(candidates, variable: name, use: use, index: index)
             }
-            linked += matches
         }
         return linked
     }
 
-    /// The candidates whose type the variable is named after, or else those of the sole declaring type.
+    /// The candidates whose type the variable is named after, when that name means their type where the reader is,
+    /// or else those of the sole declaring type.
     private static func variableMatches(
         _ candidates: [MemberDefinition],
         variable: String,
         use: MemberUse,
-        revision: MemberRevision
+        index: MemberIndex
     ) -> [MemberDefinition] {
         let named = candidates.filter { lowercasingFirst($0.container) == variable }
-        return named.isEmpty ? sole(candidates, use: use, revision: revision) : named
+        guard !named.isEmpty else { return sole(candidates, use: use, index: index) }
+        return named.filter { definition in
+            definition.typePath == index.resolve(type: definition.container, in: use.scope)
+                && index.canSee(
+                    type: definition.typePath,
+                    in: definition.path,
+                    from: use.scope,
+                    named: definition.container
+                )
+        }
     }
 
     /// The candidates of the type the reader is in or names, or else those of the sole declaring type, when the base
@@ -148,10 +183,14 @@ package enum MemberReferences {
     private static func implicitMatches(
         _ candidates: [MemberDefinition],
         use: MemberUse,
-        revision: MemberRevision
+        index: MemberIndex
     ) -> [MemberDefinition] {
-        let named = candidates.filter { $0.container == use.selfType || use.names.contains($0.container) }
-        return named.isEmpty ? sole(candidates.filter(\.isModified), use: use, revision: revision) : named
+        let named = candidates.filter { definition in
+            definition.typePath == use.scope.typePath || use.names.contains(definition.container)
+                && definition.typePath == index.resolve(type: definition.container, in: use.scope)
+        }
+        guard !named.isEmpty else { return sole(candidates.filter(\.isModified), use: use, index: index) }
+        return named.filter { index.canSee(type: $0.typePath, in: $0.path, from: use.scope) }
     }
 
     /// The candidates of the only type in the analyzed files that declares a member new (or, for a read that stops,
@@ -159,12 +198,15 @@ package enum MemberReferences {
     private static func sole(
         _ candidates: [MemberDefinition],
         use: MemberUse,
-        revision: MemberRevision
+        index: MemberIndex
     ) -> [MemberDefinition] {
         guard !MemberIndex.isCommon(use.member),
-              let container = revision.index.soleContainer(of: use.member, family: use.family, isGone: use.isGone)
+              let type = index.soleType(of: use.member, isGone: use.isGone, in: use.scope)
         else { return [] }
-        return candidates.filter { $0.container == container && ($0.change == .added || $0.change == .removed) }
+        return candidates.filter { definition in
+            definition.typePath == type && (definition.change == .added || definition.change == .removed)
+                && index.canSee(type: type, in: definition.path, from: use.scope)
+        }
     }
 
     /// The name with its first letter lowercased, as a variable named after its type is spelled: `cart` for `Cart`.

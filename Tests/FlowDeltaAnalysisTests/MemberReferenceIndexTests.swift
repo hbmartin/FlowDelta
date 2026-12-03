@@ -35,9 +35,11 @@ final class MemberReferenceIndexTests: XCTestCase {
         )
         XCTAssertEqual(receivers(of: "zero", in: render, reads: reads), [.type("Canvas"), .implicit])
         XCTAssertEqual(receivers(of: "bitWidth", in: render, reads: reads), [.opaque])
-        // The offsets index the same receivers as the reads by name, in source order.
+        // The offsets index the same receivers as the dotted reads by name, in source order. A bare name such as
+        // `make` reads through implicit `self` and has no dotted name's offset.
         XCTAssertEqual(reads.receivers["draw"], [.variable("canvas"), .type("Canvas"), .type("Canvas")])
-        XCTAssertEqual(reads.receiverAt.count, reads.receivers.values.map(\.count).reduce(0, +))
+        XCTAssertEqual(reads.receiverAt.count, 8)
+        XCTAssertEqual(reads.receivers["make"], [.type("Panel")])
         XCTAssertNil(reads.receiverAt[render.body.range.start.utf16Offset])
     }
 
@@ -134,6 +136,59 @@ final class MemberReferenceIndexTests: XCTestCase {
         XCTAssertEqual(reader.receiver(at: tokens.count, in: tokens, context: context), .opaque)
         XCTAssertEqual(reader.receiver(at: -1, in: tokens, context: context), .opaque)
         XCTAssertNil(index.reader(forPath: "b.js", side: .target))
+    }
+
+    func testACallWhoseArgumentInterpolatesAStringStillNamesItsType() throws {
+        // Swift opens an interpolation with `\(` or `\#(` and closes it with a plain `)`.
+        let source = """
+        struct Canvas {
+            var width = 1
+        }
+        struct Panel {
+            func render(n: Int) -> Int {
+                Canvas(label: "\\(n)").width + Canvas(label: #"\\#(n)"#).width + Canvas(label: "(").width
+            }
+        }
+
+        """
+        let report = try analyzeMembers([("a.swift", .swift, "", source)])
+        let render = try entity("render", in: report, side: .target)
+        let reads = try XCTUnwrap(MemberIndex(files: report.files).reads(of: render, side: .target))
+
+        XCTAssertEqual(receivers(of: "width", in: render, reads: reads), Array(repeating: .type("Canvas"), count: 3))
+    }
+
+    func testCallResultsAreLinearInTheBody() throws {
+        /// A `render` method whose `lines` lines each read a member of a call whose argument interpolates a string,
+        /// and the index of its file.
+        func body(lines: Int) throws -> (render: SourceEntity, index: MemberIndex) {
+            let statements = (1 ... lines).map { "        let v\($0) = Canvas(label: \"\\(v\($0 - 1))\").width\n" }
+            let text = "struct Canvas {\n    var width = 1\n}\nstruct Panel {\n    func render() -> Int {\n"
+                + "        let v0 = 0\n" + statements.joined() + "        return v\(lines)\n    }\n}\n"
+            let snapshot = SourceSnapshot(
+                path: "a.swift",
+                revision: RevisionIdentity("t"),
+                language: .swift,
+                text: text
+            )
+            let entities = try SourceAnalyzer().parse(snapshot, limits: AnalysisLimits()).entities
+            let file = FileFlowDelta(
+                comparison: FileComparison(old: nil, new: snapshot),
+                entityChanges: entities.map { EntityChange(kind: .added, old: nil, new: $0, confidence: nil) },
+                functionDeltas: []
+            )
+            return try (XCTUnwrap(entities.first { $0.name == "render" }), MemberIndex(files: [file]))
+        }
+        let small = try body(lines: 100)
+        let reads = try XCTUnwrap(small.index.reads(of: small.render, side: .target))
+        XCTAssertEqual(reads.receivers["width"], Array(repeating: .type("Canvas"), count: 100))
+
+        let ratio = try growth(from: 750) { lines in
+            let (render, index) = try body(lines: lines)
+            return { _ = index.reads(of: render, side: .target) }
+        }
+        // About 4 in a debug build; when an interpolation's `)` sent each scan back to the body's start, about 12.
+        XCTAssertLessThan(ratio, 8, "the member reads of a body four times as long took \(ratio) times as long")
     }
 
     func testTheIndexDoesNotDependOnFileOrder() throws {

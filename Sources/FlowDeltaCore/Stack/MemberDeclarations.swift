@@ -5,6 +5,9 @@ struct MemberDeclaration: Equatable {
     var signatures: Set<String> = []
     /// Every token of the declarations, in source order.
     var tokens: [String] = []
+    /// Whether a declaration is a Swift enum case or `static` or `class` property, which an implicit member
+    /// expression such as `.empty` can name (`MemberSyntax.declaresTypeMembers(_:language:)`).
+    var isTypeLevel = false
 }
 
 /// The members an entity declares, and how a change to it changes them, for `MemberReferences`.
@@ -15,9 +18,10 @@ enum MemberDeclarations {
         return entity.name.split(separator: ".").last.map(String.init) ?? entity.name
     }
 
-    /// The type the entity is or is declared in, or nil when it is neither.
+    /// The type the entity is or is declared in, by its last name component, such as `Inner` for a method in an
+    /// `extension Outer.Inner`, or nil when it is neither.
     static func container(of entity: SourceEntity) -> String? {
-        ownType(of: entity) ?? entity.resolvedContainerPath.last
+        ownType(of: entity) ?? entity.resolvedContainerPath.last?.split(separator: ".").last.map(String.init)
     }
 
     /// The member a method entity is: its name, or nil when it is not a method.
@@ -45,7 +49,8 @@ enum MemberDeclarations {
         entities: [SourceEntity]
     ) -> [String: MemberDeclaration] {
         let isType = ownType(of: entity) != nil
-        guard isType || entity.kind == .method else { return [:] }
+        // Only a Python or script method's assignments declare members, so a Swift or Go method's body goes unread.
+        guard isType || entity.kind == .method && MemberSyntax.declaresAssignedMembers(language) else { return [:] }
         let nested = isType ? nestedRanges(in: entity, entities: entities) : []
         var result: [String: MemberDeclaration] = [:]
         func visit(_ node: SyntaxNode) {
@@ -57,10 +62,14 @@ enum MemberDeclarations {
                 : MemberSyntax.assignedMembers(declaredBy: node, language: language)
             guard names.isEmpty else {
                 let tokens = leaves(of: node).map(\.text)
+                let isTypeLevel = isType && MemberSyntax.declaresTypeMembers(node, language: language)
                 for name in names where MemberReferences.isIdentifier(name) {
                     let signature = MemberSyntax.signature(of: name, declaredBy: node, language: language)
                     result[name, default: MemberDeclaration()].signatures.insert(signature.joined(separator: " "))
                     result[name, default: MemberDeclaration()].tokens += tokens
+                    if isTypeLevel {
+                        result[name, default: MemberDeclaration()].isTypeLevel = true
+                    }
                 }
                 return
             }
