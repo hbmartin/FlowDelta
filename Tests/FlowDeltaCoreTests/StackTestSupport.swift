@@ -11,14 +11,15 @@ enum StackFixture {
         )
     }
 
-    /// A function entity with the parameter clause `parameters` and the declaration header `header`, which is nil
+    /// An entity of `kind` with the parameter clause `parameters` and the declaration header `header`, which is nil
     /// as in reports made before 0.3.2.
     static func entity(
         _ name: String,
         path: String,
         lines: ClosedRange<Int>,
         parameters: String = "()",
-        header: [String]? = nil
+        header: [String]? = nil,
+        kind: EntityKind = .function
     ) -> SourceEntity {
         let range = SourceRange(
             start: location(line: lines.lowerBound),
@@ -26,7 +27,7 @@ enum StackFixture {
         )
         return SourceEntity(
             id: StableID(rawValue: name),
-            kind: .function,
+            kind: kind,
             name: name,
             qualifiedName: "\(name)\(parameters)",
             path: path,
@@ -40,7 +41,7 @@ enum StackFixture {
     /// spans `oldLines`, or `lines` when that is nil.
     ///
     /// The target side declares `header` and `parameters`. The base side declares `oldHeader` and `oldParameters`,
-    /// or the target side's when they are nil.
+    /// or the target side's when they are nil. Both sides are entities of `entityKind`.
     static func change(
         _ kind: EntityChangeKind,
         _ name: String,
@@ -51,16 +52,18 @@ enum StackFixture {
         header: [String]? = nil,
         oldHeader: [String]? = nil,
         parameters: String = "()",
-        oldParameters: String? = nil
+        oldParameters: String? = nil,
+        entityKind: EntityKind = .function
     ) -> EntityChange {
         let old = entity(
             name,
             path: oldPath ?? path,
             lines: oldLines ?? lines,
             parameters: oldParameters ?? parameters,
-            header: oldHeader ?? header
+            header: oldHeader ?? header,
+            kind: entityKind
         )
-        let new = entity(name, path: path, lines: lines, parameters: parameters, header: header)
+        let new = entity(name, path: path, lines: lines, parameters: parameters, header: header, kind: entityKind)
         switch kind {
         case .added: return EntityChange(kind: kind, old: nil, new: new, confidence: nil)
         case .removed: return EntityChange(kind: kind, old: old, new: nil, confidence: nil)

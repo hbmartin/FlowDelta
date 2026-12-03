@@ -6,10 +6,10 @@
 ///
 /// Slices are ordered by the call graph, member uses and name references:
 /// - A **required** edge puts a callee's slice before the slice of a caller that calls it in the target when the
-///   caller needs the callee's change: the callee is new, renamed or moved, or its declaration header or parameter
-///   clause changed (see `callerNeeds(_:resolution:)`). A call that the graph resolved only by the callee's name
-///   needs a new callee. A change to the callee's body alone orders nothing. A required edge also puts the slice of
-///   a caller that stops calling a removed function before the slice that removes it.
+///   caller needs the callee's change: the callee is new or renamed, or it moved or its interface may have changed
+///   (see `callerNeeds(_:resolution:)`). A call that the graph resolved only by the callee's name needs a new or
+///   renamed callee. A change to the callee's body alone orders nothing. A required edge also puts the slice of a
+///   caller that stops calling a removed function before the slice that removes it.
 /// - A **required** edge puts the slice of an entity that adds or changes a member, such as a computed property in
 ///   an extension, before the slice of an entity whose new body starts using it, and puts the slice of an entity
 ///   that stops using a member before the slice that removes it (see `MemberReferences`). A change to a member's
@@ -103,23 +103,44 @@ public enum FlowStackPlanner {
 
     /// Whether a caller that calls `callee` in the target needs the callee's change to build.
     ///
-    /// A call resolved only by its name needs a callee that is new, since the name may belong to another declaration.
-    /// Any other call, including one from a report made before resolutions, needs a callee that is new, renamed or
-    /// moved, or whose declaration header or parameter clause changed. A callee without a header on either side, as
-    /// in reports made before 0.3.2, is assumed to have changed it. A change to the callee's body alone is not needed.
+    /// - A callee that is new or renamed is always needed: the caller calls a name that only the target declares.
+    /// - A call resolved only by its name needs nothing else. The name may belong to another declaration, so the match
+    ///   is too weak to order slices, even for a callee whose signature changed.
+    /// - Any other call, including one from a report made before resolutions, also needs a callee that moved, or
+    ///   whose interface may have changed (see `mayChangeInterface(from:to:)`). A change to the body alone is not
+    ///   needed.
     static func callerNeeds(_ callee: EntityChange, resolution: CallResolution?) -> Bool {
         switch callee.kind {
-        case .added:
+        case .added, .renamed:
             return true
-        case .renamed, .moved:
+        case .moved:
             return resolution != .name
         case .modified, .removed, .unchanged:
             guard resolution != .name else { return false }
-            guard let old = callee.old, let new = callee.new, let oldHeader = old.declarationHeader,
-                  let newHeader = new.declarationHeader
-            else { return true }
-            return oldHeader != newHeader || parameterClause(of: old) != parameterClause(of: new)
+            guard let old = callee.old, let new = callee.new else { return true }
+            return mayChangeInterface(from: old, to: new)
         }
+    }
+
+    /// Whether a callee's change may change what its callers see.
+    ///
+    /// - A TypeScript or JavaScript callee always may. Its header misses an inferred result type, and `export`, which
+    ///   sits in the enclosing `export_statement` rather than in the declaration.
+    /// - A callee without a header on either side may: reports made before 0.3.2 have none.
+    /// - A callee whose header has no tokens on either side may. That is a declaration with no body field, such as a
+    ///   Swift protocol requirement or subscript, or a TypeScript interface method, whose whole text is its body.
+    /// - Otherwise the callee changes its interface when its header or parameter clause differs.
+    private static func mayChangeInterface(from old: SourceEntity, to new: SourceEntity) -> Bool {
+        let isScript = [old.path, new.path].contains { path in
+            switch SourceLanguage(path: path) {
+            case .typescript?, .javascript?: true
+            case .swift?, .python?, .go?, nil: false
+            }
+        }
+        guard !isScript, let oldHeader = old.declarationHeader, let newHeader = new.declarationHeader,
+              !oldHeader.isEmpty, !newHeader.isEmpty
+        else { return true }
+        return oldHeader != newHeader || parameterClause(of: old) != parameterClause(of: new)
     }
 
     /// The parameter clause of an entity's qualified name, from its first `(`, or an empty string without one.

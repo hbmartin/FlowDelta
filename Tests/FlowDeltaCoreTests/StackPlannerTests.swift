@@ -138,8 +138,23 @@ final class StackPlannerTests: XCTestCase {
         }
     }
 
-    func testCallResolvedByNameOrdersOnlyAnAddedCallee() {
-        let changed = Fixture.change(
+    func testCallResolvedByNameOrdersANewOrRenamedCallee() {
+        // Either way the caller calls a name that only the target declares, so it cannot land first.
+        let added = Fixture.change(.added, "callee", path: "B.swift", lines: 0 ... 2)
+        let renamed = Fixture.change(.renamed, "callee", path: "B.swift", lines: 0 ... 2, header: ["func", "(", ")"])
+
+        for callee in [added, renamed] {
+            let plan = FlowStackPlanner.plan(callReport(to: callee, resolution: .name))
+
+            XCTAssertEqual(plan.slices.map(\.id), Fixture.ids("callee", "caller"), "\(callee.kind)")
+            XCTAssertEqual(plan.edges, [requiredCallEdge], "\(callee.kind)")
+        }
+    }
+
+    func testCallResolvedByNameIsTooWeakToOrderACalleeThatBothSidesDeclare() {
+        // A name matched alone may belong to another declaration, so a callee that keeps its name orders nothing,
+        // even when its signature changes and a caller landing first would call it with the old one.
+        let signature = Fixture.change(
             .modified,
             "callee",
             path: "B.swift",
@@ -147,19 +162,80 @@ final class StackPlannerTests: XCTestCase {
             header: ["func", "(", "x", ":", "Int", ")"],
             oldHeader: ["func", "(", ")"]
         )
-        let renamed = Fixture.change(.renamed, "callee", path: "B.swift", lines: 0 ... 2)
+        let headerless = Fixture.change(.modified, "callee", path: "B.swift", lines: 0 ... 2, header: [])
         let legacy = Fixture.change(.modified, "callee", path: "B.swift", lines: 0 ... 2)
-        let added = Fixture.change(.added, "callee", path: "B.swift", lines: 0 ... 2)
+        let moved = Fixture.change(.moved, "callee", path: "B.swift", lines: 0 ... 2, oldPath: "C.swift")
+        let script = Fixture.change(.modified, "callee", path: "B.ts", lines: 0 ... 2, header: ["function", "(", ")"])
 
-        for callee in [changed, renamed, legacy] {
+        for callee in [signature, headerless, legacy, moved, script] {
             let plan = FlowStackPlanner.plan(callReport(to: callee, resolution: .name))
 
             XCTAssertEqual(plan.slices.map(\.id), Fixture.ids("caller", "callee"), "\(callee.kind)")
             XCTAssertTrue(plan.edges.isEmpty, "\(callee.kind)")
         }
-        let plan = FlowStackPlanner.plan(callReport(to: added, resolution: .name))
-        XCTAssertEqual(plan.slices.map(\.id), Fixture.ids("callee", "caller"))
-        XCTAssertEqual(plan.edges, [requiredCallEdge])
+    }
+
+    func testCallToADeclarationThatIsItsOwnBodyIsRequired() {
+        // A protocol requirement or a subscript has no body field, so its header has no tokens, and a changed result
+        // type, such as `-> Int?` becoming `-> Int`, shows only in the declaration itself.
+        let requirement = Fixture.change(
+            .modified,
+            "callee",
+            path: "B.swift",
+            lines: 0 ... 0,
+            header: [],
+            entityKind: .method
+        )
+        let subscriptDeclaration = Fixture.change(
+            .modified,
+            "callee",
+            path: "B.swift",
+            lines: 0 ... 2,
+            header: [],
+            entityKind: .subscriptDeclaration
+        )
+        let oneSided = Fixture.change(
+            .modified,
+            "callee",
+            path: "B.swift",
+            lines: 0 ... 2,
+            header: [],
+            oldHeader: ["func", "(", ")"]
+        )
+
+        for callee in [requirement, subscriptDeclaration, oneSided] {
+            for resolution in [nil, .direct, .receiver, .index] as [CallResolution?] {
+                let plan = FlowStackPlanner.plan(callReport(to: callee, resolution: resolution))
+
+                let label = "\(callee.new?.kind as Any) \(String(describing: resolution))"
+                XCTAssertEqual(plan.slices.map(\.id), Fixture.ids("callee", "caller"), label)
+                XCTAssertEqual(plan.edges, [requiredCallEdge], label)
+            }
+        }
+    }
+
+    func testCallToATypeScriptOrJavaScriptCalleeIsRequiredWhateverItsHeader() {
+        // The header misses an inferred result type, and `export`, which sits outside the declaration.
+        let inferred = Fixture.change(.modified, "callee", path: "B.ts", lines: 0 ... 2, header: ["function", "(", ")"])
+        let interfaceMethod = Fixture.change(
+            .modified,
+            "callee",
+            path: "B.ts",
+            lines: 0 ... 0,
+            header: [],
+            entityKind: .method
+        )
+        let script = Fixture.change(.modified, "callee", path: "B.js", lines: 0 ... 2, header: ["function", "(", ")"])
+
+        for callee in [inferred, interfaceMethod, script] {
+            for resolution in [nil, .direct, .receiver, .index] as [CallResolution?] {
+                let plan = FlowStackPlanner.plan(callReport(to: callee, resolution: resolution))
+
+                let label = "\(callee.new?.path ?? "") \(String(describing: resolution))"
+                XCTAssertEqual(plan.slices.map(\.id), Fixture.ids("callee", "caller"), label)
+                XCTAssertEqual(plan.edges, [requiredCallEdge], label)
+            }
+        }
     }
 
     func testCallWithoutResolutionToACalleeWithoutHeaderIsRequired() {
@@ -397,12 +473,14 @@ final class StackPlannerTests: XCTestCase {
         XCTAssertEqual(plan.slices.map(\.concernIDs), [[id("c2")], [id("c1"), id("c3")], [id("c0")]])
     }
 
-    /// A report in which a body change in `A.swift` keeps calling `callee`, each in a behavioral concern of its
-    /// own name. Without an edge the caller's slice lands first, by path.
+    /// A report in which a body change in file `A`, with the callee's extension, keeps calling `callee`, each in a
+    /// behavioral concern of its own name. Without an edge the caller's slice lands first, by path.
     private func callReport(to callee: EntityChange, resolution: CallResolution?) -> RevisionFlowDeltaReport {
-        let caller = Fixture.change(.modified, "caller", path: "A.swift", lines: 0 ... 2, header: ["func", "(", ")"])
+        let calleePath = callee.new?.path ?? callee.old?.path ?? "B.swift"
+        let callerPath = "A." + (calleePath.split(separator: ".").last ?? "swift")
+        let caller = Fixture.change(.modified, "caller", path: callerPath, lines: 0 ... 2, header: ["func", "(", ")"])
         return Fixture.report(
-            [Fixture.File("A.swift", [caller]), Fixture.File("B.swift", [callee])],
+            [Fixture.File(callerPath, [caller]), Fixture.File(calleePath, [callee])],
             concerns: [
                 Fixture.concern("caller", .behavioral, [caller]),
                 Fixture.concern("callee", .behavioral, [callee])

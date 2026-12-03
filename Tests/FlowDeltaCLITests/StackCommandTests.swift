@@ -229,9 +229,10 @@ final class StackCommandTests: XCTestCase {
     }
 
     /// A repository whose last commit changes `ping(_:)`'s body and parameter name, moves `pong(_:)` unchanged from
-    /// Ping.swift to Pong.swift, and changes `solo()`. Since ping and pong call each other, and each call needs the
-    /// other's change (a new header, a move), the plan's first slice holds both ping's behavioral concern and pong's
-    /// refactoring concern, in that order; its second slice holds solo.
+    /// Ping.swift to Pong.swift, and changes `solo()`. Ping and pong call each other, and the planner's conservative
+    /// rule requires both calls: ping's header changes and pong moves, although Swift would build either way. So the
+    /// plan's first slice holds both ping's behavioral concern and pong's refactoring concern, in that order; its
+    /// second slice holds solo.
     private func cycleFixture() throws -> GitFixture {
         let fixture = try temporaryGitFixture()
         let pong = "func pong(_ n: Int) -> Int {\n    if n <= 0 { return 1 }\n    return ping(n - 1)\n}\n"
