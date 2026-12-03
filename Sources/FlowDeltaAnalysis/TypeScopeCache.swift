@@ -217,6 +217,7 @@ final class TypeScopeCache: Sendable {
             // These failures recur for the same request with a fixed parser and limits.
             switch error {
             case SourceSyntaxParserError.nodeLimitExceeded,
+                 SourceSyntaxParserError.nestingLimitExceeded,
                  SourceSyntaxParserError.languageMismatch,
                  BundledGrammarSetupError.rejected:
                 facts = nil

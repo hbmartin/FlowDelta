@@ -79,10 +79,12 @@ public struct FlowDeltaAnalyzer: Sendable {
     /// Only exceeding an analysis limit is a resource limit; any other failure to analyze a file is a FlowDelta
     /// invariant violation, so hosts don't suggest raising a limit that would not help.
     static func diagnosticCode(for error: any Error) -> DiagnosticCode {
-        if case SourceSyntaxParserError.nodeLimitExceeded = error {
-            return .resourceLimit
+        switch error {
+        case SourceSyntaxParserError.nodeLimitExceeded, SourceSyntaxParserError.nestingLimitExceeded:
+            .resourceLimit
+        default:
+            .internalInvariant
         }
-        return .internalInvariant
     }
 }
 

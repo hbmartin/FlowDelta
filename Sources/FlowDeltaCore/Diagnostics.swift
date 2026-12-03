@@ -65,4 +65,18 @@ public struct AnalysisLimits: Codable, Hashable, Sendable {
     }
 
     public static let `default` = AnalysisLimits()
+
+    /// The deepest nesting of syntax nodes a file may have, counting its root as depth 1. Parsing a file with deeper
+    /// nesting fails with `SourceSyntaxParserError.nestingLimitExceeded`, which the analysis reports as the file's
+    /// `.resourceLimit` error; the other files are still analyzed.
+    ///
+    /// Many passes over a syntax tree recurse once per level, so the limit bounds their stack use whatever the input:
+    /// at the limit an unoptimized build needs about 3.5 MB of stack, and the concurrent analysis runs on threads
+    /// with 64 MB. Real code nests less: among some 14,000 Swift, Python, Go, TypeScript and JavaScript files, the
+    /// deepest, a 130-line Go string concatenation, nests 142 levels and the next 65. Each call nests a Swift
+    /// argument four levels deeper, so 58 nested calls stay within the limit. A full JSON report nests about twice
+    /// as deep as its deepest syntax tree and JSON allows 512 levels, so a deeper limit would leave files that
+    /// analyze but whose report cannot be written. The limit is a constant rather than a field of `AnalysisLimits`
+    /// because the stacks it protects do not grow with it.
+    public static let maximumSyntaxDepth = 240
 }

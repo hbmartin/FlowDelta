@@ -1,0 +1,83 @@
+@testable import FlowDeltaAnalysis
+import FlowDeltaCore
+import FlowDeltaParse
+import XCTest
+
+/// Input nested deeper than `AnalysisLimits.maximumSyntaxDepth` fails its file's analysis with an error instead of
+/// overflowing a stack, and input at the limit analyzes normally, even on the small stacks of Swift concurrency's and
+/// Dispatch's threads.
+final class DeepNestingTests: XCTestCase {
+    private static let limit = AnalysisLimits.maximumSyntaxDepth
+    private static let tooDeep = 5000
+
+    func testDeeplyNestedFilesFailWithAnErrorWhileTheOtherFilesAnalyze() async throws {
+        for language in NestedCallSource.languages {
+            let path = NestedCallSource.path(language)
+            let report = try await FlowDeltaAnalyzer().analyzeConcurrently(
+                NestedCallSource.comparison(language, nesting: Self.tooDeep)
+            )
+
+            let error = AnalysisDiagnostic(
+                severity: .error,
+                code: .resourceLimit,
+                message: "Could not analyze \(path): nestingLimitExceeded(limit: \(Self.limit)).",
+                path: path
+            )
+            let nested = try XCTUnwrap(report.files.first { $0.comparison.path == path }, "\(language)")
+            XCTAssertEqual(nested.diagnostics, [error], "\(language)")
+            XCTAssertEqual(report.diagnostics, [error], "\(language)")
+            let other = try XCTUnwrap(report.files.first { $0.comparison.path == "Other.swift" }, "\(language)")
+            XCTAssertEqual(other.entityChanges.map(\.kind), [.modified], "\(language)")
+            XCTAssertEqual(other.functionDeltas.count, 1, "\(language)")
+            XCTAssertTrue(other.diagnostics.isEmpty, "\(language)")
+        }
+    }
+
+    func testParsingDeeplyNestedInputFailsFastOnASmallStack() throws {
+        for language in NestedCallSource.languages {
+            let snapshot = NestedCallSource.snapshot(language, nesting: Self.tooDeep)
+            let expected = SourceSyntaxParserError.nestingLimitExceeded(limit: Self.limit)
+            let parseError = try onSmallStack { () -> SourceSyntaxParserError? in
+                do {
+                    _ = try SourceSyntaxParser().parse(snapshot)
+                    return nil
+                } catch {
+                    return error as? SourceSyntaxParserError
+                }
+            }
+            XCTAssertEqual(parseError, expected, "\(language)")
+            let analysisError = try onSmallStack { () -> SourceSyntaxParserError? in
+                do {
+                    _ = try SourceAnalyzer().parse(snapshot, limits: .default)
+                    return nil
+                } catch {
+                    return error as? SourceSyntaxParserError
+                }
+            }
+            XCTAssertEqual(analysisError, expected, "\(language)")
+        }
+    }
+
+    func testTheLimitCountsTheRootAsDepthOne() throws {
+        // Each further term of a Python sum nests the sum one level deeper.
+        let shallow = try SourceSyntaxParser().parse(Self.sum(2)).root.height
+        let terms = Self.limit - shallow + 2
+
+        let atLimit = try onSmallStack { try SourceSyntaxParser().parse(Self.sum(terms)).root.height }
+        XCTAssertEqual(atLimit, Self.limit)
+        XCTAssertThrowsError(try onSmallStack { try SourceSyntaxParser().parse(Self.sum(terms + 1)) }) { error in
+            XCTAssertEqual(error as? SourceSyntaxParserError, .nestingLimitExceeded(limit: Self.limit))
+        }
+    }
+
+    /// A Python function returning the sum of `terms` ones.
+    private static func sum(_ terms: Int) -> SourceSnapshot {
+        let value = Array(repeating: "1", count: terms).joined(separator: " + ")
+        return SourceSnapshot(
+            path: "sum.py",
+            revision: RevisionIdentity("target"),
+            language: .python,
+            text: "def g():\n    return \(value)\n"
+        )
+    }
+}
