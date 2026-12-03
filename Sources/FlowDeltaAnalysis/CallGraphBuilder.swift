@@ -47,10 +47,11 @@ public struct CallGraphBuilder: Sendable {
         var target = ResolvedPairs()
         for (change, caller) in callables.callers {
             guard !Task.isCancelled else { return empty }
-            for callee in change.old.map({ resolver.callees(of: $0, side: .base) }) ?? [] {
+            let callees = resolver.callees(of: change)
+            for callee in callees.base {
                 base.insert(caller: caller, callee: callee, nodes: &nodes)
             }
-            for callee in change.new.map({ resolver.callees(of: $0, side: .target) }) ?? [] {
+            for callee in callees.target {
                 target.insert(caller: caller, callee: callee, nodes: &nodes)
             }
         }

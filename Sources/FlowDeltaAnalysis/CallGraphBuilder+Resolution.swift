@@ -56,24 +56,52 @@ struct CallResolver {
         testOnlyTypes = containers.testOnly
     }
 
-    /// Where each call in the entity's body goes, in source order. It reads the body's receivers and bound names at
-    /// most once.
-    func callees(of entity: SourceEntity, side: MemberIndex.Side) -> [Callee] {
-        guard let language = SourceLanguage(path: entity.path) else { return [] }
+    /// Where each call in a callable change's base and target bodies goes, in source order. It reads each body's
+    /// call sites, bound names and receivers once, and only once for both sides when they read alike.
+    func callees(of change: EntityChange) -> (base: [Callee], target: [Callee]) {
+        let after = change.new.flatMap { body(of: $0, side: .target) }
+        var before: CallerBody?
+        if let old = change.old {
+            before = if let new = change.new, let after, readsAlike(old, new) {
+                after
+            } else {
+                body(of: old, side: .base)
+            }
+        }
+        return (
+            change.old.flatMap { old in before.map { callees(in: $0, of: old, callables: base) } } ?? [],
+            change.new.flatMap { new in after.map { callees(in: $0, of: new, callables: target) } } ?? []
+        )
+    }
+
+    /// What one side of a callable's body says about its calls, or nil when its language is unknown.
+    private func body(of entity: SourceEntity, side: MemberIndex.Side) -> CallerBody? {
+        guard let language = SourceLanguage(path: entity.path) else { return nil }
         let sites = CallGraphBuilder.callSites(in: entity.body, language: language)
-        guard !sites.isEmpty else { return [] }
-        let hasBare = sites.contains { $0.shape == .bare }
-        let hasMember = sites.contains(where: \.isMember)
-        let caller = Caller(
-            entity: entity,
-            side: side == .base ? base : target,
+        return CallerBody(
+            sites: sites,
             family: MemberFamily(language),
             isTest: SourcePathRole.isTest(entity.path),
-            bound: hasBare ? Self.boundNames(of: entity, language: language) : [],
-            reads: hasMember ? index.reads(of: entity, side: side) : nil,
+            bound: sites.contains { $0.shape == .bare } ? Self.boundNames(of: entity, language: language) : [],
+            reads: sites.contains(where: \.isMember) ? index.reads(of: entity, side: side) : nil,
             imports: index.imports(ofPath: entity.path, side: side)
         )
-        return sites.map { site in
+    }
+
+    /// Whether the two sides of a callable read their calls alike: the same path, container, header, parameters and
+    /// body text in files with the same imports, so that their call sites, bound names and receivers are the same,
+    /// although the call sites' offsets are the target's.
+    private func readsAlike(_ old: SourceEntity, _ new: SourceEntity) -> Bool {
+        old.path == new.path && old.resolvedContainerPath == new.resolvedContainerPath
+            && old.declarationHeader == new.declarationHeader && old.parameterNames == new.parameterNames
+            && old.body.text == new.body.text
+            && index.imports(ofPath: old.path, side: .base) == index.imports(ofPath: new.path, side: .target)
+    }
+
+    /// Where each call in a body goes, from one side of the callable whose body it is.
+    private func callees(in facts: CallerBody, of entity: SourceEntity, callables: SideCallables) -> [Callee] {
+        let caller = Caller(entity: entity, callables: callables, body: facts)
+        return facts.sites.map { site in
             let resolved: Resolved? = switch site.shape {
             case .bare: resolveBare(site, for: caller)
             case let .member(offset, operand): resolveMember(site, at: offset, operand: operand, for: caller)
@@ -156,6 +184,10 @@ struct CallResolver {
             return nil
         }
         guard !MemberIndex.isCommon(site.name) else { return nil }
+        // The A3 boundary applies before the uniqueness test: a caller outside tests ignores the types that only test
+        // paths declare.
+        // swiftlint:disable:next todo
+        // TODO(WU-1 merge): pass includingTests: caller.isTest, so declarations in test paths drop out one by one.
         let declaring = index.containers(declaring: site.name, family: caller.family)
             .filter { caller.isVisible($0, in: testOnlyTypes) }
         guard declaring.count == 1, let only = declaring.first else { return nil }
@@ -260,10 +292,9 @@ private struct SideCallables {
     }
 }
 
-/// A callable whose calls are being resolved, and what its body says about them.
-private struct Caller {
-    let entity: SourceEntity
-    let side: SideCallables
+/// What one side of a callable's body says about its calls.
+private struct CallerBody {
+    let sites: [CallSite]
     let family: MemberFamily
     let isTest: Bool
     /// The names the entity binds, when it makes a bare call.
@@ -271,11 +302,38 @@ private struct Caller {
     /// The entity's member reads, when it makes a member call.
     let reads: MemberReads?
     let imports: Set<String>
+}
+
+/// One side of a callable whose calls are being resolved, with that side's callables and what its body says.
+private struct Caller {
+    let entity: SourceEntity
+    let callables: SideCallables
+    let body: CallerBody
+
+    var family: MemberFamily {
+        body.family
+    }
+
+    var isTest: Bool {
+        body.isTest
+    }
+
+    var bound: Set<String> {
+        body.bound
+    }
+
+    var reads: MemberReads? {
+        body.reads
+    }
+
+    var imports: Set<String> {
+        body.imports
+    }
 
     /// The side's callables of the caller's family with the name, other than those declared inside callables, and
     /// without those in test paths unless the caller is in one.
     func candidates(named name: String) -> [Callable] {
-        let all = side.byName[family]?[name] ?? []
+        let all = callables.byName[family]?[name] ?? []
         return isTest ? all : all.filter { !$0.isTest }
     }
 
@@ -284,10 +342,10 @@ private struct Caller {
     func localFunctions(named name: String) -> [Callable] {
         var scope: StableID? = entity.id
         while let current = scope {
-            if let found = side.locals[current]?[name], !found.isEmpty {
+            if let found = callables.locals[current]?[name], !found.isEmpty {
                 return found
             }
-            scope = side.encloser[current]
+            scope = callables.encloser[current]
         }
         return []
     }
