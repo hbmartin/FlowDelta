@@ -45,7 +45,8 @@ enum MemberDeclarations {
         entities: [SourceEntity]
     ) -> [String: MemberDeclaration] {
         let isType = ownType(of: entity) != nil
-        guard isType || entity.kind == .method else { return [:] }
+        // Only a Python or script method's assignments declare members, so a Swift or Go method's body goes unread.
+        guard isType || entity.kind == .method && MemberSyntax.declaresAssignedMembers(language) else { return [:] }
         let nested = isType ? nestedRanges(in: entity, entities: entities) : []
         var result: [String: MemberDeclaration] = [:]
         func visit(_ node: SyntaxNode) {

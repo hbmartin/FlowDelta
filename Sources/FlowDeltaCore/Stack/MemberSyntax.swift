@@ -24,6 +24,14 @@ enum MemberSyntax {
         }
     }
 
+    /// Whether a method's assignments can declare members in the language: in Python, TypeScript and JavaScript.
+    static func declaresAssignedMembers(_ language: SourceLanguage) -> Bool {
+        switch language {
+        case .python, .typescript, .javascript: true
+        case .swift, .go: false
+        }
+    }
+
     /// The member a method's assignment to `self.name` or `this.name` declares, or none.
     static func assignedMembers(declaredBy node: SyntaxNode, language: SourceLanguage) -> [String] {
         switch language {
