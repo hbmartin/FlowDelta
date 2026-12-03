@@ -27,7 +27,12 @@ final class OutputOptionsTests: XCTestCase {
             FlowDeltaJSONDocument.self,
             from: Data(CommandRunnerTests.emptyReportJSON.utf8)
         ).report
-        let outputs = try options.render(report, appendices: AnalyzeFeatureOptions().appendices(for: report))
+        let features = try AnalyzeFeatureOptions.parse([])
+        let context = CommandHarness().context
+        let outputs = try options.render(
+            report,
+            appendices: features.appendices(for: report, noise: options.noise, context: context)
+        )
         XCTAssertEqual(outputs.map(\.text), try [FlowDeltaReportExporter().render(report, format: .json)])
     }
 }

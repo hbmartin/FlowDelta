@@ -16,13 +16,12 @@ final class CommandRunnerTests: XCTestCase {
         }
     }
 
-    func testHelpListsAnalyzeButNotThePendingSubcommands() {
+    func testHelpListsEverySubcommand() {
         let harness = CommandHarness()
         XCTAssertEqual(harness.run(["--help"]), 0)
         let help = harness.standardOutput.text
-        XCTAssertTrue(help.contains("analyze"), help)
-        for name in ["explain", "interdiff", "paths", "stack", "conflicts"] {
-            XCTAssertFalse(help.contains(name), "\(name) should be hidden:\n\(help)")
+        for name in ["analyze", "explain", "interdiff", "paths", "stack", "conflicts"] {
+            XCTAssertTrue(help.contains("  \(name) "), "\(name) should be listed:\n\(help)")
         }
         let analyzeHelp = CommandHarness()
         XCTAssertEqual(analyzeHelp.run(["analyze", "--help"]), 0)
@@ -35,20 +34,17 @@ final class CommandRunnerTests: XCTestCase {
         XCTAssertTrue(try FlowDeltaCommand.parseAsRoot(["main"]) is AnalyzeCommand)
         XCTAssertTrue(try FlowDeltaCommand.parseAsRoot(["-C", "/tmp", "main"]) is AnalyzeCommand)
         XCTAssertTrue(try FlowDeltaCommand.parseAsRoot(["analyze", "main"]) is AnalyzeCommand)
-        XCTAssertTrue(try FlowDeltaCommand.parseAsRoot(["paths"]) is PathsCommand)
+        XCTAssertTrue(try FlowDeltaCommand.parseAsRoot(["paths", "main"]) is PathsCommand)
         let named = try XCTUnwrap(FlowDeltaCommand.parseAsRoot(["analyze", "paths"]) as? AnalyzeCommand)
         XCTAssertEqual(try named.revisions.spec(), .commits("paths", "HEAD"))
     }
 
-    func testPendingSubcommandsAreUnavailableUsageErrors() {
+    func testSubcommandsWithoutTheirArgumentsAreUsageErrors() {
         for name in ["explain", "interdiff", "paths", "stack", "conflicts"] {
             let harness = CommandHarness()
-            XCTAssertEqual(harness.run([name, "main"]), 64, name)
-            XCTAssertEqual(
-                harness.standardError.text,
-                "flowdelta \(name) is not yet available. To analyze a revision named `\(name)`, "
-                    + "run `flowdelta analyze \(name) …`.\n"
-            )
+            XCTAssertEqual(harness.run([name]), 64, name)
+            XCTAssertTrue(harness.standardError.text.hasPrefix("Error: "), harness.standardError.text)
+            XCTAssertTrue(harness.standardError.text.contains("flowdelta \(name)"), harness.standardError.text)
             XCTAssertEqual(harness.standardOutput.text, "")
         }
     }
