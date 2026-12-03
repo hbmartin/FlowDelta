@@ -12,9 +12,9 @@ package struct MemberIndex: Sendable {
 
     /// The types, Swift type aliases and callable result types that the analyzed files declare on either side.
     package let typeNames: MemberTypeNames
-    /// The types that declare each member, by family, in the base and the target.
-    private let base: [MemberFamily: [String: Set<String>]]
-    private let target: [MemberFamily: [String: Set<String>]]
+    /// The types that declare each member in the base and the target.
+    private let base: Declarations
+    private let target: Declarations
     /// Each file's readers, in file order.
     private let readers: [FileReaders]
     /// The first file with each path on each side, as an index into `readers`.
@@ -25,12 +25,29 @@ package struct MemberIndex: Sendable {
         let target: MemberReader
     }
 
+    /// The types that declare each member on one side, by family: all of them, and those outside test paths.
+    private struct Declarations {
+        private var all: [MemberFamily: [String: Set<String>]] = [:]
+        private var production: [MemberFamily: [String: Set<String>]] = [:]
+
+        mutating func insert(_ container: String, declaring member: String, family: MemberFamily, isTest: Bool) {
+            all[family, default: [:]][member, default: []].insert(container)
+            if !isTest {
+                production[family, default: [:]][member, default: []].insert(container)
+            }
+        }
+
+        func containers(declaring member: String, family: MemberFamily, includingTests: Bool) -> Set<String> {
+            (includingTests ? all : production)[family]?[member] ?? []
+        }
+    }
+
     /// Indexes the files' snapshots and entity changes; it reads neither function deltas nor diagnostics, so a file
     /// built with `functionDeltas: []` indexes the same.
     package init(files: [FileFlowDelta]) {
         var names = MemberTypeNames(files: files)
-        var declaredBase: [MemberFamily: [String: Set<String>]] = [:]
-        var declaredTarget: [MemberFamily: [String: Set<String>]] = [:]
+        var declaredBase = Declarations()
+        var declaredTarget = Declarations()
         for file in files {
             Self.declare(file.entityChanges.compactMap(\.old), into: &declaredBase, typeNames: &names)
             Self.declare(file.entityChanges.compactMap(\.new), into: &declaredTarget, typeNames: &names)
@@ -90,15 +107,26 @@ package struct MemberIndex: Sendable {
 
     // MARK: Declarations
 
-    /// The types of the family that declare a member of the name on the side.
-    package func containers(declaring member: String, family: MemberFamily, side: Side) -> Set<String> {
-        (side == .base ? base : target)[family]?[member] ?? []
+    /// The types of the family that declare a member of the name on the side. Without `includingTests`, only the
+    /// declarations outside test paths (`SourcePathRole.isTest`) count, as for a reader outside test paths.
+    package func containers(
+        declaring member: String,
+        family: MemberFamily,
+        side: Side,
+        includingTests: Bool = true
+    ) -> Set<String> {
+        (side == .base ? base : target).containers(declaring: member, family: family, includingTests: includingTests)
     }
 
-    /// The types of the family that declare a member of the name on either side.
-    package func containers(declaring member: String, family: MemberFamily) -> Set<String> {
-        containers(declaring: member, family: family, side: .base)
-            .union(containers(declaring: member, family: family, side: .target))
+    /// The types of the family that declare a member of the name on either side. Without `includingTests`, only the
+    /// declarations outside test paths count.
+    package func containers(
+        declaring member: String,
+        family: MemberFamily,
+        includingTests: Bool = true
+    ) -> Set<String> {
+        containers(declaring: member, family: family, side: .base, includingTests: includingTests)
+            .union(containers(declaring: member, family: family, side: .target, includingTests: includingTests))
     }
 
     /// Whether a member's name is one that standard collections, strings, results, loggers and views share, so that
@@ -109,10 +137,11 @@ package struct MemberIndex: Sendable {
     }
 
     /// The only type that declares the member on either side, when only the side a use reads declares it: a member
-    /// new by name for a read that starts, or gone by name for one that stops.
-    func soleContainer(of member: String, family: MemberFamily, isGone: Bool) -> String? {
-        let before = containers(declaring: member, family: family, side: .base)
-        let after = containers(declaring: member, family: family, side: .target)
+    /// new by name for a read that starts, or gone by name for one that stops. Without `includingTests`, only the
+    /// declarations outside test paths count.
+    func soleContainer(of member: String, family: MemberFamily, isGone: Bool, includingTests: Bool) -> String? {
+        let before = containers(declaring: member, family: family, side: .base, includingTests: includingTests)
+        let after = containers(declaring: member, family: family, side: .target, includingTests: includingTests)
         let (present, absent) = isGone ? (before, after) : (after, before)
         guard absent.isEmpty, present.count == 1 else { return nil }
         return present.first
@@ -120,9 +149,10 @@ package struct MemberIndex: Sendable {
 
     private static func declare(
         _ entities: [SourceEntity],
-        into declared: inout [MemberFamily: [String: Set<String>]],
+        into declared: inout Declarations,
         typeNames: inout MemberTypeNames
     ) {
+        var isTestPath: [String: Bool] = [:]
         for entity in entities {
             guard let language = SourceLanguage(path: entity.path) else { continue }
             let family = MemberFamily(language)
@@ -139,8 +169,10 @@ package struct MemberIndex: Sendable {
             if let method = MemberDeclarations.methodName(of: entity) {
                 names.insert(method)
             }
+            let isTest = isTestPath[entity.path] ?? SourcePathRole.isTest(entity.path)
+            isTestPath[entity.path] = isTest
             for name in names {
-                declared[family, default: [:]][name, default: []].insert(container)
+                declared.insert(container, declaring: name, family: family, isTest: isTest)
             }
         }
     }

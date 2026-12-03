@@ -55,9 +55,11 @@ package struct MemberReference: Comparable, Hashable, Sendable {
 /// An entity **starts reading** a member when its target body reads `.name` more often than its base body, and
 /// **stops reading** it in the opposite case. In Python, TypeScript and JavaScript, where a plain assignment such as
 /// `self.x = 1` can declare its member, its target is a write, not a read; a compound `self.x += 1` reads too. In Swift
-/// and Go an assignment needs the member's declaration, so it reads it. Only the receivers of the added (or dropped)
-/// reads count. A read links to a definer, other than the reader, that adds or changes the member (for a read that
-/// starts) or removes it (for one that stops), when:
+/// and Go an assignment needs the member's declaration, so it reads it. A Swift callable in a type also reads each
+/// bare name that it does not bind, as `self.name` (`MemberImplicitReads`), so rewriting one as the other is neither a
+/// start nor a stop. A TypeScript or JavaScript destructuring such as `const {width} = frame` reads `frame.width`.
+/// Only the receivers of the added (or dropped) reads count. A read links to a definer, other than the reader, that
+/// adds or changes the member (for a read that starts) or removes it (for one that stops), when:
 /// - the receiver is a type: `self`, `this`, `Self`, `cls` or a Go method's receiver inside that type, the type's
 ///   name, a Swift `typealias` of it, or a call to the type's constructor or to a callable that the analyzed files
 ///   declare to return it. A type name that is not the definer's type links nothing.
@@ -71,8 +73,9 @@ package struct MemberReference: Comparable, Hashable, Sendable {
 ///
 /// A subscript result, another call's result, an imported module or package, or a well-known global such as `console`
 /// says nothing about the type, so it links nothing. Readers and definers link only within a language, except that
-/// TypeScript and
-/// JavaScript link to each other.
+/// TypeScript and JavaScript link to each other. A reader outside test paths (`SourcePathRole.isTest`) never links to a
+/// definer in one, and for it a type that only test code declares makes no member name ambiguous; a test reader sees
+/// every definer.
 package enum MemberReferences {
     /// Member names that standard collections, strings, results, loggers and views share, lowercased, so that a read
     /// through a variable says nothing about which type it reads. Names compare case-insensitively.
@@ -110,9 +113,10 @@ package enum MemberReferences {
         among definitions: [MemberDefinition],
         in revision: MemberRevision
     ) -> [MemberDefinition] {
+        // A reader outside test paths never links to a test definer, and such a definer makes no name ambiguous.
         let candidates = definitions.filter { definition in
             definition.family == use.family && definition.entity != use.entity
-                && (definition.change == .removed) == use.isGone
+                && (definition.change == .removed) == use.isGone && (use.isTest || !definition.isTest)
         }
         guard !candidates.isEmpty else { return [] }
         var linked: [MemberDefinition] = []
@@ -162,7 +166,12 @@ package enum MemberReferences {
         revision: MemberRevision
     ) -> [MemberDefinition] {
         guard !MemberIndex.isCommon(use.member),
-              let container = revision.index.soleContainer(of: use.member, family: use.family, isGone: use.isGone)
+              let container = revision.index.soleContainer(
+                  of: use.member,
+                  family: use.family,
+                  isGone: use.isGone,
+                  includingTests: use.isTest
+              )
         else { return [] }
         return candidates.filter { $0.container == container && ($0.change == .added || $0.change == .removed) }
     }

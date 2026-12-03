@@ -87,6 +87,8 @@ struct MemberDefinition {
     let change: Change
     /// Whether both the base and the target declare the definer.
     let isModified: Bool
+    /// Whether the definer is in a test path (`SourcePathRole.isTest`), which only test readers link to.
+    let isTest: Bool
 }
 
 /// A member that a changed entity starts or stops reading.
@@ -103,6 +105,8 @@ struct MemberUse {
     let names: Set<String>
     /// Whether the reader stops reading the member, rather than starts.
     let isGone: Bool
+    /// Whether the reader is in a test path (`SourcePathRole.isTest`), so that it sees test definers too.
+    let isTest: Bool
 }
 
 /// A revision's changed entities' member definitions and uses, and the member index of its analyzed files.
@@ -163,6 +167,7 @@ struct MemberRevision {
             changes[newMethod] = MemberDeclarations.hasSameSignature(old, as: new) ? .body : .changed
             methods.insert(newMethod)
         }
+        let isTest = SourcePathRole.isTest(entity.path)
         return changes.keys.sorted().compactMap { name in
             changes[name].map { kind in
                 MemberDefinition(
@@ -172,7 +177,8 @@ struct MemberRevision {
                     family: MemberFamily(language),
                     isMethod: methods.contains(name),
                     change: kind,
-                    isModified: change.old != nil && change.new != nil
+                    isModified: change.old != nil && change.new != nil,
+                    isTest: isTest
                 )
             }
         }
@@ -192,6 +198,7 @@ struct MemberRevision {
         }
         let before = change.old.map { base.reads(of: $0, language: language) }
         let after = change.new.map { target.reads(of: $0, language: language) }
+        let isTest = SourcePathRole.isTest(entity.path)
         func changed(_ reads: MemberReads?, over other: MemberReads?, isGone: Bool) -> [MemberUse] {
             guard let reads else { return [] }
             return reads.receivers.keys.sorted().compactMap { member in
@@ -199,17 +206,22 @@ struct MemberRevision {
                 let former = other?.receivers[member] ?? []
                 guard receivers.count > former.count else { return nil }
                 // Only the receivers that the side reads more often say which type the new reads are about.
-                let added = receivers.filter { receiver in
-                    receivers.count { $0 == receiver } > former.count { $0 == receiver }
+                var surplus: [MemberReceiver: Int] = [:]
+                for receiver in receivers {
+                    surplus[receiver, default: 0] += 1
+                }
+                for receiver in former {
+                    surplus[receiver, default: 0] -= 1
                 }
                 return MemberUse(
                     entity: id,
                     member: member,
                     family: MemberFamily(language),
-                    receivers: Set(added),
+                    receivers: Set(surplus.filter { $0.value > 0 }.keys),
                     selfType: reads.selfType,
                     names: reads.names,
-                    isGone: isGone
+                    isGone: isGone,
+                    isTest: isTest
                 )
             }
         }

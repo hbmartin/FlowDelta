@@ -204,24 +204,39 @@ final class MemberReferenceImplicitTests: XCTestCase {
     }
 
     func testImplicitReadsAreLinearInTheBody() throws {
-        let statements = (1 ... 4000).map { "        let v\($0) = width + v\($0 - 1)\n" }.joined()
-        let text = "struct Panel {\n    var width = 1\n    func draw() -> Int {\n        let v0 = 0\n" + statements
-            + "        return v4000\n    }\n}\n"
-        let snapshot = SourceSnapshot(
-            path: "a.swift",
-            revision: RevisionIdentity("target"),
-            language: .swift,
-            text: text
+        /// One side of a 4000-line `draw` method whose every line reads `read`.
+        func side(_ read: String, revision: String) throws -> (snapshot: SourceSnapshot, draw: SourceEntity) {
+            let statements = (1 ... 4000).map { "        let v\($0) = \(read) + v\($0 - 1)\n" }.joined()
+            let text = "struct Panel {\n    var width = 1\n    func draw() -> Int {\n        let v0 = 0\n" + statements
+                + "        return v4000\n    }\n}\n"
+            let snapshot = SourceSnapshot(
+                path: "a.swift",
+                revision: RevisionIdentity(revision),
+                language: .swift,
+                text: text
+            )
+            let analysis = try SourceAnalyzer().parse(snapshot, limits: AnalysisLimits())
+            return try (snapshot, XCTUnwrap(analysis.entities.first { $0.name == "draw" }))
+        }
+        // The method starts reading `width` on every line.
+        let old = try side("1", revision: "base")
+        let new = try side("width", revision: "target")
+        let file = FileFlowDelta(
+            comparison: FileComparison(old: old.snapshot, new: new.snapshot),
+            entityChanges: [EntityChange(kind: .modified, old: old.draw, new: new.draw, confidence: nil)],
+            functionDeltas: []
         )
-        let analysis = try SourceAnalyzer().parse(snapshot, limits: AnalysisLimits())
-        let draw = try XCTUnwrap(analysis.entities.first { $0.name == "draw" })
 
         let start = Date()
-        let reads = MemberImplicitReads.reads(of: draw)
+        let reads = MemberImplicitReads.reads(of: new.draw)
+        let uses = MemberRevision(files: [file]).uses
         let elapsed = Date().timeIntervalSince(start)
 
         XCTAssertEqual(reads, Array(repeating: "width", count: 4000))
-        XCTAssertLessThan(elapsed, 1, "implicit reads of a 4000-line body took \(elapsed) s")
+        XCTAssertEqual(uses.map(\.member), ["width"])
+        XCTAssertEqual(uses.first?.receivers, [.type("Panel")])
+        // About 0.3 s in a debug build; counting each receiver's reads by rescanning them took about 1.7 s.
+        XCTAssertLessThan(elapsed, 1, "member reads and uses of a 4000-line body took \(elapsed) s")
     }
 
     // MARK: Support
