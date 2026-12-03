@@ -14,7 +14,7 @@ final class FlowGraphCollapseTests: XCTestCase {
         XCTAssertEqual(summary?.kind, .loop)
         XCTAssertEqual(summary?.nodeIDs, ["h", "i", "join", "p", "q", "r"].map(CollapseFixture.deltaID).sorted())
         XCTAssertEqual(summary?.nodeCount, 6)
-        XCTAssertEqual(summary?.label, "for \u{2026} (6 nodes)")
+        XCTAssertEqual(summary?.label, "for \u{2026}")
         XCTAssertEqual(summary?.construct, "for loop")
         XCTAssertEqual(summary?.accessibilityLabel, "Collapsed: for loop, 6 unchanged nodes")
         XCTAssertEqual(
@@ -29,7 +29,7 @@ final class FlowGraphCollapseTests: XCTestCase {
         let collapse = FlowGraphCollapse(function)
 
         XCTAssertEqual(collapse.collapsedRegionIDs, [CollapseFixture.regionID("i")])
-        XCTAssertEqual(collapse.collapsedRegions.first?.label, "if \u{2026} (3 nodes)")
+        XCTAssertEqual(collapse.collapsedRegions.first?.label, "if \u{2026}")
         XCTAssertEqual(collapse.collapsedRegions.first?.construct, "if statement")
         let ids = Set(collapse.function.nodes.map(\.id))
         XCTAssertTrue(ids.contains(CollapseFixture.deltaID("h")))
@@ -119,19 +119,28 @@ final class FlowGraphCollapseTests: XCTestCase {
         XCTAssertEqual(again, edges, "Merged edges keep their IDs across renders")
     }
 
-    func testSummaryIDsDependOnTheRegionOnlyAndOutputIgnoresInputOrder() {
-        let regions = CollapseFixture.defaultRegions
-        let first = FlowGraphCollapse(CollapseFixture.loopWithIf(states: ["r": .modified], regions: regions))
-        let second = FlowGraphCollapse(CollapseFixture.loopWithIf(
-            states: ["r": .modified],
-            regions: regions.reversed(),
-            reversesInput: true
-        ))
-        let again = FlowGraphCollapse(CollapseFixture.loopWithIf(states: ["r": .modified], regions: regions))
+    func testSummaryIDsDependOnTheRegionOnlyAndOutputIgnoresTheOrderOfRegions() {
+        let function = CollapseFixture.loopWithIf()
+        // A region as large as the if, overlapping it, so the tie decides which of the two collapses.
+        let regions = FlowGraphCollapse.regions(of: function) + [FlowRegion(
+            id: CollapseFixture.regionID("z"),
+            kind: .other,
+            ownerSyntaxID: StableID(rawValue: "syntax.z"),
+            entryID: CollapseFixture.deltaID("p"),
+            nodeIDs: ["p", "q", "r"].map(CollapseFixture.deltaID),
+            parentID: CollapseFixture.regionID("h")
+        )]
+        let expanded: Set = [CollapseFixture.regionID("h")]
 
-        XCTAssertEqual(first.function, second.function)
-        XCTAssertEqual(first.function, again.function)
-        XCTAssertEqual(first.collapsedRegions, second.collapsedRegions)
+        let first = FlowGraphCollapse(function, expandedRegionIDs: expanded, regions: regions)
+        let second = FlowGraphCollapse(function, expandedRegionIDs: expanded, regions: regions.reversed())
+        let again = FlowGraphCollapse(function, expandedRegionIDs: expanded, regions: regions)
+
+        XCTAssertEqual(first.collapsedRegionIDs, [CollapseFixture.regionID("i")], "Of equal regions, the first by ID")
+        XCTAssertEqual(second.collapsedRegions, first.collapsedRegions)
+        XCTAssertEqual(second.function, first.function)
+        XCTAssertEqual(again.function, first.function)
+        XCTAssertEqual(second.regions.map(\.id), first.regions.map(\.id))
         XCTAssertEqual(
             FlowGraphCollapse.summaryID(forRegion: CollapseFixture.regionID("i")),
             FlowGraphCollapse.summaryID(forRegion: CollapseFixture.regionID("i"))
@@ -149,7 +158,7 @@ final class FlowGraphCollapseTests: XCTestCase {
         XCTAssertEqual(summary.state, .retained)
         XCTAssertEqual(summary.new?.id, summary.id)
         XCTAssertEqual(summary.old?.id, summary.id)
-        XCTAssertEqual(summary.new?.label, "if \u{2026} (3 nodes)")
+        XCTAssertEqual(summary.new?.label, "if \u{2026}")
         XCTAssertEqual(summary.new?.sourceRanges.map(\.start.line), [CollapseFixture.line("i")])
         XCTAssertEqual(summary.new?.sourceRanges.map(\.end.line), [CollapseFixture.line("q")])
         XCTAssertEqual(summary.old?.sourceRanges.map(\.start.line), [CollapseFixture.line("i") + 100])
@@ -166,7 +175,7 @@ final class FlowGraphCollapseTests: XCTestCase {
         XCTAssertTrue(Set(collapse.collapsedRegions.first?.nodeIDs ?? []).isSuperset(of: Set(
             ["h", "i", "p", "q", "r"].map(CollapseFixture.deltaID)
         )))
-        XCTAssertEqual(collapse.collapsedRegions.first?.label.hasPrefix("for \u{2026} ("), true)
+        XCTAssertEqual(collapse.collapsedRegions.first?.label, "for \u{2026}")
     }
 
     func testRecordedEmptyRegionsMeanNothingCollapses() {
@@ -201,6 +210,27 @@ final class FlowGraphCollapseTests: XCTestCase {
         XCTAssertNil(collapse.collapsedRegion(containing: CollapseFixture.deltaID("a")))
     }
 
+    func testARegionHoldingAnExpandedRegionStaysOpen() {
+        let function = CollapseFixture.loopWithIf()
+
+        let collapse = FlowGraphCollapse(function, expandedRegionIDs: [CollapseFixture.regionID("i")])
+
+        XCTAssertEqual(collapse.collapsedRegionIDs, [], "Folding the loop would hide the if the reviewer opened")
+        XCTAssertEqual(
+            FlowGraphCollapse(
+                function,
+                expandedRegionIDs: [CollapseFixture.regionID("i"), CollapseFixture.regionID("h")]
+            ).collapsedRegionIDs,
+            []
+        )
+        let unrelated = StableID(rawValue: "region.elsewhere")
+        XCTAssertEqual(
+            FlowGraphCollapse(function, expandedRegionIDs: [unrelated]).collapsedRegionIDs,
+            [CollapseFixture.regionID("h")],
+            "An expanded region the function does not have changes nothing"
+        )
+    }
+
     func testRegionsAreMappedIntoDeltaNodeIDs() {
         let regions = FlowGraphCollapse.regions(of: CollapseFixture.loopWithIf())
 
@@ -221,12 +251,16 @@ final class FlowGraphCollapseTests: XCTestCase {
         XCTAssertEqual(FlowGraphCollapse.construct(kind: .other, entryLabel: "work()"), "block")
         XCTAssertEqual(FlowGraphCollapse.keyword(kind: .loop, entryLabel: "for(i = 0; i < n; i++)"), "for")
         XCTAssertEqual(FlowGraphCollapse.keyword(kind: .if, entryLabel: "x > 0"), "if")
+        XCTAssertEqual(FlowGraphCollapse.keyword(kind: .loop, entryLabel: "repeat"), "repeat")
+        XCTAssertEqual(FlowGraphCollapse.construct(kind: .loop, entryLabel: "repeat"), "repeat-while loop")
+        XCTAssertEqual(FlowGraphCollapse.keyword(kind: .loop, entryLabel: "do"), "do")
+        XCTAssertEqual(FlowGraphCollapse.construct(kind: .loop, entryLabel: "do {"), "do-while loop")
     }
 
     func testASummaryDecorationReadsAsCollapsed() {
         XCTAssertEqual(
             FlowNodeDecoration(state: .retained, summaryCount: 7, summaryConstruct: "for loop")
-                .accessibilityLabel(for: "for \u{2026} (7 nodes)"),
+                .accessibilityLabel(for: "for \u{2026}"),
             "Collapsed: for loop, 7 unchanged nodes"
         )
         XCTAssertEqual(

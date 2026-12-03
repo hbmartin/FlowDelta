@@ -116,8 +116,7 @@ enum CollapseFixture {
         noise: [String: FlowNoiseLevel] = [:],
         edgeStates: [String: DeltaState] = [:],
         regions: [FlowRegion]? = defaultRegions,
-        dataEdges: [(String, String, String)] = [],
-        reversesInput: Bool = false
+        dataEdges: [(String, String, String)] = []
     ) -> FunctionFlowDelta {
         let allStates = ["b": DeltaState.modified].merging(states) { $1 }
         return make(
@@ -128,8 +127,7 @@ enum CollapseFixture {
             noise: noise,
             edgeStates: edgeStates,
             regions: regions,
-            dataEdges: dataEdges,
-            reversesInput: reversesInput
+            dataEdges: dataEdges
         )
     }
 
@@ -172,8 +170,7 @@ enum CollapseFixture {
             noise: [:],
             edgeStates: [:],
             regions: regions,
-            dataEdges: [],
-            reversesInput: false
+            dataEdges: []
         )
     }
 
@@ -225,8 +222,7 @@ enum CollapseFixture {
         noise: [String: FlowNoiseLevel],
         edgeStates: [String: DeltaState],
         regions: [FlowRegion]?,
-        dataEdges: [(String, String, String)],
-        reversesInput: Bool
+        dataEdges: [(String, String, String)]
     ) -> FunctionFlowDelta {
         let order = Dictionary(uniqueKeysWithValues: names.enumerated().map { ($1, $0) })
         func flowNode(_ name: String, side: String) -> FlowNode {
@@ -249,7 +245,7 @@ enum CollapseFixture {
         func state(_ name: String) -> DeltaState {
             states[name] ?? .retained
         }
-        var nodes = names.map { name in
+        let nodes = names.map { name in
             FlowNodeDelta(
                 id: deltaID(name),
                 old: state(name) == .added ? nil : flowNode(name, side: "o"),
@@ -258,7 +254,7 @@ enum CollapseFixture {
                 noise: noise[name]
             )
         }
-        var edgeDeltas = edges.map { edge in
+        let edgeDeltas = edges.map { edge in
             let edgeState = edgeStates["\(edge.source)>\(edge.target)"] ?? .retained
             let id = edgeID(edge.source, edge.target, edge.kind)
             return FlowEdgeDelta(
@@ -285,10 +281,6 @@ enum CollapseFixture {
                 new: DataFlowEdge(symbol: symbol, definition: newID(definition), use: newID(use)),
                 state: .retained
             )
-        }
-        if reversesInput {
-            nodes.reverse()
-            edgeDeltas.reverse()
         }
         let graph = { (side: String) in
             ControlFlowGraph(

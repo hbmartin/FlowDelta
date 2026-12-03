@@ -6,7 +6,7 @@ public struct FlowCollapsedRegion: Hashable, Sendable, Identifiable {
     public let kind: FlowRegionKind
     /// The construct the region was lowered from, such as "for loop" or "if statement".
     public let construct: String
-    /// The summary node's label, such as "for … (7 nodes)".
+    /// The summary node's label, such as "for …". The node draws its count as a caption.
     public let label: String
     /// The delta node the region is entered through.
     public let entryID: StableID
@@ -37,14 +37,16 @@ public struct FlowCollapsedRegion: Hashable, Sendable, Identifiable {
 ///
 /// **What collapses.** A region collapses when it has at least ``minimumNodeCount`` nodes; every node is retained,
 /// noise-free and unprotected; none is the entry, the exit or the error exit; every edge between two of its nodes is
-/// retained; and the reviewer has not expanded it. Of those, larger regions are taken first (ties by region ID) and
-/// a region overlapping one already taken is skipped, so only maximal regions collapse and nested ones disappear
-/// with them. Expanding a region lets the regions inside it collapse on their own.
+/// retained; the reviewer has not expanded it; and it holds no region the reviewer expanded. Of those, larger regions
+/// are taken first (ties by region ID) and a region overlapping one already taken is skipped, so only maximal regions
+/// collapse and nested ones disappear with them. Expanding a region lets the regions inside it collapse on their own
+/// and keeps every region around it open.
 ///
 /// **The result.** ``function`` is the delta with each collapsed region's nodes replaced by one retained summary
-/// node, whose label names the construct and the count, whose source range spans its nodes' ranges on each side, and
-/// whose source order is the earliest of theirs. Edges with an end inside a summary are rerouted to it; edges inside
-/// one disappear. Rerouted edges between the same two drawn nodes merge into one, control and data apart: its kind,
+/// node, whose label names the construct (the node draws the count), whose source range spans its nodes' ranges on
+/// each side, and whose source order is the earliest of theirs. Edges with an end inside a summary are rerouted to
+/// it; edges inside one disappear. Rerouted edges between the same two drawn nodes merge into one, control and data
+/// apart: its kind,
 /// label and state are the members' when they agree, otherwise `fallthrough`, none and `modified`; a merged data
 /// edge names every symbol, sorted. Merged edges take IDs derived from their two ends. The result is for display:
 /// its base and target graphs are the original ones. Everything is sorted with total orders, so the output does not
@@ -199,6 +201,9 @@ public struct FlowGraphCollapse: Sendable {
                 && !index.boundaries.contains(position) && (node.new ?? node.old)?.isSynthetic == false
         }
         let changedSuccessors = index.changedSuccessors()
+        // Folding a region around one the reviewer opened would hide it again.
+        let openRegions = regions.filter { expanded.contains($0.id) }.compactMap(index.positions(of:))
+            .filter { !$0.isEmpty }
         var stamp = [Int](repeating: -1, count: index.nodes.count)
         var candidates: [Choice] = []
         for (number, region) in regions.enumerated() where !expanded.contains(region.id) {
@@ -216,7 +221,8 @@ public struct FlowGraphCollapse: Sendable {
             let changesInside = positions.contains { position in
                 changedSuccessors[position].contains { stamp[$0] == number }
             }
-            if !changesInside {
+            let holdsOpenRegion = openRegions.contains { open in open.allSatisfy { stamp[$0] == number } }
+            if !changesInside, !holdsOpenRegion {
                 candidates.append(Choice(region: region, positions: positions.sorted()))
             }
         }
@@ -244,13 +250,12 @@ public struct FlowGraphCollapse: Sendable {
         let entry = index.position[region.entryID].map { index.nodes[$0] }
         let entryLabel = (entry?.new ?? entry?.old)?.label
         let word = Self.keyword(kind: region.kind, entryLabel: entryLabel)
-        let count = positions.count
         return FlowCollapsedRegion(
             id: summaryID(forRegion: region.id),
             regionID: region.id,
             kind: region.kind,
             construct: construct(kind: region.kind, entryLabel: entryLabel),
-            label: "\(word) \u{2026} (\(count) \(count == 1 ? "node" : "nodes"))",
+            label: "\(word) \u{2026}",
             entryID: region.entryID,
             nodeIDs: positions.map { index.nodes[$0].id }.sorted()
         )
@@ -272,7 +277,7 @@ public struct FlowGraphCollapse: Sendable {
     /// The keywords a kind of region is written with, and the word for it when its entry starts with none of them.
     private static func words(for kind: FlowRegionKind) -> (written: [String], fallback: String) {
         switch kind {
-        case .loop: (["for", "while"], "loop")
+        case .loop: (["for", "while", "repeat", "do"], "loop")
         case .if: (["if"], "if")
         case .guard: (["guard"], "guard")
         case .switch: (["switch", "select", "match"], "switch")
@@ -286,7 +291,11 @@ public struct FlowGraphCollapse: Sendable {
     public static func construct(kind: FlowRegionKind, entryLabel: String?) -> String {
         let word = Self.keyword(kind: kind, entryLabel: entryLabel)
         return switch kind {
-        case .loop: word == "loop" ? "loop" : "\(word) loop"
+        case .loop: switch word {
+            case "loop": "loop"
+            case "repeat", "do": "\(word)-while loop"
+            default: "\(word) loop"
+            }
         case .if, .guard, .switch: "\(word) statement"
         case .try, .do: "\(word) block"
         case .other: "block"
@@ -325,6 +334,12 @@ struct CollapseNodeIndex {
         let new = function.newGraph.map { [$0.entryID, $0.exitID, $0.errorExitID].compactMap { newPosition[$0] } }
         let old = function.oldGraph.map { [$0.entryID, $0.exitID, $0.errorExitID].compactMap { oldPosition[$0] } }
         boundaries = Set((new ?? []) + (old ?? []))
+    }
+
+    /// The positions of a region's nodes, or nil when the delta lacks one of them.
+    func positions(of region: FlowRegion) -> [Int]? {
+        let found = region.nodeIDs.compactMap { position[$0] }
+        return found.count == region.nodeIDs.count ? found : nil
     }
 
     /// The positions an edge joins, through the side it is drawn from, or nil when the delta lacks an end.
