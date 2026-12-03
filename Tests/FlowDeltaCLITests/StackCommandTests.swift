@@ -228,19 +228,20 @@ final class StackCommandTests: XCTestCase {
         }
     }
 
-    /// A repository whose last commit changes `ping(_:)`, moves `pong(_:)` unchanged from Ping.swift to Pong.swift,
-    /// and changes `solo()`. Since ping and pong call each other, the plan's first slice holds both ping's behavioral
-    /// concern and pong's refactoring concern, in that order; its second slice holds solo.
+    /// A repository whose last commit changes `ping(_:)`'s body and parameter name, moves `pong(_:)` unchanged from
+    /// Ping.swift to Pong.swift, and changes `solo()`. Since ping and pong call each other, and each call needs the
+    /// other's change (a new header, a move), the plan's first slice holds both ping's behavioral concern and pong's
+    /// refactoring concern, in that order; its second slice holds solo.
     private func cycleFixture() throws -> GitFixture {
         let fixture = try temporaryGitFixture()
         let pong = "func pong(_ n: Int) -> Int {\n    if n <= 0 { return 1 }\n    return ping(n - 1)\n}\n"
-        let ping = { (comparison: String) in
-            "func ping(_ n: Int) -> Int {\n    if n \(comparison) 0 { return 0 }\n    return pong(n - 1)\n}\n"
+        let ping = { (comparison: String, name: String) in
+            "func ping(_ \(name): Int) -> Int {\n    if \(name) \(comparison) 0 { return 0 }\n    return pong(\(name) - 1)\n}\n"
         }
-        try fixture.write(ping("<=") + "\n" + pong, to: "Ping.swift")
+        try fixture.write(ping("<=", "n") + "\n" + pong, to: "Ping.swift")
         try fixture.write("func solo() -> Int {\n    return 1\n}\n", to: "Solo.swift")
         try fixture.commit("base")
-        try fixture.write(ping("<"), to: "Ping.swift")
+        try fixture.write(ping("<", "m"), to: "Ping.swift")
         try fixture.write(pong, to: "Pong.swift")
         try fixture.write("func solo() -> Int {\n    return 2\n}\n", to: "Solo.swift")
         try fixture.commit("target")

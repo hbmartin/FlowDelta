@@ -18,7 +18,9 @@ public enum FlowStackEdgeStrength: String, Codable, CaseIterable, Sendable {
 
 /// Why one changed entity should land before another.
 public enum FlowStackDependencyReason: String, Codable, CaseIterable, Sendable {
-    /// The dependent calls the prerequisite in the target.
+    /// The dependent calls the prerequisite in the target, and needs its change: the prerequisite is new, renamed or
+    /// moved, or changes its declaration header or parameter clause. When the call graph matched the call only by the
+    /// prerequisite's name, the prerequisite is new. A call to a callee whose body alone changed is not a dependency.
     case call
     /// The prerequisite stops calling the dependent, which the target removes.
     case removedCall
@@ -44,7 +46,7 @@ public struct FlowStackDependency: Codable, Hashable, Sendable {
         self.reason = reason
     }
 
-    /// Calls and member uses are required; references are preferred.
+    /// Calls, stopped calls and member uses are required; references are preferred.
     public var strength: FlowStackEdgeStrength {
         reason == .reference ? .preferred : .required
     }

@@ -72,6 +72,111 @@ final class StackPlannerTests: XCTestCase {
         )])
     }
 
+    func testCallToABodyOnlyChangeGroupsButOrdersNothing() {
+        let callee = Fixture.change(.modified, "callee", path: "B.swift", lines: 0 ... 2, header: ["func", "(", ")"])
+
+        for resolution in [nil, .direct, .receiver, .index] as [CallResolution?] {
+            let plan = FlowStackPlanner.plan(callReport(to: callee, resolution: resolution))
+
+            XCTAssertEqual(plan.slices.map(\.id), Fixture.ids("caller", "callee"), "\(String(describing: resolution))")
+            XCTAssertTrue(plan.edges.isEmpty, "\(String(describing: resolution))")
+        }
+    }
+
+    func testCallToAChangedDeclarationHeaderIsRequired() {
+        let callee = Fixture.change(
+            .modified,
+            "callee",
+            path: "B.swift",
+            lines: 0 ... 2,
+            header: ["func", "(", ")", "async"],
+            oldHeader: ["func", "(", ")"]
+        )
+
+        for resolution in [nil, .direct, .receiver, .index] as [CallResolution?] {
+            let plan = FlowStackPlanner.plan(callReport(to: callee, resolution: resolution))
+
+            XCTAssertEqual(plan.slices.map(\.id), Fixture.ids("callee", "caller"), "\(String(describing: resolution))")
+            XCTAssertEqual(plan.edges, [requiredCallEdge], "\(String(describing: resolution))")
+        }
+    }
+
+    func testCallToAChangedParameterClauseIsRequired() {
+        let callee = Fixture.change(
+            .modified,
+            "callee",
+            path: "B.swift",
+            lines: 0 ... 2,
+            header: ["func", "(", ")"],
+            parameters: "(count:)",
+            oldParameters: "(_:)"
+        )
+
+        let plan = FlowStackPlanner.plan(callReport(to: callee, resolution: .receiver))
+
+        XCTAssertEqual(plan.slices.map(\.id), Fixture.ids("callee", "caller"))
+        XCTAssertEqual(plan.edges, [requiredCallEdge])
+    }
+
+    func testCallToARenamedOrMovedCalleeIsRequired() {
+        let header = ["func", "(", ")"]
+        let renamed = Fixture.change(.renamed, "callee", path: "B.swift", lines: 0 ... 2, header: header)
+        let moved = Fixture.change(
+            .moved,
+            "callee",
+            path: "B.swift",
+            lines: 0 ... 2,
+            oldPath: "C.swift",
+            header: header
+        )
+
+        for callee in [renamed, moved] {
+            let plan = FlowStackPlanner.plan(callReport(to: callee, resolution: .direct))
+
+            XCTAssertEqual(plan.slices.map(\.id), Fixture.ids("callee", "caller"), "\(callee.kind)")
+            XCTAssertEqual(plan.edges, [requiredCallEdge], "\(callee.kind)")
+        }
+    }
+
+    func testCallResolvedByNameOrdersOnlyAnAddedCallee() {
+        let changed = Fixture.change(
+            .modified,
+            "callee",
+            path: "B.swift",
+            lines: 0 ... 2,
+            header: ["func", "(", "x", ":", "Int", ")"],
+            oldHeader: ["func", "(", ")"]
+        )
+        let renamed = Fixture.change(.renamed, "callee", path: "B.swift", lines: 0 ... 2)
+        let legacy = Fixture.change(.modified, "callee", path: "B.swift", lines: 0 ... 2)
+        let added = Fixture.change(.added, "callee", path: "B.swift", lines: 0 ... 2)
+
+        for callee in [changed, renamed, legacy] {
+            let plan = FlowStackPlanner.plan(callReport(to: callee, resolution: .name))
+
+            XCTAssertEqual(plan.slices.map(\.id), Fixture.ids("caller", "callee"), "\(callee.kind)")
+            XCTAssertTrue(plan.edges.isEmpty, "\(callee.kind)")
+        }
+        let plan = FlowStackPlanner.plan(callReport(to: added, resolution: .name))
+        XCTAssertEqual(plan.slices.map(\.id), Fixture.ids("callee", "caller"))
+        XCTAssertEqual(plan.edges, [requiredCallEdge])
+    }
+
+    func testCallWithoutResolutionToACalleeWithoutHeaderIsRequired() {
+        let legacy = Fixture.change(.modified, "callee", path: "B.swift", lines: 0 ... 2)
+        let headed = Fixture.entity("callee", path: "B.swift", lines: 0 ... 2, header: ["func", "(", ")"])
+        let headless = Fixture.entity("callee", path: "B.swift", lines: 0 ... 2)
+        let baseOnly = EntityChange(kind: .modified, old: headed, new: headless, confidence: nil)
+        let targetOnly = EntityChange(kind: .modified, old: headless, new: headed, confidence: nil)
+
+        for callee in [legacy, baseOnly, targetOnly] {
+            let plan = FlowStackPlanner.plan(callReport(to: callee, resolution: nil))
+
+            XCTAssertEqual(plan.slices.map(\.id), Fixture.ids("callee", "caller"))
+            XCTAssertEqual(plan.edges, [requiredCallEdge])
+        }
+    }
+
     func testCallerThatStopsCallingARemovedFunctionLandsFirst() {
         let removed = Fixture.change(.removed, "removed", path: "A.swift", lines: 0 ... 2)
         let former = Fixture.change(.modified, "former", path: "B.swift", lines: 0 ... 2)
@@ -290,5 +395,30 @@ final class StackPlannerTests: XCTestCase {
         let plan = FlowStackPlanner.plan(forward)
         XCTAssertEqual(plan.slices.count, 3)
         XCTAssertEqual(plan.slices.map(\.concernIDs), [[id("c2")], [id("c1"), id("c3")], [id("c0")]])
+    }
+
+    /// A report in which a body change in `A.swift` keeps calling `callee`, each in a behavioral concern of its
+    /// own name. Without an edge the caller's slice lands first, by path.
+    private func callReport(to callee: EntityChange, resolution: CallResolution?) -> RevisionFlowDeltaReport {
+        let caller = Fixture.change(.modified, "caller", path: "A.swift", lines: 0 ... 2, header: ["func", "(", ")"])
+        return Fixture.report(
+            [Fixture.File("A.swift", [caller]), Fixture.File("B.swift", [callee])],
+            concerns: [
+                Fixture.concern("caller", .behavioral, [caller]),
+                Fixture.concern("callee", .behavioral, [callee])
+            ],
+            calls: [Fixture.Call(caller: caller, callee: callee, state: .retained, resolution: resolution)]
+        )
+    }
+
+    /// The edge that lands the `callee` slice of `callReport` before the `caller` slice.
+    private var requiredCallEdge: FlowStackEdge {
+        FlowStackEdge(
+            earlier: id("callee"),
+            later: id("caller"),
+            strength: .required,
+            dependencies: [FlowStackDependency(prerequisite: id("callee"), dependent: id("caller"), reason: .call)],
+            isHonored: true
+        )
     }
 }

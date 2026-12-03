@@ -11,7 +11,15 @@ enum StackFixture {
         )
     }
 
-    static func entity(_ name: String, path: String, lines: ClosedRange<Int>) -> SourceEntity {
+    /// A function entity with the parameter clause `parameters` and the declaration header `header`, which is nil
+    /// as in reports made before 0.3.2.
+    static func entity(
+        _ name: String,
+        path: String,
+        lines: ClosedRange<Int>,
+        parameters: String = "()",
+        header: [String]? = nil
+    ) -> SourceEntity {
         let range = SourceRange(
             start: location(line: lines.lowerBound),
             end: location(line: lines.upperBound, column: 1)
@@ -20,25 +28,39 @@ enum StackFixture {
             id: StableID(rawValue: name),
             kind: .function,
             name: name,
-            qualifiedName: "\(name)()",
+            qualifiedName: "\(name)\(parameters)",
             path: path,
             range: range,
-            body: SyntaxNode(id: StableID(rawValue: "body.\(name)"), kind: "block", range: range, text: name)
+            body: SyntaxNode(id: StableID(rawValue: "body.\(name)"), kind: "block", range: range, text: name),
+            declarationHeader: header
         )
     }
 
     /// A change of `kind` whose target side spans `lines` (or the base side, for a removal), and whose base side
     /// spans `oldLines`, or `lines` when that is nil.
+    ///
+    /// The target side declares `header` and `parameters`. The base side declares `oldHeader` and `oldParameters`,
+    /// or the target side's when they are nil.
     static func change(
         _ kind: EntityChangeKind,
         _ name: String,
         path: String,
         lines: ClosedRange<Int>,
         oldLines: ClosedRange<Int>? = nil,
-        oldPath: String? = nil
+        oldPath: String? = nil,
+        header: [String]? = nil,
+        oldHeader: [String]? = nil,
+        parameters: String = "()",
+        oldParameters: String? = nil
     ) -> EntityChange {
-        let old = entity(name, path: oldPath ?? path, lines: oldLines ?? lines)
-        let new = entity(name, path: path, lines: lines)
+        let old = entity(
+            name,
+            path: oldPath ?? path,
+            lines: oldLines ?? lines,
+            parameters: oldParameters ?? parameters,
+            header: oldHeader ?? header
+        )
+        let new = entity(name, path: path, lines: lines, parameters: parameters, header: header)
         switch kind {
         case .added: return EntityChange(kind: kind, old: nil, new: new, confidence: nil)
         case .removed: return EntityChange(kind: kind, old: old, new: nil, confidence: nil)
@@ -71,6 +93,8 @@ enum StackFixture {
         let caller: EntityChange
         let callee: EntityChange
         var state: DeltaState = .added
+        /// Nil, as in reports made before 0.4.
+        var resolution: CallResolution?
     }
 
     static func report(
@@ -104,7 +128,8 @@ enum StackFixture {
                 CallGraphEdge(
                     caller: CallGraphNode.stableID(for: $0.caller),
                     callee: CallGraphNode.stableID(for: $0.callee),
-                    state: $0.state
+                    state: $0.state,
+                    resolution: $0.resolution
                 )
             }
         )
