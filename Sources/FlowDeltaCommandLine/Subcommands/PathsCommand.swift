@@ -48,7 +48,7 @@ struct PathsCommand: ContextualCommand {
         let writer = try output.writer(context: context)
         let report = try source.load(context: context, writesToFile: output.output != nil)
         let only = try report.lookUp(context: context) {
-            try function.map { try FeatureLookup.functionID(named: $0, in: report, noise: noise.noise) }
+            try function.map { try FeatureLookup.functionID(named: $0, in: report) }
         }
         let delta = Self.paths(of: report, noise: noise.noise, only: only, limit: limit)
         let text = switch output.resolvedFormat {
@@ -64,7 +64,8 @@ struct PathsCommand: ContextualCommand {
     }
 
     /// The path delta of `report` as `noise` shows it, for every function delta or only the one with the ID `only`,
-    /// with at most `limit` changes per function.
+    /// with at most `limit` changes per function. `only` is picked from `report` as analyzed, and only that function
+    /// is then filtered for noise.
     static func paths(
         of report: RevisionFlowDeltaReport,
         noise: FlowNoisePolicy,
@@ -75,28 +76,25 @@ struct PathsCommand: ContextualCommand {
         if let limit {
             options.maximumPathChanges = limit
         }
-        let shown = FlowNoiseFilter.apply(noise, to: report)
         guard let only else {
-            return FlowPathDeltaReport(report: shown, options: options)
+            return FlowPathDeltaReport(report: FlowNoiseFilter.apply(noise, to: report), options: options)
         }
         return FlowPathDeltaReport(
-            base: shown.base,
-            target: shown.target,
-            functions: shown.functionDeltas.filter { $0.id == only }
-                .map { FlowPathDelta(function: $0, options: options) }
+            base: report.base,
+            target: report.target,
+            functions: report.functionDeltas.filter { $0.id == only }.map { selected in
+                FlowPathDelta(function: FlowNoiseFilter.apply(noise, to: selected).function, options: options)
+            }
         )
     }
 }
 
 /// Finds what a feature subcommand's arguments name in a report, as `explain` does.
 enum FeatureLookup {
-    /// The ID of the function delta `name` names, matched as `explain --function` matches it.
-    static func functionID(
-        named name: String,
-        in report: RevisionFlowDeltaReport,
-        noise: FlowNoisePolicy
-    ) throws -> StableID {
-        try explain(.function(name: name), in: report, options: FlowExplainOptions(noise: noise)).function.id
+    /// The ID of the function delta `name` names in `report` as analyzed, matched as `explain --function` matches
+    /// it. A noise policy never hides a function delta, so the match does not depend on one.
+    static func functionID(named name: String, in report: RevisionFlowDeltaReport) throws -> StableID {
+        try explain(.function(name: name), in: report, options: FlowExplainOptions()).function.id
     }
 
     /// Explains `query`, turning a query that matches nothing or several things into a ``FeatureLookupError`` that
