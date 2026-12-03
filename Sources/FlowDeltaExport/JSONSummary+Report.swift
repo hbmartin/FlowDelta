@@ -126,11 +126,15 @@ private extension FlowDeltaJSONSummary.Node {
 }
 
 private extension FlowDeltaJSONSummary.Edge {
+    /// The edge delta, with the base edge's own ends and label when the summary keeps them.
     var edgeDelta: FlowEdgeDelta {
         let edge = FlowEdge(id: id, source: source, target: target, kind: kind, label: label)
+        let base = oldSource.flatMap { source in
+            oldTarget.map { FlowEdge(id: id, source: source, target: $0, kind: kind, label: oldLabel) }
+        }
         return FlowEdgeDelta(
             id: id,
-            old: state == .added ? nil : edge,
+            old: state == .added ? nil : base ?? edge,
             new: state == .removed ? nil : edge,
             state: state
         )
@@ -138,11 +142,15 @@ private extension FlowDeltaJSONSummary.Edge {
 }
 
 private extension FlowDeltaJSONSummary.DataEdge {
+    /// The edge delta, with the base edge's own ends and symbol when the summary keeps them.
     var edgeDelta: DataFlowEdgeDelta {
         let edge = DataFlowEdge(id: id, symbol: symbol, definition: definition, use: use)
+        let base = oldDefinition.flatMap { definition in
+            oldUse.map { DataFlowEdge(id: id, symbol: oldSymbol ?? symbol, definition: definition, use: $0) }
+        }
         return DataFlowEdgeDelta(
             id: id,
-            old: state == .added ? nil : edge,
+            old: state == .added ? nil : base ?? edge,
             new: state == .removed ? nil : edge,
             state: state
         )
