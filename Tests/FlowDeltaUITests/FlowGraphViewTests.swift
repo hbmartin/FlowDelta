@@ -48,6 +48,38 @@ final class FlowGraphViewTests: XCTestCase {
         XCTAssertTrue(view.hasActiveNodeAnimations())
     }
 
+    func testADisplayWithoutAnimationCancelsTheTransitionsInFlight() throws {
+        let wide = makeGraph(nodeCount: 4)
+        let narrow = makeGraph(nodeCount: 3)
+        let engine = DominatorAnchoredLayout()
+        let view = FlowGraphView(frame: CGRect(origin: .zero, size: engine.layout(graph: wide).contentSize))
+        var cleanup: [@MainActor () -> Void] = []
+        view.scheduleAnimationCleanup = { _, complete in cleanup.append(complete) }
+        view.display(graph: wide, layout: engine.layout(graph: wide))
+        view.display(graph: narrow, layout: engine.layout(graph: narrow), animated: true)
+        view.display(graph: wide, layout: engine.layout(graph: wide), animated: true)
+        view.display(graph: narrow, layout: engine.layout(graph: narrow), animated: true)
+        XCTAssertTrue(view.hasActiveNodeAnimations())
+        XCTAssertEqual(try edgeContainerCount(in: view), 4, "Each transition fades the edges it replaced")
+
+        view.display(graph: wide, layout: engine.layout(graph: wide))
+
+        XCTAssertFalse(view.hasActiveNodeAnimations(), "Nodes stand at once where the new layout puts them")
+        XCTAssertEqual(try edgeContainerCount(in: view), 1, "Only the new edges are drawn")
+        XCTAssertEqual(view.renderedStableIDs, wide.nodes.map(\.id.rawValue).sorted())
+        for complete in cleanup {
+            complete()
+        }
+        XCTAssertEqual(view.renderedStableIDs, wide.nodes.map(\.id.rawValue).sorted(), "Late cleanups change nothing")
+        XCTAssertEqual(try edgeContainerCount(in: view), 1)
+    }
+
+    /// The layers of the canvas that hold edges: every sublayer but the nodes'.
+    private func edgeContainerCount(in view: FlowGraphView) throws -> Int {
+        let nodeLayers = view.subviews.compactMap(\.layer)
+        return try XCTUnwrap(view.layer?.sublayers).count { layer in !nodeLayers.contains { $0 === layer } }
+    }
+
     func testAnimatedTransitionRejectsOutgoingNodesAndKeepsReturningNodes() {
         let wide = makeGraph(nodeCount: 4)
         let narrow = makeGraph(nodeCount: 3)
