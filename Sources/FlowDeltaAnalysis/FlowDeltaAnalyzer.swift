@@ -24,7 +24,7 @@ public struct FlowDeltaAnalyzer: Sendable {
     /// warns about the repeats.
     ///
     /// The analysis runs on the calling thread. A file nested up to `AnalysisLimits.maximumSyntaxDepth` needs about
-    /// 3 MB of stack in an unoptimized build and 600 KB in an optimized one: a main thread's 8 MB suffice, the
+    /// 3.5 MB of stack in an unoptimized build and 650 KB in an optimized one: a main thread's 8 MB suffice, the
     /// 512 KB of a Dispatch or Swift concurrency thread do not. `analyzeConcurrently` runs on threads deep enough.
     public func analyze(
         _ comparison: RevisionComparison,
