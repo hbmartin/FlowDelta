@@ -57,7 +57,15 @@ The minimality suite pins the other two acceptance cases. A statement after an `
 | `--jobs 1` against the default concurrency (7) | Full and summary JSON byte-identical for both ranges. |
 | `flowdelta-bench determinism --runs 3 --sample 10 --data-dir Fixtures/synthetic` (90) | 15 samples, identical JSON in 3 processes. |
 
-On `0.3.6`, `3af3d1d~1..3af3d1d` gave a different SHA on every run (`notes/017`). Cross-platform identity, macOS against Linux, is checked only by the CI `determinism` job.
+**Rerun at `5b1cb92`** (after G1, whose member links change both acceptance outputs), load average 25–39:
+
+| Run | Result |
+| --- | --- |
+| `scripts/check_determinism.sh --runs 4 3af3d1d~1 3af3d1d c7a44c1~1 c7a44c1` | Identical across 4 processes in 37 s: `9819e6e2…06a6` (3af3d1d), `d83cf834…606a` (c7a44c1). |
+| `scripts/determinism_digests.sh` | Full `d83cf834…606a` and summary `7233dbfd…e041` (c7a44c1); full `9819e6e2…06a6` and summary `974f21db…cf8b` (3af3d1d). `determinism-digests.txt` now holds these. |
+| `--jobs 1` | Full JSON identical to the concurrent run for both ranges. |
+
+On `0.3.6`, `3af3d1d~1..3af3d1d` gave a different SHA on every run (`notes/017`). The CI `determinism` job checks that macOS and Linux agree; see [CI](#ci).
 
 ## Performance
 
@@ -95,7 +103,9 @@ Run with `smoke.py` over the release binary at `6318736`, at load average 23–4
 
 After G1, I updated two cases to the plan G1 produces, and reran the matrix at `67ac828` (load average 58–72): **123 of 123 again.** That run's table is `notes/artifacts/m4-validation/cli-smoke-results.md`.
 
-`smoke.py` now refuses an output directory that is not empty, and exits 1 unless every run passes. The bots that reviewed PR #27 asked for both.
+`smoke.py` now refuses an output directory that is not empty, and exits 1 unless every run passes. The bots that reviewed PR #27 asked for both. Since `4d5d99e`, `git grep` exiting 1 on a branch without the property is a non-match; before, it aborted the run.
+
+**Rerun at `5b1cb92`**, after G1's precision rounds, L2, M14's still fixes and the review fixes, at load average 23–34. **123 of 123 pass, in 48 s.** That run's table is now `notes/artifacts/m4-validation/cli-smoke-results.md`. The SARIF counts are unchanged from `67ac828`: 1 result for `c7a44c1` (`FD1001`), 52 for `3af3d1d` and 23 for `10b891a`.
 
 Real history covers four kinds of change:
 - `c7a44c1` and `3af3d1d` (Swift);
@@ -160,7 +170,7 @@ Scratch repositories are made by `scratch.sh`:
   - `conflicts` writes text, JSON and Markdown, and handles `--max-findings`, `--base` and real history. `--exit-code` exits 2 when there are findings.
 - **Stack script, run only in the temporary clone.** Running the script again refuses, because the branches exist.
   - **At `6318736`.** The `git` script for `c7a44c1` created `smoke/1-…` and `smoke/2-syntaxnode`, and the top branch matches `c7a44c1` exactly. See defect 1 for the bottom branch.
-  - **At `67ac828`.** `c7a44c1` plans as one slice, so the script creates one branch, identical to `c7a44c1`. The case now checks that no branch uses `flowCaseSourceHeader` before a branch defines it. `--merge 1,2` moved to `3af3d1d`, because `c7a44c1` has no second slice.
+  - **At `67ac828` and `5b1cb92`.** `c7a44c1` plans as one slice, so the script creates one branch, identical to `c7a44c1`. The case now checks that no branch uses `flowCaseSourceHeader` before a branch defines it. `--merge 1,2` moved to `3af3d1d`, because `c7a44c1` has no second slice.
 
 ## Coverage dogfood
 
@@ -198,22 +208,23 @@ The tests ran at load average 6 → 4. The export step that followed overlapped 
 | --- | --- | --- |
 | `changeguard` | committed synthetic fixtures | `noiseSafety.hiddenChangingRate` 0.0000 (limit 0.02), `analysis.errorRate` 0 |
 | `core` | committed synthetic fixtures | control and data precision, recall and F1 1.0000; `data.resolutionRate` 1.0000 |
-| `flowdelta-tangles` | this repository's history (12 synthetic tangles) | At `6318736`: `concerns.meanARI` 0.4377, `concerns.tangledShare` 0.9167, `analysis.errorRate` 0, mean 203 ms and p95 372 ms per comparison. After G1: `concerns.meanARI` 0.5239 (G1's run). |
+| `flowdelta-tangles` | this repository's history (12 synthetic tangles) | At `6318736`: `concerns.meanARI` 0.4377, `concerns.tangledShare` 0.9167, `analysis.errorRate` 0, mean 203 ms and p95 372 ms per comparison. After G1 (G1's run, at `5b1cb92`): `concerns.meanARI` 0.5219, `concerns.tangledShare` 0.9167. |
 | `pyref` | not fetched | skipped |
 | `atomiccommitbench`, `refdiff-js`, `gumtree-pairs` | stubs | skipped with their recorded reasons |
 
-The synthetic numbers check the adapters, not FlowDelta's accuracy. The real ChangeGuard, CoRe and PyRef runs need `fetch --allow-network` and run only in the weekly `benchmarks.yml` workflow. No `baseline.json` exists yet, so `compare` has nothing to gate against. A mean ARI of 0.44 on the tangles was the starting point for concern grouping. Defect 2 showed one way it split a single intent. G1's member links raised it to 0.52, though one tangle's score dropped because of an earlier link across commits.
+The synthetic numbers check the adapters, not FlowDelta's accuracy. The real ChangeGuard, CoRe and PyRef runs need `fetch --allow-network` and run only in the weekly `benchmarks.yml` workflow. No `baseline.json` exists yet, so `compare` has nothing to gate against. A mean ARI of 0.44 on the tangles was the starting point for concern grouping. Defect 2 showed one way it split a single intent. G1's member links raised it to 0.52, and tangledShare stayed at 0.9167. G1's first round had dropped tangledShare to 0.8333 through false links, and its precision rounds removed them (`notes/018`).
 
 ## Defects found during validation
 
-D6 does not edit `Sources/` or `Tests/`, so it reported both defects rather than fixing them. **Unit G1 fixed both (`7675a81`, `a7bbee8`; merged `67ac828`).** `notes/018` describes the fix.
+D6 does not edit `Sources/` or `Tests/`, so it reported both defects rather than fixing them. **Unit G1 fixed both.** Its first round is `7675a81` and `a7bbee8` (merged `67ac828`), and its two precision rounds are `6e1aa6f`, `fca3900` and `ef3f4e0` (merged `903adb6` and `5b1cb92`). `notes/018` gives the rules in full.
 
-Both defects had one cause: nothing linked a change that starts using a member to the change that adds that member. G1's `MemberReferences` now finds those links, under these precision rules:
-- the receiver names the definer's type, or the definer is unique and the name is not a common one;
-- the use is new in this revision;
-- links stay within one language.
+Both defects had one cause: nothing linked a change that starts using a member to the change that adds it. G1's `MemberReferences` now links a change that starts or stops reading `.name` to the change that adds, changes or removes that member. It links only in two cases:
+- through a typed receiver, which links only to its own type;
+- through any other variable, only when the member is new or gone by name everywhere in the analyzed files and its name is not a common one.
 
-Concern grouping joins linked behavioral changes, and the stack planner adds a required `member` edge so the definition lands first.
+Links stay within one language.
+
+Concern grouping joins linked behavioral changes. The stack planner turns every link except a body-only one into a required `member` edge: the definition lands first, or the reader that stops using a removed member does.
 
 1. **A stack plan can land a use before its definition.**
    - **Repro:**
@@ -226,16 +237,24 @@ Concern grouping joins linked behavioral changes, and the stack planner adds a r
    - **Outcome: fixed in G1 (`7675a81`).**
      - A member use is a required `member` dependency, so a definition's slice lands before the slice that uses it. `StackPlannerTests`, `StackPlanMemberEdgeTests` and `MemberReferenceTests` pin it.
      - In `c7a44c1` the two changes now share one concern, so the plan is one slice holding both. G1 checked that every branch passes `swift build` in a clone.
-     - The smoke matrix at `67ac828` confirms that no branch uses `flowCaseSourceHeader` before defining it.
+     - The smoke matrix at `67ac828` and at `5b1cb92` confirms that no branch uses `flowCaseSourceHeader` before defining it.
 2. **A one-intent commit reads as tangled.** In `c7a44c1`, the same split makes `--group-by-concern` report "Tangled revision: 2 separate behavioral concerns". SARIF emits an `FD1003` note, and `--fail-on tangled` trips.
    - **Repro:** `flowdelta --group-by-concern c7a44c1~1 c7a44c1`, or `flowdelta --fail-on tangled c7a44c1~1 c7a44c1`, which exits 2.
    - **Cause.** Concern grouping joins on calls and bare-identifier references only, by design since 0.3. Grouping is a documented heuristic risk (`notes/014`), but in 0.4 it now also drives SARIF, the gate and stack plans.
-   - **Outcome: fixed in G1 (`a7bbee8`).** Grouping's new step 3 joins behavioral changes that a member use links. I confirmed each of these on the release build at `67ac828`:
+   - **Outcome: fixed in G1 (`a7bbee8`).** Grouping's new step 3 joins behavioral changes that a member use links. I confirmed each of these on the release build at `67ac828`, and again at `5b1cb92`:
      - `c7a44c1` is one behavioral concern;
      - `--fail-on tangled` exits 0;
      - SARIF has only `FD1001`.
 
-     `3af3d1d` went from 11 concerns to 9 (9 confirmed). The UI fixture still groups as 4 concerns, which is correct.
+     `3af3d1d` went from 11 concerns to 9. At `5b1cb92` I also reproduced every count in G1's final re-verify:
+     - `c7a44c1`, `d545f84`, `30d3132` and `8f81427` have 1 concern each;
+     - `148986d` has 3;
+     - `c01fd26` has 3, 2 of them behavioral;
+     - `7675a81` has 4;
+     - `99b2584` has 3;
+     - `3af3d1d` has 9.
+
+     The UI fixture still groups as 4 concerns, which is correct. A known gap remains: `99b2584`'s stripped stack plan has a `.call` name collision, which comes from the call graph, not from member links.
 
 ## Observations
 
@@ -270,6 +289,21 @@ Every other README claim matched `--help` and behavior:
 - output file modes;
 - the Tab order at `6318736`.
 
+## CI
+
+- **Before M4 finished.** Waves 1–4 passed CI at `836b0e3`, the merge of PRs #23 and #24.
+- **PR #27, at `bef6581`.** PR #27 carried wave 5, M14 and this record's first two rounds. Both of its workflows passed in full:
+  - **`Verify`** ([run 47136254633](https://github.com/hbmartin/FlowDelta/actions/runs/47136254633)):
+    - `test` on macOS;
+    - `linux` on `ubuntu-24.04` (x86_64) and `ubuntu-24.04-arm`;
+    - `determinism` on macOS and both Linux runners, and `determinism (across platforms)`, which compares their digests;
+    - `performance`, report only.
+  - **`Action test`** ([run 47136254921](https://github.com/hbmartin/FlowDelta/actions/runs/47136254921)): the Action, built from source, on a pull request.
+- **At `ef4ff66`.** The integrator reports the same jobs all green; I found no run for that commit with `gh`.
+- **Merges.** PR #27 merged at `bef6581` (`main` `336028f`). PR #28 continues from there.
+- **PR #28, at `a3f3bb2`.** This head has the A7 review fixes, but not B8's, G1's precision rounds, L2 or M14's still fixes. When I checked on 2026-12-03 at 10:14 PST, `gh` reported PR #28 as merged into `main` (`12b2b25`). In its `Verify` run ([run 47165225554](https://github.com/hbmartin/FlowDelta/actions/runs/47165225554)), every job had passed except the macOS `test`, which was still running.
+- **Still to run.** No CI has run on `5b1cb92`. The `release.yml` dry run is still open.
+
 ## Open before tagging
 
 > **TODO (integrator): final integration gate.** After M14 merges, re-run the full gate on the final candidate:
@@ -285,13 +319,7 @@ Every other README claim matched `--help` and behavior:
 >
 > Record the commit and the counts here.
 
-> **TODO (CI): Linux, determinism, Action and release.** None of these has run on the final candidate yet:
-> - `verify.yml`'s Linux jobs (x86_64 and arm64);
-> - the cross-OS `determinism` job (the macOS digests are in `determinism-digests.txt`);
-> - `action-test.yml`, which runs the Action built from source on a pull request;
-> - a `release.yml` dry run (`workflow_dispatch`), which builds the static musl binaries, smoke-tests them in Alpine and enforces the performance budgets on `macos-15`.
->
-> Record the run URLs and results. Waves 1–4 passed CI at `836b0e3`.
+> **TODO (integrator): `release.yml` dry run.** Run it by hand (`workflow_dispatch`) on the final candidate, and record the run URL and result. It builds the static musl binaries, smoke-tests them in Alpine and enforces the performance budgets on `macos-15`. CI has passed for everything else (see [CI](#ci)).
 
 > **TODO (M14 / integrator): diagnostic still.** Re-record the reference snapshot deliberately after M14. Save a current still as `notes/artifacts/m4-reference-review.png`, and inspect it at full resolution for:
 > - no clipping;
@@ -307,9 +335,10 @@ Every other README claim matched `--help` and behavior:
 
 ## Accepted risks and deferrals
 
-- **Heuristics.** Concern grouping and stack ordering are heuristic. G1 fixed defects 1 and 2, but member links rely on receivers and names, not types:
-  - A new `.name` read on an unrelated receiver still links when only one changed entity defines that name and the name is not on the common list.
-  - A use whose receiver names no type misses when several changes define the name. Path delta paths come from syntax and may be infeasible. Conflict findings are prompts, not verdicts.
+- **Heuristics.** Concern grouping and stack ordering are heuristic. G1 fixed defects 1 and 2, but member links rely on receivers and names, not on type checking:
+  - A read through a variable that names no type misses an existing member whose signature changed. The fallback for such variables needs a member that is new or gone everywhere.
+  - A variable named after a type it does not hold, such as `cart` for something other than a `Cart`, can link to that type.
+  - `99b2584`'s stripped stack plan still has a `.call` name collision from the call graph. Path delta paths come from syntax and may be infeasible. Conflict findings are prompts, not verdicts.
 - **Lexical facts.** Def-use is per statement and intraprocedural. Swift, TypeScript and JavaScript facts are syntax leaves, not full binding rules.
 - **VoiceOver not run.** Nobody ran real VoiceOver over the 0.4 review. The accessibility tests drive the AppKit accessibility API directly. They check reading order, region groups, node actions, rotor searches and that focusing a result selects it.
   - **Unverified.** Whether VoiceOver sets `AXFocused` on the node a rotor moves to. Since `d545f84`, rotor searches select nothing, and a node is selected only when it is focused (`setAccessibilityFocused`).

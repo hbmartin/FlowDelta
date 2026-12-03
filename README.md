@@ -85,7 +85,16 @@ jobs:
 | `working-directory` | `.` | The checked-out repository to analyze. |
 | `github-token` | `github.token` | The token that downloads the release and posts the comment and SARIF. |
 
-Its outputs are `exit-code`, `output-directory`, `table-file`, `comment-file`, `json-file` and `sarif-file`. Each use of the action writes to a new directory under `RUNNER_TEMP`, so two uses in one job keep their own outputs. `exit-code` is set on every path, also when the action fails, and the action ends with it: flowdelta's status (0, 1 for an error, 2 when a `fail-on` condition holds, 64 for a usage error); 64 for an invalid input, which the action refuses before it installs anything; 1 when flowdelta cannot be installed or the checkout cannot be analyzed, such as a shallow one (check out with `fetch-depth: 0`); and 1 when writing the step summary, commenting or uploading SARIF fails after flowdelta exited 0. A comment refused with HTTP 403, as on pull requests from forks, is only a warning.
+Its outputs are `exit-code`, `output-directory`, `table-file`, `comment-file`, `json-file` and `sarif-file`. Each use of the action writes to a new directory under `RUNNER_TEMP`, so two uses in one job keep their own outputs. The action's first step, `action/validate.sh`, checks every input and the event before anything is installed. Its last step runs on every path, also when an earlier step failed. It sets `exit-code`, and the action ends with that status:
+
+| `exit-code` | When |
+|---|---|
+| 64 | An input is invalid; the action refused it before installing anything. |
+| 1 | flowdelta could not be installed. |
+| the analyze step's status | The analyze step failed: 64 for an input it refused, 1 for a checkout it cannot analyze, such as a shallow one (check out with `fetch-depth: 0`). |
+| flowdelta's status | Otherwise: 0, 1 for an error, 2 when a `fail-on` condition holds, or 64 for a usage error. A 0 becomes 1 when writing the step summary, commenting or uploading SARIF then fails. |
+
+A comment refused with HTTP 403, as on pull requests from forks, is only a warning.
 
 Inputs reach the action's scripts only through environment variables, revisions that start with `-` are refused, and every input (versions, switches, revisions, formats, conditions, author and key) is checked before anything is installed or run. `pull_request_target` is not supported: it runs with a write token, and analyzing a pull request means checking out its untrusted code. Use `pull_request`, where pull requests from forks get a read-only token and the comment step only warns.
 
@@ -132,7 +141,7 @@ New report files written with `--output` or `--emit` are private to their owner.
 Three options shape a review; without them the table, Mermaid, and Markdown output is unchanged:
 
 - `--noise hide-formatting|hide-cosmetic` shows formatting-only (and, for `hide-cosmetic`, optional-syntax) node changes as retained and says how many it hid. Equivalent rewrites such as `a += b` for `a = a + b` are never hidden.
-- `--group-by-concern` orders the triage by concern group (behavioral groups joined by calls, name references, new uses of a changed member, and shared types; then renames, moves, and rewrites; then cosmetic changes) and notes a tangled revision that mixes behavioral concerns.
+- `--group-by-concern` orders the triage by concern group (behavioral groups joined by calls, name references, member uses that start or stop, and shared types; then renames, moves, and rewrites; then cosmetic changes) and notes a tangled revision that mixes behavioral concerns.
 - `--walkthrough` appends ordered review steps with narration to table, Markdown, and JSON output. JSON then becomes `{"report": …, "walkthrough": […]}`.
 
 Libraries get the same choices through `FlowDeltaExportOptions`, and the pure `FlowNoiseFilter`, `FlowWalkthrough`, and `RevisionFlowDeltaReport.concerns` APIs.
@@ -148,11 +157,11 @@ By default, the table written to standard output or `-o` is colored and fitted t
 
 `--json-detail full|summary` (default `full`) applies to every JSON output. Full JSON holds every node, edge, graph, syntax tree and source, and runs to hundreds of megabytes: about 422 MB for `3af3d1d~1..3af3d1d` (14 files) and 1.09 GB for `c5bb248..ba43e54` (46 files). About three quarters of its bytes are pretty-print indentation, and most of the content is the entities' syntax trees. A summary keeps what a review or a gate reads and drops the rest: about 1.7 MB and 6.6 MB for those ranges, 250 and 165 times smaller. Use `--json-detail summary` in CI unless a later step needs the graphs.
 
-A summary declares `"schemaVersion": 1` and `"detail": "summary"`, and records the `--noise` policy it was written under as `noisePolicy`. It keeps each file's entity changes and, per changed function, its counts, classifications, noise level, and the id, kind, label, state, base and target ranges, noise and causality of every node that is not retained, and the control and data edges that are not retained, with the base ends and label or symbol of a modified one as well as its target ends. Under `endpoints` it lists a stub (id, kind, label and ranges) of each retained node those edges leave or enter, so no kept edge dangles. It also keeps concerns, diagnostics, the walkthrough and appendices. It leaves out retained nodes and edges, the base and target graphs, syntax trees and sources.
+A summary declares `"schemaVersion": 1` and `"detail": "summary"`, and records the `--noise` policy it was written under as `noisePolicy`. It keeps each file's entity changes and, per changed function, its counts, classifications, noise level, and the id, kind, label, state, base and target ranges, noise and causality of every node that is not retained, and the control and data edges that are not retained. A modified control edge also keeps its base side as `oldSource`, `oldTarget` and `oldLabel`, and a modified data edge as `oldSymbol`, `oldDefinition` and `oldUse`. These fields and `noisePolicy` are optional, so the schema is still version 1. Under `endpoints` it lists a stub (id, kind, label and ranges) of each retained node those edges leave or enter, so no kept edge dangles. It also keeps concerns, diagnostics, the walkthrough and appendices. It leaves out retained nodes and edges, the base and target graphs, syntax trees and sources.
 
 Report and explanation JSON keep source positions as the model stores them, 0-based. A report's source locations give `line` and `utf16Column` beside `utf8Offset` and `utf16Offset`, and an explanation's `oldLine` and `newLine` are 0-based too. Everything written for people or other tools uses 1-based lines: the feature commands' text and Markdown, SARIF, `ranges`, `codeql-ranges` and `explain --at`.
 
-`analyze --report` reads a summary back for table output with `--noise show-all`, without `--walkthrough`, `--paths` or `--coverage`, and checks `--fail-on`, with the same results as the full report. It reads back only a summary written with `--noise show-all`: one written under a policy that hides noise shows that noise as unchanged, so it is refused, as is a summary that does not record its policy. Anything else, and the `paths`, `explain`, `interdiff` and `stack` commands, needs a report saved with `--json-detail full`, and says so. Libraries write a summary with `FlowDeltaReportExporter.jsonSummary(_:options:appendices:)`, decode it as `FlowDeltaJSONSummary`, and rebuild a reduced report with its `report` property. Decoding a summary as `FlowDeltaJSONDocument` throws `FlowDeltaJSONDetailError.summary`.
+`analyze --report` reads a summary back for table output with `--noise show-all`, without `--walkthrough`, `--paths` or `--coverage`, and checks `--fail-on`, with the same results as the full report. It reads back only a summary written with `--noise show-all`: one written under a policy that hides noise shows that noise as unchanged, so it is refused, as is a summary that does not record its policy (`ReportLoaderError.filteredSummary`). Write it again with `--noise show-all`. Anything else, and the `paths`, `explain`, `interdiff` and `stack` commands, needs a report saved with `--json-detail full`, and says so. Libraries write a summary with `FlowDeltaReportExporter.jsonSummary(_:options:appendices:)`, decode it as `FlowDeltaJSONSummary`, and rebuild a reduced report with its `report` property. Decoding a summary as `FlowDeltaJSONDocument` throws `FlowDeltaJSONDetailError.summary`.
 
 ### Gates and exit codes
 
@@ -198,7 +207,7 @@ Report and explanation JSON keep source positions as the model stores them, 0-ba
 - `explain` says why a node, a function or a source line is in the delta: its triggers, causality and, with `--coverage`, whether tests run it.
 - `interdiff` compares two iterations of a change, such as before and after a force-push, with range-diff markers. Saved reports (`--from-report`, `--to-report`) are compared without Git, so a function a rebase renamed or moved is followed only in the range form.
 - `stack` plans a change as a stack of smaller branches, one per concern. Slices are numbered bottom first, and `--merge` and `--move` name them by the numbers of the plan before any edits, or by the concern IDs its JSON lists (`--move NAME:CONCERN-ID`). A slice lands after the slices it depends on:
-  - **Required edges.** A callee lands before its new caller (`call`). A caller that stops calling a removed function lands before the removal (`removedCall`). The change that adds or changes a member lands before the change whose new body starts using it (`member`); a member here is a property, method, enum case or field.
+  - **Required edges.** A callee lands before its new caller (`call`). A caller that stops calling a removed function lands before the removal (`removedCall`). Two changes that share a member, which one adds, changes or removes and the other uses, are ordered by `member`: the definition first, or the reader that stops using a removed member first. A body-only change orders nothing (see [Trust and limits](#trust-and-limits)).
   - **Preferred edges.** A name a slice's new body references lands first when the order allows (`reference`).
 
   `--script` prints a POSIX `sh` script and never runs it; the script needs a file-aligned plan and committed revisions, refuses to run over uncommitted changes, and never pushes.
@@ -246,7 +255,10 @@ Feature commands write text, Markdown or JSON. `explain --at` takes `PATH:LINE`;
   - `FlowDeltaAnalyzer.analyze` runs serially. `analyzeConcurrently(_:limits:swiftExtensionScopes:maximumConcurrency:)` gives a byte-identical report by merging results in input order, and `analysisEvents(for:…)` streams each stage as it finishes.
   - `FlowInterdiffAnalyzer` compares two iterations of a change, and `FlowConflictAnalyzer` previews a merge.
 - `FlowDeltaGit`: pluggable revision input with the default safe Git process provider. `RevisionSpecProvider` adds ranges, merge bases, the index and the working tree.
-- `FlowDeltaLayout`: deterministic layered CFG layout (waypoints for long edges, crossing reduction, nested back-edge lanes) and staged transition values.
+- `FlowDeltaLayout`: deterministic layered CFG layout and staged transition values.
+  - **Long edges** are straightened into as few columns as their layers allow.
+  - **Crossings.** Crossing reduction orders each layer. Each gap's horizontal runs get their own tracks, at least 8 pt apart. Nested back-edge lanes are ordered so they do not cross.
+  - **Routes** never pass through a node they do not connect, never overlap an unrelated edge, and never bend on an unrelated route.
 - `FlowDeltaUI`: AppKit graph/review/source views; no SwiftUI or WebKit.
 - `FlowDeltaExport`: table, JSON (full and summary), Mermaid, and Markdown rendering; the SARIF, affected-ranges, CodeQL extension and pull request comment exporters; and the `--fail-on` gate.
 - `Extensions/FlowDeltaIndexStore`: optional precise Swift call-edge enrichment from an existing IndexStoreDB index. It is a separate package so IndexStoreDB's revision-based dependency graph does not prevent exact semantic pins of the core package.
@@ -266,12 +278,22 @@ Analysis has hard changed-file, blob, syntax-node, flow-node, and flow-edge limi
 
 Concern grouping and stack ordering are heuristics, built from evidence in the syntax.
 
-Member uses link one change to another in both. A member use links when a change's new body reads `.name` more often than its base body did, and another change adds or changes that member: a property, method, enum case or field. It links only when one of these holds:
+Member uses link one change to another in both. A member is a property, method, enum case or field. The rules:
 
-- the receiver names the defining type: `self`, `this`, `Self` or `cls` inside it, the type's name, or that name with a lowercase first letter;
-- the defining change is the only one for that name, and the name is not one of about 50 common names such as `count`.
+1. **What links.** A change links to another when its body starts or stops reading `.name`, and the other change adds, changes or removes that member.
+   - "Changes" means its signature or type changed. A change to its body or value alone is body-only.
+   - In Python, TypeScript and JavaScript, a plain assignment to `.name` is a write, not a read. In Swift and Go an assignment counts as a read, because the member must already be declared.
+2. **Typed receivers.** A typed receiver links only to its own type, body-only changes included. These are typed receivers:
+   - `self`, `this`, `Self` and `cls`, and a Go method's receiver;
+   - a type name or a Swift typealias of one;
+   - a constructor call, such as `Renderer()`;
+   - a call to a function the analyzed files declare to return the type;
+   - a variable named after the type, such as `cart` for `Cart`.
+3. **Other variables.** Any other receiver links only when the member is new, or gone, by name everywhere in the analyzed files. That means one type declares it, on both sides, counting unchanged code, and its name is not on a list of common names, which compares case-insensitively. A body-only change never links this way.
 
-Links stay within one language. TypeScript and JavaScript count as one language.
+   A Swift implicit member, such as `.python`, links to the reader's own type or to the type it names. Failing that, it links by this rule, and only to a type both sides declare.
+4. **No type.** These receivers name no type: subscript and other call results, imported modules, `super`, keywords, and well-known globals such as `console`, `Math`, `os` and `fmt`. Links stay within one language; TypeScript and JavaScript count as one.
+5. **Stack plans.** Every link except a body-only one is a required `member` edge. The change that adds or changes the member lands first. When the member is removed, the reader that stops using it lands first. A body-only link joins concerns but orders no slices. Slices whose required edges form a cycle collapse into one.
 
 Analyzed reports save versioned `concernTypeScopes` so `HeuristicConcernGrouper` can reuse them after a JSON round trip. In Swift, compare the report's `concernScopeVersion` with `RevisionFlowDeltaReport.currentConcernScopeVersion` to identify older resolver versions. Report equality and hashing include the saved scopes and their version. Version 2 includes branch-aware Swift extension lookup and improved nested scope resolution. Regrouping still trusts saved version 1 scopes. If a version 1 report was affected by an earlier Swift extension resolution bug, reanalyze the comparison with its original bindings and supplemental snapshots.
 
@@ -298,7 +320,7 @@ The graph pane starts with about 62% of the width it shares with the source pane
 A bar over the graph pane holds the overlay controls, zoom and Fit:
 
 - **Collapse Unchanged** collapses the fully unchanged regions of the Delta graph into summary nodes. `setCollapsesUnchanged(_:)` sets it from the host.
-- **Paths** lists the function's changed execution paths to highlight one. It stays disabled until the review has paths.
+- **Paths** lists the function's changed execution paths to highlight one. It stays disabled until the review has paths. It keeps a fixed width and cuts a long path title in the middle; the whole route is in its tooltip and accessibility value. Path titles are plain text here, while the CLI and reports keep their code spans.
 - **Coverage** marks changed nodes that no test runs. It is enabled once the review has coverage; `setShowsCoverage(_:)` keeps a saved choice until then.
 - **Zoom Out** and **Zoom In** step the zoom, as ⌘− and ⌘+ do.
 - **Fit** scales each whole graph into its pane, up to 200%, and keeps it fitted as the pane resizes until the reviewer zooms. Large graphs can fit below 25%.
@@ -308,7 +330,7 @@ A bar over the graph pane holds the overlay controls, zoom and Fit:
 **Collapse Unchanged** folds each maximal region of unchanged control flow into one summary node:
 
 - **What qualifies.** A loop, `if`, `switch`, `do` or `try` with at least three nodes. Every node must be retained and free of noise, and so must every edge between them. The entry and the exits never fold.
-- **How it reads.** The summary's label names the construct, such as "for …". It draws its node count as a caption, and VoiceOver reads it as, for example, "Collapsed: for loop, 7 unchanged nodes".
+- **How it reads.** The summary's label names the construct, such as "for …". It draws its node count inside its card, under the label, and VoiceOver reads it as, for example, "Collapsed: for loop, 7 unchanged nodes".
 
 To expand a summary, press Return on it, double-click it, choose Expand Region from its menu, or use its accessibility action. Collapse Region folds an expanded region again. Expanded regions stay open for that function until you turn Collapse Unchanged off or show another function. The selection, the walkthrough step and a highlighted path are never collapsed. Under Reduce Motion, expanding is not animated.
 
@@ -316,7 +338,9 @@ To fill the **Paths** pop-up, call `setPathReport(FlowPathDeltaReport(report: Fl
 
 `setCoverage(FlowCoverageReport(report:provider:))` enables the **Coverage** toggle. While it is on, changed nodes that no test covers get an "untested" badge, and the toggle reads "Coverage (N untested)".
 
-The source pane has a change gutter. It marks added, removed (a wedge between lines), modified and affected lines, plus untested lines while Coverage is on. Each mark has a shape as well as a color, and its own accessibility text.
+The source pane shows the target source, except for a removed function: that opens in the base source, titled "Base source", scrolled to the function. The source pane has a change gutter. It marks added, removed (a wedge between lines), modified and affected lines, plus untested lines while Coverage is on. Each mark has a shape as well as a color, and its own accessibility text.
+
+A graph opens on its leading edge when its entry and its first change, or the selection, still show in full there; otherwise it centers the entry. Delta and Before/After don't draw an Error Exit that no edge reaches. A path or slice dims the nodes outside it. Dimmed nodes stay opaque, blended toward the canvas, and their labels keep a contrast of at least 3:1. When the function header runs out of room, the title truncates first, with its whole text in its tooltip. The legend drops its words, keeping its swatches, only after that.
 
 Graphs zoom from 25% to 200% with a trackpad pinch or, while focus is inside the review, ⌘+ (or ⌘=), ⌘− and ⌘0 (actual size). Hosts can call `zoomIn()`, `zoomOut()`, `zoomToActualSize()` and `zoomToFit()`, and read `graphMagnification`. The graph panes keep their scrollers up unless the system shows overlay scroll bars.
 
@@ -424,7 +448,12 @@ action/test.sh .build/release/flowdelta   # the GitHub Action's scripts, with a 
 
 `perf_gate.py` checks three medians on `3af3d1d~1..3af3d1d` (14 files) and `c5bb248..ba43e54` (46 files): parse and triage per file (budget: under 200 ms), the time from the start of the analysis to the first function delta, and the wait for that delta once every file is triaged (under 250 ms). The first delta comes only after the last file is triaged, so its time is about the whole parse and triage plus that wait, and its budget has to cover triaging every file of the range: the plan's 1 s for the 14-file range, and 2 s for the 46-file one, which takes about 0.5 s locally and about 0.75 s on a 3-vCPU runner.
 
-The budgets are for one machine, the `machine` in `perf-budget.json` (`macos-15`). On pull requests the `performance` job in `verify.yml` only reports, in its step summary, and saves its medians as the `perf-medians` artifact; `release.yml` enforces the budgets, in a dry run too. `--record-improvements` lowers a budget to its median times the headroom, never below the metric's floor and never upwards, and only with medians from that machine: `--machine macos-15` when running there, or `--medians perf-medians.json` from the artifact. The `determinism` job in `verify.yml` compares the digests from macOS and Linux, and `action-test.yml` runs the action, built from source, on pull requests.
+The budgets are for one machine, the `machine` in `perf-budget.json` (`macos-15`). On pull requests the `performance` job in `verify.yml` only reports, in its step summary, and saves its medians as the `perf-medians` artifact; `release.yml` enforces the budgets, in a dry run too. `--record-improvements` lowers a budget to its median times the headroom, never below the metric's floor and never upwards, and only with medians from that machine: `--machine macos-15` when running there, or `--medians perf-medians.json` from the artifact. The ratchet never lowers a limit below 1 ms.
+
+`perf_gate.py` refuses, with a `PerfGateError`:
+
+- medians that do not name exactly the budget's ranges;
+- a `runs` that is not a whole number of at least 1, or a `warmup` that is not a whole number of at least 0. The `determinism` job in `verify.yml` compares the digests from macOS and Linux, and `action-test.yml` runs the action, built from source, on pull requests.
 
 Pushing a `v*` tag that matches `FlowDeltaVersion.current` runs `release.yml`, which builds the static Linux binaries with the Static Linux SDK and the macOS binary, smoke-tests them (the Linux ones in Alpine too), checks the performance budgets, and publishes them with `SHA256SUMS` and build provenance. Running the workflow by hand is a dry run that publishes nothing.
 
