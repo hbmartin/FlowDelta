@@ -420,6 +420,56 @@ final class CallGraphPrecisionTests: XCTestCase {
         ])
     }
 
+    func testPythonFromImportsResolveOnlyToTheImportedModule() throws {
+        let report = try analyzeMembers([
+            added("app/util.py", .python, "def tidy(x):\n    return x\n"),
+            added("lib/util.py", .python, "def tidy(x):\n    return x\n"),
+            added("app/pkg/__init__.py", .python, "def boot():\n    pass\n"),
+            added("app/pkg/core.py", .python, "def spin():\n    pass\n"),
+            added("other/core.py", .python, "def spin():\n    pass\n"),
+            added("tools/helpers.py", .python, "def shine():\n    pass\n\n\ndef buff():\n    pass\n"),
+            added("misc/tools.py", .python, "def polish():\n    pass\n"),
+            added("app/pkg/sub/run.py", .python, """
+            from ..core import spin
+            from .. import boot
+            from app.util import tidy
+            from vendor.tools import polish
+            from helpers import (
+                shine,
+                buff as rub,
+            )
+
+
+            def main():
+                spin()
+                boot()
+                tidy(1)
+                polish()
+                shine()
+                rub()
+            """)
+        ])
+
+        XCTAssertEqual(callEdges(in: report, from: ["main"]), [
+            "main -> ?polish - added",
+            "main -> boot direct added",
+            "main -> buff direct added",
+            "main -> shine direct added",
+            "main -> spin direct added",
+            "main -> tidy direct added"
+        ])
+        let graph = try XCTUnwrap(report.callGraph)
+        let paths = Set(graph.edges.compactMap { edge in
+            graph.nodes.first { $0.id == edge.callee && !$0.external }?.path
+        })
+        XCTAssertEqual(paths, ["app/pkg/core.py", "app/pkg/__init__.py", "app/util.py", "tools/helpers.py"])
+        XCTAssertEqual(
+            CallResolver.pythonModuleFiles(for: "..", from: "run.py").files,
+            ["__init__.py"],
+            "a relative module above the top level stays at the top level"
+        )
+    }
+
     // MARK: Self-loops
 
     func testANameOnlyCallNeverLoopsBackToItsCaller() throws {

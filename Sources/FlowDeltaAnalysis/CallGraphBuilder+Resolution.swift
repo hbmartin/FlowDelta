@@ -23,9 +23,10 @@ import FlowDeltaCore
 /// name the caller binds (a parameter, a name in its declaration header, or a local binding) calls the external
 /// node. Otherwise, in Swift, the callable `N` of the caller's innermost type that has one, as `.receiver`, and then
 /// a free function `N` in the caller's module or a module its file imports, as `.direct`; in Python a free function
-/// `N` in the same file or, when the file imports `N`, in any file; in TypeScript and JavaScript a free function `N`
-/// in the same file or, when the file imports `N` by a relative specifier, in the file that specifier names; in Go a
-/// free function `N` in the same directory.
+/// `N` in the same file or, when the file imports `N` with `from m import N`, in the file or package `__init__.py`
+/// that `m` names (`pythonModuleFiles(for:from:)`), else the external node; in TypeScript and JavaScript a free
+/// function `N` in the same file or, when the file imports `N` by a relative specifier, in the file that specifier
+/// names; in Go a free function `N` in the same directory.
 ///
 /// A callable takes part only when it can take the call's arguments: in Swift by their labels, defaults, variadics
 /// and trailing closures, and in Go by their count (`CallParameters`). A call that still matches more than one
@@ -155,10 +156,7 @@ struct CallResolver {
                 .filter { $0.isFree && Self.directory(of: $0.path) == directory }
             return pick(free, for: site, as: .direct)
         case .python:
-            let free = caller.candidates(named: site.name).filter { callable in
-                callable.isFree && (callable.path == caller.entity.path || caller.imports.contains(site.name))
-            }
-            return pick(free, for: site, as: .direct)
+            return resolvePythonBare(site, for: caller)
         case .script:
             return resolveScriptBare(site, for: caller)
         }
@@ -195,6 +193,22 @@ struct CallResolver {
         guard let modules = Self.scriptModules(for: origin.specifier, from: caller.entity.path) else { return nil }
         let free = caller.candidates(named: origin.name).filter { callable in
             callable.isFree && modules.contains(String(Self.scriptStem(of: callable.path)))
+        }
+        return pick(free, for: site, as: .direct)
+    }
+
+    /// A Python bare call: a free function in the caller's file or, for a name that `from … import` brings in, the
+    /// function it names in the module's file or package `__init__.py`.
+    private func resolvePythonBare(_ site: CallSite, for caller: Caller) -> Resolved? {
+        guard let origin = caller.fileImports.origins[site.name] else {
+            let free = caller.candidates(named: site.name).filter { $0.isFree && $0.path == caller.entity.path }
+            return pick(free, for: site, as: .direct)
+        }
+        let module = Self.pythonModuleFiles(for: origin.specifier, from: caller.entity.path)
+        let free = caller.candidates(named: origin.name).filter { callable in
+            callable.isFree && module.files.contains { file in
+                callable.path == file || !module.isExact && callable.path.hasSuffix("/" + file)
+            }
         }
         return pick(free, for: site, as: .direct)
     }

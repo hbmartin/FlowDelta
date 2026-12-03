@@ -3,15 +3,17 @@ import Foundation
 
 /// What a file's imports say about the callees of its calls, read from its text.
 struct CallImports: Sendable {
-    /// Where a name that a TypeScript or JavaScript file imports comes from.
+    /// Where a name that a TypeScript, JavaScript or Python file imports comes from.
     struct Origin: Hashable, Sendable {
         /// The name the module exports it by.
         let name: String
-        /// The module's specifier, such as `./util` or `lodash`.
+        /// The module's specifier, such as `./util` or `lodash`, or Python's module, such as `.helpers` or
+        /// `pkg.util`.
         let specifier: String
     }
 
-    /// Each name a TypeScript or JavaScript file imports with `import` or `require`, by the name it has in the file.
+    /// Each name a TypeScript or JavaScript file imports with `import` or `require`, or a Python file with
+    /// `from … import`, by the name it has in the file.
     private(set) var origins: [String: Origin] = [:]
     /// Each alias a Python or Go file gives a module or package, such as `h` in `import helpers as h`, with the
     /// module's or package's name: its last component.
@@ -100,24 +102,52 @@ struct CallImports: Sendable {
 
     // MARK: Python and Go
 
-    /// `import a.b as c` and `from a import b as c`.
+    /// `import a.b as c`, which gives the module `b` the alias `c`, and `from a import b as c` across a
+    /// parenthesized list, which says that `c` is `a`'s `b`, and gives the alias `c` to `b`, should `b` be a module.
     private mutating func readPython(_ text: String) {
+        // The module of a `from … import (` list that is still open.
+        var open: Substring?
         for line in text.split(whereSeparator: \.isNewline) {
+            let trimmed = line.drop { $0 == " " || $0 == "\t" }
+            let module: Substring
             let list: Substring
-            if line.hasPrefix("import ") {
-                list = line.dropFirst("import ".count)
-            } else if line.hasPrefix("from "), let clause = line.range(of: " import ") {
-                list = line[clause.upperBound...]
+            if let current = open {
+                module = current
+                list = trimmed
+            } else if trimmed.hasPrefix("import ") {
+                readPythonAliases(trimmed.dropFirst("import ".count))
+                continue
+            } else if trimmed.hasPrefix("from "), let clause = trimmed.range(of: " import ") {
+                module = Substring(trimmed[trimmed.index(trimmed.startIndex, offsetBy: 5) ..< clause.lowerBound]
+                    .filter { $0 != " " })
+                list = trimmed[clause.upperBound...]
+                open = list.contains("(") ? module : nil
             } else {
                 continue
             }
-            for item in list.split(separator: ",") {
-                let words = item.split(whereSeparator: { " \t()".contains($0) })
-                guard words.count == 3, words[1] == "as", let module = words[0].split(separator: ".").last else {
-                    continue
-                }
-                aliases[String(words[2])] = String(module)
+            if list.contains(")") {
+                open = nil
             }
+            for item in list.split(separator: ",") {
+                let words = item.split(whereSeparator: { " \t()\\".contains($0) })
+                guard let name = words.first, Self.isName(String(name)) else { continue }
+                let local = words.count == 3 && words[1] == "as" ? words[2] : name
+                origins[String(local)] = Origin(name: String(name), specifier: String(module))
+                if local != name {
+                    aliases[String(local)] = String(name)
+                }
+            }
+        }
+    }
+
+    /// The aliases of `import a.b as c, d as e`.
+    private mutating func readPythonAliases(_ list: Substring) {
+        for item in list.split(separator: ",") {
+            let words = item.split(whereSeparator: { " \t".contains($0) })
+            guard words.count == 3, words[1] == "as", let module = words[0].split(separator: ".").last else {
+                continue
+            }
+            aliases[String(words[2])] = String(module)
         }
     }
 
@@ -192,4 +222,22 @@ extension CallResolver {
     }
 
     private static let scriptExtensions: Set<String> = ["cjs", "cts", "js", "jsx", "mjs", "mts", "ts", "tsx"]
+
+    /// The files a Python module names from a file, and whether they are exact paths. A relative module names its
+    /// file or package from the file's package, each dot past the first going up a level: `..core` from
+    /// `app/pkg/sub/run.py` names `app/pkg/core.py` or `app/pkg/core/__init__.py`, and `..` names
+    /// `app/pkg/__init__.py`. An absolute module such as `app.util` names any file whose path ends in `app/util.py`
+    /// or `app/util/__init__.py`.
+    static func pythonModuleFiles(for module: String, from path: String) -> (files: [String], isExact: Bool) {
+        let dots = module.prefix { $0 == "." }.count
+        let parts = module.dropFirst(dots).split(separator: ".")
+        var base: [Substring] = []
+        if dots > 0 {
+            base = directory(of: path).split(separator: "/")
+            base.removeLast(min(dots - 1, base.count))
+        }
+        let package = (base + parts + ["__init__.py"]).joined(separator: "/")
+        let files = parts.isEmpty ? [package] : [(base + parts).joined(separator: "/") + ".py", package]
+        return (files, dots > 0)
+    }
 }
