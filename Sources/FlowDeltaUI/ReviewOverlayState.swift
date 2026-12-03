@@ -10,6 +10,8 @@ struct ReviewOverlayState: Hashable {
     var highlightedPathID: String?
     /// The coverage the host supplied for the displayed report.
     var coverage: FlowCoverageReport?
+    /// The changed paths the host supplied for the displayed report.
+    var paths: FlowPathDeltaReport?
     /// The regions the reviewer expanded and the summaries on screen while Collapse Unchanged is on.
     var regionCollapse = ReviewRegionCollapseState()
 }
