@@ -25,6 +25,7 @@ final class LayoutCycleTests: XCTestCase {
 
             XCTAssertTrue(legacy.isDisjoint(with: irreducible), "round \(round)")
             XCTAssertEqual(drawnBack, legacy.union(irreducible), "round \(round)")
+            RouteInvariants.assertHold(graph, result, "round \(round)")
             if irreducible.isEmpty {
                 exactRounds += legacy.isEmpty ? 0 : 1
             } else {
@@ -51,6 +52,7 @@ final class LayoutCycleTests: XCTestCase {
         XCTAssertTrue(LegacyGraphLayout.backEdgeIDs(graph).isEmpty)
         XCTAssertEqual(try XCTUnwrap(result.edgeRoutes[retreating.id]).isBackEdge, true)
         XCTAssertEqual(result.ranks.mapKeys(\.rawValue), ["entry": 0, "a": 1, "b": 2, "exit": 3])
+        RouteInvariants.assertHold(graph, result)
     }
 
     func testUnreachableErrorExitSitsInTheLastRank() {
@@ -63,6 +65,7 @@ final class LayoutCycleTests: XCTestCase {
         let result = DominatorAnchoredLayout().layout(graph: graph)
 
         XCTAssertEqual(result.ranks.mapKeys(\.rawValue), ["entry": 0, "work": 1, "exit": 2, "error": 2])
+        RouteInvariants.assertHold(graph, result)
     }
 
     func testUnreachableCodeSitsJustAboveTheNodeItFallsInto() {
@@ -78,8 +81,10 @@ final class LayoutCycleTests: XCTestCase {
             live + [("join", "after", .fallthrough), ("after", "exit", .fallthrough)]
         )
         let liveOnly = LayoutFixture.graph(names.filter { $0 != "join" && $0 != "after" }, live)
-        let ranks = DominatorAnchoredLayout().layout(graph: graph).ranks.mapKeys(\.rawValue)
+        let result = DominatorAnchoredLayout().layout(graph: graph)
+        let ranks = result.ranks.mapKeys(\.rawValue)
         let liveRanks = DominatorAnchoredLayout().layout(graph: liveOnly).ranks.mapKeys(\.rawValue)
+        RouteInvariants.assertHold(graph, result)
 
         XCTAssertEqual(ranks.filter { liveRanks[$0.key] != nil }, liveRanks, "Dead code leaves live ranks alone")
         XCTAssertEqual(ranks["after"], ranks["exit"].map { $0 - 1 })
@@ -108,6 +113,7 @@ final class LayoutCycleTests: XCTestCase {
         XCTAssertLessThan(try XCTUnwrap(ranks["header"]), try XCTUnwrap(ranks["after"]))
         XCTAssertLessThan(try XCTUnwrap(ranks["after"]), try XCTUnwrap(ranks["exit"]))
         XCTAssertEqual(ranks["entry"], 0)
+        RouteInvariants.assertHold(graph, result)
     }
 
     func testGraphWithoutItsEntryStillLaysOutEveryNode() {
@@ -130,6 +136,7 @@ final class LayoutCycleTests: XCTestCase {
         XCTAssertEqual(result.nodeFrames.count, 3)
         XCTAssertEqual(result.edgeRoutes.values.count(where: \.isBackEdge), 1)
         XCTAssertEqual(result.ranks.mapKeys(\.rawValue), ["a": 0, "b": 1, "c": 2])
+        RouteInvariants.assertHold(graph, result)
     }
 }
 
