@@ -355,7 +355,11 @@ final class FlowDeltaReviewViewTests: XCTestCase {
             XCTAssertTrue(identifiers.contains(identifier), identifier)
         }
         let table = try XCTUnwrap(view.descendants(of: NSTableView.self).first)
-        let graph = try XCTUnwrap(table.nextKeyView as? FlowGraphView)
+        let collapse = try XCTUnwrap(table.nextKeyView)
+        XCTAssertEqual(collapse.accessibilityIdentifier(), "FlowDelta.Review.CollapseUnchanged")
+        let fit = try XCTUnwrap(collapse.nextKeyView)
+        XCTAssertEqual(fit.accessibilityIdentifier(), "FlowDelta.Review.Fit")
+        let graph = try XCTUnwrap(fit.nextKeyView as? FlowGraphView)
         XCTAssertEqual(graph.accessibilityIdentifier(), "FlowDelta.Review.Graph")
         XCTAssertEqual(graph.nextKeyView?.accessibilityIdentifier(), "FlowDelta.Review.Source")
         view.setPresentation(.beforeAfter)

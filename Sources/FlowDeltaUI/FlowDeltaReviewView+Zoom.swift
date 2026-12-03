@@ -29,12 +29,13 @@ enum GraphZoom {
         }
     }
 
-    /// The magnification at which `content` fits inside `visible`, between the minimum and `upperBound`, or nil while
+    /// The magnification at which `content` fits inside `visible`, up to `upperBound`, or nil while
     /// either has no area.
     static func fit(_ content: CGSize, in visible: CGSize, upTo upperBound: CGFloat = maximum) -> CGFloat? {
         guard content.width > 0, content.height > 0, visible.width > 0, visible.height > 0 else { return nil }
         let scale = min(visible.width / content.width, visible.height / content.height)
-        return min(upperBound, clamped(scale))
+        guard scale > 0, scale.isFinite else { return nil }
+        return min(upperBound, maximum, scale)
     }
 }
 
@@ -77,12 +78,15 @@ final class ReviewGraphScrollView: NSScrollView {
     }
 
     override func magnify(with event: NSEvent) {
+        guard fitLimit == nil || magnification >= GraphZoom.minimum || event.magnification > 0 else { return }
         fitLimit = nil
+        minMagnification = GraphZoom.minimum
         super.magnify(with: event)
     }
 
     override func smartMagnify(with event: NSEvent) {
         fitLimit = nil
+        minMagnification = GraphZoom.minimum
         super.smartMagnify(with: event)
     }
 
@@ -100,6 +104,7 @@ final class ReviewGraphScrollView: NSScrollView {
     func zoom(to magnification: CGFloat) {
         fitLimit = nil
         let visible = documentVisibleRect
+        minMagnification = GraphZoom.minimum
         setMagnification(GraphZoom.clamped(magnification), centeredAt: CGPoint(x: visible.midX, y: visible.midY))
     }
 
@@ -125,6 +130,7 @@ final class ReviewGraphScrollView: NSScrollView {
         guard let fit = GraphZoom.fit(document.frame.size, in: visible, upTo: fitLimit) else { return }
         isFitting = true
         defer { isFitting = false }
+        minMagnification = min(GraphZoom.minimum, fit)
         magnification = fit
         contentView.scroll(to: .zero)
         reflectScrolledClipView(contentView)
@@ -147,7 +153,7 @@ public extension FlowDeltaReviewView {
 
     /// Zooms the graphs out one step, down to a quarter of actual size.
     func zoomOut() {
-        for scrollView in visibleGraphScrollViews {
+        for scrollView in visibleGraphScrollViews where scrollView.magnification >= GraphZoom.minimum {
             scrollView.zoom(to: GraphZoom.step(.zoomOut, from: scrollView.magnification))
         }
     }

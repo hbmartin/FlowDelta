@@ -79,6 +79,10 @@ The `skipReason` of each stub in `datasets.json` says why it can't run yet. Ever
 comparisons also reports edit-script size (`editScript.meanOperations`, `editScript.p95Operations`) and analysis
 time (`analysis.meanMilliseconds`, `analysis.p95Milliseconds`).
 
+CoRe scores data-dependence queries on resolved named definitions. The `data.resolutionRate` metric and
+`unresolvedDataQueries` count show how many queries the adapter could score. A nonempty data run with zero resolved
+queries fails.
+
 ## Compare against a baseline
 
 ```sh

@@ -115,6 +115,7 @@ func fakeGitScript(
     *" cat-file "*)
     \(catFile)
     ;;
+    *" ls-files --unmerged "*) : ;;
     *" ls-files "*) \(untracked) ;;
     *" --no-index "*) \(noIndex) ;;
     *) \(other) ;;

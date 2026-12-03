@@ -45,10 +45,18 @@ private extension AffectedRanges {
     ) -> [String: [ClosedRange<Int>]] {
         var linesByPath: [String: [ClosedRange<Int>]] = [:]
         for file in report.files {
+            let target = file.comparison.new
+            let hunkLines = file.comparison.unifiedDiff.map(UnifiedDiffLines.target(of:)) ?? []
             for function in file.functionDeltas {
                 guard let entity = function.entityChange.new else { continue }
+                let header = scope == .functions ? [] : changedHeader(
+                    of: function.entityChange,
+                    targetText: target?.path == entity.path ? target?.text : nil,
+                    hunkLines: target?.path == entity.path ? hunkLines : []
+                )
                 linesByPath[entity.path, default: []]
                     .append(contentsOf: lines(of: function, declaredBy: entity, scope: scope, noise: noise))
+                linesByPath[entity.path, default: []].append(contentsOf: header)
             }
             let flowEntityIDs = Set(file.functionDeltas.compactMap { $0.entityChange.new?.id })
             let declarations = DeclarationLines(file.entityChanges.compactMap(\.new))
@@ -56,12 +64,28 @@ private extension AffectedRanges {
                 guard let entity = change.new, !flowEntityIDs.contains(entity.id) else { continue }
                 linesByPath[entity.path, default: []].append(contentsOf: declarations.ownLines(of: entity))
             }
-            if let path = file.comparison.new?.path, let diff = file.comparison.unifiedDiff {
+            if let path = target?.path, !hunkLines.isEmpty {
                 linesByPath[path, default: []]
-                    .append(contentsOf: declarations.uncovered(UnifiedDiffLines.target(of: diff), in: path))
+                    .append(contentsOf: declarations.uncovered(hunkLines, in: path))
             }
         }
         return linesByPath
+    }
+
+    static func changedHeader(
+        of change: EntityChange,
+        targetText: String?,
+        hunkLines: [ClosedRange<Int>]
+    ) -> [ClosedRange<Int>] {
+        guard let target = change.new else { return [] }
+        let zeroBased = target.declarationHeaderLines(in: targetText)
+        let header = (zeroBased.lowerBound + 1) ... (zeroBased.upperBound + 1)
+        let changed = hunkLines.filter { $0.overlaps(header) }.map { $0.clamped(to: header) }
+        guard let base = change.old else { return changed.isEmpty ? [header] : changed }
+        if base.name != target.name || !base.hasSameDeclarationHeader(as: target) {
+            return changed.isEmpty ? [header] : changed
+        }
+        return base.declarationHeader == nil || target.declarationHeader == nil ? changed : []
     }
 
     /// The `scope` lines of a function, or its whole declaration when the report lists it as changed but `scope`

@@ -112,9 +112,12 @@ public struct DominatorAnchoredLayout: Sendable {
                 ranks: [:]
             )
         }
-        let layered = orderedLayers(prepared)
+        let terminalIDs: Set<StableID> = [graph.exitID, graph.errorExitID]
+        let sharedExitLanes = SharedExitLanes(prepared, terminalIDs: terminalIDs)
+        let layered = orderedLayers(prepared, sharedExitLanes: sharedExitLanes.byEdge)
         let lanes = BackEdgeLanes(prepared)
         let centers = placedCenters(prepared, layered, laneCount: lanes.count)
+        let rightmost = zip(centers, layered.widths).map { $0 + $1 / 2 }.max() ?? configuration.contentInsets
         let rows = rows(prepared)
         let frames = prepared.nodeIDs.indices.map { node in
             let size = prepared.sizes[node]
@@ -130,9 +133,11 @@ public struct DominatorAnchoredLayout: Sendable {
             graph: prepared,
             layered: layered,
             lanes: lanes,
+            sharedExitLanes: sharedExitLanes,
             configuration: configuration,
             centers: centers,
             frames: frames,
+            rightmost: rightmost,
             rowTops: rows.tops,
             rowBottoms: rows.bottoms
         )
@@ -146,13 +151,13 @@ public struct DominatorAnchoredLayout: Sendable {
     /// The layers after crossing reduction. The order found without anchors is kept when it already lists anchored
     /// nodes in their anchors' order, as it does for a graph re-laid out with its own centers; otherwise the sweeps
     /// run again, seeded by the anchors and keeping their order.
-    private func orderedLayers(_ prepared: LayoutGraph) -> LayeredGraph {
-        var layered = LayeredGraph(prepared, respectingAnchors: false)
+    private func orderedLayers(_ prepared: LayoutGraph, sharedExitLanes: [Int: Int]) -> LayeredGraph {
+        var layered = LayeredGraph(prepared, respectingAnchors: false, sharedExitLanes: sharedExitLanes)
         layered.reduceCrossings(rounds: Self.crossingReductionRounds)
         guard prepared.anchorX.contains(where: { $0 != nil }), !layered.agrees(withAnchors: prepared.anchorX) else {
             return layered
         }
-        var anchored = LayeredGraph(prepared, respectingAnchors: true)
+        var anchored = LayeredGraph(prepared, respectingAnchors: true, sharedExitLanes: sharedExitLanes)
         anchored.reduceCrossings(rounds: Self.crossingReductionRounds)
         return anchored
     }

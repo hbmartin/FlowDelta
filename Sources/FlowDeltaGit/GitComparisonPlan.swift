@@ -87,6 +87,12 @@ struct GitComparisonPlan: Sendable {
     /// Lists changed files whose old or new path has a supported language, skipping submodule commits. A commit
     /// compared with the working tree also lists untracked files that are not ignored.
     func changes(runner: GitCommandRunner) async throws -> [GitRawChange] {
+        if target == .index || target == .workingTree {
+            let paths = try await GitRawDiff.unmergedPaths(
+                runner.run(["ls-files", "--unmerged", "-z"], in: topLevel)
+            )
+            guard paths.isEmpty else { throw UnmergedIndexError(paths: paths) }
+        }
         var changes = try await GitRawDiff.parse(
             runner.run(["diff"] + cachedOption + GitRawDiff.options + revisions + ["--"], in: topLevel)
         )
@@ -94,7 +100,7 @@ struct GitComparisonPlan: Sendable {
             changes = try await GitRawDiff.adding(untracked: workingTree.untrackedPaths(runner: runner), to: changes)
         }
         return changes.filter { change in
-            !change.isGitlink && (change.supportedOld != nil || change.supportedNew != nil)
+            (!change.isGitlink || change.isTypeChange) && (change.supportedOld != nil || change.supportedNew != nil)
         }
     }
 

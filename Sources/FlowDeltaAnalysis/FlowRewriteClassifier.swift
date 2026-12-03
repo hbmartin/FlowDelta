@@ -7,11 +7,11 @@ import Foundation
 /// It runs once per function, after nodes are paired and classified and before any causality, and only reads the
 /// function's bodies, graphs, data flow and syntax mapping, so the result is deterministic. It recognizes:
 /// - **Compound assignment.** `x op= e` for `x = x op e`, for `+ - * / % & | ^ << >>`, where `x` is a variable or a
-///   member chain on one (no call or subscript) and `e` is the same expression, alone or in parentheses. The
+///   member chain on one where the language permits it, and `e` is the same expression, alone or in parentheses. The
 ///   operand order stays as written, so `x = e - x` is not `x -= e`, and `x = e + x` is not `x += e` either,
 ///   because `+` joins strings. Python is left out: `x += e` mutates a list in place.
 /// - **Commuted comparison.** `a < b` for `b > a`, `<=` for `>=`, and `==`, `!=`, `===` or `!==` with its operands
-///   swapped, when neither operand calls, assigns, awaits, tries, increments, constructs, yields or subscripts.
+///   swapped, when reading the operands in the other order preserves evaluation and comparison dispatch.
 /// - **Consistent local rename.** Statements equal under the function's `LocalRenameMap`.
 /// - **Inlined or extracted local.** A declaration `t = e` of a pure `e` whose one use is in the statement right
 ///   after it (its only successor, which has no other predecessor) is removed and `t` replaced there by `e` or
@@ -37,6 +37,8 @@ struct FlowRewriteClassifier {
         let newData: DataFlowGraph?
         let oldScan: RewriteBodyScan
         let newScan: RewriteBodyScan
+        let oldParameters: Set<String>
+        let newParameters: Set<String>
 
         func graph(onTarget: Bool) -> ControlFlowGraph {
             onTarget ? newGraph : oldGraph
@@ -48,6 +50,16 @@ struct FlowRewriteClassifier {
 
         func data(onTarget: Bool) -> DataFlowGraph? {
             onTarget ? newData : oldData
+        }
+
+        func isLocal(_ node: SyntaxNode, onTarget: Bool) -> Bool {
+            let name = RewriteGrammar.nameKey(node.text)
+            let parameters = onTarget ? newParameters : oldParameters
+            let offset = node.range.start.utf16Offset
+            let scan = scan(onTarget: onTarget)
+            guard !scan.hasDynamicScope else { return false }
+            return parameters.contains(name) || scan.bindings[name, default: []]
+                .contains { $0.covers(offset) }
         }
     }
 
@@ -88,7 +100,9 @@ struct FlowRewriteClassifier {
             oldData: oldDataGraph,
             newData: newDataGraph,
             oldScan: oldScan,
-            newScan: newScan
+            newScan: newScan,
+            oldParameters: Set((old.parameterNames ?? []).map(RewriteGrammar.nameKey)),
+            newParameters: Set((new.parameterNames ?? []).map(RewriteGrammar.nameKey))
         )
     }
 
@@ -132,7 +146,13 @@ struct FlowRewriteClassifier {
               let after = context.noise.comparedSyntax(of: new, onTarget: true),
               !before.isEmpty, before.count == after.count
         else { return nil }
-        let equivalence = RewriteEquivalence(grammar: context.grammar, renames: renames, substitution: substitution)
+        let equivalence = RewriteEquivalence(
+            grammar: context.grammar,
+            renames: renames,
+            oldLocal: { context.isLocal($0, onTarget: false) },
+            newLocal: { context.isLocal($0, onTarget: true) },
+            substitution: substitution
+        )
         var result: RewriteEquivalence.Rules = []
         for (lhs, rhs) in zip(before, after) {
             guard let rules = equivalence.compare(lhs.node, rhs.node) else { return nil }

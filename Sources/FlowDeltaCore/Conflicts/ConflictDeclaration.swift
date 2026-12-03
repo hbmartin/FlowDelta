@@ -29,15 +29,15 @@ enum ConflictDeclaration {
 }
 
 extension SourceEntity {
-    /// The declaration's header lines in `baseText`, the base text of its file: from its first line to the line its
+    /// The declaration's zero-based header lines in its source text: from its first line to the line its
     /// body starts on when header text comes before the body there, as in `) {`, `): Promise<User> => api.get(id)`
     /// or a Python `): return total`, and else to the line before, as for a Python block or a brace on a line of its
     /// own. Without the text, the header runs to the body's line.
-    func conflictHeaderLines(baseText: String?) -> ClosedRange<Int> {
+    package func declarationHeaderLines(in text: String?) -> ClosedRange<Int> {
         let start = range.start.line
         let bodyStart = body.range.start
         guard bodyStart.line > start else { return start ... start }
-        let sharesLine = baseText.map { Self.hasText(before: bodyStart, in: $0) } ?? true
+        let sharesLine = text.map { Self.hasText(before: bodyStart, in: $0) } ?? true
         return start ... (sharesLine ? bodyStart.line : bodyStart.line - 1)
     }
 

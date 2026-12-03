@@ -41,6 +41,39 @@ final class FlowInterdiffAnalyzerTests: XCTestCase {
         try XCTUnwrap(interdiff.rows.first { $0.qualifiedName.hasPrefix(name + "(") }, "No row for \(name)")
     }
 
+    func testInterdiffShowsChangedDispatchOrderOfOverlappingSwiftCases() async throws {
+        func text(_ cases: [String], fallback: Int) -> String {
+            """
+            func select(_ value: Int) -> Int {
+                switch value {
+            \(cases.joined(separator: "\n"))
+                default: return \(fallback)
+                }
+            }
+            """
+        }
+        let cases = ["    case 1 ... 5: return 1", "    case 4 ... 10: return 2"]
+        let base = text(cases, fallback: 0)
+        let previous = try iteration(base: base, target: text(cases, fallback: 3), revisions: ("base", "previous"))
+        let current = try iteration(
+            base: base, target: text(Array(cases.reversed()), fallback: 3), revisions: ("base", "current")
+        )
+        let interdiff = try await FlowInterdiffAnalyzer().interdiff(previous: previous, current: current)
+        let selection = try row("select", in: interdiff)
+        XCTAssertEqual(selection.marker, .differs)
+        XCTAssertTrue(selection.reasons.contains(.controlFlow))
+
+        let fullDelta = try XCTUnwrap(current.functionDeltas.first)
+        let controlOnlyDelta = MatchedFlowDeltaBuilder().build(
+            entityChange: fullDelta.entityChange,
+            editScript: fullDelta.editScript,
+            oldGraph: fullDelta.oldGraph,
+            newGraph: fullDelta.newGraph
+        )
+        XCTAssertNil(controlOnlyDelta.dataFlow)
+        XCTAssertTrue(controlOnlyDelta.edges.contains { $0.state == .modified && $0.new?.kind == .switchCase })
+    }
+
     func testRowsMarkSameDifferingDroppedAndIntroducedChanges() async throws {
         let previous = try iteration(base: base1, target: head1, revisions: ("base1", "head1"))
         let current = try iteration(base: base1, target: head2, revisions: ("base1", "head2"))

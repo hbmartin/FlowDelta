@@ -70,12 +70,14 @@ var targets: [Target] = [
     .target(name: "FlowDeltaGit", dependencies: ["FlowDeltaCore"]),
     .target(name: "FlowDeltaExport", dependencies: ["FlowDeltaCore"]),
     .target(name: "FlowDeltaLayout", dependencies: ["FlowDeltaCore"]),
+    .target(name: "FlowDeltaFileAccess"),
     .target(
         name: "FlowDeltaCommandLine",
         dependencies: [
             "FlowDeltaAnalysis",
             "FlowDeltaCore",
             "FlowDeltaExport",
+            "FlowDeltaFileAccess",
             "FlowDeltaGit",
             .product(name: "ArgumentParser", package: "swift-argument-parser")
         ]

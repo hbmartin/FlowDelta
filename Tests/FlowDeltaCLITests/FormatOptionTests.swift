@@ -8,6 +8,25 @@ final class FormatOptionTests: XCTestCase {
     /// The options the command line renders non-table formats with by default.
     private let options = FlowDeltaExportOptions(listsUnchangedEntities: false)
 
+    func testChangedHeaderAndBodyBothAppearInRangesAndCodeQL() throws {
+        let fixture = try temporaryGitFixture()
+        let path = "Calculate.swift"
+        try fixture.write("func calculate(value: Int = 0) -> Int {\n    return value + 1\n}\n", to: path)
+        try fixture.commit("base")
+        try fixture.write("func calculate(value: Int = 2) -> Int {\n    return value + 3\n}\n", to: path)
+        try fixture.commit("target")
+
+        let ranges = fixture.harness()
+        let revisions = ["-C", fixture.directory.path, "HEAD^", "--range-scope", "changed"]
+        XCTAssertEqual(ranges.run(revisions + ["--format", "ranges"]), 0, ranges.standardError.text)
+        let report = try JSONDecoder().decode(AffectedRanges.self, from: Data(ranges.standardOutput.text.utf8))
+        XCTAssertEqual(report.files, [.init(path: path, ranges: [.init(1, 2)])])
+
+        let codeql = fixture.harness()
+        XCTAssertEqual(codeql.run(revisions + ["--format", "codeql-ranges"]), 0, codeql.standardError.text)
+        XCTAssertTrue(codeql.standardOutput.text.contains("Calculate.swift\", 1, 2]"))
+    }
+
     func testSARIFFormatIsAValidLogNamingThisVersion() throws {
         let saved = try savedChangeReport()
         let harness = saved.harness()
