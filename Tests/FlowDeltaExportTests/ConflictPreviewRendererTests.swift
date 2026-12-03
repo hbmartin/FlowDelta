@@ -147,6 +147,66 @@ final class ConflictPreviewRendererTests: XCTestCase {
         """))
     }
 
+    func testWithoutDiagnosticsNoDiagnosticsSectionIsWritten() {
+        let unchanged = preview
+        let explicit = FlowConflictPreview(
+            base: unchanged.base,
+            left: unchanged.left,
+            right: unchanged.right,
+            findings: unchanged.findings,
+            omittedCount: unchanged.omittedCount,
+            diagnostics: []
+        )
+
+        XCTAssertNil(explicit.diagnostics)
+        for output in [ConflictPreviewRenderer().text(explicit), ConflictPreviewRenderer().markdown(explicit)] {
+            XCTAssertFalse(output.contains("Diagnostics"), output)
+        }
+        XCTAssertEqual(ConflictPreviewRenderer().text(explicit), ConflictPreviewRenderer().text(unchanged))
+        XCTAssertEqual(ConflictPreviewRenderer().markdown(explicit), ConflictPreviewRenderer().markdown(unchanged))
+    }
+
+    func testDiagnosticsCloseTheTextAndMarkdownAfterTheFindings() {
+        let findings = preview
+        let failed = FlowConflictPreview(
+            base: findings.base,
+            left: findings.left,
+            right: findings.right,
+            findings: findings.findings,
+            omittedCount: findings.omittedCount,
+            diagnostics: [
+                AnalysisDiagnostic(
+                    severity: .error,
+                    code: .resourceLimit,
+                    message: "Right branch: Could not analyze Sources/Big_File.swift: nodeLimitExceeded(limit: 9).",
+                    path: "Sources/Big_File.swift"
+                ),
+                AnalysisDiagnostic(
+                    severity: .error,
+                    code: .internalInvariant,
+                    message: "Left branch: Could not build the flow of `run()`: \u{1B}stop.",
+                    path: "Sources/App.swift"
+                )
+            ]
+        )
+
+        XCTAssertEqual(ConflictPreviewRenderer().text(failed), ConflictPreviewRenderer().text(findings) + """
+
+        Diagnostics:
+          Left branch: Could not build the flow of `run()`: \\u{1B}stop.
+          Right branch: Could not analyze Sources/Big_File.swift: nodeLimitExceeded(limit: 9).
+
+        """)
+        XCTAssertEqual(ConflictPreviewRenderer().markdown(failed), ConflictPreviewRenderer().markdown(findings) + """
+
+        ### Diagnostics
+
+        - Left branch: Could not build the flow of \\`run()\\`: \\\\u{1B}stop.
+        - Right branch: Could not analyze Sources/Big\\_File.swift: nodeLimitExceeded(limit: 9).
+
+        """)
+    }
+
     func testTextEscapesControlCharactersAndMarkdownFencesBackticks() {
         let finding = FlowConflictFinding(
             id: StableID(rawValue: "f1"),
