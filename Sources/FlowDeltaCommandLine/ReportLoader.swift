@@ -13,7 +13,8 @@ struct ReportLoader {
     }
 
     /// The full report at `path`, or when `allowingSummary`, a summary as `FlowDeltaJSONSummary.report` reads it
-    /// back: good for the table and the gate only. A summary throws ``ReportLoaderError/summary(path:)`` otherwise.
+    /// back: good for the table and the gate only. A summary throws ``ReportLoaderError/summary(path:)`` otherwise,
+    /// and one not written under `show-all` throws ``ReportLoaderError/filteredSummary(path:noise:)``.
     func load(_ path: String, allowingSummary: Bool) throws -> RevisionFlowDeltaReport {
         let data: Data
         do {
@@ -25,11 +26,16 @@ struct ReportLoader {
             return try JSONDecoder().decode(FlowDeltaJSONDocument.self, from: data).report
         } catch FlowDeltaJSONDetailError.summary {
             guard allowingSummary else { throw ReportLoaderError.summary(path: path) }
+            let summary: FlowDeltaJSONSummary
             do {
-                return try JSONDecoder().decode(FlowDeltaJSONSummary.self, from: data).report
+                summary = try JSONDecoder().decode(FlowDeltaJSONSummary.self, from: data)
             } catch {
                 throw ReportLoaderError.invalid(path: path, reason: Self.reason(error))
             }
+            guard summary.noisePolicy == .showAll else {
+                throw ReportLoaderError.filteredSummary(path: path, noise: summary.noisePolicy)
+            }
+            return summary.report
         } catch {
             throw ReportLoaderError.invalid(path: path, reason: Self.reason(error))
         }
@@ -56,6 +62,9 @@ enum ReportLoaderError: Error, Equatable, CustomStringConvertible {
     case invalid(path: String, reason: String)
     /// The report is a summary, and the command needs the full report.
     case summary(path: String)
+    /// The report is a summary written under the `noise` policy, or under a policy it does not record (nil), which
+    /// may hide changes a read-back report must show.
+    case filteredSummary(path: String, noise: FlowNoisePolicy?)
 
     var description: String {
         switch self {
@@ -69,6 +78,18 @@ enum ReportLoaderError: Error, Equatable, CustomStringConvertible {
             a summary, analyze --report writes only table output, with --noise show-all and without --walkthrough, \
             --paths or --coverage, and checks --fail-on. Other formats, those options, other --noise policies, and \
             the explain, paths, interdiff and stack commands need a report saved with --json-detail full.
+            """
+        case let .filteredSummary(path, noise?):
+            """
+            \(path) is a summary written with --noise \(noise.rawValue), which shows the noise that policy hides as \
+            unchanged. analyze --report reads back only a summary written with --noise show-all, so its table and \
+            --fail-on match the full report; write the summary again with --noise show-all.
+            """
+        case let .filteredSummary(path, nil):
+            """
+            \(path) is a summary that does not record its --noise policy, so it may show hidden noise as unchanged. \
+            analyze --report reads back only a summary written with --noise show-all, so its table and --fail-on \
+            match the full report; write the summary again with --noise show-all.
             """
         }
     }

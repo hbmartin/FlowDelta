@@ -19,7 +19,7 @@ final class ReviewPathOverlayTests: XCTestCase {
         XCTAssertTrue(view.pathsPopUp.isEnabled)
         XCTAssertEqual(view.pathsPopUp.itemTitles.prefix(2), ["Paths", ""], "A none item, then a separator")
         XCTAssertEqual(view.pathsPopUp.itemTitles.dropFirst(2).count, paths.count)
-        XCTAssertEqual(view.pathsPopUp.itemTitles[2], "+ `guard !items.isEmpty` else → `return 0`")
+        XCTAssertEqual(view.pathsPopUp.itemTitles[2], "+ guard !items.isEmpty else → return 0")
         for (item, change) in zip(view.pathsPopUp.itemArray.dropFirst(2), paths) {
             XCTAssertEqual(item.representedObject as? String, change.id.rawValue)
             XCTAssertLessThanOrEqual(item.title.count, ReviewPathText.lineLimit)
@@ -69,7 +69,7 @@ final class ReviewPathOverlayTests: XCTestCase {
 
         XCTAssertTrue(view.displayedFunctionName.contains("auditOrder"))
         XCTAssertNotEqual(view.pathsPopUp.itemTitles, shippingTitles)
-        XCTAssertEqual(view.pathsPopUp.itemTitles.dropFirst(2).first, "+ `for items` done → exit")
+        XCTAssertEqual(view.pathsPopUp.itemTitles.dropFirst(2).first, "+ for items done → exit")
         XCTAssertEqual(view.pathsPopUp.indexOfSelectedItem, 0)
         XCTAssertNil(view.state.highlightedPathID)
         XCTAssertNil(view.overlays.highlightedPathID)

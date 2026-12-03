@@ -87,9 +87,11 @@ inputs:
 outputs:
   exit-code:
     description: >-
-      flowdelta's exit status: 0 ok, 1 error, 2 a fail-on condition holds, 64 usage error. Invalid action inputs
-      also give 64, and a checkout the action cannot analyze 1.
-    value: ${{ steps.analyze.outputs.exit-code }}
+      The status the action ends with, set on every path: flowdelta's exit status (0 ok, 1 error, 2 a fail-on
+      condition holds, 64 usage error); 64 for an invalid input, before anything is installed; 1 when flowdelta
+      cannot be installed or the checkout cannot be analyzed, or when the step summary, the comment or the SARIF
+      upload fails after flowdelta exited 0.
+    value: ${{ steps.finish.outputs.exit-code }}
   output-directory:
     description: The directory every output was written to.
     value: ${{ steps.analyze.outputs.output-directory }}
@@ -109,6 +111,25 @@ outputs:
 runs:
   using: composite
   steps:
+    - name: Check the inputs
+      id: validate
+      shell: bash
+      env:
+        FLOWDELTA_VERSION: ${{ inputs.version }}
+        FLOWDELTA_VERIFY_ATTESTATION: ${{ inputs.verify-attestation }}
+        FLOWDELTA_BUILD_FROM_SOURCE: ${{ inputs.build-from-source }}
+        FLOWDELTA_BASE: ${{ inputs.base }}
+        FLOWDELTA_HEAD: ${{ inputs.head }}
+        FLOWDELTA_FORMATS: ${{ inputs.formats }}
+        FLOWDELTA_JSON_DETAIL: ${{ inputs.json-detail }}
+        FLOWDELTA_FAIL_ON: ${{ inputs.fail-on }}
+        FLOWDELTA_COMMENT: ${{ inputs.comment }}
+        FLOWDELTA_COMMENT_AUTHOR: ${{ inputs.comment-author }}
+        FLOWDELTA_COMMENT_KEY: ${{ inputs.comment-key }}
+        FLOWDELTA_SARIF: ${{ inputs.sarif }}
+        FLOWDELTA_EVENT_NAME: ${{ github.event_name }}
+      run: '"$GITHUB_ACTION_PATH/action/validate.sh"'
+
     - name: Install flowdelta
       id: install
       shell: bash
@@ -140,6 +161,7 @@ runs:
       run: '"$GITHUB_ACTION_PATH/action/analyze.sh"'
 
     - name: Write the step summary
+      id: summary
       if: always() && steps.analyze.outputs.comment-file != ''
       shell: bash
       env:
@@ -147,6 +169,7 @@ runs:
       run: cat "$FLOWDELTA_COMMENT_FILE" >> "$GITHUB_STEP_SUMMARY"
 
     - name: Comment on the pull request
+      id: comment
       if: >-
         inputs.comment == 'true' && github.event_name == 'pull_request'
         && steps.analyze.outputs.comment-file != ''
@@ -161,6 +184,7 @@ runs:
       run: '"$GITHUB_ACTION_PATH/action/comment.sh"'
 
     - name: Upload SARIF
+      id: sarif
       if: >-
         inputs.sarif == 'true' && github.event_name == 'pull_request'
         && steps.analyze.outputs.sarif-file != ''
@@ -171,9 +195,17 @@ runs:
         category: flowdelta
         token: ${{ inputs.github-token }}
 
-    - name: Exit with flowdelta's status
-      if: always() && steps.analyze.outcome == 'success'
+    # Runs on every path, so exit-code is always set; it fails the action unless the code is 0.
+    - name: Finish with the exit code
+      id: finish
+      if: always()
       shell: bash
       env:
-        FLOWDELTA_EXIT_CODE: ${{ steps.analyze.outputs.exit-code }}
+        FLOWDELTA_VALIDATE_OUTCOME: ${{ steps.validate.outcome }}
+        FLOWDELTA_INSTALL_OUTCOME: ${{ steps.install.outcome }}
+        FLOWDELTA_ANALYZE_OUTCOME: ${{ steps.analyze.outcome }}
+        FLOWDELTA_ANALYZE_EXIT_CODE: ${{ steps.analyze.outputs.exit-code }}
+        FLOWDELTA_SUMMARY_OUTCOME: ${{ steps.summary.outcome }}
+        FLOWDELTA_COMMENT_OUTCOME: ${{ steps.comment.outcome }}
+        FLOWDELTA_SARIF_OUTCOME: ${{ steps.sarif.outcome }}
       run: '"$GITHUB_ACTION_PATH/action/finish.sh"'

@@ -4,7 +4,7 @@ import FlowDeltaParse
 import XCTest
 
 final class MemberReferenceTests: XCTestCase {
-    private typealias Source = (path: String, language: SourceLanguage, old: String, new: String)
+    private typealias Source = MemberSource
 
     /// A type that adds a member, and an entity in another file whose new body reads it through a receiver that does
     /// not name the type.
@@ -88,9 +88,9 @@ final class MemberReferenceTests: XCTestCase {
     func testAMemberAddedInOneEntityAndUsedInAnotherLinksThemAcrossLanguages() throws {
         for fixture in Self.addedMemberFixtures {
             let label = fixture.sources[0].path
-            let report = try analyze(fixture.sources)
-            let user = try entityID(fixture.user, in: report)
-            let definer = try entityID(fixture.definer, in: report)
+            let report = try analyzeMembers(fixture.sources)
+            let user = try changedEntityID(fixture.user, in: report)
+            let definer = try changedEntityID(fixture.definer, in: report)
             XCTAssertEqual(
                 MemberReferences.references(in: report.files).map { [$0.user, $0.definer] },
                 [[user, definer]],
@@ -108,7 +108,7 @@ final class MemberReferenceTests: XCTestCase {
 
     func testACommonNameThatWasNotChangedDoesNotLink() throws {
         // `Cart` changes, but not its `count`, so a new `items.count` is not about `Cart`.
-        let unchanged = try analyze([
+        let unchanged = try analyzeMembers([
             (
                 "Cart.swift", .swift,
                 "struct Cart {\n    var count = 0\n    var label = \"a\"\n}\n",
@@ -125,7 +125,7 @@ final class MemberReferenceTests: XCTestCase {
         XCTAssertTrue(unchanged.isTangled)
 
         // `Cart` adds `count`, but a common name read from another receiver could be any collection's.
-        let common = try analyze([
+        let common = try analyzeMembers([
             (
                 "Cart.swift", .swift,
                 "struct Cart {\n    var label = \"a\"\n}\n",
@@ -156,12 +156,12 @@ final class MemberReferenceTests: XCTestCase {
                     + "func tag() -> String {\n    return Banner.caption\n}\n"
             )
         ]
-        let report = try analyze(sources)
+        let report = try analyzeMembers(sources)
         XCTAssertEqual(
             MemberReferences.references(in: report.files),
             try [MemberReference(
-                user: entityID("tag", in: report),
-                definer: entityID("Banner", in: report),
+                user: changedEntityID("tag", in: report),
+                definer: changedEntityID("Banner", in: report),
                 member: "caption"
             )],
             "`item.caption` could be either type's; `Banner.caption` names its type"
@@ -169,24 +169,53 @@ final class MemberReferenceTests: XCTestCase {
     }
 
     func testASwiftImplicitMemberLinksOnlyToACaseOrPropertyOfAType() throws {
-        // A local function is not a member, and an implicit `.python` names a case, not a method.
-        let methods = try analyze([
+        // A local function is not a member, so `r.pythonize(1)` is not about `Checks`.
+        let local = try analyzeMembers([
             (
                 "Checks.swift", .swift,
                 "final class Checks {\n    func testA() {\n        use(1)\n    }\n}\n",
-                "final class Checks {\n    func testA() {\n        func python(_ v: Int) -> Int { v }\n"
-                    + "        use(python(1))\n    }\n    func swift() -> Int {\n        return 1\n    }\n}\n"
+                "final class Checks {\n    func testA() {\n        func pythonize(_ v: Int) -> Int { v }\n"
+                    + "        use(pythonize(1))\n    }\n}\n"
+            ),
+            (
+                "Run.swift", .swift,
+                "func run(r: Runner) -> Int {\n    return 1\n}\n",
+                "func run(r: Runner) -> Int {\n    return r.pythonize(1)\n}\n"
+            )
+        ])
+        XCTAssertEqual(MemberReferences.references(in: local.files), [])
+        XCTAssertTrue(local.isTangled)
+
+        // An implicit `.swift` names a case or property, not a method.
+        let methods = try analyzeMembers([
+            (
+                "Checks.swift", .swift,
+                "final class Checks {\n    func testA() {\n        use(1)\n    }\n}\n",
+                "final class Checks {\n    func testA() {\n        use(1)\n    }\n"
+                    + "    func swift() -> Int {\n        return 1\n    }\n}\n"
             ),
             (
                 "Run.swift", .swift,
                 "func run() -> Int {\n    return 1\n}\n",
-                "func run() -> Int {\n    load(.python, .swift)\n    return 1\n}\n"
+                "func run() -> Int {\n    load(.swift)\n    return 1\n}\n"
             )
         ])
         XCTAssertEqual(MemberReferences.references(in: methods.files), [])
         XCTAssertTrue(methods.isTangled)
 
-        let cases = try analyze([
+        // A new enum's cases may mirror another enum's, such as `SourceLanguage`'s.
+        let mirrored = try analyzeMembers([
+            ("Family.swift", .swift, "", "enum Family {\n    case swift\n    case python\n}\n"),
+            (
+                "Run.swift", .swift,
+                "func run(language: Language) -> Int {\n    return 1\n}\n",
+                "func run(language: Language) -> Int {\n    load(.python)\n    switch language {\n"
+                    + "    case .swift: return 2\n    default: return 1\n    }\n}\n"
+            )
+        ])
+        XCTAssertEqual(MemberReferences.references(in: mirrored.files), [])
+
+        let cases = try analyzeMembers([
             (
                 "Language.swift", .swift,
                 "enum Language {\n    case swift\n}\n",
@@ -201,8 +230,8 @@ final class MemberReferenceTests: XCTestCase {
         XCTAssertEqual(
             MemberReferences.references(in: cases.files),
             try [MemberReference(
-                user: entityID("run", in: cases),
-                definer: entityID("Language", in: cases),
+                user: changedEntityID("run", in: cases),
+                definer: changedEntityID("Language", in: cases),
                 member: "python"
             )]
         )
@@ -210,7 +239,7 @@ final class MemberReferenceTests: XCTestCase {
     }
 
     func testAnExistingUseOfAChangedMemberDoesNotLink() throws {
-        let report = try analyze([
+        let report = try analyzeMembers([
             (
                 "Profile.swift", .swift,
                 "extension SyntaxNode {\n    var header: String { text }\n}\n",
@@ -225,7 +254,9 @@ final class MemberReferenceTests: XCTestCase {
         XCTAssertEqual(MemberReferences.references(in: report.files), [])
         XCTAssertTrue(report.isTangled)
 
-        let newUse = try analyze([
+        // A computed property whose body alone changed builds without that change, but a receiver named after its
+        // type makes the two one concern.
+        let bodyOnly = try analyzeMembers([
             (
                 "Profile.swift", .swift,
                 "extension SyntaxNode {\n    var header: String { text }\n}\n",
@@ -233,20 +264,52 @@ final class MemberReferenceTests: XCTestCase {
             ),
             (
                 "Render.swift", .swift,
-                "func render(branch: Item) -> Int {\n    return 1\n}\n",
-                "func render(branch: Item) -> Int {\n    use(branch.header)\n    return 1\n}\n"
+                "func render(syntaxNode: Item) -> Int {\n    return 1\n}\n",
+                "func render(syntaxNode: Item) -> Int {\n    use(syntaxNode.header)\n    return 1\n}\n"
             )
         ])
-        XCTAssertEqual(MemberReferences.references(in: newUse.files).count, 1, "A new use of a changed member links")
+        XCTAssertEqual(
+            MemberReferences.references(in: bodyOnly.files),
+            try [MemberReference(
+                user: changedEntityID("render", in: bodyOnly),
+                definer: changedEntityID("SyntaxNode", in: bodyOnly),
+                member: "header",
+                isBodyOnly: true
+            )]
+        )
+        XCTAssertFalse(bodyOnly.isTangled)
+        XCTAssertEqual(FlowStackPlanner.plan(bodyOnly.with(concerns: nil)).edges, [])
+
+        let newUse = try analyzeMembers([
+            (
+                "Profile.swift", .swift,
+                "extension SyntaxNode {\n    var header: String { text }\n}\n",
+                "extension SyntaxNode {\n    var header: Substring { text[...] }\n}\n"
+            ),
+            (
+                "Render.swift", .swift,
+                "func render(syntaxNode: Item) -> Int {\n    return 1\n}\n",
+                "func render(syntaxNode: Item) -> Int {\n    use(syntaxNode.header)\n    return 1\n}\n"
+            )
+        ])
+        XCTAssertEqual(
+            MemberReferences.references(in: newUse.files),
+            try [MemberReference(
+                user: changedEntityID("render", in: newUse),
+                definer: changedEntityID("SyntaxNode", in: newUse),
+                member: "header"
+            )],
+            "A new use of a member whose type changed links through a receiver named after the type"
+        )
         XCTAssertFalse(newUse.isTangled)
     }
 
     func testTheStackPlanLandsAMemberDefinitionBeforeItsUse() throws {
         let sources = Self.addedMemberFixtures[0].sources
         // Without concerns, each file is its own slice, and the user's file comes first by path.
-        let report = try analyze(sources).with(concerns: nil)
-        let user = try entityID("lowerSwitch", in: report)
-        let definer = try entityID("SyntaxNode", in: report)
+        let report = try analyzeMembers(sources).with(concerns: nil)
+        let user = try changedEntityID("lowerSwitch", in: report)
+        let definer = try changedEntityID("SyntaxNode", in: report)
 
         let plan = FlowStackPlanner.plan(report)
 
@@ -264,7 +327,7 @@ final class MemberReferenceTests: XCTestCase {
         )
 
         // With the grouper's concerns, the two changes are one slice.
-        let grouped = try FlowStackPlanner.plan(analyze(sources))
+        let grouped = try FlowStackPlanner.plan(analyzeMembers(sources))
         XCTAssertEqual(grouped.slices.count, 1)
         XCTAssertEqual(Set(grouped.slices[0].members.map(\.id)).isSuperset(of: [user, definer]), true)
     }
@@ -274,45 +337,16 @@ final class MemberReferenceTests: XCTestCase {
         for (index, fixture) in Self.addedMemberFixtures.enumerated() {
             sources += fixture.sources.map { ("\(index)/\($0.path)", $0.language, $0.old, $0.new) }
         }
-        let report = try analyze(sources)
+        let report = try analyzeMembers(sources)
         let references = MemberReferences.references(in: report.files)
         // The TypeScript and JavaScript users each read `shape.height`, which both of their classes add.
         XCTAssertEqual(references.count, Self.addedMemberFixtures.count + 2)
         XCTAssertEqual(references, references.sorted())
         XCTAssertEqual(MemberReferences.references(in: report.files.reversed()), references)
-        let again = try analyze(sources.reversed())
+        let again = try analyzeMembers(sources.reversed())
         XCTAssertEqual(MemberReferences.references(in: again.files), references)
         XCTAssertEqual(Set(again.concerns ?? []), Set(report.concerns ?? []))
         XCTAssertEqual(HeuristicConcernGrouper().concerns(for: report), report.concerns)
         XCTAssertEqual(FlowStackPlanner.plan(report), FlowStackPlanner.plan(report))
-    }
-
-    // MARK: Helpers
-
-    private func analyze(_ sources: [Source]) throws -> RevisionFlowDeltaReport {
-        let base = RevisionIdentity("base")
-        let target = RevisionIdentity("target")
-        return try FlowDeltaAnalyzer().analyze(RevisionComparison(
-            base: base,
-            target: target,
-            files: sources.map { source in
-                FileComparison(
-                    old: SourceSnapshot(path: source.path, revision: base, language: source.language, text: source.old),
-                    new: SourceSnapshot(
-                        path: source.path,
-                        revision: target,
-                        language: source.language,
-                        text: source.new
-                    )
-                )
-            }
-        ))
-    }
-
-    private func entityID(_ name: String, in report: RevisionFlowDeltaReport) throws -> StableID {
-        try XCTUnwrap(
-            report.entityChanges.first { $0.kind != .unchanged && ($0.new ?? $0.old)?.name == name }?.entityID,
-            name
-        )
     }
 }

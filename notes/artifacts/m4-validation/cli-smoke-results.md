@@ -1,7 +1,8 @@
 # M4 CLI smoke matrix
 
-Release `flowdelta` 0.4.0 at `67ac828` (after G1), run on 2026-12-03 at 08:05 (load average 58–72, with other
-units building). Command, from the repository root after `swift build -c release`, into a new output directory:
+Release `flowdelta` 0.4.0 at `5b1cb92` (after G1's precision rounds, L2, M14's still fixes and the PR #27 review
+fixes), run on 2026-12-03 at 10:05 (load average 23–34), in 48 s.
+Command, from the repository root after `swift build -c release`, into a new output directory:
 
 ```sh
 bash notes/artifacts/m4-validation/scratch.sh "$PWD/.build/m4-tmp/scratch" "$PWD"
@@ -16,6 +17,8 @@ The first run, at `6318736`, also passed 123 of 123, but showed both defects in 
 two concerns, with `FD1001` and `FD1003` in SARIF. Its git stack script made two branches, and the bottom one used
 `flowCaseSourceHeader` without defining it. Since G1, `c7a44c1` is one concern and one slice, so `--merge 1,2`
 runs on `3af3d1d` instead. Row 122 now checks that no branch uses the property before a branch defines it.
+The rerun at `67ac828`, just after G1, also passed 123 of 123. Since `4d5d99e`, `git grep` exiting 1 on a branch
+without the property counts as a non-match instead of aborting the run.
 
 | # | Case | Exit (expected) | Result |
 |---|---|---|---|

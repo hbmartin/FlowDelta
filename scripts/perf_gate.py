@@ -48,6 +48,8 @@ from typing import Callable
 
 SCRIPTS = Path(__file__).resolve().parent
 METRICS = ("firstDeltaAfterTriageMs", "firstFunctionDeltaMs", "parseAndTriagePerFileMs")
+# The lowest limit the ratchet records, so a median of 0 ms without a floor still leaves a positive budget.
+MINIMUM_LIMIT_MS = 1
 
 # Runs one analysis of a range and returns its `--timings` object and the number of files its report lists.
 Runner = Callable[[str, str], "tuple[dict, int]"]
@@ -137,7 +139,8 @@ def evaluate(budget: dict, measurements: list[Measurement]) -> list[str]:
 
 def ratchet(budget: dict, measurements: list[Measurement]) -> tuple[dict, list[str]]:
     """A copy of `budget` with each limit lowered to its median times `headroom`, rounded up and at least the
-    metric's floor, where that is lower, and a line per change. Limits never rise."""
+    metric's floor and `MINIMUM_LIMIT_MS`, where that is lower, and a line per change. Limits never rise, and stay
+    positive, as `load_budget` requires, without a floor too."""
     headroom = budget.get("headroom", 2.0)
     if not isinstance(headroom, (int, float)) or headroom < 1:
         raise PerfGateError(f"headroom must be a number of at least 1, not {headroom!r}")
@@ -151,11 +154,34 @@ def ratchet(budget: dict, measurements: list[Measurement]) -> tuple[dict, list[s
             continue
         for metric in sorted(entry["budgets"]):
             limit = entry["budgets"][metric]
-            proposed = max(math.ceil(measurement.values[metric] * headroom), math.ceil(floors.get(metric, 0)))
+            proposed = max(
+                math.ceil(measurement.values[metric] * headroom),
+                math.ceil(floors.get(metric, 0)),
+                MINIMUM_LIMIT_MS,
+            )
             if proposed < limit:
                 entry["budgets"][metric] = proposed
                 changes.append(f"{entry['name']}: {metric} {limit:g} -> {proposed} ms")
     return tightened, changes
+
+
+def count(value: object, name: str, minimum: int) -> int:
+    """`value` as a count of at least `minimum`: an integer, not a bool, a float or a string."""
+    if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
+        raise PerfGateError(f"{name} must be a whole number of at least {minimum}, not {value!r}")
+    return value
+
+
+def check_ranges(budget: dict, measurements: list[Measurement], source: Path) -> None:
+    """Refuses medians from `source` unless they name exactly the budget's ranges."""
+    budgeted = {entry["name"] for entry in budget["ranges"]}
+    measured = {measurement.name for measurement in measurements}
+    if measured != budgeted:
+        unknown = ", ".join(sorted(measured - budgeted)) or "none"
+        missing = ", ".join(sorted(budgeted - measured)) or "none"
+        raise PerfGateError(
+            f"the medians {source} do not match the budget's ranges: not budgeted: {unknown}; not measured: {missing}"
+        )
 
 
 def load_budget(path: Path) -> dict:
@@ -170,6 +196,8 @@ def load_budget(path: Path) -> dict:
         metric in METRICS and isinstance(value, (int, float)) and value >= 0 for metric, value in floors.items()
     ):
         raise PerfGateError(f"{path}: floors must map metrics to numbers of at least 0")
+    count(budget.get("runs", 5), f"{path}: runs", 1)
+    count(budget.get("warmup", 1), f"{path}: warmup", 0)
     ranges = budget.get("ranges")
     if not isinstance(ranges, list) or not ranges:
         raise PerfGateError(f"{path} has no ranges")
@@ -202,9 +230,10 @@ def load_medians(path: Path) -> tuple[str | None, int, list[Measurement]]:
             Measurement(name, int(entry["files"]), {metric: float(entry[metric]) for metric in METRICS})
             for name, entry in sorted(ranges.items())
         ]
-        return value.get("machine"), int(value["runs"]), measurements
+        runs = value["runs"]
     except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError, AttributeError) as error:
         raise PerfGateError(f"cannot read the medians {path}: {error}") from error
+    return value.get("machine"), count(runs, f"{path}: runs", 1), measurements
 
 
 def markdown_summary(
@@ -290,10 +319,11 @@ def main(arguments: list[str] | None = None, runner: Runner | None = None) -> in
         budget = load_budget(parsed.budget)
         if parsed.medians is not None:
             machine, runs, measurements = load_medians(parsed.medians)
+            check_ranges(budget, measurements, parsed.medians)
         else:
             machine = parsed.machine
-            runs = parsed.runs if parsed.runs is not None else int(budget.get("runs", 5))
-            warmup = parsed.warmup if parsed.warmup is not None else int(budget.get("warmup", 1))
+            runs = parsed.runs if parsed.runs is not None else budget.get("runs", 5)
+            warmup = parsed.warmup if parsed.warmup is not None else budget.get("warmup", 1)
             run = runner or flowdelta_runner(parsed.binary, parsed.repository)
             measurements = [measure(entry, run, runs, warmup) for entry in budget["ranges"]]
         if parsed.write_medians is not None:

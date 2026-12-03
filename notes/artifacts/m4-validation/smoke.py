@@ -319,10 +319,14 @@ else:
         problems.append("the top branch differs from c7a44c1")
     # Defect 1 in notes/019: a branch must not use lowerSwitch's new property before a branch defines it.
     for branch in branches:
-        uses = git("grep", "-l", "flowCaseSourceHeader", branch, "--", "Sources", cwd=stack_clone)
+        # `git grep` exits 1 when nothing matches, so read its status rather than raising on it.
+        found = subprocess.run(["git", "grep", "-q", "flowCaseSourceHeader", branch, "--", "Sources"],
+                               cwd=stack_clone).returncode
         defined = subprocess.run(["git", "grep", "-q", "var flowCaseSourceHeader", branch, "--", "Sources"],
-                                 cwd=stack_clone).returncode == 0
-        if uses and not defined:
+                                 cwd=stack_clone).returncode
+        if found > 1 or defined > 1:
+            problems.append(f"git grep failed on {branch} (exit {max(found, defined)})")
+        elif found == 0 and defined != 0:
             problems.append(f"{branch} uses flowCaseSourceHeader without defining it")
     notes = [f"branches {branches}; top == c7a44c1; no branch uses flowCaseSourceHeader before defining it"]
 results.append({"case": "stack: run the git script in a temporary clone", "argv": f"sh {out('stack.sh')}",

@@ -1,0 +1,151 @@
+/// One member's declarations in an entity.
+struct MemberDeclaration: Equatable {
+    /// The tokens of each declaration without its value, computed body or raw value, so changing those alone keeps
+    /// them.
+    var signatures: Set<String> = []
+    /// Every token of the declarations, in source order.
+    var tokens: [String] = []
+}
+
+/// The members an entity declares, and how a change to it changes them, for `MemberReferences`.
+enum MemberDeclarations {
+    /// The type an entity is, by its last name component, or nil when it is not a type.
+    static func ownType(of entity: SourceEntity) -> String? {
+        guard entity.kind == .type || entity.kind == .typeExtension else { return nil }
+        return entity.name.split(separator: ".").last.map(String.init) ?? entity.name
+    }
+
+    /// The type the entity is or is declared in, or nil when it is neither.
+    static func container(of entity: SourceEntity) -> String? {
+        ownType(of: entity) ?? entity.resolvedContainerPath.last
+    }
+
+    /// The member a method entity is: its name, or nil when it is not a method.
+    static func methodName(of entity: SourceEntity) -> String? {
+        entity.kind == .method && MemberReferences.isIdentifier(entity.name) ? entity.name : nil
+    }
+
+    /// Whether the entity is a function declared inside another callable.
+    static func isLocal(_ entity: SourceEntity, in entities: [SourceEntity]) -> Bool {
+        entity.kind == .method && entities.contains { other in
+            other.id != entity.id && other.path == entity.path && isCallable(other.kind)
+                && other.range.start <= entity.range.start && entity.range.end <= other.range.end
+        }
+    }
+
+    /// Whether two sides of a method declare it alike: the same modifiers, parameters and results.
+    static func hasSameSignature(_ old: SourceEntity, as new: SourceEntity) -> Bool {
+        old.declarationHeader == new.declarationHeader
+    }
+
+    /// The members that a type's own body or a method's assignments declare, by member name.
+    static func declarations(
+        in entity: SourceEntity,
+        language: SourceLanguage,
+        entities: [SourceEntity]
+    ) -> [String: MemberDeclaration] {
+        let isType = ownType(of: entity) != nil
+        guard isType || entity.kind == .method else { return [:] }
+        let nested = isType ? nestedRanges(in: entity, entities: entities) : []
+        var result: [String: MemberDeclaration] = [:]
+        func visit(_ node: SyntaxNode) {
+            if isInside(node, nested) {
+                return
+            }
+            let names = isType
+                ? MemberSyntax.typeMembers(declaredBy: node, language: language)
+                : MemberSyntax.assignedMembers(declaredBy: node, language: language)
+            guard names.isEmpty else {
+                let tokens = leaves(of: node).map(\.text)
+                for name in names where MemberReferences.isIdentifier(name) {
+                    let signature = MemberSyntax.signature(of: name, declaredBy: node, language: language)
+                    result[name, default: MemberDeclaration()].signatures.insert(signature.joined(separator: " "))
+                    result[name, default: MemberDeclaration()].tokens += tokens
+                }
+                return
+            }
+            node.children.forEach(visit)
+        }
+        visit(entity.body)
+        return result
+    }
+
+    /// How each member's declarations differ between the sides.
+    static func changes(
+        from old: [String: MemberDeclaration],
+        to new: [String: MemberDeclaration]
+    ) -> [String: MemberDefinition.Change] {
+        var result: [String: MemberDefinition.Change] = [:]
+        for (name, declaration) in new {
+            if let former = old[name] {
+                if former.signatures != declaration.signatures {
+                    result[name] = .changed
+                } else if former.tokens != declaration.tokens {
+                    result[name] = .body
+                }
+            } else {
+                result[name] = .added
+            }
+        }
+        for name in old.keys where new[name] == nil {
+            result[name] = .removed
+        }
+        return result
+    }
+
+    /// The type a callable declares as its result, when that is a single type name: Swift's and Python's `-> Name`,
+    /// TypeScript's `): Name` and Go's `) Name` or `) *Name`. Nil for any other result.
+    static func resultType(of entity: SourceEntity, language: SourceLanguage) -> String? {
+        guard isCallable(entity.kind), var header = entity.declarationHeader else { return nil }
+        while let last = header.last, ["?", "!", ":", "{"].contains(last) {
+            header.removeLast()
+        }
+        guard let type = header.last, MemberReferences.isIdentifier(type), header.count >= 2 else { return nil }
+        let before = header[header.count - 2]
+        let isResult = switch language {
+        case .swift, .python: before == "->"
+        case .typescript: before == ":" && header.dropLast(2).last == ")"
+        case .go: before == ")" || before == "*" && header.dropLast(2).last == ")"
+        case .javascript: false
+        }
+        return isResult ? type : nil
+    }
+
+    /// The ranges of the entities declared inside a type, which are not part of the type's own body.
+    static func nestedRanges(in type: SourceEntity, entities: [SourceEntity]) -> [SourceRange] {
+        entities.filter {
+            $0.id != type.id && $0.path == type.path && type.range.start <= $0.range.start
+                && $0.range.end <= type.range.end
+        }.map(\.range)
+    }
+
+    static func isInside(_ node: SyntaxNode, _ ranges: [SourceRange]) -> Bool {
+        ranges.contains { $0.start <= node.range.start && node.range.end <= $0.end }
+    }
+
+    /// The node's leaves in source order, without comments and without the subtrees inside `excluded`.
+    static func leaves(of node: SyntaxNode, outside excluded: [SourceRange] = []) -> [SyntaxNode] {
+        var result: [SyntaxNode] = []
+        func visit(_ node: SyntaxNode) {
+            if isInside(node, excluded) {
+                return
+            }
+            if node.children.isEmpty {
+                if !node.kind.hasSuffix("comment") {
+                    result.append(node)
+                }
+            } else {
+                node.children.forEach(visit)
+            }
+        }
+        visit(node)
+        return result
+    }
+
+    private static func isCallable(_ kind: EntityKind) -> Bool {
+        switch kind {
+        case .function, .method, .initializer, .deinitializer, .subscriptDeclaration, .operatorDeclaration: true
+        case .type, .typeExtension, .topLevelBinding: false
+        }
+    }
+}

@@ -178,6 +178,15 @@ class RatchetTests(unittest.TestCase):
         at_floor = budget(after_triage=50, per_file=20, floors=floors)
         self.assertEqual(perf_gate.ratchet(at_floor, [measured])[1], ["small: firstFunctionDeltaMs 1000 -> 601 ms"])
 
+    def test_a_limit_stays_at_least_one_millisecond_without_a_floor(self):
+        measured = perf_gate.Measurement("small", 10, values(0.0, 0.0, 0.0))
+        tightened, changes = perf_gate.ratchet(budget(), [measured])
+        self.assertEqual(tightened["ranges"][0]["budgets"], values(1, 1, 1))
+        self.assertIn("small: firstDeltaAfterTriageMs 250 -> 1 ms", changes)
+        self.assertEqual(perf_gate.ratchet(budget(per_file=1, first_delta=1, after_triage=1), [measured])[1], [])
+        floors = {"firstDeltaAfterTriageMs": 0}
+        self.assertEqual(perf_gate.ratchet(budget(floors=floors), [measured])[0]["ranges"][0]["budgets"], values(1, 1, 1))
+
     def test_headroom_below_one_is_refused(self):
         with self.assertRaises(perf_gate.PerfGateError):
             perf_gate.ratchet(budget(headroom=0.9), [])
@@ -297,6 +306,65 @@ class MainTests(unittest.TestCase):
             self.assertEqual(len(runner.calls), 4)
             with self.assertRaises(SystemExit):
                 self.run_main(["--budget", str(path), "--runs", "0"], FakeRunner([]))
+
+    def test_medians_must_name_exactly_the_budgeted_ranges(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = self.write_budget(directory, budget(runs=1))
+            medians = Path(directory) / "perf-medians.json"
+            measured = {"files": 10, **values(5, 100, 50)}
+            for ranges, message in [
+                ({"small": measured, "other": measured}, "other"),
+                ({"renamed": measured}, "renamed"),
+                ({}, "small"),
+            ]:
+                medians.write_text(json.dumps({"machine": MACHINE, "runs": 1, "ranges": ranges}), encoding="utf-8")
+                for extra in [[], ["--record-improvements"], ["--summary", str(Path(directory) / "summary.md")]]:
+                    status, _, errors = self.run_main(
+                        ["--budget", str(path), "--medians", str(medians)] + extra, FakeRunner([])
+                    )
+                    self.assertEqual(status, 2, f"{ranges} {extra}")
+                    self.assertIn("perf_gate: ", errors)
+                    self.assertIn(message, errors)
+                    self.assertNotIn("Traceback", errors)
+
+    def test_runs_and_warmup_must_be_counts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for key, bad in [
+                ("runs", 0),
+                ("runs", -1),
+                ("runs", 2.5),
+                ("runs", True),
+                ("runs", "5"),
+                ("runs", None),
+                ("warmup", -1),
+                ("warmup", 0.5),
+                ("warmup", False),
+                ("warmup", "1"),
+            ]:
+                value = budget(runs=1)
+                value[key] = bad
+                path = self.write_budget(directory, value)
+                status, _, errors = self.run_main(["--budget", str(path)], FakeRunner([(timings(50, 100), 10)] * 2))
+                self.assertEqual(status, 2, f"{key}={bad!r}")
+                self.assertIn(key, errors)
+                self.assertNotIn("Traceback", errors)
+            value = budget(runs=1)
+            value["warmup"] = 0
+            path = self.write_budget(directory, value)
+            runner = FakeRunner([(timings(50, 100), 10)])
+            status, _, _ = self.run_main(["--budget", str(path)], runner)
+            self.assertEqual(status, 0)
+            self.assertEqual(len(runner.calls), 1, "No warm-up run")
+
+            path = self.write_budget(directory, budget(runs=1))
+            medians = Path(directory) / "perf-medians.json"
+            for bad in [0, -3, 1.5, True, "1", None]:
+                ranges = {"small": {"files": 10, **values(5, 100, 50)}}
+                medians.write_text(json.dumps({"machine": MACHINE, "runs": bad, "ranges": ranges}), encoding="utf-8")
+                status, _, errors = self.run_main(["--budget", str(path), "--medians", str(medians)], FakeRunner([]))
+                self.assertEqual(status, 2, repr(bad))
+                self.assertIn("runs", errors)
+                self.assertNotIn("Traceback", errors)
 
     def test_a_run_error_exits_two(self):
         def failing(base: str, target: str) -> tuple[dict, int]:

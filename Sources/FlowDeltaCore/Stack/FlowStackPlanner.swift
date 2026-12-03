@@ -8,7 +8,9 @@
 /// - A **required** edge puts a callee's slice before the slice of a caller that calls it in the target, and puts the
 ///   slice of a caller that stops calling a removed function before the slice that removes it.
 /// - A **required** edge puts the slice of an entity that adds or changes a member, such as a computed property in
-///   an extension, before the slice of an entity whose new body starts using it (see `MemberReferences`).
+///   an extension, before the slice of an entity whose new body starts using it, and puts the slice of an entity
+///   that stops using a member before the slice that removes it (see `MemberReferences`). A change to a member's
+///   value or body alone orders nothing.
 /// - A **preferred** edge puts the slice of an entity that a concern's `reference` link names before the slice of
 ///   the entity that names it. Preferred edges are kept in a fixed order while they leave the order acyclic.
 /// - Slices whose required edges form a cycle collapse into one slice, which records the dependencies that closed
@@ -77,11 +79,13 @@ public enum FlowStackPlanner {
                 found.insert(FlowStackDependency(prerequisite: caller, dependent: callee, reason: .removedCall))
             }
         }
-        for reference in MemberReferences.references(in: report.files) {
-            guard index.entries[reference.user] != nil, index.entries[reference.definer] != nil else { continue }
+        for reference in MemberReferences.references(in: report.files) where !reference.isBodyOnly {
+            guard index.entries[reference.prerequisite] != nil, index.entries[reference.dependent] != nil else {
+                continue
+            }
             found.insert(FlowStackDependency(
-                prerequisite: reference.definer,
-                dependent: reference.user,
+                prerequisite: reference.prerequisite,
+                dependent: reference.dependent,
                 reason: .member
             ))
         }

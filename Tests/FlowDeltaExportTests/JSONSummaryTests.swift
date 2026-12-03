@@ -21,13 +21,13 @@ final class JSONSummaryTests: XCTestCase {
     }
 
     func testSummaryKeepsReviewFactsAndDropsRetainedNodesEdgesGraphsAndSyntax() throws {
-        let json = try exporter.jsonSummary(detailedReport())
+        let json = try exporter.jsonSummary(SummaryFixture.detailedReport())
         let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
         XCTAssertEqual(object["schemaVersion"] as? Int, 1)
         XCTAssertEqual(object["detail"] as? String, "summary")
         XCTAssertEqual(
             object.keys.sorted(),
-            ["base", "concerns", "detail", "diagnostics", "files", "schemaVersion", "target"]
+            ["base", "concerns", "detail", "diagnostics", "files", "noisePolicy", "schemaVersion", "target"]
         )
         for dropped in [
             "\"oldGraph\"",
@@ -84,9 +84,9 @@ final class JSONSummaryTests: XCTestCase {
     }
 
     func testSummaryRoundTripsThroughItsOwnDecoder() throws {
-        let json = try exporter.jsonSummary(detailedReport())
+        let json = try exporter.jsonSummary(SummaryFixture.detailedReport())
         let summary = try JSONDecoder().decode(FlowDeltaJSONSummary.self, from: Data(json.utf8))
-        XCTAssertEqual(summary, FlowDeltaJSONSummary(report: detailedReport()))
+        XCTAssertEqual(summary, FlowDeltaJSONSummary(report: SummaryFixture.detailedReport(), noisePolicy: .showAll))
         XCTAssertEqual(summary.schemaVersion, FlowDeltaJSONDocument.currentSchemaVersion)
         XCTAssertEqual(summary.detail, .summary)
         let encoder = JSONEncoder()
@@ -95,15 +95,19 @@ final class JSONSummaryTests: XCTestCase {
     }
 
     func testEachDocumentRefusesTheOtherDetail() throws {
-        let summary = try exporter.jsonSummary(detailedReport())
+        let summary = try exporter.jsonSummary(SummaryFixture.detailedReport())
         XCTAssertThrowsError(try JSONDecoder().decode(FlowDeltaJSONDocument.self, from: Data(summary.utf8))) {
             XCTAssertEqual($0 as? FlowDeltaJSONDetailError, .summary)
         }
         XCTAssertThrowsError(try JSONDecoder().decode(RevisionFlowDeltaReport.self, from: Data(summary.utf8)))
 
         for full in try [
-            exporter.render(detailedReport(), format: .json),
-            exporter.render(detailedReport(), format: .json, options: FlowDeltaExportOptions(includeWalkthrough: true))
+            exporter.render(SummaryFixture.detailedReport(), format: .json),
+            exporter.render(
+                SummaryFixture.detailedReport(),
+                format: .json,
+                options: FlowDeltaExportOptions(includeWalkthrough: true)
+            )
         ] {
             XCTAssertThrowsError(try JSONDecoder().decode(FlowDeltaJSONSummary.self, from: Data(full.utf8))) {
                 XCTAssertEqual($0 as? FlowDeltaJSONDetailError, .notSummary)
@@ -116,7 +120,7 @@ final class JSONSummaryTests: XCTestCase {
     }
 
     func testSummaryFromANewerSchemaOrWithoutAFileSideIsRejected() throws {
-        let json = try exporter.jsonSummary(detailedReport())
+        let json = try exporter.jsonSummary(SummaryFixture.detailedReport())
         let newer = json.replacingOccurrences(of: "\"schemaVersion\" : 1", with: "\"schemaVersion\" : 2")
         XCTAssertNotEqual(newer, json)
         XCTAssertThrowsError(try JSONDecoder().decode(FlowDeltaJSONSummary.self, from: Data(newer.utf8))) { error in
@@ -138,15 +142,19 @@ final class JSONSummaryTests: XCTestCase {
     }
 
     func testSummaryAppliesTheNoisePolicyAndCarriesTheWalkthroughAndAppendices() throws {
-        let report = noisyReport()
+        let report = SummaryFixture.noisyReport()
         let shown = try summary(of: report)
         XCTAssertEqual(mixed(shown)?.nodes.map(\.id.rawValue), ["after", "format", "real"])
+        XCTAssertEqual(shown.noisePolicy, .showAll)
+        XCTAssertNil(FlowDeltaJSONSummary(report: report).noisePolicy, "A summary made directly does not know it")
+        XCTAssertEqual(FlowDeltaJSONSummary(report: report, noisePolicy: .hideCosmetic).noisePolicy, .hideCosmetic)
         XCTAssertNil(shown.walkthrough)
         XCTAssertNil(shown.appendices)
 
         let options = FlowDeltaExportOptions(noise: .hideFormatting, includeWalkthrough: true)
         let hidden = try summary(of: report, options: options, appendices: [NoteAppendix(key: "note")])
         XCTAssertEqual(mixed(hidden)?.nodes.map(\.id.rawValue), ["real"])
+        XCTAssertEqual(hidden.noisePolicy, .hideFormatting)
         XCTAssertEqual(
             mixed(hidden)?.counts,
             FlowDeltaJSONSummary.Counts(added: 0, removed: 0, modified: 1, affected: 0)
@@ -175,13 +183,7 @@ final class JSONSummaryTests: XCTestCase {
             FlowDeltaExportOptions(groupByConcern: true),
             FlowDeltaExportOptions(listsUnchangedEntities: false, maximumWidth: 60)
         ]
-        for (name, report) in [
-            ("detailed", detailedReport()),
-            ("noisy", noisyReport()),
-            ("rewrite", rewriteReport()),
-            ("reordered", reorderedReport()),
-            ("golden", InteropFixture.goldenReport())
-        ] {
+        for (name, report) in SummaryFixture.all() {
             let read = try summary(of: report).report
             for options in tableOptions {
                 XCTAssertEqual(
@@ -200,28 +202,74 @@ final class JSONSummaryTests: XCTestCase {
             }
         }
         XCTAssertEqual(
-            FlowDeltaGate(conditions: Set(FlowDeltaGate.Condition.allCases)).evaluate(rewriteReport(), noise: .showAll),
+            FlowDeltaGate(conditions: Set(FlowDeltaGate.Condition.allCases)).evaluate(
+                SummaryFixture.rewriteReport(),
+                noise: .showAll
+            ),
             [.modified, .any],
             "A rewrite with a tolerated edge is a modification but not behavioral"
         )
         XCTAssertEqual(
-            FlowDeltaGate(conditions: [.behavioral]).evaluate(reorderedReport(), noise: .showAll),
+            FlowDeltaGate(conditions: [.behavioral]).evaluate(SummaryFixture.reorderedReport(), noise: .showAll),
             [.behavioral],
             "Reordered statements change only edges"
         )
+        for movesEdge in [true, false] {
+            XCTAssertEqual(
+                FlowDeltaGate(conditions: [.behavioral]).evaluate(
+                    SummaryFixture.modifiedEdgeReport(movesEdge: movesEdge),
+                    noise: .showAll
+                ),
+                [.behavioral],
+                "A case edge that does not echo its noisy case on both sides is behavioral"
+            )
+        }
+    }
+
+    /// A modified control edge keeps its base edge's ends and label, and a modified def-use edge its base ends and
+    /// symbol, so the report a summary reads back has both sides. Added and removed edges have one side.
+    func testAModifiedEdgeKeepsBothSides() throws {
+        let moved = try onlyFunction(of: SummaryFixture.modifiedEdgeReport(movesEdge: true))
+        let edge = try XCTUnwrap(moved.edges.first)
+        XCTAssertEqual([edge.source, edge.target].map(\.rawValue), ["switch", "a"])
+        XCTAssertEqual([edge.oldSource, edge.oldTarget].map(\.?.rawValue), ["switch", "b"])
+        XCTAssertEqual([edge.label, edge.oldLabel], ["case .a:", "case .a:"])
+        let dataEdge = try XCTUnwrap(moved.dataEdges.first)
+        XCTAssertEqual([dataEdge.symbol, dataEdge.definition.rawValue, dataEdge.use.rawValue], ["w", "switch", "a"])
+        XCTAssertEqual(
+            [dataEdge.oldSymbol, dataEdge.oldDefinition?.rawValue, dataEdge.oldUse?.rawValue],
+            ["v", "switch", "b"]
+        )
+        XCTAssertEqual(moved.endpoints.map(\.id.rawValue), ["b", "switch"], "A base end is a stub too")
+
+        let relabeled = try onlyFunction(of: SummaryFixture.modifiedEdgeReport(movesEdge: false))
+        XCTAssertEqual(relabeled.edges.first?.oldTarget?.rawValue, "a")
+        XCTAssertEqual(relabeled.edges.first?.oldLabel, "case .b:")
+
+        let readBack = try summary(of: SummaryFixture.modifiedEdgeReport(movesEdge: true)).report
+        let read = try XCTUnwrap(readBack.functionDeltas.first)
+        let readEdge = try XCTUnwrap(read.edges.first)
+        XCTAssertEqual([readEdge.old?.target.rawValue, readEdge.new?.target.rawValue], ["b", "a"])
+        let readDataEdge = try XCTUnwrap(read.dataFlow?.edges.first)
+        XCTAssertEqual([readDataEdge.old?.symbol, readDataEdge.new?.symbol], ["v", "w"])
+        XCTAssertEqual([readDataEdge.old?.use.rawValue, readDataEdge.new?.use.rawValue], ["b", "a"])
+
+        let run = try onlyFunction(of: SummaryFixture.detailedReport())
+        for edge in run.edges {
+            XCTAssertEqual([edge.oldSource, edge.oldTarget], [nil, nil], edge.id.rawValue)
+            XCTAssertNil(edge.oldLabel, edge.id.rawValue)
+        }
+        let oldSides = Dictionary(uniqueKeysWithValues: run.dataEdges.map {
+            ($0.symbol, [$0.oldSymbol, $0.oldDefinition?.rawValue, $0.oldUse?.rawValue])
+        })
+        XCTAssertEqual(oldSides, ["x": [nil, nil, nil], "y": ["y", "modified", "affected"]])
     }
 
     /// Every control and def-use edge a summary keeps ends at a node it keeps, or at the stub of a retained node in
     /// `endpoints`; and every stub is such an end.
     func testNoKeptEdgeDangles() throws {
         let policies: [FlowNoisePolicy] = [.showAll, .hideCosmetic]
-        for (name, report) in [
-            ("detailed", detailedReport()),
-            ("noisy", noisyReport()),
-            ("rewrite", rewriteReport()),
-            ("reordered", reorderedReport()),
-            ("golden", InteropFixture.goldenReport())
-        ] {
+        for (name, report) in SummaryFixture.all() {
             for noise in policies {
                 let options = FlowDeltaExportOptions(noise: noise)
                 for function in try summary(of: report, options: options).files.flatMap(\.functions) {
@@ -231,17 +279,19 @@ final class JSONSummaryTests: XCTestCase {
                     XCTAssertEqual(stubs, stubs.sorted { $0.rawValue < $1.rawValue }, label)
                     XCTAssertEqual(Set(stubs).count, stubs.count, label)
                     XCTAssertTrue(kept.isDisjoint(with: stubs), label)
-                    let ends = function.edges.flatMap { [$0.source, $0.target] }
-                        + function.dataEdges.flatMap { [$0.definition, $0.use] }
-                    XCTAssertTrue(Set(ends).isSubset(of: kept.union(stubs)), label)
-                    XCTAssertEqual(Set(stubs), Set(ends).subtracting(kept), label)
+                    let ends = Set((
+                        function.edges.flatMap { [$0.source, $0.target, $0.oldSource, $0.oldTarget] }
+                            + function.dataEdges.flatMap { [$0.definition, $0.use, $0.oldDefinition, $0.oldUse] }
+                    ).compactMap(\.self))
+                    XCTAssertTrue(ends.isSubset(of: kept.union(stubs)), label)
+                    XCTAssertEqual(Set(stubs), ends.subtracting(kept), label)
                 }
             }
         }
     }
 
     func testTheReportOfASummaryKeepsOnlyChangedNodesAndHasNoGraphsOrSources() throws {
-        let read = try summary(of: detailedReport()).report
+        let read = try summary(of: SummaryFixture.detailedReport()).report
         XCTAssertEqual(read.base, RevisionIdentity("base"))
         XCTAssertEqual(read.files.map(\.path), ["Sources/A.swift"])
         XCTAssertEqual(read.files.first?.comparison.new?.text, "")
@@ -260,6 +310,11 @@ final class JSONSummaryTests: XCTestCase {
 
     // MARK: - Fixtures
 
+    /// The first function of the summary of `report`.
+    private func onlyFunction(of report: RevisionFlowDeltaReport) throws -> FlowDeltaJSONSummary.Function {
+        try XCTUnwrap(summary(of: report).files.first?.functions.first)
+    }
+
     private func mixed(_ summary: FlowDeltaJSONSummary) -> FlowDeltaJSONSummary.Function? {
         summary.files.first?.functions.first { $0.name == "mixed()" }
     }
@@ -271,225 +326,6 @@ final class JSONSummaryTests: XCTestCase {
     ) throws -> FlowDeltaJSONSummary {
         let json = try exporter.jsonSummary(report, options: options, appendices: appendices)
         return try JSONDecoder().decode(FlowDeltaJSONSummary.self, from: Data(json.utf8))
-    }
-
-    /// The modified `run()`, whose header gained a parameter.
-    private func runChange() -> EntityChange {
-        EntityChange(
-            kind: .modified,
-            old: header(InteropFixture.entity("run", lines: 1 ... 9), ["(", ")"]),
-            new: header(InteropFixture.entity("run", lines: 1 ... 9), ["(", "x", ")"]),
-            confidence: MatchConfidence(tier: .signature, score: 0.9)
-        )
-    }
-
-    /// `run()`'s delta: every node state, retained and changed edges, changed data edges and graphs. The removed
-    /// edge and the added data edge leave the retained entry node.
-    private func runFunction() -> FunctionFlowDelta {
-        let entityID = StableID(rawValue: "entity.run")
-        let modified = InteropFixture.node("modified", .modified, line: 3)
-        let relabeled = FlowNodeDelta(
-            id: modified.id,
-            old: modified.old.map { FlowNode(
-                id: $0.id,
-                kind: .condition,
-                label: "if x",
-                sourceRanges: $0.sourceRanges,
-                syntaxIDs: [StableID(rawValue: "syntax")],
-                sourceOrder: 3
-            ) },
-            new: modified.new.map { FlowNode(
-                id: $0.id,
-                kind: .condition,
-                label: "if y",
-                sourceRanges: $0.sourceRanges,
-                syntaxIDs: [StableID(rawValue: "syntax")],
-                sourceOrder: 3
-            ) },
-            state: .modified
-        )
-        let nodes = [
-            InteropFixture.node("entry", .retained, line: nil, kind: .entry),
-            relabeled,
-            InteropFixture.node("added", .added, line: 4),
-            InteropFixture.node("removed", .removed, line: 5),
-            InteropFixture.node("affected", .affected, line: 6, triggers: ["modified"], basis: .data)
-        ]
-        let oldDefinition = DataFlowEdge(
-            symbol: "y",
-            definition: StableID(rawValue: "old.modified"),
-            use: StableID(rawValue: "old.affected")
-        )
-        let newDefinition = DataFlowEdge(
-            symbol: "y",
-            definition: StableID(rawValue: "new.modified"),
-            use: StableID(rawValue: "new.affected")
-        )
-        let entryDefinition = DataFlowEdge(
-            symbol: "x",
-            definition: StableID(rawValue: "new.entry"),
-            use: StableID(rawValue: "new.added")
-        )
-        let graph = ControlFlowGraph(
-            entityID: entityID,
-            nodes: nodes.compactMap(\.new),
-            edges: [],
-            entryID: StableID(rawValue: "new.entry"),
-            exitID: StableID(rawValue: "new.entry"),
-            errorExitID: StableID(rawValue: "new.entry")
-        )
-        return FunctionFlowDelta(
-            id: StableID(rawValue: "function.run"),
-            entityChange: runChange(),
-            editScript: EditScript(mappings: [], operations: []),
-            oldGraph: graph,
-            newGraph: graph,
-            nodes: nodes,
-            edges: [
-                InteropFixture.edge("entry", "modified"),
-                InteropFixture.edge("entry", "removed", .removed),
-                InteropFixture.edge("modified", "added", .added)
-            ],
-            dataFlow: FunctionDataFlowDelta(
-                oldGraph: DataFlowGraph(entityID: entityID, edges: [oldDefinition]),
-                newGraph: DataFlowGraph(entityID: entityID, edges: [newDefinition, entryDefinition]),
-                edges: [
-                    DataFlowEdgeDelta(id: newDefinition.id, old: oldDefinition, new: newDefinition, state: .modified),
-                    DataFlowEdgeDelta(id: entryDefinition.id, old: nil, new: entryDefinition, state: .added)
-                ]
-            ),
-            classifications: [.conditionChanged]
-        )
-    }
-
-    /// One file with `run()`, an added function and an unchanged type, plus concerns, diagnostics, sources, a diff
-    /// and a call graph.
-    private func detailedReport() -> RevisionFlowDeltaReport {
-        let change = runChange()
-        let runID = StableID(rawValue: "entity.run")
-        let added = InteropFixture.entity("helper", lines: 11 ... 12)
-        let type = InteropFixture.entity("Model", lines: 14 ... 15, kind: .type)
-        let snapshot = { (revision: String) in
-            SourceSnapshot(path: "Sources/A.swift", revision: RevisionIdentity(revision), language: .swift, text: "x")
-        }
-        let file = FileFlowDelta(
-            comparison: FileComparison(old: snapshot("base"), new: snapshot("target"), unifiedDiff: "@@ -1 +1 @@"),
-            entityChanges: [
-                change,
-                InteropFixture.change(old: nil, new: added),
-                EntityChange(kind: .unchanged, old: type, new: type, confidence: nil)
-            ],
-            functionDeltas: [runFunction()],
-            diagnostics: [AnalysisDiagnostic(
-                severity: .information,
-                code: .unsupportedConstruct,
-                message: "File note."
-            )]
-        )
-        let callGraph = CallGraph(nodes: [CallGraphNode(id: runID, name: "run", state: .modified)], edges: [])
-        return RevisionFlowDeltaReport(
-            base: RevisionIdentity("base"),
-            target: RevisionIdentity("target"),
-            files: [file],
-            callGraph: callGraph,
-            diagnostics: [AnalysisDiagnostic(severity: .warning, code: .partialParse, message: "Partial parse.")],
-            concerns: [FlowConcern(
-                id: StableID(rawValue: "concern"),
-                kind: .behavioral,
-                title: "Behavior",
-                memberIDs: [runID, added.id],
-                links: []
-            )]
-        )
-    }
-
-    /// A function with a formatting-only modification and a real one, and a function that is all formatting.
-    private func noisyReport() -> RevisionFlowDeltaReport {
-        let mixed = InteropFixture.entity("mixed", lines: 1 ... 5)
-        let cosmetic = InteropFixture.entity("cosmetic", lines: 7 ... 9)
-        return InteropFixture.report(
-            [InteropFixture.change(old: mixed, new: mixed), InteropFixture.change(old: cosmetic, new: cosmetic)],
-            functions: [
-                InteropFixture.function(InteropFixture.change(old: mixed, new: mixed), nodes: [
-                    InteropFixture.node("format", .modified, line: 2, noise: .formatting),
-                    InteropFixture.node("real", .modified, line: 3),
-                    InteropFixture.node("after", .affected, line: 4, triggers: ["format"])
-                ]),
-                InteropFixture.function(InteropFixture.change(old: cosmetic, new: cosmetic), nodes: [
-                    InteropFixture.node("spaces", .modified, line: 8, noise: .formatting),
-                    InteropFixture.node("tail", .retained, line: 9)
-                ])
-            ]
-        )
-    }
-
-    /// An inlined local: a removed rewrite declaration whose outgoing edge goes with it. Every change is a rewrite,
-    /// so the function is noise even though its edges changed: the added edge reroutes around the removed rewrite,
-    /// which only the base graph shows.
-    private func rewriteReport() -> RevisionFlowDeltaReport {
-        let entity = InteropFixture.entity("inline", lines: 1 ... 4)
-        let change = InteropFixture.change(old: entity, new: entity)
-        let nodes = [
-            InteropFixture.node("entry", .retained, line: nil, kind: .entry),
-            InteropFixture.node("declare", .removed, line: 2, noise: .rewrite),
-            InteropFixture.node("use", .modified, line: 3, noise: .rewrite)
-        ]
-        let edges = [
-            InteropFixture.edge("entry", "declare", .removed),
-            InteropFixture.edge("declare", "use", .removed),
-            InteropFixture.edge("entry", "use", .added)
-        ]
-        func graph(_ side: String, _ node: (FlowNodeDelta) -> FlowNode?, _ edge: (FlowEdgeDelta) -> FlowEdge?)
-            -> ControlFlowGraph
-        {
-            ControlFlowGraph(
-                entityID: entity.id,
-                nodes: nodes.compactMap(node),
-                edges: edges.compactMap(edge),
-                entryID: StableID(rawValue: "\(side).entry"),
-                exitID: StableID(rawValue: "\(side).use"),
-                errorExitID: StableID(rawValue: "\(side).use")
-            )
-        }
-        let function = FunctionFlowDelta(
-            id: StableID(rawValue: "function.inline"),
-            entityChange: change,
-            editScript: nil,
-            oldGraph: graph("old", \.old, \.old),
-            newGraph: graph("new", \.new, \.new),
-            nodes: nodes,
-            edges: edges
-        )
-        XCTAssertEqual(FlowNoiseFilter.noiseLevel(of: function), .rewrite)
-        return InteropFixture.report([change], functions: [function])
-    }
-
-    /// Two statements that swapped places: every node is retained and only fallthrough edges changed. The report
-    /// has no concerns, so the gate decides `behavioral` from the edges.
-    private func reorderedReport() -> RevisionFlowDeltaReport {
-        let entity = InteropFixture.entity("swap", lines: 1 ... 4)
-        let change = InteropFixture.change(old: entity, new: entity)
-        let nodes = [
-            InteropFixture.node("one", .retained, line: 3, oldLine: 2),
-            InteropFixture.node("two", .retained, line: 2, oldLine: 3)
-        ]
-        let edges = [InteropFixture.edge("one", "two", .removed), InteropFixture.edge("two", "one", .added)]
-        return InteropFixture.report([change], functions: [InteropFixture.function(change, nodes: nodes, edges: edges)])
-    }
-
-    private func header(_ entity: SourceEntity, _ header: [String]) -> SourceEntity {
-        SourceEntity(
-            id: entity.id,
-            kind: entity.kind,
-            name: entity.name,
-            qualifiedName: entity.qualifiedName,
-            path: entity.path,
-            range: entity.range,
-            body: entity.body,
-            parameterNames: ["x"],
-            declarationHeader: header,
-            containerPath: []
-        )
     }
 }
 

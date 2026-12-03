@@ -87,7 +87,8 @@ public struct FlowStackPlanRenderer: Sendable {
             case .call: "\(dependent) calls \(prerequisite)"
             case .removedCall: "\(prerequisite) stops calling \(dependent), which this slice removes"
             case .reference: "\(dependent) names \(prerequisite)"
-            case .member: "\(dependent) uses a member that \(prerequisite) adds or changes"
+            case .member:
+                "\(dependent) and \(prerequisite) share a member that one adds, changes or removes and the other uses"
             }
         }
     }

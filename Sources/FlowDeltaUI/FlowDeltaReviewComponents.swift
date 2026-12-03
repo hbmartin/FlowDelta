@@ -97,9 +97,9 @@ enum ReviewViewComponents {
     }
 }
 
-/// The delta legend, beside the function title. The title truncates last: the legend gives way before it, by
-/// dropping its names and keeping its swatches, which still draw each state's cue and name it in a tooltip. It
-/// shows the names again when the title leaves room.
+/// The delta legend, beside the function title. The title truncates first, down to its least width, keeping its
+/// whole text in its tooltip; only then does the legend give way, by dropping its names and keeping its swatches,
+/// which still draw each state's cue and name it in a tooltip. It shows the names again when there is room.
 @MainActor
 final class ReviewLegend: NSView {
     private static let spacing: CGFloat = 10
@@ -113,10 +113,12 @@ final class ReviewLegend: NSView {
         super.init(frame: .zero)
         items.forEach(addSubview)
         setAccessibilityIdentifier("FlowDelta.Review.Legend")
+        // The title's text gives way at the title's compression resistance, before the legend's names; its least
+        // width outranks both, so the names go once the title is down to it.
         let titlePriority = NSLayoutConstraint.Priority.defaultLow.rawValue
-        setContentCompressionResistancePriority(.init(titlePriority - 1), for: .horizontal)
+        setContentCompressionResistancePriority(.init(titlePriority + 1), for: .horizontal)
         let swatches = widthAnchor.constraint(greaterThanOrEqualToConstant: compactWidth)
-        swatches.priority = .init(titlePriority + 1)
+        swatches.priority = .init(titlePriority + 2)
         swatches.isActive = true
     }
 
@@ -352,5 +354,28 @@ final class LegendSwatch: NSView {
     static func glyphColors(for state: DeltaState, in palette: FlowPalette) -> (text: NSColor, background: NSColor)? {
         guard !FlowStateCue(FlowNodeDecoration(state: state)).badges.isEmpty else { return nil }
         return (palette.label, palette.fill(for: state, kind: .basicBlock))
+    }
+}
+
+/// A pop-up button cell that cuts a title too long for it by its `lineBreakMode`, such as in the middle to keep both
+/// ends. AppKit cuts a pop-up's title at its tail whatever the cell's line break mode.
+final class LineBreakingPopUpButtonCell: NSPopUpButtonCell {
+    override func drawTitle(_ title: NSAttributedString, withFrame frame: NSRect, in controlView: NSView) -> NSRect {
+        guard title.length > 0, title.size().width > frame.width else {
+            return super.drawTitle(title, withFrame: frame, in: controlView)
+        }
+        let cut = NSMutableAttributedString(attributedString: title)
+        let style = (title.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)?
+            .mutableCopy() as? NSMutableParagraphStyle ?? NSMutableParagraphStyle()
+        style.lineBreakMode = lineBreakMode
+        cut.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: cut.length))
+        if !isEnabled {
+            cut.addAttribute(.foregroundColor, value: NSColor.disabledControlTextColor, range: NSRange(
+                location: 0,
+                length: cut.length
+            ))
+        }
+        cut.draw(with: frame, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+        return frame
     }
 }

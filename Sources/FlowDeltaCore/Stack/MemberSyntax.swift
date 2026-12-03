@@ -42,6 +42,83 @@ enum MemberSyntax {
         }
     }
 
+    /// The tokens that declare one member of a declaration, without its value, computed body or raw value, so that
+    /// changing those alone keeps the member's signature.
+    static func signature(of name: String, declaredBy node: SyntaxNode, language: SourceLanguage) -> [String] {
+        var parts = node.children
+        if language == .swift, node.kind == "enum_entry" {
+            // An entry such as `case a = 1, b` declares several cases; each has its own segment.
+            var segment: [SyntaxNode] = []
+            for child in node.children {
+                if child.text == ",", !child.isNamed {
+                    if segment.contains(where: { $0.fieldName == "name" && $0.text == name }) {
+                        break
+                    }
+                    segment = []
+                } else {
+                    segment.append(child)
+                }
+            }
+            parts = segment.filter(\.isNamed)
+        }
+        return parts.filter { child in
+            !valueFields.contains(child.fieldName ?? "") && !(child.text == "=" && !child.isNamed)
+        }.flatMap { MemberDeclarations.leaves(of: $0).map(\.text) }
+    }
+
+    /// The UTF-16 offsets of the member names that plain assignments in the node write, such as `x` in `self.x = 1`.
+    /// A compound assignment such as `self.x += 1` reads its member too, so it is not among them.
+    static func writtenMembers(
+        in node: SyntaxNode,
+        language: SourceLanguage,
+        outside excluded: [SourceRange]
+    ) -> Set<Int> {
+        var result: Set<Int> = []
+        func visit(_ node: SyntaxNode) {
+            if MemberDeclarations.isInside(node, excluded) {
+                return
+            }
+            for target in assignmentTargets(of: node, language: language) {
+                let tokens = MemberDeclarations.leaves(of: target)
+                guard tokens.count >= 2, let member = tokens.last, member.isNamed,
+                      tokens[tokens.count - 2].text == "." || tokens[tokens.count - 2].text == "?."
+                else { continue }
+                result.insert(member.range.start.utf16Offset)
+            }
+            node.children.forEach(visit)
+        }
+        visit(node)
+        return result
+    }
+
+    /// The fields that hold a declaration's value rather than its signature.
+    private static let valueFields: Set<String> = ["value", "computed_value", "right", "raw_value"]
+
+    /// The expressions a plain assignment assigns to, or none when the node is not one.
+    private static func assignmentTargets(of node: SyntaxNode, language: SourceLanguage) -> [SyntaxNode] {
+        let left: SyntaxNode? = switch language {
+        case .swift:
+            node.kind == "assignment" && node.firstChild(fieldName: "operator")?.text == "="
+                ? node.firstChild(fieldName: "target")
+                : nil
+        case .go:
+            node.kind == "assignment_statement" && node.firstChild(fieldName: "operator")?.text == "="
+                ? node.firstChild(fieldName: "left")
+                : nil
+        case .python:
+            node.kind == "assignment" ? node.firstChild(fieldName: "left") : nil
+        case .typescript, .javascript:
+            node.kind == "assignment_expression" ? node.firstChild(fieldName: "left") : nil
+        }
+        guard let left else { return [] }
+        switch left.kind {
+        case "expression_list", "pattern_list", "tuple_pattern", "list_pattern":
+            return left.children.filter(\.isNamed)
+        default:
+            return [left]
+        }
+    }
+
     /// A property's bound names, or an enum entry's case names.
     private static func swiftMembers(declaredBy node: SyntaxNode) -> [String] {
         switch node.kind {

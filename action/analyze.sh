@@ -4,8 +4,9 @@
 # and the pull request comment to a new directory under $RUNNER_TEMP, so two uses of the action in one job keep
 # their own outputs, and records flowdelta's exit status as the `exit-code` output (and in the file `exit-code`)
 # instead of exiting with it, so the summary, comment and SARIF upload still happen when a --fail-on condition holds.
-# It fails itself only for invalid inputs (recording exit-code 64, as flowdelta does for a usage error) or a checkout
-# it cannot analyze (exit-code 1). Written for bash 3.2.
+# It fails itself only for invalid inputs, which validate.sh has already refused (recording exit-code 64, as
+# flowdelta does for a usage error), an event that names no revisions (64) or a checkout it cannot analyze (1).
+# Written for bash 3.2.
 #
 # Environment: FLOWDELTA_BINARY, FLOWDELTA_WORKING_DIRECTORY, FLOWDELTA_BASE, FLOWDELTA_HEAD, FLOWDELTA_FORMATS,
 # FLOWDELTA_JSON_DETAIL, FLOWDELTA_FAIL_ON, FLOWDELTA_EVENT_NAME, FLOWDELTA_PULL_REQUEST_BASE,
@@ -14,6 +15,9 @@
 set -euo pipefail
 
 : "${RUNNER_TEMP:?}" "${GITHUB_OUTPUT:?}"
+
+# shellcheck source=action/inputs.sh
+. "$(dirname "${BASH_SOURCE[0]}")/inputs.sh"
 
 # Records exit status $1 as the `exit-code` output, reports the rest of the arguments as an error, and fails the step.
 stop() {
@@ -38,29 +42,9 @@ binary=${FLOWDELTA_BINARY:-}
 [[ -n $binary ]] || fail "No flowdelta binary was installed."
 directory=${FLOWDELTA_WORKING_DIRECTORY:-.}
 
-# The file each format is written to.
-file_name() {
-    case "$1" in
-        table) echo flowdelta.txt ;;
-        json) echo flowdelta.json ;;
-        mermaid) echo flowdelta.mmd ;;
-        markdown) echo flowdelta.md ;;
-        sarif) echo flowdelta.sarif ;;
-        ranges) echo flowdelta-ranges.json ;;
-        codeql-ranges) echo flowdelta-codeql.yml ;;
-        pr-comment) echo flowdelta-comment.md ;;
-        *) return 1 ;;
-    esac
-}
-
-# Splits a list separated by commas, spaces or line breaks into words, one per line.
-words() {
-    printf '%s\n' "$1" | tr ',\t' '  ' | tr ' ' '\n' | sed '/^$/d'
-}
-
 # A revision must not look like an option.
 check_revision() {
-    [[ $1 != -* && $1 != *[[:space:]]* ]] || usage_error "'$1' is not a revision."
+    is_revision "$1" || usage_error "'$1' is not a revision."
 }
 
 if [[ ${FLOWDELTA_EVENT_NAME:-} == pull_request_target ]]; then
@@ -68,10 +52,8 @@ if [[ ${FLOWDELTA_EVENT_NAME:-} == pull_request_target ]]; then
         "means checking out its untrusted code. Run the action on pull_request."
 fi
 
-case "${FLOWDELTA_JSON_DETAIL:-summary}" in
-    full | summary) ;;
-    *) usage_error "json-detail must be full or summary, not '${FLOWDELTA_JSON_DETAIL}'." ;;
-esac
+is_json_detail "${FLOWDELTA_JSON_DETAIL:-}" \
+    || usage_error "json-detail must be full or summary, not '${FLOWDELTA_JSON_DETAIL}'."
 
 # The formats to write, each between spaces, and flowdelta's arguments for them. The comment is always written: it
 # is the step summary too.
@@ -87,11 +69,10 @@ done
 
 conditions=()
 for condition in $(words "${FLOWDELTA_FAIL_ON:-}"); do
-    case "$condition" in
-        added | removed | modified | affected | behavioral | tangled | any) conditions+=(--fail-on "$condition") ;;
-        *) usage_error "Unknown fail-on condition '$condition': use added, removed, modified, affected, behavioral," \
-            "tangled or any." ;;
-    esac
+    is_condition "$condition" \
+        || usage_error "Unknown fail-on condition '$condition': use added, removed, modified, affected," \
+            "behavioral, tangled or any."
+    conditions+=(--fail-on "$condition")
 done
 
 base=${FLOWDELTA_BASE:-}

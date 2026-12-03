@@ -98,6 +98,108 @@ enum LayoutFixture {
         )
     }
 
+    /// The target graph of the review fixture's `shippingTotal`, as the analyzer builds it, with the sizes the review
+    /// measures for its labels:
+    ///
+    /// ```swift
+    /// func shippingTotal(_ items: [Item], priority: Bool) -> Int {
+    ///     guard !items.isEmpty else { return 0 }
+    ///     var total = 0
+    ///     for item in items {
+    ///         if item.requiresTax {
+    ///             total += item.price + item.tax
+    ///         } else {
+    ///             total += item.price
+    ///         }
+    ///     }
+    ///     if priority { total += 15 }
+    ///     return total
+    /// }
+    /// ```
+    static func shippingTarget() -> (graph: ControlFlowGraph, sizes: [StableID: CGSize]) {
+        let graph = graph(
+            [
+                "entry", "guard", "return0", "varTotal", "forItems", "afterFor", "ifTax", "addTax", "addPrice",
+                "ifPriority", "add15", "returnTotal", "exit", "error"
+            ],
+            [
+                ("entry", "guard", .fallthrough), ("guard", "varTotal", .conditionTrue),
+                ("guard", "return0", .conditionFalse), ("return0", "exit", .returnFlow),
+                ("varTotal", "forItems", .fallthrough), ("forItems", "ifTax", .conditionTrue),
+                ("forItems", "afterFor", .conditionFalse), ("ifTax", "addTax", .conditionTrue),
+                ("ifTax", "addPrice", .conditionFalse), ("addTax", "forItems", .loopBack),
+                ("addPrice", "forItems", .loopBack), ("afterFor", "ifPriority", .fallthrough),
+                ("ifPriority", "add15", .conditionTrue), ("ifPriority", "returnTotal", .conditionFalse),
+                ("add15", "returnTotal", .fallthrough), ("returnTotal", "exit", .returnFlow)
+            ],
+            errorExit: "error"
+        )
+        var sizes = Dictionary(uniqueKeysWithValues: graph.nodes.map { ($0.id, CGSize(width: 132, height: 40)) })
+        sizes[id("guard")] = CGSize(width: 147, height: 40)
+        sizes[id("addTax")] = CGSize(width: 192, height: 40)
+        return (graph, sizes)
+    }
+
+    /// The Delta graph of the UI tests' `checkout` review, data dependencies included, as the review projects it:
+    ///
+    /// ```swift
+    /// func checkout(_ items: [Item], audit: Bool) -> Int {
+    ///     var total = 0
+    ///     if audit {
+    ///         record("start")
+    ///         for item in items {
+    ///             if item.isTaxable {
+    ///                 total += item.price + item.tax
+    ///             } else {
+    ///                 total += item.price
+    ///             }
+    ///         }
+    ///     }
+    ///     return total
+    /// }
+    /// ```
+    ///
+    /// Collapsed, as with Collapse Unchanged on, the loop is one summary node, `forSummary`, and the edges into and
+    /// out of the loop are the summary's.
+    static func checkout(collapsed: Bool) -> (graph: ControlFlowGraph, sizes: [StableID: CGSize]) {
+        let control: [(String, String, FlowEdgeKind)] = [
+            ("entry", "varTotal", .fallthrough), ("varTotal", "ifAudit", .fallthrough),
+            ("ifAudit", "record", .conditionTrue), ("ifAudit", "returnTotal", .conditionFalse),
+            ("returnTotal", "exit", .returnFlow)
+        ]
+        let data: [(String, String, FlowEdgeKind)] = [
+            ("entry", "ifAudit", .dataDependency), ("varTotal", "returnTotal", .dataDependency)
+        ]
+        let loop: [(String, String, FlowEdgeKind)] = if collapsed {
+            [
+                ("record", "forSummary", .fallthrough), ("forSummary", "returnTotal", .fallthrough),
+                ("forSummary", "returnTotal", .dataDependency), ("entry", "forSummary", .dataDependency),
+                ("varTotal", "forSummary", .dataDependency)
+            ]
+        } else {
+            [
+                ("record", "forItems", .fallthrough), ("forItems", "ifTaxable", .conditionTrue),
+                ("forItems", "afterFor", .conditionFalse), ("ifTaxable", "addTax", .conditionTrue),
+                ("ifTaxable", "addPrice", .conditionFalse), ("addTax", "forItems", .loopBack),
+                ("addPrice", "forItems", .loopBack), ("afterFor", "returnTotal", .fallthrough),
+                ("entry", "forItems", .dataDependency), ("varTotal", "addTax", .dataDependency),
+                ("varTotal", "addPrice", .dataDependency), ("forItems", "ifTaxable", .dataDependency),
+                ("forItems", "addTax", .dataDependency), ("forItems", "addPrice", .dataDependency),
+                ("addTax", "addPrice", .dataDependency), ("addTax", "returnTotal", .dataDependency),
+                ("addPrice", "addTax", .dataDependency), ("addPrice", "returnTotal", .dataDependency)
+            ]
+        }
+        let body = collapsed ? ["forSummary"] : ["forItems", "afterFor", "ifTaxable", "addTax", "addPrice"]
+        let graph = graph(
+            ["entry", "varTotal", "ifAudit", "record"] + body + ["returnTotal", "exit"],
+            control + data + loop
+        )
+        var sizes = Dictionary(uniqueKeysWithValues: graph.nodes.map { ($0.id, CGSize(width: 132, height: 40)) })
+        sizes[id("addTax")] = CGSize(width: 192, height: 40)
+        sizes[id("forSummary")] = CGSize(width: 132, height: 58)
+        return (graph, sizes)
+    }
+
     /// A random graph whose nodes `n0…` are all reachable from `n0`: each node after the first has an edge from an
     /// earlier node, plus `extraEdgeCount` random edges of any kind.
     static func randomReachable(

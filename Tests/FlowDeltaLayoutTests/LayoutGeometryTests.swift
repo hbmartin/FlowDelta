@@ -52,6 +52,7 @@ final class LayoutGeometryTests: XCTestCase {
         XCTAssertEqual(short.size, sizes[LayoutFixture.id("short")])
         XCTAssertEqual(tall.minY, configuration.contentInsets + 64 + configuration.verticalSpacing, accuracy: 0.001)
         XCTAssertEqual(short.minY, tall.maxY + configuration.verticalSpacing, accuracy: 0.001)
+        RouteInvariants.assertHold(graph, result)
     }
 
     func testMixedHeightFramesNeverOverlapAndRanksStack() {
@@ -86,6 +87,7 @@ final class LayoutGeometryTests: XCTestCase {
                 let top = rows[rank + 1, default: []].map(\.1.minY).min() ?? .greatestFiniteMagnitude
                 XCTAssertLessThanOrEqual(bottom + configuration.verticalSpacing, top + 0.001, "round \(round)")
             }
+            RouteInvariants.assertHold(graph, result, "round \(round)")
         }
     }
 
@@ -170,6 +172,7 @@ final class LayoutGeometryTests: XCTestCase {
         XCTAssertEqual(before, 3)
         XCTAssertLessThanOrEqual(after, before)
         XCTAssertEqual(after, 0)
+        RouteInvariants.assertHold(graph, result)
     }
 
     func testBackEdgeLanesNestInnerLoopsCloserToTheNodes() throws {
@@ -242,6 +245,7 @@ final class LayoutGeometryTests: XCTestCase {
             let expected = layout.layout(graph: graph, nodeSizes: sizes)
 
             XCTAssertEqual(layout.layout(graph: graph, nodeSizes: sizes), expected, "round \(round)")
+            RouteInvariants.assertHold(graph, expected, "round \(round)")
             for _ in 0 ..< 3 {
                 let shuffled = try LayoutFixture.shuffled(graph, using: &generator)
                 XCTAssertNotEqual(shuffled.edges, graph.edges)
@@ -270,6 +274,7 @@ final class LayoutGeometryTests: XCTestCase {
         XCTAssertEqual(leftmost, configuration.contentInsets, accuracy: 0.001)
         XCTAssertEqual(result.contentSize.width, rightmost + configuration.contentInsets, accuracy: 0.001)
         XCTAssertEqual(entry.midX, (branch.midX + other.midX) / 2, accuracy: 0.001, "A decision sits over its branches")
+        RouteInvariants.assertHold(graph, result)
     }
 
     func testRelayingOutWithItsOwnAnchorsKeepsEveryFrame() throws {
@@ -293,6 +298,7 @@ final class LayoutGeometryTests: XCTestCase {
                 }
                 XCTAssertEqual(next.contentSize.width, previous.contentSize.width, accuracy: 1e-6, "round \(round)")
                 XCTAssertEqual(next.contentSize.height, previous.contentSize.height, "round \(round)")
+                RouteInvariants.assertHold(graph, next, "round \(round).\(relayout)")
                 previous = next
             }
         }
@@ -313,6 +319,7 @@ final class LayoutGeometryTests: XCTestCase {
         XCTAssertEqual(route.points.last?.y, frame.minY)
         XCTAssertTrue(route.points.allSatisfy { $0.x >= frame.midX && $0.x <= frame.maxX + 16 })
         XCTAssertEqual(result.nodeFrames.values.map(\.minX).min(), configuration.contentInsets)
+        RouteInvariants.assertHold(graph, result)
     }
 
     private func assertRoutesAvoidNodes(
@@ -336,5 +343,6 @@ final class LayoutGeometryTests: XCTestCase {
                 )
             }
         }
+        RouteInvariants.assertHold(graph, result, file: file, line: line)
     }
 }

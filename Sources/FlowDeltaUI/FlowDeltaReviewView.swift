@@ -51,7 +51,12 @@ public final class FlowDeltaReviewView: NSView, NSTableViewDataSource, NSTableVi
     let zoomInButton = NSButton(title: "", target: nil, action: nil)
     let collapseUnchangedButton = NSButton(checkboxWithTitle: "Collapse Unchanged", target: nil, action: nil)
     /// Picks the execution path to highlight. The paths overlay fills it in `reloadPathsMenu()`.
-    let pathsPopUp = NSPopUpButton(frame: .zero, pullsDown: false)
+    let pathsPopUp: NSPopUpButton = {
+        let popUp = NSPopUpButton(frame: .zero, pullsDown: false)
+        popUp.cell = LineBreakingPopUpButtonCell(textCell: "", pullsDown: false)
+        return popUp
+    }()
+
     let coverageButton = NSButton(checkboxWithTitle: "Coverage", target: nil, action: nil)
     let detailHeader = ReviewChromeView()
     let layoutEngine = DominatorAnchoredLayout()
