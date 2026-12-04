@@ -93,14 +93,8 @@ public struct HeuristicConcernGrouper: Sendable {
         let behavioral = members.indices.filter { members[$0].kind == .behavioral }
 
         // 1. Calls between changed entities.
-        let indexByCallNode = Dictionary(
-            behavioral.map { (CallGraphNode.stableID(for: members[$0].change), $0) },
-            uniquingKeysWith: { first, _ in first }
-        )
-        for edge in report.callGraph?.edges ?? [] {
-            if let caller = indexByCallNode[edge.caller], let callee = indexByCallNode[edge.callee], caller != callee {
-                join(caller, callee, .call)
-            }
+        for (caller, callee) in Self.callLinks(in: report, members: members, behavioral: behavioral) {
+            join(caller, callee, .call)
         }
         // 2. A changed entity's new body naming another changed entity.
         for first in behavioral {
@@ -356,88 +350,10 @@ public struct HeuristicConcernGrouper: Sendable {
         typeParameters: Set<String>?
     ) -> Set<String> {
         guard let new = change.new, let language = SourceLanguage(path: new.path) else { return [] }
-        let profile = LanguageProfile.profile(for: language)
-        let rules = profile.noise
         let inner = isType ? memberRanges(in: new, members: entities.compactMap(\.new)) : []
-        var tokens: [String] = []
-        var identifiers: Set<Int> = []
-        var typeIdentifiers: Set<Int> = []
-        func visit(_ node: SyntaxNode, parent: SyntaxNode?, bound: Set<String>?) {
-            if rules.commentKinds.contains(node.kind)
-                || inner.contains(where: { $0.start <= node.range.start && node.range.end <= $0.end })
-            {
-                return
-            }
-            if rules.literalKinds.contains(node.kind) {
-                tokens.append("")
-                for expression in interpolations(in: node, language: language) {
-                    visit(expression, parent: node, bound: bound)
-                    tokens.append("")
-                }
-            } else if node.children.isEmpty {
-                let bindingName = parent.map { Self.isBinding(node, in: $0, language: language) } == true
-                let isTypeReference = Self.isTypeReference(node, language: language)
-                if node.isNamed, isTypeReference, !bindingName, bound?.contains(node.text) == false {
-                    typeIdentifiers.insert(tokens.count)
-                    identifiers.insert(tokens.count)
-                } else if node.isNamed, !isTypeReference, profile.identifierKinds.contains(node.kind), !bindingName,
-                          language == .typescript || bound?.contains(node.text) != true
-                {
-                    identifiers.insert(tokens.count)
-                }
-                tokens.append(node.text)
-            } else {
-                let enclosing = bound.map { $0.union(TypeParameterScope.parameters(of: node, language: language)) }
-                for child in node.children {
-                    let childScope = enclosing.map {
-                        TypeParameterScope.parameters(for: child, in: node, inheriting: $0, language: language)
-                    }
-                    visit(child, parent: node, bound: childScope)
-                }
-            }
-        }
-        visit(new.body, parent: nil, bound: typeParameters)
-        return references(in: tokens, identifiers: identifiers, typeIdentifiers: typeIdentifiers)
+        let read = BodyTokens(body: new.body, language: language, skipping: inner, typeParameters: typeParameters)
+        return references(in: read.tokens, identifiers: read.identifiers, typeIdentifiers: read.typeIdentifiers)
             .subtracting([new.name])
-    }
-
-    private static func isBinding(_ node: SyntaxNode, in parent: SyntaxNode, language: SourceLanguage) -> Bool {
-        if TypeParameterScope.isBinding(node, in: parent, language: language) {
-            return true
-        }
-        return node.fieldName == "name" && (parent.kind.hasSuffix("_declaration") ||
-            parent.kind.hasSuffix("_definition") || parent.kind == "variable_declarator" ||
-            parent.kind == "type_spec" || parent.kind == "type_alias")
-    }
-
-    private static func isTypeReference(_ node: SyntaxNode, language: SourceLanguage) -> Bool {
-        switch language {
-        case .swift: node.kind == "type_identifier" || node.kind == "user_type"
-        case .typescript, .go: node.kind == "type_identifier"
-        case .javascript, .python: false
-        }
-    }
-
-    private static func interpolations(in node: SyntaxNode, language: SourceLanguage) -> [SyntaxNode] {
-        switch language {
-        case .javascript, .typescript:
-            node.children.filter { $0.kind == "template_substitution" }
-        case .swift:
-            node.children.filter { $0.fieldName == "interpolation" || $0.kind == "interpolated_expression" }
-        case .python where node.kind == "concatenated_string":
-            node.children.filter { $0.kind == "string" }
-        case .python:
-            node.children.filter { $0.kind == "interpolation" }.flatMap(pythonInterpolationExpressions)
-        case .go:
-            []
-        }
-    }
-
-    private static func pythonInterpolationExpressions(_ node: SyntaxNode) -> [SyntaxNode] {
-        let expression = node.children.filter { $0.fieldName == "expression" }
-        let format = node.firstChild(fieldName: "format_specifier")
-        let nested = format?.children.filter { $0.kind == "format_expression" } ?? []
-        return expression + nested.flatMap(pythonInterpolationExpressions)
     }
 
     /// Bare identifiers: not a member after `.` (calls reach those through the call graph), and not an argument
@@ -463,28 +379,33 @@ public struct HeuristicConcernGrouper: Sendable {
         return names
     }
 
-    /// The type's tokens outside the entities declared inside it.
+    /// The type's tokens outside the entities declared inside it, in source order. The walk keeps its own stack, so
+    /// that however deeply the type nests it never runs out of the thread's.
     static func ownTokens(of type: SourceEntity, members: [SourceEntity]) -> [String] {
         let inner = memberRanges(in: type, members: members)
         let rules = SourceLanguage(path: type.path).map { LanguageProfile.profile(for: $0).noise }
         let comments = rules?.commentKinds ?? ["comment"]
-        func tokens(_ node: SyntaxNode) -> [String] {
+        var tokens: [String] = []
+        // The nodes still to read, the next one last: each node's children go on in reverse, so that they come off
+        // in source order.
+        var pending = [type.body]
+        while let node = pending.popLast() {
             if comments.contains(node.kind) || inner
                 .contains(where: { $0.start <= node.range.start && node.range.end <= $0.end })
             {
-                return []
+                continue
             }
             // A field's initial value can be a literal, so a change inside the quotes is the type's own change.
             if rules?.literalKinds.contains(node.kind) == true {
-                return FlowNoiseClassifier.literalToken(of: node).map { [$0] } ?? []
-            }
-            if node.children.isEmpty {
+                tokens += FlowNoiseClassifier.literalToken(of: node).map { [$0] } ?? []
+            } else if node.children.isEmpty {
                 let token = node.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                return token.isEmpty ? [] : [token]
+                tokens += token.isEmpty ? [] : [token]
+            } else {
+                pending += node.children.reversed()
             }
-            return node.children.flatMap(tokens)
         }
-        return tokens(type.body)
+        return tokens
     }
 
     private static func memberRanges(in type: SourceEntity, members: [SourceEntity]) -> [SourceRange] {
