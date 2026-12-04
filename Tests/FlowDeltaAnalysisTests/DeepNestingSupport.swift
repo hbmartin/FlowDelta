@@ -52,21 +52,23 @@ enum DeepNesting {
 
     /// What `work` returns, or throws, on a new thread with a 512 KB stack, the size of the stacks of Swift
     /// concurrency's and Dispatch's threads on Darwin. Throws `SmallStackTimeout` when `work` does not finish within
-    /// a minute. The caller keeps any deep tree alive until then, so that the thread never frees it: freeing a tree
-    /// recurses too.
+    /// a minute.
+    ///
+    /// Freeing a deep tree recurses too, so the thread must never free what `work` captures or returns. It lets go
+    /// of `work` and of the result before it signals, while this call still holds `work`, so whatever `work`
+    /// captured is freed on the caller's stack. Before, the thread let go of `work` only as it exited, which could
+    /// be after the caller had let go of the tree, and then the thread freed a 5,000-level tree on its 512 KB stack.
     static func onSmallStack<Value: Sendable>(_ work: @escaping @Sendable () throws -> Value) throws -> Value {
-        let box = ResultBox<Value>()
-        let finished = DispatchSemaphore(value: 0)
-        let thread = Thread {
-            box.result = Result { try work() }
-            finished.signal()
-        }
+        let handoff = SmallStackHandoff(work)
+        let thread = Thread { handoff.run() }
         thread.stackSize = 512 * 1024
         thread.start()
-        guard finished.wait(timeout: .now() + 60) == .success else {
-            throw SmallStackTimeout()
+        return try withExtendedLifetime(work) {
+            guard handoff.wait(seconds: 60) else {
+                throw SmallStackTimeout()
+            }
+            return try handoff.takeResult().get()
         }
-        return try box.result.get()
     }
 
     /// `onSmallStack`'s work did not finish within a minute.
@@ -155,8 +157,37 @@ enum NestedCallSource {
     }
 }
 
-/// The outcome of work on another thread, which that thread writes before it signals a semaphore and the waiting
-/// thread reads after.
-private final class ResultBox<Value>: @unchecked Sendable {
-    var result: Result<Value, any Error> = .failure(CancellationError())
+/// Hands `onSmallStack`'s work to its thread and the outcome back. The thread clears both before it signals, and the
+/// waiting thread reads them only after, so the semaphore orders every access.
+private final class SmallStackHandoff<Value>: @unchecked Sendable {
+    private var work: (@Sendable () throws -> Value)?
+    private var result: Result<Value, any Error>?
+    private let finished = DispatchSemaphore(value: 0)
+
+    init(_ work: @escaping @Sendable () throws -> Value) {
+        self.work = work
+    }
+
+    /// Runs the work on the calling thread, keeps its outcome, and signals. The work's last reference on this thread
+    /// goes when `outcome()` returns, before the signal.
+    func run() {
+        result = outcome()
+        finished.signal()
+    }
+
+    private func outcome() -> Result<Value, any Error> {
+        guard let work = work.take() else {
+            return .failure(CancellationError())
+        }
+        return Result { try work() }
+    }
+
+    func wait(seconds: Int) -> Bool {
+        finished.wait(timeout: .now() + .seconds(seconds)) == .success
+    }
+
+    /// The outcome, which this handoff then no longer holds, so the thread never frees it.
+    func takeResult() -> Result<Value, any Error> {
+        result.take() ?? .failure(CancellationError())
+    }
 }
