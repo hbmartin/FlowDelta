@@ -68,7 +68,7 @@ extension FlowDeltaAnalyzer {
         maximumConcurrency: Int,
         emit: @escaping @Sendable (FlowDeltaAnalysisEvent) -> Void
     ) async throws -> RevisionFlowDeltaReport {
-        try await withTaskExecutorPreference(DeepStackExecutor.shared) {
+        try await withTaskExecutorPreference(DeepStackExecutor.readyShared()) {
             try await analyzeOnPreferredExecutor(
                 comparison,
                 limits: limits,

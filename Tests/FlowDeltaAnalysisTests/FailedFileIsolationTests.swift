@@ -66,7 +66,9 @@ final class FailedFileIsolationTests: XCTestCase {
         }
 
         let analyzed = try FlowStackPlanner.plan(FlowDeltaAnalyzer().analyze(files("2")))
-        let failed = try FlowStackPlanner.plan(FlowDeltaAnalyzer().analyze(files(nested)))
+        let report = try FlowDeltaAnalyzer().analyze(files(nested))
+        let failed = FlowStackPlanner.plan(report)
+        XCTAssertEqual(try HeuristicConcernGrouper().regroupedConcerns(for: report), report.concerns)
 
         let reasons = { (plan: FlowStackPlan) in plan.edges.flatMap(\.dependencies).map(\.reason) }
         let slices = { (plan: FlowStackPlan) in plan.slices.map { $0.members.map(\.qualifiedName) } }

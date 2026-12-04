@@ -6,22 +6,37 @@ import Foundation
 /// Both trees of a match share one interner, so equal integers mean equal values across the trees.
 /// The dictionaries are only ever looked up, never iterated, so no result depends on their order.
 struct GumTreeInterner {
+    /// Source text can differ even when Swift's String comparison considers it canonically equivalent.
+    private struct ExactString: Hashable {
+        let value: String
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.value.utf8.elementsEqual(rhs.value.utf8)
+        }
+
+        func hash(into hasher: inout Hasher) {
+            var text = value
+            text.withUTF8 { hasher.combine(bytes: UnsafeRawBufferPointer($0)) }
+        }
+    }
+
     private struct ClassKey: Hashable {
         let kind: Int
         let label: Int
         let children: [Int]
     }
 
-    private var strings: [String: Int] = [:]
+    private var strings: [ExactString: Int] = [:]
     private var isomorphismClasses: [ClassKey: Int] = [:]
     private var shapeClasses: [ClassKey: Int] = [:]
 
     mutating func string(_ value: String) -> Int {
-        if let existing = strings[value] {
+        let key = ExactString(value: value)
+        if let existing = strings[key] {
             return existing
         }
         let id = strings.count
-        strings[value] = id
+        strings[key] = id
         return id
     }
 

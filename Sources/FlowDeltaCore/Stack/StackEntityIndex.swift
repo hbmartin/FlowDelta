@@ -35,13 +35,21 @@ struct StackEntityIndex: Sendable {
     let entries: [StableID: Entry]
     /// Every changed entity's ID, in path and source order, then qualified name and ID.
     let order: [StableID]
+    let analyzedFiles: [FileFlowDelta]
+    let failures: FailedAnalysisFiles
     private let rank: [StableID: Int]
 
     init(report: RevisionFlowDeltaReport) {
+        let failures = FailedAnalysisFiles(files: report.files, diagnostics: report.diagnostics)
+        self.failures = failures
+        analyzedFiles = failures.analyzed(in: report.files)
         var entries: [StableID: Entry] = [:]
-        for change in report.entityChanges where change.kind != .unchanged {
-            guard let id = change.entityID, let entity = change.new ?? change.old, entries[id] == nil else { continue }
-            entries[id] = Entry(id: id, change: change, entity: entity)
+        for file in analyzedFiles {
+            for change in file.entityChanges where change.kind != .unchanged {
+                guard let id = change.entityID, let entity = change.new ?? change.old,
+                      entries[id] == nil else { continue }
+                entries[id] = Entry(id: id, change: change, entity: entity)
+            }
         }
         let order = entries.values.sorted { lhs, rhs in
             (lhs.position, lhs.entity.qualifiedName, lhs.id) < (rhs.position, rhs.entity.qualifiedName, rhs.id)
@@ -91,7 +99,7 @@ extension FlowConcern {
                 kind: concern.kind,
                 title: concern.title,
                 memberIDs: members,
-                links: concern.links
+                links: concern.links.filter { index.entries[$0.from] != nil && index.entries[$0.to] != nil }
             ))
         }
         var unclaimed: [String: [StableID]] = [:]

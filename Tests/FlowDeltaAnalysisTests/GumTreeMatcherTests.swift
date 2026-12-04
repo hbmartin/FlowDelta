@@ -7,6 +7,22 @@ final class GumTreeMatcherTests: XCTestCase {
     private let parser = SwiftSyntaxParser()
     private let extractor = SwiftEntityExtractor()
 
+    func testCanonicallyEquivalentLiteralTextStillProducesAnUpdate() throws {
+        let parser = SourceSyntaxParser()
+        func tree(_ literal: String, _ revision: String) throws -> SyntaxNode {
+            try parser.parse(SourceSnapshot(
+                path: "sample.py",
+                revision: RevisionIdentity(revision),
+                language: .python,
+                text: "def f():\n    return \"a\(literal)\"\n"
+            )).root
+        }
+        let old = try tree("\u{0315}\u{0300}", "old")
+        let new = try tree("\u{0300}\u{0315}", "new")
+        XCTAssertNotEqual(old.structuralDigest, new.structuralDigest)
+        XCTAssertTrue(GumTreeMatcher().match(old: old, new: new).operations.contains { $0.kind == .update })
+    }
+
     func testAmbiguousIdenticalSubtreesMapByParent() throws {
         let old = try body("""
         func route() {

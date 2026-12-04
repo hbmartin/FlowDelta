@@ -43,6 +43,7 @@ public struct HeuristicConcernGrouper: Sendable {
     /// Throws `CancellationError` when a regrouping checkpoint observes task cancellation.
     public func regroupedConcerns(for report: RevisionFlowDeltaReport) throws(CancellationError) -> [FlowConcern] {
         try checkRegroupCancellation()
+        let report = FailedAnalysisFiles(files: report.files, diagnostics: report.diagnostics).forRegrouping(report)
         let resolution = try resolvedScopes(for: report)
         try checkRegroupCancellation()
         let members = Self.members(of: report, resolvedScopes: resolution.scopes)

@@ -186,12 +186,15 @@ struct StackFile {
         }
         return report.files.compactMap { file in
             let comparison = file.comparison
+            if index.failures.contains(file) {
+                return StackFile(comparison: comparison, entityIDs: [], analysisFailed: true)
+            }
             let old = comparison.old.map { byOldPath[$0.path] ?? [] } ?? []
             let new = comparison.new.map { byNewPath[$0.path] ?? [] } ?? []
             let entityIDs = index.sorted(old + new)
             let isChanged = comparison.old?.path != comparison.new?.path || comparison.old?.text != comparison.new?.text
             guard isChanged || !entityIDs.isEmpty else { return nil }
-            return StackFile(comparison: comparison, entityIDs: entityIDs, analysisFailed: file.analysisFailed)
+            return StackFile(comparison: comparison, entityIDs: entityIDs, analysisFailed: false)
         }
     }
 }

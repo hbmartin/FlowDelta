@@ -167,12 +167,12 @@ final class ConflictPreviewTests: XCTestCase {
 
     func testErrorsWithTheSameMessageAtDifferentPlacesAreAllKept() throws {
         let edits = overlappingEdits
-        func error(_ path: String, line: Int) -> AnalysisDiagnostic {
+        func error(_ path: String, line: Int, code: DiagnosticCode = .resourceLimit) -> AnalysisDiagnostic {
             let start = SourceLocation(utf8Offset: line * 10, utf16Offset: line * 10, line: line, utf16Column: 0)
             let end = SourceLocation(utf8Offset: line * 10 + 5, utf16Offset: line * 10 + 5, line: line, utf16Column: 5)
             return AnalysisDiagnostic(
                 severity: .error,
-                code: .resourceLimit,
+                code: code,
                 message: "Could not build a flow.",
                 path: path,
                 range: SourceRange(start: start, end: end)
@@ -189,17 +189,22 @@ final class ConflictPreviewTests: XCTestCase {
                 diagnostics: diagnostics
             )
         }
-        let errors = [error("A.swift", line: 1), error("A.swift", line: 7), error("B.swift", line: 1)]
+        let errors = [
+            error("A.swift", line: 1), error("A.swift", line: 1, code: .internalInvariant),
+            error("A.swift", line: 7), error("B.swift", line: 1)
+        ]
         let right = RevisionFlowDeltaReport(
             base: edits.right.base,
             target: edits.right.target,
-            files: edits.right.files + [file("A.swift", Array(errors.prefix(2))), file("B.swift", [errors[2]])],
+            files: edits.right.files + [file("A.swift", Array(errors.prefix(3))), file("B.swift", [errors[3]])],
             diagnostics: errors
         )
 
         let preview = try FlowConflictPreview.make(left: edits.left, right: right)
 
-        XCTAssertEqual(preview.diagnostics?.map(\.path), ["A.swift", "A.swift", "B.swift"])
+        XCTAssertEqual(preview.diagnostics?.map(\.path), ["A.swift", "A.swift", "A.swift", "B.swift"])
+        let samePlace = preview.diagnostics?.filter { $0.path == "A.swift" && $0.range?.start.line == 1 }
+        XCTAssertEqual(Set(samePlace?.map(\.code) ?? []), [.resourceLimit, .internalInvariant])
         XCTAssertEqual(Set(preview.diagnostics?.compactMap(\.range?.start.line) ?? []), [1, 7])
         XCTAssertEqual(Set(preview.diagnostics?.map(\.message) ?? []), ["Right branch: Could not build a flow."])
     }

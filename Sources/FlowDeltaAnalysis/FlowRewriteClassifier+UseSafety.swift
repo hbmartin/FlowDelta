@@ -17,7 +17,7 @@ import Foundation
 /// - in JavaScript and TypeScript, not be a callee or a template's tag, where the value could change the call's
 ///   `this` (`h(e)` has none, `o.h(e)` has `o`) or make an indirect `eval` direct, nor an argument or index of an
 ///   optional chain; and nothing before it may convert a value, as `+x` or `a < b` can call `valueOf`, or a computed
-///   key `[k]` can call `toString`; nor be the operand of `typeof` when the value reads a name, since `typeof missing`
+///   key `[k]` can call `toString`; nor substitute a bare name as the operand of `typeof`, since `typeof missing`
 ///   hides the ReferenceError that reading `missing` into the local throws.
 struct LocalUse {
     let roots: [SyntaxNode]
@@ -26,14 +26,9 @@ struct LocalUse {
 
     /// The one use of the local `name` in `roots`, or nil when there is none or more than one.
     init?(of name: String, in roots: [SyntaxNode], grammar: RewriteGrammar) {
-        var paths: [[SyntaxNode]] = []
-        var stack: [SyntaxNode] = []
-        for root in roots {
-            Self.collectPaths(to: name, from: root, variable: true, grammar: grammar, stack: &stack, into: &paths)
-        }
-        guard paths.count == 1 else { return nil }
+        guard let path = Self.uniquePath(to: name, in: roots, grammar: grammar) else { return nil }
         self.roots = roots
-        path = paths[0]
+        self.path = path
         self.grammar = grammar
     }
 
@@ -107,16 +102,13 @@ struct LocalUse {
     private var actsFirst: Bool {
         let onPath = Set(path.map(\.id))
         let anywhere = grammar.language == .go || (!grammar.isScript && isInAssignmentTarget)
-        func acts(_ node: SyntaxNode) -> Bool {
-            let converts = grammar.isScript && Self.canConvertInScript(node, grammar: grammar)
-            if !onPath.contains(node.id), grammar.hasEffect(node) || converts,
-               anywhere || node.range.start.utf16Offset < offset
-            {
-                return true
+        return roots.contains { root in
+            root.containsDescendant { node in
+                let converts = grammar.isScript && Self.canConvertInScript(node, grammar: grammar)
+                return !onPath.contains(node.id) && (grammar.hasEffect(node) || converts)
+                    && (anywhere || node.range.start.utf16Offset < offset)
             }
-            return node.children.contains(where: acts)
         }
-        return roots.contains(where: acts)
     }
 
     private var isInAssignmentTarget: Bool {
@@ -130,13 +122,11 @@ struct LocalUse {
     private func rebindsNames(in value: SyntaxNode, scan: RewriteBodyScan) -> Bool {
         let names = grammar.variableNames(in: value)
         guard !names.isEmpty else { return false }
-        func binds(_ node: SyntaxNode) -> Bool {
-            if let name = scan.bindingSites[node.id], names.contains(name) {
-                return true
+        return roots.contains { root in
+            root.containsDescendant { node in
+                scan.bindingSites[node.id].map(names.contains) ?? false
             }
-            return node.children.contains(where: binds)
         }
-        return roots.contains(where: binds)
     }
 
     /// In JavaScript and TypeScript, whether moving the value changes how the expression around the use evaluates:
@@ -156,30 +146,37 @@ struct LocalUse {
         }
     }
 
-    /// In JavaScript and TypeScript, whether the use is in the operand of `typeof` while the value reads a name.
+    /// Whether the substitution puts a bare name directly under a script `typeof` operator.
     /// `typeof missing` is `"undefined"` for a name nothing declares, where reading it anywhere else throws.
     private func hidesReferenceError(_ value: SyntaxNode) -> Bool {
-        guard grammar.isScript, !grammar.variableNames(in: value).isEmpty else { return false }
-        return path.contains {
-            $0.kind == "unary_expression" && $0.firstChild(fieldName: "operator")?.text == "typeof"
+        guard grammar.isScript, grammar.strippingParentheses(value).kind == "identifier" else { return false }
+        var index = path.count - 1
+        while index > 0, grammar.parenthesized(path[index - 1])?.id == path[index].id {
+            index -= 1
         }
+        guard index > 0 else { return false }
+        let parent = path[index - 1]
+        return parent.kind == "unary_expression" && parent.firstChild(fieldName: "operator")?.text == "typeof"
     }
 
     private static func hasOptionalChain(_ node: SyntaxNode) -> Bool {
-        if node.children.contains(where: { $0.kind == "optional_chain" || $0.kind == "?." }) {
-            return true
+        var pending = [node]
+        while let current = pending.popLast() {
+            for child in current.children {
+                if child.kind == "optional_chain" || child.kind == "?." {
+                    return true
+                }
+                if child.fieldName == "function" || child.fieldName == "object" {
+                    pending.append(child)
+                }
+            }
         }
-        return node.children.contains {
-            ($0.fieldName == "function" || $0.fieldName == "object") && hasOptionalChain($0)
-        }
+        return false
     }
 
     /// Whether a script expression can convert an operand to a primitive, which may call `valueOf` or `toString`:
     /// an arithmetic or comparison operator, or a computed property key, which `ToPropertyKey` converts.
     private static func canConvertInScript(_ node: SyntaxNode, grammar: RewriteGrammar) -> Bool {
-        if node.kind == "computed_property_name" {
-            return true
-        }
         if node.kind == "unary_expression" {
             return ["+", "-", "~"].contains(node.firstChild(fieldName: "operator")?.text ?? "")
         }
@@ -191,42 +188,51 @@ struct LocalUse {
 
     /// Whether `node` holds a leaf before the use that matches.
     private func hasLeaf(in node: SyntaxNode, where matches: (SyntaxNode) -> Bool) -> Bool {
-        guard node.range.start.utf16Offset < offset else { return false }
-        if node.children.isEmpty {
-            return matches(node)
+        var pending = [node]
+        while let current = pending.popLast() {
+            guard current.range.start.utf16Offset < offset else { continue }
+            if current.children.isEmpty, matches(current) {
+                return true
+            }
+            pending.append(contentsOf: current.children.reversed())
         }
-        return node.children.contains { hasLeaf(in: $0, where: matches) }
+        return false
     }
 
-    private static func collectPaths(
-        to name: String,
-        from node: SyntaxNode,
-        variable: Bool,
-        grammar: RewriteGrammar,
-        stack: inout [SyntaxNode],
-        into paths: inout [[SyntaxNode]]
-    ) {
-        stack.append(node)
-        defer { stack.removeLast() }
-        if node.children.isEmpty {
-            if variable, grammar.variableKinds.contains(node.kind), grammar.nameKey(node.text) == name {
-                paths.append(stack)
+    private static func uniquePath(to name: String, in roots: [SyntaxNode], grammar: RewriteGrammar) -> [SyntaxNode]? {
+        struct Step {
+            let node: SyntaxNode
+            let variable: Bool
+            let parent: Int?
+        }
+        var pending = roots.reversed().map { Step(node: $0, variable: true, parent: nil) }
+        var ancestors: [Step] = []
+        var result: [SyntaxNode]?
+        while let step = pending.popLast() {
+            let node = step.node
+            if node.children.isEmpty {
+                guard step.variable, grammar.variableKinds.contains(node.kind),
+                      grammar.nameKey(node.text) == name
+                else {
+                    continue
+                }
+                guard result == nil else { return nil }
+                var path = [node]
+                var parent = step.parent
+                while let index = parent {
+                    path.append(ancestors[index].node)
+                    parent = ancestors[index].parent
+                }
+                result = Array(path.reversed())
+                continue
             }
-            return
+            let parent = ancestors.count
+            ancestors.append(step)
+            pending.append(contentsOf: grammar.variableChildren(of: node, variable: step.variable).reversed().map {
+                Step(node: $0.node, variable: $0.variable, parent: parent)
+            })
         }
-        var previous: SyntaxNode?
-        for child in grammar.significantChildren(of: node) {
-            let isName = grammar.isNameContext(child, in: node, after: previous)
-            collectPaths(
-                to: name,
-                from: child,
-                variable: variable && !isName,
-                grammar: grammar,
-                stack: &stack,
-                into: &paths
-            )
-            previous = child
-        }
+        return result
     }
 }
 
@@ -305,14 +311,24 @@ extension RewriteGrammar {
     /// alone or qualified by its module, as `Swift.assert` or `XCTest.XCTAssertEqual`.
     func isAutoclosureCall(_ node: SyntaxNode) -> Bool {
         guard language == .swift, node.kind == "call_expression",
-              let callee = significantChildren(of: node).first
+              let expression = significantChildren(of: node).first
         else { return false }
-        var name = callee.text.filter { !$0.isWhitespace }
+        let callee = strippingParentheses(expression)
+        let name: String
         if callee.kind == "navigation_expression" {
-            guard let module = ["Swift.", "XCTest."].first(where: { name.hasPrefix($0) }) else { return false }
-            name.removeFirst(module.count)
-        } else if !callee.children.isEmpty {
-            return false
+            guard let target = callee.firstChild(fieldName: "target"),
+                  let suffix = callee.firstChild(fieldName: "suffix")
+            else { return false }
+            let module = strippingParentheses(target)
+            guard module.kind == "simple_identifier", ["Swift", "XCTest"].contains(nameKey(module.text)) else {
+                return false
+            }
+            let parts = significantChildren(of: suffix)
+            guard parts.count == 2, parts[0].kind == ".", parts[1].kind == "simple_identifier" else { return false }
+            name = nameKey(parts[1].text)
+        } else {
+            guard callee.kind == "simple_identifier" else { return false }
+            name = nameKey(callee.text)
         }
         return Self.autoclosureFunctions.contains(name) || name.hasPrefix("XCTAssert")
     }
@@ -320,20 +336,24 @@ extension RewriteGrammar {
     /// The keys of the variables `node` reads.
     func variableNames(in node: SyntaxNode) -> Set<String> {
         var result: Set<String> = []
-        func walk(_ node: SyntaxNode, variable: Bool) {
+        var pending = [(node: node, variable: true)]
+        while let (node, variable) = pending.popLast() {
             if node.children.isEmpty {
                 if variable, variableKinds.contains(node.kind) {
                     result.insert(nameKey(node.text))
                 }
-                return
-            }
-            var previous: SyntaxNode?
-            for child in significantChildren(of: node) {
-                walk(child, variable: variable && !isNameContext(child, in: node, after: previous))
-                previous = child
+            } else {
+                pending.append(contentsOf: variableChildren(of: node, variable: variable).reversed())
             }
         }
-        walk(node, variable: true)
         return result
+    }
+
+    fileprivate func variableChildren(of node: SyntaxNode, variable: Bool) -> [(node: SyntaxNode, variable: Bool)] {
+        var previous: SyntaxNode?
+        return significantChildren(of: node).map { child in
+            defer { previous = child }
+            return (node: child, variable: variable && !isNameContext(child, in: node, after: previous))
+        }
     }
 }

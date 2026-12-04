@@ -25,7 +25,7 @@ package struct CommandRunner: Sendable {
     /// `DeepStackExecutor`: reading, analyzing, writing and encoding a report nested as deep as
     /// `AnalysisLimits.maximumSyntaxDepth` recurses far deeper than the 512 KB stacks of Swift concurrency's threads
     /// on Darwin, or the 128 KB that musl gives a new thread, allow.
-    package func run(_ arguments: [String]) -> Int32 {
+    package func run(_ arguments: [String], startDeepThread: DeepStack.ThreadStarter = DeepStack.startThread) -> Int32 {
         BrokenPipeSignal.ignore()
         let command: any ParsableCommand
         do {
@@ -34,7 +34,11 @@ package struct CommandRunner: Sendable {
             return finish(with: error)
         }
         let parsed = ParsedCommand(command)
-        return DeepStack.run { [self] in execute(parsed.command) }
+        do {
+            return try DeepStack.run({ [self] in execute(parsed.command) }, startThread: startDeepThread)
+        } catch {
+            return finish(with: error)
+        }
     }
 
     /// Runs a parsed command and returns its exit status.
@@ -86,7 +90,8 @@ package struct CommandRunner: Sendable {
         for operation: @escaping @Sendable () async throws -> Value
     ) throws -> Value {
         let result = BlockingResult<Value>()
-        Task.detached(executorPreference: DeepStackExecutor.shared) {
+        let executor = try DeepStackExecutor.readyShared()
+        Task.detached(executorPreference: executor) {
             do {
                 try await result.complete(.success(operation()))
             } catch {

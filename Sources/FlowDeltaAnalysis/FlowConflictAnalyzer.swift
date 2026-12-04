@@ -48,7 +48,7 @@ public struct FlowConflictAnalyzer: Sendable {
         loadComparison: LoadComparison
     ) async throws -> FlowConflictPreview {
         let specs = try Self.specs(left: left, right: right, base: base)
-        return try await withTaskExecutorPreference(DeepStackExecutor.shared) {
+        return try await withTaskExecutorPreference(DeepStackExecutor.readyShared()) {
             async let leftReport = report(specs.left, loadComparison: loadComparison)
             async let rightReport = report(specs.right, loadComparison: loadComparison)
             let reports = try await (left: leftReport, right: rightReport)

@@ -38,7 +38,7 @@ public struct FlowInterdiffAnalyzer: Sendable {
     /// such changes inside files whose base both reports have are followed.
     ///
     /// The whole-body limit is `options.maximumSyntaxNodesPerEntity`, or `limits.maximumSyntaxNodesPerEntity` when
-    /// the options leave it nil. Throws only `CancellationError`, when the calling task is cancelled.
+    /// the options leave it nil. Throws if cancelled or if a deep-stack worker cannot start.
     public func interdiff(
         previous: RevisionFlowDeltaReport,
         current: RevisionFlowDeltaReport,
@@ -69,7 +69,7 @@ public struct FlowInterdiffAnalyzer: Sendable {
         maximumConcurrency: Int,
         loadUpstream: () async throws -> RevisionComparison?
     ) async throws -> FlowInterdiff {
-        try await withTaskExecutorPreference(DeepStackExecutor.shared) {
+        try await withTaskExecutorPreference(DeepStackExecutor.readyShared()) {
             try await interdiffOnPreferredExecutor(
                 previous: previous,
                 current: current,

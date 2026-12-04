@@ -59,28 +59,39 @@ final class SynchronousDeepStackTests: XCTestCase {
     }
 
     func testAFunctionDeltaAtTheLimitBuildsOnASmallStack() throws {
-        let nesting = try NestedCallSource.deepestNesting(.swift)
-        let old = try SourceAnalyzer().analyze(NestedCallSource.snapshot(.swift, nesting: 0, revision: "base"))
-        let new = try SourceAnalyzer().analyze(NestedCallSource.snapshot(.swift, nesting: nesting))
-        let oldEntity = try XCTUnwrap(old.entities.first { $0.name == "g" })
-        let newEntity = try XCTUnwrap(new.entities.first { $0.name == "g" })
-        let change = EntityChange(
-            kind: .modified,
-            old: oldEntity,
-            new: newEntity,
-            confidence: MatchConfidence(tier: .exactName, score: 1)
-        )
-
-        let delta = try DeepNesting.onSmallStack {
-            MatchedFlowDeltaBuilder().build(
-                entityChange: change,
-                editScript: nil,
-                oldGraph: old.graphs[oldEntity.id],
-                newGraph: new.graphs[newEntity.id]
+        for language in NestedCallSource.languages {
+            let nesting = try NestedCallSource.deepestNesting(language)
+            let snapshot = NestedCallSource.snapshot(language, nesting: nesting, revision: "base")
+            let target = SourceSnapshot(
+                path: snapshot.path,
+                revision: RevisionIdentity("target"),
+                language: language,
+                text: snapshot.text.replacingOccurrences(of: "1", with: "2")
             )
-        }
+            let old = try SourceAnalyzer().analyze(snapshot)
+            let new = try SourceAnalyzer().analyze(target)
+            let oldEntity = try XCTUnwrap(old.entities.first { $0.name == "g" })
+            let newEntity = try XCTUnwrap(new.entities.first { $0.name == "g" })
+            let change = EntityChange(
+                kind: .modified,
+                old: oldEntity,
+                new: newEntity,
+                confidence: MatchConfidence(tier: .exactName, score: 1)
+            )
 
-        XCTAssertEqual(delta.entityChange, change)
-        XCTAssertFalse(delta.nodes.isEmpty)
+            let build: @Sendable () -> FunctionFlowDelta = {
+                MatchedFlowDeltaBuilder().build(
+                    entityChange: change,
+                    editScript: nil,
+                    oldGraph: old.graphs[oldEntity.id],
+                    newGraph: new.graphs[newEntity.id]
+                )
+            }
+            let delta = try DeepNesting.onSmallStack(build)
+
+            XCTAssertEqual(delta, build(), "\(language)")
+            XCTAssertEqual(delta.entityChange, change, "\(language)")
+            XCTAssertTrue(delta.nodes.contains { $0.state == .modified }, "\(language)")
+        }
     }
 }

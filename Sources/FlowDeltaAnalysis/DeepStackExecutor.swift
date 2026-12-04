@@ -4,12 +4,11 @@ import Foundation
 /// have the room `DeepStack` describes.
 ///
 /// Jobs run on up to `threadLimit` threads with `DeepStack.stackSize`-byte stacks. A thread starts when more jobs
-/// wait than threads are idle, and then runs jobs in order for the rest of the process. When the system refuses to
-/// start the first thread, jobs go to the global concurrent executor instead, on its smaller stacks, rather than
-/// wait for a thread that never comes.
+/// wait than threads are idle, and then runs jobs in order for the rest of the process. The first worker is
+/// reserved before a caller schedules work. If the pool cannot grow, jobs wait for an existing worker.
 package final class DeepStackExecutor: TaskExecutor, @unchecked Sendable {
     /// The executor the analysis prefers: up to a thread per processor.
-    package static let shared = DeepStackExecutor(threadLimit: ProcessInfo.processInfo.activeProcessorCount)
+    private static let shared = DeepStackExecutor(threadLimit: ProcessInfo.processInfo.activeProcessorCount)
 
     let threadLimit: Int
     private let startThread: DeepStack.ThreadStarter
@@ -24,21 +23,34 @@ package final class DeepStackExecutor: TaskExecutor, @unchecked Sendable {
         self.startThread = startThread
     }
 
+    package static func readyShared() throws -> DeepStackExecutor {
+        try shared.ready()
+    }
+
+    func ready() throws -> DeepStackExecutor {
+        try Task.checkCancellation()
+        condition.lock()
+        defer { condition.unlock() }
+        guard threadCount > 0 || startWorker() else { throw DeepStackUnavailableError() }
+        return self
+    }
+
     package func enqueue(_ job: consuming ExecutorJob) {
         condition.lock()
-        if jobs.count - nextJob >= idleCount, threadCount < threadLimit,
-           startThread(DeepStack.stackSize, { [self] in runJobs() })
-        {
-            threadCount += 1
-        }
-        guard threadCount > 0 else {
-            condition.unlock()
-            globalConcurrentExecutor.enqueue(job)
-            return
+        precondition(threadCount > 0, "Call ready before scheduling deep-stack work")
+        if jobs.count - nextJob >= idleCount, threadCount < threadLimit {
+            _ = startWorker()
         }
         jobs.append(UnownedJob(job))
         condition.signal()
         condition.unlock()
+    }
+
+    /// Starts one worker while the condition is locked.
+    private func startWorker() -> Bool {
+        guard startThread(DeepStack.stackSize, { [self] in runJobs() }) else { return false }
+        threadCount += 1
+        return true
     }
 
     /// Runs queued jobs in order, waiting while there are none.
