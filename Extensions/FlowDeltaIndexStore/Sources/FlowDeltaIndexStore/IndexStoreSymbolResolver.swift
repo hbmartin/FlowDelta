@@ -33,7 +33,9 @@ struct IndexStoreSymbolResolver {
     private let internalByID: [StableID: CallGraphNode]
     /// Internal nodes' paths with symbolic links resolved, by node ID.
     private let resolvedPaths: [StableID: String]
-    private let localSourceRoot: String?
+    private let localSourceRoots: Set<String>
+    private let indexedSourceRoots: Set<String>
+    private let sourcePathMapping: IndexStoreSourcePathMapping?
     /// A symbol's definition and declaration occurrences anywhere in the index, by USR.
     private let definitions: (String) -> [SymbolOccurrence]
     /// The internal nodes that a definition in the source files lies inside.
@@ -57,12 +59,14 @@ struct IndexStoreSymbolResolver {
     /// declaration occurrences in the analyzed source files.
     init(
         graph: CallGraph,
-        localSourceRoot: String?,
+        sourcePathMapping: IndexStoreSourcePathMapping?,
         sourceDefinitions: [SymbolOccurrence],
         definitions: @escaping (String) -> [SymbolOccurrence]
     ) {
         internalNodes = graph.nodes.filter { !$0.external }
-        self.localSourceRoot = localSourceRoot.map(Self.resolvedPath)
+        self.sourcePathMapping = sourcePathMapping
+        localSourceRoots = Set(sourcePathMapping.map { [$0.localRoot, Self.resolvedPath($0.localRoot)] } ?? [])
+        indexedSourceRoots = Set(sourcePathMapping.map { [$0.indexedRoot, Self.resolvedPath($0.indexedRoot)] } ?? [])
         internalByID = Dictionary(internalNodes.map { ($0.id, $0) }) { first, _ in first }
         resolvedPaths = internalByID.compactMapValues { $0.path.map(Self.resolvedPath) }
         externalByCanonicalName = Dictionary(grouping: graph.nodes.filter(\.external)) { Self.canonicalName($0.name) }
@@ -115,7 +119,7 @@ struct IndexStoreSymbolResolver {
         }
         let pathsInFile = nodes(inFile: indexedPath).compactMap(\.path)
         let relative = pathsInFile.max { ($0.count, $0) < ($1.count, $1) }
-            ?? Self.relative(Self.resolvedPath(indexedPath), below: localSourceRoot.map { [$0] } ?? roots)
+            ?? mappedRelativePath(indexedPath) ?? Self.relative(Self.resolvedPath(indexedPath), below: roots)
         relativePaths[indexedPath] = relative
         return relative
     }
@@ -132,6 +136,38 @@ struct IndexStoreSymbolResolver {
 
     private static func resolvedPath(_ path: String) -> String {
         URL(fileURLWithPath: path).resolvingSymlinksInPath().standardized.path
+    }
+
+    private func mappedRelativePath(_ indexedPath: String) -> String? {
+        guard !localSourceRoots.isEmpty else { return nil }
+        return Self.relativeSource(indexedPath, below: localSourceRoots)
+            ?? Self.relativeSource(indexedPath, below: indexedSourceRoots)
+    }
+
+    private static func relativeSource(_ path: String, below roots: Set<String>) -> String? {
+        let lexical = URL(fileURLWithPath: path).standardized
+        if let relative = Self.relative(Self.resolvedPath(path), below: roots)
+            ?? Self.relative(lexical.path, below: roots)
+        {
+            return relative
+        }
+        // Foundation can only resolve a symlink through the part of a path that still exists.
+        var ancestor = lexical
+        var suffix: [String] = []
+        while ancestor.path != "/", !FileManager.default.fileExists(atPath: ancestor.path) {
+            suffix.append(ancestor.lastPathComponent)
+            ancestor.deleteLastPathComponent()
+        }
+        guard !suffix.isEmpty else { return nil }
+        let prefix = Self.resolvedPath(ancestor.path)
+        let resolved = URL(fileURLWithPath: prefix).appendingPathComponent(suffix.reversed().joined(separator: "/"))
+        return Self.relative(resolved.path, below: roots)
+    }
+
+    private func localPath(for indexedPath: String) -> String {
+        guard let sourcePathMapping, let relative = Self.relativeSource(indexedPath, below: indexedSourceRoots)
+        else { return indexedPath }
+        return URL(fileURLWithPath: sourcePathMapping.localRoot).appendingPathComponent(relative).path
     }
 
     /// The path below the deepest of `roots` that holds it, or nil when none does.
@@ -218,7 +254,7 @@ struct IndexStoreSymbolResolver {
 
     private mutating func utf16Column(at location: SymbolLocation) -> Int? {
         if sourceCoordinates[location.path] == nil {
-            let source = try? String(contentsOfFile: location.path, encoding: .utf8)
+            let source = try? String(contentsOfFile: localPath(for: location.path), encoding: .utf8)
             let lines = source.map { text in
                 text.unicodeScalars.split(separator: "\n", omittingEmptySubsequences: false).map(IndexedLine.init)
             }
@@ -237,10 +273,10 @@ struct IndexStoreSymbolResolver {
             return cached
         }
         let resolved = Self.resolvedPath(indexedPath)
-        let mappedRelative = localSourceRoot.flatMap { Self.relative(resolved, below: [$0]) }
+        let mappedRelative = mappedRelativePath(indexedPath)
         let inFile = internalNodes.filter { candidate in
             guard let path = candidate.path, candidate.range != nil else { return false }
-            if localSourceRoot != nil {
+            if !localSourceRoots.isEmpty {
                 return resolvedPaths[candidate.id] == resolved || mappedRelative == path
             }
             return resolvedPaths[candidate.id] == resolved || resolved.hasSuffix("/\(path)")

@@ -267,16 +267,19 @@ final class IndexStoreCallResolutionTests: XCTestCase {
     }
 
     func testRelocatedSourcesCanEnrichTheGraphAndUnreadableSourcesPreserveIt() throws {
-        let source = "/* 🧪🧪 */ func helper() -> Int { 1 }; func caller() -> Int { helper() }"
-        let fixture = try Fixture(files: ["File.swift": source], checkout: "original")
+        let caller = "/* 🧪🧪 */ func caller() -> Int { helper() }"
+        let helper = "/* 🧪🧪 */ func helper() -> Int { 1 }"
+        let fixture = try Fixture(files: ["Caller.swift": caller, "Helper.swift": helper], checkout: "original")
         addTeardownBlock { fixture.remove() }
         let oldRoot = fixture.root.appendingPathComponent("original", isDirectory: true)
         let newRoot = fixture.root.appendingPathComponent("local", isDirectory: true)
-        let localSource = newRoot.appendingPathComponent("File.swift").path
-        let callerColumn = (source as NSString).range(of: "func caller").location
+        let localCaller = newRoot.appendingPathComponent("Caller.swift").path
+        let localHelper = newRoot.appendingPathComponent("Helper.swift").path
+        let callerColumn = (caller as NSString).range(of: "func caller").location
+        let helperColumn = (helper as NSString).range(of: "func helper").location
         let graph = CallGraph(nodes: [
-            Fixture.node(id("helper"), "helper()", path: "File.swift", lines: 0 ... 0, columns: 0 ..< callerColumn),
-            Fixture.node(id("caller"), "caller()", path: "File.swift", lines: 0 ... 0, columns: callerColumn ..< 100)
+            Fixture.node(id("helper"), "helper()", path: "Helper.swift", lines: 0 ... 0, columns: helperColumn ..< 100),
+            Fixture.node(id("caller"), "caller()", path: "Caller.swift", lines: 0 ... 0, columns: callerColumn ..< 100)
         ], edges: [CallGraphEdge(caller: id("caller"), callee: id("helper"), state: .added, resolution: .direct)])
         try FileManager.default.moveItem(at: oldRoot, to: newRoot)
 
@@ -288,13 +291,15 @@ final class IndexStoreCallResolutionTests: XCTestCase {
             libraryPath: fixture.configuration.libraryPath,
             sourcePathMapping: mapping
         ))
-        let enriched = try enricher.enrich(graph, sourceFiles: [localSource])
+        let enriched = try enricher.enrich(graph, sourceFiles: [localCaller, localHelper])
 
         XCTAssertEqual(enriched.nodes, graph.nodes)
         XCTAssertEqual(enriched.edges, [
             CallGraphEdge(caller: id("caller"), callee: id("helper"), state: .added, resolution: .index)
         ])
-        try FileManager.default.removeItem(atPath: localSource)
-        XCTAssertEqual(try enricher.enrich(graph, sourceFiles: [localSource]), graph)
+        try FileManager.default.removeItem(atPath: localHelper)
+        XCTAssertEqual(try enricher.enrich(graph, sourceFiles: [localCaller, localHelper]), graph)
+        try FileManager.default.removeItem(atPath: localCaller)
+        XCTAssertEqual(try enricher.enrich(graph, sourceFiles: [localCaller, localHelper]), graph)
     }
 }

@@ -71,13 +71,13 @@ public final class IndexStoreCallGraphEnricher: CallGraphEnriching, @unchecked S
     private static let logger = Logger(subsystem: "com.hbmartin.FlowDelta", category: "IndexStore")
     private let database: IndexStoreDB
     private let library: IndexStoreLibrary?
-    private let localSourceRoot: String?
+    private let sourcePathMapping: IndexStoreSourcePathMapping?
     private let lock = NSLock()
 
     public init(database: IndexStoreDB) {
         self.database = database
         library = nil
-        localSourceRoot = nil
+        sourcePathMapping = nil
     }
 
     public convenience init(
@@ -98,7 +98,7 @@ public final class IndexStoreCallGraphEnricher: CallGraphEnriching, @unchecked S
         let libraryPath = configuration.libraryPath
         let library = try IndexStoreLibrary(dylibPath: libraryPath)
         self.library = library
-        localSourceRoot = configuration.sourcePathMapping?.localRoot
+        sourcePathMapping = configuration.sourcePathMapping
         let mapping = configuration.sourcePathMapping.map {
             PathMapping(original: $0.indexedRoot, replacement: $0.localRoot)
         }
@@ -123,10 +123,11 @@ public final class IndexStoreCallGraphEnricher: CallGraphEnriching, @unchecked S
     public func enrich(_ graph: CallGraph, sourceFiles: [String]) throws -> CallGraph {
         lock.lock()
         defer { lock.unlock() }
-        let occurrences = sourceFiles.sorted().flatMap { database.symbolOccurrences(inFilePath: $0) }
+        let occurrences = sourceFiles.sorted().filter { FileManager.default.isReadableFile(atPath: $0) }
+            .flatMap { database.symbolOccurrences(inFilePath: $0) }
         var resolver = IndexStoreSymbolResolver(
             graph: graph,
-            localSourceRoot: localSourceRoot,
+            sourcePathMapping: sourcePathMapping,
             sourceDefinitions: occurrences.filter {
                 $0.roles.contains(.definition) || $0.roles.contains(.declaration)
             },
