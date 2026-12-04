@@ -102,7 +102,9 @@ public enum FlowStackPlanner {
         let memberDefiners = Dictionary(grouping: memberReferences, by: \.user).mapValues { Set($0.map(\.definer)) }
         for link in (report.concerns ?? []).flatMap(\.links) where link.reason == .reference {
             guard link.from != link.to, index.entries[link.from] != nil, index.entries[link.to] != nil else { continue }
-            if link.isMemberReference == true || memberDefiners[link.from]?.contains(link.to) == true { continue }
+            if link.isMemberReference == true || memberDefiners[link.from]?.contains(link.to) == true {
+                continue
+            }
             found.insert(FlowStackDependency(prerequisite: link.to, dependent: link.from, reason: .reference))
         }
         return found.sorted(by: FlowStackDependency.precedes)
@@ -131,7 +133,8 @@ public enum FlowStackPlanner {
 
     /// Whether a callee's change may change what its callers see.
     ///
-    /// - A Python, TypeScript or JavaScript callee always may. Its header misses an inferred result type, and `export`, which
+    /// - A Python, TypeScript or JavaScript callee always may. Its header misses an inferred result type, and `export`,
+    /// which
     ///   sits in the enclosing `export_statement` rather than in the declaration.
     /// - A callee without a header on either side may: reports made before 0.3.2 have none.
     /// - A callee whose header has no tokens on either side may. That is a declaration with no body field, such as a

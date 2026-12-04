@@ -6,7 +6,7 @@ import XCTest
 
 final class StackCommandTests: XCTestCase {
     func testATypeScriptMemberUseThroughAnUnchangedBarrelOrdersTheDefinitionFirst() throws {
-        let fixture = try GitFixture()
+        let fixture = try temporaryGitFixture()
         try fixture.write("export { Frame } from './Frame';\n", to: "src/model/index.ts")
         try fixture.write("export class Frame { baseline = 0; }\n", to: "src/model/Frame.ts")
         try fixture.write(
