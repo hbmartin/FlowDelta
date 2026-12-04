@@ -78,10 +78,11 @@ public struct MatchedFlowDeltaBuilder: Sendable {
         )
         nodeDeltas = applyingDataCausality(dataEdgeDeltas, to: nodeDeltas)
         nodeDeltas = applyingOverwrittenDefinitions(old: oldDataGraph, new: newDataGraph, to: nodeDeltas)
-        let dataFlow: FunctionDataFlowDelta? = if oldDataGraph != nil || newDataGraph != nil {
-            FunctionDataFlowDelta(oldGraph: oldDataGraph, newGraph: newDataGraph, edges: dataEdgeDeltas)
-        } else {
-            nil
+        // A statement rather than an `if` expression: Swift's coverage counters for that expression come out
+        // negative or zero, so this file's measured coverage changed from run to run.
+        var dataFlow: FunctionDataFlowDelta?
+        if oldDataGraph != nil || newDataGraph != nil {
+            dataFlow = FunctionDataFlowDelta(oldGraph: oldDataGraph, newGraph: newDataGraph, edges: dataEdgeDeltas)
         }
         let delta = FunctionFlowDelta(
             id: StableID(
