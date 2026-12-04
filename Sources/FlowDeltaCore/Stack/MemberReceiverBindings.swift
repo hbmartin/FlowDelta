@@ -23,7 +23,10 @@ package struct MemberReceiverBindings: Sendable {
         for (name, type) in parameters {
             let erased = language == .typescript && type == "any"
             result[name, default: []].append(Binding(
-                type: erased ? nil : type, annotated: !erased, from: start, through: end,
+                type: erased ? nil : type,
+                annotated: !erased,
+                from: start,
+                through: end,
                 scopeStart: language == .go ? start : nil
             ))
         }
@@ -70,7 +73,14 @@ package struct MemberReceiverBindings: Sendable {
             }
             switch language {
             case .go:
-                collectGo(node, in: range, scopeStart: scope.lowerBound, path: path, typeNames: typeNames, into: &bindings)
+                collectGo(
+                    node,
+                    in: range,
+                    scopeStart: scope.lowerBound,
+                    path: path,
+                    typeNames: typeNames,
+                    into: &bindings
+                )
             case .swift:
                 collectSwift(node, through: enclosingScope.upperBound, into: &bindings)
             case .typescript, .javascript:
@@ -246,7 +256,9 @@ package struct MemberReceiverBindings: Sendable {
     private static func collectScript(_ node: SyntaxNode, into bindings: inout [String: [Binding]]) {
         guard let body = node.firstChild(fieldName: "body") else { return }
         let range = body.range.start.utf16Offset ..< body.range.end.utf16Offset
-        if node.kind == "for_in_statement", let left = node.firstChild(fieldName: "left") {
+        if node.kind == "for_in_statement", let declaration = node.firstChild(fieldName: "kind"),
+           ["let", "const", "var"].contains(declaration.text), let left = node.firstChild(fieldName: "left")
+        {
             bindScriptPattern(left, type: nil, in: range, into: &bindings)
         }
         guard node.kind == "arrow_function" || node.kind == "function_expression" else { return }
@@ -332,8 +344,12 @@ package struct MemberReceiverBindings: Sendable {
         var depth = 0
         var bracketDepth = 0
         for token in header {
-            if token == "[" { bracketDepth += 1 }
-            if token == "]" { bracketDepth -= 1 }
+            if token == "[" {
+                bracketDepth += 1
+            }
+            if token == "]" {
+                bracketDepth -= 1
+            }
             switch token {
             case "(":
                 depth += 1
