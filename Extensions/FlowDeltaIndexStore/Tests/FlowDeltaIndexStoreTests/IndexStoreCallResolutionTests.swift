@@ -349,12 +349,12 @@ final class IndexStoreCallResolutionTests: XCTestCase {
             CallGraphEdge(caller: $0, callee: id("b"), state: .retained, resolution: .index)
         })
 
-        XCTAssertEqual(Set(try fixture.enricher.enrich(graph, sourceFiles: sources).edges), confirmed.union([
+        XCTAssertEqual(try Set(fixture.enricher.enrich(graph, sourceFiles: sources).edges), confirmed.union([
             CallGraphEdge(caller: id("caller"), callee: id("a"), state: .retained, resolution: .index)
         ]))
         let missing = try XCTUnwrap(fixture.sourceFiles.first { $0.hasSuffix("/A.swift") })
         try FileManager.default.removeItem(atPath: missing)
-        XCTAssertEqual(Set(try fixture.enricher.enrich(graph, sourceFiles: sources).edges), confirmed.union([
+        XCTAssertEqual(try Set(fixture.enricher.enrich(graph, sourceFiles: sources).edges), confirmed.union([
             callerFallback
         ]))
     }

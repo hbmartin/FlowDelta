@@ -238,7 +238,9 @@ package enum MemberImports {
     /// A Go package clause follows only whitespace, a possible BOM, and comments such as build constraints.
     static func goPackageName(in text: String) -> String? {
         var source = text[...]
-        if source.first == "\u{FEFF}" { source.removeFirst() }
+        if source.first == "\u{FEFF}" {
+            source.removeFirst()
+        }
         guard let declaration = skippingGoTrivia(source), declaration.hasPrefix("package") else { return nil }
         let clause = declaration.dropFirst("package".count)
         guard let name = skippingGoTrivia(clause), name.startIndex != clause.startIndex else { return nil }

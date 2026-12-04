@@ -48,7 +48,13 @@ package struct MemberIndex: Sendable {
             }
         }
 
-        mutating func insert(member: String, of type: [String], family: MemberFamily, goPackage: GoPackage?, isTest: Bool) {
+        mutating func insert(
+            member: String,
+            of type: [String],
+            family: MemberFamily,
+            goPackage: GoPackage?,
+            isTest: Bool
+        ) {
             all.members[family, default: [:]][member, default: []].insert(type)
             if let goPackage {
                 all.goMembers[goPackage, default: [:]][member, default: []].insert(type)

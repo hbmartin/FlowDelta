@@ -81,7 +81,8 @@ private struct PythonNamespaceEvent {
         var events: [String: [Self]] = [:]
         var pending = root.children.reversed().map { ($0, false) }
         while let (node, conditional) = pending.popLast() {
-            let statement = node.kind == "decorated_definition" ? node.firstChild(fieldName: "definition") ?? node : node
+            let statement = node.kind == "decorated_definition" ? node
+                .firstChild(fieldName: "definition") ?? node : node
             let offset = node.range.end.utf16Offset
             switch statement.kind {
             case "class_definition", "function_definition":
@@ -89,12 +90,16 @@ private struct PythonNamespaceEvent {
                 let value: PythonNamespaceBinding = statement.kind == "function_definition"
                     ? .function(at: statement.range.start.utf16Offset) : .opaque
                 events[name.text, default: []].append(Self(offset: offset, value: value, conditional: conditional))
-            case "lambda", "list_comprehension", "dictionary_comprehension", "set_comprehension", "generator_expression":
+            case "lambda", "list_comprehension", "dictionary_comprehension", "set_comprehension",
+                 "generator_expression":
                 continue
             case "import_statement", "import_from_statement":
                 let imported = CallImports(text: statement.text, language: .python)
                 for name in Set(imported.aliases.keys).union(imported.origins.keys) {
-                    let value = PythonNamespaceBinding.imported(origin: imported.origins[name], alias: imported.aliases[name])
+                    let value = PythonNamespaceBinding.imported(
+                        origin: imported.origins[name],
+                        alias: imported.aliases[name]
+                    )
                     events[name, default: []].append(Self(offset: offset, value: value, conditional: conditional))
                 }
             default:
@@ -120,7 +125,9 @@ private struct PythonNamespaceEvent {
         guard let last = events.last else { return nil }
         for event in events.reversed() {
             guard event.value == last.value else { return .opaque }
-            if !event.conditional { return last.value }
+            if !event.conditional {
+                return last.value
+            }
         }
         return hasOuterBinding ? .opaque : last.value
     }
