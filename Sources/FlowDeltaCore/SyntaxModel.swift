@@ -33,20 +33,39 @@ public struct SyntaxNode: Codable, Hashable, Sendable, Identifiable {
         self.children = children
     }
 
+    /// The node and every node below it, in preorder.
     public var descendants: [SyntaxNode] {
-        [self] + children.flatMap(\.descendants)
-    }
-
-    public var height: Int {
-        1 + (children.map(\.height).max() ?? 0)
-    }
-
-    public var normalizedTokens: [String] {
-        if children.isEmpty {
-            let token = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            return token.isEmpty || kind == "comment" ? [] : [token]
+        var result: [SyntaxNode] = []
+        walkInPreorder { node, _ in
+            result.append(node)
+            return true
         }
-        return children.flatMap(\.normalizedTokens)
+        return result
+    }
+
+    /// The number of nodes on the longest path from the node down to a leaf, counting both.
+    public var height: Int {
+        var height = 0
+        walkInPreorder { _, depth in
+            height = max(height, depth)
+            return true
+        }
+        return height
+    }
+
+    /// The trimmed text of each leaf in source order, leaving out empty leaves and comments.
+    public var normalizedTokens: [String] {
+        var tokens: [String] = []
+        walkInPreorder { node, _ in
+            if node.children.isEmpty, node.kind != "comment" {
+                let token = node.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !token.isEmpty {
+                    tokens.append(token)
+                }
+            }
+            return true
+        }
+        return tokens
     }
 
     /// A digest of the node's kinds, text and shape. Two subtrees with equal digests differ at most in whitespace
@@ -55,7 +74,22 @@ public struct SyntaxNode: Codable, Hashable, Sendable, Identifiable {
     /// A leaf contributes its kind and `structuralLeafText`; an inner node its kind, its children's digests and,
     /// when there is any, its `uncoveredTextLabel`.
     public var structuralDigest: String {
-        combinedDigest(childDigests: children.map(\.structuralDigest))
+        // One frame per node on the path from this node down to the one being digested, holding that node's
+        // children's digests so far; the number of digests is the index of the child to digest next.
+        var frames = [DigestFrame(siblings: [self], index: 0)]
+        while true {
+            let top = frames.count - 1
+            let children = frames[top].siblings[frames[top].index].children
+            let next = frames[top].childDigests.count
+            if next < children.count {
+                frames.append(DigestFrame(siblings: children, index: next))
+                continue
+            }
+            let finished = frames.removeLast()
+            let digest = finished.siblings[finished.index].combinedDigest(childDigests: finished.childDigests)
+            guard let parent = frames.indices.last else { return digest }
+            frames[parent].childDigests.append(digest)
+        }
     }
 
     /// The node's structural digest from its children's, in order: the one formula behind `structuralDigest` and
@@ -86,11 +120,55 @@ public struct SyntaxNode: Codable, Hashable, Sendable, Identifiable {
         children.first { $0.fieldName == fieldName }
     }
 
+    /// The first node of this kind in preorder, the node itself included.
     public func firstDescendant(kind: String) -> SyntaxNode? {
-        if self.kind == kind {
-            return self
+        var found: SyntaxNode?
+        walkInPreorder { node, _ in
+            if node.kind == kind {
+                found = node
+                return false
+            }
+            return true
         }
-        return children.lazy.compactMap { $0.firstDescendant(kind: kind) }.first
+        return found
+    }
+
+    /// Calls `visit` with each node of the subtree in preorder and its depth, this node's being 1, until `visit`
+    /// returns false. The walk keeps its place in each level's children rather than recursing or copying nodes.
+    private func walkInPreorder(_ visit: (SyntaxNode, Int) -> Bool) {
+        var levels = [ChildCursor(siblings: [self])]
+        while let top = levels.indices.last {
+            let index = levels[top].next
+            guard index < levels[top].siblings.count else {
+                levels.removeLast()
+                continue
+            }
+            levels[top].next += 1
+            guard visit(levels[top].siblings[index], levels.count) else { return }
+            let children = levels[top].siblings[index].children
+            if !children.isEmpty {
+                levels.append(ChildCursor(siblings: children))
+            }
+        }
+    }
+}
+
+/// A walk's place among the children of one node: the children, and the index of the next one to visit.
+private struct ChildCursor {
+    let siblings: [SyntaxNode]
+    var next = 0
+}
+
+/// A node whose structural digest is being computed: `siblings[index]`, and its children's digests so far.
+private struct DigestFrame {
+    let siblings: [SyntaxNode]
+    let index: Int
+    var childDigests: [String] = []
+
+    init(siblings: [SyntaxNode], index: Int) {
+        self.siblings = siblings
+        self.index = index
+        childDigests.reserveCapacity(siblings[index].children.count)
     }
 }
 

@@ -7,8 +7,9 @@ import Foundation
 /// function. Files and functions appear in the order of their first finding, so the most severe come first, and
 /// findings outside any function come last in their file, under "outside functions". Each finding shows its kind,
 /// confidence, prompt and both branches' locations with 1-based lines. When either branch's analysis failed, a
-/// Diagnostics section lists those errors last, each naming its branch. Both formats escape control characters from
-/// the analyzed code, and Markdown writes code as code spans.
+/// Diagnostics section lists those errors last, each naming its branch, and the summary names each file that could
+/// not be analyzed, whose overlap is unknown, instead of claiming no findings. Both formats escape control
+/// characters from the analyzed code, and Markdown writes code as code spans.
 public struct ConflictPreviewRenderer: Sendable {
     /// The most terminal columns of a label a location shows; longer labels end in "…".
     static let labelLimit = 60
@@ -19,7 +20,7 @@ public struct ConflictPreviewRenderer: Sendable {
     public func text(_ preview: FlowConflictPreview) -> String {
         let header = "Merge review prompts: base \(escaped(preview.base.value)), left \(escaped(preview.left.value)), "
             + "right \(escaped(preview.right.value))"
-        var blocks = [[header, summary(preview)]]
+        var blocks = [[header, summary(preview, quote: escaped)]]
         for file in groups(preview) {
             var lines = [escaped(file.path)]
             for function in file.functions {
@@ -43,7 +44,7 @@ public struct ConflictPreviewRenderer: Sendable {
     public func markdown(_ preview: FlowConflictPreview) -> String {
         let revisions = "Base \(code(preview.base.value)), left \(code(preview.left.value)), right "
             + "\(code(preview.right.value))."
-        var lines = ["## Merge review prompts", "", "\(revisions) \(summary(preview))"]
+        var lines = ["## Merge review prompts", "", "\(revisions) \(summary(preview, quote: code))"]
         for file in groups(preview) {
             lines += ["", "### \(code(file.path))"]
             for function in file.functions {
@@ -108,15 +109,23 @@ public struct ConflictPreviewRenderer: Sendable {
         }
     }
 
-    private func summary(_ preview: FlowConflictPreview) -> String {
+    /// How many findings there are, and the files whose overlap is unknown because their analysis failed, each
+    /// path written by `quote`.
+    private func summary(_ preview: FlowConflictPreview, quote: (String) -> String) -> String {
+        let unanalyzed = Set((preview.diagnostics ?? []).filter(\.failsItsFile).compactMap(\.path)).sorted()
+        let unknown = unanalyzed.isEmpty ? "" : " Could not analyze \(unanalyzed.map(quote).joined(separator: ", ")), "
+            + "so whether both branches change the same code there is unknown."
         guard !preview.findings.isEmpty || preview.omittedCount > 0 else {
+            guard unanalyzed.isEmpty else {
+                return "No findings in the analyzed files." + unknown
+            }
             return "No findings: the analysis sees no statement, data, decision, call, declaration or line that both "
                 + "branches change."
         }
         let count = preview.findings.count
         let omitted = preview.omittedCount > 0 ? " (\(preview.omittedCount) more not shown)" : ""
         return "\(count) finding\(count == 1 ? "" : "s")\(omitted). They point at code to read together; they do "
-            + "not predict the merge."
+            + "not predict the merge." + unknown
     }
 
     private func textLocation(_ location: FlowConflictLocation) -> String {

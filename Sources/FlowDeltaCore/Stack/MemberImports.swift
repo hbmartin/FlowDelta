@@ -95,19 +95,49 @@ enum MemberImports {
             let isImport = start.hasPrefix("import ") || start.hasPrefix("import{")
             let isRequire = (start.hasPrefix("const ") || start.hasPrefix("let ") || start.hasPrefix("var "))
                 && start.contains("require(")
-            guard isImport || isRequire else { return nil }
-            // The statement runs on to its module's quoted name, past the lines of a long import list.
-            let statement = text[start.startIndex...].prefix(4000)
-            let head = isRequire
-                ? statement.range(of: "require(")?.upperBound ?? statement.endIndex
-                : statement.startIndex
-            guard let open = statement[head...].firstIndex(where: { $0 == "'" || $0 == "\"" || $0 == "`" }) else {
-                return nil
-            }
-            let name = statement[statement.index(after: open)...].prefix { $0 != statement[open] }
-            guard !name.isEmpty, name.endIndex < statement.endIndex else { return nil }
-            return scriptImport(of: String(name), bindings: statement[..<open], isRequire: isRequire)
+            // The statement runs on to its module's quoted name, past the lines and comments of a long import list.
+            guard isImport || isRequire, let statement = scriptStatement(from: text[start.startIndex...]),
+                  !statement.module.isEmpty,
+                  !isRequire || statement.bindings.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("require(")
+            else { return nil }
+            return scriptImport(of: statement.module, bindings: Substring(statement.bindings), isRequire: isRequire)
         }
+    }
+
+    /// The text of a script statement before its first string literal, with each `//` or `/* */` comment replaced by
+    /// a space, and that literal's contents: the module of `import … from './card'` or `require('./card')`. Nil when
+    /// no literal starts within the statement's first 4000 characters.
+    private static func scriptStatement(from text: Substring) -> (bindings: String, module: String)? {
+        var bindings = ""
+        var index = text.startIndex
+        let end = text.index(index, offsetBy: 4000, limitedBy: text.endIndex) ?? text.endIndex
+        while index < end {
+            let character = text[index]
+            if character == "'" || character == "\"" || character == "`" {
+                let contents = text[text.index(after: index)...].prefix { $0 != character && !$0.isNewline }
+                guard contents.endIndex < text.endIndex, text[contents.endIndex] == character else { return nil }
+                return (bindings, String(contents))
+            }
+            if character == "/", let after = commentEnd(in: text[index...]) {
+                bindings.append(" ")
+                index = after
+            } else {
+                bindings.append(character)
+                index = text.index(after: index)
+            }
+        }
+        return nil
+    }
+
+    /// Where the `//` or `/* */` comment that starts the text ends, or nil when none starts it.
+    private static func commentEnd(in text: Substring) -> String.Index? {
+        if text.hasPrefix("//") {
+            return text.firstIndex(where: \.isNewline) ?? text.endIndex
+        }
+        if text.hasPrefix("/*") {
+            return text.dropFirst(2).range(of: "*/")?.upperBound ?? text.endIndex
+        }
+        return nil
     }
 
     /// What `import a, { b, c as d }, * as e from` or `const { f, g: h } = require(` binds.
@@ -162,9 +192,14 @@ enum MemberImports {
             let module = statement[..<keyword.lowerBound].dropFirst("from".count).trimmingCharacters(in: .whitespaces)
             var list = String(statement[keyword.upperBound...])
             if list.drop(while: { $0 == " " }).hasPrefix("("), !list.contains(")") {
-                // A parenthesized list runs on to its `)`, past comments on its lines.
-                let rest = text[line.endIndex...].prefix(4000).prefix { $0 != ")" }
-                list += rest.split(whereSeparator: \.isNewline).map { $0.prefix { $0 != "#" } }.joined(separator: " ")
+                // A parenthesized list runs on to its `)`, past the comments on its lines and any `)` in them.
+                for next in text[line.endIndex...].prefix(4000).split(whereSeparator: \.isNewline) {
+                    let code = next.prefix { $0 != "#" }
+                    list += " " + code.prefix { $0 != ")" }
+                    if code.contains(")") {
+                        break
+                    }
+                }
             }
             return pythonImport(of: module, list: list)
         }

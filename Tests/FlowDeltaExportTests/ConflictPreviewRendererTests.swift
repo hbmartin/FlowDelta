@@ -168,6 +168,7 @@ final class ConflictPreviewRendererTests: XCTestCase {
 
     func testDiagnosticsCloseTheTextAndMarkdownAfterTheFindings() {
         let findings = preview
+        let function = location("Sources/App.swift", line: 4, "run()").range
         let failed = FlowConflictPreview(
             base: findings.base,
             left: findings.left,
@@ -185,19 +186,29 @@ final class ConflictPreviewRendererTests: XCTestCase {
                     severity: .error,
                     code: .internalInvariant,
                     message: "Left branch: Could not build the flow of `run()`: \u{1B}stop.",
-                    path: "Sources/App.swift"
+                    path: "Sources/App.swift",
+                    range: function
                 )
             ]
         )
+        // Only the file that could not be analyzed makes its overlap unknown, not the function whose flow failed.
+        let summary = "they do not predict the merge."
+        let unknown = { (path: String) in
+            " Could not analyze \(path), so whether both branches change the same code there is unknown."
+        }
+        let text = ConflictPreviewRenderer().text(findings)
+            .replacingOccurrences(of: summary, with: summary + unknown("Sources/Big_File.swift"))
+        let markdown = ConflictPreviewRenderer().markdown(findings)
+            .replacingOccurrences(of: summary, with: summary + unknown("`Sources/Big_File.swift`"))
 
-        XCTAssertEqual(ConflictPreviewRenderer().text(failed), ConflictPreviewRenderer().text(findings) + """
+        XCTAssertEqual(ConflictPreviewRenderer().text(failed), text + """
 
         Diagnostics:
           Left branch: Could not build the flow of `run()`: \\u{1B}stop.
           Right branch: Could not analyze Sources/Big_File.swift: nodeLimitExceeded(limit: 9).
 
         """)
-        XCTAssertEqual(ConflictPreviewRenderer().markdown(failed), ConflictPreviewRenderer().markdown(findings) + """
+        XCTAssertEqual(ConflictPreviewRenderer().markdown(failed), markdown + """
 
         ### Diagnostics
 

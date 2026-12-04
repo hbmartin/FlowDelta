@@ -183,12 +183,121 @@ final class MemberReferenceIndexTests: XCTestCase {
         let reads = try XCTUnwrap(small.index.reads(of: small.render, side: .target))
         XCTAssertEqual(reads.receivers["width"], Array(repeating: .type("Canvas"), count: 100))
 
-        let ratio = try growth(from: 750) { lines in
+        let ratio = try growth(from: 200) { lines in
             let (render, index) = try body(lines: lines)
             return { _ = index.reads(of: render, side: .target) }
         }
-        // About 4 in a debug build; when an interpolation's `)` sent each scan back to the body's start, about 12.
-        XCTAssertLessThan(ratio, 8, "the member reads of a body four times as long took \(ratio) times as long")
+        // About 16; when an interpolation's `)` sent each scan back to the body's start, about 220.
+        XCTAssertLessThan(ratio, 50, "the member reads of a body 16 times as long took \(ratio) times as long")
+    }
+
+    func testAnEntityMovedIntoAnAddedFileReadsWithItsOwnFilesSnapshot() throws {
+        let builder = "Sources/App/Builder.swift"
+        let lower = "    func lower() -> Int {\n        let local = 1\n        return profile.depth + local\n    }\n"
+        let head = "import Kit\n\nstruct Builder {\n    var profile = Profile()\n\n"
+            + "    func build() -> Int {\n        return profile.rules\n    }\n"
+        let (oldBuilder, olds) = try parsed(builder, head + "\n" + lower + "}\n", revision: "base")
+        let (newBuilder, news) = try parsed(builder, head + "}\n", revision: "target")
+        let (lowering, moved) = try parsed(
+            "Sources/App/Builder+Lowering.swift",
+            "import Kit\n\nextension Builder {\n" + lower + "}\n",
+            revision: "target"
+        )
+        let profile = "public struct Profile {\n    public var rules = 1\n    public var depth = 2\n}\n"
+        let (oldProfile, oldKit) = try parsed("Sources/Kit/Profile.swift", profile, revision: "base")
+        let (newProfile, newKit) = try parsed("Sources/Kit/Profile.swift", profile, revision: "target")
+        let lowerOld = try XCTUnwrap(olds.first { $0.name == "lower" })
+        // The added file comes first and holds the change that moved `lower` out of `Builder.swift`.
+        let files = [
+            FileFlowDelta(
+                comparison: FileComparison(old: nil, new: lowering),
+                entityChanges: moved.map { new in
+                    let isMoved = new.name == "lower"
+                    return EntityChange(
+                        kind: isMoved ? .moved : .added,
+                        old: isMoved ? lowerOld : nil,
+                        new: new,
+                        confidence: nil
+                    )
+                },
+                functionDeltas: []
+            ),
+            FileFlowDelta(
+                comparison: FileComparison(old: oldBuilder, new: newBuilder),
+                entityChanges: olds.filter { $0.name != "lower" }.map { old in
+                    let new = news.first { $0.name == old.name }
+                    return EntityChange(
+                        kind: old.name == "build" ? .unchanged : .modified,
+                        old: old,
+                        new: new,
+                        confidence: nil
+                    )
+                },
+                functionDeltas: []
+            ),
+            FileFlowDelta(
+                comparison: FileComparison(old: oldProfile, new: newProfile),
+                entityChanges: zip(oldKit, newKit).map { old, new in
+                    EntityChange(kind: .unchanged, old: old, new: new, confidence: nil)
+                },
+                functionDeltas: []
+            )
+        ]
+        let index = MemberIndex(files: files)
+        let build = try XCTUnwrap(olds.first { $0.name == "build" })
+        let builderType = try XCTUnwrap(olds.first { $0.name == "Builder" })
+
+        XCTAssertEqual(index.imports(ofPath: builder, side: .base), ["Kit"])
+        // The type's own body reads nothing: `build` and the moved `lower` are entities of their own.
+        XCTAssertEqual(index.reads(of: builderType, side: .base)?.receivers.keys.sorted(), [])
+        XCTAssertEqual(index.reads(of: build, side: .base)?.receivers.keys.sorted(), ["profile", "rules"])
+        XCTAssertTrue(index.canSee(
+            type: ["Profile"],
+            in: "Sources/Kit/Profile.swift",
+            from: MemberScope(of: build, family: .swift, side: .base)
+        ))
+        // Neither the type's base side nor the moved method reads or declares what `lower`'s body holds.
+        let revision = MemberRevision(files: files)
+        XCTAssertEqual(revision.uses.map(\.member), [])
+        XCTAssertEqual(revision.definitions.keys.sorted(), ["lower"])
+    }
+
+    func testAFileThatAnEarlierFileMovedAnEntityOutOfKeepsItsBaseImportsAndReads() throws {
+        let zeta = "Sources/App/Zeta.swift"
+        let use = "import Kit\n\nfunc use() { Panel.make() }\n"
+        let moved = "func moved() { print(1); print(2) }\n"
+        let board = "struct Board {\n    var x = 1\n"
+        let lower = "    func lower() -> Int {\n        print(1)\n        print(2)\n"
+            + "        return self.x + Panel.depth\n    }\n"
+        let panel = "public enum Panel {\n    public static let depth = 1\n    public static func make() {}\n}\n"
+        // `Alpha.swift` comes first and holds the changes that moved `moved` and `lower` out of `Zeta.swift`.
+        let report = try analyzeMembers([
+            ("Sources/App/Alpha.swift", .swift, "", "import Kit\n\n\(moved)\nextension Board {\n\(lower)}\n"),
+            (zeta, .swift, use + "\n\(moved)\n\(board)\n\(lower)}\n", use + "\n\(board)}\n"),
+            ("Sources/Kit/Panel.swift", .swift, panel, panel)
+        ])
+        XCTAssertEqual(
+            report.files.first?.entityChanges.compactMap(\.old).map(\.path),
+            [zeta, zeta],
+            "Alpha.swift's changes hold the base sides of the entities moved out of Zeta.swift"
+        )
+        let index = MemberIndex(files: report.files)
+        let oldUse = try entity("use", in: report, side: .base)
+        let newUse = try entity("use", in: report, side: .target)
+
+        XCTAssertEqual(index.imports(ofPath: zeta, side: .base), ["Kit"])
+        XCTAssertTrue(index.canSee(
+            type: ["Panel"],
+            in: "Sources/Kit/Panel.swift",
+            from: MemberScope(of: oldUse, family: .swift, side: .base),
+            named: "Panel"
+        ))
+        XCTAssertEqual(
+            index.reads(of: oldUse, side: .base)?.receivers,
+            index.reads(of: newUse, side: .target)?.receivers
+        )
+        // `Board` reads neither `self.x` nor `Panel.depth` itself on either side: the moved method does.
+        XCTAssertEqual(MemberRevision(files: report.files).uses.map(\.member), [])
     }
 
     func testTheIndexDoesNotDependOnFileOrder() throws {
@@ -211,6 +320,12 @@ final class MemberReferenceIndexTests: XCTestCase {
     }
 
     // MARK: Support
+
+    /// A snapshot of the Swift text at the path and its entities.
+    private func parsed(_ path: String, _ text: String, revision: String) throws -> (SourceSnapshot, [SourceEntity]) {
+        let snapshot = SourceSnapshot(path: path, revision: RevisionIdentity(revision), language: .swift, text: text)
+        return try (snapshot, SourceAnalyzer().parse(snapshot, limits: AnalysisLimits()).entities)
+    }
 
     private func entity(_ name: String, in report: RevisionFlowDeltaReport, side: MemberIndex.Side) throws
         -> SourceEntity

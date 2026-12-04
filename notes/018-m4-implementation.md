@@ -615,9 +615,7 @@ The stills showed that in `shippingTotal`'s target graph, `return 0 -> Exit` rea
 - **Performance.** The p95 layout time for random 30-node graphs is about 7 ms, against a 16.67 ms budget.
 - **Tests.** L2 adds 4 layout test methods.
 
-### G2: call resolution and implicit member reads (WU-1 `TBD`, WU-2 `TBD`, WU-3 `TBD`; merged `TBD`)
-
-> **TODO (integrator):** fill in the hashes, the results and the test counts marked `TBD` after the gate.
+### G2: call resolution and implicit member reads (WU-1 `4507245`–`7cf49b4`, WU-2 `21fecb4`–`cf79fc7`, WU-3 `88a7150`–`18fe46a`; merged `2ffe5e8`, `2ed530d`, `95bbf92`, `b4c2317`, `23a1345`, `a16ac5e`, `40994d2`)
 
 G2 fixes the call-graph defect behind G1's known gap. In `99b2584`, `FlowGraphView+Accessibility.swift` reads a local dictionary as `groups[key]`.
 - tree-sitter-swift parses a subscript as a `call_expression` whose `value_arguments` start with `[`, so the call graph saw a call named `groups`.
@@ -636,7 +634,19 @@ G2 also adds the two member reads that G1 missed: JavaScript and TypeScript dest
   - `SourcePathRole.isTest(_:)` says whether a path holds tests:
     - a directory on it is `Tests`, `tests`, `test`, `__tests__`, `__mocks__`, `testdata`, `spec` or `specs`, or ends in `Tests`;
     - or the file name matches `*_test.go`, `test_*.py`, `*_test.py`, `conftest.py`, `*.test.<ext>`, `*.spec.<ext>` or `*Tests.swift`.
-  - `MemberIndex` holds what G1's member links and the call graph share: type names, each member's declaring containers on each side (unchanged entities included), and each file side's receivers by token offset.
+  - `MemberIndex` holds what G1's member links and the call graph share:
+    - each type's full path (`Outer.State` is not `Other.State`), and each member's declaring types on each side, unchanged entities included;
+    - each file side's receivers by token offset, read with that path's own snapshot. An entity moved into an added file does not take over its old file's reader (`7cf49b4`);
+    - each file's imports, per imported name;
+    - a type's resolution from a reader's scope (`resolve(type:in:)`: innermost first, then top level, a unique suffix, an imported alias) and its visibility from the reader (`canSee`).
+- **Visibility.** A reader or caller sees another file's type only when it could name it there:
+  - **TypeScript and JavaScript:** through an import that names it, or a namespace import with an `X.T` reference. A default import named exactly like the type also counts.
+  - **Python:** through `from m import T`, `from m import *`, or `import m` with an `m.T` reference.
+  - **Go:** only within the same package directory.
+  - **Swift:** a reader in another SwiftPM module (the directory after `Sources/` or `Tests/`) must import the definer's module. When several modules declare the type, the reader's own module wins, then the one module it imports; otherwise nothing links.
+  - A type in the reader's own file is always visible.
+
+  Duck-typed Python and `any`-typed TypeScript lose links they had in G1. Precision came first; `testADuckTypedPythonReaderLinksOnlyThroughAnImport` pins the tradeoff.
 - **Call sites (A1).**
   - A subscript is never a call. In Swift that is a `call_expression` whose `value_arguments` start with `[`; elsewhere, a subscript or index expression.
   - A callee that is a call result, a parenthesized expression, a closure, `super` or anything unrecognised gives no call.
@@ -645,15 +655,17 @@ G2 also adds the two member reads that G1 missed: JavaScript and TypeScript dest
   - A Swift implicit member call, `.foo()`, goes to the external node.
 - **Resolution (A2).** Candidates are on the caller's side (the base for a removed call, the target otherwise) and in its language family, where TypeScript and JavaScript are one.
   - **Member call `x.N()`.**
-    - A typed receiver (G1's rule 2) resolves to its type's `N`: `receiver`.
-    - Any other variable resolves only when `N` has one declaring container on both sides, unchanged entities included, and is not a common name: `name`.
+    - A typed receiver (G1's rule 2) resolves to its type's `N`, compared by full type path, when the caller can see that type: `receiver`.
+    - Any other variable resolves only when `N` has exactly one declaring type path on both sides, unchanged entities included, that the caller can see, and `N` is not on the call stoplist (`append`, `insert`, `map` and other library names): `name`. A stoplisted name still resolves when Swift argument labels pick out one callee (`7771fd3`).
     - A Go package or Python module alias resolves to the free function `N` in that directory or file: `direct`.
     - An implicit or opaque receiver goes to the external node.
   - **Bare call `N()`.**
     - A name that the caller binds goes to the external node: a parameter, a header identifier, or in Swift a local binding.
     - Swift tries the caller's own containers, innermost first (`receiver`), then free functions (`direct`).
-    - Python, TypeScript, JavaScript and Go look only at free functions (`direct`). Go needs the same directory; the others need the same file or an imported name.
-  - **Ties.** Swift breaks a tie by argument labels. A call that is still ambiguous goes to the external node. A pair resolved more than once keeps its strongest resolution.
+    - Python, TypeScript, JavaScript and Go look only at free functions (`direct`). Go needs the same directory; the others need the same file or an imported name, and a Python `from m import f` resolves only in the module `m` names.
+    - A Swift free function in another module needs that module's import.
+  - **Ties.** Swift breaks a tie by argument labels, matched against each candidate's parameters (defaults and variadics included) in time proportional to parameters × arguments. Go checks arity. A call that is still ambiguous goes to the external node. A pair resolved more than once keeps its strongest resolution.
+  - **Walks.** The call-site, binding and concern-token walks use explicit stacks and keep the old preorder, so deep nesting cannot overflow them.
 - **Test and production boundary (A3).**
   - A caller or reader outside test paths drops candidates in test paths before any uniqueness check. A test sees every candidate, since tests call production code.
   - The boundary applies to call resolution, to G1's member links (`MemberReferences.definers`) and to the IndexStore enricher's name matches.
@@ -672,7 +684,10 @@ G2 also adds the two member reads that G1 missed: JavaScript and TypeScript dest
 - **Grouping step 1 (A5).** `direct`, `receiver` and `index` edges, and edges without a resolution, join a caller and callee in any state. A `name` edge joins them only when the callee was added or removed.
 - **Member reads (A6).**
   - **Destructuring.** In JavaScript and TypeScript, `const {width} = frame` and `({width} = frame)` read `frame.width`, and `const {w: width} = frame` reads `frame.w`. The value is the receiver. Rest patterns, computed keys, nested patterns and destructured parameters read nothing.
-  - **Implicit `self`.** In a Swift callable declared in a type, a bare identifier reads the type's member when nothing in the callable binds that name: a parameter, a header identifier, a pattern, a local, a `for` item, a closure parameter, a nested function, `catch`'s `error`, or `newValue` and `oldValue`. Bindings are collected over the whole body, ignoring scope, which can only miss a link. The read is recorded like `self.x`, so rewriting `self.x` as `x` is neither a start nor a stop.
+  - **Implicit `self`.** In a Swift callable declared in a type, a bare identifier reads the type's member when nothing in the callable binds that name: a parameter, a header identifier, a pattern, a local, a `for` item, a closure parameter, a nested function, `catch`'s `error`, a setter's or observer's named parameter, or `newValue` and `oldValue`. Bindings are collected over the whole body, ignoring scope, which can only miss a link. The read is recorded like `self.x`, so rewriting `self.x` as `x` is neither a start nor a stop.
+  - **Implicit members.** A Swift `.x` links only to an enum case or a `static`/`class` member. A key path `\.x` still reads instance members.
+  - **Receiver changes.** A read starts or stops when its receiver changes, not only when its count does (`edfea67`), so moving a call to another object is seen.
+  - **Speed.** The member index no longer reads every line or method body (3.5× faster), and the call-result scan matches a parenthesis past string interpolations in linear time (a 3,000-line body went from 9.2 s to 0.1 s).
 - **IndexStore enricher (A7).**
   - A symbol's definition locates the internal node whose range holds it, columns included on the range's first and last lines. Implicit definitions locate nothing: a struct's synthesized `init()` sits at the type's name, and on a one-line type it would locate the method beside it.
   - A call is `name` when an end matched an internal node only by name. Otherwise it is `index`, whether each end's definition located an internal node or the end is external.
@@ -683,35 +698,86 @@ G2 also adds the two member reads that G1 missed: JavaScript and TypeScript dest
     - a `name` edge to a located node, when the index records the same caller calling a different symbol with that node's simple name.
 
     An external node that this leaves without edges goes too. Removed edges stay, since the index reads only the target.
+- **Review rounds.** Each unit had independent read-only reviews until one found nothing, and each defect became a failing test first.
+  - **WU-1 (five rounds).**
+    - The first version linked a setter's parameter to a same-named property, joined types that only shared a last name, linked TypeScript `Props` across files, and lost a recall case at `MemberRevision:207`.
+    - The next review found an implicit `.base` linked to a stored property, imports counted per module rather than per name, a single declarer that skipped the import check, and Swift modules whose same-named types collided.
+    - Then quotes inside comments in a TypeScript import list, and a Swift read into a module the file never imports.
+    - WU-2's measurements then found the `fileByPath` defect: an entity moved into an added file took over its old file's base reader, which then had no imports.
+  - **WU-2 (three rounds).**
+    - 19% of its first `name` edges were false (`Set.insert` and other library calls). The stoplist, label matching and module rules fixed that; afterwards WU-2 checked each of the 181 `name` edges on `c5bb248..ba43e54` and found none false.
+    - Its first label matcher was exponential in the number of arguments.
+    - The last review compared the old recursive token walk with the new one over 580 repository files: identical.
+  - **WU-3 (two rounds).** An empty header counted as body-only, so a protocol requirement whose result changed did not order its caller and the `--move` slice failed to type-check (`c23056d`). The enricher's implicit definitions, columns and relative paths were also fixed (`6bed43e`).
 - **Results.**
 
   | Check | Before G2 | After |
   |---|---|---|
-  | `99b2584` stripped stack plan | a required `.call` edge from production code to `groups(of:)` | TBD |
-  | `flowdelta-tangles` (A9) `concerns.meanARI` | 0.5219 | TBD |
-  | `flowdelta-tangles` (A9) `concerns.tangledShare` | 0.9167 | TBD |
-  | `c5bb248..ba43e54` call graph: nodes, edges | TBD | TBD |
-  | `c5bb248..ba43e54` call graph: external nodes | TBD | TBD |
+  | `99b2584` stack plan | a required `.call` edge from production code to `groups(of:)` | 3 slices, no edges; only the 5 tests call `groups(of:)`, each by `receiver` |
+  | `flowdelta-tangles` (A9) `concerns.meanARI` | 0.5219 | 0.5526 |
+  | `flowdelta-tangles` (A9) `concerns.tangledShare` | 0.9167 | 0.9167 |
+  | `c5bb248..ba43e54` call graph: nodes, edges, external nodes | — | 1,067, 3,718, 436 |
+  | `c5bb248..ba43e54` internal edges by resolution | — | 1,019: `receiver` 807, `name` 181, `direct` 31 |
+  | `c5bb248..ba43e54` concerns | — | 3; `FlowGraphView.display` joins the main concern through implicit-self reads of `activeNodeIDs` and `pendingRemoval` |
 
   | Commit | Concerns after G1 | After G2 |
   |---|---|---|
-  | `c7a44c1` | 1 | TBD |
-  | `d545f84` | 1 | TBD |
-  | `30d3132` | 1 | TBD |
-  | `8f81427` | 1 | TBD |
-  | `148986d` | 3 | TBD |
-  | `c01fd26` | 3 | TBD |
-  | `7675a81` | 4 | TBD |
-  | `99b2584` | 3 | TBD |
-  | `3af3d1d` | 9 | TBD |
-- **Tests.** G2 adds TBD test methods:
-  - **Core TBD:** WU-1's resolution, boundary and member-index tests, and WU-3's 9 planner tests:
+  | `c7a44c1` | 1 | 1 |
+  | `d545f84` | 1 | 1 |
+  | `30d3132` | 1 | 1 |
+  | `8f81427` | 1 | 1 |
+  | `148986d` | 3 | 3 |
+  | `c01fd26` | 3 | 3 |
+  | `7675a81` | 4 | 4 |
+  | `99b2584` | 3 | 3 |
+  | `3af3d1d` | 9 | 9 |
+
+  Measured on the release build at `f87fd91`.
+- **Tests.** G2 adds 122 test methods:
+  - **Core 19:** WU-1's resolution, boundary and member-index tests, and WU-3's 9 planner tests:
     - a body-only callee, a changed header, a changed parameter clause, a renamed or moved callee;
     - `name` calls to a new or renamed callee, and to a callee that both sides declare;
     - callees with an empty header, TypeScript and JavaScript callees, and callees without headers.
-  - **Analysis TBD:** WU-1's member-read tests, WU-2's call-site and resolution tests in all four languages, and WU-3's 2 stack plans: a Swift protocol requirement whose result type changes, and a TypeScript function whose inferred result type changes, each landing before its caller.
+  - **Analysis 103:** WU-1's member-read and visibility tests (50); WU-2's call-site, resolution and deep-nesting tests in all four languages (51); and WU-3's 2 stack plans: a Swift protocol requirement whose result type changes, and a TypeScript function whose inferred result type changes, each landing before its caller.
   - **IndexStore extension 8:** 6 against a compiled index, and 2 of the merge rules. The 6 cover `index` edges and upgrades, an external name giving way, a `name` edge that a USR contradicts, the boundary (in a checkout inside a `test` directory too), implicit definitions, and two definitions on one line.
   - The CLI cycle fixture (`StackCommandTests`) now also renames `ping`'s parameter. That restores its cycle with the moved `pong` through the planner's conservative rule: ping's header changes and pong moves, though Swift would build either way.
+
+### P1: review UI fixes (`fe71dab`, `f7f0a63`, `16ee2f4`, `98bbc7a`; merged `256dbc0`)
+
+- **Triage table.** Its two columns plus spacing came to 332 pt in a 300 pt pane, so the "…" of a long entity name was drawn outside the clip view. The change column now has a fixed width and the entity column fills the rest (`lastColumnOnlyAutoresizingStyle`). A test hosts the review at 1,000, 1,280 and 1,600 pt and checks that the table and every entity cell fit the clip view.
+- **Gutter.**
+  - Glyph fonts are cached per point size instead of being created on every draw.
+  - Line accessibility elements can be read off the main thread without trapping.
+  - Their frames are computed when asked for. The first version laid out the whole file to mark lines, which took a 40,000-line file from 14.7 s to 26.6 s to display. Lazy frames remove that layout.
+  - The one-off crash at `FlowSourceGutterView.swift:247` stays unexplained: that font is non-optional and its size is clamped. If it recurs, capture a backtrace.
+- **swift-snapshot-testing** is pinned to exactly 1.19.7. Under macOS 27, 1.19.4 threw `-[NSConcreteValue CGRectValue]` on any image mismatch instead of reporting a diff. Only the snapshot library moved in either `Package.resolved`; swift-argument-parser stays at 0.5.0 in the root.
+
+### P2: deeply nested source (`3bc3555`–`eb66ecd`; merged `f87fd91`)
+
+Most passes over a syntax tree recursed once per level. About 2,000 nested calls crashed a release `analyze` with SIGBUS, and about 500 a debug build. 0.3.x crashed the same way.
+
+- **Limit.** A file nested deeper than `AnalysisLimits.maximumSyntaxDepth`, 240 syntax levels, fails with `SourceSyntaxParserError.nestingLimitExceeded(limit: 240)`, reported as a resource-limit error. Other files still analyze, and the run exits 1.
+  - Among some 44,000 Swift, Python, Go, TypeScript and JavaScript files, the deepest hand-written one nests 142 levels and the deepest Swift file 57.
+  - A full JSON report nests about twice as deep as its deepest syntax tree, and JSON allows 512 levels, so a higher limit would allow reports that cannot be written.
+- **Walks.** Syntax conversion, entity extraction, the noise classifier's `collectSyntax`, and WU-2's call-site and token walks use explicit stacks and keep their visiting order. The first version copied every node and allocated an array per level, making parsing 25–30% slower; `9f266b5` walks children in place.
+- **Deep stacks.** The passes that still recurse run on threads with 16 MB stacks. At the limit they need at most 4 MB unoptimized and 1 MB optimized.
+  - `DeepStackExecutor` is a task executor with one such thread per core, used by the concurrent analysis and interdiff.
+  - `DeepStack.run` runs a synchronous API on a fresh deep thread and waits, or inline when already on one: both `FlowDeltaAnalyzer.analyze` overloads, `SourceAnalyzer.analyze`, synchronous `FlowConflictAnalyzer.preview` and `MatchedFlowDeltaBuilder.build`. It rethrows the body's error and passes on cancellation.
+  - Every CLI command runs on a deep stack, including exports and JSON encoding and decoding.
+  - Threads start through `pthread_create` with a checked result. If one cannot start, `run` works inline and the executor hands jobs to the global concurrent executor, so nothing hangs.
+- **A file that fails on either side** is left out of triage, the call graph, member links, concern type scopes and grouping on both sides, and reports only its error. Before, every entity on the side that analyzed showed as added or removed, and so did a file over the node limit in 0.3.
+  - `stack` keeps its diff in an "Unanalyzed changes in …" slice, labelled `[unanalyzed]` and marked `isUnanalyzed` in JSON.
+  - `interdiff` gives it no rows and warns "Not compared: … could not be analyzed".
+  - `conflicts` warns "Unknown overlap in …", and never says a plain "No findings" while a file failed.
+  - A file counts as failed when it has an error diagnostic with a path and no range: the whole-file parse failure. Flow-build errors always carry a range.
+- **Release smoke test.** `release.yml`'s `linux-smoke` job runs the static binary, on the runner and in Alpine, on a 5,000-deep file and a 230-deep file. It requires exit 1, the nesting error for the first, and an analysis of the second. This checks musl's thread stacks on every release run.
+- **Reviews.** The first review found that `interdiff` still crashed within the limit, that the synchronous APIs overflowed a 512 KB thread from depth 197, and the misleading one-sided delta. The second found the three misleading messages above. The third found nothing.
+
+### Release build (`a648eaf`, `0bca9e1`)
+
+The first `release.yml` dry runs failed on the static musl build:
+- musl declares no `renameat2` wrapper. `flowdelta_install_new_file` now makes the system call directly, with `RENAME_NOREPLACE` defined when missing.
+- swift-argument-parser 0.5.0 imports only Glibc, so it could not compile against musl. Every `release.yml` job now pins 1.8.2 before building, so all three binaries match. The root `Package.resolved` stays at 0.5.0, so CI keeps building the 0.x range that GitX needs. Two help-text tests accept both versions' "default:" wording.
 
 ## PR #27 review fixes
 
@@ -776,6 +842,14 @@ The bots that reviewed PR #27 (CodeRabbit and Codex) left 19 comments. The integ
   - Call graphs differ from 0.3 for the same revisions: subscripts are not calls, member calls resolve through their receivers, and a production caller never resolves to a test path. So stack plans, concerns and conflict confidence can differ too.
   - A stack plan orders a caller after its callee only when the caller needs the callee's change (G2's planner strength rule).
   - The IndexStore extension marks its edges `index` or `name`, and drops the source edges that the index contradicts.
+  - Member links and calls to another file's type need the reader to be able to name it: an import that names it in TypeScript, JavaScript and Python, the same package in Go, and the module's import in Swift. Untyped readers that never import the definer lose links they had in earlier 0.4 builds.
+- **Nesting limit (P2).**
+  - A file nested deeper than 240 syntax levels fails with `SourceSyntaxParserError.nestingLimitExceeded(limit:)`, a new case. Exhaustive `switch` statements need it.
+  - A file that fails on either side, for any reason, now contributes no entity changes, deltas, call-graph nodes or concern members on either side. In 0.3 a one-sided failure listed every entity of the other side as added or removed.
+  - `FlowStackSlice` gains optional `isUnanalyzed`, absent unless true. An unanalyzed slice keeps `kind: behavioral`, so older decoders still read it.
+  - `conflicts` text says "No findings in the analyzed files" and adds an "Unknown overlap" warning when a file failed. `interdiff` adds a "Not compared" warning.
+  - Analyses run on FlowDelta's own threads with 16 MB stacks. A synchronous API called from any thread, the main thread included, blocks that thread until the analysis finishes, as before.
+- **Release binaries** are built with swift-argument-parser 1.8.2; the package still accepts any version from 0.4.3 below 2.0. Help text shows 1.x's wording, such as "(values: …; default: X)".
 - **Review enums.** `FlowReviewPreferenceChange` gains `collapseUnchanged(Bool)` and `showCoverage(Bool)`, and `FlowNodeCommand` gains `expandRegion`, `collapseRegion` and `explain`, at their ends. Hosts that switch over them exhaustively must add the cases. `FlowNodeMenuContext` gains `canExplain`, default `false`.
 - **`FlowExplainer.explain(node:in:of:)`** (new in 0.4). Explains one node of a function delta the caller holds; pass the function and file unfiltered.
 - **`FlowReviewState`.** It gains optional `collapsesUnchanged`, `showsCoverage` and `highlightedPathID`, nil while off.
@@ -812,7 +886,9 @@ The bots that reviewed PR #27 (CodeRabbit and Codex) left 19 comments. The integ
 
   So the source has 1,487 at `5b1cb92`: Analysis 474, Core 366, UI 220, Export 206, CLI 140, Git 46 and Layout 35. That is a source count; this record did not run the suite there.
 
-  Wave 7 then added G2: TBD (Analysis TBD, Core TBD), and 6 in the IndexStore extension, which the package count leaves out.
+  Wave 7 then added 157: G2 122 (Analysis 103, Core 19), P1 5 (UI) and P2 30 (Analysis 21, CLI 7, Core 2). The IndexStore extension gained 8, which the package count leaves out.
+
+  The final gate at `f87fd91` ran all 1,647: Analysis 598, Core 387, UI 225, Export 206, CLI 147, Git 46 and Layout 38.
 - **Unit tests.** Each unit started from failing tests named in its brief.
 - **Minimality and determinism.** The minimality suite pins the c7a44c1 and 3af3d1d acceptance cases.
 - **Goldens.** The default table, Mermaid and Markdown goldens are unchanged since 0.3. New goldens pin full JSON, summary JSON and SARIF.

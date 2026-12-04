@@ -2,7 +2,8 @@
 ///
 /// Each concern is a slice. A report made before concerns, and changed entities that no concern holds, get one
 /// behavioral slice per file (see `FlowConcernEditing`), and a changed file without changed entities, such as one
-/// whose imports changed, gets a behavioral slice of its own.
+/// whose imports changed, gets a behavioral slice of its own. So does a file whose analysis failed, as an unanalyzed
+/// slice, so that the stack still lands its change.
 ///
 /// Slices are ordered by the call graph, member uses and name references:
 /// - A **required** edge puts a callee's slice before the slice of a caller that calls it in the target when the
@@ -13,7 +14,7 @@
 /// - A **required** edge puts the slice of an entity that adds or changes a member, such as a computed property in
 ///   an extension, before the slice of an entity whose new body starts using it, and puts the slice of an entity
 ///   that stops using a member before the slice that removes it (see `MemberReferences`). A change to a member's
-///   value or body alone orders nothing.
+///   value or body alone orders nothing. A file whose analysis failed takes no part, not even through its aliases.
 /// - A **preferred** edge puts the slice of an entity that a concern's `reference` link names before the slice of
 ///   the entity that names it. Preferred edges are kept in a fixed order while they leave the order acyclic.
 /// - Slices whose required edges form a cycle collapse into one slice, which records the dependencies that closed
@@ -47,7 +48,8 @@ public enum FlowStackPlanner {
                     .compactMap { index.entries[$0]?.member },
                 files: division.sliceFiles[slice],
                 hunks: division.sliceHunks[slice],
-                cycle: draft.cycle
+                cycle: draft.cycle,
+                isUnanalyzed: draft.units.contains { units[$0].isUnanalyzed } ? true : nil
             )
         }
         return FlowStackPlan(
@@ -84,7 +86,9 @@ public enum FlowStackPlanner {
                 found.insert(FlowStackDependency(prerequisite: caller, dependent: callee, reason: .removedCall))
             }
         }
-        for reference in MemberReferences.references(in: report.files) where !reference.isBodyOnly {
+        // A file whose analysis failed may still parse as text, but what it declares, such as an alias, is unknown.
+        let analyzed = report.files.filter { !$0.analysisFailed }
+        for reference in MemberReferences.references(in: analyzed) where !reference.isBodyOnly {
             guard index.entries[reference.prerequisite] != nil, index.entries[reference.dependent] != nil else {
                 continue
             }
@@ -161,6 +165,8 @@ struct StackFile {
     /// The changed entities whose base side is in the file's base path or whose target side is in its target path,
     /// in path and source order.
     let entityIDs: [StableID]
+    /// Whether the file's analysis failed, so its changes are unknown.
+    let analysisFailed: Bool
 
     var path: String {
         comparison.path
@@ -185,7 +191,7 @@ struct StackFile {
             let entityIDs = index.sorted(old + new)
             let isChanged = comparison.old?.path != comparison.new?.path || comparison.old?.text != comparison.new?.text
             guard isChanged || !entityIDs.isEmpty else { return nil }
-            return StackFile(comparison: comparison, entityIDs: entityIDs)
+            return StackFile(comparison: comparison, entityIDs: entityIDs, analysisFailed: file.analysisFailed)
         }
     }
 }
@@ -201,6 +207,8 @@ struct StackUnit {
     let position: StackPosition
     /// The path of a file without changed entities.
     let filePath: String?
+    /// Whether the unit is a file whose analysis failed.
+    let isUnanalyzed: Bool
 
     /// The units in position order, then ID order.
     static func units(concerns: [FlowConcern], files: [StackFile], index: StackEntityIndex) -> [StackUnit] {
@@ -213,18 +221,22 @@ struct StackUnit {
                 concernID: concern.id,
                 members: concern.memberIDs,
                 position: entry.position,
-                filePath: nil
+                filePath: nil,
+                isUnanalyzed: false
             )
         }
         let fileUnits = files.filter(\.entityIDs.isEmpty).map { file in
             StackUnit(
                 id: StableID(namespace: "stack-file", components: [file.path]),
                 kind: .behavioral,
-                title: "Changes outside declarations in `\(file.path)`",
+                title: file.analysisFailed
+                    ? "Unanalyzed changes in `\(file.path)`"
+                    : "Changes outside declarations in `\(file.path)`",
                 concernID: nil,
                 members: [],
                 position: StackPosition(path: file.path, offset: 0),
-                filePath: file.path
+                filePath: file.path,
+                isUnanalyzed: file.analysisFailed
             )
         }
         return (concernUnits + fileUnits).sorted { ($0.position, $0.id) < ($1.position, $1.id) }

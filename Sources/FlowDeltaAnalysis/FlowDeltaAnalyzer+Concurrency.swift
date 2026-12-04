@@ -4,7 +4,8 @@ import Foundation
 public extension FlowDeltaAnalyzer {
     /// Analyzes `comparison` like `analyze`, running up to `maximumConcurrency` file parses or function deltas at
     /// once and building the call graph while the deltas build. Results merge in input order, so the report encodes
-    /// byte for byte like the serial one.
+    /// byte for byte like the serial one. The work runs on threads with stacks deep enough for any file within
+    /// `AnalysisLimits.maximumSyntaxDepth`, whatever thread calls.
     ///
     /// Without `swiftExtensionScopes`, the analysis has no compiler-resolved Swift extension bindings. Cancelling
     /// the calling task cancels the running work and throws `CancellationError`.
@@ -56,7 +57,30 @@ public extension FlowDeltaAnalyzer {
 extension FlowDeltaAnalyzer {
     /// Runs the pipeline's stages with bounded concurrency and passes each stage's results to `emit` in stage
     /// order, from one task at a time.
+    ///
+    /// The stages, and every task they start, run on `DeepStackExecutor.shared`, whose threads' stacks hold the
+    /// recursive syntax passes over a file nested up to `AnalysisLimits.maximumSyntaxDepth`, as the 512 KB stacks of
+    /// Swift concurrency's own threads do not.
     func analyzeConcurrently(
+        _ comparison: RevisionComparison,
+        limits: AnalysisLimits,
+        swiftExtensionScopes: SwiftExtensionScopeContext?,
+        maximumConcurrency: Int,
+        emit: @escaping @Sendable (FlowDeltaAnalysisEvent) -> Void
+    ) async throws -> RevisionFlowDeltaReport {
+        try await withTaskExecutorPreference(DeepStackExecutor.shared) {
+            try await analyzeOnPreferredExecutor(
+                comparison,
+                limits: limits,
+                swiftExtensionScopes: swiftExtensionScopes,
+                maximumConcurrency: maximumConcurrency,
+                emit: emit
+            )
+        }
+    }
+
+    /// The work of `analyzeConcurrently`, on whichever executor the calling task prefers.
+    private func analyzeOnPreferredExecutor(
         _ comparison: RevisionComparison,
         limits: AnalysisLimits,
         swiftExtensionScopes: SwiftExtensionScopeContext?,

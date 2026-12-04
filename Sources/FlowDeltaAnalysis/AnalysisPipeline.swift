@@ -40,7 +40,9 @@ struct AnalysisPipeline: Sendable {
     }
 
     /// Matches the revision's entities and lists the changed callables that need a function delta, in file order
-    /// and then triage order. Throws `CancellationError` when the task is cancelled by the time matching ends.
+    /// and then triage order. A file that failed on either side takes no part in matching, and its other side's
+    /// analysis resolves no concern type scope. Throws `CancellationError` when the task is cancelled by the time
+    /// matching ends.
     func triage(_ comparison: RevisionComparison, files: [ParsedFile]) throws -> TriagedRevision {
         var oldEntities: [SourceEntity] = []
         var newEntities: [SourceEntity] = []
@@ -48,14 +50,19 @@ struct AnalysisPipeline: Sendable {
         var newLanguages: [String: SourceLanguage] = [:]
         var targetAnalyses: [String: SourceFileAnalysis] = [:]
         for file in files {
+            let matches = !file.failedOnEitherSide
             if let analysis = file.old.analysis, let snapshot = file.comparison.old {
                 oldLanguages[snapshot.path] = analysis.tree.snapshot.language
-                oldEntities.append(contentsOf: analysis.entities)
+                if matches {
+                    oldEntities.append(contentsOf: analysis.entities)
+                }
             }
             if let analysis = file.new.analysis, let snapshot = file.comparison.new {
                 newLanguages[snapshot.path] = analysis.tree.snapshot.language
-                targetAnalyses[snapshot.path] = analysis
-                newEntities.append(contentsOf: analysis.entities)
+                if matches {
+                    targetAnalyses[snapshot.path] = analysis
+                    newEntities.append(contentsOf: analysis.entities)
+                }
             }
         }
         let changes = entityMatcher.triage(old: oldEntities, new: newEntities).changes
@@ -137,12 +144,18 @@ struct AnalysisPipeline: Sendable {
         return ChangeFlow(delta: delta, old: old, new: new, diagnostic: nil)
     }
 
-    /// The call graph of every entity change; it reads no function delta.
+    /// The call graph of every entity change, which reads each file's snapshots and changes but no function delta.
+    /// A file that failed on either side is left out, so its snapshots' imports and aliases resolve no call.
     ///
     /// The builder stops early when the task is cancelled; this then throws `CancellationError` rather than return
     /// a partial graph.
     func callGraph(for revision: TriagedRevision) throws -> CallGraph {
-        let graph = stages.buildCallGraph(revision.changes)
+        let files = zip(revision.files, revision.fileChanges).compactMap { file, changes in
+            file.failedOnEitherSide
+                ? nil
+                : FileFlowDelta(comparison: file.comparison, entityChanges: changes, functionDeltas: [])
+        }
+        let graph = stages.buildCallGraph(files)
         try Task.checkCancellation()
         return graph
     }
@@ -189,7 +202,8 @@ struct AnalysisPipeline: Sendable {
         return AssembledRevision(files: files, diagnostics: errors)
     }
 
-    /// Resolves concern type scopes, builds the report and groups its concerns. Throws `CancellationError` when
+    /// Resolves concern type scopes, builds the report and groups its concerns. A file that failed on either side is
+    /// left out of grouping, so its snapshots' imports and aliases link no member. Throws `CancellationError` when
     /// the task is cancelled by the time grouping ends, rather than return a report.
     func report(
         _ revision: TriagedRevision,
@@ -212,7 +226,18 @@ struct AnalysisPipeline: Sendable {
             concernTypeScopes: scopes,
             concernScopeVersion: RevisionFlowDeltaReport.currentConcernScopeVersion
         )
-        let grouped = try report.with(concerns: stages.groupConcerns(report))
+        let analyzed = zip(revision.files, assembled.files).filter { !$0.0.failedOnEitherSide }.map(\.1)
+        let grouping = analyzed.count == assembled.files.count ? report : RevisionFlowDeltaReport(
+            base: report.base,
+            target: report.target,
+            files: analyzed,
+            callGraph: callGraph,
+            diagnostics: assembled.diagnostics,
+            concerns: nil,
+            concernTypeScopes: scopes,
+            concernScopeVersion: RevisionFlowDeltaReport.currentConcernScopeVersion
+        )
+        let grouped = try report.with(concerns: stages.groupConcerns(grouping))
         try Task.checkCancellation()
         Self.logger.notice(
             "Analyzed revision delta: \(grouped.files.count) files, \(grouped.entityChanges.count) entities, \(grouped.functionDeltas.count) functions, \(grouped.concerns?.count ?? 0) concerns"
@@ -328,6 +353,13 @@ struct ParsedFile: Sendable {
     let new: ParsedSource
     /// The number of later comparisons of the same pair of paths that were not analyzed.
     var ignoredRepeats = 0
+
+    /// Whether a side the comparison has could not be analyzed. That side's entities are unknown, and matching the
+    /// other side's alone would list each of them as added or removed, so neither side's entities are matched: the
+    /// file reports its error and no change.
+    var failedOnEitherSide: Bool {
+        comparison.old != nil && old.analysis == nil || comparison.new != nil && new.analysis == nil
+    }
 
     /// A warning that the comparison listed this file's pair of paths more than once, if it did.
     var repeatDiagnostic: AnalysisDiagnostic? {

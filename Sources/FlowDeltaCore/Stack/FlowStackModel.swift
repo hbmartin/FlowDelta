@@ -167,6 +167,9 @@ public struct FlowStackSlice: Codable, Hashable, Sendable, Identifiable {
     /// The required dependencies between the slice's concerns that closed a cycle, so the concerns could not land
     /// apart. Empty unless the slice holds two or more concerns.
     public let cycle: [FlowStackDependency]
+    /// `true` when the slice holds a file whose analysis failed, so what its change does is unknown: no dependency
+    /// orders it, and its `kind` is `.behavioral` only because the change can change behavior. Absent otherwise.
+    public let isUnanalyzed: Bool?
 
     public init(
         id: StableID,
@@ -176,7 +179,8 @@ public struct FlowStackSlice: Codable, Hashable, Sendable, Identifiable {
         members: [FlowStackMember],
         files: [FlowStackFile],
         hunks: [FlowStackHunk],
-        cycle: [FlowStackDependency]
+        cycle: [FlowStackDependency],
+        isUnanalyzed: Bool? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -186,6 +190,7 @@ public struct FlowStackSlice: Codable, Hashable, Sendable, Identifiable {
         self.files = files
         self.hunks = hunks
         self.cycle = cycle
+        self.isUnanalyzed = isUnanalyzed
     }
 }
 

@@ -157,7 +157,7 @@ public struct FlowStackScriptRenderer: Sendable {
         files: [StackFileOperation]
     ) -> [String] {
         let title = commitTitle(slice.title, number: number)
-        var lines = ["# \(number)/\(count) [\(slice.kind.rawValue)] \(title)"]
+        var lines = ["# \(number)/\(count) [\(slice.label)] \(title)"]
         if flavor == .git {
             let protection = number == 1 ? " --no-overwrite-ignore" : ""
             lines.append(
@@ -174,7 +174,7 @@ public struct FlowStackScriptRenderer: Sendable {
         switch flavor {
         case .git:
             let empty = slice.files.isEmpty ? " --allow-empty" : ""
-            let body = "FlowDelta stack slice \(number) of \(count) (\(slice.kind.rawValue))."
+            let body = "FlowDelta stack slice \(number) of \(count) (\(slice.label))."
             lines.append("git commit -q\(empty) -m \(ShellQuote.quote(title)) -m \(ShellQuote.quote(body))")
         case .graphite:
             lines.append("gt create \(ShellQuote.quote(branch)) -m \(ShellQuote.quote(title))")

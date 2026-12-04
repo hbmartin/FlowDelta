@@ -1,5 +1,5 @@
 /// The members and types that a revision's analyzed files declare on each side, unchanged entities included, and a
-/// `MemberReader` for each side of each file: what member references and call resolution classify receivers and
+/// `MemberReader` for each side of each path: what member references and call resolution classify receivers and
 /// look up declaring types with.
 ///
 /// A type's members are the declarations in its own body and its method entities, as `MemberReferences` describes.
@@ -19,15 +19,10 @@ package struct MemberIndex: Sendable {
     /// What the base and the target declare.
     private let base: Declarations
     private let target: Declarations
-    /// Each file's readers, in file order.
-    private let readers: [FileReaders]
-    /// The first file with each path on each side, as an index into `readers`.
-    private let fileByPath: [Side: [String: Int]]
-
-    private struct FileReaders {
-        let base: MemberReader
-        let target: MemberReader
-    }
+    /// Each path's entities on each side, in file order, whichever files' changes hold them.
+    private let entitiesByPath: [Side: [String: [SourceEntity]]]
+    /// Each path's reader on each side, of its entities and of the snapshot whose path it is.
+    private let readers: [Side: [String: MemberReader]]
 
     /// What one side declares, by family: all of it, and what test paths do not declare.
     private struct Declarations {
@@ -71,41 +66,56 @@ package struct MemberIndex: Sendable {
             Self.declare(file.entityChanges.compactMap(\.old), into: &declaredBase, typeNames: &names)
             Self.declare(file.entityChanges.compactMap(\.new), into: &declaredTarget, typeNames: &names)
         }
-        var fileReaders: [FileReaders] = []
-        var paths: [Side: [String: Int]] = [:]
-        for (position, file) in files.enumerated() {
-            let olds = file.entityChanges.compactMap(\.old)
-            let news = file.entityChanges.compactMap(\.new)
-            fileReaders.append(FileReaders(
-                base: MemberReader(entities: olds, snapshot: file.comparison.old, typeNames: names),
-                target: MemberReader(entities: news, snapshot: file.comparison.new, typeNames: names)
-            ))
-            let sides: [(Side, SourceSnapshot?, [SourceEntity])] = [
-                (.base, file.comparison.old, olds), (.target, file.comparison.new, news)
-            ]
-            for (side, snapshot, entities) in sides {
-                for path in (snapshot.map { [$0.path] } ?? []) + entities.map(\.path) where paths[side]?[path] == nil {
-                    paths[side, default: [:]][path] = position
+        // A path's entities and snapshot go together, even when a file that comes first holds an entity moved out of
+        // that path: an added file's change can hold the base side of an entity from the file it moved out of.
+        var snapshots: [Side: [String: SourceSnapshot]] = [:]
+        var entities: [Side: [String: [SourceEntity]]] = [:]
+        for file in files {
+            for (side, snapshot) in [(Side.base, file.comparison.old), (.target, file.comparison.new)] {
+                if let snapshot, snapshots[side]?[snapshot.path] == nil {
+                    snapshots[side, default: [:]][snapshot.path] = snapshot
                 }
+            }
+            for change in file.entityChanges {
+                if let old = change.old {
+                    entities[.base, default: [:]][old.path, default: []].append(old)
+                }
+                if let new = change.new {
+                    entities[.target, default: [:]][new.path, default: []].append(new)
+                }
+            }
+        }
+        var pathReaders: [Side: [String: MemberReader]] = [:]
+        for side in [Side.base, .target] {
+            let owned = snapshots[side] ?? [:]
+            let held = entities[side] ?? [:]
+            // A path that no snapshot has still reads its entities' bodies, but it imports nothing.
+            for path in Set(owned.keys).union(held.keys) {
+                pathReaders[side, default: [:]][path] = MemberReader(
+                    entities: held[path] ?? [],
+                    snapshot: owned[path],
+                    typeNames: names
+                )
             }
         }
         typeNames = names
         base = declaredBase
         target = declaredTarget
-        readers = fileReaders
-        fileByPath = paths
+        entitiesByPath = entities
+        readers = pathReaders
     }
 
     // MARK: Readers
 
-    /// The reader of one side of the file at `position` in the files the index was built from.
-    func reader(ofFileAt position: Int, side: Side) -> MemberReader {
-        side == .base ? readers[position].base : readers[position].target
+    /// The reader of the path on the side: of the entities at that path, whichever analyzed files' changes hold them,
+    /// and of the snapshot whose path it is. Nil when no analyzed file has the path on the side.
+    package func reader(forPath path: String, side: Side) -> MemberReader? {
+        readers[side]?[path]
     }
 
-    /// The reader of the first analyzed file with the path on the side, or nil when no file has it.
-    package func reader(forPath path: String, side: Side) -> MemberReader? {
-        fileByPath[side]?[path].map { reader(ofFileAt: $0, side: side) }
+    /// The entities at the path on the side, in file order, whichever analyzed files' changes hold them.
+    func entities(atPath path: String, side: Side) -> [SourceEntity] {
+        entitiesByPath[side]?[path] ?? []
     }
 
     /// The members an entity of one side reads, with the receiver of each name after `.` or `?.` by its token's
@@ -119,7 +129,7 @@ package struct MemberIndex: Sendable {
 
     /// The modules and packages that the side of the file with the path imports, by the names its code uses for
     /// them: a Go package's alias or last path component, a Python module's alias or first component, a script
-    /// import's local names, or a Swift module's name. Empty when no analyzed file has the path.
+    /// import's local names, or a Swift module's name. Empty when no analyzed snapshot of the side has the path.
     package func imports(ofPath path: String, side: Side) -> Set<String> {
         reader(forPath: path, side: side)?.imports ?? []
     }
@@ -224,10 +234,11 @@ package struct MemberIndex: Sendable {
     /// names it `name` (nil for a read that names no type, such as one through a variable that only one type's members
     /// fit).
     ///
-    /// - Swift: a type that several SwiftPM modules (`swiftModule(ofPath:)`) declare is the reader's module's own,
-    ///   if it declares one, or else the one of the only such module the reader's file imports; an extension in
-    ///   another module extends the type that its own file sees by that rule. A path outside that layout sees every
-    ///   type, as does every path when one module declares the type.
+    /// - Swift: a member that another SwiftPM module (`swiftModule(ofPath:)`) declares, in a type's body or in an
+    ///   extension, only when the reader's file imports that module (`import B` or `@testable import B`). A type
+    ///   that several modules declare is the reader's module's own, if it declares one, or else the one of the only
+    ///   such module the reader's file imports; an extension extends the type that its own file sees by that rule. A
+    ///   path outside that layout sees every type, and a file sees its own module's.
     /// - TypeScript, JavaScript and Python: a type in another file only through an import of that file's module that
     ///   names it, as `name` when given (`{ Props }`, `{ Props as P }` for `P`, Python's `from m import Props` or `*`),
     ///   or through a namespace or default import, or Python's `import m`, that the file qualifies it with
@@ -253,11 +264,20 @@ package struct MemberIndex: Sendable {
     }
 
     private func canSeeSwiftType(_ typePath: [String], in path: String, from scope: MemberScope) -> Bool {
+        guard let own = Self.swiftUnit(ofPath: scope.path), let unit = Self.swiftUnit(ofPath: path) else { return true }
+        // A member that another module declares, in the type's body or an extension, needs that module's import.
+        if unit != own, !imports(ofPath: scope.path, side: scope.side).contains(Self.moduleName(ofUnit: unit)) {
+            return false
+        }
         let declaring = units(declaring: typePath, in: scope)
-        guard declaring.count > 1, let own = Self.swiftUnit(ofPath: scope.path), let unit = Self.swiftUnit(ofPath: path)
-        else { return true }
+        guard declaring.count > 1 else { return true }
         let seen = swiftUnit(among: declaring, seenFrom: own, at: scope.path, side: scope.side)
         return seen != nil && seen == swiftUnit(among: declaring, seenFrom: unit, at: path, side: scope.side)
+    }
+
+    /// The name of the module whose directory is `unit`: `App` for `Sources/App`.
+    private static func moduleName(ofUnit unit: String) -> String {
+        String(unit.split(separator: "/").last ?? "")
     }
 
     /// Which of the modules that declare a type a file in the module `unit` means by the type's name: its own, or else
@@ -268,8 +288,7 @@ package struct MemberIndex: Sendable {
         if declaring.contains(unit) {
             return unit
         }
-        let imports = reader(forPath: path, side: side)?.imports ?? []
-        let imported = declaring.filter { imports.contains(String($0.split(separator: "/").last ?? "")) }
+        let imported = declaring.filter { imports(ofPath: path, side: side).contains(Self.moduleName(ofUnit: $0)) }
         return imported.count == 1 ? imported.first : nil
     }
 

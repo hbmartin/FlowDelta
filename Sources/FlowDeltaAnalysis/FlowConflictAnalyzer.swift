@@ -48,13 +48,16 @@ public struct FlowConflictAnalyzer: Sendable {
         loadComparison: LoadComparison
     ) async throws -> FlowConflictPreview {
         let specs = try Self.specs(left: left, right: right, base: base)
-        async let leftReport = report(specs.left, loadComparison: loadComparison)
-        async let rightReport = report(specs.right, loadComparison: loadComparison)
-        let reports = try await (left: leftReport, right: rightReport)
-        return try FlowConflictPreview.make(left: reports.left, right: reports.right, options: options)
+        return try await withTaskExecutorPreference(DeepStackExecutor.shared) {
+            async let leftReport = report(specs.left, loadComparison: loadComparison)
+            async let rightReport = report(specs.right, loadComparison: loadComparison)
+            let reports = try await (left: leftReport, right: rightReport)
+            return try FlowConflictPreview.make(left: reports.left, right: reports.right, options: options)
+        }
     }
 
-    /// Analyzes two comparisons that share a base and previews where their changes may interact.
+    /// Analyzes two comparisons that share a base and previews where their changes may interact. It runs on a
+    /// thread with a deep stack, `DeepStack.run`, and blocks the calling thread until it ends.
     public func preview(
         left: RevisionComparison,
         right: RevisionComparison,
@@ -63,11 +66,13 @@ public struct FlowConflictAnalyzer: Sendable {
         guard left.base == right.base else {
             throw FlowConflictPreviewError.baseMismatch(left: left.base, right: right.base)
         }
-        return try FlowConflictPreview.make(
-            left: analyzer.analyze(left, limits: limits),
-            right: analyzer.analyze(right, limits: limits),
-            options: options
-        )
+        return try DeepStack.run {
+            try FlowConflictPreview.make(
+                left: analyzer.analyze(left, limits: limits),
+                right: analyzer.analyze(right, limits: limits),
+                options: options
+            )
+        }
     }
 
     private func report(

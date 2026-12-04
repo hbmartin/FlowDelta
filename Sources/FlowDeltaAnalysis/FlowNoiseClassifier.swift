@@ -354,14 +354,53 @@ struct FlowNoiseClassifier {
         var unwrapSimpleIfArms = false
     }
 
+    /// A node whose syntax is still to be collected, with what its parent decided about it.
+    private struct PendingSyntax {
+        let node: SyntaxNode
+        let parent: SyntaxNode?
+        var fieldOverride: String?
+        var isMemberTerminator = false
+    }
+
+    /// One step of collecting a subtree's syntax: a node to read, a token to append, or a statement's end.
+    private enum CollectionStep {
+        case node(PendingSyntax)
+        case token(Token)
+        case statementEnd
+    }
+
+    /// Appends the tokens and statement boundaries of `node`'s subtree to `result` in source order. The walk keeps
+    /// its own stack, so a deeply nested subtree cannot overflow the thread's.
     private static func collectSyntax(
         of node: SyntaxNode,
         parent: SyntaxNode?,
-        fieldOverride: String? = nil,
-        isMemberTerminator: Bool = false,
         options: CollectionOptions,
         into result: inout NodeSyntax
     ) {
+        var pending = [CollectionStep.node(PendingSyntax(node: node, parent: parent))]
+        while let step = pending.popLast() {
+            switch step {
+            case let .node(node):
+                let start = pending.count
+                collect(node, options: options, into: &result, then: &pending)
+                pending[start...].reverse()
+            case let .token(token):
+                result.tokens.append(token)
+            case .statementEnd:
+                result.statementBoundaries.append(StatementBoundary(kind: .end, position: result.tokens.count))
+            }
+        }
+    }
+
+    /// Appends what `pending`'s node contributes before its children to `result`, and the steps that follow it, in
+    /// source order, to `steps`.
+    private static func collect(
+        _ pending: PendingSyntax,
+        options: CollectionOptions,
+        into result: inout NodeSyntax,
+        then steps: inout [CollectionStep]
+    ) {
+        let (node, parent) = (pending.node, pending.parent)
         let rules = options.rules
         if rules.commentKinds.contains(node.kind) {
             return
@@ -376,13 +415,7 @@ struct FlowNoiseClassifier {
            options.language == .javascript || options.language == .typescript,
            let statement = singleIfArm(node, parent: parent, rules: rules)
         {
-            collectSyntax(
-                of: statement,
-                parent: parent,
-                fieldOverride: node.fieldName,
-                options: options,
-                into: &result
-            )
+            steps.append(.node(PendingSyntax(node: statement, parent: parent, fieldOverride: node.fieldName)))
             return
         }
         let isStatementBoundary = node.kind.hasSuffix("_statement") || node.kind.hasSuffix("_declaration")
@@ -390,48 +423,62 @@ struct FlowNoiseClassifier {
             || typeMembers.contains(node.kind) || classFields.contains(node.kind)
             || node.flowCaseHeader != nil
         if isStatementBoundary {
-            let field = parent == nil ? nil : fieldOverride ?? node.fieldName
+            let field = parent == nil ? nil : pending.fieldOverride ?? node.fieldName
             result.statementBoundaries.append(StatementBoundary(
                 kind: .start(kind: node.kind, field: field),
                 position: result.tokens.count
             ))
         }
-        defer {
-            if isStatementBoundary {
-                result.statementBoundaries.append(StatementBoundary(kind: .end, position: result.tokens.count))
-            }
-        }
         if node.children.isEmpty {
-            let text = node.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !text.isEmpty else { return }
-            let terminator = text == ";" && !node.isNamed && (isMemberTerminator || parent.map {
-                $0.fieldName != "initializer"
-                    && (terminatedStatements.contains($0.kind) || statementLists.contains($0.kind))
-            } == true)
-            result.tokens.append(Token(text, kind: node.kind, role: terminator ? .statementTerminator : .syntax))
-            return
+            appendLeaf(pending, into: &result)
+        } else {
+            appendChildren(of: node, parent: parent, options: options, to: &steps)
         }
+        if isStatementBoundary {
+            steps.append(.statementEnd)
+        }
+    }
+
+    /// Appends a leaf's token, unless it is only whitespace.
+    private static func appendLeaf(_ pending: PendingSyntax, into result: inout NodeSyntax) {
+        let node = pending.node
+        let text = node.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        let terminator = text == ";" && !node.isNamed && (pending.isMemberTerminator || pending.parent.map {
+            $0.fieldName != "initializer"
+                && (terminatedStatements.contains($0.kind) || statementLists.contains($0.kind))
+        } == true)
+        result.tokens.append(Token(text, kind: node.kind, role: terminator ? .statementTerminator : .syntax))
+    }
+
+    /// Appends the steps of `node`'s children in source order: a singleton tuple's comma and a group's optional
+    /// parentheses as tokens, every other child as a node to read.
+    private static func appendChildren(
+        of node: SyntaxNode,
+        parent: SyntaxNode?,
+        options: CollectionOptions,
+        to steps: inout [CollectionStep]
+    ) {
+        let rules = options.rules
         let tupleComma = singletonTupleComma(in: node, rules: rules)
         let hasOptionalParentheses = isOptionalGroup(node, parent: parent, rules: rules)
         var previous: SyntaxNode?
         for index in node.children.indices {
             let child = node.children[index]
             if index == tupleComma {
-                result.tokens.append(Token(Self.tupleComma, kind: ","))
+                steps.append(.token(Token(Self.tupleComma, kind: ",")))
             } else if hasOptionalParentheses, child.children.isEmpty, !child.isNamed,
                       child.text == "(" || child.text == ")"
             {
-                result.tokens.append(Token(child.text, kind: child.kind, isOptionalParenthesis: true))
+                steps.append(.token(Token(child.text, kind: child.kind, isOptionalParenthesis: true)))
             } else {
-                collectSyntax(
-                    of: child,
+                steps.append(.node(PendingSyntax(
+                    node: child,
                     parent: node,
                     isMemberTerminator: child.kind == ";" && isOptionalSeparator(
                         in: node, after: previous, language: options.language
-                    ),
-                    options: options,
-                    into: &result
-                )
+                    )
+                )))
             }
             if !rules.commentKinds.contains(child.kind) {
                 previous = child

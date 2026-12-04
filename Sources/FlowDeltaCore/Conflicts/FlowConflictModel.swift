@@ -202,7 +202,8 @@ public struct FlowConflictPreview: Codable, Hashable, Sendable {
     /// The errors either branch's analysis reported, such as a file it could not parse or a function whose flow it
     /// could not build, each message starting with the branch, sorted by path, message and ID; nil when both
     /// analyses succeeded. Code an analysis failed on looks unchanged or removed, so findings there are missing or
-    /// wrong. Added in 0.4.
+    /// wrong. Each file whose analysis failed as a whole also has a warning that starts `Unknown overlap in`.
+    /// Added in 0.4.
     public let diagnostics: [AnalysisDiagnostic]?
 
     /// Sorts `findings` in rank order, with no diagnostics.
