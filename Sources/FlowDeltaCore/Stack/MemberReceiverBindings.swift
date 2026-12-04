@@ -91,6 +91,17 @@ package struct MemberReceiverBindings: Sendable {
         ))
     }
 
+    private static func bindNested(
+        _ name: String,
+        type: String?,
+        explicitlyTyped: Bool = false,
+        in range: Range<Int>,
+        into bindings: inout [String: [Binding]]
+    ) {
+        let shadows = bindings[name]?.contains { $0.from <= range.lowerBound && range.lowerBound < $0.through } == true
+        bind(name, type: type, known: explicitlyTyped || shadows, in: range, into: &bindings)
+    }
+
     private static func collectGo(
         _ node: SyntaxNode,
         in range: Range<Int>,
@@ -155,10 +166,14 @@ package struct MemberReceiverBindings: Sendable {
             for parameter in parameters?.children ?? [] where parameter.kind == "lambda_parameter" {
                 guard let name = parameter.firstChild(fieldName: "name") else { continue }
                 let leaves = MemberDeclarations.leaves(of: parameter)
-                let type = leaves.firstIndex { $0.text == ":" }.flatMap {
+                let colon = leaves.firstIndex { $0.text == ":" }
+                let type = colon.flatMap {
                     typeName(leaves.dropFirst($0 + 1).map(\.text))
                 }
-                bind(MemberReferences.identifier(name.text), type: type, in: range, into: &bindings)
+                bindNested(
+                    MemberReferences.identifier(name.text), type: type, explicitlyTyped: colon != nil,
+                    in: range, into: &bindings
+                )
             }
             return
         }
@@ -173,9 +188,7 @@ package struct MemberReceiverBindings: Sendable {
                     ?? node.children[opening].range.end.utf16Offset
                 let range = start ..< closing.range.start.utf16Offset
                 for name in MemberDeclarations.leaves(of: child) where name.fieldName == "bound_identifier" {
-                    let identifier = MemberReferences.identifier(name.text)
-                    let shadows = bindings[identifier]?.contains { $0.from <= start && start < $0.through } == true
-                    bind(identifier, type: nil, known: shadows, in: range, into: &bindings)
+                    bindNested(MemberReferences.identifier(name.text), type: nil, in: range, into: &bindings)
                 }
             } else if child.fieldName == "bound_identifier" {
                 let following = header.dropFirst(index + 1)
@@ -191,10 +204,10 @@ package struct MemberReceiverBindings: Sendable {
                     let otherwise = header.first { !$0.isNamed && $0.text == "else" }
                     let conditionEnd = otherwise?.range.start.utf16Offset ?? node.children[opening].range.start
                         .utf16Offset
-                    bind(name, type: type, in: start ..< conditionEnd, into: &bindings)
-                    bind(name, type: type, in: node.range.end.utf16Offset ..< end, into: &bindings)
+                    bindNested(name, type: type, in: start ..< conditionEnd, into: &bindings)
+                    bindNested(name, type: type, in: node.range.end.utf16Offset ..< end, into: &bindings)
                 } else {
-                    bind(name, type: type, in: start ..< closing.range.start.utf16Offset, into: &bindings)
+                    bindNested(name, type: type, in: start ..< closing.range.start.utf16Offset, into: &bindings)
                 }
             }
         }
@@ -211,19 +224,27 @@ package struct MemberReceiverBindings: Sendable {
             ?? node.firstChild(fieldName: "parameter").map { [$0] } ?? []
         for parameter in parameters {
             let pattern = parameter.firstChild(fieldName: "pattern") ?? parameter
-            let type = parameter.firstChild(fieldName: "type").flatMap {
+            let annotation = parameter.firstChild(fieldName: "type")
+            let type = annotation.flatMap {
                 typeName(MemberDeclarations.leaves(of: $0).map(\.text))
             }
-            bindScriptPattern(pattern, type: type == "any" ? nil : type, in: range, into: &bindings)
+            bindScriptPattern(
+                pattern, type: type == "any" ? nil : type, explicitlyTyped: annotation != nil && type != "any",
+                in: range, into: &bindings
+            )
         }
     }
 
     private static func bindScriptPattern(
-        _ pattern: SyntaxNode, type: String?, in range: Range<Int>, into bindings: inout [String: [Binding]]
+        _ pattern: SyntaxNode,
+        type: String?,
+        explicitlyTyped: Bool = false,
+        in range: Range<Int>,
+        into bindings: inout [String: [Binding]]
     ) {
         switch pattern.kind {
         case "identifier", "shorthand_property_identifier_pattern":
-            bind(pattern.text, type: type, in: range, into: &bindings)
+            bindNested(pattern.text, type: type, explicitlyTyped: explicitlyTyped, in: range, into: &bindings)
         case "object_pattern", "array_pattern", "rest_pattern":
             for child in pattern.children where child.isNamed {
                 bindScriptPattern(child, type: nil, in: range, into: &bindings)

@@ -304,4 +304,23 @@ final class ReviewResolutionTests: XCTestCase {
         XCTAssertEqual(dependencies.map(\.reason), [.member])
         XCTAssertEqual(dependencies.map(\.dependent), try [changedEntityID("read", in: report)])
     }
+
+    func testUntypedArrowReadStillOrdersTheOnlyNewMemberBeforeItsUse() throws {
+        let report = try analyzeMembers([
+            (
+                "a_use.ts", .typescript,
+                "import {Panel} from './z_def'; export function read(panels: Panel[]) {}",
+                """
+                import {Panel} from './z_def';
+                export function read(panels: Panel[]) { panels.forEach(entry => entry.launch()); }
+                """
+            ),
+            ("z_def.ts", .typescript, "export class Panel {}", "export class Panel { launch() {} }")
+        ])
+        let filesOnly = RevisionFlowDeltaReport(base: report.base, target: report.target, files: report.files)
+        let dependencies = FlowStackPlanner.plan(filesOnly).edges.flatMap(\.dependencies)
+
+        XCTAssertEqual(dependencies.map(\.reason), [.member])
+        XCTAssertEqual(dependencies.map(\.dependent), try [changedEntityID("read", in: report)])
+    }
 }
