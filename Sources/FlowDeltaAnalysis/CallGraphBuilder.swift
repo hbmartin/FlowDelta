@@ -1,4 +1,5 @@
 import FlowDeltaCore
+import FlowDeltaParse
 import Foundation
 #if canImport(OSLog)
     import OSLog
@@ -38,10 +39,31 @@ public struct CallGraphBuilder: Sendable {
     /// When the task is cancelled, stops at the next change and returns an empty graph, so a caller that can be
     /// cancelled checks for cancellation before using it.
     public func build(files: [FileFlowDelta]) -> CallGraph {
+        var imported = RevisionPythonImports()
+        let parser = SourceSyntaxParser()
+        for file in files {
+            if Task.isCancelled {
+                return CallGraph(nodes: [], edges: [])
+            }
+            if let old = file.comparison.old, old.language == .python, old.text.contains("import"),
+               let tree = try? parser.parse(old)
+            {
+                imported.base[old.path] = PythonModuleImports(root: tree.root)
+            }
+            if let new = file.comparison.new, new.language == .python, new.text.contains("import"),
+               let tree = try? parser.parse(new)
+            {
+                imported.target[new.path] = PythonModuleImports(root: tree.root)
+            }
+        }
+        return build(files: files, pythonImports: imported)
+    }
+
+    func build(files: [FileFlowDelta], pythonImports: RevisionPythonImports) -> CallGraph {
         let empty = CallGraph(nodes: [], edges: [])
         guard let callables = Self.callableNodes(in: files), !Task.isCancelled else { return empty }
         var nodes = callables.nodes
-        let resolver = CallResolver(files: files)
+        let resolver = CallResolver(files: files, pythonImports: pythonImports)
         var base = ResolvedPairs()
         var target = ResolvedPairs()
         for (change, caller) in callables.callers {

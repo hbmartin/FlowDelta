@@ -141,7 +141,9 @@ package enum MemberReferences {
                         && index.canSee(type: path, in: definition.path, from: use.scope)
                 }
             case let .type(name):
-                let type = index.resolve(type: name, in: use.scope)
+                guard let receiverType = index.resolve(type: name, in: use.scope) else { continue }
+                let type = use.family == .go
+                    ? index.goMemberOwner(use.member, receiver: receiverType, scope: use.scope) : receiverType
                 linked += candidates.filter { definition in
                     definition.typePath == type
                         && index.canSee(type: definition.typePath, in: definition.path, from: use.scope, named: name)

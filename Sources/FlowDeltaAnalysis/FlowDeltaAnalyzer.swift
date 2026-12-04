@@ -114,7 +114,7 @@ struct AnalysisStages: Sendable {
         try SourceAnalyzer().flow(for: $0, language: $1, limits: $2)
     }
 
-    var buildCallGraph: @Sendable ([FileFlowDelta]) -> CallGraph = {
-        CallGraphBuilder().build(files: $0)
+    var buildCallGraph: @Sendable ([FileFlowDelta], RevisionPythonImports) -> CallGraph = {
+        CallGraphBuilder().build(files: $0, pythonImports: $1)
     }
 }

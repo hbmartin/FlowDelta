@@ -139,6 +139,39 @@ final class FailedFileIsolationTests: XCTestCase {
         XCTAssertEqual(try HeuristicConcernGrouper().regroupedConcerns(for: report).count, 1)
     }
 
+    func testSavedRenameWithAReportOnlyFailureCannotOrderSlicesThroughItsAlias() throws {
+        let analyzed = try FlowDeltaAnalyzer().analyze(Self.comparison([
+            ("Alias.swift", "typealias Store = Inventory", "typealias Store = Inventory\n// alias artifact"),
+            ("Inventory.swift", "enum Inventory {}", "enum Inventory { static var restock: Int { 2 } }"),
+            ("Shop.swift", "func refill() -> Int { 0 }", "func refill() -> Int { Store.restock }")
+        ]))
+        let alias = try XCTUnwrap(analyzed.files.first { $0.path == "Alias.swift" })
+        let renamed = SourceSnapshot(
+            path: "Renamed.swift", revision: analyzed.target, language: .swift, text: "typealias Store = Inventory"
+        )
+        let renamedAlias = FileFlowDelta(
+            comparison: FileComparison(old: alias.comparison.old, new: renamed),
+            entityChanges: alias.entityChanges,
+            functionDeltas: []
+        )
+        let files = analyzed.files.filter { $0.path != alias.path } + [renamedAlias]
+        let healthy = RevisionFlowDeltaReport(base: analyzed.base, target: analyzed.target, files: files)
+        XCTAssertEqual(FlowStackPlanner.plan(healthy).edges.flatMap(\.dependencies).map(\.reason), [.member])
+
+        let failed = RevisionFlowDeltaReport(
+            base: analyzed.base, target: analyzed.target, files: files, diagnostics: [
+                AnalysisDiagnostic(severity: .error, code: .resourceLimit, message: "Unanalyzed", path: alias.path)
+            ]
+        )
+        let decoded = try JSONDecoder().decode(RevisionFlowDeltaReport.self, from: JSONEncoder().encode(failed))
+        let plan = FlowStackPlanner.plan(decoded)
+
+        XCTAssertTrue(plan.edges.isEmpty)
+        XCTAssertEqual(plan.slices.filter { $0.isUnanalyzed == true }.map(\.title), [
+            "Unanalyzed changes in `Renamed.swift`"
+        ])
+    }
+
     /// Deep.swift, whose `caller` passes `argument` to `helper`.
     private static func deep(_ argument: String) -> String {
         "typealias Store = Inventory\n\nfunc f(_ x: Int) -> Int { x }\n\nfunc caller() -> Int { helper(\(argument)) }\n"

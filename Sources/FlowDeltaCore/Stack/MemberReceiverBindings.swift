@@ -1,5 +1,5 @@
 /// Local receiver annotations and where they are visible. Bindings without a usable type still shadow outer ones.
-struct MemberReceiverBindings: Sendable {
+package struct MemberReceiverBindings: Sendable {
     struct Binding: Sendable {
         let type: String?
         let annotated: Bool
@@ -9,41 +9,259 @@ struct MemberReceiverBindings: Sendable {
 
     private let byName: [String: [Binding]]
 
-    init(entity: SourceEntity, language: SourceLanguage) {
+    package init(entity: SourceEntity, language: SourceLanguage, typeNames: MemberTypeNames) {
         let body = entity.body
         let start = body.range.start.utf16Offset
         let end = body.range.end.utf16Offset
         var result: [String: [Binding]] = [:]
-        for (name, type) in Self.parameters(of: entity, language: language) {
+        let parameters: [(String, String?)] = if language == .go {
+            Self.goParameterBindings(of: entity)
+        } else {
+            Self.parameters(of: entity, language: language)
+        }
+        for (name, type) in parameters {
             let erased = language == .typescript && type == "any"
             result[name, default: []].append(Binding(
                 type: erased ? nil : type, annotated: !erased, from: start, through: end
             ))
         }
-        if language != .go {
-            var pending = body.children.reversed().map { ($0, end) }
-            while let (node, enclosingEnd) = pending.popLast() {
-                if Self.functions.contains(node.kind) {
-                    continue
-                }
-                let scopeEnd = Self.scopes.contains(node.kind) ? node.range.end.utf16Offset : enclosingEnd
-                let binding = Self.localBinding(in: node, language: language)
-                if let (name, annotation) = binding, MemberReferences.isIdentifier(name) {
-                    result[name, default: []].append(Binding(
-                        type: annotation.flatMap { Self.typeName(MemberDeclarations.leaves(of: $0).map(\.text)) },
-                        annotated: annotation != nil,
-                        from: node.range.end.utf16Offset,
-                        through: scopeEnd
-                    ))
-                }
-                pending.append(contentsOf: node.children.reversed().map { ($0, scopeEnd) })
-            }
-        }
+        Self.collect(in: body, language: language, path: entity.path, typeNames: typeNames, bindings: &result)
         byName = result
+    }
+
+    package func contains(_ name: String, at offset: Int) -> Bool {
+        binding(named: name, at: offset) != nil
     }
 
     func binding(named name: String, at offset: Int) -> Binding? {
         byName[name]?.last { $0.from <= offset && offset < $0.through }
+    }
+
+    private static func collect(
+        in body: SyntaxNode,
+        language: SourceLanguage,
+        path: String,
+        typeNames: MemberTypeNames,
+        bindings: inout [String: [Binding]]
+    ) {
+        var pending = body.children.reversed().map { ($0, body.range.end.utf16Offset) }
+        while let (node, enclosingEnd) = pending.popLast() {
+            if functions.contains(node.kind) {
+                continue
+            }
+            let end = scopes.contains(node.kind) ? node.range.end.utf16Offset : enclosingEnd
+            let start = node.range.end.utf16Offset
+            let range = start ..< max(start, end)
+            if let (name, annotation) = localBinding(in: node, language: language) {
+                let type = annotation.flatMap { typeName(MemberDeclarations.leaves(of: $0).map(\.text)) }
+                let erased = language == .typescript && type == "any"
+                let shadows = bindings[name]?.contains { $0.from <= start && start < $0.through } == true
+                bind(
+                    name,
+                    type: erased ? nil : type,
+                    known: shadows || annotation != nil && !erased,
+                    in: range,
+                    into: &bindings
+                )
+            }
+            switch language {
+            case .go:
+                collectGo(node, in: range, path: path, typeNames: typeNames, into: &bindings)
+            case .swift:
+                collectSwift(node, through: enclosingEnd, into: &bindings)
+            case .typescript, .javascript:
+                collectScript(node, into: &bindings)
+            case .python:
+                break
+            }
+            pending.append(contentsOf: node.children.reversed().map { ($0, end) })
+        }
+    }
+
+    private static func bind(
+        _ name: String,
+        type: String?,
+        known: Bool = true,
+        in range: Range<Int>,
+        into bindings: inout [String: [Binding]]
+    ) {
+        guard !range.isEmpty, name != "_", MemberReferences.isIdentifier(name) else { return }
+        bindings[name, default: []].append(Binding(
+            type: type, annotated: known, from: range.lowerBound, through: range.upperBound
+        ))
+    }
+
+    private static func bindNested(
+        _ name: String,
+        type: String?,
+        explicitlyTyped: Bool = false,
+        in range: Range<Int>,
+        into bindings: inout [String: [Binding]]
+    ) {
+        let shadows = bindings[name]?.contains { $0.from <= range.lowerBound && range.lowerBound < $0.through } == true
+        bind(name, type: type, known: explicitlyTyped || shadows, in: range, into: &bindings)
+    }
+
+    private static func collectGo(
+        _ node: SyntaxNode,
+        in range: Range<Int>,
+        path: String,
+        typeNames: MemberTypeNames,
+        into bindings: inout [String: [Binding]]
+    ) {
+        let names: [SyntaxNode]
+        let values: [SyntaxNode]
+        switch node.kind {
+        case "var_spec", "const_spec":
+            names = node.children.filter { $0.fieldName == "name" }
+            values = expressionList(node.firstChild(fieldName: "value"))
+        case "short_var_declaration", "range_clause", "receive_statement":
+            guard node.children.contains(where: { !$0.isNamed && $0.text == ":=" }) else { return }
+            names = expressionList(node.firstChild(fieldName: "left"))
+            values = node.kind == "short_var_declaration" ? expressionList(node.firstChild(fieldName: "right")) : []
+        default:
+            return
+        }
+        let declared = node.firstChild(fieldName: "type")
+            .flatMap { typeName(MemberDeclarations.leaves(of: $0).map(\.text)) }
+        for (index, name) in names.enumerated() where name.kind == "identifier" {
+            let inferred = names.count == values.count
+                ? goInitializerType(values[index], path: path, typeNames: typeNames, bindings: bindings)
+                : nil
+            bind(name.text, type: declared ?? inferred, in: range, into: &bindings)
+        }
+    }
+
+    private static func expressionList(_ node: SyntaxNode?) -> [SyntaxNode] {
+        guard let node else { return [] }
+        return node.kind == "expression_list" ? node.children.filter(\.isNamed) : [node]
+    }
+
+    private static func goInitializerType(
+        _ node: SyntaxNode, path: String, typeNames: MemberTypeNames, bindings: [String: [Binding]]
+    ) -> String? {
+        let value = node.kind == "unary_expression" && node.firstChild(fieldName: "operator")?.text == "&"
+            ? node.firstChild(fieldName: "operand") ?? node
+            : node
+        if value.kind == "composite_literal", let type = value.firstChild(fieldName: "type") {
+            return typeName(MemberDeclarations.leaves(of: type).map(\.text))
+        }
+        guard value.kind == "call_expression", let callee = value.firstChild(fieldName: "function"),
+              callee.kind == "identifier", bindings[callee.text]?.contains(where: {
+                  let offset = callee.range.start.utf16Offset
+                  return $0.from <= offset && offset < $0.through
+              }) != true
+        else { return nil }
+        return typeNames.goResult(of: callee.text, in: path)
+    }
+
+    private static func collectSwift(
+        _ node: SyntaxNode, through end: Int, into bindings: inout [String: [Binding]]
+    ) {
+        if node.kind == "lambda_literal", let body = node.children.first(where: { $0.kind == "statements" }),
+           let signature = node.firstChild(fieldName: "type")
+        {
+            let range = body.range.start.utf16Offset ..< body.range.end.utf16Offset
+            let parameters = signature.firstDescendant(kind: "lambda_function_type_parameters")
+            for parameter in parameters?.children ?? [] where parameter.kind == "lambda_parameter" {
+                guard let name = parameter.firstChild(fieldName: "name") else { continue }
+                let leaves = MemberDeclarations.leaves(of: parameter)
+                let colon = leaves.firstIndex { $0.text == ":" }
+                let type = colon.flatMap {
+                    typeName(leaves.dropFirst($0 + 1).map(\.text))
+                }
+                bindNested(
+                    MemberReferences.identifier(name.text),
+                    type: type,
+                    explicitlyTyped: colon != nil,
+                    in: range,
+                    into: &bindings
+                )
+            }
+            return
+        }
+        guard ["for_statement", "if_statement", "guard_statement", "while_statement"].contains(node.kind),
+              let opening = node.children.firstIndex(where: { !$0.isNamed && $0.text == "{" }),
+              let closing = node.children[(opening + 1)...].first(where: { !$0.isNamed && $0.text == "}" })
+        else { return }
+        let header = node.children[..<opening]
+        for (index, child) in header.enumerated() {
+            if child.fieldName == "item" {
+                let start = node.firstChild(fieldName: "collection")?.range.end.utf16Offset
+                    ?? node.children[opening].range.end.utf16Offset
+                let range = start ..< closing.range.start.utf16Offset
+                for name in MemberDeclarations.leaves(of: child) where name.fieldName == "bound_identifier" {
+                    bindNested(MemberReferences.identifier(name.text), type: nil, in: range, into: &bindings)
+                }
+            } else if child.fieldName == "bound_identifier" {
+                let following = header.dropFirst(index + 1)
+                let initializer = following.first?.text == "=" ? following.dropFirst().first : child
+                let source = initializer.flatMap { $0.kind == "simple_identifier" ? $0.text : nil }
+                let offset = child.range.start.utf16Offset
+                let type = source.flatMap {
+                    bindings[MemberReferences.identifier($0)]?.last { $0.from <= offset && offset < $0.through }?.type
+                }
+                let name = MemberReferences.identifier(child.text)
+                let start = initializer?.range.end.utf16Offset ?? child.range.end.utf16Offset
+                if node.kind == "guard_statement" {
+                    let otherwise = header.first { !$0.isNamed && $0.text == "else" }
+                    let conditionEnd = otherwise?.range.start.utf16Offset ?? node.children[opening].range.start
+                        .utf16Offset
+                    bindNested(name, type: type, in: start ..< conditionEnd, into: &bindings)
+                    bindNested(name, type: type, in: node.range.end.utf16Offset ..< end, into: &bindings)
+                } else {
+                    bindNested(name, type: type, in: start ..< closing.range.start.utf16Offset, into: &bindings)
+                }
+            }
+        }
+    }
+
+    private static func collectScript(_ node: SyntaxNode, into bindings: inout [String: [Binding]]) {
+        guard let body = node.firstChild(fieldName: "body") else { return }
+        let range = body.range.start.utf16Offset ..< body.range.end.utf16Offset
+        if node.kind == "for_in_statement", let left = node.firstChild(fieldName: "left") {
+            bindScriptPattern(left, type: nil, in: range, into: &bindings)
+        }
+        guard node.kind == "arrow_function" || node.kind == "function_expression" else { return }
+        let parameters = node.firstChild(fieldName: "parameters")?.children.filter(\.isNamed)
+            ?? node.firstChild(fieldName: "parameter").map { [$0] } ?? []
+        for parameter in parameters {
+            let pattern = parameter.firstChild(fieldName: "pattern") ?? parameter
+            let annotation = parameter.firstChild(fieldName: "type")
+            let type = annotation.flatMap {
+                typeName(MemberDeclarations.leaves(of: $0).map(\.text))
+            }
+            bindScriptPattern(
+                pattern,
+                type: type == "any" ? nil : type,
+                explicitlyTyped: annotation != nil && type != "any",
+                in: range,
+                into: &bindings
+            )
+        }
+    }
+
+    private static func bindScriptPattern(
+        _ pattern: SyntaxNode,
+        type: String?,
+        explicitlyTyped: Bool = false,
+        in range: Range<Int>,
+        into bindings: inout [String: [Binding]]
+    ) {
+        switch pattern.kind {
+        case "identifier", "shorthand_property_identifier_pattern":
+            bindNested(pattern.text, type: type, explicitlyTyped: explicitlyTyped, in: range, into: &bindings)
+        case "object_pattern", "array_pattern", "rest_pattern":
+            for child in pattern.children where child.isNamed {
+                bindScriptPattern(child, type: nil, in: range, into: &bindings)
+            }
+        case "assignment_pattern", "object_assignment_pattern", "pair_pattern":
+            if let child = pattern.firstChild(fieldName: pattern.kind == "pair_pattern" ? "value" : "left") {
+                bindScriptPattern(child, type: nil, in: range, into: &bindings)
+            }
+        default:
+            break
+        }
     }
 
     static func parameterNames(of entity: SourceEntity) -> [String] {
@@ -62,7 +280,12 @@ struct MemberReceiverBindings: Sendable {
         return typeName(MemberDeclarations.leaves(of: type).map(\.text))
     }
 
-    static func goParameters(of entity: SourceEntity) -> [String: String] {
+    private static func goParameterBindings(of entity: SourceEntity) -> [(String, String?)] {
+        let types = goParameters(of: entity)
+        return (entity.parameterNames ?? []).map { ($0, types[$0]) }
+    }
+
+    private static func goParameters(of entity: SourceEntity) -> [String: String] {
         guard let header = entity.declarationHeader else { return [:] }
         let names = Set(entity.parameterNames ?? [])
         var result: [String: String] = [:]
@@ -205,10 +428,11 @@ struct MemberReceiverBindings: Sendable {
     }
 
     private static let functions: Set<String> = [
-        "arrow_function", "function_declaration", "function_definition", "function_expression", "lambda",
-        "lambda_literal", "method_definition"
+        "func_literal", "function_declaration", "function_definition", "lambda", "method_definition"
     ]
     private static let scopes: Set<String> = [
-        "block", "for_statement", "if_statement", "lambda_literal", "statement_block", "statements", "while_statement"
+        "block", "communication_case", "default_case", "expression_case", "expression_switch_statement",
+        "for_statement", "if_statement", "select_statement", "statement_block", "statements", "type_case",
+        "type_switch_statement", "while_statement"
     ]
 }

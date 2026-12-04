@@ -28,7 +28,7 @@ final class MemberReferenceIndexTests: XCTestCase {
         let reads = try XCTUnwrap(index.reads(of: render, side: .target))
 
         XCTAssertEqual(receivers(of: "label", in: render, reads: reads), [.owner(["Panel"])])
-        XCTAssertEqual(receivers(of: "count", in: render, reads: reads), [.variable("label")])
+        XCTAssertEqual(receivers(of: "count", in: render, reads: reads), [.opaque])
         XCTAssertEqual(
             receivers(of: "draw", in: render, reads: reads),
             [.type("Canvas"), .type("Canvas"), .type("Canvas")]

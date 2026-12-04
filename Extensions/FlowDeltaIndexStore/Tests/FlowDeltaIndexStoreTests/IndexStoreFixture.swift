@@ -6,12 +6,13 @@ import Foundation
 struct IndexStoreFixture {
     let root: URL
     let enricher: IndexStoreCallGraphEnricher
+    let configuration: IndexStoreConfiguration
     /// The absolute paths of the module's files, in path order.
     let sourceFiles: [String]
 
     /// Writes `files`, keyed by repository-relative paths, into a checkout at `checkout` below the fixture's root,
     /// and compiles them.
-    init(files: [String: String], checkout: String = "") throws {
+    init(files: [String: String], checkout: String = "", includeLocalSymbols: Bool = false) throws {
         root = FileManager.default.temporaryDirectory
             .appendingPathComponent("FlowDeltaIndexStoreFixture-\(UUID().uuidString)", isDirectory: true)
         let store = root.appendingPathComponent("index", isDirectory: true)
@@ -41,20 +42,25 @@ struct IndexStoreFixture {
             .deletingLastPathComponent()
             .deletingLastPathComponent()
             .appendingPathComponent("lib/libIndexStore.dylib")
-        try Self.run(compiler, arguments: [
-            "-sdk", sdk,
-            "-target", "\(architecture)-apple-macos15.0",
-            "-index-store-path", store.path,
-            "-index-ignore-system-modules",
-            "-module-name", "Fixture",
-            "-parse-as-library",
-            "-emit-library"
-        ] + sources + ["-o", root.appendingPathComponent("libFixture.dylib").path])
-        enricher = try IndexStoreCallGraphEnricher(configuration: IndexStoreConfiguration(
+        try Self.run(
+            compiler,
+            arguments: [
+                "-sdk", sdk,
+                "-target", "\(architecture)-apple-macos15.0",
+                "-index-store-path", store.path,
+                "-index-ignore-system-modules",
+                "-module-name", "Fixture",
+                "-parse-as-library",
+                "-emit-library"
+            ] + (includeLocalSymbols ? ["-index-include-locals"] : []) + sources
+                + ["-o", root.appendingPathComponent("libFixture.dylib").path]
+        )
+        configuration = IndexStoreConfiguration(
             storePath: store.path,
             databasePath: database.path,
             libraryPath: library.path
-        ))
+        )
+        enricher = try IndexStoreCallGraphEnricher(configuration: configuration)
     }
 
     func remove() {

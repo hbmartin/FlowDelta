@@ -87,8 +87,7 @@ public enum FlowStackPlanner {
             }
         }
         // A file whose analysis failed may still parse as text, but what it declares, such as an alias, is unknown.
-        let analyzed = report.files.filter { !$0.analysisFailed }
-        let memberReferences = MemberReferences.references(in: analyzed)
+        let memberReferences = MemberReferences.references(in: index.analyzedFiles)
         for reference in memberReferences where !reference.isBodyOnly {
             guard index.entries[reference.prerequisite] != nil, index.entries[reference.dependent] != nil else {
                 continue

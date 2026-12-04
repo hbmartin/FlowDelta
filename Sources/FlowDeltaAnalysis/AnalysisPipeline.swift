@@ -155,7 +155,21 @@ struct AnalysisPipeline: Sendable {
                 ? nil
                 : FileFlowDelta(comparison: file.comparison, entityChanges: changes, functionDeltas: [])
         }
-        let graph = stages.buildCallGraph(files)
+        var pythonImports = RevisionPythonImports()
+        for file in revision.files where !file.failedOnEitherSide {
+            try Task.checkCancellation()
+            if let tree = file.old.analysis?.tree, tree.snapshot.language == .python,
+               tree.snapshot.text.contains("import")
+            {
+                pythonImports.base[tree.snapshot.path] = PythonModuleImports(root: tree.root)
+            }
+            if let tree = file.new.analysis?.tree, tree.snapshot.language == .python,
+               tree.snapshot.text.contains("import")
+            {
+                pythonImports.target[tree.snapshot.path] = PythonModuleImports(root: tree.root)
+            }
+        }
+        let graph = stages.buildCallGraph(files, pythonImports)
         try Task.checkCancellation()
         return graph
     }

@@ -189,6 +189,31 @@ package struct MemberIndex: Sendable {
             .union(typePaths(declaring: member, family: family, side: .target, includingTests: includingTests))
     }
 
+    /// Go promotes a member from the shallowest embedded type that declares it, provided its path is unique.
+    package func goMemberOwner(_ member: String, receiver: [String], scope: MemberScope) -> [String]? {
+        guard let root = receiver.last else { return nil }
+        let declaring = typePaths(declaring: member, family: .go, side: scope.side, includingTests: scope.isTest)
+        let names = typeNames(on: scope.side)
+        var level = [root: 1]
+        var visited = Set<String>()
+        while !level.isEmpty {
+            let matches = level.filter { declaring.contains([$0.key]) }
+            if !matches.isEmpty {
+                guard matches.count == 1, let match = matches.first, match.value == 1 else { return nil }
+                return [match.key]
+            }
+            visited.formUnion(level.keys)
+            var next: [String: Int] = [:]
+            for (owner, count) in level {
+                for embedded in names.goEmbeddedTypes(of: owner, in: scope.path) where !visited.contains(embedded) {
+                    next[embedded] = min(2, next[embedded, default: 0] + count)
+                }
+            }
+            level = next
+        }
+        return nil
+    }
+
     /// Whether a member's name is one that standard collections, strings, results, loggers and views share, so that
     /// a read or a call through an untyped receiver says nothing about the type: one of
     /// `MemberReferences.commonNames`, compared case-insensitively.
@@ -453,8 +478,14 @@ package struct MemberIndex: Sendable {
             }
             if let type = MemberDeclarations.ownType(of: entity) {
                 typeNames.insert(type, family: family)
+                if language == .go {
+                    typeNames.insertGoEmbeddings(of: entity)
+                }
             }
             if let result = MemberDeclarations.resultType(of: entity, language: language) {
+                if language == .go, !isTest {
+                    typeNames.insertGoResult(result, of: entity)
+                }
                 typeNames.insert(result: result, of: entity.name, family: family)
             }
             let typePath = Self.typePath(of: entity)
