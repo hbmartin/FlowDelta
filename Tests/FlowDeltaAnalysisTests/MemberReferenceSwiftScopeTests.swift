@@ -66,6 +66,58 @@ final class MemberReferenceSwiftScopeTests: XCTestCase {
         }
     }
 
+    func testAReaderInAnotherModuleNeedsItsImportEvenWhenOnlyOneModuleDeclaresTheType() throws {
+        let use = { (imports: [String], read: String) in
+            imports.map { "import \($0)\n" }.joined() + "\nfunc use(state: State) -> Int {\n    \(read)\n}\n"
+        }
+        // `B` declares `State` and adds `count`.
+        for (imports, isLinked) in [([String](), false), (["B"], true)] {
+            let report = try analyzeMembers([
+                state(in: "B", adding: "count"),
+                ("Sources/A/Use.swift", .swift, use(imports, "0"), use(imports, "state.count"))
+            ])
+
+            XCTAssertEqual(
+                MemberReferences.references(in: report.files),
+                isLinked
+                    ? try [MemberReference(
+                        user: changedEntityID("use", in: report),
+                        definer: entityID("State", at: "Sources/B/State.swift", in: report),
+                        member: "count"
+                    )]
+                    : [],
+                imports.description
+            )
+        }
+
+        // `C` extends `B`'s `State` with `count`, which a reader sees only by importing `C`.
+        let extensionSource = { (members: String) in
+            "import B\n\nextension State {\n    var half: Int { other / 2 }\n\(members)}\n"
+        }
+        for (imports, isLinked) in [(["B"], false), (["B", "C"], true)] {
+            let report = try analyzeMembers([
+                state(in: "B"),
+                (
+                    "Sources/C/StateCount.swift", .swift,
+                    extensionSource(""), extensionSource("    var count: Int { other }\n")
+                ),
+                ("Sources/A/Use.swift", .swift, use(imports, "0"), use(imports, "state.count"))
+            ])
+
+            XCTAssertEqual(
+                MemberReferences.references(in: report.files),
+                isLinked
+                    ? try [MemberReference(
+                        user: changedEntityID("use", in: report),
+                        definer: entityID("State", at: "Sources/C/StateCount.swift", in: report),
+                        member: "count"
+                    )]
+                    : [],
+                imports.description
+            )
+        }
+    }
+
     func testATestTargetMeansItsOwnTypeOrTheModuleItTests() throws {
         // Two test targets each declare a `SplitMix64` and start reading its `count`, which only `BTests`' adds.
         let generator = { (target: String, isAdding: Bool) -> MemberSource in
@@ -81,7 +133,11 @@ final class MemberReferenceSwiftScopeTests: XCTestCase {
         let report = try analyzeMembers([
             generator("ATests", false),
             generator("BTests", true),
-            ("Tests/BTests/Other.swift", .swift, "", "func other(state: State) -> Int {\n    state.count\n}\n"),
+            (
+                "Tests/BTests/Other.swift", .swift,
+                "",
+                "@testable import B\n\nfunc other(state: State) -> Int {\n    state.count\n}\n"
+            ),
             state(in: "B", adding: "count")
         ])
 
