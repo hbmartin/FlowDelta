@@ -54,6 +54,10 @@ permissions:
   pull-requests: write # the comment
   security-events: write # only for sarif: true
 
+concurrency:
+  group: flowdelta-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
 jobs:
   flowdelta:
     runs-on: ubuntu-24.04
@@ -64,7 +68,6 @@ jobs:
           persist-credentials: false
       - uses: hbmartin/FlowDelta@v0.4.0
         with:
-          formats: table,sarif
           fail-on: behavioral
           sarif: true
 ```
@@ -81,11 +84,11 @@ jobs:
 | `comment` | `true` | Post the comment on pull requests, or update the one the action posted before. Without `pull-requests: write`, as on pull requests from forks, the action only warns. |
 | `comment-author` | `github-actions[bot]` | The login `github-token` comments as. Only that author's marked comment is updated, so a comment someone else starts with the marker is never taken over. Set it for a personal access token or a GitHub App token. |
 | `comment-key` | none | Letters, digits, dots, dashes and underscores that go into the comment's marker, so two uses of the action (say, for two ranges) keep separate comments. |
-| `sarif` | `false` | Upload the SARIF log on pull requests (`github/codeql-action/upload-sarif`, category `flowdelta`). |
+| `sarif` | `false` | Write the SARIF log and upload it on pull requests (`github/codeql-action/upload-sarif`, category `flowdelta`). The upload uses the analyzed PR head or event merge commit. For other explicit targets, request `formats: sarif` to keep the log locally. |
 | `working-directory` | `.` | The checked-out repository to analyze. |
 | `github-token` | `github.token` | The token that downloads the release and posts the comment and SARIF. |
 
-Its outputs are `exit-code`, `output-directory`, `table-file`, `comment-file`, `json-file` and `sarif-file`. Each use of the action writes to a new directory under `RUNNER_TEMP`, so two uses in one job keep their own outputs. The action's first step, `action/validate.sh`, checks every input and the event before anything is installed. Its last step runs on every path, also when an earlier step failed. It sets `exit-code`, and the action ends with that status:
+Its outputs are `exit-code`, `output-directory`, `table-file`, `comment-file`, `json-file`, `sarif-file` and `sarif-id` when code scanning accepts an upload. Each use of the action writes to a new directory under `RUNNER_TEMP`, so two uses in one job keep their own outputs. The action's first step, `action/validate.sh`, checks every input and the event before anything is installed. Its last step runs on every path, also when an earlier step failed. It sets `exit-code`, and the action ends with that status:
 
 | `exit-code` | When |
 |---|---|
@@ -94,7 +97,7 @@ Its outputs are `exit-code`, `output-directory`, `table-file`, `comment-file`, `
 | the analyze step's status | The analyze step failed: 64 for an input it refused, 1 for a checkout it cannot analyze, such as a shallow one (check out with `fetch-depth: 0`). |
 | flowdelta's status | Otherwise: 0, 1 for an error, 2 when a `fail-on` condition holds, or 64 for a usage error. A 0 becomes 1 when writing the step summary, commenting or uploading SARIF then fails. |
 
-A comment refused with HTTP 403, as on pull requests from forks, is only a warning.
+A comment refused with HTTP 403, as on pull requests from forks, is only a warning. The Action checks the live pull request head before writing a comment and skips a run superseded by a new head. An explicit revision range with its own `comment-key` can publish a historical report. Use the same PR-scoped concurrency group for workflows that write the same comment so their lookups and writes cannot overlap.
 
 Inputs reach the action's scripts only through environment variables, revisions that start with `-` are refused, and every input (versions, switches, revisions, formats, conditions, author and key) is checked before anything is installed or run. `pull_request_target` is not supported: it runs with a write token, and analyzing a pull request means checking out its untrusted code. Use `pull_request`, where pull requests from forks get a read-only token and the comment step only warns.
 

@@ -26,6 +26,26 @@ final class OutputWriterTests: XCTestCase {
         XCTAssertEqual(try files.contentsOfDirectory(atPath: directory.path).sorted(), ["old.json", "report.json", new])
     }
 
+    func testStagingANewOutputDoesNotReplaceALateDestination() throws {
+        let directory = try temporaryDirectory()
+        let target = directory.appending(path: "report.txt")
+        let sentinel = Data("new arrival".utf8)
+
+        do {
+            let staged = try StagedFile(Data("staged output".utf8), replacing: target, path: "report.txt")
+            try sentinel.write(to: target)
+            XCTAssertThrowsError(try staged.commit()) { error in
+                guard case let OutputWriterError.fileWriteFailed(path, _) = error else {
+                    return XCTFail("Unexpected error: \(error)")
+                }
+                XCTAssertEqual(path, "report.txt")
+            }
+        }
+
+        XCTAssertEqual(try Data(contentsOf: target), sentinel)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path), ["report.txt"])
+    }
+
     func testOutputsNamingOneFileByCaseAreUsageErrorsOnACaseInsensitiveVolume() throws {
         let directory = try savedReportDirectory()
         try "probe".write(to: directory.appending(path: "Probe"), atomically: true, encoding: .utf8)

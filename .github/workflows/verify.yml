@@ -67,6 +67,14 @@ jobs:
         run: swift build --build-tests
       - name: Test
         run: swift test --enable-code-coverage
+      - name: Test no-overwrite installation when renameat2 is unavailable
+        run: |
+          fixture=$(mktemp -d)
+          trap 'rm -rf "$fixture"' EXIT
+          clang -std=c11 -Wall -Wextra -Werror -ISources/FlowDeltaFileAccess/include \
+            Sources/FlowDeltaFileAccess/FileAccess.c Tests/FlowDeltaFileAccessTests/InstallNewFileTests.c \
+            -Wl,--wrap=syscall -o "$fixture/install-new-file"
+          "$fixture/install-new-file" "$fixture"
       - name: Coverage
         # The macOS xccov check stays the per-file gate; Linux enforces only its overall floor.
         run: |

@@ -57,6 +57,11 @@ is_revision() {
     [[ $1 != -* && $1 != *[[:space:]]* ]]
 }
 
+# A full commit object ID.
+is_commit_id() {
+    [[ $1 =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]
+}
+
 # A GitHub login, or an app's bot login such as github-actions[bot]. comment.sh's jq filter names it, so it must be
 # exactly this.
 is_login() {

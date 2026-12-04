@@ -71,7 +71,8 @@ inputs:
     default: ""
   sarif:
     description: >-
-      On pull requests, upload the SARIF log to code scanning. Needs `security-events: write`.
+      Generate SARIF and, on pull requests, upload it to code scanning for the PR head or event merge commit.
+      Upload needs `security-events: write`.
     required: false
     default: "false"
   working-directory:
@@ -105,8 +106,11 @@ outputs:
     description: The JSON report, when formats include json.
     value: ${{ steps.analyze.outputs.json-file }}
   sarif-file:
-    description: The SARIF log, when formats include sarif.
+    description: The SARIF log, when formats include sarif or the sarif input is true.
     value: ${{ steps.analyze.outputs.sarif-file }}
+  sarif-id:
+    description: The code scanning SARIF upload ID, when the log was uploaded.
+    value: ${{ steps.sarif.outputs.sarif-id }}
 
 runs:
   using: composite
@@ -154,6 +158,7 @@ runs:
         FLOWDELTA_JSON_DETAIL: ${{ inputs.json-detail }}
         FLOWDELTA_FAIL_ON: ${{ inputs.fail-on }}
         FLOWDELTA_EVENT_NAME: ${{ github.event_name }}
+        FLOWDELTA_SARIF: ${{ inputs.sarif }}
         FLOWDELTA_PULL_REQUEST_BASE: ${{ github.event.pull_request.base.sha }}
         FLOWDELTA_PULL_REQUEST_HEAD: ${{ github.event.pull_request.head.sha }}
         FLOWDELTA_PUSH_BEFORE: ${{ github.event.before }}
@@ -180,20 +185,50 @@ runs:
         FLOWDELTA_COMMENT_FILE: ${{ steps.analyze.outputs.comment-file }}
         FLOWDELTA_COMMENT_AUTHOR: ${{ inputs.comment-author }}
         FLOWDELTA_COMMENT_KEY: ${{ inputs.comment-key }}
+        FLOWDELTA_PULL_REQUEST_HEAD: ${{ github.event.pull_request.head.sha }}
+        FLOWDELTA_BASE: ${{ inputs.base }}
+        FLOWDELTA_HEAD: ${{ inputs.head }}
         GH_TOKEN: ${{ inputs.github-token }}
       run: '"$GITHUB_ACTION_PATH/action/comment.sh"'
 
-    - name: Upload SARIF
-      id: sarif
+    - name: Prepare the SARIF checkout
+      id: sarif-checkout
       if: >-
         inputs.sarif == 'true' && github.event_name == 'pull_request'
         && steps.analyze.outputs.sarif-file != ''
+      shell: bash
+      env:
+        FLOWDELTA_REPOSITORY_ROOT: ${{ steps.analyze.outputs.repository-root }}
+        FLOWDELTA_OUTPUT_DIRECTORY: ${{ steps.analyze.outputs.output-directory }}
+        FLOWDELTA_SARIF_TARGET: ${{ steps.analyze.outputs.sarif-target }}
+        FLOWDELTA_PULL_REQUEST: ${{ github.event.pull_request.number }}
+        FLOWDELTA_PULL_REQUEST_HEAD: ${{ github.event.pull_request.head.sha }}
+        FLOWDELTA_SHA: ${{ github.sha }}
+        FLOWDELTA_REF: ${{ github.ref }}
+      run: bash "$GITHUB_ACTION_PATH/action/sarif-checkout.sh" prepare
+
+    - name: Upload SARIF
+      id: sarif
+      if: steps.sarif-checkout.outputs.checkout-path != ''
       uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
       with:
         sarif_file: ${{ steps.analyze.outputs.sarif-file }}
-        checkout_path: ${{ steps.analyze.outputs.repository-root }}
+        checkout_path: ${{ steps.sarif-checkout.outputs.checkout-path }}
+        ref: ${{ steps.sarif-checkout.outputs.ref }}
+        sha: ${{ steps.sarif-checkout.outputs.sha }}
         category: flowdelta
         token: ${{ inputs.github-token }}
+
+    - name: Remove the SARIF checkout
+      if: >-
+        always() && (steps.sarif-checkout.outcome == 'success'
+        || steps.sarif-checkout.outcome == 'failure' || steps.sarif-checkout.outcome == 'cancelled')
+      continue-on-error: true
+      shell: bash
+      env:
+        FLOWDELTA_REPOSITORY_ROOT: ${{ steps.analyze.outputs.repository-root }}
+        FLOWDELTA_OUTPUT_DIRECTORY: ${{ steps.analyze.outputs.output-directory }}
+      run: bash "$GITHUB_ACTION_PATH/action/sarif-checkout.sh" cleanup
 
     # Runs on every path, so exit-code is always set; it fails the action unless the code is 0.
     - name: Finish with the exit code
@@ -207,5 +242,5 @@ runs:
         FLOWDELTA_ANALYZE_EXIT_CODE: ${{ steps.analyze.outputs.exit-code }}
         FLOWDELTA_SUMMARY_OUTCOME: ${{ steps.summary.outcome }}
         FLOWDELTA_COMMENT_OUTCOME: ${{ steps.comment.outcome }}
-        FLOWDELTA_SARIF_OUTCOME: ${{ steps.sarif.outcome }}
+        FLOWDELTA_SARIF_OUTCOME: ${{ steps.sarif-checkout.outcome == 'failure' && 'failure' || steps.sarif.outcome }}
       run: '"$GITHUB_ACTION_PATH/action/finish.sh"'

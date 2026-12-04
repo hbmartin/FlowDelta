@@ -2,14 +2,14 @@ name: Action test
 
 # Runs this repository's FlowDelta action, built from source, the way a pull request workflow would: a table run on
 # the pull request's own change, a SARIF run, a gate that must trip with exit code 2, and invalid inputs that must
-# end the action with exit code 64 before anything is installed. It neither comments nor uploads SARIF, so it needs
-# only read access and works on pull requests from forks. action/test.sh covers the validate, install, comment and
-# finish scripts, the last against every combination of step outcomes, with a fake gh.
+# end the action with exit code 64 before anything is installed. Same-repository pull requests also upload SARIF,
+# while fork pull requests run the read-only checks. action/test.sh exercises the scripts with a fake gh.
 on:
   pull_request:
 
 permissions:
   contents: read
+  security-events: write
 
 concurrency:
   group: action-test-${{ github.ref }}
@@ -133,3 +133,21 @@ jobs:
           test "$EXIT_CODE" = 64
           # The inputs were refused before anything was installed or analyzed.
           test -z "$OUTPUT_DIRECTORY"
+
+      - name: Upload SARIF for this pull request
+        id: sarif-upload
+        if: github.event.pull_request.head.repo.full_name == github.repository
+        uses: ./
+        with:
+          build-from-source: "true"
+          comment: "false"
+          sarif: "true"
+
+      - name: Check that code scanning accepted the SARIF log
+        if: github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          SARIF_ID: ${{ steps.sarif-upload.outputs.sarif-id }}
+          SARIF_FILE: ${{ steps.sarif-upload.outputs.sarif-file }}
+        run: |
+          test -n "$SARIF_ID"
+          test -s "$SARIF_FILE"
