@@ -1,4 +1,5 @@
 @preconcurrency import ArgumentParser
+import FlowDeltaAnalysis
 import Foundation
 
 /// Runs `flowdelta` with a ``CommandContext`` and maps its outcome to an exit status:
@@ -19,6 +20,11 @@ package struct CommandRunner: Sendable {
     /// Parses `arguments`, which leave out the executable's name, runs the command they select, and returns the
     /// process exit status. Help and the version go to standard output; errors go to standard error. `SIGPIPE` is
     /// ignored from the first run on.
+    ///
+    /// The command runs on a thread with a deep stack, `DeepStack.run`, and its asynchronous work on
+    /// `DeepStackExecutor`: reading, analyzing, writing and encoding a report nested as deep as
+    /// `AnalysisLimits.maximumSyntaxDepth` recurses far deeper than the 512 KB stacks of Swift concurrency's threads
+    /// on Darwin, or the 128 KB that musl gives a new thread, allow.
     package func run(_ arguments: [String]) -> Int32 {
         BrokenPipeSignal.ignore()
         let command: any ParsableCommand
@@ -27,6 +33,12 @@ package struct CommandRunner: Sendable {
         } catch {
             return finish(with: error)
         }
+        let parsed = ParsedCommand(command)
+        return DeepStack.run { [self] in execute(parsed.command) }
+    }
+
+    /// Runs a parsed command and returns its exit status.
+    private func execute(_ command: any ParsableCommand) -> Int32 {
         do {
             if let command = command as? any ContextualCommand {
                 try command.run(context: context)
@@ -67,13 +79,14 @@ package struct CommandRunner: Sendable {
         try? stream.write(message)
     }
 
-    /// Runs `operation` on a detached task and blocks the calling thread until it finishes, returning its result or
-    /// throwing its error. Commands run synchronously because ArgumentParser 0.4 and 0.5 have no async commands.
+    /// Runs `operation` on a detached task that prefers `DeepStackExecutor` and blocks the calling thread until it
+    /// finishes, returning its result or throwing its error. Commands run synchronously because ArgumentParser 0.4
+    /// and 0.5 have no async commands.
     static func wait<Value: Sendable>(
         for operation: @escaping @Sendable () async throws -> Value
     ) throws -> Value {
         let result = BlockingResult<Value>()
-        Task.detached {
+        Task.detached(executorPreference: DeepStackExecutor.shared) {
             do {
                 try await result.complete(.success(operation()))
             } catch {
@@ -81,6 +94,15 @@ package struct CommandRunner: Sendable {
             }
         }
         return try result.wait()
+    }
+}
+
+/// A parsed command, passed to the deep-stack thread that runs it while the parsing thread waits.
+private struct ParsedCommand: @unchecked Sendable {
+    let command: any ParsableCommand
+
+    init(_ command: any ParsableCommand) {
+        self.command = command
     }
 }
 

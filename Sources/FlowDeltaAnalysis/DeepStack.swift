@@ -15,9 +15,11 @@ import Foundation
 /// gives a new thread 128 KB, so the analysis runs on threads it starts itself: the concurrent analysis on
 /// `DeepStackExecutor`, and each synchronous entry point, and each `flowdelta` command, through `run`.
 package enum DeepStack {
-    /// The stack of every deep-stack thread. `flowdelta`'s commands need at most about 4 MB at the nesting limit in
-    /// an unoptimized build and about 1 MB in an optimized one, so 16 MB leaves four times the room. A stack is
-    /// reserved address space; only the pages a pass touches are committed.
+    /// The stack of every deep-stack thread. Measured on every `flowdelta` command, with every export, over calls,
+    /// operators, `if`s and `else if`s in each language, and closures and member chains in Swift, nested just within
+    /// the limit, an unoptimized build needs more than 3 MB and at most 4 MB, and an optimized one more than 768 KB
+    /// and at most 1 MB, so 16 MB leaves four times the room. A stack is reserved address space; only the pages a
+    /// pass touches are committed.
     package static let stackSize = 16 << 20
 
     /// Starts a detached thread with a `stackSize`-byte stack that runs `body`, and returns false when the system
