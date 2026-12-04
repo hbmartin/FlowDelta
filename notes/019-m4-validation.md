@@ -2,7 +2,7 @@
 
 Date: 2026-12-02
 
-Result: **pre-release validation of `0.4.0` passed at `6318736`; the final release gate is still open** (see [Open before tagging](#open-before-tagging)).
+Result: **pre-release validation of `0.4.0` passed at `6318736`, and the final gate passed at `f87fd91` after the follow-ups** (see [Follow-up gate](#follow-up-gate-at-f87fd91)). The release dry run on the final head and the tag are still open (see [Open before tagging](#open-before-tagging)).
 
 Validation began after `notes/018-m4-implementation.md` recorded waves 0–5. It ran against `claude/m4-next` at `6318736`, which holds everything except M14 (accessibility and the Explain UI). M14 was running at the same time, so this record leaves out its UI and the final gate.
 
@@ -302,7 +302,13 @@ Every other README claim matched `--help` and behavior:
 - **At `ef4ff66`.** No CI ran. PR #27 merged at `bef6581` before `ef4ff66` was pushed, so the push started no `pull_request` run. An earlier integrator note called this commit green; that note was wrong, because the checks it read were `bef6581`'s.
 - **Merges.** PR #27 merged at `bef6581` (`main` `336028f`). PR #28 continues from there.
 - **PR #28, at `a3f3bb2`.** This head has the A7 review fixes, but not B8's, G1's precision rounds, L2 or M14's still fixes. When I checked on 2026-12-03 at 10:14 PST, `gh` reported PR #28 as merged into `main` (`12b2b25`). In its `Verify` run ([run 47165225554](https://github.com/hbmartin/FlowDelta/actions/runs/47165225554)), every job had passed except the macOS `test`, which was still running.
-- **Still to run.** No CI has run on `5b1cb92`. The `release.yml` dry run is still open.
+- **PR #29, at `fb595d7`.** It carried the rest of M4 and the first final gate, and merged into `main` (`91054c2`).
+- **Release dry runs.** `release.yml` was dispatched by hand (no publish):
+  - [run 47196119313](https://github.com/hbmartin/FlowDelta/actions/runs/47196119313) on `main`: failed. musl declares no `renameat2`. Fixed in `a648eaf`.
+  - [run 47202931342](https://github.com/hbmartin/FlowDelta/actions/runs/47202931342): failed. swift-argument-parser 0.5.0 imports only Glibc and does not compile against musl. Fixed in `0bca9e1`, which builds the release binaries with 1.8.2.
+  - [run 47206014610](https://github.com/hbmartin/FlowDelta/actions/runs/47206014610) at `0bca9e1`: passed. Static x86_64 and aarch64 builds, the Linux and Alpine smoke tests, the macOS build and smoke test, the `macos-15` performance gate and `SHA256SUMS`.
+- **PR #30** merged `a648eaf` alone (`main` `8db191c`). **PR #31** merged `b4c2317`: the ArgumentParser pin, P1, WU-3 and WU-1's first three rounds (`main` `2713f50`).
+- **Still to run.** CI on `f87fd91`, which has the rest of WU-1, WU-2 and P2, and a `release.yml` dry run on that head. P2's `pthread` code has not yet been compiled for Linux; this Mac has no Linux toolchain.
 
 ## Final gate
 
@@ -380,7 +386,7 @@ Earlier stills found these defects, all fixed before this set:
 - **Crossing loop lanes.**
 - **A data edge hidden under a control edge.**
 
-Known limit: swift-snapshot-testing 1.19.4 throws `-[NSConcreteValue CGRectValue]` instead of reporting a diff on any image mismatch under macOS 27. The library fixed this in 1.19.6. CI (macOS 15) and the comparison itself are unaffected.
+swift-snapshot-testing 1.19.4 threw `-[NSConcreteValue CGRectValue]` instead of reporting a diff on any image mismatch under macOS 27. The package now pins exactly 1.19.7 (P1, `16ee2f4`), which reports the diff.
 
 ### Coverage floor ratchet
 
@@ -402,9 +408,51 @@ Two floors were left unchanged on purpose:
 - **Linux** (`coverage-baseline-linux.json`, 90.0): it can be raised only from a CI Linux run.
 - **Performance budgets:** they are raised only from `macos-15` medians.
 
+### Follow-up gate at `f87fd91`
+
+The maintainer held 0.4.0 for the follow-ups: the call-graph fix (G2: WU-1, WU-2, WU-3), the UI fixes (P1), the deep-nesting crash (P2) and the release-build fixes. `notes/018` describes them. Every unit was reviewed until a round found nothing. The gate ran at `f87fd91`, which has all of them, at load average 7–9.
+
+| Check | Result |
+|---|---|
+| Format (pinned SwiftFormat) | 0 files to format |
+| Lint (SwiftLint `--strict`) | 0 violations |
+| `swift test` (Reduce Motion on) | 1,647 passed, 0 failed: Analysis 598, Core 387, UI 225, Export 206, CLI 147, Git 46, Layout 38 |
+| UI bundle with Reduce Motion forced off | 225 of 225 |
+| Extension, from a directory named `FlowDelta` | 13 tests pass; release build passes |
+| `swift build -c release` | passes |
+| xcodebuild coverage and `check_coverage.py` | 96.76% across 264 files; every floor met |
+| `check_determinism.sh --runs 4` | identical: `3af3d1d` `2b34f2bc…94002f9`, `c7a44c1` `30ab822c…3af336174` |
+| `determinism_digests.sh` | `determinism-digests.txt` updated; the `c7a44c1` summary digest is unchanged |
+| Smoke matrix (fresh scratch repositories) | 123 of 123 |
+
+**Acceptance cases** (release build):
+- `c7a44c1`: `lowerSwitch` has 0 added, 1 removed, 2 modified and 1 affected, with no classification. `--fail-on tangled --group-by-concern` exits 0.
+- `3af3d1d`: `collectSyntax` (77%), `steps(for:disambiguate:policy:)` (90%) and `choose(_:takeFocus:)` (81%) are MODIFIED with tier `signature`. The summary is 27 added, 2 removed and 42 modified, as before.
+
+**Concerns and call graph.** The nine reference commits keep their counts (1, 1, 1, 1, 3, 3, 4, 3, 9). A9 meanARI rose from 0.5219 to 0.5526, and tangledShare stayed 0.9167. `99b2584`'s stack plan has 3 slices and no edges, and only its 5 tests call `GraphAccessibilityReview.groups(of:)`. `notes/018` has the call-graph numbers.
+
+**`perf_gate.py --report-only`.** Every median is within budget:
+
+| Range | `parseAndTriagePerFileMs` | `firstDeltaAfterTriageMs` | `firstFunctionDeltaMs` |
+|---|---|---|---|
+| `3af3d1d` | 16.5 / 200 | 3.3 / 250 | 232.7 / 1000 |
+| `c5bb248..ba43e54` | 12.7 / 200 | 6.9 / 250 | 586.2 / 2000 |
+
+**Deep nesting.** Every CLI command, every export and each synchronous API runs at depth 238 on a 512 KB caller thread, in debug and release builds. A file nested 5,000 deep fails alone with exit 1. `release.yml` now checks this on the static musl binary.
+
+**Coverage floors**, again 0.10 below the measurement and never lowered:
+
+| Floor | Before | After | Measured |
+|---|---|---|---|
+| overall | 96.36 | 96.66 | 96.76 |
+| `MatchedFlowDeltaBuilder+Pairing.swift` | 98.98 | 99.90 | 100.00 |
+| `MatchedFlowDeltaBuilder.swift` | 97.31 | 97.69 | 97.79 |
+
+The other four floors already sat 0.10 below their measurements.
+
 ## Open before tagging
 
-> **TODO (integrator): `release.yml` dry run.** Run it by hand (`workflow_dispatch`) on the final candidate, and record the run URL and result. It builds the static musl binaries, smoke-tests them in Alpine and enforces the performance budgets on `macos-15`. CI has passed for everything else (see [CI](#ci)).
+> **TODO (integrator): `release.yml` dry run on the final head.** [Run 47206014610](https://github.com/hbmartin/FlowDelta/actions/runs/47206014610) passed at `0bca9e1` (see [CI](#ci)). Run it again on the final candidate, which adds P2's `pthread` code and its deep-nesting smoke step, and record the run URL and result.
 
 > **TODO (integrator): clean exact-pin consumer gate.** Run a clean executable package that resolves FlowDelta at exact version `0.4.0`, as in `notes/014`. It should link Core, Analysis, Git, Export, Layout and UI, then build and run. This needs the tag, so it runs after the user's go-ahead.
 
@@ -413,7 +461,12 @@ Two floors were left unchanged on purpose:
 - **Heuristics.** Concern grouping and stack ordering are heuristic. G1 fixed defects 1 and 2, but member links rely on receivers and names, not on type checking:
   - A read through a variable that names no type misses an existing member whose signature changed. The fallback for such variables needs a member that is new or gone everywhere.
   - A variable named after a type it does not hold, such as `cart` for something other than a `Cart`, can link to that type.
-  - `99b2584`'s stripped stack plan still has a `.call` name collision from the call graph. Path delta paths come from syntax and may be infeasible. Conflict findings are prompts, not verdicts.
+  - Calls resolve by receiver, visibility and name, not by type checking (G2). A call through an untyped variable resolves only when one visible type declares the name and it is not a common library name, so some real calls stay external.
+  - Member links and calls in TypeScript, JavaScript and Python need an import that names the type. Duck-typed readers that never import the definer lose links.
+  - Path delta paths come from syntax and may be infeasible. Conflict findings are prompts, not verdicts.
+- **Nesting limit.** Files nested deeper than 240 syntax levels are not analyzed; they report an error and exit 1. Only generated tables were found to nest that deep.
+- **Gutter crash.** The one-off crash at `FlowSourceGutterView.swift:247` is unexplained. P1 cached the fonts it creates; capture a backtrace if it recurs.
+- **Wall-clock tests under heavy load.** At load averages above 200, `testThirtyNodeLayoutMeetsSingleFrameBudgetAtP95` and `testFiveThousandRewrittenNodesClassifyQuickly` exceeded their bounds by up to 8%. The member-index ratio tests now time thread CPU, and these two could too.
 - **Lexical facts.** Def-use is per statement and intraprocedural. Swift, TypeScript and JavaScript facts are syntax leaves, not full binding rules.
 - **VoiceOver not run.** Nobody ran real VoiceOver over the 0.4 review. The accessibility tests drive the AppKit accessibility API directly. They check reading order, region groups, node actions, rotor searches and that focusing a result selects it.
   - **Unverified.** Whether VoiceOver sets `AXFocused` on the node a rotor moves to. Since `d545f84`, rotor searches select nothing, and a node is selected only when it is focused (`setAccessibilityFocused`).
