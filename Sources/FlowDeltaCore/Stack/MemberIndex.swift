@@ -224,10 +224,11 @@ package struct MemberIndex: Sendable {
     /// names it `name` (nil for a read that names no type, such as one through a variable that only one type's members
     /// fit).
     ///
-    /// - Swift: a type that several SwiftPM modules (`swiftModule(ofPath:)`) declare is the reader's module's own,
-    ///   if it declares one, or else the one of the only such module the reader's file imports; an extension in
-    ///   another module extends the type that its own file sees by that rule. A path outside that layout sees every
-    ///   type, as does every path when one module declares the type.
+    /// - Swift: a member that another SwiftPM module (`swiftModule(ofPath:)`) declares, in a type's body or in an
+    ///   extension, only when the reader's file imports that module (`import B` or `@testable import B`). A type
+    ///   that several modules declare is the reader's module's own, if it declares one, or else the one of the only
+    ///   such module the reader's file imports; an extension extends the type that its own file sees by that rule. A
+    ///   path outside that layout sees every type, and a file sees its own module's.
     /// - TypeScript, JavaScript and Python: a type in another file only through an import of that file's module that
     ///   names it, as `name` when given (`{ Props }`, `{ Props as P }` for `P`, Python's `from m import Props` or `*`),
     ///   or through a namespace or default import, or Python's `import m`, that the file qualifies it with
@@ -253,11 +254,20 @@ package struct MemberIndex: Sendable {
     }
 
     private func canSeeSwiftType(_ typePath: [String], in path: String, from scope: MemberScope) -> Bool {
+        guard let own = Self.swiftUnit(ofPath: scope.path), let unit = Self.swiftUnit(ofPath: path) else { return true }
+        // A member that another module declares, in the type's body or an extension, needs that module's import.
+        if unit != own, !imports(ofPath: scope.path, side: scope.side).contains(Self.moduleName(ofUnit: unit)) {
+            return false
+        }
         let declaring = units(declaring: typePath, in: scope)
-        guard declaring.count > 1, let own = Self.swiftUnit(ofPath: scope.path), let unit = Self.swiftUnit(ofPath: path)
-        else { return true }
+        guard declaring.count > 1 else { return true }
         let seen = swiftUnit(among: declaring, seenFrom: own, at: scope.path, side: scope.side)
         return seen != nil && seen == swiftUnit(among: declaring, seenFrom: unit, at: path, side: scope.side)
+    }
+
+    /// The name of the module whose directory is `unit`: `App` for `Sources/App`.
+    private static func moduleName(ofUnit unit: String) -> String {
+        String(unit.split(separator: "/").last ?? "")
     }
 
     /// Which of the modules that declare a type a file in the module `unit` means by the type's name: its own, or else
@@ -268,8 +278,7 @@ package struct MemberIndex: Sendable {
         if declaring.contains(unit) {
             return unit
         }
-        let imports = reader(forPath: path, side: side)?.imports ?? []
-        let imported = declaring.filter { imports.contains(String($0.split(separator: "/").last ?? "")) }
+        let imported = declaring.filter { imports(ofPath: path, side: side).contains(Self.moduleName(ofUnit: $0)) }
         return imported.count == 1 ? imported.first : nil
     }
 

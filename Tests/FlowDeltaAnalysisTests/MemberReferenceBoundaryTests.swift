@@ -54,8 +54,9 @@ final class MemberReferenceBoundaryTests: XCTestCase {
             ),
             (
                 "Tests/KitTests/DrawTests.swift", .swift,
-                "func draw(frame: Frame, panel: Panel) -> Int {\n    return 0\n}\n",
-                "func draw(frame: Frame, panel: Panel) -> Int {\n    return frame.width + panel.width\n}\n"
+                "@testable import Kit\n\nfunc draw(frame: Frame, panel: Panel) -> Int {\n    return 0\n}\n",
+                "@testable import Kit\n\nfunc draw(frame: Frame, panel: Panel) -> Int {\n"
+                    + "    return frame.width + panel.width\n}\n"
             )
         ])
         XCTAssertEqual(
