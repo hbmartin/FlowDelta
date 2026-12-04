@@ -183,12 +183,12 @@ final class MemberReferenceIndexTests: XCTestCase {
         let reads = try XCTUnwrap(small.index.reads(of: small.render, side: .target))
         XCTAssertEqual(reads.receivers["width"], Array(repeating: .type("Canvas"), count: 100))
 
-        let ratio = try growth(from: 750) { lines in
+        let ratio = try growth(from: 200) { lines in
             let (render, index) = try body(lines: lines)
             return { _ = index.reads(of: render, side: .target) }
         }
-        // About 4 in a debug build; when an interpolation's `)` sent each scan back to the body's start, about 12.
-        XCTAssertLessThan(ratio, 8, "the member reads of a body four times as long took \(ratio) times as long")
+        // About 16; when an interpolation's `)` sent each scan back to the body's start, about 220.
+        XCTAssertLessThan(ratio, 50, "the member reads of a body 16 times as long took \(ratio) times as long")
     }
 
     func testTheIndexDoesNotDependOnFileOrder() throws {
