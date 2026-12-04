@@ -1,46 +1,42 @@
 import Foundation
 
-/// Runs the concurrent analysis's jobs on threads whose stacks hold the recursive passes over a syntax tree nested
-/// as deep as `AnalysisLimits.maximumSyntaxDepth`.
+/// Runs the jobs of the tasks that prefer it on deep-stack threads, so the concurrent analysis's recursive passes
+/// have the room `DeepStack` describes.
 ///
-/// Swift concurrency's own threads, like Dispatch's, have 512 KB stacks on Darwin. Several passes over a syntax tree
-/// recurse once per nesting level, and an unoptimized build spends up to about 15 KB of stack per level, an
-/// optimized one about 3 KB, so a tree within the nesting limit can still overflow such a stack. Jobs that prefer
-/// this executor run instead on up to `threadLimit` threads with `stackSize`-byte stacks. A thread starts when more
-/// jobs wait than threads are idle, and then runs jobs in order for the rest of the process.
-final class DeepStackExecutor: TaskExecutor, @unchecked Sendable {
-    /// The executor the concurrent analysis prefers: a thread per processor, each with a 64 MB stack, about twenty
-    /// times what an unoptimized build needs at the nesting limit. A stack is reserved address space; only the pages
-    /// a pass touches are committed.
-    static let shared = DeepStackExecutor(
-        threadLimit: ProcessInfo.processInfo.activeProcessorCount,
-        stackSize: 64 << 20
-    )
+/// Jobs run on up to `threadLimit` threads with `DeepStack.stackSize`-byte stacks. A thread starts when more jobs
+/// wait than threads are idle, and then runs jobs in order for the rest of the process. When the system refuses to
+/// start the first thread, jobs go to the global concurrent executor instead, on its smaller stacks, rather than
+/// wait for a thread that never comes.
+package final class DeepStackExecutor: TaskExecutor, @unchecked Sendable {
+    /// The executor the analysis prefers: up to a thread per processor.
+    package static let shared = DeepStackExecutor(threadLimit: ProcessInfo.processInfo.activeProcessorCount)
 
     let threadLimit: Int
-    let stackSize: Int
+    private let startThread: DeepStack.ThreadStarter
     private let condition = NSCondition()
     private var jobs: [UnownedJob] = []
     private var nextJob = 0
     private var threadCount = 0
     private var idleCount = 0
 
-    init(threadLimit: Int, stackSize: Int) {
+    init(threadLimit: Int, startThread: @escaping DeepStack.ThreadStarter = DeepStack.startThread) {
         self.threadLimit = max(1, threadLimit)
-        self.stackSize = stackSize
+        self.startThread = startThread
     }
 
-    func enqueue(_ job: consuming ExecutorJob) {
-        let job = UnownedJob(job)
+    package func enqueue(_ job: consuming ExecutorJob) {
         condition.lock()
-        jobs.append(job)
-        if jobs.count - nextJob > idleCount, threadCount < threadLimit {
+        if jobs.count - nextJob >= idleCount, threadCount < threadLimit,
+           startThread(DeepStack.stackSize, { [self] in runJobs() })
+        {
             threadCount += 1
-            let thread = Thread { [self] in runJobs() }
-            thread.stackSize = stackSize
-            thread.name = "FlowDelta analysis"
-            thread.start()
         }
+        guard threadCount > 0 else {
+            condition.unlock()
+            globalConcurrentExecutor.enqueue(job)
+            return
+        }
+        jobs.append(UnownedJob(job))
         condition.signal()
         condition.unlock()
     }
@@ -61,7 +57,9 @@ final class DeepStackExecutor: TaskExecutor, @unchecked Sendable {
                 nextJob = 0
             }
             condition.unlock()
-            job.runSynchronously(on: asUnownedTaskExecutor())
+            DeepStack.drainingAutoreleasedObjects {
+                job.runSynchronously(on: asUnownedTaskExecutor())
+            }
         }
     }
 }

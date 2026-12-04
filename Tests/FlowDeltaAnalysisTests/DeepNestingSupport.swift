@@ -1,5 +1,7 @@
 import FlowDeltaCore
+import FlowDeltaParse
 import Foundation
+import XCTest
 
 /// Source files whose function `g` returns nested calls `f(f(…1…))`, in each language FlowDelta parses.
 enum NestedCallSource {
@@ -59,6 +61,19 @@ enum NestedCallSource {
                 new: SourceSnapshot(path: "Other.swift", revision: target, language: .swift, text: otherText(2))
             )
         ])
+    }
+
+    /// The most nested calls `g` can return while the file stays within `AnalysisLimits.maximumSyntaxDepth`.
+    static func deepestNesting(_ language: SourceLanguage) throws -> Int {
+        let limit = AnalysisLimits.maximumSyntaxDepth
+        let one = try SourceSyntaxParser().parse(snapshot(language, nesting: 1)).root.height
+        let two = try SourceSyntaxParser().parse(snapshot(language, nesting: 2)).root.height
+        let perCall = two - one
+        let nesting = 1 + (limit - one) / perCall
+        let height = try SourceSyntaxParser().parse(snapshot(language, nesting: nesting)).root.height
+        XCTAssertLessThanOrEqual(height, limit, "\(language)")
+        XCTAssertGreaterThan(height + perCall, limit, "\(language)")
+        return nesting
     }
 
     private static func otherText(_ value: Int) -> String {

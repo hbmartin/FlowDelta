@@ -33,6 +33,8 @@ public typealias SwiftFileAnalysis = SourceFileAnalysis
 public struct SwiftSourceAnalyzer: Sendable {
     public init() {}
 
+    /// `SourceAnalyzer.analyze` for a Swift snapshot, which also runs on a thread with a deep stack. Throws
+    /// `SourceSyntaxParserError.languageMismatch` for a snapshot in another language.
     public func analyze(
         _ snapshot: SourceSnapshot,
         limits: AnalysisLimits = .default
@@ -63,10 +65,18 @@ public struct SourceAnalyzer: Sendable {
     ///
     /// A callable with more body syntax nodes than `limits.maximumSyntaxNodesPerEntity`, or a graph over a flow
     /// limit, is skipped with a `.resourceLimit` warning.
+    ///
+    /// The analysis runs on a thread with a deep stack, `DeepStack.run`, and blocks the calling thread until it
+    /// ends, so a file nested as deep as `AnalysisLimits.maximumSyntaxDepth` analyzes on any calling thread.
     public func analyze(
         _ snapshot: SourceSnapshot,
         limits: AnalysisLimits = .default
     ) throws -> SourceFileAnalysis {
+        try DeepStack.run { try analyzeOnThisThread(snapshot, limits: limits) }
+    }
+
+    /// `analyze` on the calling thread.
+    private func analyzeOnThisThread(_ snapshot: SourceSnapshot, limits: AnalysisLimits) throws -> SourceFileAnalysis {
         let parsed = try parse(snapshot, limits: limits)
         var graphs: [StableID: ControlFlowGraph] = [:]
         var dataGraphs: [StableID: DataFlowGraph] = [:]

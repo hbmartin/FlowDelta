@@ -23,9 +23,8 @@ public struct FlowDeltaAnalyzer: Sendable {
     /// A pair of old and new paths that the comparison lists more than once is analyzed once, and its file delta
     /// warns about the repeats.
     ///
-    /// The analysis runs on the calling thread. A file nested up to `AnalysisLimits.maximumSyntaxDepth` needs about
-    /// 3.5 MB of stack in an unoptimized build and 650 KB in an optimized one: a main thread's 8 MB suffice, the
-    /// 512 KB of a Dispatch or Swift concurrency thread do not. `analyzeConcurrently` runs on threads deep enough.
+    /// The analysis runs on a thread with a deep stack, `DeepStack.run`, and blocks the calling thread until it
+    /// ends, so a file nested as deep as `AnalysisLimits.maximumSyntaxDepth` analyzes on any calling thread.
     public func analyze(
         _ comparison: RevisionComparison,
         limits: AnalysisLimits = .default
@@ -37,10 +36,22 @@ public struct FlowDeltaAnalyzer: Sendable {
         )
     }
 
-    /// Analyzes a comparison with optional compiler-resolved Swift extension bindings for its target revision.
+    /// Analyzes a comparison with optional compiler-resolved Swift extension bindings for its target revision. Like
+    /// `analyze(_:limits:)`, it runs on a thread with a deep stack and blocks the calling thread until it ends.
     public func analyze(
         _ comparison: RevisionComparison,
         limits: AnalysisLimits = .default,
+        swiftExtensionScopes: SwiftExtensionScopeContext
+    ) throws -> RevisionFlowDeltaReport {
+        try DeepStack.run {
+            try analyzeOnThisThread(comparison, limits: limits, swiftExtensionScopes: swiftExtensionScopes)
+        }
+    }
+
+    /// The serial analysis, on the calling thread.
+    private func analyzeOnThisThread(
+        _ comparison: RevisionComparison,
+        limits: AnalysisLimits,
         swiftExtensionScopes: SwiftExtensionScopeContext
     ) throws -> RevisionFlowDeltaReport {
         let pipeline = pipeline(for: comparison, limits: limits, swiftExtensionScopes: swiftExtensionScopes)
