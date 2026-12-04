@@ -276,4 +276,32 @@ final class ReviewResolutionTests: XCTestCase {
         let named = MemberImports.scriptReexports(in: "export {\n a as b /* comment */\n} from './z';")
         XCTAssertEqual(named.first?.names, ["b": "a"])
     }
+
+    func testUntypedLoopReadStillOrdersTheOnlyNewMemberBeforeItsUse() throws {
+        let report = try analyzeMembers([
+            (
+                "AReader.swift",
+                .swift,
+                "func read(_ cases: [Syntax]) -> String { \"\" }",
+                """
+                func read(_ cases: [Syntax]) -> String {
+                    for branch in cases { return branch.flowCaseSourceHeader }
+                    return ""
+                }
+                """
+            ),
+            (
+                "ZSyntax.swift",
+                .swift,
+                "struct Syntax {}",
+                "struct Syntax {}\nextension Syntax { var flowCaseSourceHeader: String { \"case\" } }"
+            )
+        ])
+        let filesOnly = RevisionFlowDeltaReport(base: report.base, target: report.target, files: report.files)
+        let plan = FlowStackPlanner.plan(filesOnly)
+        let dependencies = plan.edges.flatMap(\.dependencies)
+
+        XCTAssertEqual(dependencies.map(\.reason), [.member])
+        XCTAssertEqual(dependencies.map(\.dependent), try [changedEntityID("read", in: report)])
+    }
 }

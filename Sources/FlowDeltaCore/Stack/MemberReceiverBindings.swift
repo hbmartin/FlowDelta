@@ -173,7 +173,9 @@ package struct MemberReceiverBindings: Sendable {
                     ?? node.children[opening].range.end.utf16Offset
                 let range = start ..< closing.range.start.utf16Offset
                 for name in MemberDeclarations.leaves(of: child) where name.fieldName == "bound_identifier" {
-                    bind(MemberReferences.identifier(name.text), type: nil, in: range, into: &bindings)
+                    let identifier = MemberReferences.identifier(name.text)
+                    let shadows = bindings[identifier]?.contains { $0.from <= start && start < $0.through } == true
+                    bind(identifier, type: nil, known: shadows, in: range, into: &bindings)
                 }
             } else if child.fieldName == "bound_identifier" {
                 let following = header.dropFirst(index + 1)
