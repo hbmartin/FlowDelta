@@ -5,6 +5,23 @@ import IndexStoreDB
 import XCTest
 
 final class IndexStoreConfigurationTests: XCTestCase {
+    func testSourceRootEnvironmentRequiresBothAbsolutePaths() throws {
+        var environment = [
+            IndexStoreConfiguration.storePathEnvironmentKey: "/index",
+            IndexStoreConfiguration.databasePathEnvironmentKey: "/db",
+            IndexStoreConfiguration.libraryPathEnvironmentKey: "/libIndexStore.dylib"
+        ]
+        XCTAssertNil(IndexStoreConfiguration(environment: environment)?.sourcePathMapping)
+        environment[IndexStoreConfiguration.indexedSourceRootEnvironmentKey] = "/ci/checkout/"
+        XCTAssertNil(IndexStoreConfiguration(environment: environment))
+        environment[IndexStoreConfiguration.localSourceRootEnvironmentKey] = "relative"
+        XCTAssertNil(IndexStoreConfiguration(environment: environment))
+        environment[IndexStoreConfiguration.localSourceRootEnvironmentKey] = "/local/checkout"
+        let configuration = try XCTUnwrap(IndexStoreConfiguration(environment: environment))
+        XCTAssertEqual(configuration.sourcePathMapping?.indexedRoot, "/ci/checkout")
+        XCTAssertEqual(configuration.sourcePathMapping?.localRoot, "/local/checkout")
+    }
+
     func testEnvironmentConfigurationRequiresAllThreePaths() {
         XCTAssertNil(IndexStoreConfiguration(environment: [:]))
         XCTAssertNil(IndexStoreConfiguration(environment: [

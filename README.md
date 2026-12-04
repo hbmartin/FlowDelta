@@ -464,6 +464,8 @@ Pushing a `v*` tag that matches `FlowDeltaVersion.current` runs `release.yml`, w
 
 IndexStoreDB enrichment is optional and degrades to source-derived call edges. Consumers that deliberately adopt `Extensions/FlowDeltaIndexStore` configure an existing Swift index with `FLOWDELTA_INDEXSTORE_PATH`, a writable `FLOWDELTA_INDEXDATABASE_PATH`, and the active toolchain's `FLOWDELTA_LIBINDEXSTORE_PATH`.
 
+For an index built in a different checkout, set both `FLOWDELTA_INDEXED_SOURCE_ROOT` and `FLOWDELTA_LOCAL_SOURCE_ROOT` to absolute paths, or provide an `IndexStoreSourcePathMapping` in `IndexStoreConfiguration`. Pass local paths when enriching the graph and use source files from the indexed revision. Initialize a fresh IndexStoreDB database when changing the mapping.
+
 ## Requirements
 
 - Swift 6.2 or newer to build.

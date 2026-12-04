@@ -4,10 +4,12 @@ import IndexStoreDB
 
 /// Finds the call-graph node of an index-store symbol, and how it found it.
 ///
-/// - A symbol defined inside exactly one internal node is that node, found by `.index`. A definition lies inside a
+/// - A symbol defined inside an internal node is that node, found by `.index`. A definition lies inside a
 ///   node when its file is the node's and its line and column fall in the node's range. Implicit definitions, such
 ///   as a struct's synthesized `init()`, which the index places at the type's name, locate nothing. Definitions in
 ///   the analyzed source files are read up front; any other symbol's definitions are looked up when it is first met.
+///   For nested ranges the innermost declaration must agree with the symbol. Missing or ambiguous coordinates within
+///   the analyzed source leave the existing edges in place.
 /// - Otherwise the only internal node with the symbol's full name, or failing that its simple name, is found by
 ///   `.name`. Names match only internal nodes that no definition in the source files located, since a located node
 ///   is already known by its own symbol. A reader outside test paths never matches a node in a test path
@@ -20,11 +22,18 @@ struct IndexStoreSymbolResolver {
         let resolution: CallResolution
     }
 
+    private enum DefinitionMatch {
+        case node(StableID)
+        case unmatched
+        case uncertain
+    }
+
     /// The internal nodes, in ID order.
     private let internalNodes: [CallGraphNode]
     private let internalByID: [StableID: CallGraphNode]
     /// Internal nodes' paths with symbolic links resolved, by node ID.
     private let resolvedPaths: [StableID: String]
+    private let localSourceRoot: String?
     /// A symbol's definition and declaration occurrences anywhere in the index, by USR.
     private let definitions: (String) -> [SymbolOccurrence]
     /// The internal nodes that a definition in the source files lies inside.
@@ -41,22 +50,25 @@ struct IndexStoreSymbolResolver {
     private var nodeOfUSR: [String: StableID] = [:]
     private var usrsWithoutNode: Set<String> = []
     private var usrsWithUnmatchedDefinition: Set<String> = []
+    private var usrsWithUncertainDefinition: Set<String> = []
     private var sourceCoordinates: [String: [IndexedLine]?] = [:]
 
     /// A resolver for `graph`'s nodes, which locates the symbols of `sourceDefinitions`, the definition and
     /// declaration occurrences in the analyzed source files.
     init(
         graph: CallGraph,
+        localSourceRoot: String?,
         sourceDefinitions: [SymbolOccurrence],
         definitions: @escaping (String) -> [SymbolOccurrence]
     ) {
         internalNodes = graph.nodes.filter { !$0.external }
+        self.localSourceRoot = localSourceRoot.map(Self.resolvedPath)
         internalByID = Dictionary(internalNodes.map { ($0.id, $0) }) { first, _ in first }
         resolvedPaths = internalByID.compactMapValues { $0.path.map(Self.resolvedPath) }
         externalByCanonicalName = Dictionary(grouping: graph.nodes.filter(\.external)) { Self.canonicalName($0.name) }
         self.definitions = definitions
         for occurrence in sourceDefinitions where !occurrence.roles.contains(.implicit) {
-            if let id = node(at: occurrence.location) {
+            if case let .node(id) = node(for: occurrence) {
                 nodeOfUSR[occurrence.symbol.usr] = id
                 locatedNodes.insert(id)
             }
@@ -68,10 +80,11 @@ struct IndexStoreSymbolResolver {
 
     /// The node of `symbol` as read from `readerPath`, a repository-relative path whose test role decides which nodes
     /// its name can match. A reader whose path is unknown counts as production code.
-    mutating func match(_ symbol: Symbol, readerPath: String?) -> Match {
+    mutating func match(_ symbol: Symbol, readerPath: String?) -> Match? {
         if let id = located(symbol.usr) {
             return Match(id: id, resolution: .index)
         }
+        guard !usrsWithUncertainDefinition.contains(symbol.usr) else { return nil }
         let canonical = Self.canonicalName(symbol.name)
         let readerIsTest = readerPath.map(SourcePathRole.isTest) ?? false
         let hasUnmatchedDefinition = usrsWithUnmatchedDefinition.contains(symbol.usr)
@@ -102,7 +115,7 @@ struct IndexStoreSymbolResolver {
         }
         let pathsInFile = nodes(inFile: indexedPath).compactMap(\.path)
         let relative = pathsInFile.max { ($0.count, $0) < ($1.count, $1) }
-            ?? Self.relative(Self.resolvedPath(indexedPath), below: roots)
+            ?? Self.relative(Self.resolvedPath(indexedPath), below: localSourceRoot.map { [$0] } ?? roots)
         relativePaths[indexedPath] = relative
         return relative
     }
@@ -123,8 +136,9 @@ struct IndexStoreSymbolResolver {
 
     /// The path below the deepest of `roots` that holds it, or nil when none does.
     private static func relative(_ path: String, below roots: Set<String>) -> String? {
-        let root = roots.filter { path.hasPrefix($0 + "/") }.max { ($0.count, $0) < ($1.count, $1) }
-        return root.map { String(path.dropFirst($0.count + 1)) }
+        let prefixes = roots.map { $0.hasSuffix("/") ? $0 : $0 + "/" }
+        let prefix = prefixes.filter { path.hasPrefix($0) }.max { ($0.count, $0) < ($1.count, $1) }
+        return prefix.map { String(path.dropFirst($0.count)) }
     }
 
     /// The internal node an explicit definition of `usr` lies inside, looking the definitions up once per USR.
@@ -134,12 +148,16 @@ struct IndexStoreSymbolResolver {
         }
         guard !usrsWithoutNode.contains(usr) else { return nil }
         for occurrence in definitions(usr) where !occurrence.roles.contains(.implicit) {
-            if let id = node(at: occurrence.location) {
+            switch node(for: occurrence) {
+            case let .node(id):
                 nodeOfUSR[usr] = id
                 locatedNodes.insert(id)
                 return id
+            case .uncertain:
+                usrsWithUncertainDefinition.insert(usr)
+            case .unmatched:
+                usrsWithUnmatchedDefinition.insert(usr)
             }
-            usrsWithUnmatchedDefinition.insert(usr)
         }
         usrsWithoutNode.insert(usr)
         return nil
@@ -168,17 +186,34 @@ struct IndexStoreSymbolResolver {
     /// The only internal node whose path names the location's file and whose range holds the location: its lines,
     /// and on its first and last line, its columns.
     ///
-    private mutating func node(at location: SymbolLocation) -> StableID? {
-        guard location.line > 0, location.utf8Column > 0 else { return nil }
-        let line = location.line - 1
+    private mutating func node(for occurrence: SymbolOccurrence) -> DefinitionMatch {
+        let location = occurrence.location
         let candidates = nodes(inFile: location.path)
-        guard !candidates.isEmpty, let column = utf16Column(at: location) else { return nil }
+        guard !candidates.isEmpty else { return .unmatched }
+        guard location.line > 0, location.utf8Column > 0, let column = utf16Column(at: location) else {
+            return .uncertain
+        }
+        let line = location.line - 1
         let matches = candidates.filter { candidate in
             guard let range = candidate.range, range.start.line <= line, line <= range.end.line else { return false }
             return (line != range.start.line || range.start.utf16Column <= column)
                 && (line != range.end.line || column < range.end.utf16Column)
         }
-        return matches.count == 1 ? matches.first?.id : nil
+        if matches.count == 1, let only = matches.first {
+            return .node(only.id)
+        }
+        guard !matches.isEmpty else { return .unmatched }
+        let symbolName = Self.simpleName(occurrence.symbol.name)
+        let innermost = matches.filter { candidate in
+            guard Self.simpleName(candidate.name) == symbolName, let range = candidate.range else { return false }
+            return matches.allSatisfy { outer in
+                guard candidate.id != outer.id else { return true }
+                guard let outerRange = outer.range else { return false }
+                return range != outerRange && outerRange.start <= range.start && range.end <= outerRange.end
+            }
+        }
+        guard innermost.count == 1, let only = innermost.first else { return .uncertain }
+        return .node(only.id)
     }
 
     private mutating func utf16Column(at location: SymbolLocation) -> Int? {
@@ -202,8 +237,12 @@ struct IndexStoreSymbolResolver {
             return cached
         }
         let resolved = Self.resolvedPath(indexedPath)
+        let mappedRelative = localSourceRoot.flatMap { Self.relative(resolved, below: [$0]) }
         let inFile = internalNodes.filter { candidate in
             guard let path = candidate.path, candidate.range != nil else { return false }
+            if localSourceRoot != nil {
+                return resolvedPaths[candidate.id] == resolved || mappedRelative == path
+            }
             return resolvedPaths[candidate.id] == resolved || resolved.hasSuffix("/\(path)")
         }
         for path in inFile.compactMap(\.path) where resolved.hasSuffix("/\(path)") {

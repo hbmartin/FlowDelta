@@ -3,19 +3,43 @@ import Foundation
 import IndexStoreDB
 import OSLog
 
+/// Remaps a checkout path recorded by the compiler to the same sources at a local checkout.
+public struct IndexStoreSourcePathMapping: Equatable, Sendable {
+    public let indexedRoot: String
+    public let localRoot: String
+
+    public init?(indexedRoot: String, localRoot: String) {
+        guard indexedRoot.hasPrefix("/"), localRoot.hasPrefix("/"),
+              !indexedRoot.contains("\0"), !localRoot.contains("\0")
+        else { return nil }
+        self.indexedRoot = URL(fileURLWithPath: indexedRoot).standardized.path
+        self.localRoot = URL(fileURLWithPath: localRoot).standardized.path
+    }
+}
+
 public struct IndexStoreConfiguration: Equatable, Sendable {
     public static let storePathEnvironmentKey = "FLOWDELTA_INDEXSTORE_PATH"
     public static let databasePathEnvironmentKey = "FLOWDELTA_INDEXDATABASE_PATH"
     public static let libraryPathEnvironmentKey = "FLOWDELTA_LIBINDEXSTORE_PATH"
+    public static let indexedSourceRootEnvironmentKey = "FLOWDELTA_INDEXED_SOURCE_ROOT"
+    public static let localSourceRootEnvironmentKey = "FLOWDELTA_LOCAL_SOURCE_ROOT"
 
     public let storePath: String
     public let databasePath: String
     public let libraryPath: String
+    public let sourcePathMapping: IndexStoreSourcePathMapping?
 
     public init(storePath: String, databasePath: String, libraryPath: String) {
+        self.init(storePath: storePath, databasePath: databasePath, libraryPath: libraryPath, sourcePathMapping: nil)
+    }
+
+    public init(
+        storePath: String, databasePath: String, libraryPath: String, sourcePathMapping: IndexStoreSourcePathMapping?
+    ) {
         self.storePath = storePath
         self.databasePath = databasePath
         self.libraryPath = libraryPath
+        self.sourcePathMapping = sourcePathMapping
     }
 
     public init?(environment: [String: String] = ProcessInfo.processInfo.environment) {
@@ -26,7 +50,20 @@ public struct IndexStoreConfiguration: Equatable, Sendable {
               !databasePath.isEmpty,
               !libraryPath.isEmpty
         else { return nil }
-        self.init(storePath: storePath, databasePath: databasePath, libraryPath: libraryPath)
+        let indexed = environment[Self.indexedSourceRootEnvironmentKey]
+        let local = environment[Self.localSourceRootEnvironmentKey]
+        var mapping: IndexStoreSourcePathMapping?
+        if indexed != nil || local != nil {
+            guard let indexed, let local, let roots = IndexStoreSourcePathMapping(
+                indexedRoot: indexed,
+                localRoot: local
+            )
+            else { return nil }
+            mapping = roots
+        }
+        self.init(
+            storePath: storePath, databasePath: databasePath, libraryPath: libraryPath, sourcePathMapping: mapping
+        )
     }
 }
 
@@ -34,36 +71,44 @@ public final class IndexStoreCallGraphEnricher: CallGraphEnriching, @unchecked S
     private static let logger = Logger(subsystem: "com.hbmartin.FlowDelta", category: "IndexStore")
     private let database: IndexStoreDB
     private let library: IndexStoreLibrary?
+    private let localSourceRoot: String?
     private let lock = NSLock()
 
     public init(database: IndexStoreDB) {
         self.database = database
         library = nil
+        localSourceRoot = nil
     }
 
-    public init(
+    public convenience init(
         storePath: String,
         databasePath: String,
         libraryPath: String,
         readonly: Bool = false
     ) throws {
-        let library = try IndexStoreLibrary(dylibPath: libraryPath)
-        self.library = library
-        database = try IndexStoreDB(
-            storePath: storePath,
-            databasePath: databasePath,
-            library: library,
-            waitUntilDoneInitializing: true,
+        try self.init(
+            configuration: IndexStoreConfiguration(
+                storePath: storePath, databasePath: databasePath, libraryPath: libraryPath
+            ),
             readonly: readonly
         )
     }
 
-    public convenience init(configuration: IndexStoreConfiguration, readonly: Bool = false) throws {
-        try self.init(
+    public init(configuration: IndexStoreConfiguration, readonly: Bool = false) throws {
+        let libraryPath = configuration.libraryPath
+        let library = try IndexStoreLibrary(dylibPath: libraryPath)
+        self.library = library
+        localSourceRoot = configuration.sourcePathMapping?.localRoot
+        let mapping = configuration.sourcePathMapping.map {
+            PathMapping(original: $0.indexedRoot, replacement: $0.localRoot)
+        }
+        database = try IndexStoreDB(
             storePath: configuration.storePath,
             databasePath: configuration.databasePath,
-            libraryPath: configuration.libraryPath,
-            readonly: readonly
+            library: library,
+            waitUntilDoneInitializing: true,
+            readonly: readonly,
+            prefixMappings: mapping.map { [$0] } ?? []
         )
     }
 
@@ -81,6 +126,7 @@ public final class IndexStoreCallGraphEnricher: CallGraphEnriching, @unchecked S
         let occurrences = sourceFiles.sorted().flatMap { database.symbolOccurrences(inFilePath: $0) }
         var resolver = IndexStoreSymbolResolver(
             graph: graph,
+            localSourceRoot: localSourceRoot,
             sourceDefinitions: occurrences.filter {
                 $0.roles.contains(.definition) || $0.roles.contains(.declaration)
             },
@@ -95,9 +141,10 @@ public final class IndexStoreCallGraphEnricher: CallGraphEnriching, @unchecked S
                 $0.roles.contains(.calledBy) || $0.roles.contains(.containedBy)
             }) else { continue }
             let filePath = resolver.relativePath(ofIndexed: occurrence.location.path)
-            let caller = resolver.match(callerRelation.symbol, readerPath: filePath)
-            let callee = resolver.match(occurrence.symbol, readerPath: resolver.path(of: caller.id) ?? filePath)
-            guard caller.id != callee.id else { continue }
+            guard let caller = resolver.match(callerRelation.symbol, readerPath: filePath),
+                  let callee = resolver.match(occurrence.symbol, readerPath: resolver.path(of: caller.id) ?? filePath),
+                  caller.id != callee.id
+            else { continue }
             calls.append(IndexedCall(
                 caller: caller.id,
                 callee: callee.id,
@@ -105,10 +152,11 @@ public final class IndexStoreCallGraphEnricher: CallGraphEnriching, @unchecked S
                 calleeName: IndexStoreSymbolResolver.simpleName(occurrence.symbol.name)
             ))
         }
+        let indexedEndpoints = Set(calls.flatMap { [$0.caller, $0.callee] })
         let enriched = IndexStoreCallMerge.merge(
             calls,
             into: graph,
-            addedNodes: Array(resolver.addedNodes.values),
+            addedNodes: resolver.addedNodes.values.filter { indexedEndpoints.contains($0.id) },
             locatedNodes: resolver.locatedNodes
         )
         Self.logger.notice(

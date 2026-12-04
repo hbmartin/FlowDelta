@@ -241,4 +241,60 @@ final class IndexStoreCallResolutionTests: XCTestCase {
             CallGraphEdge(caller: id("second"), callee: id("first"), state: .retained, resolution: .index)
         ])
     }
+
+    func testNestedIndexedDefinitionsUseTheInnermostMatchingRange() throws {
+        let fixture = try Fixture(files: ["Nested.swift": """
+        func helper() -> Int { 1 }
+        func outer() -> Int {
+            func inner() -> Int { helper() }
+            return inner()
+        }
+        """], includeLocalSymbols: true)
+        addTeardownBlock { fixture.remove() }
+        let graph = CallGraph(nodes: [
+            Fixture.node(id("helper"), "helper()", path: "Nested.swift", lines: 0 ... 0),
+            Fixture.node(id("outer"), "outer()", path: "Nested.swift", lines: 1 ... 4),
+            Fixture.node(id("inner"), "inner()", path: "Nested.swift", lines: 2 ... 2, columns: 4 ..< 36)
+        ], edges: [])
+
+        let enriched = try fixture.enricher.enrich(graph, sourceFiles: fixture.sourceFiles)
+
+        XCTAssertEqual(enriched.nodes, graph.nodes)
+        XCTAssertEqual(Set(enriched.edges), [
+            CallGraphEdge(caller: id("outer"), callee: id("inner"), state: .retained, resolution: .index),
+            CallGraphEdge(caller: id("inner"), callee: id("helper"), state: .retained, resolution: .index)
+        ])
+    }
+
+    func testRelocatedSourcesCanEnrichTheGraphAndUnreadableSourcesPreserveIt() throws {
+        let source = "/* 🧪🧪 */ func helper() -> Int { 1 }; func caller() -> Int { helper() }"
+        let fixture = try Fixture(files: ["File.swift": source], checkout: "original")
+        addTeardownBlock { fixture.remove() }
+        let oldRoot = fixture.root.appendingPathComponent("original", isDirectory: true)
+        let newRoot = fixture.root.appendingPathComponent("local", isDirectory: true)
+        let localSource = newRoot.appendingPathComponent("File.swift").path
+        let callerColumn = (source as NSString).range(of: "func caller").location
+        let graph = CallGraph(nodes: [
+            Fixture.node(id("helper"), "helper()", path: "File.swift", lines: 0 ... 0, columns: 0 ..< callerColumn),
+            Fixture.node(id("caller"), "caller()", path: "File.swift", lines: 0 ... 0, columns: callerColumn ..< 100)
+        ], edges: [CallGraphEdge(caller: id("caller"), callee: id("helper"), state: .added, resolution: .direct)])
+        try FileManager.default.moveItem(at: oldRoot, to: newRoot)
+
+        XCTAssertEqual(try fixture.enricher.enrich(graph, sourceFiles: fixture.sourceFiles), graph)
+        let mapping = try XCTUnwrap(IndexStoreSourcePathMapping(indexedRoot: oldRoot.path, localRoot: newRoot.path))
+        let enricher = try IndexStoreCallGraphEnricher(configuration: IndexStoreConfiguration(
+            storePath: fixture.configuration.storePath,
+            databasePath: fixture.root.appendingPathComponent("mapped-database").path,
+            libraryPath: fixture.configuration.libraryPath,
+            sourcePathMapping: mapping
+        ))
+        let enriched = try enricher.enrich(graph, sourceFiles: [localSource])
+
+        XCTAssertEqual(enriched.nodes, graph.nodes)
+        XCTAssertEqual(enriched.edges, [
+            CallGraphEdge(caller: id("caller"), callee: id("helper"), state: .added, resolution: .index)
+        ])
+        try FileManager.default.removeItem(atPath: localSource)
+        XCTAssertEqual(try enricher.enrich(graph, sourceFiles: [localSource]), graph)
+    }
 }
