@@ -1,5 +1,6 @@
 @testable import FlowDeltaAnalysis
 @testable import FlowDeltaCore
+import Foundation
 import XCTest
 
 /// One file of a two-revision fixture.
@@ -35,19 +36,30 @@ extension XCTestCase {
         )
     }
 
-    /// How many times longer the work that `prepare` returns for an input of `size` takes on an input four times as
-    /// large: about 4 for linear work and 16 for quadratic work. Each size counts its fastest of three runs, so a
-    /// machine that is slow or loaded throughout slows both sizes alike; `prepare` itself is not timed.
+    /// How many times longer the work that `prepare` returns for an input of `size` takes on an input sixteen times
+    /// as large: about 16 for linear work, and over 100 for quadratic work at the sizes the tests use. Each size
+    /// counts its fastest of five runs after a warm-up run, in the CPU time of the calling thread, so the time that a
+    /// loaded machine gives other threads counts toward neither size; `prepare` itself is not timed.
     func growth(from size: Int, _ prepare: (Int) throws -> () -> Void) throws -> Double {
         func fastest(_ size: Int) throws -> Double {
             let work = try prepare(size)
-            let clock = ContinuousClock()
-            let durations = (0 ..< 3).map { _ in clock.measure(work) }
-            let best = durations.min() ?? .zero
-            return Double(best.components.seconds) + Double(best.components.attoseconds) / 1e18
+            work()
+            let durations = (0 ..< 5).map { _ in
+                let start = threadTime()
+                work()
+                return threadTime() - start
+            }
+            return durations.min() ?? 0
         }
         let small = try fastest(size)
-        return try fastest(size * 4) / max(small, 1e-6)
+        return try fastest(size * 16) / max(small, 1e-6)
+    }
+
+    /// The CPU time that the calling thread has run for, in seconds.
+    private func threadTime() -> Double {
+        var time = timespec()
+        clock_gettime(CLOCK_THREAD_CPUTIME_ID, &time)
+        return Double(time.tv_sec) + Double(time.tv_nsec) / 1e9
     }
 
     /// The ID of the changed entity with the name whose container path, joined with dots, is `container`, such as

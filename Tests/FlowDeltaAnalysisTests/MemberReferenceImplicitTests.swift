@@ -313,12 +313,12 @@ final class MemberReferenceImplicitTests: XCTestCase {
         XCTAssertEqual(uses.map(\.member), ["width"])
         XCTAssertEqual(uses.first?.receivers, [.type("Panel")])
 
-        let ratio = try growth(from: 1500) { lines in
+        let ratio = try growth(from: 375) { lines in
             let file = try revision(lines: lines)
             return { _ = MemberRevision(files: [file]).uses }
         }
-        // About 4 in a debug build; counting each receiver's reads by rescanning them made it about 15.
-        XCTAssertLessThan(ratio, 8, "member uses of a body four times as long took \(ratio) times as long")
+        // About 16; counting each receiver's reads by rescanning them made it about 150.
+        XCTAssertLessThan(ratio, 50, "member uses of a body 16 times as long took \(ratio) times as long")
     }
 
     // MARK: Support
