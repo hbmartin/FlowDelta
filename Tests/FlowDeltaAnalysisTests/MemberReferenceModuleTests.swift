@@ -81,6 +81,85 @@ final class MemberReferenceModuleTests: XCTestCase {
         }
     }
 
+    func testACommentInAnImportStatementNamesNoModule() throws {
+        let cases = [
+            "import {\n  Props, /* from './util' */\n} from './Card';\n",
+            "import {\n  Props, // don't\n} from './Card';\n",
+            "import { Props } from /* './util' */ './Card'; // from './util'\n",
+            "const { Props } = /* './util' */ require('./Card');\n"
+        ]
+        for imports in cases {
+            let dialog = { (body: String) in
+                imports + "\nexport function Dialog(props: Props) {\n  \(body)\n}\n"
+            }
+            let report = try analyzeMembers([
+                props(in: "src/Card.tsx", adding: "title"),
+                props(in: "src/util.ts", adding: "title"),
+                ("src/Dialog.tsx", .typescript, dialog("return 0;"), dialog("return props.title;"))
+            ])
+
+            XCTAssertEqual(
+                MemberReferences.references(in: report.files),
+                try [MemberReference(
+                    user: changedEntityID("Dialog", in: report),
+                    definer: entityID("Props", at: "src/Card.tsx", in: report),
+                    member: "title"
+                )],
+                imports
+            )
+        }
+    }
+
+    func testACommentInAPythonImportListEndsNoName() throws {
+        let reader = { (body: String) in
+            "from app.card import (  # the card's names\n    Helper,  # see helper()\n    Props,\n)\n\n\n"
+                + "def dialog(props):\n    return \(body)\n"
+        }
+        let report = try analyzeMembers([
+            ("app/card.py", .python, "class Props:\n    name = 1\n", "class Props:\n    name = 1\n    title = 2\n"),
+            ("app/dialog.py", .python, reader("0"), reader("props.title"))
+        ])
+
+        XCTAssertEqual(
+            MemberReferences.references(in: report.files),
+            try [MemberReference(
+                user: changedEntityID("dialog", in: report),
+                definer: entityID("Props", at: "app/card.py", in: report),
+                member: "title"
+            )]
+        )
+    }
+
+    func testADuckTypedPythonReaderLinksOnlyThroughAnImport() throws {
+        // The tradeoff: a Python function that is handed a `Shape` without importing it links to nothing, though
+        // its parameter is named after `Shape` and only `Shape` declares `depth_mm`.
+        for (header, isLinked) in [("", false), ("from app.shape import Shape\n\n\n", true)] {
+            let reader = { (body: String) in header + "def area(shape, item):\n    return \(body)\n" }
+            let report = try analyzeMembers([
+                (
+                    "app/shape.py", .python,
+                    "class Shape:\n    width = 1\n",
+                    "class Shape:\n    width = 1\n    height = 2\n    depth_mm = 3\n"
+                ),
+                ("app/area.py", .python, reader("0"), reader("shape.height + item.depth_mm"))
+            ])
+
+            XCTAssertEqual(
+                MemberReferences.references(in: report.files),
+                isLinked
+                    ? try ["depth_mm", "height"].map { member in
+                        try MemberReference(
+                            user: changedEntityID("area", in: report),
+                            definer: changedEntityID("Shape", in: report),
+                            member: member
+                        )
+                    }.sorted()
+                    : [],
+                header
+            )
+        }
+    }
+
     func testAPythonModuleImportCountsForTheNamesTheFileQualifiesWithIt() throws {
         for (statement, annotation, isLinked) in [
             ("import app.card", "app.card.Props", true),
