@@ -72,8 +72,9 @@ final class ConflictsCommandTests: XCTestCase {
         )
         let preview = try decode(FlowConflictPreview.self, from: result.output)
         XCTAssertFalse(preview.findings.isEmpty)
-        XCTAssertEqual(preview.diagnostics?.map(\.path), ["Big.swift"])
-        XCTAssertEqual(preview.diagnostics?.map(\.severity), [.error])
+        // The error, then the warning that the overlap in the file is unknown.
+        XCTAssertEqual(preview.diagnostics?.map(\.path), ["Big.swift", "Big.swift"])
+        XCTAssertEqual(preview.diagnostics?.map(\.severity), [.error, .warning])
 
         let healthy = fixture.run(["conflicts", "--format", "json", "a", "b"])
         XCTAssertNil(try decode(FlowConflictPreview.self, from: healthy.output).diagnostics)
