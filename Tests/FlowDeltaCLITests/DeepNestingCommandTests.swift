@@ -52,6 +52,22 @@ final class DeepNestingCommandTests: XCTestCase {
         XCTAssertEqual(summary.status, 1)
         let diagnostics = try decode(FlowDeltaJSONSummary.self, from: summary.output).report.diagnostics
         XCTAssertEqual(diagnostics.map(\.message), [message])
+
+        // The stack still carries Nested.swift's change, so that it rebuilds the branch, but in a slice of its own
+        // with no member: no concern takes in the file.
+        let stack = fixture.harness()
+        let stackStatus = try onSmallStack { stack.run(["stack", "--format", "json", "HEAD~1..HEAD"]) }
+        XCTAssertEqual(stackStatus, 1)
+        let plan = try JSONSerialization.jsonObject(with: Data(stack.standardOutput.text.utf8)) as? [String: Any]
+        let slices = try XCTUnwrap(plan?["slices"] as? [[String: Any]])
+        let paths = slices.map { slice in
+            ((slice["files"] as? [[String: Any]]) ?? []).compactMap { $0["newPath"] as? String }
+        }
+        let members = slices.map { slice in
+            ((slice["members"] as? [[String: Any]]) ?? []).compactMap { $0["path"] as? String }
+        }
+        XCTAssertEqual(paths, [["Nested.swift"], ["Other.swift"]])
+        XCTAssertEqual(members, [[], ["Other.swift"]])
     }
 
     func testInputAtTheNestingLimitRoundTripsAFullJSONReport() throws {
@@ -86,9 +102,11 @@ final class DeepNestingCommandTests: XCTestCase {
             [
                 "analyze", "--format", "json", "-o", saved, "--emit", "sarif=\(directory)/out.sarif",
                 "--emit", "markdown=\(directory)/out.md", "--emit", "pr-comment=\(directory)/comment.md",
-                "--emit", "mermaid=\(directory)/out.mmd", "--walkthrough", "--paths", "left~1", "left"
+                "--emit", "mermaid=\(directory)/out.mmd", "--walkthrough", "--paths", "--group-by-concern",
+                "left~1", "left"
             ],
-            ["analyze", "--report", saved, "--format", "markdown", "--walkthrough"],
+            ["analyze", "--group-by-concern", "left~1", "left"],
+            ["analyze", "--report", saved, "--format", "markdown", "--walkthrough", "--group-by-concern"],
             ["stack", "--format", "json", "left~1..left"],
             ["stack", "--report", saved, "--format", "markdown"],
             ["paths", "--function", "g", "--format", "json", "left~1..left"],
