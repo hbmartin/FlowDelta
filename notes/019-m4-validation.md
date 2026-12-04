@@ -308,7 +308,12 @@ Every other README claim matched `--help` and behavior:
   - [run 47202931342](https://github.com/hbmartin/FlowDelta/actions/runs/47202931342): failed. swift-argument-parser 0.5.0 imports only Glibc and does not compile against musl. Fixed in `0bca9e1`, which builds the release binaries with 1.8.2.
   - [run 47206014610](https://github.com/hbmartin/FlowDelta/actions/runs/47206014610) at `0bca9e1`: passed. Static x86_64 and aarch64 builds, the Linux and Alpine smoke tests, the macOS build and smoke test, the `macos-15` performance gate and `SHA256SUMS`.
 - **PR #30** merged `a648eaf` alone (`main` `8db191c`). **PR #31** merged `b4c2317`: the ArgumentParser pin, P1, WU-3 and WU-1's first three rounds (`main` `2713f50`).
-- **Still to run.** CI on `f87fd91`, which has the rest of WU-1, WU-2 and P2, and a `release.yml` dry run on that head. P2's `pthread` code has not yet been compiled for Linux; this Mac has no Linux toolchain.
+- **PR #32, at `f729592`** (the rest of WU-1, WU-2, P2 and this record; merged as `main` `b85e86d`):
+  - **Release dry run** ([run 47377544277](https://github.com/hbmartin/FlowDelta/actions/runs/47377544277)): passed. That covers the first Linux build of P2's `pthread` code, and the static binaries' deep-nesting check on the runner and in Alpine, on x86_64 and aarch64.
+  - **`Verify`:** every job passed except the macOS `test` job. There `swift test` passed, but the xcodebuild coverage run crashed once with SIGBUS, restarted, and failed the step. The same happened on `main` ([run 47380111314](https://github.com/hbmartin/FlowDelta/actions/runs/47380111314)), in `CallGraphDeepNestingTests` or the test after it.
+  - **Cause (tests only).** `DeepNesting.onSmallStack`'s thread released its work closure only as it exited. When that came after the test had released the 5,000-level tree the closure captured, the thread freed the tree on its 512 KB stack, and freeing a tree recurses once per level. Freeing such a tree on a 512 KB thread crashes every time. Through the old helper, 100 calls crashed in 5 of 5 local runs.
+  - **Fix (`6fe6529`).** The thread now lets go of the work and the result before it signals. `DeepNestingSupportTests` repeats the 100 calls. FlowDelta itself is not affected: it builds no tree deeper than 240 levels, and frees trees on 16 MB stacks.
+  - **Coverage counters (`eb9b0cd`).** That run also showed `MatchedFlowDeltaBuilder.swift` swinging between 97.79% and 96.32%. Swift counted the `then` branch of the `if` expression that builds `FunctionDataFlowDelta` as 2⁴⁸ − 3 in one run and 0 in the other, though nearly every function takes it. As a statement it measures 97.81% in two runs, above its 97.69% floor.
 
 ## Final gate
 
@@ -452,7 +457,7 @@ The other four floors already sat 0.10 below their measurements.
 
 ## Open before tagging
 
-> **TODO (integrator): `release.yml` dry run on the final head.** [Run 47206014610](https://github.com/hbmartin/FlowDelta/actions/runs/47206014610) passed at `0bca9e1` (see [CI](#ci)). Run it again on the final candidate, which adds P2's `pthread` code and its deep-nesting smoke step, and record the run URL and result.
+> **Done: `release.yml` dry run on the final code.** [Run 47377544277](https://github.com/hbmartin/FlowDelta/actions/runs/47377544277) passed at `f729592` (see [CI](#ci)). The fixes after it change only a test helper and one statement, so it still stands for the release build.
 
 > **TODO (integrator): clean exact-pin consumer gate.** Run a clean executable package that resolves FlowDelta at exact version `0.4.0`, as in `notes/014`. It should link Core, Analysis, Git, Export, Layout and UI, then build and run. This needs the tag, so it runs after the user's go-ahead.
 
