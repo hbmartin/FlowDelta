@@ -11,6 +11,17 @@ struct IndexedCall {
     let calleeName: String
 }
 
+/// The part of a call's identity available even when its definition could not be located.
+struct IndexedNamedCall: Hashable {
+    let caller: StableID
+    let name: String
+
+    init(caller: StableID, name: String) {
+        self.caller = caller
+        self.name = IndexStoreSymbolResolver.simpleName(name)
+    }
+}
+
 /// Merges the index store's calls into a source-derived call graph.
 enum IndexStoreCallMerge {
     /// The graph with `calls` merged in:
@@ -25,12 +36,14 @@ enum IndexStoreCallMerge {
     ///   - an edge found only by name (`.name`) to a node that the index located, when the index records a call from
     ///     the same caller to a symbol with the callee's simple name.
     ///
-    ///   An external node left without edges by a dropped edge is dropped with it.
+    ///   Uncertain occurrences protect the caller and name from contradiction. An external node left without edges
+    ///   by a dropped edge is dropped with it.
     static func merge(
         _ calls: [IndexedCall],
         into graph: CallGraph,
         addedNodes: [CallGraphNode],
-        locatedNodes: Set<StableID>
+        locatedNodes: Set<StableID>,
+        uncertainCalls: Set<IndexedNamedCall> = []
     ) -> CallGraph {
         var nodes = Dictionary(graph.nodes.map { ($0.id, $0) }) { first, _ in first }
         for node in addedNodes where nodes[node.id] == nil {
@@ -48,7 +61,8 @@ enum IndexStoreCallMerge {
                 edges[edge.id] = edge
                 continue
             }
-            if indexed.contradicts(edge, callee: callee, locatedNodes: locatedNodes) {
+            let named = IndexedNamedCall(caller: edge.caller, name: callee.name)
+            if !uncertainCalls.contains(named), indexed.contradicts(edge, callee: callee, locatedNodes: locatedNodes) {
                 droppedCallees.insert(edge.callee)
             } else {
                 edges[edge.id] = edge
@@ -71,27 +85,17 @@ enum IndexStoreCallMerge {
 }
 
 private struct IndexedEvidence {
-    private struct NamedCall: Hashable {
-        let caller: StableID
-        let name: String
-
-        init(caller: StableID, name: String) {
-            self.caller = caller
-            self.name = IndexStoreSymbolResolver.simpleName(name)
-        }
-    }
-
     private(set) var edges: [StableID: CallGraphEdge] = [:]
-    private var internalCalls: Set<NamedCall> = []
-    private var externalCalls: Set<NamedCall> = []
+    private var internalCalls: Set<IndexedNamedCall> = []
+    private var externalCalls: Set<IndexedNamedCall> = []
 
     init(_ calls: [IndexedCall], nodes: [StableID: CallGraphNode], sourceEdges: [CallGraphEdge]) {
-        let sourceExternalCalls: Set<NamedCall> = Set(sourceEdges.compactMap { edge in
+        let sourceExternalCalls: Set<IndexedNamedCall> = Set(sourceEdges.compactMap { edge in
             guard edge.state != .removed, let callee = nodes[edge.callee], callee.external else { return nil }
-            return NamedCall(caller: edge.caller, name: callee.name)
+            return IndexedNamedCall(caller: edge.caller, name: callee.name)
         })
         for call in calls {
-            let named = NamedCall(caller: call.caller, name: call.calleeName)
+            let named = IndexedNamedCall(caller: call.caller, name: call.calleeName)
             if call.resolution == .name, sourceExternalCalls.contains(named) {
                 continue
             }
@@ -114,7 +118,7 @@ private struct IndexedEvidence {
     }
 
     func contradicts(_ edge: CallGraphEdge, callee: CallGraphNode, locatedNodes: Set<StableID>) -> Bool {
-        let named = NamedCall(caller: edge.caller, name: callee.name)
+        let named = IndexedNamedCall(caller: edge.caller, name: callee.name)
         if callee.external {
             return internalCalls.contains(named) && !externalCalls.contains(named)
         }

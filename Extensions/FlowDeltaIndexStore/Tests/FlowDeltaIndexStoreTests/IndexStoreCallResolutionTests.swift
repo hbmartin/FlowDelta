@@ -302,4 +302,60 @@ final class IndexStoreCallResolutionTests: XCTestCase {
         try FileManager.default.removeItem(atPath: localCaller)
         XCTAssertEqual(try enricher.enrich(graph, sourceFiles: [localCaller, localHelper]), graph)
     }
+
+    func testIndexedPathsAlreadyUnderTheNestedLocalRootAreReadAsIs() throws {
+        let source = "/* 🧪 */ func helper() {}\nfunc caller() { helper() }"
+        let fixture = try Fixture(files: ["Lib.swift": source], checkout: "indexed")
+        addTeardownBlock { fixture.remove() }
+        let indexed = fixture.root.appendingPathComponent("indexed")
+        let local = indexed.appendingPathComponent("review")
+        try FileManager.default.createDirectory(at: local, withIntermediateDirectories: true)
+        let file = local.appendingPathComponent("Lib.swift")
+        try FileManager.default.moveItem(at: indexed.appendingPathComponent("Lib.swift"), to: file)
+        let mapping = try XCTUnwrap(IndexStoreSourcePathMapping(indexedRoot: indexed.path, localRoot: local.path))
+        let enricher = try IndexStoreCallGraphEnricher(configuration: IndexStoreConfiguration(
+            storePath: fixture.configuration.storePath,
+            databasePath: fixture.root.appendingPathComponent("mapped-database").path,
+            libraryPath: fixture.configuration.libraryPath,
+            sourcePathMapping: mapping
+        ))
+        let edge = CallGraphEdge(caller: id("caller"), callee: id("helper"), state: .added, resolution: .index)
+        let graph = CallGraph(nodes: [
+            Fixture.node(id("helper"), "helper()", path: "Lib.swift", lines: 0 ... 0),
+            Fixture.node(id("caller"), "caller()", path: "Lib.swift", lines: 1 ... 1)
+        ], edges: [CallGraphEdge(caller: edge.caller, callee: edge.callee, state: .added, resolution: .direct)])
+
+        XCTAssertEqual(try enricher.enrich(graph, sourceFiles: [file.path]).edges, [edge])
+    }
+
+    func testUnreadableSameNameCalleeKeepsOnlyItsCallersFallback() throws {
+        let fixture = try fixture([
+            "A.swift": "enum A { static func helper() {} }",
+            "B.swift": "enum B { static func helper() {} }",
+            "Run.swift": "func caller() { A.helper(); B.helper() }\nfunc other() { B.helper() }"
+        ])
+        let fallback = CallGraphNode(id: id("external"), name: "helper", state: .added, external: true)
+        let callerFallback = CallGraphEdge(caller: id("caller"), callee: fallback.id, state: .added)
+        let otherFallback = CallGraphEdge(caller: id("other"), callee: fallback.id, state: .added)
+        let graph = CallGraph(nodes: [
+            Fixture.node(id("a"), "A.helper()", path: "A.swift", lines: 0 ... 0),
+            Fixture.node(id("b"), "B.helper()", path: "B.swift", lines: 0 ... 0),
+            Fixture.node(id("caller"), "caller()", path: "Run.swift", lines: 0 ... 0),
+            Fixture.node(id("other"), "other()", path: "Run.swift", lines: 1 ... 1),
+            fallback
+        ], edges: [callerFallback, otherFallback])
+        let sources = fixture.sourceFiles.filter { $0.hasSuffix("/Run.swift") }
+        let confirmed = Set([id("caller"), id("other")].map {
+            CallGraphEdge(caller: $0, callee: id("b"), state: .retained, resolution: .index)
+        })
+
+        XCTAssertEqual(Set(try fixture.enricher.enrich(graph, sourceFiles: sources).edges), confirmed.union([
+            CallGraphEdge(caller: id("caller"), callee: id("a"), state: .retained, resolution: .index)
+        ]))
+        let missing = try XCTUnwrap(fixture.sourceFiles.first { $0.hasSuffix("/A.swift") })
+        try FileManager.default.removeItem(atPath: missing)
+        XCTAssertEqual(Set(try fixture.enricher.enrich(graph, sourceFiles: sources).edges), confirmed.union([
+            callerFallback
+        ]))
+    }
 }
