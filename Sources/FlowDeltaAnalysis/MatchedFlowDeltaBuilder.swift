@@ -20,22 +20,6 @@ public struct MatchedFlowDeltaBuilder: Sendable {
         oldDataGraph: DataFlowGraph? = nil,
         newDataGraph: DataFlowGraph? = nil
     ) -> FunctionFlowDelta {
-        buildDelta(
-            entityChange: entityChange,
-            editScript: editScript,
-            graphs: (oldGraph, newGraph),
-            dataGraphs: (oldDataGraph, newDataGraph)
-        )
-    }
-
-    private func buildDelta(
-        entityChange: EntityChange,
-        editScript: EditScript?,
-        graphs: (old: ControlFlowGraph?, new: ControlFlowGraph?),
-        dataGraphs: (old: DataFlowGraph?, new: DataFlowGraph?)
-    ) -> FunctionFlowDelta {
-        let (oldGraph, newGraph) = graphs
-        let (oldDataGraph, newDataGraph) = dataGraphs
         let noise = FlowNoiseClassifier(entityChange: entityChange)
         let pairs = nodePairs(
             oldGraph: oldGraph, newGraph: newGraph, editScript: editScript, change: entityChange, noise: noise
@@ -99,8 +83,10 @@ public struct MatchedFlowDeltaBuilder: Sendable {
             dataFlow: dataFlow,
             classifications: classifications(nodes: nodeDeltas, edges: edgeDeltas, analyses: analyses)
         )
+        let nodeCount = delta.nodes.count
+        let edgeCount = delta.edges.count
         Self.logger.debug(
-            "Built delta for \(delta.displayName, privacy: .public): \(delta.nodes.count) nodes, \(delta.edges.count) edges"
+            "Built delta for \("\(delta.displayName): \(nodeCount) nodes, \(edgeCount) edges", privacy: .public)"
         )
         return delta
     }

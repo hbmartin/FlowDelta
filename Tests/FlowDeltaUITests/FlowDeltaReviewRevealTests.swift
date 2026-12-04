@@ -74,6 +74,25 @@ final class FlowDeltaReviewRevealTests: XCTestCase {
         XCTAssertEqual(graph.visibleRect.midX, entry.midX, accuracy: 1)
     }
 
+    func testPublicRevealWaitsUntilTheClipViewHasSize() throws {
+        let review = try shownShippingReview(width: 1280)
+        let projection = try XCTUnwrap(review.currentProjection)
+        let layout = try XCTUnwrap(review.currentLayout)
+        let entry = try XCTUnwrap(layout.nodeFrames[projection.graph.entryID])
+        let clip = NSClipView(frame: .zero)
+        let graph = FlowGraphView(frame: .zero)
+        clip.documentView = graph
+        graph.display(graph: projection.graph, layout: layout, animated: false)
+        XCTAssertTrue(graph.visibleRect.isEmpty)
+
+        graph.revealNode(withStableID: projection.graph.entryID.rawValue)
+        clip.setFrameSize(NSSize(width: 200, height: 220))
+        graph.resize(withOldSuperviewSize: .zero)
+
+        XCTAssertTrue(graph.visibleRect.contains(entry))
+        XCTAssertEqual(graph.visibleRect.midX, entry.midX, accuracy: 1)
+    }
+
     func testTheRevealStopsFollowingThePaneWhenTheRunLoopTurns() throws {
         let view = try shownShippingReview(width: 1280)
         let turned = expectation(description: "The run loop turns")

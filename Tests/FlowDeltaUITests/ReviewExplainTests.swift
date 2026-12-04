@@ -228,6 +228,45 @@ final class ReviewExplainTests: XCTestCase {
         XCTAssertTrue(window.firstResponder === view.graphView)
     }
 
+    func testBeforeAndAfterExplanationNavigationPrefersTheOriginatingPane() throws {
+        let (window, view) = try windowedReview()
+        let function = try XCTUnwrap(view.currentFunction)
+        let condition = try XCTUnwrap(function.nodes.first { $0.old?.label == "if item.isTaxable" })
+        let oldCondition = try XCTUnwrap(condition.old)
+        let newCondition = try XCTUnwrap(condition.new)
+        let destination = try XCTUnwrap(function.nodes.first { $0.old?.label == "total += item.price + item.tax" })
+        let oldDestination = try XCTUnwrap(destination.old)
+        let newDestination = try XCTUnwrap(destination.new)
+        view.setPresentation(.beforeAfter)
+
+        for (graph, source, target) in [
+            (view.graphView, oldCondition, oldDestination),
+            (view.comparisonGraphView, newCondition, newDestination)
+        ] {
+            XCTAssertTrue(view.explainNode(withStableID: source.id.rawValue, in: graph))
+            let controller = try XCTUnwrap(view.explanationController)
+            let line = try XCTUnwrap(controller.lines.firstIndex { $0.nodeID == destination.id })
+            let link = try XCTUnwrap(controller.lineViews[line] as? NSButton)
+            link.performClick(nil)
+
+            XCTAssertNil(view.explanationPopover)
+            XCTAssertEqual(graph.selectedStableID, target.id.rawValue)
+            XCTAssertTrue(window.firstResponder === graph)
+        }
+    }
+
+    func testAnExplanationTracksAnAppKitPopoverClose() throws {
+        let (_, view) = try windowedReview()
+        let id = try affectedNode(in: view)
+        XCTAssertTrue(view.explainNode(withStableID: id, in: view.graphView))
+        let popover = try XCTUnwrap(view.explanationPopover?.popover)
+
+        popover.close()
+
+        XCTAssertNil(view.explanationPopover)
+        XCTAssertNil(view.explanationController)
+    }
+
     func testEscapeClosesItAndReturnsFocusToTheGraph() throws {
         let (window, view) = try windowedReview()
         let id = try affectedNode(in: view)

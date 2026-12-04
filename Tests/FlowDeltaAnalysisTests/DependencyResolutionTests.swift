@@ -3,6 +3,61 @@ import FlowDeltaAnalysis
 import XCTest
 
 final class DependencyResolutionTests: XCTestCase {
+    func testAnAmbientAugmentationIgnoresBracesInCommentsAndEscapedStrings() throws {
+        let header = #"""
+        export {};
+        declare global {
+          /* } this brace is not the end of the augmentation */
+          const marker: "a \"quote\" and a }";
+          // } neither is this one
+        """#
+        let report = try analyzeMembers([
+            (
+                "globals.d.ts", .typescript,
+                header + "\n  interface Surface { height: number }\n}\n",
+                header + "\n  interface Surface { height: number; width: number }\n}\n"
+            ),
+            (
+                "draw.ts", .typescript,
+                "export function draw(surface: Surface) { return surface.height; }",
+                "export function draw(surface: Surface) { return surface.width; }"
+            )
+        ])
+
+        XCTAssertEqual(MemberReferences.references(in: report.files), try [
+            MemberReference(
+                user: changedEntityID("draw", in: report),
+                definer: changedEntityID("Surface", in: report),
+                member: "width"
+            )
+        ])
+    }
+
+    func testAnUnfinishedAugmentationAndAnOversizedImportDoNotHideLaterFacts() {
+        let text = """
+        const example = "declare global";
+        declare global {
+          interface Visible {}
+        }
+        declare global {
+          interface Unfinished {}
+        """
+        let ranges = MemberImports.scriptGlobalRanges(in: text)
+        let buffer = Array(text.utf16)
+        XCTAssertEqual(ranges.map { String(decoding: buffer[$0], as: UTF16.self) }, [
+            "{\n  interface Visible {}\n}"
+        ])
+
+        let longComment = String(repeating: "x", count: 4100)
+        let imports = """
+        import { Missing /*\(longComment)*/ } from './missing';
+        import { Found } from './found';
+        """
+        XCTAssertEqual(MemberImports.moduleImports(in: imports, language: .typescript), [
+            MemberModuleImport(module: "./found", names: ["Found": "Found"])
+        ])
+    }
+
     func testImportedTypedReceiverWinsOverItsNameAndSwiftLabelsDoNotBind() throws {
         let report = try analyzeMembers([
             ("Sources/Kit/Types.swift", .swift, "", """

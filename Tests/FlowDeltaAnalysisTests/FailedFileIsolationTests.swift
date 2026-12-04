@@ -81,6 +81,64 @@ final class FailedFileIsolationTests: XCTestCase {
         XCTAssertEqual(failed.slices.first?.members, [])
     }
 
+    func testALegacyFailedRenameDiscardsMovedEntitiesAndTheirSavedEvidence() throws {
+        let comparison = Self.comparison([
+            ("Old.swift", "func stale() -> Int { 0 }", "func stale() -> Int { 1 }"),
+            ("Healthy.swift", "func keep() -> Int { 0 }", "func keep() -> Int { 2 }")
+        ])
+        let analyzed = try FlowDeltaAnalyzer().analyze(comparison)
+        let stale = try XCTUnwrap(analyzed.files.first { $0.path == "Old.swift" })
+        let healthy = try XCTUnwrap(analyzed.files.first { $0.path == "Healthy.swift" })
+        let old = try XCTUnwrap(stale.entityChanges.first?.old)
+        let target = try XCTUnwrap(healthy.entityChanges.first?.new)
+        let moved = EntityChange(kind: .moved, old: old, new: target, confidence: nil)
+        let renamed = SourceSnapshot(path: "Renamed.swift", revision: analyzed.target, language: .swift, text: "?")
+        let failure = AnalysisDiagnostic(
+            severity: .error, code: .resourceLimit, message: "Source limit was reached.", path: renamed.path
+        )
+        let broken = FileFlowDelta(
+            comparison: FileComparison(old: stale.comparison.old, new: renamed),
+            entityChanges: stale.entityChanges,
+            functionDeltas: stale.functionDeltas
+        )
+        let legacy = FileFlowDelta(
+            comparison: healthy.comparison,
+            entityChanges: healthy.entityChanges + [moved],
+            functionDeltas: healthy.functionDeltas
+        )
+        let staleCall = CallGraphNode(id: CallGraphNode.stableID(for: moved), name: "stale()", state: .modified)
+        let healthyCall = try XCTUnwrap(analyzed.callGraph?.nodes.first { $0.path == healthy.path })
+        let graph = CallGraph(
+            nodes: [staleCall, healthyCall], edges: [CallGraphEdge(
+                caller: healthyCall.id,
+                callee: staleCall.id,
+                state: .added
+            )]
+        )
+        let report = RevisionFlowDeltaReport(
+            base: analyzed.base,
+            target: analyzed.target,
+            files: [broken, legacy],
+            callGraph: graph,
+            diagnostics: [failure],
+            concerns: nil,
+            concernTypeScopes: [
+                stale.path: [old.body.id.rawValue: ["T"]],
+                healthy.path: [target.body.id.rawValue: ["T"]]
+            ],
+            concernScopeVersion: RevisionFlowDeltaReport.currentConcernScopeVersion
+        )
+
+        let failures = FailedAnalysisFiles(files: report.files, diagnostics: report.diagnostics)
+        let filtered = failures.forRegrouping(report)
+        XCTAssertTrue(failures.contains(path: stale.path))
+        XCTAssertTrue(failures.contains(path: renamed.path))
+        XCTAssertEqual(filtered.entityChanges, healthy.entityChanges)
+        XCTAssertEqual(filtered.callGraph, CallGraph(nodes: [healthyCall], edges: []))
+        XCTAssertEqual(filtered.concernTypeScopes, [healthy.path: [:]])
+        XCTAssertEqual(try HeuristicConcernGrouper().regroupedConcerns(for: report).count, 1)
+    }
+
     /// Deep.swift, whose `caller` passes `argument` to `helper`.
     private static func deep(_ argument: String) -> String {
         "typealias Store = Inventory\n\nfunc f(_ x: Int) -> Int { x }\n\nfunc caller() -> Int { helper(\(argument)) }\n"

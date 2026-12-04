@@ -97,6 +97,29 @@ final class ReviewGraphBarLayoutTests: XCTestCase {
         XCTAssertFalse(view.pathsPopUp.toolTip?.contains("`") ?? true, view.pathsPopUp.toolTip ?? "")
     }
 
+    func testACompactStraightRouteKeepsItsCurrentReturnWithoutItsPreviousEnding() {
+        let node = StableID(rawValue: "return")
+        let old = StableID(rawValue: "throw")
+        let change = FlowPathChange(
+            id: StableID(rawValue: "route"),
+            kind: .retargeted,
+            signature: FlowPathSignature(start: StableID(rawValue: "entry"), decisions: []),
+            steps: [
+                FlowPathStep(nodeID: node, label: "return current", state: .added, presence: .new),
+                FlowPathStep(
+                    nodeID: old,
+                    label: "throw Failure(\(String(repeating: "parameter, ", count: 16)))",
+                    state: .removed,
+                    presence: .old
+                )
+            ],
+            terminal: FlowPathTerminal(kind: .exit, lastStatementID: node),
+            oldTerminal: FlowPathTerminal(kind: .errorExit, lastStatementID: old)
+        )
+        XCTAssertEqual(ReviewPathText.title(for: change), "~ return current")
+        XCTAssertTrue(ReviewPathText.fullTitle(for: change).contains("(was throw Failure"))
+    }
+
     // MARK: Helpers
 
     private static let coverage = CoverageData(files: [FileCoverage(

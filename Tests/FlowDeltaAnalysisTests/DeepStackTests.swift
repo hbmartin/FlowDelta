@@ -35,6 +35,20 @@ final class DeepStackTests: XCTestCase {
         XCTAssertFalse(executed.isSet)
     }
 
+    func testCancellationTakesPrecedenceWhenTheWorkerCannotStart() async throws {
+        let executed = Flag()
+        let refuse: DeepStack.ThreadStarter = { _, _ in false }
+        let task = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            try DeepStack.run({ executed.set() }, startThread: refuse)
+        }
+        do {
+            try await task.value
+            XCTFail("Expected the cancelled run to throw")
+        } catch is CancellationError {}
+        XCTAssertFalse(executed.isSet)
+    }
+
     func testRunStartsCancelledWhenTheCallingTaskIsCancelled() async throws {
         let task = Task {
             withUnsafeCurrentTask { $0?.cancel() }

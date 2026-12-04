@@ -201,6 +201,17 @@ final class ExplainNodeTests: XCTestCase {
         XCTAssertEqual(Set(removed.changes.map(\.presence)), [.old])
     }
 
+    func testAnOverlayForADifferentFunctionLeavesTheNodesPathsEmpty() throws {
+        let report = ExplainFixture.report()
+        let paths = FlowPathDeltaReport(report: report)
+        let otherFunctions = paths.functions.filter { $0.id != ExplainFixture.shippingTotal.id }
+        let otherPaths = FlowPathDeltaReport(base: report.base, target: report.target, functions: otherFunctions)
+
+        let explanation = try explain("x", options: FlowExplainOptions(paths: otherPaths))
+
+        XCTAssertEqual(explanation.node?.paths, FlowExplainPaths(changes: [], truncated: false))
+    }
+
     func testLegacyOverloadOverlaysUseTheRecordContainingTheNode() throws {
         let report = ExplainFixture.report()
         let function = ExplainFixture.shippingTotal
