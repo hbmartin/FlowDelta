@@ -1,5 +1,6 @@
 import AppKit
 import FlowDeltaCore
+import Synchronization
 
 /// The source pane's change gutter: a vertical ruler beside the text that draws each line's `FlowSourceMarks` at the
 /// line's TextKit 1 line fragment, so the marks follow the text as it scrolls.
@@ -242,10 +243,28 @@ final class FlowSourceGutterView: NSRulerView {
     }
 
     private func drawGlyph(_ glyph: String, in rect: NSRect, column: NSRect, color: NSColor) {
-        let font = NSFont.monospacedSystemFont(ofSize: min(10, max(7, rect.height - 3)), weight: .bold)
+        let font = Self.glyphFont(size: rect.height - 3)
         let text = NSAttributedString(string: glyph, attributes: [.font: font, .foregroundColor: color])
         let size = text.size()
         text.draw(at: NSPoint(x: column.midX - size.width / 2, y: rect.midY - size.height / 2))
+    }
+
+    /// The glyph fonts made so far, by point size.
+    private static var glyphFonts: [Int: NSFont] = [:]
+
+    /// The font a glyph is drawn in for `size`: bold and monospaced, at `size` rounded to a whole point from 7 to 10.
+    /// Each size is made once. When the system cannot make the monospaced font, the glyph is drawn in the bold system
+    /// font rather than with no font at all.
+    static func glyphFont(size: CGFloat) -> NSFont {
+        let points = Int(min(10, max(7, size.rounded())))
+        if let font = glyphFonts[points] {
+            return font
+        }
+        let pointSize = CGFloat(points)
+        let font = NSFont.monospacedSystemFontIfAvailable(ofSize: pointSize, weight: .bold)
+            ?? .boldSystemFont(ofSize: pointSize)
+        glyphFonts[points] = font
+        return font
     }
 
     // MARK: Accessibility
@@ -272,40 +291,84 @@ final class FlowSourceGutterView: NSRulerView {
     }
 }
 
-/// A marked line of the gutter, as assistive apps read it. Its frame is asked of the gutter each time, so it follows
-/// the line as the text scrolls. Assistive apps ask on the main thread.
+/// A marked line of the gutter, as assistive apps read it. Its line, label, role and parent are fixed when it is made,
+/// so any thread may read them. On the main thread its frame is asked of the gutter each time, so it follows the line
+/// as the text scrolls. On another thread, where the gutter's text cannot be laid out, its frame is the one read last
+/// on the main thread, and zero before the first. Making an element asks nothing of the layout manager, so marking a
+/// long file leaves its text to be laid out as it is shown.
 final class FlowSourceGutterLineElement: NSAccessibilityElement {
+    /// A line's frame in the gutter and on screen.
+    private struct Frames {
+        static let zero = Frames(inGutter: .zero, onScreen: .zero)
+
+        var inGutter: NSRect
+        var onScreen: NSRect
+    }
+
     let line: Int
+    private let label: String
     private weak var gutter: FlowSourceGutterView?
+    /// The frames read last on the main thread.
+    private let lastFrames = Mutex(Frames.zero)
 
     @MainActor
     init(line: Int, label: String, gutter: FlowSourceGutterView) {
         self.line = line
+        self.label = label
         self.gutter = gutter
         super.init()
-        setAccessibilityRole(.staticText)
-        setAccessibilityLabel(label)
-        setAccessibilityParent(gutter)
+    }
+
+    override func accessibilityRole() -> NSAccessibility.Role? {
+        .staticText
+    }
+
+    override func accessibilityLabel() -> String? {
+        label
+    }
+
+    override func accessibilityParent() -> Any? {
+        gutter
     }
 
     override func accessibilityFrameInParentSpace() -> NSRect {
-        let (gutter, line) = (gutter, line)
-        return MainActor.assumeIsolated { Self.frame(ofLine: line, in: gutter) }
+        currentFrames().inGutter
     }
 
     override func accessibilityFrame() -> NSRect {
-        let (gutter, line) = (gutter, line)
-        return MainActor.assumeIsolated {
-            guard let gutter else { return .zero }
-            return NSAccessibility.screenRect(fromView: gutter, rect: Self.frame(ofLine: line, in: gutter))
-        }
+        currentFrames().onScreen
     }
 
-    /// The line's rect in the gutter; the end of the file, which has no height, gets a point above and below.
+    /// The line's frames: asked of the gutter on the main thread and kept for other threads, which get those kept.
+    private func currentFrames() -> Frames {
+        guard Thread.isMainThread else {
+            return lastFrames.withLock { $0 }
+        }
+        let (gutter, line) = (gutter, line)
+        let current = MainActor.assumeIsolated { Self.frames(ofLine: line, in: gutter) }
+        lastFrames.withLock { $0 = current }
+        return current
+    }
+
+    /// The line's rect in the gutter and on screen; the end of the file, which has no height, gets a point above and
+    /// below.
     @MainActor
-    private static func frame(ofLine line: Int, in gutter: FlowSourceGutterView?) -> NSRect {
-        guard let rect = gutter?.lineRect(forLine: line) else { return .zero }
-        return rect.isEmpty ? rect.insetBy(dx: 0, dy: -1) : rect
+    private static func frames(ofLine line: Int, in gutter: FlowSourceGutterView?) -> Frames {
+        guard let gutter, let rect = gutter.lineRect(forLine: line) else {
+            return .zero
+        }
+        let frame = rect.isEmpty ? rect.insetBy(dx: 0, dy: -1) : rect
+        return Frames(inGutter: frame, onScreen: NSAccessibility.screenRect(fromView: gutter, rect: frame))
+    }
+}
+
+extension NSFont {
+    /// The monospaced system font at `size` and `weight`, made from the system font's descriptor in the monospaced
+    /// design, or nil when the system cannot make it.
+    static func monospacedSystemFontIfAvailable(ofSize size: CGFloat, weight: NSFont.Weight) -> NSFont? {
+        guard let descriptor = NSFont.systemFont(ofSize: size, weight: weight).fontDescriptor.withDesign(.monospaced)
+        else { return nil }
+        return NSFont(descriptor: descriptor, size: size)
     }
 }
 

@@ -135,7 +135,8 @@ final class FlowDeltaCommandTests: XCTestCase {
 
     func testHelpShowsTheNoiseDefaultAsTheSpellingTheParserAccepts() throws {
         let help = FlowDeltaCommand.helpMessage(for: AnalyzeCommand.self, columns: 1000)
-        XCTAssertTrue(help.contains("(default: show-all)"), help)
+        // ArgumentParser 0.x prints "(default: show-all)" and 1.x "(values: …; default: show-all)".
+        XCTAssertTrue(help.contains("default: show-all)"), help)
         XCTAssertEqual(
             try analyze(["--noise", "show-all", "--show-unchanged", "base"]).output.exportOptions,
             .default

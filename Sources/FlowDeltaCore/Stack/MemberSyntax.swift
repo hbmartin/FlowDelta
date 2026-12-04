@@ -24,6 +24,25 @@ enum MemberSyntax {
         }
     }
 
+    /// Whether a declaration in a Swift type's body declares members of the type itself rather than of its instances:
+    /// an enum case, or a property whose modifiers before its name include `static` or `class`. Only these can an
+    /// implicit member expression such as `.empty` name.
+    static func declaresTypeMembers(_ node: SyntaxNode, language: SourceLanguage) -> Bool {
+        guard language == .swift else { return false }
+        guard node.kind != "enum_entry" else { return true }
+        return node.children.prefix { $0.fieldName != "name" }.contains { child in
+            MemberDeclarations.leaves(of: child).contains { $0.text == "static" || $0.text == "class" }
+        }
+    }
+
+    /// Whether a method's assignments can declare members in the language: in Python, TypeScript and JavaScript.
+    static func declaresAssignedMembers(_ language: SourceLanguage) -> Bool {
+        switch language {
+        case .python, .typescript, .javascript: true
+        case .swift, .go: false
+        }
+    }
+
     /// The member a method's assignment to `self.name` or `this.name` declares, or none.
     static func assignedMembers(declaredBy node: SyntaxNode, language: SourceLanguage) -> [String] {
         switch language {
@@ -89,6 +108,58 @@ enum MemberSyntax {
         }
         visit(node)
         return result
+    }
+
+    /// A TypeScript or JavaScript destructuring that reads members of a value, such as `const {a, b: c} = value`.
+    struct Destructuring {
+        /// The members it reads, in source order.
+        let members: [String]
+        /// The expression whose members it reads.
+        let value: SyntaxNode
+    }
+
+    /// The destructurings in the node that read members: a declarator such as `const {a, b: c, d = 1} = value` and
+    /// an assignment such as `({a} = value)`, each reading its shorthand names, its plain keys and the names it
+    /// gives defaults. A rest pattern, a computed or quoted key and the names inside a nested pattern read nothing,
+    /// and a parameter's pattern has no value to read from.
+    static func destructuredMembers(
+        in node: SyntaxNode,
+        language: SourceLanguage,
+        outside excluded: [SourceRange]
+    ) -> [Destructuring] {
+        guard language == .typescript || language == .javascript else { return [] }
+        var result: [Destructuring] = []
+        func visit(_ node: SyntaxNode) {
+            if MemberDeclarations.isInside(node, excluded) {
+                return
+            }
+            let parts: (pattern: SyntaxNode?, value: SyntaxNode?) = switch node.kind {
+            case "variable_declarator": (node.firstChild(fieldName: "name"), node.firstChild(fieldName: "value"))
+            case "assignment_expression": (node.firstChild(fieldName: "left"), node.firstChild(fieldName: "right"))
+            default: (nil, nil)
+            }
+            if let pattern = parts.pattern, pattern.kind == "object_pattern", let value = parts.value {
+                result.append(Destructuring(members: patternMembers(of: pattern), value: value))
+            }
+            node.children.forEach(visit)
+        }
+        visit(node)
+        return result
+    }
+
+    /// The members an object pattern names at its own level.
+    private static func patternMembers(of pattern: SyntaxNode) -> [String] {
+        pattern.children.compactMap { property in
+            let name: SyntaxNode? = switch property.kind {
+            case "shorthand_property_identifier_pattern": property
+            case "pair_pattern": property.firstChild(fieldName: "key")
+            case "object_assignment_pattern": property.firstChild(fieldName: "left")
+            default: nil
+            }
+            guard let name, name.kind == "shorthand_property_identifier_pattern" || name.kind == "property_identifier"
+            else { return nil }
+            return name.text
+        }
     }
 
     /// The fields that hold a declaration's value rather than its signature.

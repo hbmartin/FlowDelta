@@ -358,8 +358,8 @@ final class MemberReferencePrecisionTests: XCTestCase {
                 ),
                 (
                     "vol.ts", .typescript,
-                    "export function vol(b?: any) {\n  return 1;\n}\n",
-                    "export function vol(b?: any) {\n  return b?.depthMm ?? 0;\n}\n"
+                    "import { Box } from './box';\n\nexport function vol(b?: any) {\n  return 1;\n}\n",
+                    "import { Box } from './box';\n\nexport function vol(b?: any) {\n  return b?.depthMm ?? 0;\n}\n"
                 )
             ]),
             ("vol", "Base", "DepthMm", [

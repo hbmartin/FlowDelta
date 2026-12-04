@@ -51,6 +51,45 @@ final class FlowDeltaReviewLayoutTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(source.frame.width, 360)
     }
 
+    /// The triage table fits its pane, so a truncated entity name draws its ellipsis inside the pane rather than past
+    /// its clip, where the reviewer cannot see that the name goes on.
+    func testTheTriageTableFitsItsPaneAndTruncatesInsideIt() throws {
+        for width: CGFloat in [Self.narrowWidth, 1000, 1280, 1600] {
+            let (window, _, view) = makeHostedReview(width: width)
+            try view.display(makeShippingReport())
+            window.layoutIfNeeded()
+
+            let table = try XCTUnwrap(view.descendant(identifiedAs: "FlowDelta.Review.Triage") as? NSTableView)
+            let scroll = try XCTUnwrap(table.enclosingScrollView)
+            let clip = scroll.contentView
+            XCTAssertLessThanOrEqual(
+                table.frame.width,
+                clip.bounds.width + 0.5,
+                "At \(width) the table is \(table.frame.width) wide in a \(clip.bounds.width) clip"
+            )
+            let column = table.column(withIdentifier: NSUserInterfaceItemIdentifier("entity"))
+            XCTAssertGreaterThanOrEqual(column, 0)
+            let cell = try XCTUnwrap(
+                (0 ..< table.numberOfRows).lazy
+                    .compactMap { table.view(atColumn: column, row: $0, makeIfNecessary: true) as? NSTableCellView }
+                    .first { $0.textField?.stringValue.hasPrefix("shippingTotal(") == true },
+                "At \(width) no entity cell shows shippingTotal"
+            )
+            let field = try XCTUnwrap(cell.textField)
+            let cellFrame = cell.convert(cell.bounds, to: clip)
+            XCTAssertTrue(
+                clip.bounds.insetBy(dx: -0.5, dy: -0.5).contains(cellFrame),
+                "At \(width) the entity cell at \(cellFrame) is outside the clip \(clip.bounds)"
+            )
+            let fieldFrame = field.convert(field.bounds, to: table)
+            XCTAssertLessThanOrEqual(
+                fieldFrame.maxX,
+                table.visibleRect.maxX + 0.5,
+                "At \(width) the entity text ends at \(fieldFrame.maxX), past the visible \(table.visibleRect)"
+            )
+        }
+    }
+
     /// Hosts the review the way an app does: pinned by constraints inside a window's content view.
     private func makeHostedReview(width: CGFloat) -> (NSWindow, NSView, FlowDeltaReviewView) {
         let window = NSWindow(

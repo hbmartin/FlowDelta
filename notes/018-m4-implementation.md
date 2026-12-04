@@ -1,6 +1,6 @@
 # M4 implementation record
 
-Date: 2026-12-02. M14, G1, the review fixes and the still fixes were added on 2026-12-03.
+Date: 2026-12-02. M14, G1, G2, the review fixes and the still fixes were added on 2026-12-03.
 
 M4 ships as `0.4.0`. It was built against the design in `notes/017-m4-design.md`, on the integration branch `claude/m4` (merged to `main` as PRs #23 and #24) and then on `claude/m4-next`. Milestone validation follows in `notes/019-m4-validation.md`.
 
@@ -296,7 +296,7 @@ M4 ships as `0.4.0`. It was built against the design in `notes/017-m4-design.md`
 ### M2: stack plan (`4f4076f`; review `f3816ae`)
 
 - **Editing.** `FlowConcernEditing` merges concerns and moves members, with deterministic IDs.
-- **Planning.** `FlowStackPlanner` takes cross-slice edges from the call graph and name references, split into required and preferred. It orders slices with Kahn's algorithm, by priority: cosmetic, then refactoring, then behavioral. A required cycle collapses into one slice.
+- **Planning.** `FlowStackPlanner` takes required edges from the call graph and preferred edges from name references. Until G2, every call that the target kept or added was a required edge. Since G2, a call is required only when the caller needs the callee's change (see G2's planner strength rule). It orders slices with Kahn's algorithm, by priority: cosmetic, then refactoring, then behavioral. A required cycle collapses into one slice.
 - **Alignment.** Hunks align as `files`, `hunks` or `mixed`.
 - **Scripts.** A POSIX `sh` script, `git` or `graphite` flavour, is written only for a file-aligned plan. It refuses a dirty tree and never pushes.
 - **Review fixes.** Literal pathspecs, a guard against untracked files in the way, resolved revisions, and safe reruns. PR #25 protects the checkout (`--no-overwrite-ignore`).
@@ -492,9 +492,10 @@ M14 ran in wave 6 alongside this record. It merged into `claude/m4-next` at `5c8
 
 ## Validation fixes
 
-Validation added two units to the thirty in `notes/017`:
+Validation added three units to the thirty in `notes/017`:
 - G1, for the defects that `notes/019` found;
-- L2, for the routing that the diagnostic stills showed.
+- L2, for the routing that the diagnostic stills showed;
+- G2, for the call-graph defect behind G1's known gap. Wave 7 built it as three units, WU-1 to WU-3.
 
 M14 fixed what the stills showed in the review UI.
 
@@ -572,7 +573,7 @@ G1 fixes the two defects that validation found in `c7a44c1` (`notes/019`). `lowe
   | `3af3d1d` | 9 (was 11) |
 
   The UI fixture still groups as 4 concerns, which is correct.
-- **Known gap.** `99b2584`'s stack plan, with its non-source files stripped, still has a `.call` name collision. It comes from the call graph, not from member links.
+- **Known gap, resolved by G2.** `99b2584`'s stack plan, with its non-source files stripped, still had a `.call` name collision after G1. It came from the call graph, not from member links: a local dictionary subscript, `groups[key]`, resolved to the new test helper `groups(of:)`. G2 removes it twice over: a subscript is not a call, and production code never resolves to a callee in a test path.
 - **Tests.** G1 adds 21 test methods and replaces one, a net 20:
   - **Analysis:** 19 added and 1 replaced (net 18), in `MemberReferenceTests`:
     - 7 from the first round;
@@ -613,6 +614,104 @@ The stills showed that in `shippingTotal`'s target graph, `return 0 -> Exit` rea
   - no coordinate is negative.
 - **Performance.** The p95 layout time for random 30-node graphs is about 7 ms, against a 16.67 ms budget.
 - **Tests.** L2 adds 4 layout test methods.
+
+### G2: call resolution and implicit member reads (WU-1 `TBD`, WU-2 `TBD`, WU-3 `TBD`; merged `TBD`)
+
+> **TODO (integrator):** fill in the hashes, the results and the test counts marked `TBD` after the gate.
+
+G2 fixes the call-graph defect behind G1's known gap. In `99b2584`, `FlowGraphView+Accessibility.swift` reads a local dictionary as `groups[key]`.
+- tree-sitter-swift parses a subscript as a `call_expression` whose `value_arguments` start with `[`, so the call graph saw a call named `groups`.
+- `CallGraphBuilder` resolved a call to the only analyzed callable with that bare name, whatever its receiver, type, path or language. That was the new test helper `GraphAccessibilityReview.groups(of:)`.
+- The stack planner made every call that the target kept or added a required edge. So production code had to land after a test-support change.
+
+The same guesswork had other effects:
+- When a call had no `function` or `callee` field, the callee was the last identifier of its first identifier-like child. So `handlers[k]()`, `f(x)(y)` and `a.b(c)(d)` made calls named `k`, `x` and `c`.
+- A Swift member call `x.foo()` has a `navigation_expression` callee, so no Swift member call was extracted at all.
+- TypeScript, JavaScript, Python and Go member calls were extracted by name only, so they resolved to any changed `foo`.
+
+G2 also adds the two member reads that G1 missed: JavaScript and TypeScript destructuring, and Swift's implicit `self`.
+
+- **Interface (WU-1, Core).** These are additive, and every new model field is optional.
+  - `CallResolution` says how an edge found its callee: `direct`, `receiver`, `name` or `index`. `CallGraphEdge.resolution` holds it. The edge ID ignores it, and nil, as in reports made before G2, is not encoded.
+  - `SourcePathRole.isTest(_:)` says whether a path holds tests:
+    - a directory on it is `Tests`, `tests`, `test`, `__tests__`, `__mocks__`, `testdata`, `spec` or `specs`, or ends in `Tests`;
+    - or the file name matches `*_test.go`, `test_*.py`, `*_test.py`, `conftest.py`, `*.test.<ext>`, `*.spec.<ext>` or `*Tests.swift`.
+  - `MemberIndex` holds what G1's member links and the call graph share: type names, each member's declaring containers on each side (unchanged entities included), and each file side's receivers by token offset.
+- **Call sites (A1).**
+  - A subscript is never a call. In Swift that is a `call_expression` whose `value_arguments` start with `[`; elsewhere, a subscript or index expression.
+  - A callee that is a call result, a parenthesized expression, a closure, `super` or anything unrecognised gives no call.
+  - A bare call is a Swift `simple_identifier` or another language's `identifier`.
+  - A member call is named by Swift's `navigation_suffix`, TypeScript's and JavaScript's `member_expression.property`, Python's `attribute.attribute` or Go's `selector_expression.field`.
+  - A Swift implicit member call, `.foo()`, goes to the external node.
+- **Resolution (A2).** Candidates are on the caller's side (the base for a removed call, the target otherwise) and in its language family, where TypeScript and JavaScript are one.
+  - **Member call `x.N()`.**
+    - A typed receiver (G1's rule 2) resolves to its type's `N`: `receiver`.
+    - Any other variable resolves only when `N` has one declaring container on both sides, unchanged entities included, and is not a common name: `name`.
+    - A Go package or Python module alias resolves to the free function `N` in that directory or file: `direct`.
+    - An implicit or opaque receiver goes to the external node.
+  - **Bare call `N()`.**
+    - A name that the caller binds goes to the external node: a parameter, a header identifier, or in Swift a local binding.
+    - Swift tries the caller's own containers, innermost first (`receiver`), then free functions (`direct`).
+    - Python, TypeScript, JavaScript and Go look only at free functions (`direct`). Go needs the same directory; the others need the same file or an imported name.
+  - **Ties.** Swift breaks a tie by argument labels. A call that is still ambiguous goes to the external node. A pair resolved more than once keeps its strongest resolution.
+- **Test and production boundary (A3).**
+  - A caller or reader outside test paths drops candidates in test paths before any uniqueness check. A test sees every candidate, since tests call production code.
+  - The boundary applies to call resolution, to G1's member links (`MemberReferences.definers`) and to the IndexStore enricher's name matches.
+  - This alone keeps `99b2584`'s production code away from `groups(of:)`, even if a name were unique.
+- **Planner strength (A4).** A call that the target keeps or adds is a required `call` edge only when the caller needs the callee's change.
+  - Any call needs a callee that is added or renamed, since the caller calls a name that only the target declares.
+  - A `name` call needs nothing else. A match by name alone is too weak to force an order, even for a callee whose signature changed, since the name may belong to another declaration.
+  - Any other call, including one without a resolution, also needs a callee that moved or whose interface may have changed:
+    - a TypeScript or JavaScript callee always may. Its header misses an inferred result type, and an added `export`, which sits in the enclosing `export_statement` rather than in the declaration;
+    - so may a callee without a header on either side, as in reports made before 0.3.2;
+    - so may a callee whose header is empty on either side. That is a declaration without a body field, whose whole text is its body: a Swift protocol requirement or subscript, or a TypeScript interface method;
+    - any other callee changes its interface when its declaration header or parameter clause changes.
+  - Otherwise the call orders nothing. A callee whose body alone changed still groups with its caller, but is not its prerequisite, as G1's rule 5 does for members.
+  - A move is required because it changes the import path in Go, Python, TypeScript and JavaScript, and can change the module in Swift.
+  - `removedCall` and the dependency reasons are unchanged.
+- **Grouping step 1 (A5).** `direct`, `receiver` and `index` edges, and edges without a resolution, join a caller and callee in any state. A `name` edge joins them only when the callee was added or removed.
+- **Member reads (A6).**
+  - **Destructuring.** In JavaScript and TypeScript, `const {width} = frame` and `({width} = frame)` read `frame.width`, and `const {w: width} = frame` reads `frame.w`. The value is the receiver. Rest patterns, computed keys, nested patterns and destructured parameters read nothing.
+  - **Implicit `self`.** In a Swift callable declared in a type, a bare identifier reads the type's member when nothing in the callable binds that name: a parameter, a header identifier, a pattern, a local, a `for` item, a closure parameter, a nested function, `catch`'s `error`, or `newValue` and `oldValue`. Bindings are collected over the whole body, ignoring scope, which can only miss a link. The read is recorded like `self.x`, so rewriting `self.x` as `x` is neither a start nor a stop.
+- **IndexStore enricher (A7).**
+  - A symbol's definition locates the internal node whose range holds it, columns included on the range's first and last lines. Implicit definitions locate nothing: a struct's synthesized `init()` sits at the type's name, and on a one-line type it would locate the method beside it.
+  - A call is `name` when an end matched an internal node only by name. Otherwise it is `index`, whether each end's definition located an internal node or the end is external.
+  - An `index` call upgrades the source edge for the same pair to `index`, and keeps its state.
+  - Names match only nodes that no definition in the analyzed files located, since a located node is known by its own symbol. A caller outside test paths never matches a node in a test path by name. The caller's path is repository-relative: its node's path, or else its file's path below the checkout, so a checkout inside a `test` directory is still production code.
+  - An edge that the target keeps or adds gives way when the index contradicts it:
+    - an edge to an external `N`, when the index links the same caller to an internal node named `N`;
+    - a `name` edge to a located node, when the index records the same caller calling a different symbol with that node's simple name.
+
+    An external node that this leaves without edges goes too. Removed edges stay, since the index reads only the target.
+- **Results.**
+
+  | Check | Before G2 | After |
+  |---|---|---|
+  | `99b2584` stripped stack plan | a required `.call` edge from production code to `groups(of:)` | TBD |
+  | `flowdelta-tangles` (A9) `concerns.meanARI` | 0.5219 | TBD |
+  | `flowdelta-tangles` (A9) `concerns.tangledShare` | 0.9167 | TBD |
+  | `c5bb248..ba43e54` call graph: nodes, edges | TBD | TBD |
+  | `c5bb248..ba43e54` call graph: external nodes | TBD | TBD |
+
+  | Commit | Concerns after G1 | After G2 |
+  |---|---|---|
+  | `c7a44c1` | 1 | TBD |
+  | `d545f84` | 1 | TBD |
+  | `30d3132` | 1 | TBD |
+  | `8f81427` | 1 | TBD |
+  | `148986d` | 3 | TBD |
+  | `c01fd26` | 3 | TBD |
+  | `7675a81` | 4 | TBD |
+  | `99b2584` | 3 | TBD |
+  | `3af3d1d` | 9 | TBD |
+- **Tests.** G2 adds TBD test methods:
+  - **Core TBD:** WU-1's resolution, boundary and member-index tests, and WU-3's 9 planner tests:
+    - a body-only callee, a changed header, a changed parameter clause, a renamed or moved callee;
+    - `name` calls to a new or renamed callee, and to a callee that both sides declare;
+    - callees with an empty header, TypeScript and JavaScript callees, and callees without headers.
+  - **Analysis TBD:** WU-1's member-read tests, WU-2's call-site and resolution tests in all four languages, and WU-3's 2 stack plans: a Swift protocol requirement whose result type changes, and a TypeScript function whose inferred result type changes, each landing before its caller.
+  - **IndexStore extension 8:** 6 against a compiled index, and 2 of the merge rules. The 6 cover `index` edges and upgrades, an external name giving way, a `name` edge that a USR contradicts, the boundary (in a checkout inside a `test` directory too), implicit definitions, and two definitions on one line.
+  - The CLI cycle fixture (`StackCommandTests`) now also renames `ping`'s parameter. That restores its cycle with the moved `pong` through the planner's conservative rule: ping's header changes and pong moves, though Swift would build either way.
 
 ## PR #27 review fixes
 
@@ -671,6 +770,12 @@ The bots that reviewed PR #27 (CodeRabbit and Codex) left 19 comments. The integ
 
   The base-side fields and `noisePolicy` are optional, so the schema is still version 1. `analyze --report` reads back only a summary written under `show-all`. Decode it as `FlowDeltaJSONSummary`. Decoding it as `FlowDeltaJSONDocument` throws `FlowDeltaJSONDetailError.summary`.
 - **`MatchTier.signature`.** A new case. Exhaustive `switch` statements need it, and a 0.3 binary cannot decode a report that uses it.
+- **Call resolution (G2).**
+  - `CallGraphEdge.resolution` is a new optional field of the new enum `CallResolution`. It is not encoded when nil, so 0.3 reports decode with nil resolutions, and a 0.3 binary ignores it in a 0.4 report.
+  - `SourcePathRole` is new public API in Core.
+  - Call graphs differ from 0.3 for the same revisions: subscripts are not calls, member calls resolve through their receivers, and a production caller never resolves to a test path. So stack plans, concerns and conflict confidence can differ too.
+  - A stack plan orders a caller after its callee only when the caller needs the callee's change (G2's planner strength rule).
+  - The IndexStore extension marks its edges `index` or `name`, and drops the source edges that the index contradicts.
 - **Review enums.** `FlowReviewPreferenceChange` gains `collapseUnchanged(Bool)` and `showCoverage(Bool)`, and `FlowNodeCommand` gains `expandRegion`, `collapseRegion` and `explain`, at their ends. Hosts that switch over them exhaustively must add the cases. `FlowNodeMenuContext` gains `canExplain`, default `false`.
 - **`FlowExplainer.explain(node:in:of:)`** (new in 0.4). Explains one node of a function delta the caller holds; pass the function and file unfiltered.
 - **`FlowReviewState`.** It gains optional `collapsesUnchanged`, `showsCoverage` and `highlightedPathID`, nil while off.
@@ -706,6 +811,8 @@ The bots that reviewed PR #27 (CodeRabbit and Codex) left 19 comments. The integ
   - the PR #27 review fixes: 10 (Analysis 3, CLI 4, Core 2, Export 1), plus 3 Python tests of `perf_gate.py`.
 
   So the source has 1,487 at `5b1cb92`: Analysis 474, Core 366, UI 220, Export 206, CLI 140, Git 46 and Layout 35. That is a source count; this record did not run the suite there.
+
+  Wave 7 then added G2: TBD (Analysis TBD, Core TBD), and 6 in the IndexStore extension, which the package count leaves out.
 - **Unit tests.** Each unit started from failing tests named in its brief.
 - **Minimality and determinism.** The minimality suite pins the c7a44c1 and 3af3d1d acceptance cases.
 - **Goldens.** The default table, Mermaid and Markdown goldens are unchanged since 0.3. New goldens pin full JSON, summary JSON and SARIF.
