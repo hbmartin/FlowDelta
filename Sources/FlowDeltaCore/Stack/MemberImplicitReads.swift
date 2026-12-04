@@ -75,7 +75,7 @@ private struct SwiftBodyScan {
         "attribute", "availability_condition", "directive", "diagnostic", "class_declaration", "protocol_declaration"
     ]
 
-    /// The declarations whose `name` and `external_name` fields bind a name.
+    /// The declarations whose `name` fields bind a name.
     private static let declaringKinds: Set<String> = [
         "parameter", "lambda_parameter", "capture_list_item", "function_declaration"
     ]
@@ -131,7 +131,8 @@ private struct SwiftBodyScan {
             }
             return
         }
-        guard !isQualified, node.fieldName != "name", parentKind != "value_argument_label",
+        guard !isQualified, node.fieldName != "name", node.fieldName != "external_name",
+              parentKind != "value_argument_label",
               parentKind != "navigation_suffix", Self.isMemberName(name)
         else { return }
         candidates.append(name)

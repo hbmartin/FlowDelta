@@ -16,6 +16,7 @@ package struct MemberReads: Sendable {
     /// The members read through a Swift key path such as `\.depth`, which, unlike an implicit member expression such
     /// as `.empty`, names an instance member.
     package let keyPathMembers: Set<String>
+    package let bindings: MemberReceiverBindings
 }
 
 /// Reads the members that one side of a file's entities read, and what each read's receiver says about its type.
@@ -78,10 +79,6 @@ package struct MemberReader: Sendable {
         MemberDeclarations.resultType(of: entity, language: language)
     }
 
-    package static func goParameterTypes(of entity: SourceEntity) -> [String: String] {
-        MemberReceiverBindings.goParameters(of: entity)
-    }
-
     package func reads(of entity: SourceEntity, language: SourceLanguage) -> MemberReads {
         let nested = nestedRanges(of: entity)
         let tokens = MemberDeclarations.leaves(of: entity.body, outside: nested)
@@ -135,7 +132,8 @@ package struct MemberReader: Sendable {
             receiverAt: receiverAt,
             selfType: context.selfType,
             names: Set(names),
-            keyPathMembers: keyPathMembers
+            keyPathMembers: keyPathMembers,
+            bindings: context.bindings
         )
     }
 
@@ -170,7 +168,7 @@ package struct MemberReader: Sendable {
             selfType: MemberDeclarations.container(of: entity),
             selfNames: selfNames(of: entity, language: language),
             ownerPath: MemberIndex.typePath(of: entity),
-            bindings: MemberReceiverBindings(entity: entity, language: language),
+            bindings: MemberReceiverBindings(entity: entity, language: language, typeNames: typeNames),
             path: entity.path
         )
     }
@@ -264,20 +262,23 @@ package struct MemberReader: Sendable {
         if text == ")" {
             return callResult(endingAt: tokenIndex, in: tokens, family: context.family)
         }
-        if context.selfNames.contains(text) {
-            return context.selfReceiver ?? .opaque
-        }
         // A subscript result, a literal or `super` names no type.
         guard text != "super", MemberReferences.isIdentifier(text) else { return .opaque }
+        if !token.isNamed, context.selfNames.contains(text) {
+            return context.selfReceiver ?? .opaque
+        }
         // After a keyword, such as Swift's `case .swift:`, the dot starts an implicit member.
         guard tokens[tokenIndex].isNamed else { return context.family == .swift ? .implicit : .opaque }
+        if tokenIndex > 0, [".", "?."].contains(tokens[tokenIndex - 1].text) {
+            return qualifiedType(endingAt: tokenIndex, in: tokens, context: context).map(MemberReceiver.type) ?? .opaque
+        }
         if let binding = context.bindings.binding(named: text, at: token.range.start.utf16Offset) {
             return binding.type.map(MemberReceiver.type) ?? (binding.annotated ? .opaque : .variable(text))
         }
-        if context.family == .go, let type = typeNames.goType(of: text, in: context.path) {
-            return .type(type)
+        if context.selfNames.contains(text) {
+            return context.selfReceiver ?? .opaque
         }
-        if let type = qualifiedType(endingAt: tokenIndex, in: tokens, family: context.family) {
+        if context.family == .go, let type = typeNames.goType(of: text, in: context.path) {
             return .type(type)
         }
         if context.family == .swift, let type = typeNames.aliases[text] {
@@ -292,7 +293,8 @@ package struct MemberReader: Sendable {
         return text.first?.isUppercase == true ? .type(text) : .variable(text)
     }
 
-    private func qualifiedType(endingAt index: Int, in tokens: [SyntaxNode], family: MemberFamily) -> String? {
+    private func qualifiedType(endingAt index: Int, in tokens: [SyntaxNode], context: Context) -> String? {
+        let family = context.family
         guard family == .swift || !importNamespaces.isEmpty,
               MemberReferences.identifier(tokens[index].text).first?.isUppercase == true
         else { return nil }
@@ -306,14 +308,23 @@ package struct MemberReader: Sendable {
             first -= 2
         }
         guard first != index else { return nil }
+        let root = MemberReferences.identifier(tokens[first].text)
+        guard !context.bindings.contains(root, at: tokens[first].range.start.utf16Offset) else { return nil }
         let name = tokens[first ... index].map { MemberReferences.identifier($0.text) }.joined()
         if family == .swift {
-            return name
+            let knownRoot = typeNames.declared[.swift]?.contains(root) == true || imports.contains(root)
+                || context.selfNames.contains(root) || MemberIndex.swiftModule(ofPath: context.path) == root
+            return knownRoot && textNamesType(tokens[index], family: family) ? name : nil
         }
         guard first == 0 || tokens[first - 1].text != ".",
               importNamespaces.contains(where: { name.hasPrefix($0 + ".") })
         else { return nil }
         return name
+    }
+
+    private func textNamesType(_ token: SyntaxNode, family: MemberFamily) -> Bool {
+        let name = MemberReferences.identifier(token.text)
+        return typeNames.declared[family]?.contains(name) == true || name.first?.isUppercase == true
     }
 }
 

@@ -93,18 +93,25 @@ struct CallResolver {
         var bound: Set<String> = []
         if !sites.isEmpty {
             bound = Self.boundNames(of: entity, language: language)
-            if language != .swift {
+            if language != .swift, language != .go {
                 bound.formUnion(Self.localBindings(in: entity.body, language: language))
             }
         }
+        let reads = sites.contains(where: \.isMember) ? index.reads(of: entity, side: side) : nil
         return CallerBody(
             sites: sites,
             family: MemberFamily(language),
             isTest: SourcePathRole.isTest(entity.path),
             bound: bound,
-            reads: sites.contains(where: \.isMember) ? index.reads(of: entity, side: side) : nil,
+            reads: reads,
             imports: index.imports(ofPath: entity.path, side: side),
-            goParameterTypes: language == .go ? MemberReader.goParameterTypes(of: entity) : [:]
+            goBindings: language == .go && !sites.isEmpty
+                ? reads?.bindings ?? MemberReceiverBindings(
+                    entity: entity,
+                    language: language,
+                    typeNames: index.typeNames(on: side)
+                )
+                : nil
         )
     }
 
@@ -134,7 +141,10 @@ struct CallResolver {
 
     /// The names a caller binds, which a bare call then calls rather than a callable of the same name.
     static func boundNames(of entity: SourceEntity, language: SourceLanguage) -> Set<String> {
-        MemberImplicitReads.boundNames(of: entity, language: language)
+        if language == .go || language == .python {
+            return Set(entity.parameterNames ?? [])
+        }
+        return MemberImplicitReads.boundNames(of: entity, language: language)
     }
 
     // MARK: Bare calls
@@ -144,7 +154,7 @@ struct CallResolver {
         if !local.isEmpty {
             return pick(local, for: site, as: .direct)
         }
-        guard !caller.bound.contains(site.name) else { return nil }
+        guard !caller.binds(site.name, at: site.offset) else { return nil }
         switch caller.family {
         case .swift:
             return resolveSwiftBare(site, for: caller)
@@ -238,7 +248,7 @@ struct CallResolver {
         case let .type(type):
             return resolveType(Self.typeName(type, operand: operand), site: site, for: caller)
         case let .variable(variable):
-            if let operand, !caller.bound.contains(variable),
+            if let operand, !caller.binds(variable, at: site.offset),
                let imported = caller.imports(binding: operand, at: site.offset),
                imported.aliases[operand] != nil
             {
@@ -265,6 +275,10 @@ struct CallResolver {
         _ name: String, site: CallSite, for caller: Caller, staticOnly: Bool = false
     ) -> Resolved? {
         guard let path = index.resolve(type: name, in: caller.scope) else { return nil }
+        if caller.family == .go {
+            guard let owner = index.goMemberOwner(site.name, receiver: path, scope: caller.scope) else { return nil }
+            return resolveTypePath(owner, written: name, site: site, for: caller, staticOnly: staticOnly)
+        }
         return resolveTypePath(path, written: name, site: site, for: caller, staticOnly: staticOnly)
     }
 
@@ -280,9 +294,7 @@ struct CallResolver {
 
     /// The callable of the type named after the variable, or else of the only type that declares the member.
     private func resolveVariable(_ variable: String, site: CallSite, for caller: Caller) -> Resolved? {
-        if caller.family == .go {
-            return caller.body.goParameterTypes[variable].flatMap { resolveType($0, site: site, for: caller) }
-        }
+        guard caller.family != .go else { return nil }
         // A variable named after a type is that type, which may have no such callable.
         let type = variable.prefix(1).uppercased() + variable.dropFirst()
         if index.resolve(type: type, in: caller.scope) != nil {
@@ -308,7 +320,7 @@ struct CallResolver {
 
     /// A Go package's or Python module's free function, through the name or alias the file imports it by.
     private func resolveModule(_ operand: String?, site: CallSite, for caller: Caller) -> Resolved? {
-        guard let operand, !caller.bound.contains(operand),
+        guard let operand, !caller.binds(operand, at: site.offset),
               let imports = caller.imports(binding: operand, at: site.offset), let module = imports.aliases[operand]
         else { return nil }
         let matches: (String) -> Bool
@@ -442,7 +454,7 @@ private struct CallerBody {
     let reads: MemberReads?
     /// The names the entity's file imports, by `MemberIndex.imports(ofPath:side:)`.
     let imports: Set<String>
-    let goParameterTypes: [String: String]
+    let goBindings: MemberReceiverBindings?
 }
 
 /// One side of a callable whose calls are being resolved, with that side's callables and what its body says.
@@ -471,8 +483,8 @@ private struct Caller {
         body.isTest
     }
 
-    var bound: Set<String> {
-        body.bound
+    func binds(_ name: String, at offset: Int) -> Bool {
+        body.goBindings?.contains(name, at: offset) ?? body.bound.contains(name)
     }
 
     var imports: Set<String> {

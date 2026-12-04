@@ -38,6 +38,8 @@ package struct MemberTypeNames: Equatable, Sendable {
     package private(set) var aliases: [String: String] = [:]
     /// The result types each callable name declares, by family.
     private var results: [MemberFamily: [String: Set<String>]] = [:]
+    private var goResults: [String: [String: Set<String>]] = [:]
+    private var goEmbeddings: [String: [String: Set<String>]] = [:]
     private var goBindings: [String: [String: Set<String>]] = [:]
 
     init(snapshots: some Sequence<SourceSnapshot>) {
@@ -61,6 +63,31 @@ package struct MemberTypeNames: Equatable, Sendable {
 
     mutating func insert(result type: String, of callable: String, family: MemberFamily) {
         results[family, default: [:]][callable, default: []].insert(type)
+    }
+
+    mutating func insertGoResult(_ type: String, of entity: SourceEntity) {
+        guard entity.kind == .function else { return }
+        goResults[Self.goDirectory(entity.path), default: [:]][entity.name, default: []].insert(type)
+    }
+
+    func goResult(of name: String, in path: String) -> String? {
+        guard let types = goResults[Self.goDirectory(path)]?[name], types.count == 1 else { return nil }
+        return types.first
+    }
+
+    mutating func insertGoEmbeddings(of entity: SourceEntity) {
+        guard let fields = entity.body.firstDescendant(kind: "field_declaration_list") else { return }
+        let types = fields.children.compactMap { field -> String? in
+            guard field.kind == "field_declaration", field.firstChild(fieldName: "name") == nil,
+                  let type = field.firstChild(fieldName: "type"), type.kind == "type_identifier"
+            else { return nil }
+            return type.text
+        }
+        goEmbeddings[Self.goDirectory(entity.path), default: [:]][entity.name, default: []].formUnion(types)
+    }
+
+    func goEmbeddedTypes(of name: String, in path: String) -> Set<String> {
+        goEmbeddings[Self.goDirectory(path)]?[name] ?? []
     }
 
     mutating func insert(goBinding entity: SourceEntity) {

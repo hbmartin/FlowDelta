@@ -43,7 +43,7 @@ extension CallGraphBuilder {
         var sites: [CallSite] = []
         // The nodes still to visit, the next one last: each node's children go on in reverse, so that they come off
         // in source order.
-        var pending: [(node: SyntaxNode, isRoot: Bool, expectedType: String?)] = [(body, true, nil)]
+        var pending = [CallContext(node: body, isRoot: true, expectedType: nil, returnType: returnType)]
         while let next = pending.popLast() {
             if !next.isRoot, nestedCallableKinds.contains(next.node.kind) {
                 continue
@@ -55,21 +55,40 @@ extension CallGraphBuilder {
             }
             let children = next.node.children
             for child in children.reversed() {
+                let isClosure = language == .swift && child.kind == "lambda_literal"
+                let annotation = next.node.kind == "property_declaration" && child.fieldName == "value"
+                    ? children.first { $0.kind == "type_annotation" }?.children.last(where: \.isNamed)
+                    : nil
                 let type: String? = if language != .swift {
                     nil
-                } else if next.node.kind == "property_declaration", child.fieldName == "value" {
-                    children.first { $0.kind == "type_annotation" }.flatMap {
-                        $0.children.last(where: \.isNamed)?.text
-                    }
+                } else if let annotation, !isClosure {
+                    annotation.text
                 } else if next.node.kind == "control_transfer_statement", children.first?.text == "return" {
-                    returnType
+                    next.returnType
                 } else {
                     nil
                 }
-                pending.append((child, false, type))
+                let result = isClosure
+                    ? swiftFunctionResult(child.firstChild(fieldName: "type")) ?? swiftFunctionResult(annotation)
+                    : next.returnType
+                pending.append(CallContext(node: child, isRoot: false, expectedType: type, returnType: result))
             }
         }
         return sites
+    }
+
+    private struct CallContext {
+        let node: SyntaxNode
+        let isRoot: Bool
+        let expectedType: String?
+        let returnType: String?
+    }
+
+    private static func swiftFunctionResult(_ signature: SyntaxNode?) -> String? {
+        guard let signature, ["function_type", "lambda_function_type"].contains(signature.kind),
+              let arrow = signature.children.firstIndex(where: { !$0.isNamed && $0.text == "->" })
+        else { return nil }
+        return signature.children.dropFirst(arrow + 1).first(where: \.isNamed)?.text
     }
 
     private static let nestedCallableKinds: Set<String> = [
