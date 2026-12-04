@@ -30,7 +30,8 @@ public enum FlowConcernEditError: Error, Equatable, Sendable, CustomStringConver
 /// edits ran in. Its kind is the most significant of the kinds it combines (behavioral, then refactoring, then
 /// cosmetic), and its title is regenerated: a behavioral concern names its first member in path and source order,
 /// and the other kinds use their fixed titles. A concern's links follow their `from` member, so after a move a link
-/// can name a member of another concern; the stack planner reads such a `reference` link as a preferred order.
+/// can name a member of another concern. Name references supply a preferred order, and member references order
+/// slices according to the member change.
 public struct FlowConcernEditing: Sendable {
     /// The report with the edited concerns.
     public private(set) var report: RevisionFlowDeltaReport
@@ -140,7 +141,8 @@ public struct FlowConcernEditing: Sendable {
     private func edited(kind: FlowConcernKind, members: [StableID], links: [FlowConcernLink]) -> FlowConcern {
         let members = index.sorted(members)
         let links = Set(links).sorted { lhs, rhs in
-            (lhs.from, lhs.to, lhs.reason.rawValue) < (rhs.from, rhs.to, rhs.reason.rawValue)
+            (lhs.from, lhs.to, lhs.reason.rawValue, lhs.isMemberReference.map { $0 ? 2 : 1 } ?? 0)
+                < (rhs.from, rhs.to, rhs.reason.rawValue, rhs.isMemberReference.map { $0 ? 2 : 1 } ?? 0)
         }
         return FlowConcern(
             id: StableID(namespace: "edited-concern", components: members.map(\.rawValue).sorted()),

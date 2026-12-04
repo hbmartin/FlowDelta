@@ -88,7 +88,8 @@ public enum FlowStackPlanner {
         }
         // A file whose analysis failed may still parse as text, but what it declares, such as an alias, is unknown.
         let analyzed = report.files.filter { !$0.analysisFailed }
-        for reference in MemberReferences.references(in: analyzed) where !reference.isBodyOnly {
+        let memberReferences = MemberReferences.references(in: analyzed)
+        for reference in memberReferences where !reference.isBodyOnly {
             guard index.entries[reference.prerequisite] != nil, index.entries[reference.dependent] != nil else {
                 continue
             }
@@ -98,8 +99,10 @@ public enum FlowStackPlanner {
                 reason: .member
             ))
         }
+        let memberDefiners = Dictionary(grouping: memberReferences, by: \.user).mapValues { Set($0.map(\.definer)) }
         for link in (report.concerns ?? []).flatMap(\.links) where link.reason == .reference {
             guard link.from != link.to, index.entries[link.from] != nil, index.entries[link.to] != nil else { continue }
+            if link.isMemberReference == true || memberDefiners[link.from]?.contains(link.to) == true { continue }
             found.insert(FlowStackDependency(prerequisite: link.to, dependent: link.from, reason: .reference))
         }
         return found.sorted(by: FlowStackDependency.precedes)
@@ -128,20 +131,20 @@ public enum FlowStackPlanner {
 
     /// Whether a callee's change may change what its callers see.
     ///
-    /// - A TypeScript or JavaScript callee always may. Its header misses an inferred result type, and `export`, which
+    /// - A Python, TypeScript or JavaScript callee always may. Its header misses an inferred result type, and `export`, which
     ///   sits in the enclosing `export_statement` rather than in the declaration.
     /// - A callee without a header on either side may: reports made before 0.3.2 have none.
     /// - A callee whose header has no tokens on either side may. That is a declaration with no body field, such as a
     ///   Swift protocol requirement or subscript, or a TypeScript interface method, whose whole text is its body.
     /// - Otherwise the callee changes its interface when its header or parameter clause differs.
     private static func mayChangeInterface(from old: SourceEntity, to new: SourceEntity) -> Bool {
-        let isScript = [old.path, new.path].contains { path in
+        let infersInterface = [old.path, new.path].contains { path in
             switch SourceLanguage(path: path) {
-            case .typescript?, .javascript?: true
-            case .swift?, .python?, .go?, nil: false
+            case .typescript?, .javascript?, .python?: true
+            case .swift?, .go?, nil: false
             }
         }
-        guard !isScript, let oldHeader = old.declarationHeader, let newHeader = new.declarationHeader,
+        guard !infersInterface, let oldHeader = old.declarationHeader, let newHeader = new.declarationHeader,
               !oldHeader.isEmpty, !newHeader.isEmpty
         else { return true }
         return oldHeader != newHeader || parameterClause(of: old) != parameterClause(of: new)

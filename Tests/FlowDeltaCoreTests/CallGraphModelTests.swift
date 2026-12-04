@@ -4,6 +4,14 @@ import XCTest
 
 /// A call edge's optional resolution keeps 0.3 reports and their encoding as they are.
 final class CallGraphModelTests: XCTestCase {
+    func testTheOriginalInitializerCanBeTakenAsAFunction() {
+        let makeEdge = CallGraphEdge.init(id:caller:callee:state:)
+        let caller = StableID(rawValue: "caller")
+        let callee = StableID(rawValue: "callee")
+        let edge = CallGraphEdge(caller: caller, callee: callee, state: .added)
+        XCTAssertEqual(makeEdge(nil, caller, callee, .added), edge)
+    }
+
     private let caller = StableID(rawValue: "caller")
     private let callee = StableID(rawValue: "callee")
 

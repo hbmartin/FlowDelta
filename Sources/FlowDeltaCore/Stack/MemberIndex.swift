@@ -14,8 +14,8 @@ package struct MemberIndex: Sendable {
         case base, target
     }
 
-    /// The types, Swift type aliases and callable result types that the analyzed files declare on either side.
-    package let typeNames: MemberTypeNames
+    /// Receiver facts never mix declarations from different revisions.
+    private let typeNames: [Side: MemberTypeNames]
     /// What the base and the target declare.
     private let base: Declarations
     private let target: Declarations
@@ -59,12 +59,13 @@ package struct MemberIndex: Sendable {
     /// Indexes the files' snapshots and entity changes; it reads neither function deltas nor diagnostics, so a file
     /// built with `functionDeltas: []` indexes the same.
     package init(files: [FileFlowDelta]) {
-        var names = MemberTypeNames(files: files)
+        var baseNames = MemberTypeNames(snapshots: files.compactMap(\.comparison.old))
+        var targetNames = MemberTypeNames(snapshots: files.compactMap(\.comparison.new))
         var declaredBase = Declarations()
         var declaredTarget = Declarations()
         for file in files {
-            Self.declare(file.entityChanges.compactMap(\.old), into: &declaredBase, typeNames: &names)
-            Self.declare(file.entityChanges.compactMap(\.new), into: &declaredTarget, typeNames: &names)
+            Self.declare(file.entityChanges.compactMap(\.old), into: &declaredBase, typeNames: &baseNames)
+            Self.declare(file.entityChanges.compactMap(\.new), into: &declaredTarget, typeNames: &targetNames)
         }
         // A path's entities and snapshot go together, even when a file that comes first holds an entity moved out of
         // that path: an added file's change can hold the base side of an entity from the file it moved out of.
@@ -89,16 +90,21 @@ package struct MemberIndex: Sendable {
         for side in [Side.base, .target] {
             let owned = snapshots[side] ?? [:]
             let held = entities[side] ?? [:]
+            let supplemental = owned.values.sorted { $0.path < $1.path }
+                .reduce(into: [String: [MemberModuleImport]]()) { result, snapshot in
+                    result.merge(snapshot.scriptModuleReexports ?? [:], uniquingKeysWith: { first, _ in first })
+                }
             // A path that no snapshot has still reads its entities' bodies, but it imports nothing.
-            for path in Set(owned.keys).union(held.keys) {
+            for path in Set(owned.keys).union(held.keys).union(supplemental.keys) {
                 pathReaders[side, default: [:]][path] = MemberReader(
                     entities: held[path] ?? [],
                     snapshot: owned[path],
-                    typeNames: names
+                    typeNames: side == .base ? baseNames : targetNames,
+                    supplementalReexports: supplemental[path] ?? []
                 )
             }
         }
-        typeNames = names
+        typeNames = [.base: baseNames, .target: targetNames]
         base = declaredBase
         target = declaredTarget
         entitiesByPath = entities
@@ -106,6 +112,10 @@ package struct MemberIndex: Sendable {
     }
 
     // MARK: Readers
+
+    package func typeNames(on side: Side) -> MemberTypeNames {
+        typeNames[side] ?? MemberTypeNames(snapshots: [])
+    }
 
     /// The reader of the path on the side: of the entities at that path, whichever analyzed files' changes hold them,
     /// and of the snapshot whose path it is. Nil when no analyzed file has the path on the side.
@@ -215,8 +225,28 @@ package struct MemberIndex: Sendable {
     /// that only test paths declare.
     package func resolve(type name: String, in scope: MemberScope) -> [String]? {
         // A script or Python file can import a type under another name.
-        let isImported = scope.family == .script || scope.family == .python
-        let written = isImported ? reader(forPath: scope.path, side: scope.side)?.importedName(of: name) ?? name : name
+        if scope.family == .script, let reader = reader(forPath: scope.path, side: scope.side),
+           reader.moduleImports.contains(where: { scriptNames(from: $0, written: name, reader: reader) != nil })
+        {
+            let paths = Set(declarations(scope.side).tables(includingTests: scope.isTest).types[.script, default: [:]]
+                .values.flatMap(\.self)).filter { typePath in
+                units(declaring: typePath, in: scope).contains { path in
+                    path != scope.path && canSeeScriptType(typePath, in: path, from: scope, named: name)
+                }
+            }
+            return paths.count == 1 ? paths.first : nil
+        }
+        let reader = reader(forPath: scope.path, side: scope.side)
+        let written = if scope.family == .python, let reader,
+                         let prefix = reader.moduleImports.flatMap(\.namespaces)
+                         .filter({ name.hasPrefix($0 + ".") }).max(by: { $0.count < $1.count })
+        {
+            String(name.dropFirst(prefix.count + 1))
+        } else if scope.family == .script || scope.family == .python {
+            reader?.importedName(of: name) ?? name
+        } else {
+            name
+        }
         let parts = written.split(separator: ".").map(String.init)
         guard let last = parts.last else { return nil }
         let known = declarations(scope.side).tables(includingTests: scope.isTest).types[scope.family]?[last] ?? []
@@ -252,7 +282,8 @@ package struct MemberIndex: Sendable {
         switch scope.family {
         case .swift: canSeeSwiftType(typePath, in: path, from: scope)
         case .go: Self.directory(of: path) == Self.directory(of: scope.path)
-        case .script, .python: canSeeImportedType(typePath, in: path, from: scope, named: name)
+        case .script: canSeeScriptType(typePath, in: path, from: scope, named: name)
+        case .python: canSeeImportedType(typePath, in: path, from: scope, named: name)
         }
     }
 
@@ -302,9 +333,77 @@ package struct MemberIndex: Sendable {
         // A file reaches a nested type through its outermost type, which is what it imports.
         let local = typePath.count == 1 ? name : nil
         return importer.moduleImports.contains { statement in
-            statement.isNaming(exported, as: local, qualified: importer.qualifiedNames)
-                && MemberImports.module(statement.module, importedBy: scope.path, is: path, family: scope.family)
+            guard MemberImports.module(statement.module, importedBy: scope.path, is: path, family: scope.family)
+            else { return false }
+            if let local, statement.namespaces.contains(where: { local == $0 + "." + exported }) {
+                return true
+            }
+            return statement.isNaming(exported, as: local, qualified: importer.qualifiedNames)
         }
+    }
+
+    private func canSeeScriptType(_ typePath: [String], in path: String, from scope: MemberScope, named name: String?)
+        -> Bool
+    {
+        guard path != scope.path else { return true }
+        let declaring = units(declaring: typePath, in: scope)
+        guard let exported = typePath.first, !declaring.contains(scope.path) else {
+            return false
+        }
+        let readers = readers[scope.side] ?? [:]
+        if let definer = readers[path], definer.isAmbientScript || definer.scriptGlobalTypes.contains(typePath) {
+            return name == nil || name == exported
+        }
+        guard let entry = readers[scope.path] else { return false }
+        struct Search: Hashable {
+            let path: String
+            let exported: String
+        }
+        func sources(of specifier: String, from importer: String, exporting names: Set<String>) -> [Search] {
+            // Resolve paths against the current revision, including index files and module aliases.
+            readers.keys.filter { MemberImports.module(specifier, importedBy: importer, is: $0, family: .script) }
+                .flatMap { candidate in names.map { Search(path: candidate, exported: $0) } }
+        }
+        var pending = entry.moduleImports.flatMap { statement in
+            let names = scriptNames(from: statement, written: name, reader: entry)
+            return names.map { sources(of: statement.module, from: scope.path, exporting: $0) } ?? []
+        }
+        var visited: Set<Search> = []
+        var definingPaths: Set<String> = []
+        while let candidate = pending.popLast() {
+            guard visited.insert(candidate).inserted, let reader = readers[candidate.path] else { continue }
+            if declaring.contains(candidate.path),
+               candidate.exported == exported || candidate.exported == "default" && reader.scriptDefault == exported
+            {
+                definingPaths.insert(candidate.path)
+            }
+            for statement in reader.scriptReexports {
+                if let original = statement.names[candidate.exported] {
+                    pending += sources(of: statement.module, from: candidate.path, exporting: [original])
+                } else if candidate.exported != "default", statement.importsAll {
+                    pending += sources(of: statement.module, from: candidate.path, exporting: [candidate.exported])
+                }
+            }
+        }
+        return definingPaths == [path]
+    }
+
+    private func scriptNames(
+        from statement: MemberModuleImport, written: String?, reader: MemberReader
+    ) -> Set<String>? {
+        if let written {
+            if let name = statement.names[written] {
+                return [name]
+            }
+            let parts = written.split(separator: ".")
+            if let namespace = parts.first, parts.count > 1, statement.namespaces.contains(String(namespace)) {
+                return [String(parts[1])]
+            }
+            return nil
+        }
+        let qualified = statement.namespaces.flatMap { reader.qualifiedNames[$0] ?? [] }
+        let names = Set(statement.names.values).union(qualified)
+        return names.isEmpty ? nil : names
     }
 
     /// The units that declare the type on the scope's side: Swift modules' directories, TypeScript, JavaScript and
@@ -349,6 +448,9 @@ package struct MemberIndex: Sendable {
             let family = MemberFamily(language)
             let isTest = isTestPath[entity.path] ?? SourcePathRole.isTest(entity.path)
             isTestPath[entity.path] = isTest
+            if language == .go, entity.kind == .topLevelBinding, !isTest {
+                typeNames.insert(goBinding: entity)
+            }
             if let type = MemberDeclarations.ownType(of: entity) {
                 typeNames.insert(type, family: family)
             }

@@ -53,7 +53,8 @@ final class CallGraphResolutionTests: XCTestCase {
                 func redraw() {}
             }
             struct Panel {
-                func run(widget: Gauge, frame: Dial) {
+                func run() {
+                    let widget = input
                     widget.recompute()
                     widget.update()
                     widget.redraw()
@@ -160,7 +161,7 @@ final class CallGraphResolutionTests: XCTestCase {
         ]))
     }
 
-    func testSwiftImplicitMembersAndSubscriptsResolveToNoCallable() throws {
+    func testSwiftImplicitMemberCallsRequireAnExplicitTypeAndSubscriptsNeverCall() throws {
         let report = try analyzeMembers([
             added("Sources/App/Route.swift", .swift, """
             struct Route {
@@ -172,11 +173,15 @@ final class CallGraphResolutionTests: XCTestCase {
                     groups["a"] = table["a"]
                     _ = groups["b", default: 0]
                 }
+                func untyped() { let route = .make() }
             }
             """)
         ])
 
-        XCTAssertEqual(callEdges(in: report, from: ["Route.run"]), ["Route.run -> ?make - added"])
+        XCTAssertEqual(callEdges(in: report, from: ["Route.run", "Route.untyped"]), [
+            "Route.run -> Route.make receiver added",
+            "Route.untyped -> ?make - added"
+        ])
     }
 
     /// In `99b2584`, a production method's local `groups` dictionary "called" the test helper `groups(of:)`.
@@ -288,7 +293,7 @@ final class CallGraphResolutionTests: XCTestCase {
             export class Shape {
               draw() {}
               static create(): Shape { return new Shape() }
-              run() {
+              run(frame: Frame) {
                 this.draw();
                 Shape.create();
                 new Shape().draw();
@@ -382,7 +387,7 @@ final class CallGraphResolutionTests: XCTestCase {
 
             func helper() {}
             """)
-        ])
+        ], goPackages: ["pkg/geom/area.go": "example.com/proj/pkg/geom"])
 
         XCTAssertEqual(callEdges(in: report, from: ["*Panel.Run"]), [
             "*Panel.Run -> *Panel.Resize receiver added",

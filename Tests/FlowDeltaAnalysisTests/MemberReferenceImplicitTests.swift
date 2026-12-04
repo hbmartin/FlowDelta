@@ -30,13 +30,13 @@ final class MemberReferenceImplicitTests: XCTestCase {
         let bound = MemberImplicitReads.boundNames(of: draw, language: .swift)
 
         let expected: Set = [
-            "scale", "s", "a", "b", "width", "z", "item", "f", "x", "$0", "g", "w", "y", "error", "v", "p", "q", "r",
+            "s", "a", "b", "width", "z", "item", "f", "x", "$0", "g", "w", "y", "error", "v", "p", "q", "r",
             "n", "helper", "k", "newValue", "oldValue"
         ]
         XCTAssertEqual(expected.subtracting(bound), [])
         let reads: Set = [
             "draw", "print", "maybe", "items", "run", "value", "some", "pair", "opt", "next", "outer", "foo", "height",
-            "h", "Canvas"
+            "h", "Canvas", "scale"
         ]
         XCTAssertEqual(reads.intersection(bound), [])
     }
@@ -311,7 +311,7 @@ final class MemberReferenceImplicitTests: XCTestCase {
         let uses = MemberRevision(files: [file]).uses
         XCTAssertEqual(try MemberImplicitReads.reads(of: XCTUnwrap(file.entityChanges.first?.new)).count, 100)
         XCTAssertEqual(uses.map(\.member), ["width"])
-        XCTAssertEqual(uses.first?.receivers, [.type("Panel")])
+        XCTAssertEqual(uses.first?.receivers, [.owner(["Panel"])])
 
         let ratio = try growth(from: 375) { lines in
             let file = try revision(lines: lines)

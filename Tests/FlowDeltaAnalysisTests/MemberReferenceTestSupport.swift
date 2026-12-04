@@ -8,7 +8,9 @@ typealias MemberSource = (path: String, language: SourceLanguage, old: String, n
 
 extension XCTestCase {
     /// The analyzed report of fixture files that change between a base and a target.
-    func analyzeMembers(_ sources: [MemberSource]) throws -> RevisionFlowDeltaReport {
+    func analyzeMembers(
+        _ sources: [MemberSource], goPackages: [String: String] = [:]
+    ) throws -> RevisionFlowDeltaReport {
         let base = RevisionIdentity("base")
         let target = RevisionIdentity("target")
         return try FlowDeltaAnalyzer().analyze(RevisionComparison(
@@ -16,12 +18,19 @@ extension XCTestCase {
             target: target,
             files: sources.map { source in
                 FileComparison(
-                    old: SourceSnapshot(path: source.path, revision: base, language: source.language, text: source.old),
+                    old: SourceSnapshot(
+                        path: source.path,
+                        revision: base,
+                        language: source.language,
+                        text: source.old,
+                        goPackageImportPath: goPackages[source.path]
+                    ),
                     new: SourceSnapshot(
                         path: source.path,
                         revision: target,
                         language: source.language,
-                        text: source.new
+                        text: source.new,
+                        goPackageImportPath: goPackages[source.path]
                     )
                 )
             }

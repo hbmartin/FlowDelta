@@ -4,7 +4,7 @@ import Foundation
 ///
 /// Swift and script imports and Swift type aliases are read only from the lines that name their keyword, which a
 /// text search finds, since most of a file's lines import nothing.
-enum MemberImports {
+package enum MemberImports {
     static func names(in text: String, language: SourceLanguage) -> Set<String> {
         let family = MemberFamily(language)
         let lines: [Substring] = switch family {
@@ -27,14 +27,23 @@ enum MemberImports {
             case .script:
                 names.formUnion(scriptImports(trimmed))
             case .swift:
-                let words = trimmed.split(separator: " ")
+                let source = trimmed[..<(trimmed.range(of: "//")?.lowerBound ?? trimmed.endIndex)]
+                let words = source.split(whereSeparator: \.isWhitespace)
                 if let index = words.firstIndex(of: "import"), index + 1 < words.count {
-                    names.formUnion(words[words.count - 1].split(separator: ".").prefix(1).map(String.init))
+                    let clause = words[(index + 1)...]
+                    let module = swiftImportKinds.contains(clause.first ?? "") ? clause.dropFirst().first : clause.first
+                    if let name = module?.prefix(while: { $0 != "." && $0 != ";" && $0 != "/" }), !name.isEmpty {
+                        names.insert(String(name))
+                    }
                 }
             }
         }
         return names
     }
+
+    private static let swiftImportKinds: Set<Substring> = [
+        "typealias", "struct", "class", "enum", "protocol", "let", "var", "func"
+    ]
 
     /// The Swift type aliases a file declares, such as `typealias Review = GraphAccessibilityReview`, as each alias's
     /// name and its target's last name component.
@@ -44,10 +53,11 @@ enum MemberImports {
             guard let index = words.firstIndex(of: "typealias"), index + 3 < words.count, words[index + 2] == "="
             else { return nil }
             let target = words[index + 3].prefix { $0 != "<" && $0 != "?" && $0 != "!" }
-            guard let type = target.split(separator: ".").last, MemberReferences.isIdentifier(String(type)),
+            let parts = target.split(separator: ".")
+            guard !parts.isEmpty, parts.allSatisfy({ MemberReferences.isIdentifier(String($0)) }),
                   MemberReferences.isIdentifier(String(words[index + 1]))
             else { return nil }
-            return (String(words[index + 1]), String(type))
+            return (String(words[index + 1]), String(target))
         }
     }
 
@@ -57,7 +67,7 @@ enum MemberImports {
     /// script's `import … from '…'` or `import '…'`, across the lines of its list, and `const … = require('…')`;
     /// Python's `import a.b as c, d` and `from m import a, b as c`, across the lines of a parenthesized list. Python's
     /// `from m import a` also imports the submodule `m.a`, if there is one, as the namespace `a`.
-    static func moduleImports(in text: String, language: SourceLanguage) -> [MemberModuleImport] {
+    package static func moduleImports(in text: String, language: SourceLanguage) -> [MemberModuleImport] {
         switch MemberFamily(language) {
         case .script: scriptModuleImports(in: text)
         case .python: pythonModuleImports(in: text)
@@ -104,6 +114,134 @@ enum MemberImports {
         }
     }
 
+    package static func scriptDefaultExport(in text: String) -> String? {
+        for line in lines(of: text, containingAnyOf: ["export"]) {
+            let words = line.split(whereSeparator: \.isWhitespace)
+            guard words.first == "export" else { continue }
+            if words.dropFirst().first == "default" {
+                let declaration = words.dropFirst(2).drop { $0 == "async" || $0 == "abstract" }
+                let isDeclaration = ["function", "function*", "class", "interface"].contains(declaration.first ?? "")
+                let name = if isDeclaration {
+                    declaration.dropFirst().first?.prefix(while: isNameCharacter)
+                } else {
+                    declaration.count == 1 ? declaration.first?.prefix { $0 != ";" } : nil
+                }
+                if let name, MemberReferences.isIdentifier(String(name)) {
+                    return String(name)
+                }
+            }
+            if line.contains(" as default"), !line.contains(" from "),
+               let open = line.firstIndex(of: "{"), let close = line.firstIndex(of: "}"), open < close
+            {
+                for item in line[line.index(after: open) ..< close].split(separator: ",") {
+                    let parts = item.split(whereSeparator: \.isWhitespace)
+                    if parts.count == 3, parts[1] == "as", parts[2] == "default" {
+                        return String(parts[0])
+                    }
+                }
+            }
+        }
+        return nil
+    }
+
+    /// Relative modules re-exported by a script file, together with the names they supply.
+    package static func scriptReexports(in text: String) -> [MemberModuleImport] {
+        lines(of: text, containingAnyOf: ["export"]).compactMap { line in
+            let start = line.drop { $0 == " " || $0 == "\t" }
+            guard start.hasPrefix("export "),
+                  let statement = scriptStatement(from: text[start.startIndex...])
+            else { return nil }
+            let header = statement.bindings.dropFirst("export".count).trimmingCharacters(in: .whitespacesAndNewlines)
+            let clause = header.hasPrefix("type ") ? header.dropFirst("type ".count)[...] : header[...]
+            guard clause.hasSuffix("from"), clause.hasPrefix("{") || clause.hasPrefix("*") else { return nil }
+            if clause.dropLast(4).trimmingCharacters(in: .whitespacesAndNewlines) == "*" {
+                return MemberModuleImport(module: statement.module, importsAll: true)
+            }
+            return scriptImport(of: statement.module, bindings: Substring("import " + clause), isRequire: false)
+        }
+    }
+
+    /// Repository-relative paths for a local script module, using the same stems as member visibility.
+    package static func scriptCandidatePaths(for module: String, importedBy path: String) -> [String] {
+        guard module == "." || module == ".." || module.hasPrefix("./") || module.hasPrefix("../") else { return [] }
+        let stem = stem(of: module, extensions: scriptExtensions)
+        var components = directory(of: path).split(separator: "/")
+        for part in stem.split(separator: "/") where part != "." {
+            if part == ".." {
+                guard !components.isEmpty else { return [] }
+                components.removeLast()
+            } else {
+                components.append(part)
+            }
+        }
+        let path = components.joined(separator: "/")
+        let stems = path.isEmpty ? ["index"] : [path, path + "/index"]
+        return stems.flatMap { stem in scriptExtensions.map { stem + $0 } }
+    }
+
+    static func isScriptModule(_ text: String) -> Bool {
+        lines(of: text, containingAnyOf: ["import", "export"]).contains { line in
+            let code = line.drop(while: \.isWhitespace)
+            return code.hasPrefix("import ") || code.hasPrefix("import{") || code.hasPrefix("export ")
+                || code.hasPrefix("export{")
+        }
+    }
+
+    /// Ranges of explicit TypeScript global augmentations, which remain global in module files.
+    static func scriptGlobalRanges(in text: String) -> [Range<Int>] {
+        var ranges: [Range<Int>] = []
+        var remaining = text[...]
+        var consumed = 0
+        while let declaration = remaining.range(of: "declare global") {
+            let suffix = remaining[declaration.upperBound...].drop(while: \.isWhitespace)
+            guard suffix.first == "{", let end = endOfScriptBlock(in: suffix) else {
+                let prefix = remaining[..<declaration.upperBound]
+                consumed += prefix.utf16.count
+                remaining = remaining[declaration.upperBound...]
+                continue
+            }
+            let start = consumed + remaining[..<suffix.startIndex].utf16.count
+            let length = suffix[..<end].utf16.count
+            ranges.append(start ..< start + length)
+            consumed = start + length
+            remaining = remaining[end...]
+        }
+        return ranges
+    }
+
+    private static func endOfScriptBlock(in text: Substring) -> String.Index? {
+        var cursor = text.startIndex
+        var depth = 0
+        while cursor < text.endIndex {
+            let character = text[cursor]
+            if character == "/", let after = commentEnd(in: text[cursor...]) {
+                cursor = after
+                continue
+            }
+            cursor = text.index(after: cursor)
+            if character == "'" || character == "\"" || character == "`" {
+                while cursor < text.endIndex {
+                    let next = text[cursor]
+                    cursor = text.index(after: cursor)
+                    if next == character {
+                        break
+                    }
+                    if next == "\\", cursor < text.endIndex {
+                        cursor = text.index(after: cursor)
+                    }
+                }
+            } else if character == "{" {
+                depth += 1
+            } else if character == "}" {
+                depth -= 1
+                if depth == 0 {
+                    return cursor
+                }
+            }
+        }
+        return nil
+    }
+
     /// The text of a script statement before its first string literal, with each `//` or `/* */` comment replaced by
     /// a space, and that literal's contents: the module of `import … from './card'` or `require('./card')`. Nil when
     /// no literal starts within the statement's first 4000 characters.
@@ -111,14 +249,15 @@ enum MemberImports {
         var bindings = ""
         var index = text.startIndex
         let end = text.index(index, offsetBy: 4000, limitedBy: text.endIndex) ?? text.endIndex
+        let slice = text[..<end]
         while index < end {
             let character = text[index]
             if character == "'" || character == "\"" || character == "`" {
-                let contents = text[text.index(after: index)...].prefix { $0 != character && !$0.isNewline }
-                guard contents.endIndex < text.endIndex, text[contents.endIndex] == character else { return nil }
+                let contents = slice[slice.index(after: index)...].prefix { $0 != character && !$0.isNewline }
+                guard contents.endIndex < end, slice[contents.endIndex] == character else { return nil }
                 return (bindings, String(contents))
             }
-            if character == "/", let after = commentEnd(in: text[index...]) {
+            if character == "/", let after = commentEnd(in: slice[index...]) {
                 bindings.append(" ")
                 index = after
             } else {
@@ -159,11 +298,7 @@ enum MemberImports {
             guard let name = words.first.map(String.init), let local = words.last.map(String.init),
                   MemberReferences.isIdentifier(name), MemberReferences.isIdentifier(local)
             else { continue }
-            if name == "default" {
-                imported.namespaces.insert(local)
-            } else {
-                imported.names[local] = name
-            }
+            imported.names[local] = name
         }
         for item in clause.prefix(while: { $0 != "{" }).split(separator: ",") {
             let words = item.split(whereSeparator: separators.contains).filter { $0 != "type" }
@@ -171,7 +306,11 @@ enum MemberImports {
                 ? words[0]
                 : nil
             if let local, MemberReferences.isIdentifier(String(local)) {
-                imported.namespaces.insert(String(local))
+                if words.count == 3 || isRequire {
+                    imported.namespaces.insert(String(local))
+                } else {
+                    imported.names[String(local)] = "default"
+                }
             }
         }
         return imported
@@ -257,7 +396,7 @@ enum MemberImports {
         }
     }
 
-    private static let scriptExtensions = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"]
+    private static let scriptExtensions = [".d.ts", ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"]
 
     /// The path without the first of the extensions it ends with.
     private static func stem(of path: String, extensions: [String]) -> String {
@@ -412,18 +551,18 @@ enum MemberImports {
 
 /// One import statement of a TypeScript, JavaScript or Python file: the module it names, and the names the file then
 /// gives what the module declares.
-struct MemberModuleImport: Hashable, Sendable {
+package struct MemberModuleImport: Codable, Hashable, Sendable {
     /// The module as written, such as `./card` or `app.card`.
-    let module: String
+    package let module: String
     /// The names it imports from the module, by the name each has in the file: `P` for `Props` in
     /// `{ Props as P }`.
-    var names: [String: String] = [:]
+    package var names: [String: String] = [:]
     /// Whether it imports every name of the module, as Python's `from m import *` does.
     var importsAll = false
     /// The names it gives the whole module, which the file qualifies the module's names with: a namespace or default
     /// import, the variable a whole `require` initializes, or Python's `import a.b` (`a.b`) or `import a.b as c`
     /// (`c`).
-    var namespaces: Set<String> = []
+    package var namespaces: Set<String> = []
 
     /// Whether the file names the module's type `exported` as `local`, or by any name when `local` is nil, through
     /// this import: by importing it, by a default import of the type's own name (`import Card from './Card'`), or by

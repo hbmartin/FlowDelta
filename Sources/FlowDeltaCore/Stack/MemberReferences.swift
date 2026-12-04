@@ -135,6 +135,11 @@ package enum MemberReferences {
         var linked: [MemberDefinition] = []
         for receiver in use.receivers {
             switch receiver {
+            case let .owner(path):
+                linked += candidates.filter { definition in
+                    definition.typePath == path
+                        && index.canSee(type: path, in: definition.path, from: use.scope)
+                }
             case let .type(name):
                 let type = index.resolve(type: name, in: use.scope)
                 linked += candidates.filter { definition in
@@ -167,7 +172,7 @@ package enum MemberReferences {
     ) -> [MemberDefinition] {
         let named = candidates.filter { lowercasingFirst($0.container) == variable }
         guard !named.isEmpty else { return sole(candidates, use: use, index: index) }
-        return named.filter { definition in
+        let visible = named.filter { definition in
             definition.typePath == index.resolve(type: definition.container, in: use.scope)
                 && index.canSee(
                     type: definition.typePath,
@@ -176,6 +181,7 @@ package enum MemberReferences {
                     named: definition.container
                 )
         }
+        return visible.isEmpty ? sole(candidates, use: use, index: index) : visible
     }
 
     /// The candidates of the type the reader is in or names, or else those of the sole declaring type, when the base
@@ -215,6 +221,11 @@ package enum MemberReferences {
     }
 
     /// Whether the text is a member name: a letter, `_`, `$` or a private `#`, then letters, digits, `_` or `$`.
+    package static func identifier(_ text: String) -> String {
+        guard text.count >= 2, text.first == "`", text.last == "`" else { return text }
+        return String(text.dropFirst().dropLast())
+    }
+
     static func isIdentifier(_ text: String) -> Bool {
         let scalars = text.unicodeScalars
         guard let first = scalars.first,

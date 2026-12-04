@@ -14,9 +14,11 @@ package enum MemberFamily: Hashable, Sendable {
 
 /// What a member read's receiver says about the type it reads.
 package enum MemberReceiver: Hashable, Sendable {
-    /// `self`, `this`, `Self`, `cls` or a Go method's receiver, as the reader's type; a known or capitalized type name
+    /// A known or capitalized type name
     /// or a Swift alias of one; or a constructor call or a call whose result type the analyzed files declare.
     case type(String)
+    /// The lexical owner of Swift's `self` and `Self`, already resolved to a declaration path.
+    case owner([String])
     /// A variable, which names no type unless it is a type's name with a lowercase first letter.
     case variable(String)
     /// A Swift implicit member or key path such as `.python` or `\.depth`, whose type the context gives.
@@ -29,24 +31,23 @@ package enum MemberReceiver: Hashable, Sendable {
 /// The type names that the analyzed files declare on either side, by family, the Swift type aliases they declare,
 /// such as `typealias Review = GraphAccessibilityReview`, and the result types their callables declare. A name that
 /// aliases two types is no alias.
-package struct MemberTypeNames: Sendable {
+package struct MemberTypeNames: Equatable, Sendable {
     /// The names of the types, by family.
     package private(set) var declared: [MemberFamily: Set<String>] = [:]
     /// Each Swift alias's target's last name component, by the alias's name.
     package private(set) var aliases: [String: String] = [:]
     /// The result types each callable name declares, by family.
     private var results: [MemberFamily: [String: Set<String>]] = [:]
+    private var goBindings: [String: [String: Set<String>]] = [:]
 
-    init(files: [FileFlowDelta]) {
+    init(snapshots: some Sequence<SourceSnapshot>) {
         var ambiguous: Set<String> = []
-        for file in files {
-            for snapshot in [file.comparison.old, file.comparison.new] where snapshot?.language == .swift {
-                for alias in MemberImports.aliases(in: snapshot?.text ?? "") {
-                    if aliases[alias.name, default: alias.target] != alias.target {
-                        ambiguous.insert(alias.name)
-                    }
-                    aliases[alias.name] = alias.target
+        for snapshot in snapshots where snapshot.language == .swift {
+            for alias in MemberImports.aliases(in: snapshot.text) {
+                if aliases[alias.name, default: alias.target] != alias.target {
+                    ambiguous.insert(alias.name)
                 }
+                aliases[alias.name] = alias.target
             }
         }
         for name in ambiguous {
@@ -60,6 +61,20 @@ package struct MemberTypeNames: Sendable {
 
     mutating func insert(result type: String, of callable: String, family: MemberFamily) {
         results[family, default: [:]][callable, default: []].insert(type)
+    }
+
+    mutating func insert(goBinding entity: SourceEntity) {
+        guard let type = MemberReceiverBindings.goType(in: entity.body) else { return }
+        goBindings[Self.goDirectory(entity.path), default: [:]][entity.name, default: []].insert(type)
+    }
+
+    func goType(of name: String, in path: String) -> String? {
+        guard let types = goBindings[Self.goDirectory(path)]?[name], types.count == 1 else { return nil }
+        return types.first
+    }
+
+    private static func goDirectory(_ path: String) -> String {
+        path.lastIndex(of: "/").map { String(path[..<$0]) } ?? ""
     }
 
     /// The type that every callable of the name declares as its result, or nil when they declare none or several.
@@ -159,13 +174,16 @@ struct MemberRevision {
         base olds: [SourceEntity],
         target news: [SourceEntity]
     ) -> [MemberDefinition] {
-        guard let entity = change.new ?? change.old, let language = SourceLanguage(path: entity.path),
-              let container = MemberDeclarations.container(of: entity)
-        else { return [] }
         let old = change.old.flatMap { MemberDeclarations.isLocal($0, in: olds) ? nil : $0 }
         let new = change.new.flatMap { MemberDeclarations.isLocal($0, in: news) ? nil : $0 }
-        let before = old.map { MemberDeclarations.declarations(in: $0, language: language, entities: olds) } ?? [:]
-        let after = new.map { MemberDeclarations.declarations(in: $0, language: language, entities: news) } ?? [:]
+        let oldLanguage = old.flatMap { SourceLanguage(path: $0.path) }
+        let newLanguage = new.flatMap { SourceLanguage(path: $0.path) }
+        let before = old.flatMap { entity in
+            oldLanguage.map { MemberDeclarations.declarations(in: entity, language: $0, entities: olds) }
+        } ?? [:]
+        let after = new.flatMap { entity in
+            newLanguage.map { MemberDeclarations.declarations(in: entity, language: $0, entities: news) }
+        } ?? [:]
         var changes = MemberDeclarations.changes(from: before, to: after)
         var methods: Set<String> = []
         let oldMethod = old.flatMap(MemberDeclarations.methodName(of:))
@@ -182,24 +200,26 @@ struct MemberRevision {
             changes[newMethod] = MemberDeclarations.hasSameSignature(old, as: new) ? .body : .changed
             methods.insert(newMethod)
         }
-        let isTest = SourcePathRole.isTest(entity.path)
-        let typePath = MemberIndex.typePath(of: entity)
         return changes.keys.sorted().compactMap { name in
-            changes[name].map { kind in
-                MemberDefinition(
-                    entity: id,
-                    member: name,
-                    container: container,
-                    typePath: typePath,
-                    path: entity.path,
-                    family: MemberFamily(language),
-                    isMethod: methods.contains(name),
-                    isTypeLevel: (after[name] ?? before[name])?.isTypeLevel ?? false,
-                    change: kind,
-                    isModified: change.old != nil && change.new != nil,
-                    isTest: isTest
-                )
-            }
+            guard let kind = changes[name],
+                  let entity = kind == .removed ? old : new,
+                  let language = kind == .removed ? oldLanguage : newLanguage,
+                  let container = MemberDeclarations.container(of: entity)
+            else { return nil }
+            let declaration = kind == .removed ? before[name] : after[name]
+            return MemberDefinition(
+                entity: id,
+                member: name,
+                container: container,
+                typePath: MemberIndex.typePath(of: entity),
+                path: entity.path,
+                family: MemberFamily(language),
+                isMethod: methods.contains(name),
+                isTypeLevel: declaration?.isTypeLevel ?? false,
+                change: kind,
+                isModified: change.old != nil && change.new != nil,
+                isTest: SourcePathRole.isTest(entity.path)
+            )
         }
     }
 

@@ -41,32 +41,3 @@ extension CallResolver {
         "wait", "with", "write"
     ]
 }
-
-/// The last names of the types that the analyzed files declare, extend or declare members in, on either side and by
-/// family (`MemberIndex.typePath(of:)`), with and without those that only test paths declare: whether a variable is
-/// named after a type that a caller in or outside tests can name. `MemberIndex.resolve(type:in:)` then says which
-/// type the name means where the caller is.
-struct DeclaredTypeNames {
-    /// The names by family, with those that only test paths declare (index 1) or without them (index 0).
-    private let names: [[MemberFamily: Set<String>]]
-
-    init(_ entities: [SourceEntity]) {
-        var production: [MemberFamily: Set<String>] = [:]
-        var all: [MemberFamily: Set<String>] = [:]
-        for entity in entities {
-            guard let language = SourceLanguage(path: entity.path),
-                  let name = MemberIndex.typePath(of: entity).last
-            else { continue }
-            all[MemberFamily(language), default: []].insert(name)
-            if !SourcePathRole.isTest(entity.path) {
-                production[MemberFamily(language), default: []].insert(name)
-            }
-        }
-        names = [production, all]
-    }
-
-    /// Whether a type of the name is declared, by a declaration that a caller in or outside tests can see.
-    func declares(_ name: String, family: MemberFamily, includingTests: Bool) -> Bool {
-        names[includingTests ? 1 : 0][family]?.contains(name) == true
-    }
-}

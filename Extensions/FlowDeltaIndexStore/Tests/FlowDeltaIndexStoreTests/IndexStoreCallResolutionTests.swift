@@ -116,7 +116,7 @@ final class IndexStoreCallResolutionTests: XCTestCase {
         ))
     }
 
-    func testANameFallbackFromProductionCodeSkipsTestPathsButATestSeesThem() throws {
+    func testADefinitionOutsideTheGraphRemainsExternalForProductionAndTestCallers() throws {
         // A checkout below a directory named like a test directory is still production code inside the repository.
         for checkout in ["", "test/specs"] {
             let fixture = try Fixture(
@@ -133,7 +133,7 @@ final class IndexStoreCallResolutionTests: XCTestCase {
                 checkout: checkout
             )
             addTeardownBlock { fixture.remove() }
-            // The index has no definition at the test helper's place, so only its name can match it.
+            // This node shares a name with the indexed helper but has a different declaration.
             let testHelper = Fixture.node(
                 id("testHelper"),
                 "helper(_ value: Int)",
@@ -157,14 +157,13 @@ final class IndexStoreCallResolutionTests: XCTestCase {
 
             let enriched = try fixture.enricher.enrich(graph, sourceFiles: fixture.sourceFiles)
 
-            XCTAssertEqual(
-                enriched.edges.filter { $0.callee == testHelper.id },
-                [CallGraphEdge(caller: id("testCaller"), callee: testHelper.id, state: .retained, resolution: .name)],
-                checkout
-            )
+            XCTAssertFalse(enriched.edges.contains { $0.callee == testHelper.id }, checkout)
             let helper = try XCTUnwrap(enriched.nodes.first { $0.external && $0.name == "helper(_:)" }, checkout)
             XCTAssertTrue(enriched.edges.contains(
                 CallGraphEdge(caller: id("caller"), callee: helper.id, state: .retained, resolution: .index)
+            ), checkout)
+            XCTAssertTrue(enriched.edges.contains(
+                CallGraphEdge(caller: id("testCaller"), callee: helper.id, state: .retained, resolution: .index)
             ), checkout)
         }
     }
@@ -216,6 +215,29 @@ final class IndexStoreCallResolutionTests: XCTestCase {
         let enriched = try fixture.enricher.enrich(graph, sourceFiles: fixture.sourceFiles)
 
         XCTAssertEqual(enriched.edges, [
+            CallGraphEdge(caller: id("second"), callee: id("first"), state: .retained, resolution: .index)
+        ])
+    }
+
+    func testNonASCIITextBeforeDefinitionsOnOneLineKeepsBothLocations() throws {
+        let prefix = "/* " + String(repeating: "🧪", count: 14) + " */ "
+        let first = "func first() -> Int { 1 }"
+        let second = "func second() -> Int { first() }"
+        let source = prefix + first + "; " + second
+        let columns = { (text: String) -> Range<Int> in
+            let range = (source as NSString).range(of: text)
+            return range.location ..< range.location + range.length
+        }
+        let fixture = try fixture(["Lib.swift": source])
+        let graph = CallGraph(
+            nodes: [
+                Fixture.node(id("first"), "first()", path: "Lib.swift", lines: 0 ... 0, columns: columns(first)),
+                Fixture.node(id("second"), "second()", path: "Lib.swift", lines: 0 ... 0, columns: columns(second))
+            ],
+            edges: []
+        )
+
+        XCTAssertEqual(try fixture.enricher.enrich(graph, sourceFiles: fixture.sourceFiles).edges, [
             CallGraphEdge(caller: id("second"), callee: id("first"), state: .retained, resolution: .index)
         ])
     }

@@ -26,7 +26,8 @@ enum MemberDeclarations {
 
     /// The member a method entity is: its name, or nil when it is not a method.
     static func methodName(of entity: SourceEntity) -> String? {
-        entity.kind == .method && MemberReferences.isIdentifier(entity.name) ? entity.name : nil
+        let name = MemberReferences.identifier(entity.name)
+        return entity.kind == .method && MemberReferences.isIdentifier(name) ? name : nil
     }
 
     /// Whether the entity is a function declared inside another callable.
@@ -63,8 +64,10 @@ enum MemberDeclarations {
             guard names.isEmpty else {
                 let tokens = leaves(of: node).map(\.text)
                 let isTypeLevel = isType && MemberSyntax.declaresTypeMembers(node, language: language)
-                for name in names where MemberReferences.isIdentifier(name) {
-                    let signature = MemberSyntax.signature(of: name, declaredBy: node, language: language)
+                for spelledName in names {
+                    let name = MemberReferences.identifier(spelledName)
+                    guard MemberReferences.isIdentifier(name) else { continue }
+                    let signature = MemberSyntax.signature(of: spelledName, declaredBy: node, language: language)
                     result[name, default: MemberDeclaration()].signatures.insert(signature.joined(separator: " "))
                     result[name, default: MemberDeclaration()].tokens += tokens
                     if isTypeLevel {
@@ -110,14 +113,19 @@ enum MemberDeclarations {
             header.removeLast()
         }
         guard let type = header.last, MemberReferences.isIdentifier(type), header.count >= 2 else { return nil }
-        let before = header[header.count - 2]
+        var start = header.count - 1
+        while start >= 2, header[start - 1] == ".", MemberReferences.isIdentifier(header[start - 2]) {
+            start -= 2
+        }
+        guard start > 0 else { return nil }
+        let before = header[start - 1]
         let isResult = switch language {
         case .swift, .python: before == "->"
-        case .typescript: before == ":" && header.dropLast(2).last == ")"
-        case .go: before == ")" || before == "*" && header.dropLast(2).last == ")"
+        case .typescript: before == ":" && start >= 2 && header[start - 2] == ")"
+        case .go: before == ")" || before == "*" && start >= 2 && header[start - 2] == ")"
         case .javascript: false
         }
-        return isResult ? type : nil
+        return isResult ? header[start...].joined() : nil
     }
 
     /// The ranges of the entities declared inside a type, which are not part of the type's own body.
@@ -151,7 +159,7 @@ enum MemberDeclarations {
         return result
     }
 
-    private static func isCallable(_ kind: EntityKind) -> Bool {
+    static func isCallable(_ kind: EntityKind) -> Bool {
         switch kind {
         case .function, .method, .initializer, .deinitializer, .subscriptDeclaration, .operatorDeclaration: true
         case .type, .typeExtension, .topLevelBinding: false

@@ -65,7 +65,7 @@ final class MemberReferenceModuleTests: XCTestCase {
             }
             let report = try analyzeMembers([
                 props(in: "src/Card.tsx", adding: "title"),
-                props(in: "src/util.ts", adding: "title"),
+                props(in: "src/util.ts", adding: "title", defaultExport: imports.hasPrefix("import Props ")),
                 ("src/Dialog.tsx", .typescript, dialog("return 0;"), dialog("return props.title;"))
             ])
 
@@ -320,7 +320,7 @@ final class MemberReferenceModuleTests: XCTestCase {
             MemberModuleImport(module: "./b", names: ["D": "D"]),
             MemberModuleImport(module: "./c", names: ["e": "e", "g": "f"]),
             MemberModuleImport(module: "./d"),
-            MemberModuleImport(module: "./e", namespaces: ["X", "Y"]),
+            MemberModuleImport(module: "./e", names: ["X": "default"], namespaces: ["Y"]),
             MemberModuleImport(module: "./f", namespaces: ["Z"])
         ])
         let python = """
@@ -357,11 +357,12 @@ final class MemberReferenceModuleTests: XCTestCase {
     // MARK: Support
 
     /// A file whose own `Props` interface adds the member.
-    private func props(in path: String, adding member: String) -> MemberSource {
-        (
+    private func props(in path: String, adding member: String, defaultExport: Bool = false) -> MemberSource {
+        let decl = defaultExport ? "export default interface Props" : "export interface Props"
+        return (
             path, .typescript,
-            "export interface Props {\n  name: string;\n}\n",
-            "export interface Props {\n  name: string;\n  \(member): string;\n}\n"
+            "\(decl) {\n  name: string;\n}\n",
+            "\(decl) {\n  name: string;\n  \(member): string;\n}\n"
         )
     }
 

@@ -4,6 +4,35 @@ import Foundation
 import XCTest
 
 final class GitRevisionSpecProviderTests: XCTestCase {
+    func testGoPackageIdentityComesFromTheNearestManifestOnEachSide() async throws {
+        let repository = try TemporaryGitRepository()
+        let path = "nested/pkg/file.go"
+        try repository.write("module example.org/root\n", to: "go.mod")
+        try repository.write("module example.org/base\n", to: "nested/go.mod")
+        try repository.write("package pkg\nconst value = 1\n", to: path)
+        try repository.commit("base")
+        try repository.write("module example.org/head\n", to: "nested/go.mod")
+        try repository.write("package pkg\nconst value = 2\n", to: path)
+        try repository.commit("target")
+        try repository.write("module example.org/index\n", to: "nested/go.mod")
+        try repository.write("package pkg\nconst value = 3\n", to: path)
+        try repository.git(["add", "nested"])
+        try repository.remove("nested/go.mod")
+        try repository.write("package pkg\nconst value = 4\n", to: path)
+
+        let provider = GitCLIRevisionProvider()
+        let committed = try await provider.comparison(repositoryURL: repository.url, base: "HEAD^", target: "HEAD")
+        let live = try await provider.comparison(
+            repositoryURL: repository.url, spec: RevisionSpec(base: .index, target: .workingTree)
+        )
+
+        XCTAssertEqual(committed.files.first?.old?.goPackageImportPath, "example.org/base/pkg")
+        XCTAssertEqual(committed.files.first?.new?.goPackageImportPath, "example.org/head/pkg")
+        XCTAssertEqual(live.files.map(\.path), [path])
+        XCTAssertEqual(live.files.first?.old?.goPackageImportPath, "example.org/index/pkg")
+        XCTAssertEqual(live.files.first?.new?.goPackageImportPath, "example.org/root/nested/pkg")
+    }
+
     func testStagedTypeChangeUsesOnlyTheRegularSourceSide() async throws {
         let repository = try TemporaryGitRepository()
         try repository.write("func value() {}\n", to: "Value.swift")

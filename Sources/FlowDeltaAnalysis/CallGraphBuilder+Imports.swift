@@ -15,89 +15,30 @@ struct CallImports: Sendable {
     /// Each name a TypeScript or JavaScript file imports with `import` or `require`, or a Python file with
     /// `from … import`, by the name it has in the file.
     private(set) var origins: [String: Origin] = [:]
-    /// Each alias a Python or Go file gives a module or package, such as `h` in `import helpers as h`, with the
-    /// module's or package's name: its last component.
+    /// Each module alias and its full import path.
     private(set) var aliases: [String: String] = [:]
+
+    func binds(_ name: String) -> Bool {
+        aliases[name] != nil || origins[name] != nil
+    }
 
     init() {}
 
     init(text: String, language: SourceLanguage) {
         switch MemberFamily(language) {
-        case .script: readScript(text)
+        case .script:
+            for statement in MemberImports.moduleImports(in: text, language: language) {
+                for (local, exported) in statement.names {
+                    origins[local] = Origin(name: exported, specifier: statement.module)
+                }
+                for namespace in statement.namespaces {
+                    aliases[namespace] = statement.module
+                }
+            }
         case .python: readPython(text)
         case .go: readGo(text)
         case .swift: break
         }
-    }
-
-    // MARK: TypeScript and JavaScript
-
-    /// `import a, { b, c as d } from './x'` and `const { e, f: g } = require('./y')`, across lines.
-    private mutating func readScript(_ text: String) {
-        var statement: String?
-        var lines = 0
-        for line in text.split(whereSeparator: \.isNewline) {
-            let trimmed = line.drop { $0 == " " || $0 == "\t" }
-            if statement == nil, Self.startsImport(trimmed) {
-                statement = ""
-                lines = 0
-            }
-            guard let current = statement.map({ $0 + " " + trimmed }) else { continue }
-            lines += 1
-            if let specifier = Self.specifier(in: current) {
-                read(statement: current[..<specifier.lowerBound], specifier: String(current[specifier]))
-                statement = nil
-            } else {
-                statement = lines < 40 ? current : nil
-            }
-        }
-    }
-
-    private static func startsImport(_ line: Substring) -> Bool {
-        line.hasPrefix("import ") || line.hasPrefix("import{")
-            || (line.hasPrefix("const ") || line.hasPrefix("let ") || line.hasPrefix("var ")) && line
-            .contains("require(")
-    }
-
-    /// The range of the first quoted string's contents.
-    private static func specifier(in statement: String) -> Range<String.Index>? {
-        guard let open = statement.firstIndex(where: { $0 == "'" || $0 == "\"" }) else { return nil }
-        let start = statement.index(after: open)
-        guard let close = statement[start...].firstIndex(of: statement[open]) else { return nil }
-        return start ..< close
-    }
-
-    /// The names an import or require statement binds, from the text before its specifier.
-    private mutating func read(statement head: Substring, specifier: String) {
-        var clause = head.drop { $0 == " " }
-        if clause.hasPrefix("import") {
-            clause = clause.dropFirst("import".count)
-            if let from = clause.range(of: " from", options: .backwards) {
-                clause = clause[..<from.lowerBound]
-            }
-        } else {
-            // `const { e, f: g } = require(`: the pattern between the keyword and `=`.
-            clause = clause.drop { $0 != " " }.prefix { $0 != "=" }
-        }
-        let braced = clause.firstIndex(of: "{").map { open in
-            clause[clause.index(after: open)...].prefix { $0 != "}" }
-        }
-        let outside = clause.prefix { $0 != "{" }
-        for item in braced?.split(separator: ",") ?? [] {
-            let words = item.split(whereSeparator: { $0 == " " || $0 == ":" }).filter { $0 != "type" && $0 != "as" }
-            guard let name = words.first, let local = words.last else { continue }
-            bind(String(local), name: name == "default" ? String(local) : String(name), specifier: specifier)
-        }
-        for item in outside.split(separator: ",") {
-            let words = item.split(separator: " ").filter { $0 != "type" }
-            guard words.count == 1, let local = words.first, !local.hasPrefix("*") else { continue }
-            bind(String(local), name: String(local), specifier: specifier)
-        }
-    }
-
-    private mutating func bind(_ local: String, name: String, specifier: String) {
-        guard Self.isName(local), Self.isName(name) else { return }
-        origins[local] = Origin(name: name, specifier: specifier)
     }
 
     // MARK: Python and Go
@@ -114,10 +55,10 @@ struct CallImports: Sendable {
             if let current = open {
                 module = current
                 list = trimmed
-            } else if trimmed.hasPrefix("import ") {
+            } else if line == trimmed, trimmed.hasPrefix("import ") {
                 readPythonAliases(trimmed.dropFirst("import ".count))
                 continue
-            } else if trimmed.hasPrefix("from "), let clause = trimmed.range(of: " import ") {
+            } else if line == trimmed, trimmed.hasPrefix("from "), let clause = trimmed.range(of: " import ") {
                 module = Substring(trimmed[trimmed.index(trimmed.startIndex, offsetBy: 5) ..< clause.lowerBound]
                     .filter { $0 != " " })
                 list = trimmed[clause.upperBound...]
@@ -129,13 +70,13 @@ struct CallImports: Sendable {
                 open = nil
             }
             for item in list.split(separator: ",") {
-                let words = item.split(whereSeparator: { " \t()\\".contains($0) })
+                let words = item.prefix { $0 != "#" }.split(whereSeparator: { " \t()\\".contains($0) })
                 guard let name = words.first, Self.isName(String(name)) else { continue }
                 let local = words.count == 3 && words[1] == "as" ? words[2] : name
                 origins[String(local)] = Origin(name: String(name), specifier: String(module))
-                if local != name {
-                    aliases[String(local)] = String(name)
-                }
+                let specifier = String(module)
+                let separator = specifier.allSatisfy { $0 == "." } ? "" : "."
+                aliases[String(local)] = specifier + separator + name
             }
         }
     }
@@ -144,10 +85,9 @@ struct CallImports: Sendable {
     private mutating func readPythonAliases(_ list: Substring) {
         for item in list.split(separator: ",") {
             let words = item.split(whereSeparator: { " \t".contains($0) })
-            guard words.count == 3, words[1] == "as", let module = words[0].split(separator: ".").last else {
-                continue
-            }
-            aliases[String(words[2])] = String(module)
+            guard let module = words.first else { continue }
+            let local = words.count >= 3 && words[1] == "as" ? words[2] : module
+            aliases[String(local)] = String(module)
         }
     }
 
@@ -166,21 +106,47 @@ struct CallImports: Sendable {
                 inBlock = spec.hasPrefix("(")
                 spec = inBlock ? spec.dropFirst() : spec
             }
-            let words = spec.split(whereSeparator: { $0 == " " || $0 == "\t" })
-            guard words.count >= 2, let alias = words.first, Self.isName(String(alias)), words[1].hasPrefix("\"")
-            else { continue }
-            let parts = words[1].filter { $0 != "\"" }.split(separator: "/")
-            let isVersion = parts.count > 1 && parts.last?.first == "v" && parts.last?.dropFirst()
-                .allSatisfy(\.isNumber) == true
-            if let package = isVersion ? parts.dropLast().last : parts.last {
-                aliases[String(alias)] = String(package)
-            }
+            guard let start = spec.firstIndex(where: { $0 == "\"" || $0 == "`" }) else { continue }
+            let delimiter = spec[start]
+            let module = spec[spec.index(after: start)...].prefix { $0 != delimiter }
+            let explicit = spec[..<start].trimmingCharacters(in: .whitespaces)
+            let parts = module.split(separator: "/")
+            let last = parts.last ?? ""
+            let isVersion = parts.count > 1 && last.first == "v" && last.dropFirst().allSatisfy(\.isNumber)
+            let package = isVersion ? parts.dropLast().last ?? "" : last
+            let local = explicit.isEmpty ? String(package) : explicit
+            guard local != "_", Self.isName(local), !module.isEmpty else { continue }
+            aliases[local] = String(module)
         }
     }
 
     private static func isName(_ text: String) -> Bool {
         guard let first = text.first, !first.isNumber else { return false }
         return text.allSatisfy { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "$" }
+    }
+}
+
+struct ScopedPythonImport {
+    let offset: Int
+    let imports: CallImports
+
+    static func inBody(_ body: SyntaxNode) -> [Self] {
+        var imports: [Self] = []
+        var pending = Array(body.children.reversed())
+        while let node = pending.popLast() {
+            switch node.kind {
+            case "class_definition", "function_definition", "lambda":
+                continue
+            case "import_statement", "import_from_statement":
+                imports.append(Self(
+                    offset: node.range.end.utf16Offset,
+                    imports: CallImports(text: node.text, language: .python)
+                ))
+            default:
+                pending.append(contentsOf: node.children.reversed())
+            }
+        }
+        return imports
     }
 }
 

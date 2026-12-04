@@ -24,7 +24,7 @@ final class CallGraphPrecisionTests: XCTestCase {
             func tally(_ value: Int) {}
             func moves(path: Path) { path.relocate(to: 1) }
             func memoizes(seen: Set<Int>) { seen.memoize(1) }
-            func arranges(engine: Engine) { engine.arrange(1) }
+            func arranges() { let engine = input; engine.arrange(1) }
             func talliesByLabel() { tally(value: 1) }
             func tallies() { tally(1) }
             """)
@@ -215,7 +215,8 @@ final class CallGraphPrecisionTests: XCTestCase {
                 func remove(at index: Int) {}
                 func filter(by key: Int, keeping: Bool) {}
             }
-            func regroup(current: Rep, keys: Set<Int>, list: [Int]) {
+            func regroup() {
+                let current = 0, keys = 0, list = [0]
                 current.with(concerns: list)
                 keys.insert(1, facts: 2)
                 current.merge(current, keeping: false)
@@ -445,7 +446,7 @@ final class CallGraphPrecisionTests: XCTestCase {
             added("pkg/shop.py", .python, "import helpers as h\n\n\ndef run():\n    h.compute()\n"),
             added("util/util.go", .go, "package util\n\nfunc Helper() {}\n"),
             added("app/app.go", .go, "package app\n\nimport u \"example.com/x/util\"\n\nfunc Start() { u.Helper() }\n")
-        ])
+        ], goPackages: ["util/util.go": "example.com/x/util"])
 
         XCTAssertEqual(callEdges(in: report, from: ["run", "Start"]), [
             "Start -> Helper direct added",

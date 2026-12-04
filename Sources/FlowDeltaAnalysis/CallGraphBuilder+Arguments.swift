@@ -196,7 +196,8 @@ extension CallGraphBuilder {
 
     /// A Swift parameter's label: its first word, which is its label or `_`.
     static func label(of parameter: Substring) -> String {
-        parameter.prefix { $0 != ":" }.split(separator: " ").first.map(String.init) ?? "_"
+        let label = parameter.prefix { $0 != ":" }.split(separator: " ").first.map(String.init) ?? "_"
+        return MemberReferences.identifier(label)
     }
 
     /// Whether each parameter in a Swift declaration header's parameter clause has a default value (`= …`), or nil

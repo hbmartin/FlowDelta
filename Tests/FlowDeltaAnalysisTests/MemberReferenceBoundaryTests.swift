@@ -107,8 +107,8 @@ final class MemberReferenceBoundaryTests: XCTestCase {
             ),
             (
                 reader, .swift,
-                "func measure(item: Item) -> Int {\n    return 0\n}\n",
-                "func measure(item: Item) -> Int {\n    return item.depth\n}\n"
+                "func measure() -> Int {\n    let item = input\n    return 0\n}\n",
+                "func measure() -> Int {\n    let item = input\n    return item.depth\n}\n"
             )
         ]
     }
