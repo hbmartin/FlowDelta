@@ -89,6 +89,58 @@ final class DeepNestingTests: XCTestCase {
         }
     }
 
+    func testAFileThatFailsOnEitherSideListsNoChangesOnTheOther() async throws {
+        let shallow = "func f(_ x: Int) -> Int { x }\nfunc g() -> Int { return 1 }\nfunc h() -> Int { 2 }\n"
+        let nested = String(repeating: "f(", count: 70) + "1" + String(repeating: ")", count: 70)
+        let deep = shallow.replacingOccurrences(of: "return 1", with: "return \(nested)")
+        let otherOnly = try await FlowDeltaAnalyzer().analyzeConcurrently(Self.comparison(nested: nil))
+
+        for (old, new) in [(shallow, deep), (deep, shallow)] {
+            let report = try await FlowDeltaAnalyzer().analyzeConcurrently(Self.comparison(nested: (old, new)))
+
+            let file = try XCTUnwrap(report.files.first { $0.comparison.path == "Nested.swift" })
+            XCTAssertEqual(file.diagnostics.map(\.code), [.resourceLimit])
+            XCTAssertEqual(report.diagnostics, file.diagnostics)
+            XCTAssertTrue(file.entityChanges.isEmpty, "\(file.entityChanges.map(\.kind))")
+            XCTAssertTrue(file.functionDeltas.isEmpty)
+            XCTAssertEqual(report.entityChanges, otherOnly.entityChanges)
+            XCTAssertEqual(report.functionDeltas, otherOnly.functionDeltas)
+            XCTAssertEqual(report.concerns, otherOnly.concerns)
+            XCTAssertEqual(report.callGraph, otherOnly.callGraph)
+        }
+    }
+
+    /// A comparison that changes `other` in `Other.swift` and, given `nested`, changes `Nested.swift` from its old
+    /// text to its new one.
+    private static func comparison(nested: (old: String, new: String)?) -> RevisionComparison {
+        let base = RevisionIdentity("base")
+        let target = RevisionIdentity("target")
+        let other = FileComparison(
+            old: SourceSnapshot(
+                path: "Other.swift",
+                revision: base,
+                language: .swift,
+                text: "func other() -> Int { 1 }"
+            ),
+            new: SourceSnapshot(
+                path: "Other.swift",
+                revision: target,
+                language: .swift,
+                text: "func other() -> Int { 2 }"
+            )
+        )
+        guard let nested else {
+            return RevisionComparison(base: base, target: target, files: [other])
+        }
+        return RevisionComparison(base: base, target: target, files: [
+            FileComparison(
+                old: SourceSnapshot(path: "Nested.swift", revision: base, language: .swift, text: nested.old),
+                new: SourceSnapshot(path: "Nested.swift", revision: target, language: .swift, text: nested.new)
+            ),
+            other
+        ])
+    }
+
     func testInterdiffOfIterationsAtTheLimitCompares() async throws {
         for language in NestedCallSource.languages {
             let nesting = try NestedCallSource.deepestNesting(language)

@@ -40,7 +40,8 @@ struct AnalysisPipeline: Sendable {
     }
 
     /// Matches the revision's entities and lists the changed callables that need a function delta, in file order
-    /// and then triage order. Throws `CancellationError` when the task is cancelled by the time matching ends.
+    /// and then triage order. A file that failed on either side takes no part in matching. Throws
+    /// `CancellationError` when the task is cancelled by the time matching ends.
     func triage(_ comparison: RevisionComparison, files: [ParsedFile]) throws -> TriagedRevision {
         var oldEntities: [SourceEntity] = []
         var newEntities: [SourceEntity] = []
@@ -48,14 +49,19 @@ struct AnalysisPipeline: Sendable {
         var newLanguages: [String: SourceLanguage] = [:]
         var targetAnalyses: [String: SourceFileAnalysis] = [:]
         for file in files {
+            let matches = !file.failedOnEitherSide
             if let analysis = file.old.analysis, let snapshot = file.comparison.old {
                 oldLanguages[snapshot.path] = analysis.tree.snapshot.language
-                oldEntities.append(contentsOf: analysis.entities)
+                if matches {
+                    oldEntities.append(contentsOf: analysis.entities)
+                }
             }
             if let analysis = file.new.analysis, let snapshot = file.comparison.new {
                 newLanguages[snapshot.path] = analysis.tree.snapshot.language
                 targetAnalyses[snapshot.path] = analysis
-                newEntities.append(contentsOf: analysis.entities)
+                if matches {
+                    newEntities.append(contentsOf: analysis.entities)
+                }
             }
         }
         let changes = entityMatcher.triage(old: oldEntities, new: newEntities).changes
@@ -328,6 +334,13 @@ struct ParsedFile: Sendable {
     let new: ParsedSource
     /// The number of later comparisons of the same pair of paths that were not analyzed.
     var ignoredRepeats = 0
+
+    /// Whether a side the comparison has could not be analyzed. That side's entities are unknown, and matching the
+    /// other side's alone would list each of them as added or removed, so neither side's entities are matched: the
+    /// file reports its error and no change.
+    var failedOnEitherSide: Bool {
+        comparison.old != nil && old.analysis == nil || comparison.new != nil && new.analysis == nil
+    }
 
     /// A warning that the comparison listed this file's pair of paths more than once, if it did.
     var repeatDiagnostic: AnalysisDiagnostic? {
