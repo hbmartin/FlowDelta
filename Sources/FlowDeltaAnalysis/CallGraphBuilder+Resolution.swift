@@ -167,9 +167,8 @@ struct CallResolver {
         case .swift:
             return resolveSwiftBare(site, for: caller)
         case .go:
-            let directory = Self.directory(of: caller.entity.path)
             let free = caller.candidates(named: site.name)
-                .filter { $0.isFree && Self.directory(of: $0.path) == directory }
+                .filter { $0.isFree && index.canSeeGoDeclaration(in: $0.path, from: caller.scope) }
             return pick(free, for: site, as: .direct)
         case .python:
             return resolvePythonBare(site, for: caller)

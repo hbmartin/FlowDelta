@@ -28,6 +28,12 @@ package enum MemberReceiver: Hashable, Sendable {
     case opaque
 }
 
+/// A directory can contain both a Go package and a separate external test package.
+struct GoPackage: Hashable, Sendable {
+    let directory: String
+    let name: String?
+}
+
 /// The type names that the analyzed files declare on either side, by family, the Swift type aliases they declare,
 /// such as `typealias Review = GraphAccessibilityReview`, and the result types their callables declare. A name that
 /// aliases two types is no alias.
@@ -38,18 +44,31 @@ package struct MemberTypeNames: Equatable, Sendable {
     package private(set) var aliases: [String: String] = [:]
     /// The result types each callable name declares, by family.
     private var results: [MemberFamily: [String: Set<String>]] = [:]
-    private var goResults: [String: [String: Set<String>]] = [:]
-    private var goEmbeddings: [String: [String: Set<String>]] = [:]
-    private var goBindings: [String: [String: Set<String>]] = [:]
+    private var goNamesByPath: [String: String] = [:]
+    private var goNamesByDirectory: [String: Set<String>] = [:]
+    private var goResults: [GoPackage: [String: Set<String>]] = [:]
+    private var goTestResults: [GoPackage: [String: Set<String>]] = [:]
+    private var goEmbeddings: [GoPackage: [String: Set<String>]] = [:]
+    private var goBindings: [GoPackage: [String: Set<String>]] = [:]
 
     init(snapshots: some Sequence<SourceSnapshot>) {
         var ambiguous: Set<String> = []
-        for snapshot in snapshots where snapshot.language == .swift {
-            for alias in MemberImports.aliases(in: snapshot.text) {
-                if aliases[alias.name, default: alias.target] != alias.target {
-                    ambiguous.insert(alias.name)
+        for snapshot in snapshots {
+            switch snapshot.language {
+            case .swift:
+                for alias in MemberImports.aliases(in: snapshot.text) {
+                    if aliases[alias.name, default: alias.target] != alias.target {
+                        ambiguous.insert(alias.name)
+                    }
+                    aliases[alias.name] = alias.target
                 }
-                aliases[alias.name] = alias.target
+            case .go:
+                if let name = MemberImports.goPackageName(in: snapshot.text) {
+                    goNamesByPath[snapshot.path] = name
+                    goNamesByDirectory[Self.goDirectory(snapshot.path), default: []].insert(name)
+                }
+            default:
+                break
             }
         }
         for name in ambiguous {
@@ -65,38 +84,58 @@ package struct MemberTypeNames: Equatable, Sendable {
         results[family, default: [:]][callable, default: []].insert(type)
     }
 
-    mutating func insertGoResult(_ type: String, of entity: SourceEntity) {
-        guard entity.kind == .function else { return }
-        goResults[Self.goDirectory(entity.path), default: [:]][entity.name, default: []].insert(type)
+    func goPackage(of path: String) -> GoPackage? {
+        let directory = Self.goDirectory(path)
+        if let name = goNamesByPath[path] {
+            return GoPackage(directory: directory, name: name)
+        }
+        let names = goNamesByDirectory[directory] ?? []
+        guard names.count <= 1 else { return nil }
+        return GoPackage(directory: directory, name: names.first)
+    }
+
+    mutating func insertGoResult(_ type: String, of entity: SourceEntity, isTest: Bool) {
+        guard entity.kind == .function, let unit = goPackage(of: entity.path) else { return }
+        if isTest {
+            goTestResults[unit, default: [:]][entity.name, default: []].insert(type)
+        } else {
+            goResults[unit, default: [:]][entity.name, default: []].insert(type)
+        }
     }
 
     func goResult(of name: String, in path: String) -> String? {
-        guard let types = goResults[Self.goDirectory(path)]?[name], types.count == 1 else { return nil }
-        return types.first
+        guard let unit = goPackage(of: path) else { return nil }
+        let production = goResults[unit]?[name] ?? []
+        let visible = SourcePathRole.isTest(path) ? production.union(goTestResults[unit]?[name] ?? []) : production
+        return visible.count == 1 ? visible.first : nil
     }
 
     mutating func insertGoEmbeddings(of entity: SourceEntity) {
-        guard let fields = entity.body.firstDescendant(kind: "field_declaration_list") else { return }
+        guard let unit = goPackage(of: entity.path),
+              let fields = entity.body.firstDescendant(kind: "field_declaration_list")
+        else { return }
         let types = fields.children.compactMap { field -> String? in
             guard field.kind == "field_declaration", field.firstChild(fieldName: "name") == nil,
-                  let type = field.firstChild(fieldName: "type"), type.kind == "type_identifier"
+                  let type = field.firstChild(fieldName: "type"),
+                  let name = MemberReceiverBindings.goNamedType(of: type), !name.contains(".")
             else { return nil }
-            return type.text
+            return name
         }
-        goEmbeddings[Self.goDirectory(entity.path), default: [:]][entity.name, default: []].formUnion(types)
+        goEmbeddings[unit, default: [:]][entity.name, default: []].formUnion(types)
     }
 
-    func goEmbeddedTypes(of name: String, in path: String) -> Set<String> {
-        goEmbeddings[Self.goDirectory(path)]?[name] ?? []
+    func goEmbeddedTypes(of name: String, in unit: GoPackage) -> Set<String> {
+        goEmbeddings[unit]?[name] ?? []
     }
 
     mutating func insert(goBinding entity: SourceEntity) {
-        guard let type = MemberReceiverBindings.goType(in: entity.body) else { return }
-        goBindings[Self.goDirectory(entity.path), default: [:]][entity.name, default: []].insert(type)
+        guard let unit = goPackage(of: entity.path), let type = MemberReceiverBindings.goType(in: entity.body)
+        else { return }
+        goBindings[unit, default: [:]][entity.name, default: []].insert(type)
     }
 
     func goType(of name: String, in path: String) -> String? {
-        guard let types = goBindings[Self.goDirectory(path)]?[name], types.count == 1 else { return nil }
+        guard let unit = goPackage(of: path), let types = goBindings[unit]?[name], types.count == 1 else { return nil }
         return types.first
     }
 
