@@ -80,9 +80,45 @@ enum MemberSyntax {
             }
             parts = segment.filter(\.isNamed)
         }
-        return parts.filter { child in
+        var tokens = parts.filter { child in
             !valueFields.contains(child.fieldName ?? "") && !(child.text == "=" && !child.isNamed)
         }.flatMap { MemberDeclarations.leaves(of: $0).map(\.text) }
+        if language == .swift, node.kind == "property_declaration" {
+            if let computed = node.children.first(where: { $0.kind == "computed_property" }) {
+                let setters = computed.children.filter { $0.kind == "computed_setter" }.compactMap { setter in
+                    setter.children.first { $0.kind == "setter_specifier" }?.text
+                }
+                tokens += setters
+            } else if !parts.contains(where: { $0.kind == "type_annotation" }),
+                      let value = node.firstChild(fieldName: "value"),
+                      let inferred = inferredType(of: value, language: language)
+            {
+                tokens.append(inferred)
+            }
+        }
+        if language == .typescript, node.kind == "public_field_definition", node.firstChild(fieldName: "type") == nil,
+           let value = node.firstChild(fieldName: "value"), let inferred = inferredType(of: value, language: language)
+        {
+            tokens.append(inferred)
+        }
+        return tokens
+    }
+
+    private static func inferredType(of value: SyntaxNode, language: SourceLanguage) -> String? {
+        switch value.kind {
+        case "integer_literal", "real_literal", "boolean_literal", "nil", "number", "string", "true", "false":
+            return value.kind == "true" || value.kind == "false" ? "boolean" : value.kind
+        case "line_string_literal", "multi_line_string_literal", "raw_string_literal", "template_string":
+            return "string"
+        case "call_expression", "new_expression":
+            let constructor = language == .swift ? value.children.first : value.firstChild(fieldName: "constructor")
+            guard let name = constructor?.text, name.first?.isUppercase == true,
+                  MemberReferences.isIdentifier(name)
+            else { return nil }
+            return name
+        default:
+            return nil
+        }
     }
 
     /// The UTF-16 offsets of the member names that plain assignments in the node write, such as `x` in `self.x = 1`.
@@ -98,6 +134,9 @@ enum MemberSyntax {
                 return
             }
             for target in assignmentTargets(of: node, language: language) {
+                if language == .typescript, target.firstChild(fieldName: "object")?.kind != "this" {
+                    continue
+                }
                 let tokens = MemberDeclarations.leaves(of: target)
                 guard tokens.count >= 2, let member = tokens.last, member.isNamed,
                       tokens[tokens.count - 2].text == "." || tokens[tokens.count - 2].text == "?."

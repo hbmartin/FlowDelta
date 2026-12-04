@@ -7,6 +7,15 @@ import Foundation
     import Musl
 #endif
 
+/// The system could not allocate a worker with enough stack for analysis.
+public struct DeepStackUnavailableError: Error, Equatable, Sendable, CustomStringConvertible {
+    public var description: String {
+        "Could not start a FlowDelta analysis worker. Free system resources and retry."
+    }
+
+    public init() {}
+}
+
 /// Threads whose stacks hold FlowDelta's recursive passes over a syntax tree nested as deep as
 /// `AnalysisLimits.maximumSyntaxDepth`.
 ///
@@ -24,7 +33,7 @@ package enum DeepStack {
 
     /// Starts a detached thread with a `stackSize`-byte stack that runs `body`, and returns false when the system
     /// refuses to start it.
-    typealias ThreadStarter = @Sendable (_ stackSize: Int, _ body: @escaping @Sendable () -> Void) -> Bool
+    package typealias ThreadStarter = @Sendable (_ stackSize: Int, _ body: @escaping @Sendable () -> Void) -> Bool
 
     /// Whether the calling thread is a deep-stack thread.
     package static var isCurrentThreadDeep: Bool {
@@ -32,50 +41,44 @@ package enum DeepStack {
     }
 
     /// Runs `body` on a deep-stack thread of its own, blocks until it finishes, and returns its result or throws
-    /// its error. A deep-stack thread runs `body` itself, and so does any thread when the system refuses to start
-    /// another, so a call never waits on a thread that cannot run it.
+    /// its error. A deep-stack thread runs `body` itself. If the system refuses a worker, throws before scheduling
+    /// the body.
     ///
     /// Except on a deep-stack thread, `body` runs as a task of its own, so `Task.checkCancellation()` works inside
     /// it: the task starts cancelled when the calling task is, and is cancelled within about 20 ms when the calling
     /// task is cancelled later.
-    package static func run<Value: Sendable, Failure: Error>(
-        _ body: @escaping @Sendable () throws(Failure) -> Value
-    ) throws(Failure) -> Value {
-        try run(body, startThread: startThread)
-    }
-
-    /// `run`, starting its thread with `startThread`.
-    static func run<Value: Sendable, Failure: Error>(
-        _ body: @escaping @Sendable () throws(Failure) -> Value,
-        startThread: ThreadStarter
-    ) throws(Failure) -> Value {
+    package static func run<Value: Sendable>(
+        _ body: @escaping @Sendable () throws -> Value,
+        startThread: ThreadStarter = startThread
+    ) throws -> Value {
         if isCurrentThreadDeep {
             return try body()
         }
         let runner = DeepStackRunner()
-        let result = ResultBox<Value, Failure>()
+        guard startThread(stackSize, { runner.runUntilFinished() }) else {
+            try Task.checkCancellation()
+            throw DeepStackUnavailableError()
+        }
+        let result = ResultBox<Value>()
+        let initiallyCancelled = Task.isCancelled
         let task = Task(executorPreference: runner) {
-            result.value = Result { () throws(Failure) -> Value in try body() }
+            if initiallyCancelled {
+                withUnsafeCurrentTask { $0?.cancel() }
+            }
+            result.value = Result(catching: body)
             runner.finish()
         }
         let calledFromTask = withUnsafeCurrentTask { $0 != nil }
-        if calledFromTask, Task.isCancelled {
-            task.cancel()
-        }
-        if startThread(stackSize, { runner.runUntilFinished() }) {
-            while !runner.waitForExit(until: calledFromTask ? Date(timeIntervalSinceNow: 0.02) : nil) {
-                if Task.isCancelled {
-                    task.cancel()
-                }
+        while !runner.waitForExit(until: calledFromTask ? Date(timeIntervalSinceNow: 0.02) : nil) {
+            if Task.isCancelled {
+                task.cancel()
             }
-        } else {
-            runner.runUntilFinished()
         }
         return try result.value.get()
     }
 
     /// Starts a detached thread with POSIX threads, which report a thread that cannot start.
-    static let startThread: ThreadStarter = { stackSize, body in
+    package static let startThread: ThreadStarter = { stackSize, body in
         var attributes = pthread_attr_t()
         guard pthread_attr_init(&attributes) == 0 else { return false }
         defer { pthread_attr_destroy(&attributes) }
@@ -145,8 +148,8 @@ private final class ThreadBody: Sendable {
 }
 
 /// The outcome of a `DeepStack.run` body, which the runner's thread writes before the caller reads it.
-private final class ResultBox<Value, Failure: Error>: @unchecked Sendable {
-    var value: Result<Value, Failure>!
+private final class ResultBox<Value>: @unchecked Sendable {
+    var value: Result<Value, any Error>!
 }
 
 /// Runs the jobs of one `DeepStack.run` call on the thread that calls `runUntilFinished`, until the call's task

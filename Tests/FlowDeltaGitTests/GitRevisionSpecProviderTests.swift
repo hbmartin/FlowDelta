@@ -4,6 +4,101 @@ import Foundation
 import XCTest
 
 final class GitRevisionSpecProviderTests: XCTestCase {
+    func testUnchangedScriptBarrelsAreFollowedInTheIndexAndWorkingTree() async throws {
+        let repository = try TemporaryGitRepository()
+        let caller = "app.ts"
+        let header = "import { Frame } from './api';\n"
+        try repository.write(header + "export const value = 1;\n", to: caller)
+        try repository.write("export * from './types';\n", to: "api/index.ts")
+        try repository.write("export * from './index';\nexport { Frame } from '../frame';\n", to: "api/types.ts")
+        try repository.write("export interface Frame { width: number }\n", to: "frame.ts")
+        try repository.commit("base")
+        try repository.write(header + "export const value = 2;\n", to: caller)
+        try repository.git(["add", caller])
+        try repository.write(header + "export const value = 3;\n", to: caller)
+
+        let provider = GitCLIRevisionProvider()
+        let staged = try await provider.comparison(
+            repositoryURL: repository.url,
+            spec: RevisionSpec(base: .commit("HEAD"), target: .index)
+        )
+        let unstaged = try await provider.comparison(
+            repositoryURL: repository.url,
+            spec: RevisionSpec(base: .index, target: .workingTree)
+        )
+
+        XCTAssertEqual(staged.files.map(\.path), [caller])
+        XCTAssertEqual(unstaged.files.map(\.path), [caller])
+        let snapshots = [staged.files.first?.new, unstaged.files.first?.old, unstaged.files.first?.new]
+        for snapshot in snapshots {
+            let reexports = try XCTUnwrap(snapshot?.scriptModuleReexports)
+            XCTAssertEqual(Set(reexports.keys), ["api/index.ts", "api/types.ts"])
+            XCTAssertEqual(reexports["api/index.ts"]?.map(\.module), ["./types"])
+            XCTAssertEqual(reexports["api/types.ts"]?.map(\.module), ["./index", "../frame"])
+            XCTAssertEqual(reexports["api/types.ts"]?.last?.names, ["Frame": "Frame"])
+        }
+    }
+
+    func testSupplementalScriptLookupFailureKeepsTheChangedSourceComparison() async throws {
+        let repository = try TemporaryGitRepository()
+        let path = "app.ts"
+        let header = "import { Value } from './barrel';\n"
+        let original = header + "export const value: Value = { count: 1 };\n"
+        let updated = header + "export const value: Value = { count: 2 };\n"
+        try repository.write(original, to: path)
+        try repository.write("export { Value } from './model';\n", to: "barrel.ts")
+        try repository.write("export interface Value { count: number }\n", to: "model.ts")
+        try repository.commit("base")
+        try repository.write(updated, to: path)
+        try repository.git(["add", path])
+        let executable = try repository.executable(named: "git-helper", script: """
+        #!/bin/sh
+        if [ "$3" = "cat-file" ] && [ "$4" = "--batch-check" ]; then
+            exit 9
+        fi
+        exec /usr/bin/git "$@"
+        """)
+        let result = try await GitCLIRevisionProvider(executableURL: executable).comparison(
+            repositoryURL: repository.url,
+            spec: RevisionSpec(base: .commit("HEAD"), target: .index)
+        )
+
+        XCTAssertEqual(result.files.map(\.path), [path])
+        XCTAssertEqual(result.files.first?.old?.text, original)
+        XCTAssertEqual(result.files.first?.new?.text, updated)
+        XCTAssertNil(result.files.first?.old?.scriptModuleReexports)
+        XCTAssertNil(result.files.first?.new?.scriptModuleReexports)
+    }
+
+    func testGoPackageIdentityComesFromTheNearestManifestOnEachSide() async throws {
+        let repository = try TemporaryGitRepository()
+        let path = "nested/pkg/file.go"
+        try repository.write("module example.org/root\n", to: "go.mod")
+        try repository.write("module example.org/base\n", to: "nested/go.mod")
+        try repository.write("package pkg\nconst value = 1\n", to: path)
+        try repository.commit("base")
+        try repository.write("module example.org/head\n", to: "nested/go.mod")
+        try repository.write("package pkg\nconst value = 2\n", to: path)
+        try repository.commit("target")
+        try repository.write("module example.org/index\n", to: "nested/go.mod")
+        try repository.write("package pkg\nconst value = 3\n", to: path)
+        try repository.git(["add", "nested"])
+        try repository.remove("nested/go.mod")
+        try repository.write("package pkg\nconst value = 4\n", to: path)
+
+        let provider = GitCLIRevisionProvider()
+        let committed = try await provider.comparison(repositoryURL: repository.url, base: "HEAD^", target: "HEAD")
+        let live = try await provider.comparison(
+            repositoryURL: repository.url, spec: RevisionSpec(base: .index, target: .workingTree)
+        )
+
+        XCTAssertEqual(committed.files.first?.old?.goPackageImportPath, "example.org/base/pkg")
+        XCTAssertEqual(committed.files.first?.new?.goPackageImportPath, "example.org/head/pkg")
+        XCTAssertEqual(live.files.map(\.path), [path])
+        XCTAssertEqual(live.files.first?.old?.goPackageImportPath, "example.org/index/pkg")
+        XCTAssertEqual(live.files.first?.new?.goPackageImportPath, "example.org/root/nested/pkg")
+    }
+
     func testStagedTypeChangeUsesOnlyTheRegularSourceSide() async throws {
         let repository = try TemporaryGitRepository()
         try repository.write("func value() {}\n", to: "Value.swift")

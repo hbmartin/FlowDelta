@@ -133,6 +133,16 @@ public struct SyntaxNode: Codable, Hashable, Sendable, Identifiable {
         return found
     }
 
+    /// Whether this node or any of its descendants matches the predicate.
+    package func containsDescendant(where matches: (SyntaxNode) -> Bool) -> Bool {
+        var found = false
+        walkInPreorder { node, _ in
+            found = matches(node)
+            return !found
+        }
+        return found
+    }
+
     /// Calls `visit` with each node of the subtree in preorder and its depth, this node's being 1, until `visit`
     /// returns false. The walk keeps its place in each level's children rather than recursing or copying nodes.
     private func walkInPreorder(_ visit: (SyntaxNode, Int) -> Bool) {

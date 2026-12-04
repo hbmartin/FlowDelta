@@ -169,6 +169,20 @@ final class RewriteSoundnessTests: XCTestCase {
                 "a qualified precondition"
             )
         ])
+        let getter = """
+        struct Box { var value: Int { print("read"); return 1 } }
+        func run(_ box: Box) {
+            BODY
+        }
+        """
+        try assertNoRewrite(["`Swift`.`assert`", "Swift /* module */ .assert", "(Swift.assert)"].map { callee in
+            RewritePair(
+                .swift,
+                getter.replacingOccurrences(of: "BODY", with: "let t = box.value; \(callee)(t > 0)"),
+                getter.replacingOccurrences(of: "BODY", with: "\(callee)(box.value > 0)"),
+                "\(callee) skips a getter in optimized builds"
+            )
+        })
         let script = RewriteSample.javascript
         try assertNoRewrite([RewritePair(
             script,
@@ -207,11 +221,24 @@ final class RewriteSoundnessTests: XCTestCase {
             "typeof"
         )
         try assertNoRewrite([moved, moved.reversed()])
+        let parenthesized = RewritePair(
+            script,
+            script.body("const t = missing;\n  return typeof (t);"),
+            script.body("return typeof (missing);"),
+            "a parenthesized bare name"
+        )
+        try assertNoRewrite([parenthesized, parenthesized.reversed()])
         try assertRewrite(RewritePair(
             script,
             script.body("const t = \"s\";\n  return typeof t;"),
             script.body("return typeof \"s\";"),
             "a literal reads no name"
+        ))
+        try assertRewrite(RewritePair(
+            script,
+            script.body("const t = a;\n  return typeof (t === 1);"),
+            script.body("return typeof (a === 1);"),
+            "a name inside a comparison still resolves normally"
         ))
     }
 
@@ -224,6 +251,13 @@ final class RewriteSoundnessTests: XCTestCase {
             script.body("return { [c]: 1, v: a };"),
             "a computed key"
         )])
+        let computed = RewritePair(
+            .javascript,
+            "function run(c) { const t = {[c]: 1}; return [n, t]; }",
+            "function run(c) { return [n, {[c]: 1}]; }",
+            "computed key conversion can change n before the read"
+        )
+        try assertNoRewrite([computed, computed.reversed()])
         try assertRewrite(RewritePair(
             script,
             script.body("const t = a;\n  return { k: 1, v: t };"),
@@ -284,8 +318,15 @@ final class RewriteSoundnessTests: XCTestCase {
         let python = RewriteSample.python
         try assertNoRewrite([
             RewritePair(python, python.condition("a < b"), python.condition("b > a"), "Python"),
-            RewritePair(python, python.condition("None < None"), python.condition("None > None"), "the error names <")
+            RewritePair(python, python.condition("None < None"), python.condition("None > None"), "the error names <"),
+            RewritePair(python, python.condition("1j < 2J"), python.condition("2J > 1j"), "complex ordering throws")
         ])
+        try assertRewrite(RewritePair(
+            python,
+            python.condition("1j == 2J"),
+            python.condition("2J == 1j"),
+            "complex equality"
+        ))
     }
 
     // MARK: Support

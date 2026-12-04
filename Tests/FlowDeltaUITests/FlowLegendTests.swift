@@ -20,24 +20,18 @@ final class FlowLegendTests: XCTestCase {
         let swatch = LegendSwatch(state: .added)
         window.contentView?.addSubview(swatch)
         window.orderFront(nil)
-        redisplay(window)
-        XCTAssertEqual(swatch.lastDrawnAppearance, .aqua)
         let light = FlowPalette.light.fill(for: .added, kind: .basicBlock)
         let dark = FlowPalette.dark.fill(for: .added, kind: .basicBlock)
         try assertDrawn(renderedFill(of: swatch), nearer: light, than: dark, "aqua")
+        XCTAssertEqual(swatch.lastDrawnAppearance, .aqua)
 
+        swatch.needsDisplay = false
         window.appearance = NSAppearance(named: .darkAqua)
-        redisplay(window)
+        XCTAssertEqual(swatch.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]), .darkAqua)
+        XCTAssertTrue(swatch.needsDisplay, "Inheriting the new appearance invalidates the swatch")
 
-        XCTAssertEqual(swatch.lastDrawnAppearance, .darkAqua, "The window's next display redraws the swatch")
         try assertDrawn(renderedFill(of: swatch), nearer: dark, than: light, "dark")
-    }
-
-    /// Lets a window on screen draw what needs drawing, as the next pass of the run loop would.
-    private func redisplay(_ window: NSWindow) {
-        window.displayIfNeeded()
-        CATransaction.flush()
-        RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertEqual(swatch.lastDrawnAppearance, .darkAqua)
     }
 
     /// The function title truncates first, keeping its whole text in its tooltip and accessibility value: at the

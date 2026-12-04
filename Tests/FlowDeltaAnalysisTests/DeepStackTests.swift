@@ -13,9 +13,9 @@ final class DeepStackTests: XCTestCase {
         let caller = ObjectIdentifier(Thread.current)
         XCTAssertFalse(DeepStack.isCurrentThreadDeep)
 
-        let threads = DeepStack.run { () -> [ObjectIdentifier] in
+        let threads = try DeepStack.run { () throws -> [ObjectIdentifier] in
             XCTAssertTrue(DeepStack.isCurrentThreadDeep)
-            return [ObjectIdentifier(Thread.current), DeepStack.run { ObjectIdentifier(Thread.current) }]
+            return try [ObjectIdentifier(Thread.current), DeepStack.run { ObjectIdentifier(Thread.current) }]
         }
 
         XCTAssertNotEqual(threads[0], caller)
@@ -25,22 +25,37 @@ final class DeepStackTests: XCTestCase {
         }
     }
 
-    func testRunUsesTheCallingThreadWhenNoThreadStarts() {
-        let caller = ObjectIdentifier(Thread.current)
+    func testRunRefusesToExecuteWhenNoThreadStarts() {
         let refuse: DeepStack.ThreadStarter = { _, _ in false }
+        let executed = Flag()
 
-        let thread = DeepStack.run({ ObjectIdentifier(Thread.current) }, startThread: refuse)
-
-        XCTAssertEqual(thread, caller)
+        XCTAssertThrowsError(try DeepStack.run({ executed.set() }, startThread: refuse)) {
+            XCTAssertTrue($0 is DeepStackUnavailableError)
+        }
+        XCTAssertFalse(executed.isSet)
     }
 
-    func testRunStartsCancelledWhenTheCallingTaskIsCancelled() async {
+    func testCancellationTakesPrecedenceWhenTheWorkerCannotStart() async throws {
+        let executed = Flag()
+        let refuse: DeepStack.ThreadStarter = { _, _ in false }
         let task = Task {
             withUnsafeCurrentTask { $0?.cancel() }
-            return DeepStack.run { Task.isCancelled }
+            try DeepStack.run({ executed.set() }, startThread: refuse)
+        }
+        do {
+            try await task.value
+            XCTFail("Expected the cancelled run to throw")
+        } catch is CancellationError {}
+        XCTAssertFalse(executed.isSet)
+    }
+
+    func testRunStartsCancelledWhenTheCallingTaskIsCancelled() async throws {
+        let task = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try DeepStack.run { Task.isCancelled }
         }
 
-        let cancelled = await task.value
+        let cancelled = try await task.value
         XCTAssertTrue(cancelled)
     }
 
@@ -68,36 +83,32 @@ final class DeepStackTests: XCTestCase {
         } catch is CancellationError {}
     }
 
-    func testTheSharedExecutorRunsJobsOnDeepThreads() async {
-        let deep = await withTaskExecutorPreference(DeepStackExecutor.shared) {
+    func testTheSharedExecutorRunsJobsOnDeepThreads() async throws {
+        let deep = try await withTaskExecutorPreference(DeepStackExecutor.readyShared()) {
             DeepStack.isCurrentThreadDeep
         }
 
         XCTAssertTrue(deep)
     }
 
-    func testAnExecutorThatCannotStartAThreadRunsItsJobsOnTheGlobalExecutor() async {
-        let executor = DeepStackExecutor(threadLimit: 4) { _, _ in false }
-
-        let results = await withTaskExecutorPreference(executor) {
-            await withTaskGroup(of: Int.self) { group in
-                for value in 1 ... 8 {
-                    group.addTask { DeepStack.isCurrentThreadDeep ? -value : value }
-                }
-                return await group.reduce(0, +)
-            }
+    func testAnExecutorThatCannotStartItsFirstThreadCanRetry() async throws {
+        let starts = Counter()
+        let executor = DeepStackExecutor(threadLimit: 1) { stackSize, body in
+            starts.increment() > 1 && DeepStack.startThread(stackSize, body)
         }
-
-        XCTAssertEqual(results, 36)
+        XCTAssertThrowsError(try executor.ready()) { XCTAssertTrue($0 is DeepStackUnavailableError) }
+        let deep = try await withTaskExecutorPreference(executor.ready()) { DeepStack.isCurrentThreadDeep }
+        XCTAssertTrue(deep)
+        XCTAssertEqual(starts.value, 2)
     }
 
-    func testAnExecutorThatStartsOnlyOneThreadRunsEveryJobOnIt() async {
+    func testAnExecutorThatStartsOnlyOneThreadRunsEveryJobOnIt() async throws {
         let starts = Counter()
         let executor = DeepStackExecutor(threadLimit: 4) { stackSize, body in
             starts.increment() == 1 && DeepStack.startThread(stackSize, body)
         }
 
-        let deep = await withTaskExecutorPreference(executor) {
+        let deep = try await withTaskExecutorPreference(executor.ready()) {
             await withTaskGroup(of: Bool.self) { group in
                 for _ in 1 ... 8 {
                     group.addTask {

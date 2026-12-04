@@ -503,14 +503,14 @@ final class ExplanationRendererLabelTests: XCTestCase {
         )
 
         XCTAssertEqual(ExplanationRenderer().text(explanation), """
-        Explanation of `let doubled = value * 3` for base..head (show-all)
+        Explanation of `let doubled = value * 2` for base..head (show-all)
         ├─ Location: Sources/Old.swift:4 in the base, as no target function covers the line
         ├─ Function: price(_ value: Int) at Sources/Old.swift:3 in the base
         │  ├─ Change: moved from Sources/Old.swift
         │  ├─ Nodes: 1 modified, 1 retained
         │  └─ Triggers: none
-        └─ Node: `let doubled = value * 3` (modified, base line 4)
-           ├─ Was: `let doubled = value * 2`
+        └─ Node: `let doubled = value * 2` (modified, base line 4)
+           ├─ Now: `let doubled = value * 3`
            ├─ Noise: none
            ├─ Causes: none
            ├─ Affects: no nodes
@@ -524,6 +524,10 @@ final class ExplanationRendererLabelTests: XCTestCase {
         - **Location:** `Sources/Old.swift:4` in the base, as no target function covers the line
         - **Function:** `price(_ value: Int)` at `Sources/Old.swift:3` in the base
 
+        """), markdown)
+        XCTAssertTrue(markdown.contains("""
+        - **Node:** `let doubled = value * 2` (modified, base line 4)
+          - **Now:** `let doubled = value * 3`
         """), markdown)
 
         let asked = FlowExplanation(

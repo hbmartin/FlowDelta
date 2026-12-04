@@ -67,7 +67,8 @@ final class CallGraphVisibilityTests: XCTestCase {
                     var rewind: () -> Void = {}
                 }
             }
-            func restart(current: Snapshot) {
+            func restart() {
+                let current = input
                 current.rewind()
                 current.persist()
             }

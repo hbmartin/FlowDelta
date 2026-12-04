@@ -25,6 +25,13 @@ struct DataDependencies {
     let sources: [Int]
     let targets: [Int]
     let shapes: [Shape]
+    /// Whether another dependency follows the reverse direction between these adjacent nodes.
+    let reciprocal: [Bool]
+
+    private struct Pair: Hashable {
+        let source: Int
+        let target: Int
+    }
 
     init(_ graph: ControlFlowGraph, _ prepared: LayoutGraph, layered: LayeredGraph) {
         var positions: [StableID: Int] = [:]
@@ -49,6 +56,8 @@ struct DataDependencies {
             }
             return targetRank == sourceRank + 1 ? .gap : .lane
         }
+        let pairs = Set(found.map { Pair(source: $0.source, target: $0.target) })
+        reciprocal = found.map { pairs.contains(Pair(source: $0.target, target: $0.source)) }
     }
 
     var count: Int {
@@ -104,8 +113,12 @@ struct DataRoutes {
     /// The routes on shifted `centers`; `lane` gives each dependency's lane x, by its index among the dependencies.
     init(_ dependencies: DataDependencies, ports: DataPorts, centers: [CGFloat], lane: (Int) -> CGFloat?) {
         self.dependencies = dependencies
-        exitX = dependencies.sources.map { ports.x(of: $0, centers: centers) }
-        entryX = dependencies.targets.map { ports.x(of: $0, centers: centers) }
+        let exits = dependencies.sources.map { ports.x(of: $0, centers: centers) }
+        exitX = exits
+        entryX = dependencies.ids.indices.map { dependency in
+            let x = ports.x(of: dependencies.targets[dependency], centers: centers)
+            return dependencies.shapes[dependency] == .gap ? RouteChannels.snapped(x, to: exits[dependency]) : x
+        }
         laneX = dependencies.ids.indices.map { dependencies.shapes[$0] == .lane ? lane($0) : nil }
     }
 }

@@ -39,6 +39,8 @@ public struct FlowPathDelta: Codable, Hashable, Sendable, Identifiable {
     public let displayName: String
     /// The repository-relative path of the function's file.
     public let path: String
+    /// The entity's ID, which distinguishes overloads sharing a function delta ID. Nil in older reports.
+    public let entityID: StableID?
     /// The path changes listed, at most `FlowPathOptions.maximumPathChanges`.
     public let paths: [FlowPathChange]
     public let pathCounts: FlowPathCounts
@@ -59,9 +61,34 @@ public struct FlowPathDelta: Codable, Hashable, Sendable, Identifiable {
         truncated: Bool = false,
         diagnostics: [FlowPathDiagnostic] = []
     ) {
+        self.init(
+            id: id,
+            displayName: displayName,
+            path: path,
+            paths: paths,
+            pathCounts: pathCounts,
+            changeCounts: changeCounts,
+            truncated: truncated,
+            diagnostics: diagnostics,
+            entityID: nil
+        )
+    }
+
+    private init(
+        id: StableID,
+        displayName: String,
+        path: String,
+        paths: [FlowPathChange],
+        pathCounts: FlowPathCounts,
+        changeCounts: FlowPathChangeCounts?,
+        truncated: Bool = false,
+        diagnostics: [FlowPathDiagnostic] = [],
+        entityID: StableID?
+    ) {
         self.id = id
         self.displayName = displayName
         self.path = path
+        self.entityID = entityID
         self.paths = paths
         self.pathCounts = pathCounts
         self.changeCounts = changeCounts ?? FlowPathChangeCounts(paths.map(\.kind))
@@ -108,7 +135,8 @@ public struct FlowPathDelta: Codable, Hashable, Sendable, Identifiable {
             pathCounts: FlowPathCounts(old: oldGraph?.pathCount(), new: newGraph?.pathCount()),
             changeCounts: FlowPathChangeCounts(changes.map(\.kind)),
             truncated: exhausted || changes.count > limit,
-            diagnostics: diagnostics
+            diagnostics: diagnostics,
+            entityID: function.entityChange.entityID
         )
     }
 

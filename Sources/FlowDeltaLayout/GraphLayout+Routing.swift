@@ -123,9 +123,11 @@ struct EdgeRouter {
             let from = frames[source]
             let to = frames[target]
             let rightward = to.midX > from.midX
+            let separation = data.dependencies.reciprocal[dependency] ? min(4, min(from.height, to.height) / 4) : 0
+            let y = from.midY + (rightward ? -separation : separation)
             return [
-                CGPoint(x: rightward ? from.maxX : from.minX, y: from.midY),
-                CGPoint(x: rightward ? to.minX : to.maxX, y: from.midY)
+                CGPoint(x: rightward ? from.maxX : from.minX, y: y),
+                CGPoint(x: rightward ? to.minX : to.maxX, y: y)
             ]
         }
         let exit = data.exitX[dependency]

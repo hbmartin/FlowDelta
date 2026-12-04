@@ -69,7 +69,9 @@ package enum FlowExplanationOutline {
 
     /// The node's label as a code span, or the function's name.
     package static func subject(of explanation: FlowExplanation) -> [Part] {
-        explanation.node.map { [.code($0.label)] } ?? [.name(explanation.function.name)]
+        explanation.node.map {
+            [.code(explanation.side == .base ? $0.oldLabel ?? $0.label : $0.label)]
+        } ?? [.name(explanation.function.name)]
     }
 
     /// The tree's lines in text, each child drawn under its parent with box-drawing connectors.

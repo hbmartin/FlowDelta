@@ -117,6 +117,18 @@ final class PathDeltaTests: XCTestCase {
             retargeted.steps.map { "\($0.label)@\($0.presence.rawValue)" },
             ["entry@both", "guard isValid@both", "return 0@old", "exit@old", "throw Failure()@new", "error@new"]
         )
+
+        let paired = FlowPathDelta(function: Fixture.function(
+            old: graph("last", "exit", "return 0"),
+            new: graph("last", "error", "throw Failure()"),
+            modified: ["last"]
+        ))
+        let change = try XCTUnwrap(paired.paths.first)
+        XCTAssertEqual(change.terminal.lastStatementID, change.oldTerminal?.lastStatementID)
+        XCTAssertEqual(
+            FlowPathRouteText.route(of: change),
+            "`guard isValid` else → `throw Failure()` → error exit (was `return 0`)"
+        )
     }
 
     func testMergedStepsKeepTheNewOrderAndPlaceOneSidedSteps() {
@@ -399,5 +411,76 @@ final class PathDeltaTests: XCTestCase {
         let filtered = FlowNoiseFilter.apply(.hideFormatting, to: function).function
 
         XCTAssertEqual(FlowPathDelta(function: filtered).paths, [])
+    }
+
+    func testAHiddenCaseLabelDoesNotChangeItsPaths() {
+        func graph(_ label: String, target: String = "a") -> Fixture.Graph {
+            Fixture.Graph(
+                names: ["entry", "s", "a", "b", "exit", "error"],
+                edges: [
+                    Fixture.edge("entry", "s", .fallthrough),
+                    Fixture.edge("s", target, .switchCase, label),
+                    Fixture.edge("s", "b", .switchCase, "default"),
+                    Fixture.edge("a", "exit", .fallthrough),
+                    Fixture.edge("b", "exit", .fallthrough)
+                ],
+                labels: [target: label]
+            )
+        }
+        let original = graph("case 1, 2")
+        let commented = graph("case 1, /* pair */ 2")
+        let function = Fixture.function(old: original, new: commented, modified: ["a"], noise: ["a": .formatting])
+        XCTAssertEqual(FlowPathDelta(function: function).paths.map(\.kind), [.modified])
+        XCTAssertTrue(FlowPathDelta(function: FlowNoiseFilter.apply(.hideFormatting, to: function).function)
+            .paths.isEmpty)
+
+        let redirected = Fixture.function(
+            old: original,
+            new: graph("case 1, /* pair */ 2", target: "b"),
+            modified: ["a"],
+            noise: ["a": .formatting]
+        )
+        XCTAssertFalse(FlowPathDelta(function: FlowNoiseFilter.apply(.hideFormatting, to: redirected).function)
+            .paths.isEmpty)
+    }
+
+    func testEachSideKeepsItsActualEdgesWhenStatementsSwap() throws {
+        func graph(_ first: String, _ second: String) -> Fixture.Graph {
+            Fixture.Graph(
+                names: ["entry", first, second, "exit", "error"],
+                edges: [
+                    Fixture.edge("entry", first, .fallthrough),
+                    Fixture.edge(first, second, .fallthrough),
+                    Fixture.edge(second, "exit", .fallthrough)
+                ]
+            )
+        }
+        let function = Fixture.function(old: graph("a", "b"), new: graph("b", "a"))
+        let change = try XCTUnwrap(FlowPathDelta(function: function).paths.first)
+        func edges(_ route: [StableID]?, _ edge: KeyPath<FlowEdgeDelta, FlowEdge?>) throws -> [String] {
+            try XCTUnwrap(route).map { id in
+                let side = try XCTUnwrap(function.edges.first { $0.id == id }?[keyPath: edge])
+                return "\(side.source.rawValue) → \(side.target.rawValue)"
+            }
+        }
+        XCTAssertEqual(try edges(change.oldEdgeIDs, \.old), ["old.entry → old.a", "old.a → old.b", "old.b → old.exit"])
+        XCTAssertEqual(try edges(change.newEdgeIDs, \.new), ["new.entry → new.b", "new.b → new.a", "new.a → new.exit"])
+    }
+
+    func testParallelBranchesWithTheSameEndpointsKeepSeparateEdgeIDs() throws {
+        let graph = Fixture.Graph(
+            names: ["entry", "c", "exit", "error"],
+            edges: [
+                Fixture.edge("entry", "c", .fallthrough),
+                Fixture.edge("c", "exit", .conditionTrue),
+                Fixture.edge("c", "exit", .conditionFalse)
+            ]
+        )
+        let delta = FlowPathDelta(function: Fixture.function(old: graph, new: graph, modified: ["c"]))
+        XCTAssertEqual(delta.paths.count, 2)
+        let edges = try delta.paths.map { try XCTUnwrap($0.newEdgeIDs) }
+        XCTAssertEqual(edges.map(\.count), [2, 2])
+        XCTAssertEqual(edges[0].first, edges[1].first)
+        XCTAssertNotEqual(edges[0].last, edges[1].last)
     }
 }

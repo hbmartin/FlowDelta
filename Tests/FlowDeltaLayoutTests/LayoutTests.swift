@@ -67,13 +67,14 @@ final class LayoutTests: XCTestCase {
     func testThirtyNodeLayoutMeetsSingleFrameBudgetAtP95() {
         let graph = makeGraph(nodeCount: 30, backEdgeTo: 4)
         let layout = DominatorAnchoredLayout()
-        let clock = ContinuousClock()
+        _ = layout.layout(graph: graph)
         var milliseconds: [Double] = []
 
+        // The calling thread does the whole layout. Use its CPU time to avoid charging CI scheduling delays.
         for _ in 0 ..< 120 {
-            let start = clock.now
+            let start = Self.threadMilliseconds()
             _ = layout.layout(graph: graph)
-            milliseconds.append(Self.milliseconds(clock.now - start))
+            milliseconds.append(Self.threadMilliseconds() - start)
         }
         milliseconds.sort()
         let p95 = milliseconds[Int(Double(milliseconds.count - 1) * 0.95)]
@@ -134,8 +135,9 @@ final class LayoutTests: XCTestCase {
         )
     }
 
-    private static func milliseconds(_ duration: Duration) -> Double {
-        let components = duration.components
-        return Double(components.seconds) * 1000 + Double(components.attoseconds) / 1_000_000_000_000_000
+    private static func threadMilliseconds() -> Double {
+        var time = timespec()
+        XCTAssertEqual(clock_gettime(CLOCK_THREAD_CPUTIME_ID, &time), 0)
+        return Double(time.tv_sec) * 1000 + Double(time.tv_nsec) / 1_000_000
     }
 }

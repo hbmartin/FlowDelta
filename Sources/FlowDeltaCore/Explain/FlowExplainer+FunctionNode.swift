@@ -9,9 +9,24 @@ public extension FlowExplainer {
     func explain(node nodeID: StableID, in function: FunctionFlowDelta, of file: FileFlowDelta) throws
         -> FlowExplanation
     {
+        try explain(node: nodeID, in: function, of: file, side: nil)
+    }
+
+    /// Explains a node as shown on the selected side. Nil uses the delta's label and location.
+    func explain(
+        node nodeID: StableID,
+        in function: FunctionFlowDelta,
+        of file: FileFlowDelta,
+        side: FlowExplainSide?
+    ) throws -> FlowExplanation {
         let query = FlowExplainQuery.node(id: nodeID)
-        let node = function.nodes.first { $0.id == nodeID }
-            ?? function.nodes.first { $0.old?.id == nodeID || $0.new?.id == nodeID }
+        let node = function.nodes.first { $0.id == nodeID } ?? function.nodes.first { node in
+            switch side {
+            case .base: node.old?.id == nodeID
+            case .target: node.new?.id == nodeID
+            case nil: node.old?.id == nodeID || node.new?.id == nodeID
+            }
+        }
         guard let node else { throw FlowExplainError.notFound(query) }
         let context = FlowExplainContext(report: report, options: options, file: file, function: function)
         return FlowExplanation(
@@ -20,7 +35,8 @@ public extension FlowExplainer {
             query: query,
             noise: options.noise,
             function: context.functionExplanation(),
-            node: context.nodeExplanation(node.id)
+            node: context.nodeExplanation(node.id),
+            side: side
         )
     }
 }

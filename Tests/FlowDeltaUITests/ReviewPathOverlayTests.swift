@@ -25,8 +25,9 @@ final class ReviewPathOverlayTests: XCTestCase {
             XCTAssertLessThanOrEqual(item.title.count, ReviewPathText.lineLimit)
             XCTAssertTrue(item.isEnabled)
             XCTAssertEqual(item.toolTip?.contains(ReviewPathText.route(of: change)), true)
+            XCTAssertEqual(item.accessibilityLabel(), item.toolTip)
         }
-        let long = try XCTUnwrap(view.pathsPopUp.itemArray.first { $0.title.hasSuffix("…") }, "Long routes are cut")
+        let long = try XCTUnwrap(view.pathsPopUp.itemArray.first { $0.title.contains("…") }, "Long routes are cut")
         XCTAssertGreaterThan(long.toolTip?.count ?? 0, long.title.count)
         XCTAssertEqual(view.pathsPopUp.indexOfSelectedItem, 0)
         XCTAssertNil(view.state.highlightedPathID)
@@ -162,6 +163,38 @@ final class ReviewPathOverlayTests: XCTestCase {
             $0.source == last && $0.target == header && $0.kind == .loopBack && edges.contains($0.id.rawValue)
         })
         XCTAssertEqual(view.emphasizedGraphNodeStableIDs?.contains(header.rawValue), true)
+    }
+
+    func testLegacyPathReportsRebuildTheSameHighlightFromTheDisplayedGraphs() throws {
+        let (view, report) = try makeReview()
+        let fresh = FlowPathDeltaReport(report: report)
+        view.setPathReport(fresh)
+        let delta = try XCTUnwrap(view.currentPathDelta)
+        let loop = try XCTUnwrap(delta.paths.first { $0.terminal.kind == .loopBack })
+        view.setHighlightedPath(loop.id.rawValue)
+        let original = try XCTUnwrap(view.highlightedPathEdgeIDs())
+        XCTAssertFalse(original.isEmpty)
+
+        let legacy = FlowPathChange(
+            id: loop.id,
+            kind: loop.kind,
+            signature: loop.signature,
+            oldSignature: loop.oldSignature,
+            steps: loop.steps,
+            terminal: loop.terminal,
+            oldTerminal: loop.oldTerminal
+        )
+        view.setPathReport(FlowPathDeltaReport(base: report.base, target: report.target, functions: [
+            FlowPathDelta(
+                id: delta.id,
+                displayName: delta.displayName,
+                path: delta.path,
+                paths: [legacy],
+                pathCounts: delta.pathCounts
+            )
+        ]))
+        view.setHighlightedPath(loop.id.rawValue)
+        XCTAssertEqual(view.highlightedPathEdgeIDs(), original)
     }
 
     func testAPathAndASliceClearEachOther() throws {
@@ -309,6 +342,21 @@ final class ReviewPathOverlayTests: XCTestCase {
             try assertPathOnScreen(in: view)
         }
         XCTAssertNotEqual(shown.first, shown.last, "Each overload lists its own paths")
+
+        let legacy = FlowPathDeltaReport(report: report).functions.map { delta in
+            FlowPathDelta(
+                id: delta.id,
+                displayName: delta.displayName,
+                path: delta.path,
+                paths: delta.paths,
+                pathCounts: delta.pathCounts
+            )
+        }
+        view.setPathReport(FlowPathDeltaReport(base: report.base, target: report.target, functions: legacy))
+        for (row, expected) in zip(rows, shown) {
+            view.selectTriageRow(row)
+            XCTAssertEqual(view.pathsPopUp.itemArray.compactMap { $0.representedObject as? String }, expected)
+        }
     }
 
     func testOnlyDeltaDrawsThePath() throws {
@@ -489,5 +537,65 @@ final class ReviewPathOverlayTests: XCTestCase {
         (0 ..< view.triageRowCount).first { row in
             view.rows[row].entity?.function?.displayName.hasPrefix(name) == true
         }
+    }
+}
+
+extension ReviewPathOverlayTests {
+    func testTruncatedPathMenuReportsHowManyChangesWereListed() throws {
+        let (view, report) = try makeReview()
+        view.setPathReport(FlowPathDeltaReport(report: report, options: FlowPathOptions(maximumPathChanges: 1)))
+        let delta = try XCTUnwrap(view.currentPathDelta)
+        let countItem = try XCTUnwrap(view.pathsPopUp.itemArray.last)
+
+        XCTAssertTrue(delta.truncated)
+        XCTAssertEqual(delta.paths.count, 1)
+        XCTAssertGreaterThan(delta.changeCounts.total, 1)
+        XCTAssertEqual(countItem.title, "1 of \(delta.changeCounts.total) changed paths shown")
+        XCTAssertFalse(countItem.isEnabled)
+        XCTAssertNil(countItem.representedObject)
+        choosePath(at: 2, in: view)
+        XCTAssertEqual(view.state.highlightedPathID, delta.paths[0].id.rawValue)
+    }
+
+    func testAPathFromALegacyReportDoesNotGuessEdgesWithoutGraphs() throws {
+        let (view, report) = try makeReview()
+        let original = try XCTUnwrap(view.currentFunction)
+        let file = try XCTUnwrap(view.currentFile)
+        let path = try XCTUnwrap(FlowPathDelta(function: original).paths.first)
+        let summary = FunctionFlowDelta(
+            id: original.id,
+            entityChange: original.entityChange,
+            editScript: nil,
+            oldGraph: nil,
+            newGraph: nil,
+            nodes: original.nodes,
+            edges: original.edges
+        )
+        view.display(RevisionFlowDeltaReport(base: report.base, target: report.target, files: [
+            FileFlowDelta(comparison: file.comparison, entityChanges: [summary.entityChange], functionDeltas: [summary])
+        ]))
+        let legacy = FlowPathChange(
+            id: path.id,
+            kind: path.kind,
+            signature: path.signature,
+            oldSignature: path.oldSignature,
+            steps: path.steps,
+            terminal: path.terminal,
+            oldTerminal: path.oldTerminal
+        )
+        view.setPathReport(FlowPathDeltaReport(base: report.base, target: report.target, functions: [
+            FlowPathDelta(
+                id: summary.id,
+                displayName: summary.displayName,
+                path: summary.path,
+                paths: [legacy],
+                pathCounts: FlowPathCounts(old: nil, new: nil)
+            )
+        ]))
+        view.setHighlightedPath(path.id.rawValue)
+
+        XCTAssertEqual(view.state.highlightedPathID, path.id.rawValue)
+        XCTAssertFalse(try XCTUnwrap(view.highlightedPathNodeIDs()).isEmpty)
+        XCTAssertNil(view.highlightedPathEdgeIDs())
     }
 }

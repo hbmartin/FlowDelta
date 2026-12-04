@@ -45,33 +45,21 @@ struct CallResolver {
     private let index: MemberIndex
     private let base: SideCallables
     private let target: SideCallables
-    private let types: DeclaredTypeNames
 
     init(files: [FileFlowDelta]) {
         index = MemberIndex(files: files)
         var olds: [(entity: SourceEntity, node: StableID)] = []
         var news: [(entity: SourceEntity, node: StableID)] = []
-        var entities: [SourceEntity] = []
         for file in files {
             for change in file.entityChanges {
-                entities.append(contentsOf: [change.old, change.new].compactMap(\.self))
                 guard CallGraphBuilder.isCallable(change.old?.kind ?? change.new?.kind) else { continue }
                 let node = CallGraphNode.stableID(for: change)
                 change.old.map { olds.append(($0, node)) }
                 change.new.map { news.append(($0, node)) }
             }
         }
-        base = SideCallables(olds, imports: Self.imports(in: files.compactMap(\.comparison.old)))
-        target = SideCallables(news, imports: Self.imports(in: files.compactMap(\.comparison.new)))
-        types = DeclaredTypeNames(entities)
-    }
-
-    /// What the imports of the Python, Go, TypeScript and JavaScript snapshots say, by path.
-    private static func imports(in snapshots: [SourceSnapshot]) -> [String: CallImports] {
-        snapshots.reduce(into: [:]) { imports, snapshot in
-            guard !snapshot.path.isEmpty, MemberFamily(snapshot.language) != .swift else { return }
-            imports[snapshot.path] = CallImports(text: snapshot.text, language: snapshot.language)
-        }
+        base = SideCallables(olds, snapshots: files.compactMap(\.comparison.old))
+        target = SideCallables(news, snapshots: files.compactMap(\.comparison.new))
     }
 
     /// Where each call in a callable change's base and target bodies goes, in source order. It reads each body's
@@ -100,9 +88,10 @@ struct CallResolver {
     /// What one side of a callable's body says about its calls, or nil when its language is unknown.
     private func body(of entity: SourceEntity, side: MemberIndex.Side) -> CallerBody? {
         guard let language = SourceLanguage(path: entity.path) else { return nil }
-        let sites = CallGraphBuilder.callSites(in: entity.body, language: language)
+        let returnType = MemberReader.declaredResultType(of: entity, language: language)
+        let sites = CallGraphBuilder.callSites(in: entity.body, language: language, returnType: returnType)
         var bound: Set<String> = []
-        if sites.contains(where: { $0.shape == .bare }) {
+        if !sites.isEmpty {
             bound = Self.boundNames(of: entity, language: language)
             if language != .swift {
                 bound.formUnion(Self.localBindings(in: entity.body, language: language))
@@ -114,7 +103,8 @@ struct CallResolver {
             isTest: SourcePathRole.isTest(entity.path),
             bound: bound,
             reads: sites.contains(where: \.isMember) ? index.reads(of: entity, side: side) : nil,
-            imports: index.imports(ofPath: entity.path, side: side)
+            imports: index.imports(ofPath: entity.path, side: side),
+            goParameterTypes: language == .go ? MemberReader.goParameterTypes(of: entity) : [:]
         )
     }
 
@@ -124,7 +114,8 @@ struct CallResolver {
     private func readsAlike(_ old: SourceEntity, _ new: SourceEntity) -> Bool {
         old.path == new.path && old.resolvedContainerPath == new.resolvedContainerPath
             && old.declarationHeader == new.declarationHeader && old.parameterNames == new.parameterNames
-            && old.body.text == new.body.text
+            && old.body.text == new.body.text && old.body.range.start == new.body.range.start
+            && index.typeNames(on: .base) == index.typeNames(on: .target)
             && index.imports(ofPath: old.path, side: .base) == index.imports(ofPath: new.path, side: .target)
     }
 
@@ -134,7 +125,8 @@ struct CallResolver {
             let resolved: Resolved? = switch site.shape {
             case .bare: resolveBare(site, for: caller)
             case let .member(offset, operand): resolveMember(site, at: offset, operand: operand, for: caller)
-            case .implicitMember: nil
+            case .implicitMember:
+                site.expectedType.flatMap { resolveType($0, site: site, for: caller, staticOnly: true) }
             }
             return resolved.map { .node($0.node, $0.resolution) } ?? .external(site.name)
         }
@@ -175,7 +167,10 @@ struct CallResolver {
         let named = caller.candidates(named: site.name)
         let scope = caller.scope.typePath
         for length in stride(from: scope.count, to: 0, by: -1) {
-            let members = named.filter { $0.containerPath.elementsEqual(scope.prefix(length)) }
+            let owner = Array(scope.prefix(length))
+            let members = named.filter {
+                $0.containerPath == owner && index.canSee(type: owner, in: $0.path, from: caller.scope)
+            }
             if !members.isEmpty {
                 return pick(members, for: site, as: .receiver)
             }
@@ -199,6 +194,15 @@ struct CallResolver {
             return pick(free, for: site, as: .direct)
         }
         guard let modules = Self.scriptModules(for: origin.specifier, from: caller.entity.path) else { return nil }
+        if origin.name == "default" {
+            let defaults = caller.callables.defaultExports.filter {
+                modules.contains(String(Self.scriptStem(of: $0.key)))
+            }
+            let free = defaults.flatMap { path, name in
+                caller.candidates(named: name).filter { $0.path == path && $0.isFree }
+            }
+            return pick(free, for: site, as: .direct)
+        }
         let free = caller.candidates(named: origin.name).filter { callable in
             callable.isFree && modules.contains(String(Self.scriptStem(of: callable.path)))
         }
@@ -208,7 +212,10 @@ struct CallResolver {
     /// A Python bare call: a free function in the caller's file or, for a name that `from … import` brings in, the
     /// function it names in the module's file or package `__init__.py`.
     private func resolvePythonBare(_ site: CallSite, for caller: Caller) -> Resolved? {
-        guard let origin = caller.fileImports.origins[site.name] else {
+        guard let origin = caller.imports(binding: site.name, at: site.offset)?.origins[site.name] else {
+            if caller.imports(binding: site.name, at: site.offset) == nil {
+                return nil
+            }
             let free = caller.candidates(named: site.name).filter { $0.isFree && $0.path == caller.entity.path }
             return pick(free, for: site, as: .direct)
         }
@@ -226,9 +233,17 @@ struct CallResolver {
     private func resolveMember(_ site: CallSite, at offset: Int, operand: String?, for caller: Caller) -> Resolved? {
         guard let receiver = caller.body.reads?.receiverAt[offset] else { return nil }
         switch receiver {
+        case let .owner(path):
+            return resolveTypePath(path, written: nil, site: site, for: caller)
         case let .type(type):
             return resolveType(Self.typeName(type, operand: operand), site: site, for: caller)
         case let .variable(variable):
+            if let operand, !caller.bound.contains(variable),
+               let imported = caller.imports(binding: operand, at: site.offset),
+               imported.aliases[operand] != nil
+            {
+                return resolveModule(operand, site: site, for: caller)
+            }
             return resolveVariable(variable, site: site, for: caller)
         case .opaque:
             return resolveModule(operand, site: site, for: caller)
@@ -246,10 +261,18 @@ struct CallResolver {
     }
 
     /// The callable of the type that the name, as the caller writes it, means where the caller is.
-    private func resolveType(_ name: String, site: CallSite, for caller: Caller) -> Resolved? {
+    private func resolveType(
+        _ name: String, site: CallSite, for caller: Caller, staticOnly: Bool = false
+    ) -> Resolved? {
         guard let path = index.resolve(type: name, in: caller.scope) else { return nil }
+        return resolveTypePath(path, written: name, site: site, for: caller, staticOnly: staticOnly)
+    }
+
+    private func resolveTypePath(
+        _ path: [String], written name: String?, site: CallSite, for caller: Caller, staticOnly: Bool = false
+    ) -> Resolved? {
         let members = caller.candidates(named: site.name).filter { callable in
-            callable.containerPath == path
+            callable.containerPath == path && (!staticOnly || callable.isStatic)
                 && index.canSee(type: path, in: callable.path, from: caller.scope, named: name)
         }
         return pick(members, for: site, as: .receiver)
@@ -257,9 +280,12 @@ struct CallResolver {
 
     /// The callable of the type named after the variable, or else of the only type that declares the member.
     private func resolveVariable(_ variable: String, site: CallSite, for caller: Caller) -> Resolved? {
+        if caller.family == .go {
+            return caller.body.goParameterTypes[variable].flatMap { resolveType($0, site: site, for: caller) }
+        }
         // A variable named after a type is that type, which may have no such callable.
         let type = variable.prefix(1).uppercased() + variable.dropFirst()
-        if types.declares(type, family: caller.family, includingTests: caller.isTest) {
+        if index.resolve(type: type, in: caller.scope) != nil {
             return resolveType(type, site: site, for: caller)
         }
         // A common name says nothing by itself, unless the call names the callable's every parameter by its label and
@@ -282,11 +308,26 @@ struct CallResolver {
 
     /// A Go package's or Python module's free function, through the name or alias the file imports it by.
     private func resolveModule(_ operand: String?, site: CallSite, for caller: Caller) -> Resolved? {
-        guard let operand, caller.family == .go || caller.family == .python, caller.imports.contains(operand)
+        guard let operand, !caller.bound.contains(operand),
+              let imports = caller.imports(binding: operand, at: site.offset), let module = imports.aliases[operand]
         else { return nil }
-        let module = caller.fileImports.aliases[operand] ?? operand
+        let matches: (String) -> Bool
+        switch caller.family {
+        case .go:
+            matches = { caller.callables.goPackagePaths[$0] == module }
+        case .python:
+            let paths = Self.pythonModuleFiles(for: module, from: caller.entity.path)
+            matches = { path in
+                paths.files.contains { path == $0 || !paths.isExact && path.hasSuffix("/" + $0) }
+            }
+        case .script:
+            guard let modules = Self.scriptModules(for: module, from: caller.entity.path) else { return nil }
+            matches = { modules.contains(String(Self.scriptStem(of: $0))) }
+        case .swift:
+            return nil
+        }
         let functions = caller.candidates(named: site.name).filter { callable in
-            callable.isFree && Self.moduleName(of: callable.path, family: caller.family).map(String.init) == module
+            callable.isFree && matches(callable.path)
         }
         return pick(functions, for: site, as: .direct)
     }
@@ -304,20 +345,6 @@ struct CallResolver {
     static func directory(of path: String) -> Substring {
         path.lastIndex(of: "/").map { path[..<$0] } ?? ""
     }
-
-    /// The name that importers give a Go package's directory or a Python module's file: the directory's last
-    /// component, or the file name without its extension. Nil in the other families.
-    static func moduleName(of path: String, family: MemberFamily) -> Substring? {
-        switch family {
-        case .go:
-            return directory(of: path).split(separator: "/").last
-        case .python:
-            let name = path.split(separator: "/").last ?? ""
-            return name.lastIndex(of: ".").map { name[..<$0] } ?? name
-        case .swift, .script:
-            return nil
-        }
-    }
 }
 
 // MARK: Callables
@@ -330,6 +357,7 @@ private struct Callable {
     let containerPath: [String]
     /// Whether the callable is a function declared outside any type.
     let isFree: Bool
+    let isStatic: Bool
     let isTest: Bool
     /// What the callable's declaration says about the arguments it takes, in Swift and Go.
     let parameters: CallParameters?
@@ -345,9 +373,20 @@ private struct SideCallables {
     private(set) var encloser: [StableID: StableID] = [:]
     /// What each Python, Go, TypeScript and JavaScript file's imports say, by path.
     let imports: [String: CallImports]
+    let defaultExports: [String: String]
+    let goPackagePaths: [String: String]
+    private(set) var pythonImports: [StableID: [ScopedPythonImport]] = [:]
 
-    init(_ entries: [(entity: SourceEntity, node: StableID)], imports: [String: CallImports]) {
-        self.imports = imports
+    init(_ entries: [(entity: SourceEntity, node: StableID)], snapshots: [SourceSnapshot]) {
+        imports = snapshots.reduce(into: [:]) { result, snapshot in
+            guard !snapshot.path.isEmpty, snapshot.language != .swift else { return }
+            result[snapshot.path] = CallImports(text: snapshot.text, language: snapshot.language)
+        }
+        defaultExports = snapshots.reduce(into: [:]) { result, snapshot in
+            guard MemberFamily(snapshot.language) == .script else { return }
+            result[snapshot.path] = MemberImports.scriptDefaultExport(in: snapshot.text)
+        }
+        goPackagePaths = snapshots.reduce(into: [:]) { $0[$1.path] = $1.goPackageImportPath }
         for (_, group) in Dictionary(grouping: entries, by: \.entity.path) {
             // Outer callables first, so the open ones on the stack are the ones that contain the next.
             let sorted = group.map(\.entity).sorted {
@@ -368,18 +407,25 @@ private struct SideCallables {
         }
         for (entity, node) in entries {
             guard let language = SourceLanguage(path: entity.path) else { continue }
+            if language == .python {
+                pythonImports[entity.id] = ScopedPythonImport.inBody(entity.body)
+            }
             let callable = Callable(
                 node: node,
                 path: entity.path,
                 containerPath: MemberIndex.typePath(of: entity),
                 isFree: entity.kind == .function && entity.resolvedContainerPath.isEmpty,
+                isStatic: entity.declarationHeader?.prefix { $0 != "(" }.contains {
+                    $0 == "static" || $0 == "class"
+                } ?? false,
                 isTest: SourcePathRole.isTest(entity.path),
                 parameters: CallParameters(of: entity, language: language)
             )
             if let parent = encloser[entity.id] {
-                locals[parent, default: [:]][entity.name, default: []].append(callable)
+                locals[parent, default: [:]][MemberReferences.identifier(entity.name), default: []].append(callable)
             } else {
-                byName[MemberFamily(language), default: [:]][entity.name, default: []].append(callable)
+                byName[MemberFamily(language), default: [:]][MemberReferences.identifier(entity.name), default: []]
+                    .append(callable)
             }
         }
     }
@@ -396,6 +442,7 @@ private struct CallerBody {
     let reads: MemberReads?
     /// The names the entity's file imports, by `MemberIndex.imports(ofPath:side:)`.
     let imports: Set<String>
+    let goParameterTypes: [String: String]
 }
 
 /// One side of a callable whose calls are being resolved, with that side's callables and what its body says.
@@ -435,6 +482,20 @@ private struct Caller {
     /// What the caller's file's imports say on the caller's side.
     var fileImports: CallImports {
         callables.imports[entity.path] ?? CallImports()
+    }
+
+    /// An import in the caller's lexical scope shadows the file binding, even before its statement executes.
+    func imports(binding name: String, at offset: Int) -> CallImports? {
+        guard family == .python else { return fileImports }
+        var scope: StableID? = entity.id
+        while let current = scope {
+            let imports = callables.pythonImports[current]?.filter { $0.imports.binds(name) } ?? []
+            if !imports.isEmpty {
+                return imports.last { $0.offset <= offset }?.imports
+            }
+            scope = callables.encloser[current]
+        }
+        return fileImports
     }
 
     /// The side's callables of the caller's family with the name, other than those declared inside callables, and

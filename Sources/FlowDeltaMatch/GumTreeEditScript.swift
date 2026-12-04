@@ -123,7 +123,7 @@ extension GumTreeMatching {
         if !old.isLeaf(oldNode), !new.isLeaf(newNode) {
             return old.uncoveredTexts[oldNode] != new.uncoveredTexts[newNode]
         }
-        return old.ownTexts[oldNode] != new.ownTexts[newNode]
+        return !old.ownTexts[oldNode].utf8.elementsEqual(new.ownTexts[newNode].utf8)
     }
 
     private static func operationOrder(_ lhs: EditOperation, _ rhs: EditOperation) -> Bool {

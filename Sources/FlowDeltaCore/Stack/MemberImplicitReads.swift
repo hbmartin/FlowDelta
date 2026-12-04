@@ -17,9 +17,9 @@ package enum MemberImplicitReads {
     /// Swift's header lists the parameters but not the function's own name. A bound name read in the body refers to
     /// the binding rather than a member or a free function. The body is read in one pass.
     package static func boundNames(of entity: SourceEntity, language: SourceLanguage) -> Set<String> {
-        var names = headerNames(of: entity)
+        var names = headerNames(of: entity, language: language)
         if language == .swift {
-            names.formUnion(SwiftBodyScan(entity.body).bound)
+            names = SwiftBodyScan(entity.body, names: names).bound
         }
         return names
     }
@@ -30,9 +30,8 @@ package enum MemberImplicitReads {
     /// declared in the body. Empty for any other entity.
     static func reads(of entity: SourceEntity) -> [String] {
         guard isReader(entity) else { return [] }
-        let scan = SwiftBodyScan(entity.body)
-        let bound = headerNames(of: entity).union(scan.bound)
-        return scan.candidates.filter { !bound.contains($0) }
+        let scan = SwiftBodyScan(entity.body, names: headerNames(of: entity, language: .swift))
+        return scan.shorthand + scan.candidates.filter { !scan.bound.contains($0) }
     }
 
     /// Whether the entity is a callable declared in a type, so that its body can read members through implicit
@@ -45,8 +44,12 @@ package enum MemberImplicitReads {
         }
     }
 
-    private static func headerNames(of entity: SourceEntity) -> Set<String> {
-        Set((entity.declarationHeader ?? []).filter(MemberReferences.isIdentifier) + (entity.parameterNames ?? []))
+    private static func headerNames(of entity: SourceEntity, language: SourceLanguage) -> Set<String> {
+        if language == .swift {
+            return Set(MemberReceiverBindings.parameterNames(of: entity))
+        }
+        let identifiers = (entity.declarationHeader ?? []).filter(MemberReferences.isIdentifier)
+        return Set(identifiers + (entity.parameterNames ?? []))
     }
 }
 
@@ -56,10 +59,13 @@ private struct SwiftBodyScan {
     private(set) var bound: Set<String> = ["newValue", "oldValue"]
     /// The identifiers that read a member unless they are bound, in source order.
     private(set) var candidates: [String] = []
+    /// The name read by a shorthand binding, before the new local shadows it.
+    private(set) var shorthand: [String] = []
     /// The text of the leaf before the one being visited, or empty after a skipped subtree.
     private var previous = ""
 
-    init(_ body: SyntaxNode) {
+    init(_ body: SyntaxNode, names: Set<String>) {
+        bound.formUnion(names)
         visit(body, parentKind: "", inPattern: false)
     }
 
@@ -80,6 +86,7 @@ private struct SwiftBodyScan {
 
     /// The leaves after which an identifier names a member of something else, or a statement label.
     private static let qualifiers: Set<String> = [".", "?.", "\\", "break", "continue"]
+    private static let conditionalKinds: Set<String> = ["if_statement", "guard_statement", "while_statement"]
 
     private mutating func visit(_ node: SyntaxNode, parentKind: String, inPattern: Bool) {
         // Inside a body, a modifier such as `nonisolated(unsafe)` parses as a call.
@@ -94,7 +101,18 @@ private struct SwiftBodyScan {
         }
         guard node.children.isEmpty else {
             let isPattern = inPattern || node.kind == "pattern"
-            for child in node.children {
+            for (index, child) in node.children.enumerated() {
+                if Self.conditionalKinds.contains(node.kind), child.fieldName == "bound_identifier" {
+                    let rest = node.children.dropFirst(index + 1).prefix {
+                        $0.text != "," && $0.text != "{" && $0.text != "else"
+                    }
+                    let name = MemberReferences.identifier(child.text)
+                    if !rest.contains(where: { $0.text == "=" && !$0.isNamed }), !bound.contains(name),
+                       Self.isMemberName(name)
+                    {
+                        shorthand.append(name)
+                    }
+                }
                 visit(child, parentKind: node.kind, inPattern: isPattern)
             }
             return
@@ -104,7 +122,7 @@ private struct SwiftBodyScan {
         }
         defer { previous = node.text }
         guard node.kind == "simple_identifier" else { return }
-        let name = node.text
+        let name = MemberReferences.identifier(node.text)
         let isQualified = Self.qualifiers.contains(previous)
         if isBinding(node, parentKind: parentKind, inPattern: inPattern) || name.hasPrefix("$") {
             // In a pattern such as `case .some(let v)`, the case name after the dot binds nothing.
@@ -123,7 +141,7 @@ private struct SwiftBodyScan {
         if inPattern || node.fieldName == "bound_identifier" || Self.accessorKinds.contains(parentKind) {
             return true
         }
-        let isDeclaredName = node.fieldName == "name" || node.fieldName == "external_name"
+        let isDeclaredName = node.fieldName == "name"
         return isDeclaredName && Self.declaringKinds.contains(parentKind)
     }
 

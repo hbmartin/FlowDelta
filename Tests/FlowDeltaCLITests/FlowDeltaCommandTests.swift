@@ -5,6 +5,18 @@ import Foundation
 import XCTest
 
 final class FlowDeltaCommandTests: XCTestCase {
+    func testARefusedDeepStackWorkerExitsWithAnError() {
+        let harness = CommandHarness()
+        let status = CommandRunner(context: harness.context).run(
+            ["analyze", "HEAD"],
+            startDeepThread: { _, _ in false }
+        )
+
+        XCTAssertEqual(status, 1)
+        XCTAssertEqual(harness.standardOutput.text, "")
+        XCTAssertTrue(harness.standardError.text.contains("Could not start a FlowDelta analysis worker"))
+    }
+
     func testGitDiffDoesNotBindASwiftExtensionToAnotherModulesNominal() throws {
         let directory = FileManager.default.temporaryDirectory.appending(
             path: UUID().uuidString,

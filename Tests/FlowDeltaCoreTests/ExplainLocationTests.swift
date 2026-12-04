@@ -216,4 +216,29 @@ final class ExplainLocationTests: XCTestCase {
         assertNotFound(.location(path: "Sources/Pricing.swift", line: 4, side: .base), in: explainer)
         assertNotFound(.location(path: "Sources/Old.swift", line: 7, side: .target), in: explainer)
     }
+
+    func testALegacyEntityWithoutAPathUsesItsSnapshotOnTheRequestedSide() throws {
+        let base = RevisionIdentity("base")
+        let head = RevisionIdentity("head")
+        let oldPath = "Sources/Old.swift"
+        let newPath = "Sources/New.swift"
+        let function = ExplainFixture.function(
+            path: "",
+            oldPath: "",
+            nodes: [Node(name: "calculation", state: .modified, label: "return cost", lines: 2 ... 2)]
+        )
+        let file = FileFlowDelta(
+            comparison: FileComparison(
+                old: SourceSnapshot(path: oldPath, revision: base, language: .swift, text: ""),
+                new: SourceSnapshot(path: newPath, revision: head, language: .swift, text: "")
+            ),
+            entityChanges: [function.entityChange],
+            functionDeltas: [function]
+        )
+        let explainer = FlowExplainer(report: RevisionFlowDeltaReport(base: base, target: head, files: [file]))
+
+        XCTAssertEqual(try explainer.explain(.location(path: oldPath, line: 3, side: .base)).side, .base)
+        XCTAssertEqual(try explainer.explain(.location(path: newPath, line: 3, side: .target)).side, .target)
+        assertNotFound(.location(path: newPath, line: 3, side: .base), in: explainer)
+    }
 }

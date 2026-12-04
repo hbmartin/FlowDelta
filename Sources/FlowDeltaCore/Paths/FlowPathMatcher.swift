@@ -109,7 +109,11 @@ struct FlowPathMatcher {
             oldSignature: oldSignature == signature ? nil : oldSignature,
             steps: steps,
             terminal: primary.terminal,
-            oldTerminal: pending.kind == .retargeted ? oldPath?.terminal : nil
+            oldTerminal: pending.kind == .retargeted ? oldPath?.terminal : nil,
+            oldTerminalLabel: pending.kind == .retargeted ? oldPath
+                .flatMap { $0.search.lastStatementLabel(of: $0.path) } : nil,
+            oldEdgeIDs: oldPath.map { $0.search.edgeIDs(of: $0.path) },
+            newEdgeIDs: newPath.map { $0.search.edgeIDs(of: $0.path) }
         )
     }
 

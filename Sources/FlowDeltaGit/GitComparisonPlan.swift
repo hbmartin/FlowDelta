@@ -149,30 +149,135 @@ struct GitComparisonPlan: Sendable {
         }
         let texts = try await GitObjectBatch(runner: runner, repositoryURL: topLevel)
             .texts(for: requests, limit: limit)
+        async let oldImports = goPackageImports(
+            for: changes.compactMap(\.supportedOld).filter { $0.language == .go }.map(\.path),
+            source: base,
+            runner: runner,
+            limit: limit
+        )
+        async let newImports = goPackageImports(
+            for: changes.compactMap(\.supportedNew).filter { $0.language == .go }.map(\.path),
+            source: target,
+            runner: runner,
+            limit: limit
+        )
+        let goPackages = try await (oldImports, newImports)
         var nextText = 0
-        func objectSnapshot(_ side: (path: String, language: SourceLanguage), _ source: Source) -> SourceSnapshot {
+        func objectSnapshot(
+            _ side: (path: String, language: SourceLanguage), _ source: Source, goPackageImportPath: String?
+        ) -> SourceSnapshot {
             defer { nextText += 1 }
             return SourceSnapshot(
                 path: side.path,
                 revision: source.identity,
                 language: side.language,
-                text: texts[nextText]
+                text: texts[nextText],
+                goPackageImportPath: goPackageImportPath
             )
         }
         var snapshots: [(old: SourceSnapshot?, new: SourceSnapshot?)] = []
         snapshots.reserveCapacity(changes.count)
         for change in changes {
-            let old = change.supportedOld.map { objectSnapshot($0, base) }
+            let old = change.supportedOld.map { objectSnapshot($0, base, goPackageImportPath: goPackages.0[$0.path]) }
             var new: SourceSnapshot?
             if let side = change.supportedNew {
                 if let workingTree {
-                    new = try workingTree.snapshot(path: side.path, language: side.language, limit: limit)
+                    let snapshot = try workingTree.snapshot(path: side.path, language: side.language, limit: limit)
+                    new = SourceSnapshot(
+                        path: snapshot.path,
+                        revision: snapshot.revision,
+                        language: snapshot.language,
+                        text: snapshot.text,
+                        goPackageImportPath: goPackages.1[snapshot.path]
+                    )
                 } else {
-                    new = objectSnapshot(side, target)
+                    new = objectSnapshot(side, target, goPackageImportPath: goPackages.1[side.path])
                 }
             }
             snapshots.append((old, new))
         }
-        return snapshots
+        async let baseReexports = supplementalScriptReexports(
+            in: snapshots.compactMap(\.old), source: base, runner: runner, limit: limit
+        )
+        async let targetReexports = supplementalScriptReexports(
+            in: snapshots.compactMap(\.new), source: target, runner: runner, limit: limit
+        )
+        let reexports = try await (baseReexports, targetReexports)
+        return snapshots.map {
+            (
+                $0.old.map { Self.attachScriptReexports(reexports.0, to: $0) },
+                $0.new.map { Self.attachScriptReexports(reexports.1, to: $0) }
+            )
+        }
+    }
+
+    private func goPackageImports(
+        for paths: [String], source: Source, runner: GitCommandRunner, limit: Int
+    ) async throws -> [String: String] {
+        var resolved: [String: String] = [:]
+        var importPaths: [String: String] = [:]
+        var manifests: [String: String?] = [:]
+        for path in paths {
+            var directories = path.split(separator: "/").dropLast()
+            let leafDirectory = directories.joined(separator: "/")
+            if let known = importPaths[leafDirectory] {
+                resolved[path] = known
+                continue
+            }
+            while true {
+                try Task.checkCancellation()
+                let directory = directories.joined(separator: "/")
+                let manifest = directory.isEmpty ? "go.mod" : directory + "/go.mod"
+                if manifests[manifest] == nil {
+                    let text = try await goModuleManifest(manifest, source: source, runner: runner, limit: limit)
+                    manifests[manifest] = .some(text)
+                }
+                if let cached = manifests[manifest], let text = cached {
+                    if let module = Self.goModuleName(in: text) {
+                        let relativeDirectory = leafDirectory.dropFirst(directory.isEmpty ? 0 : directory.count + 1)
+                        let importPath = relativeDirectory.isEmpty ? module : module + "/" + relativeDirectory
+                        resolved[path] = importPath
+                        importPaths[leafDirectory] = importPath
+                    }
+                    break
+                }
+                guard !directories.isEmpty else { break }
+                directories.removeLast()
+            }
+        }
+        return resolved
+    }
+
+    private func goModuleManifest(
+        _ path: String, source: Source, runner: GitCommandRunner, limit: Int
+    ) async throws -> String? {
+        switch source {
+        case .workingTree:
+            let url = topLevel.appendingPathComponent(path)
+            guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+            return (try? WorkingTreeReader(rootURL: topLevel).snapshot(path: path, language: .go, limit: limit))?.text
+                ?? ""
+        case .commit, .index:
+            let revision = source == .index ? "" : source.identity.value
+            let object = "\(revision):\(path)"
+            let size = try await runner.execute(["cat-file", "-s", object], in: topLevel)
+            guard size.status == 0 else { return nil }
+            let byteCount = String(data: size.output, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let byteCount, let count = Int(byteCount), count <= limit else { return "" }
+            let result = try await runner.execute(["cat-file", "blob", object], in: topLevel)
+            guard result.status == 0 else { return nil }
+            guard result.output.count <= limit else { return "" }
+            return String(data: result.output, encoding: .utf8) ?? ""
+        }
+    }
+
+    private static func goModuleName(in manifest: String) -> String? {
+        for line in manifest.split(whereSeparator: \.isNewline) {
+            let words = line.split(whereSeparator: \.isWhitespace)
+            guard words.first == "module", words.count > 1 else { continue }
+            let path = words[1].trimmingCharacters(in: CharacterSet(charactersIn: "\"`"))
+            return path.isEmpty ? nil : path
+        }
+        return nil
     }
 }

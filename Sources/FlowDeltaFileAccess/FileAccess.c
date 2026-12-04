@@ -37,6 +37,7 @@ int flowdelta_copy_access_acl(int source, int destination) {
 }
 
 #elif defined(__linux__)
+#include <stdint.h>
 #include <stdlib.h>
 #include <sys/syscall.h>
 #include <sys/xattr.h>
@@ -48,7 +49,9 @@ int flowdelta_copy_access_acl(int source, int destination) {
 
 static int rename_no_replace(int staging, const char *name, int parent, const char *destination) {
 #if defined(SYS_renameat2)
-    return (int) syscall(SYS_renameat2, staging, name, parent, destination, RENAME_NOREPLACE);
+    // The libc syscall wrapper consumes six machine words, even though renameat2 uses five.
+    return (int) syscall(SYS_renameat2, (long) staging, (long) (intptr_t) name,
+                         (long) parent, (long) (intptr_t) destination, (long) RENAME_NOREPLACE, 0L);
 #else
     errno = ENOSYS;
     return -1;

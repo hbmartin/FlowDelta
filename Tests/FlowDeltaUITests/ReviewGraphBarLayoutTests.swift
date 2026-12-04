@@ -36,7 +36,7 @@ final class ReviewGraphBarLayoutTests: XCTestCase {
         let emptyWidth = view.pathsPopUp.frame.width
         view.setPathReport(FlowPathDeltaReport(report: report))
         let long = try XCTUnwrap(
-            view.pathsPopUp.itemArray.firstIndex { $0.title.hasSuffix("…") },
+            view.pathsPopUp.itemArray.firstIndex { $0.title.contains("…") },
             "\(view.pathsPopUp.itemTitles)"
         )
         choosePath(at: long, in: view)
@@ -47,6 +47,8 @@ final class ReviewGraphBarLayoutTests: XCTestCase {
         let change = try XCTUnwrap(view.highlightedPathChange)
         let title = ReviewPathText.fullTitle(for: change)
         XCTAssertGreaterThan(title.count, ReviewPathText.lineLimit, "The menu item's title is cut")
+        let terminal = FlowPathRouteText.routeParts(of: change, style: .plain).terminal
+        XCTAssertTrue(view.pathsPopUp.titleOfSelectedItem?.hasSuffix(terminal) == true)
         XCTAssertEqual(
             view.pathsPopUp.toolTip?.contains(ReviewPathText.route(of: change)),
             true,
@@ -93,6 +95,29 @@ final class ReviewGraphBarLayoutTests: XCTestCase {
         }
         choosePath(at: 2, in: view)
         XCTAssertFalse(view.pathsPopUp.toolTip?.contains("`") ?? true, view.pathsPopUp.toolTip ?? "")
+    }
+
+    func testACompactStraightRouteKeepsItsCurrentReturnWithoutItsPreviousEnding() {
+        let node = StableID(rawValue: "return")
+        let old = StableID(rawValue: "throw")
+        let change = FlowPathChange(
+            id: StableID(rawValue: "route"),
+            kind: .retargeted,
+            signature: FlowPathSignature(start: StableID(rawValue: "entry"), decisions: []),
+            steps: [
+                FlowPathStep(nodeID: node, label: "return current", state: .added, presence: .new),
+                FlowPathStep(
+                    nodeID: old,
+                    label: "throw Failure(\(String(repeating: "parameter, ", count: 16)))",
+                    state: .removed,
+                    presence: .old
+                )
+            ],
+            terminal: FlowPathTerminal(kind: .exit, lastStatementID: node),
+            oldTerminal: FlowPathTerminal(kind: .errorExit, lastStatementID: old)
+        )
+        XCTAssertEqual(ReviewPathText.title(for: change), "~ return current")
+        XCTAssertTrue(ReviewPathText.fullTitle(for: change).contains("(was throw Failure"))
     }
 
     // MARK: Helpers

@@ -210,10 +210,12 @@ struct AnalysisPipeline: Sendable {
         assembled: AssembledRevision,
         callGraph: CallGraph
     ) throws -> RevisionFlowDeltaReport {
+        let failures = FailedAnalysisFiles(files: assembled.files, diagnostics: assembled.diagnostics)
         let scopes = try swiftExtensionScopes.resolve(
-            for: assembled.files,
+            for: failures.analyzed(in: assembled.files),
             target: revision.comparison.target,
-            analyses: revision.targetAnalyses,
+            analyses: revision.targetAnalyses.filter { !failures.contains(path: $0.key) },
+            unavailablePaths: Set(assembled.files.filter(failures.contains).compactMap { $0.comparison.new?.path }),
             limits: limits
         )
         let report = RevisionFlowDeltaReport(
@@ -226,18 +228,7 @@ struct AnalysisPipeline: Sendable {
             concernTypeScopes: scopes,
             concernScopeVersion: RevisionFlowDeltaReport.currentConcernScopeVersion
         )
-        let analyzed = zip(revision.files, assembled.files).filter { !$0.0.failedOnEitherSide }.map(\.1)
-        let grouping = analyzed.count == assembled.files.count ? report : RevisionFlowDeltaReport(
-            base: report.base,
-            target: report.target,
-            files: analyzed,
-            callGraph: callGraph,
-            diagnostics: assembled.diagnostics,
-            concerns: nil,
-            concernTypeScopes: scopes,
-            concernScopeVersion: RevisionFlowDeltaReport.currentConcernScopeVersion
-        )
-        let grouped = try report.with(concerns: stages.groupConcerns(grouping))
+        let grouped = try report.with(concerns: stages.groupConcerns(failures.forRegrouping(report)))
         try Task.checkCancellation()
         Self.logger.notice(
             "Analyzed revision delta: \(grouped.files.count) files, \(grouped.entityChanges.count) entities, \(grouped.functionDeltas.count) functions, \(grouped.concerns?.count ?? 0) concerns"

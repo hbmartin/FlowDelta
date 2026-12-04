@@ -38,16 +38,10 @@ extension FlowDeltaReviewView {
         return paths
     }
 
-    /// The displayed function's path delta, when the path report covers the displayed report. Functions that share
-    /// the displayed function's ID, such as overloads that differ only in their return type, are told apart by their
-    /// steps' node IDs.
+    /// The displayed function's path delta, when the path report covers the displayed report.
     var currentPathDelta: FlowPathDelta? {
         guard let paths = displayedPathReport, let currentFunction else { return nil }
-        let candidates = paths.functions.filter { $0.id == currentFunction.id }
-        let nodeIDs = Set(currentFunction.nodes.map(\.id))
-        return candidates.first { delta in
-            delta.paths.contains { $0.steps.contains { nodeIDs.contains($0.nodeID) } }
-        } ?? candidates.first { $0.paths.isEmpty }
+        return paths.delta(for: currentFunction)
     }
 
     /// The highlighted path, when the displayed function lists it.
@@ -64,31 +58,26 @@ extension FlowDeltaReviewView {
         return Set(change.steps.map(\.nodeID) + headers)
     }
 
-    /// The control-flow edges of the Delta graph the highlighted path takes, or nil when no path is highlighted. The
-    /// new path and the old path each take the edges between their consecutive steps, and the back edge to the
-    /// header when they end at one.
+    /// The exact control-flow edges each side traverses. For an older path report, search the displayed function
+    /// again and use the route with the same ID if the available graphs still describe it.
     func highlightedPathEdgeIDs() -> Set<StableID>? {
-        guard let nodes = highlightedPathNodeIDs(), let change = highlightedPathChange,
-              let graph = currentProjection?.graph
+        guard presentation == .delta, walkthroughIndex == nil, let change = highlightedPathChange
         else { return nil }
-        var hops = Set<ReviewPathHop>()
-        let sides: [(steps: [StableID], terminal: FlowPathTerminal)] = [
-            (change.kind == .removed ? [] : change.steps.filter { $0.presence != .old }.map(\.nodeID), change.terminal),
-            (
-                change.kind == .added ? [] : change.steps.filter { $0.presence != .new }.map(\.nodeID),
-                change.oldTerminal ?? change.terminal
-            )
-        ]
-        for side in sides {
-            hops.formUnion(zip(side.steps, side.steps.dropFirst()).map { ReviewPathHop(source: $0, target: $1) })
-            if side.terminal.kind == .loopBack, let header = side.terminal.headerID, let last = side.steps.last {
-                hops.insert(ReviewPathHop(source: last, target: header))
+        let route: FlowPathChange
+        if change.oldEdgeIDs != nil || change.newEdgeIDs != nil {
+            route = change
+        } else {
+            guard let currentFunction, currentFunction.oldGraph != nil || currentFunction.newGraph != nil else {
+                return nil
             }
+            var options = FlowPathOptions()
+            options.maximumPathChanges = max(options.maximumPathChanges, currentPathDelta?.paths.count ?? 0)
+            guard let rebuilt = FlowPathDelta(function: currentFunction, options: options).paths.first(where: {
+                $0.id == change.id
+            }) else { return nil }
+            route = rebuilt
         }
-        return Set(graph.edges.filter { edge in
-            edge.kind != .dataDependency && nodes.contains(edge.source)
-                && hops.contains(ReviewPathHop(source: edge.source, target: edge.target))
-        }.map(\.id))
+        return Set((route.oldEdgeIDs ?? []) + (route.newEdgeIDs ?? []))
     }
 
     // MARK: Controls
@@ -186,10 +175,4 @@ struct ReviewDrawnPath: Hashable {
     var display = 0
     var function: ReviewPathsMenuKey?
     var nodeIDs: Set<StableID>?
-}
-
-/// One step of a path to the next, as an edge's endpoints.
-struct ReviewPathHop: Hashable {
-    let source: StableID
-    let target: StableID
 }

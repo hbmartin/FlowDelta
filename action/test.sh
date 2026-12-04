@@ -1,8 +1,8 @@
 #!/bin/bash
 
 # Tests the FlowDelta action's scripts locally, without GitHub: validate.sh, install.sh against a fake release
-# served by a fake `gh`, analyze.sh against a scratch repository with a real flowdelta, comment.sh against a fake
-# `gh api`, and finish.sh. Run it with the bash the action may get (macOS: /bin/bash 3.2).
+# served by a fake `gh`, analyze.sh and the SARIF checkout against a scratch repository with a real flowdelta,
+# comment.sh against a fake `gh api`, and finish.sh. Run it with the bash the action may get (macOS: /bin/bash 3.2).
 #
 # Usage: action/test.sh [path/to/flowdelta]   (default: .build/debug/flowdelta, built if missing)
 
@@ -81,8 +81,8 @@ git_in() {
 
 # A fake `gh` on PATH that logs its arguments to $FAKE_GH_LOG. `release download` copies from $FAKE_RELEASE, and
 # `attestation verify` succeeds unless $FAKE_ATTESTATION is fail. `api` answers by $FAKE_GH_MODE: forbidden (HTTP 403)
-# or broken (HTTP 500); otherwise a listing runs its --jq filter with jq over the comments in $FAKE_COMMENTS, and a
-# body sent with -F body=@FILE is copied to $FAKE_BODY.
+# or broken (HTTP 500); otherwise it returns $FAKE_LIVE_HEAD for a PR's head, filters $FAKE_COMMENTS for a listing,
+# and copies a body sent with -F body=@FILE to $FAKE_BODY.
 mkdir -p "$scratch/bin"
 cat > "$scratch/bin/gh" <<'FAKE'
 #!/bin/bash
@@ -111,6 +111,10 @@ case "$FAKE_GH_MODE" in
     forbidden) echo "gh: Resource not accessible by integration (HTTP 403)" >&2; exit 1 ;;
     broken) echo "gh: Server Error (HTTP 500)" >&2; exit 1 ;;
 esac
+if [[ $1 == api && $2 == repos/*/pulls/* ]]; then
+    printf '%s\n' "$FAKE_LIVE_HEAD"
+    exit 0
+fi
 filter=
 while (( $# > 0 )); do
     case "$1" in
@@ -332,6 +336,75 @@ check "analyze.sh refuses a shallow checkout" fails logged env FLOWDELTA_BINARY=
 check "analyze.sh asks for fetch-depth: 0" grep -q "shallow.*fetch-depth: 0" "$scratch/step.log"
 check "analyze.sh records error 1 for a shallow checkout" test "$(output_value "$GITHUB_OUTPUT" exit-code)" = 1
 
+# --- sarif-checkout.sh ---------------------------------------------------------------------------------------------
+
+# The base shifts the branch's changed condition down without touching the condition itself. An upload checked out
+# on the event merge commit would use the wrong text for the PR head SARIF location and line fingerprint.
+git_in "$repository" checkout -qb advanced-base "$base"
+{
+    printf '// Inserted on the base branch.\n\n'
+    git_in "$repository" show "$base:Value.swift"
+} > "$repository/Value.swift"
+git_in "$repository" add Value.swift
+git_in "$repository" commit -qm "shift condition on base"
+advanced_base=$(git_in "$repository" rev-parse HEAD)
+git_in "$repository" merge -q --no-ff --no-edit "$head"
+event_merge=$(git_in "$repository" rev-parse HEAD)
+
+prepare_sarif_checkout() {
+    env FLOWDELTA_REPOSITORY_ROOT="$repository" \
+        FLOWDELTA_OUTPUT_DIRECTORY="$(output_value "$GITHUB_OUTPUT" output-directory)" \
+        FLOWDELTA_SARIF_TARGET="$(output_value "$GITHUB_OUTPUT" sarif-target)" \
+        FLOWDELTA_PULL_REQUEST=7 FLOWDELTA_PULL_REQUEST_HEAD="$head" \
+        FLOWDELTA_SHA="$event_merge" FLOWDELTA_REF=refs/pull/7/merge "$@" \
+        bash "$action/sarif-checkout.sh" prepare > "$scratch/sarif-checkout.log" 2>&1
+}
+
+cleanup_sarif_checkout() {
+    env FLOWDELTA_REPOSITORY_ROOT="$repository" \
+        FLOWDELTA_OUTPUT_DIRECTORY="$(output_value "$GITHUB_OUTPUT" output-directory)" \
+        bash "$action/sarif-checkout.sh" cleanup
+}
+
+runner sarif-pr-head
+check "analyze.sh emits SARIF with default formats when upload is requested" analyze \
+    FLOWDELTA_EVENT_NAME=pull_request FLOWDELTA_PULL_REQUEST_BASE="$advanced_base" \
+    FLOWDELTA_PULL_REQUEST_HEAD="$head" FLOWDELTA_SARIF=true
+sarif_file=$(output_value "$GITHUB_OUTPUT" sarif-file)
+check "the automatic SARIF log exists" test -s "$sarif_file"
+check "the analysis reports which target it used" test "$(output_value "$GITHUB_OUTPUT" sarif-target)" = "$head"
+check "the uploader checkout uses the analyzed PR head" prepare_sarif_checkout
+checkout=$(output_value "$GITHUB_OUTPUT" checkout-path)
+check "the uploader receives the analyzed head SHA" test "$(output_value "$GITHUB_OUTPUT" sha)" = "$head"
+check "the uploader receives the head ref" test "$(output_value "$GITHUB_OUTPUT" ref)" = refs/pull/7/head
+check "the uploader checkout has the analyzed head SHA" test "$(git_in "$checkout" rev-parse HEAD)" = "$head"
+check "the caller stays on the event merge" test "$(git_in "$repository" rev-parse HEAD)" = "$event_merge"
+sarif_line=$(jq -r '.runs[0].results[] | select(.ruleId == "FD1001") | .locations[0].physicalLocation.region.startLine' "$sarif_file")
+check "the SARIF line matches the changed condition in the uploader checkout" \
+    test "$(sed -n "${sarif_line}p" "$checkout/Value.swift")" = '    if x > 1 {'
+check "the same line points at different text in the event merge checkout" \
+    test "$(sed -n "${sarif_line}p" "$repository/Value.swift")" != '    if x > 1 {'
+check "the uploader checkout can be cleaned up" cleanup_sarif_checkout
+check "cleanup removes the worktree" test ! -e "$checkout"
+check "the SARIF log remains available after cleanup" test -s "$sarif_file"
+
+runner sarif-pr-merge
+check "analyze.sh resolves an explicit merge target" analyze FLOWDELTA_EVENT_NAME=pull_request \
+    FLOWDELTA_BASE="$advanced_base" FLOWDELTA_HEAD=HEAD FLOWDELTA_SARIF=true
+check "the uploader checkout supports the event merge target" prepare_sarif_checkout
+checkout=$(output_value "$GITHUB_OUTPUT" checkout-path)
+check "the uploader receives the merge ref" test "$(output_value "$GITHUB_OUTPUT" ref)" = refs/pull/7/merge
+check "the uploader receives the merge SHA" test "$(output_value "$GITHUB_OUTPUT" sha)" = "$event_merge"
+check "the uploader checkout has the merge SHA" test "$(git_in "$checkout" rev-parse HEAD)" = "$event_merge"
+check "the merge checkout can be cleaned up" cleanup_sarif_checkout
+
+runner sarif-unrelated
+check "analyze.sh still writes a local SARIF log for an unrelated explicit target" analyze \
+    FLOWDELTA_EVENT_NAME=pull_request FLOWDELTA_BASE="$base" FLOWDELTA_HEAD="$advanced_base" FLOWDELTA_SARIF=true
+check "the uploader checkout refuses unrelated explicit targets" fails prepare_sarif_checkout
+check "the refused target yields no ref or checkout to upload" test -z "$(output_value "$GITHUB_OUTPUT" checkout-path)"
+check "the refused upload keeps its local SARIF log" test -s "$(output_value "$GITHUB_OUTPUT" sarif-file)"
+
 # --- comment.sh ---------------------------------------------------------------------------------------------------
 
 printf '<!-- flowdelta:pr-comment -->\n## FlowDelta\n' > "$scratch/comment.md"
@@ -354,6 +427,7 @@ comment() {
     : > "$FAKE_GH_LOG"
     rm -f "$FAKE_BODY"
     env FAKE_GH_MODE="$1" FLOWDELTA_REPOSITORY=owner/repo FLOWDELTA_PULL_REQUEST=7 \
+        FAKE_LIVE_HEAD="$head" FLOWDELTA_PULL_REQUEST_HEAD="$head" \
         FLOWDELTA_COMMENT_FILE="$scratch/comment.md" "${@:2}" "$action/comment.sh" > "$scratch/comment.log" 2>&1
 }
 marker='<!-- flowdelta:pr-comment -->'
@@ -362,6 +436,8 @@ bot='github-actions[bot]'
 comments "1111:mallory:$marker" "4242:$bot:$marker"
 check "comment.sh updates its own marked comment" comment ok
 check "comment.sh patches comment 4242" grep -q -- "--method PATCH repos/owner/repo/issues/comments/4242" "$FAKE_GH_LOG"
+check "comment.sh checks the live head immediately before patching" \
+    test "$(sed -n '2p' "$FAKE_GH_LOG")" = "api repos/owner/repo/pulls/7 --jq .head.sha"
 check "comment.sh leaves another author's marked comment alone" fails grep -q "comments/1111" "$FAKE_GH_LOG"
 check "comment.sh sends the comment as it is" cmp -s "$FAKE_BODY" "$scratch/comment.md"
 
@@ -385,6 +461,23 @@ check "comment.sh patches comment 6666" grep -q -- "issues/comments/6666" "$FAKE
 comments "6666:$bot:<!-- flowdelta:pr-comment:docs -->"
 check "an unkeyed comment ignores keyed ones" comment ok
 check "and posts its own" grep -q -- "--method POST" "$FAKE_GH_LOG"
+
+comments "4242:$bot:$marker"
+check "comment.sh skips a stale update" comment ok FAKE_LIVE_HEAD="$event_merge"
+check "a stale update does not write the comment" test ! -e "$FAKE_BODY"
+check "comment.sh explains the stale skip" grep -q "because its head changed" "$scratch/comment.log"
+comments
+check "comment.sh skips a stale first post too" comment ok FAKE_LIVE_HEAD="$event_merge"
+check "a stale first post does not write the comment" test ! -e "$FAKE_BODY"
+check "a key alone does not permit posting a stale default-head report" \
+    comment ok FAKE_LIVE_HEAD="$event_merge" FLOWDELTA_COMMENT_KEY=docs
+check "a stale keyed default-head report makes no write" test ! -e "$FAKE_BODY"
+check "comment.sh preserves an explicitly keyed historical report" \
+    comment ok FAKE_LIVE_HEAD="$event_merge" FLOWDELTA_BASE="$base" FLOWDELTA_HEAD="$head" FLOWDELTA_COMMENT_KEY=docs
+check "and posts the keyed historical comment" grep -q -- "--method POST" "$FAKE_GH_LOG"
+check "the explicit keyed range does not need a live-head check" fails grep -q "repos/owner/repo/pulls/7" "$FAKE_GH_LOG"
+check "comment.sh fails closed without a live head" fails comment ok FAKE_LIVE_HEAD=
+check "and makes no write" test ! -e "$FAKE_BODY"
 
 comments
 check "comment.sh only warns on HTTP 403" comment forbidden

@@ -174,10 +174,33 @@ final class ReviewExplainTests: XCTestCase {
         XCTAssertEqual(view.explainableNodeID(shared.rawValue, in: view.comparisonGraphView), added.id)
         XCTAssertEqual(view.explanation(ofNode: shared.rawValue, in: view.graphView)?.node?.id, removed.id)
         XCTAssertEqual(view.explanation(ofNode: shared.rawValue, in: view.comparisonGraphView)?.node?.id, added.id)
+        XCTAssertEqual(view.explanation(ofNode: shared.rawValue, in: view.graphView)?.side, .base)
+        XCTAssertEqual(view.explanation(ofNode: shared.rawValue, in: view.comparisonGraphView)?.side, .target)
 
         view.setPresentation(.delta)
         XCTAssertNil(view.explainableNodeID(shared.rawValue, in: view.graphView), "Delta draws delta IDs")
         XCTAssertEqual(view.explainableNodeID(added.id.rawValue, in: view.graphView), added.id)
+    }
+
+    func testBeforeAndAfterDescribeTheirOwnMatchedStatement() throws {
+        let view = try Review.shipping(in: self)
+        let function = try XCTUnwrap(view.currentFunction)
+        let match = try XCTUnwrap(function.nodes.first { $0.old?.label == "if item.isTaxable" })
+        let old = try XCTUnwrap(match.old)
+        let new = try XCTUnwrap(match.new)
+        view.setPresentation(.beforeAfter)
+
+        for (graph, node, linePrefix) in [
+            (view.graphView, old, "base line"),
+            (view.comparisonGraphView, new, "line")
+        ] {
+            let explanation = try XCTUnwrap(view.explanation(ofNode: node.id.rawValue, in: graph))
+            let lines = ReviewExplanationController.lines(for: explanation).map(\.text)
+            let line = try XCTUnwrap(node.sourceRanges.first).start.line + 1
+            XCTAssertTrue(lines[0].contains("Explanation of `\(node.label)`"), "\(lines)")
+            XCTAssertTrue(lines
+                .contains { $0.hasPrefix("Node: `\(node.label)`") && $0.contains("\(linePrefix) \(line)") })
+        }
     }
 
     func testNodeLinesAreButtonsThatSelectTheirNode() throws {
@@ -203,6 +226,45 @@ final class ReviewExplainTests: XCTestCase {
         XCTAssertEqual(view.graphView.selectedStableID, target)
         XCTAssertEqual(view.state.selectedNodeStableID, target)
         XCTAssertTrue(window.firstResponder === view.graphView)
+    }
+
+    func testBeforeAndAfterExplanationNavigationPrefersTheOriginatingPane() throws {
+        let (window, view) = try windowedReview()
+        let function = try XCTUnwrap(view.currentFunction)
+        let condition = try XCTUnwrap(function.nodes.first { $0.old?.label == "if item.isTaxable" })
+        let oldCondition = try XCTUnwrap(condition.old)
+        let newCondition = try XCTUnwrap(condition.new)
+        let destination = try XCTUnwrap(function.nodes.first { $0.old?.label == "total += item.price + item.tax" })
+        let oldDestination = try XCTUnwrap(destination.old)
+        let newDestination = try XCTUnwrap(destination.new)
+        view.setPresentation(.beforeAfter)
+
+        for (graph, source, target) in [
+            (view.graphView, oldCondition, oldDestination),
+            (view.comparisonGraphView, newCondition, newDestination)
+        ] {
+            XCTAssertTrue(view.explainNode(withStableID: source.id.rawValue, in: graph))
+            let controller = try XCTUnwrap(view.explanationController)
+            let line = try XCTUnwrap(controller.lines.firstIndex { $0.nodeID == destination.id })
+            let link = try XCTUnwrap(controller.lineViews[line] as? NSButton)
+            link.performClick(nil)
+
+            XCTAssertNil(view.explanationPopover)
+            XCTAssertEqual(graph.selectedStableID, target.id.rawValue)
+            XCTAssertTrue(window.firstResponder === graph)
+        }
+    }
+
+    func testAnExplanationTracksAnAppKitPopoverClose() throws {
+        let (_, view) = try windowedReview()
+        let id = try affectedNode(in: view)
+        XCTAssertTrue(view.explainNode(withStableID: id, in: view.graphView))
+        let popover = try XCTUnwrap(view.explanationPopover?.popover)
+
+        popover.close()
+
+        XCTAssertNil(view.explanationPopover)
+        XCTAssertNil(view.explanationController)
     }
 
     func testEscapeClosesItAndReturnsFocusToTheGraph() throws {
@@ -235,8 +297,8 @@ final class ReviewExplainTests: XCTestCase {
 
     func testCopyAndReadingOrderAndAppearance() throws {
         let (window, view) = try windowedReview()
-        let pasteboard = NSPasteboard(name: NSPasteboard.Name("FlowDelta.ReviewExplainTests.\(UUID().uuidString)"))
-        view.pasteboard = pasteboard
+        let pasteboard = RecordingReviewPasteboard()
+        view.pasteboardWriter = pasteboard.write
         window.appearance = NSAppearance(named: .darkAqua)
         let id = try affectedNode(in: view)
         XCTAssertTrue(view.explainNode(withStableID: id, in: view.graphView))
@@ -246,7 +308,7 @@ final class ReviewExplainTests: XCTestCase {
         XCTAssertEqual(controller.copyButton.accessibilityLabel(), "Copy Explanation")
         XCTAssertNotNil(controller.copyButton.toolTip)
         controller.copyButton.performClick(nil)
-        XCTAssertEqual(pasteboard.string(forType: .string), FlowExplanationOutline.text(controller.explanation))
+        XCTAssertEqual(pasteboard.contents, FlowExplanationOutline.text(controller.explanation))
 
         let read = Self.leaves(of: controller.view).map { element -> String in
             (element as? NSButton)?.title ?? (element as? NSTextField)?.stringValue ?? ""
@@ -258,7 +320,6 @@ final class ReviewExplainTests: XCTestCase {
         XCTAssertTrue(labels.allSatisfy { $0.textColor == .labelColor || $0.textColor == .secondaryLabelColor })
         window.appearance = NSAppearance(named: .aqua)
         XCTAssertEqual(controller.view.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]), .aqua)
-        pasteboard.releaseGlobally()
     }
 
     // MARK: Helpers

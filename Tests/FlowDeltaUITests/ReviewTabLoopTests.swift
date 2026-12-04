@@ -54,6 +54,40 @@ final class ReviewTabLoopTests: XCTestCase {
         XCTAssertEqual(chain(from: view.hiddenNoiseButton).map { $0.accessibilityIdentifier() }, Self.loop)
     }
 
+    func testRebuildingAnEmbeddedReviewKeepsBothHostLinks() throws {
+        let view = FlowDeltaReviewView(frame: CGRect(x: 0, y: 0, width: 1280, height: 820))
+        view.reducesMotionOverride = true
+        try view.display(makeShippingReport())
+        let host = NSView(frame: view.frame)
+        host.addSubview(view)
+        let before = NSTextView(frame: NSRect(x: 5, y: 5, width: 100, height: 20))
+        let after = NSTextView(frame: NSRect(x: 110, y: 5, width: 100, height: 20))
+        host.addSubview(before)
+        host.addSubview(after)
+        let window = NSWindow(contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.initialFirstResponder = before
+        window.orderFront(nil)
+        addTeardownBlock { @MainActor in window.close() }
+
+        before.nextKeyView = view.hiddenNoiseButton
+        view.sourceView.textView.nextKeyView = after
+        after.nextKeyView = before
+        view.setShowsCoverage(false)
+        view.setPresentation(.beforeAfter)
+
+        XCTAssertTrue(before.nextKeyView === view.hiddenNoiseButton)
+        XCTAssertTrue(view.hiddenNoiseButton.previousKeyView === before)
+        XCTAssertTrue(view.sourceView.textView.nextKeyView === after)
+        XCTAssertTrue(after.previousKeyView === view.sourceView.textView)
+        XCTAssertTrue(window.makeFirstResponder(view.sourceView.textView))
+        window.selectNextKeyView(nil)
+        XCTAssertTrue(window.firstResponder === after)
+        window.selectPreviousKeyView(nil)
+        XCTAssertTrue(window.firstResponder === view.sourceView.textView)
+    }
+
     func testEachRowOfTheLoopReadsLeftToRight() throws {
         let (window, view) = try windowedReview()
         // Show every bar, so each control has a place on screen.

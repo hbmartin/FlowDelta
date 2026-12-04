@@ -2,7 +2,7 @@
 
 Date: 2026-12-02
 
-Result: **pre-release validation of `0.4.0` passed at `6318736`, and the final gate passed at `f87fd91` after the follow-ups** (see [Follow-up gate](#follow-up-gate-at-f87fd91)). The release dry run on the final head and the tag are still open (see [Open before tagging](#open-before-tagging)).
+Result: **pre-release validation passed at `6318736`, the follow-up gate passed at `f87fd91`, and the release dry run passed at `f729592`.** The PR #27–#32 fixes need verification on the new candidate before tagging. See [PR review follow-ups](#pr-review-follow-ups) and [Open before tagging](#open-before-tagging).
 
 Validation began after `notes/018-m4-implementation.md` recorded waves 0–5. It ran against `claude/m4-next` at `6318736`, which holds everything except M14 (accessibility and the Explain UI). M14 was running at the same time, so this record leaves out its UI and the final gate.
 
@@ -455,11 +455,71 @@ The maintainer held 0.4.0 for the follow-ups: the call-graph fix (G2: WU-1, WU-2
 
 The other four floors already sat 0.10 below their measurements.
 
+## PR review follow-ups
+
+The integration starts from `eff2867` (PR #33). The results above apply to the revisions named there. The items below require verification against the new release candidate.
+
+| Review | Disposition at the start of integration | Candidate checks pending |
+|---|---|---|
+| #27 | G1 fixed the original `c7a44c1` stack and false tangled gate. Action validation and finish handling now define the exit-code contract. | Recheck the historical stack. Verify SARIF attribution and automatic generation, stale comment suppression and exit-code precedence. Cover optimized Swift autoclosures, exact Unicode literal edits, complex Python comparisons, noise-filtered paths, old terminal text, exact path edges, Explain revision/overload matching and distinct gutter markers. |
+| #28 | The smoke helper now treats Git grep status 1 as no match. Later member work compares reads per receiver and counts qualified declaring types. | Retest receiver changes and nested types. Verify escaped Swift case names and contextual static calls, distinct diagnostic codes, embedded focus and the public reveal method, safe JavaScript `typeof` rewrites and observable computed keys, Swift autoclosure spellings and side-specific Explain text. |
+| #29 | Full-path declaring type identity and per-receiver use deltas landed in later work. | Compile stack prefixes for inferred Swift property types and setters, typed TypeScript assignment targets, Go exported receivers and revision-specific factories. Exercise a real concern move. Verify route overlap, reciprocal routes, orthogonality, anchor stability, long Paths titles and caller-sized summary cards. |
+| #30 | ArgumentParser's musl build failure was fixed in `0bca9e1`. Later static dry runs passed. | Check six machine-word syscall arguments, native Linux `linkat` fallback and late destination collisions. Run the static release and Alpine checks on both architectures. |
+| #31 | Later source-call resolution addressed the historical `groups[key]` false-call case. | Verify that case with the CLI. Exercise IndexStore columns and preservation of source edges, Python return changes, Swift qualifiers and shorthand bindings, TypeScript aliases, ambient types, re-exports and `satisfies`, and base-side removal metadata. Check the four-argument call-edge initializer, off-main gutter frames and snapshot mismatch reporting. |
+| #32 | PR #33 fixed the small-stack test teardown race and the coverage counter instability observed in CI. | Verify receiver annotations, full import paths, lexical Python imports, script namespace/default imports, Swift comment and module resolution, parameter bindings, side-specific aliases and factories, and member removals. Exercise direct failed-file regrouping, legacy report replay, forced thread-creation failure and bounded script import scanning. Repeat the small-stack and coverage checks. |
+
+The integration branch's debug CLI passed a scratch `stack --move` run for Swift inferred property changes, aliased TypeScript field writes, exported Go receivers, and Python return changes. Each fixture produced two prefixes that built or ran and a final tree equal to the target. The Action shell harness passed 228 checks, including a shift between pull request head and merge lines. The separate IndexStore suite passed all 14 tests on macOS.
+
+On macOS 27.2, the pre-fix PR #32 view and the integration view matched at 99.9820% with the same fixed 2× capture. Each matched the committed reference at approximately 97.56%, below the 99% threshold. The visible triage raster difference predates this integration on this host. The PNG comparator reports a normal mismatch with artifacts, and the reference remains available for the recording host. A real round-trip through an isolated named pasteboard also passed outside the managed sandbox. The actual VoiceOver rotor still needs a check on an interactive test host.
+
+### Candidate verification
+
+| Check | How to run or verify | Status |
+|---|---|---|
+| macOS and extension | Run `swift test`, `swift test -c release` and `swift build -c release`. Run `swift test --package-path Extensions/FlowDeltaIndexStore` and the extension's release build from a checkout named `FlowDelta`. | Pending |
+| Focused regressions and native UI | Build and run the Swift, TypeScript and Go stack prefixes and the Python intermediate state. Exercise real compiler indexes and injected worker failures. Verify the native reference snapshot and pasteboard on a recording host, and inspect a fresh diagnostic still. Drive both Reduce Motion settings and verify that VoiceOver rotor navigation updates the selected node and source pane. | Pending |
+| Style and coverage | Run the pinned SwiftFormat and strict SwiftLint commands in the README. Run macOS `xcodebuild` coverage as in Verify and check its result bundle with `scripts/check_coverage.py`. Check both Linux Verify jobs and their overall floor. | Pending |
+| Release CLI and repeatability | Run the CLI smoke matrix, export goldens, Action script harness, full and summary determinism digests and performance report on the candidate release binary. Compare `--jobs 1` and concurrent output. Check the hosted cross-platform digest and the enforced `macos-15` performance gate. Run the 30-node layout timing check separately on an idle host and retain its existing budget. | Pending |
+| Native Linux, Action and release packaging | Run the forced `linkat` fallback and late-collision checks on glibc and both static musl architectures. Use a same-repository PR to exercise the CodeQL uploader and verify its SARIF ID. Dispatch the candidate release dry run and check both static artifacts, native Linux and Alpine smoke, macOS arm64 and checksums. | Pending |
+| Consumer | Run the exact-version consumer preflight in a local mirror. Repeat from a fresh consumer against the published tag after authorization. | Pending |
+
+The local CLI checks below use an unused scratch directory and the candidate's release build.
+
+```sh
+repository=$(pwd)
+gate_dir=$(mktemp -d)
+binary="$(swift build -c release --show-bin-path)/flowdelta"
+/bin/bash action/test.sh "$binary"
+python3 -I scripts/test_perf_gate.py
+/bin/bash notes/artifacts/m4-validation/scratch.sh "$gate_dir/repos" "$repository"
+python3 -I notes/artifacts/m4-validation/smoke.py "$binary" "$repository" "$gate_dir/repos" "$gate_dir/smoke"
+FLOWDELTA_BINARY="$binary" scripts/determinism_digests.sh "$gate_dir/determinism"
+scripts/check_determinism.sh --runs 4 3af3d1d~1 3af3d1d c7a44c1~1 c7a44c1
+python3 -I scripts/perf_gate.py --binary "$binary" --report-only
+FLOWDELTA_VERIFY_NATIVE_SNAPSHOT=1 FLOWDELTA_M1_SCREENSHOT_PATH="$gate_dir/review.png" swift test --filter FlowDeltaReviewViewTests.testReviewViewMatchesNativeReferenceSnapshot
+```
+
+### Exact-version consumer
+
+Before requesting tag approval, take the candidate's committed SHA and create a private local mirror. Put the semantic tag in that mirror.
+
+```sh
+candidate=$(git rev-parse HEAD)
+consumer_dir=$(mktemp -d)
+mirror="$consumer_dir/FlowDelta.git"
+git clone --mirror "$(pwd)" "$mirror"
+git --git-dir "$mirror" tag v0.4.0 "$candidate"
+```
+
+Create a clean Swift 6.2 executable package in a sibling directory with macOS 15 as its platform. In its manifest, use `.package(url: "file:///…/FlowDelta.git", exact: "0.4.0")`, replacing the URL with the mirror's absolute file URL. Add product dependencies on `FlowDeltaCore`, `FlowDeltaAnalysis`, `FlowDeltaGit`, `FlowDeltaExport`, `FlowDeltaLayout` and `FlowDeltaUI` from package `FlowDelta`. Import all six modules and construct `FlowDeltaAnalyzer`, `GitCLIRevisionProvider`, `FlowDeltaReportExporter`, `DominatorAnchoredLayout` and, on the main actor, `FlowDeltaReviewView`. Assert that `FlowDeltaVersion.current` is `0.4.0`. Run `swift package resolve`, `swift build` and `swift run` from that consumer. Confirm that its `Package.resolved` records FlowDelta version `0.4.0` at the candidate SHA.
+
+After the maintainer authorizes and pushes `v0.4.0`, repeat in another clean consumer with `https://github.com/hbmartin/FlowDelta.git` as the package URL. Verify that the resolved commit equals the preflight candidate and that the consumer builds and runs. GitX adoption remains a separate integration.
+
 ## Open before tagging
 
-> **Done: `release.yml` dry run on the final code.** [Run 47377544277](https://github.com/hbmartin/FlowDelta/actions/runs/47377544277) passed at `f729592` (see [CI](#ci)). The fixes after it change only a test helper and one statement, so it still stands for the release build.
-
-> **TODO (integrator): clean exact-pin consumer gate.** Run a clean executable package that resolves FlowDelta at exact version `0.4.0`, as in `notes/014`. It should link Core, Analysis, Git, Export, Layout and UI, then build and run. This needs the tag, so it runs after the user's go-ahead.
+- Record the final candidate SHA, the completed checks above and the local exact-pin consumer evidence. If merging changes the SHA, repeat the candidate checks at the merge commit.
+- Once the candidate branch is available in `hbmartin/FlowDelta`, open or update the same-repository PR for Verify and Action CI. Dispatch `gh workflow run release.yml --repo hbmartin/FlowDelta --ref <candidate-branch>` and confirm the run's `headSha` equals the candidate. Its `workflow_dispatch` event skips publishing. [Earlier dry run at `f729592`](https://github.com/hbmartin/FlowDelta/actions/runs/47377544277)
+- After those gates pass, obtain the maintainer's approval for the tag push. The tag build verifies its version, then publishes checksummed assets and provenance through the release environment. Record the real remote consumer result, download the three release archives and `SHA256SUMS`, verify their checksums and run `gh attestation verify <archive> --repo hbmartin/FlowDelta` for each archive.
 
 ## Accepted risks and deferrals
 

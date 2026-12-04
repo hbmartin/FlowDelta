@@ -93,12 +93,42 @@ public struct SourceSnapshot: Codable, Hashable, Sendable {
     public let revision: RevisionIdentity
     public let language: SourceLanguage
     public let text: String
+    /// The Go package's complete import path, when known from this revision's module.
+    public let goPackageImportPath: String?
+    /// Re-export statements from unchanged local modules reachable from this file's imports.
+    package let scriptModuleReexports: [String: [MemberModuleImport]]?
 
     public init(path: String, revision: RevisionIdentity, language: SourceLanguage, text: String) {
+        self.init(path: path, revision: revision, language: language, text: text, goPackageImportPath: nil)
+    }
+
+    public init(
+        path: String, revision: RevisionIdentity, language: SourceLanguage, text: String, goPackageImportPath: String?
+    ) {
+        self.init(
+            path: path,
+            revision: revision,
+            language: language,
+            text: text,
+            goPackageImportPath: goPackageImportPath,
+            scriptModuleReexports: nil
+        )
+    }
+
+    package init(
+        path: String,
+        revision: RevisionIdentity,
+        language: SourceLanguage,
+        text: String,
+        goPackageImportPath: String?,
+        scriptModuleReexports: [String: [MemberModuleImport]]?
+    ) {
         self.path = path
         self.revision = revision
         self.language = language
         self.text = text
+        self.goPackageImportPath = goPackageImportPath
+        self.scriptModuleReexports = scriptModuleReexports
     }
 }
 

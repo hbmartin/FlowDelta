@@ -9,7 +9,7 @@
 # Written for bash 3.2.
 #
 # Environment: FLOWDELTA_BINARY, FLOWDELTA_WORKING_DIRECTORY, FLOWDELTA_BASE, FLOWDELTA_HEAD, FLOWDELTA_FORMATS,
-# FLOWDELTA_JSON_DETAIL, FLOWDELTA_FAIL_ON, FLOWDELTA_EVENT_NAME, FLOWDELTA_PULL_REQUEST_BASE,
+# FLOWDELTA_JSON_DETAIL, FLOWDELTA_FAIL_ON, FLOWDELTA_SARIF, FLOWDELTA_EVENT_NAME, FLOWDELTA_PULL_REQUEST_BASE,
 # FLOWDELTA_PULL_REQUEST_HEAD, FLOWDELTA_PUSH_BEFORE, FLOWDELTA_SHA, RUNNER_TEMP and GITHUB_OUTPUT.
 
 set -euo pipefail
@@ -59,7 +59,11 @@ is_json_detail "${FLOWDELTA_JSON_DETAIL:-}" \
 # is the step summary too.
 requested=" table "
 emits=()
-for format in $(words "${FLOWDELTA_FORMATS:-}") pr-comment; do
+formats=${FLOWDELTA_FORMATS:-}
+if [[ ${FLOWDELTA_SARIF:-} == true ]]; then
+    formats="$formats sarif"
+fi
+for format in $(words "$formats") pr-comment; do
     file_name "$format" > /dev/null \
         || usage_error "Unknown format '$format': use table, json, mermaid, markdown, sarif, ranges, codeql-ranges" \
             "or pr-comment."
@@ -77,21 +81,23 @@ done
 
 base=${FLOWDELTA_BASE:-}
 head=${FLOWDELTA_HEAD:-}
-revisions=()
+use_merge_base=false
 if [[ -n $base ]]; then
-    revisions=("$base" "${head:-HEAD}")
+    target=${head:-HEAD}
 elif [[ ${FLOWDELTA_EVENT_NAME:-} == pull_request ]]; then
     [[ -n ${FLOWDELTA_PULL_REQUEST_BASE:-} ]] || usage_error "The pull request event has no base commit; set base."
     # Three dots compare from the merge base, as the pull request's diff does.
-    revisions=("$FLOWDELTA_PULL_REQUEST_BASE...${head:-${FLOWDELTA_PULL_REQUEST_HEAD:-HEAD}}")
+    base=$FLOWDELTA_PULL_REQUEST_BASE
+    target=${head:-${FLOWDELTA_PULL_REQUEST_HEAD:-HEAD}}
+    use_merge_base=true
 elif [[ ${FLOWDELTA_EVENT_NAME:-} == push && -n ${FLOWDELTA_PUSH_BEFORE:-} && ! ${FLOWDELTA_PUSH_BEFORE} =~ ^0+$ ]]; then
-    revisions=("$FLOWDELTA_PUSH_BEFORE" "${head:-${FLOWDELTA_SHA:-HEAD}}")
+    base=$FLOWDELTA_PUSH_BEFORE
+    target=${head:-${FLOWDELTA_SHA:-HEAD}}
 else
     usage_error "Set base: this ${FLOWDELTA_EVENT_NAME:-unknown} event names no revisions to compare."
 fi
-for revision in "${revisions[@]}"; do
-    check_revision "$revision"
-done
+check_revision "$base"
+check_revision "$target"
 
 [[ -d $directory ]] || fail "working-directory $directory does not exist."
 repository_root=$(git -C "$directory" rev-parse --show-toplevel 2>/dev/null) \
@@ -99,6 +105,19 @@ repository_root=$(git -C "$directory" rev-parse --show-toplevel 2>/dev/null) \
 if [[ $(git -C "$directory" rev-parse --is-shallow-repository) == true ]]; then
     fail "The checkout in $directory is shallow, so it may lack the commits to compare. Check it out with" \
         "fetch-depth: 0 (actions/checkout)."
+fi
+
+# Pin the analyzed target before running the CLI so a moving branch or HEAD cannot change the upload's attribution.
+sarif_target=
+if [[ ${FLOWDELTA_EVENT_NAME:-} == pull_request && ${FLOWDELTA_SARIF:-} == true ]]; then
+    sarif_target=$(git -C "$repository_root" rev-parse --verify --end-of-options "$target^{commit}" 2>/dev/null) \
+        || fail "Could not resolve the SARIF analysis target '$target' to a commit."
+    target=$sarif_target
+fi
+if [[ $use_merge_base == true ]]; then
+    revisions=("$base...$target")
+else
+    revisions=("$base" "$target")
 fi
 
 output=$(mktemp -d "$RUNNER_TEMP/flowdelta.XXXXXX")
@@ -126,6 +145,7 @@ fi
     echo "exit-code=$status"
     echo "output-directory=$output"
     echo "repository-root=$repository_root"
+    echo "sarif-target=$sarif_target"
     for format in table pr-comment json sarif; do
         name=$(file_name "$format")
         if [[ $requested == *" $format "* && -f $output/$name ]]; then

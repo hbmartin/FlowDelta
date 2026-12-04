@@ -120,8 +120,7 @@ struct RewriteBodyScan {
     init(body root: SyntaxNode, grammar: RewriteGrammar) {
         self.grammar = grammar
         body = Self.offsets(root.range)
-        var ancestors: [SyntaxNode] = []
-        walk(root, ancestors: &ancestors, variable: true, member: false)
+        walk(root)
     }
 
     /// How many times `name` occurs in a variable position, counting its declarations.
@@ -135,31 +134,43 @@ struct RewriteBodyScan {
         return uses[name, default: []].allSatisfy { offset in bindings.contains { $0.covers(offset) } }
     }
 
-    /// Walks `node` with `ancestors` as the path to it, which it leaves as it found it.
-    private mutating func walk(_ node: SyntaxNode, ancestors: inout [SyntaxNode], variable: Bool, member: Bool) {
-        if grammar.rules.commentKinds.contains(node.kind) {
-            return
+    private mutating func walk(_ root: SyntaxNode) {
+        enum Step {
+            case enter(SyntaxNode, variable: Bool, member: Bool)
+            case leave
         }
-        if grammar.isScript, node.kind == "with_statement" {
-            hasDynamicScope = true
-        }
-        if node.children.isEmpty {
-            record(node, ancestors: ancestors, variable: variable, member: member)
-            return
-        }
-        if node.kind == "global_statement" || node.kind == "nonlocal_statement" {
-            let names = node.children.filter { grammar.variableKinds.contains($0.kind) }
-            nonLocalNames.formUnion(names.map { grammar.nameKey($0.text) })
-            return
-        }
-        ancestors.append(node)
-        defer { ancestors.removeLast() }
-        var previous: SyntaxNode?
-        for child in node.children where !grammar.rules.commentKinds.contains(child.kind) {
-            let isName = grammar.isNameContext(child, in: node, after: previous)
-            let isMember = member || grammar.isMember(after: previous) || grammar.isLabel(child, in: node)
-            walk(child, ancestors: &ancestors, variable: variable && !isName, member: isMember)
-            previous = child
+        var pending: [Step] = [.enter(root, variable: true, member: false)]
+        var ancestors: [SyntaxNode] = []
+        while let step = pending.popLast() {
+            guard case let .enter(node, variable, member) = step else {
+                ancestors.removeLast()
+                continue
+            }
+            if grammar.rules.commentKinds.contains(node.kind) {
+                continue
+            }
+            if grammar.isScript, node.kind == "with_statement" {
+                hasDynamicScope = true
+            }
+            if node.children.isEmpty {
+                record(node, ancestors: ancestors, variable: variable, member: member)
+                continue
+            }
+            if node.kind == "global_statement" || node.kind == "nonlocal_statement" {
+                let names = node.children.filter { grammar.variableKinds.contains($0.kind) }
+                nonLocalNames.formUnion(names.map { grammar.nameKey($0.text) })
+                continue
+            }
+            ancestors.append(node)
+            pending.append(.leave)
+            let children = grammar.significantChildren(of: node)
+            for index in children.indices.reversed() {
+                let child = children[index]
+                let previous = index > 0 ? children[index - 1] : nil
+                let isName = grammar.isNameContext(child, in: node, after: previous)
+                let isMember = member || grammar.isMember(after: previous) || grammar.isLabel(child, in: node)
+                pending.append(.enter(child, variable: variable && !isName, member: isMember))
+            }
         }
     }
 

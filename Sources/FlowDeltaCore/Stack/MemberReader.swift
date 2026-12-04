@@ -1,9 +1,9 @@
 /// The members one side of an entity reads, for `MemberReferences` and call resolution.
 package struct MemberReads: Sendable {
     /// Each member read, with one receiver per read: the names after `.` or `?.` in source order, then in a Swift
-    /// callable in a type the members it reads through implicit `self`, as reads through `.type` of its type, and in
+    /// callable in a type the members it reads through implicit `self`, as reads through its owner, and in
     /// TypeScript and JavaScript the members its destructurings name, through the destructured value. In Python,
-    /// TypeScript and JavaScript, a plain assignment's target is not a read.
+    /// JavaScript and for TypeScript's own inferred fields, a plain assignment can declare its member.
     package let receivers: [String: [MemberReceiver]]
     /// The receiver of each name after `.` or `?.`, by the UTF-16 offset in the file where the name's token starts,
     /// such as `foo`'s in `x.foo()`. Unlike `receivers`, it includes the targets of plain assignments. A name that is
@@ -26,27 +26,60 @@ package struct MemberReader: Sendable {
     package let imports: Set<String>
     /// The import statements of a TypeScript, JavaScript or Python file, in source order.
     let moduleImports: [MemberModuleImport]
+    private let importNamespaces: Set<String>
     /// The names that the file qualifies with each namespace its imports give a module, such as `Props` in
     /// `Util.Props`.
     let qualifiedNames: [String: Set<String>]
+    let scriptReexports: [MemberModuleImport]
+    let scriptDefault: String?
+    let isAmbientScript: Bool
+    let scriptGlobalTypes: Set<[String]>
 
     /// A reader of the entities of one side of a file, whose snapshot gives its imports.
-    package init(entities: [SourceEntity], snapshot: SourceSnapshot?, typeNames: MemberTypeNames) {
+    package init(
+        entities: [SourceEntity],
+        snapshot: SourceSnapshot?,
+        typeNames: MemberTypeNames,
+        supplementalReexports: [MemberModuleImport] = []
+    ) {
         self.entities = entities
         self.typeNames = typeNames
         imports = snapshot.map { MemberImports.names(in: $0.text, language: $0.language) } ?? []
         let statements = snapshot.map { MemberImports.moduleImports(in: $0.text, language: $0.language) } ?? []
         let namespaces = Set(statements.flatMap(\.namespaces))
+        importNamespaces = namespaces
         moduleImports = statements
         qualifiedNames = namespaces.isEmpty
             ? [:]
             : snapshot.map { MemberImports.qualifiedNames(in: $0.text, by: namespaces) } ?? [:]
+        if let snapshot, MemberFamily(snapshot.language) == .script {
+            scriptReexports = MemberImports.scriptReexports(in: snapshot.text)
+            scriptDefault = MemberImports.scriptDefaultExport(in: snapshot.text)
+            isAmbientScript = snapshot.path.hasSuffix(".d.ts") && !MemberImports.isScriptModule(snapshot.text)
+            let ranges = MemberImports.scriptGlobalRanges(in: snapshot.text)
+            scriptGlobalTypes = Set(entities.filter { entity in
+                entity.kind == .type && ranges.contains { $0.contains(entity.range.start.utf16Offset) }
+            }.map(MemberIndex.typePath))
+        } else {
+            scriptReexports = supplementalReexports
+            scriptDefault = nil
+            isAmbientScript = false
+            scriptGlobalTypes = []
+        }
     }
 
     /// The name of the type that a script or Python file imports under the name `local`, such as `Props` for `P` from
     /// `{ Props as P }`, or else `local` itself.
     func importedName(of local: String) -> String {
-        moduleImports.lazy.compactMap { $0.names[local] }.first ?? local
+        moduleImports.lazy.compactMap { $0.names[local] }.first { $0 != "default" } ?? local
+    }
+
+    package static func declaredResultType(of entity: SourceEntity, language: SourceLanguage) -> String? {
+        MemberDeclarations.resultType(of: entity, language: language)
+    }
+
+    package static func goParameterTypes(of entity: SourceEntity) -> [String: String] {
+        MemberReceiverBindings.goParameters(of: entity)
     }
 
     package func reads(of entity: SourceEntity, language: SourceLanguage) -> MemberReads {
@@ -65,15 +98,18 @@ package struct MemberReader: Sendable {
         for index in tokens.indices.dropFirst() {
             let token = tokens[index]
             let dot = tokens[index - 1]
-            guard token.isNamed, dot.text == "." || dot.text == "?.", MemberReferences.isIdentifier(token.text)
+            let member = MemberReferences.identifier(token.text)
+            guard token.isNamed, dot.text == "." || dot.text == "?.", MemberReferences.isIdentifier(member)
             else { continue }
             let classified = receiver(ofDotAt: index - 1, in: tokens, context: context)
             receiverAt[token.range.start.utf16Offset] = classified
             if classified == .implicit, index >= 2, tokens[index - 2].text == "\\" {
-                keyPathMembers.insert(token.text)
+                keyPathMembers.insert(member)
             }
-            if !writes.contains(token.range.start.utf16Offset) {
-                receivers[token.text, default: []].append(classified)
+            if !writes.contains(token.range.start.utf16Offset)
+                || language == .typescript && classified != context.selfReceiver
+            {
+                receivers[member, default: []].append(classified)
             }
         }
         switch context.family {
@@ -82,7 +118,7 @@ package struct MemberReader: Sendable {
             // no read.
             if let selfType = context.selfType {
                 for member in MemberImplicitReads.reads(of: entity) {
-                    receivers[member, default: []].append(.type(selfType))
+                    receivers[member, default: []].append(context.selfReceiver ?? .type(selfType))
                 }
             }
         case .script:
@@ -117,6 +153,14 @@ package struct MemberReader: Sendable {
         package let selfType: String?
         /// The names that mean `selfType`: `self`, `this`, `Self`, `cls`, and a Go method's receiver.
         package let selfNames: Set<String>
+        let ownerPath: [String]
+        let bindings: MemberReceiverBindings
+        let path: String
+
+        var selfReceiver: MemberReceiver? {
+            guard let selfType else { return nil }
+            return family == .swift ? .owner(ownerPath) : .type(selfType)
+        }
     }
 
     /// The context in which `receiver(at:in:context:)` classifies the entity's receivers.
@@ -124,7 +168,10 @@ package struct MemberReader: Sendable {
         Context(
             family: MemberFamily(language),
             selfType: MemberDeclarations.container(of: entity),
-            selfNames: selfNames(of: entity, language: language)
+            selfNames: selfNames(of: entity, language: language),
+            ownerPath: MemberIndex.typePath(of: entity),
+            bindings: MemberReceiverBindings(entity: entity, language: language),
+            path: entity.path
         )
     }
 
@@ -161,10 +208,9 @@ package struct MemberReader: Sendable {
     /// type's.
     private static func receiverExpression(in value: SyntaxNode) -> SyntaxNode? {
         switch value.kind {
-        case "identifier", "member_expression", "call_expression", "new_expression", "this", "as_expression",
-             "satisfies_expression":
+        case "identifier", "member_expression", "call_expression", "new_expression", "this", "as_expression":
             value
-        case "parenthesized_expression", "await_expression", "non_null_expression":
+        case "parenthesized_expression", "await_expression", "non_null_expression", "satisfies_expression":
             value.children.first { $0.isNamed && !$0.kind.hasSuffix("comment") }.flatMap(receiverExpression(in:))
         default:
             nil
@@ -213,17 +259,27 @@ package struct MemberReader: Sendable {
     /// implicit member, and the keyword gives `.implicit`.
     package func receiver(at tokenIndex: Int, in tokens: [SyntaxNode], context: Context) -> MemberReceiver {
         guard tokens.indices.contains(tokenIndex) else { return .opaque }
-        let text = tokens[tokenIndex].text
+        let token = tokens[tokenIndex]
+        let text = MemberReferences.identifier(token.text)
         if text == ")" {
             return callResult(endingAt: tokenIndex, in: tokens, family: context.family)
         }
         if context.selfNames.contains(text) {
-            return context.selfType.map(MemberReceiver.type) ?? .opaque
+            return context.selfReceiver ?? .opaque
         }
         // A subscript result, a literal or `super` names no type.
         guard text != "super", MemberReferences.isIdentifier(text) else { return .opaque }
         // After a keyword, such as Swift's `case .swift:`, the dot starts an implicit member.
         guard tokens[tokenIndex].isNamed else { return context.family == .swift ? .implicit : .opaque }
+        if let binding = context.bindings.binding(named: text, at: token.range.start.utf16Offset) {
+            return binding.type.map(MemberReceiver.type) ?? (binding.annotated ? .opaque : .variable(text))
+        }
+        if context.family == .go, let type = typeNames.goType(of: text, in: context.path) {
+            return .type(type)
+        }
+        if let type = qualifiedType(endingAt: tokenIndex, in: tokens, family: context.family) {
+            return .type(type)
+        }
         if context.family == .swift, let type = typeNames.aliases[text] {
             return .type(type)
         }
@@ -234,6 +290,30 @@ package struct MemberReader: Sendable {
             return .opaque
         }
         return text.first?.isUppercase == true ? .type(text) : .variable(text)
+    }
+
+    private func qualifiedType(endingAt index: Int, in tokens: [SyntaxNode], family: MemberFamily) -> String? {
+        guard family == .swift || !importNamespaces.isEmpty,
+              MemberReferences.identifier(tokens[index].text).first?.isUppercase == true
+        else { return nil }
+        var first = index
+        while first >= 2, tokens[first - 1].text == ".", tokens[first - 2].isNamed,
+              MemberReferences.isIdentifier(MemberReferences.identifier(tokens[first - 2].text))
+        {
+            if family == .swift, MemberReferences.identifier(tokens[first - 2].text).first?.isUppercase != true {
+                break
+            }
+            first -= 2
+        }
+        guard first != index else { return nil }
+        let name = tokens[first ... index].map { MemberReferences.identifier($0.text) }.joined()
+        if family == .swift {
+            return name
+        }
+        guard first == 0 || tokens[first - 1].text != ".",
+              importNamespaces.contains(where: { name.hasPrefix($0 + ".") })
+        else { return nil }
+        return name
     }
 }
 

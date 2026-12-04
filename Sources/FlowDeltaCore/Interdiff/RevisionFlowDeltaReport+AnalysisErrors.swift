@@ -1,14 +1,15 @@
 package extension RevisionFlowDeltaReport {
     /// The errors the report's analysis recorded, for the revision or one of its files, such as a file it could not
     /// parse or a function whose flow it could not build, in report order. An analysis lists a file's errors both on
-    /// the file and on the report, so errors with the same path, range and message are kept once; the same message
+    /// the file and on the report, so errors with the same code, path, range and message are kept once; the same
+    /// message
     /// elsewhere is another error. Each message starts with `label` and a colon, such as
     /// `Previous iteration: Could not analyze Big.swift: …`, so a document that compares several reports says which
     /// analysis failed.
     func analysisErrors(labeled label: String) -> [AnalysisDiagnostic] {
         var seen = Set<ErrorPlace>()
         return (diagnostics + files.flatMap(\.diagnostics)).compactMap { error in
-            let place = ErrorPlace(path: error.path, range: error.range, message: error.message)
+            let place = ErrorPlace(code: error.code, path: error.path, range: error.range, message: error.message)
             guard error.severity == .error, seen.insert(place).inserted else { return nil }
             return AnalysisDiagnostic(
                 severity: error.severity,
@@ -23,6 +24,7 @@ package extension RevisionFlowDeltaReport {
 
 /// What makes two analysis errors the same error.
 private struct ErrorPlace: Hashable {
+    let code: DiagnosticCode
     let path: String?
     let range: SourceRange?
     let message: String
@@ -42,6 +44,83 @@ package extension FileFlowDelta {
     /// error and none of its entities' changes.
     var analysisFailed: Bool {
         diagnostics.contains(where: \.failsItsFile)
+    }
+}
+
+/// Paths whose changes are unverified, including both sides of a rename and failures saved only on the report.
+package struct FailedAnalysisFiles: Sendable {
+    private let paths: Set<String>
+
+    package init(files: [FileFlowDelta], diagnostics: [AnalysisDiagnostic] = []) {
+        let reported = Set(diagnostics.filter(\.failsItsFile).compactMap(\.path))
+        paths = files.reduce(into: reported) { paths, file in
+            let sides = [file.comparison.old?.path, file.comparison.new?.path].compactMap(\.self)
+            if file.analysisFailed || !reported.isDisjoint(with: sides) {
+                paths.formUnion(sides)
+            }
+        }
+    }
+
+    package func contains(path: String) -> Bool {
+        paths.contains(path)
+    }
+
+    package func contains(_ file: FileFlowDelta) -> Bool {
+        [file.comparison.old?.path, file.comparison.new?.path].compactMap(\.self).contains(where: contains(path:))
+    }
+
+    package func contains(_ change: EntityChange) -> Bool {
+        [change.old?.path, change.new?.path].compactMap(\.self).contains(where: contains(path:))
+    }
+
+    package func analyzed(in files: [FileFlowDelta]) -> [FileFlowDelta] {
+        guard !paths.isEmpty else { return files }
+        return files.compactMap { file in
+            guard !contains(file) else { return nil }
+            let changes = file.entityChanges.filter { !contains($0) }
+            let functions = file.functionDeltas.filter { !contains($0.entityChange) }
+            if changes.count == file.entityChanges.count, functions.count == file.functionDeltas.count {
+                return file
+            }
+            return FileFlowDelta(
+                comparison: file.comparison,
+                entityChanges: changes,
+                functionDeltas: functions,
+                diagnostics: file.diagnostics
+            )
+        }
+    }
+
+    package func forRegrouping(_ report: RevisionFlowDeltaReport) -> RevisionFlowDeltaReport {
+        guard !paths.isEmpty else { return report }
+        let excluded = report.entityChanges.filter(contains)
+        let excludedCalls = Set(excluded.map { CallGraphNode.stableID(for: $0) })
+        let graph = report.callGraph.map { graph in
+            let nodes = graph.nodes.filter { node in
+                !excludedCalls.contains(node.id) && !(node.path.map(contains(path:)) ?? false)
+            }
+            let included = Set(nodes.map(\.id))
+            return CallGraph(
+                nodes: nodes,
+                edges: graph.edges.filter { included.contains($0.caller) && included.contains($0.callee) }
+            )
+        }
+        var scopes = report.concernTypeScopes?.filter { !contains(path: $0.key) }
+        for change in excluded {
+            if let entity = change.new {
+                scopes?[entity.path]?[entity.body.id.rawValue] = nil
+            }
+        }
+        return RevisionFlowDeltaReport(
+            base: report.base,
+            target: report.target,
+            files: analyzed(in: report.files),
+            callGraph: graph,
+            diagnostics: report.diagnostics,
+            concerns: nil,
+            concernTypeScopes: scopes,
+            concernScopeVersion: report.concernScopeVersion
+        )
     }
 }
 

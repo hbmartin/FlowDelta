@@ -50,12 +50,16 @@ final class MemberReferenceTypePathTests: XCTestCase {
         // Both `State`s add a static `zero`, and both add `tally`.
         let members = "        static let zero = 0\n        var tally = 0\n"
         let readers = """
-        func top(state: Thing, item: Thing) -> Int {
+        func top() -> Int {
+            let state = input
+            let item = input
             State.zero + state.tally + item.tally
         }
 
         extension FeatureB {
-            static func inside(state: Thing, item: Thing) -> Int {
+            static func inside() -> Int {
+                let state = input
+                let item = input
                 State.zero + state.tally + item.tally
             }
         }

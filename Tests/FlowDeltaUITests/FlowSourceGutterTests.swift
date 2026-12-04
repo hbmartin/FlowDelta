@@ -264,37 +264,32 @@ final class FlowSourceGutterTests: XCTestCase {
         XCTAssertEqual(gutter.accessibilityLabel(), "Change gutter")
     }
 
-    /// Assistive apps may ask on another thread. The element then reads its label and the frame read last on the
-    /// main thread, zero before the first, rather than trapping on the gutter's main-thread layout.
+    /// Assistive apps can read visible geometry even if they have never asked for a frame on the main thread.
     func testALineElementCanBeReadOffTheMainThread() async throws {
-        let (pane, gutter) = try makePane(lines: 300, marks: [Mark(kind: .modified, line: 250)])
-        let element = try XCTUnwrap(gutter.lineAccessibilityElements().first as? FlowSourceGutterLineElement)
-        let request = OffMainRequest(element: element)
-        let created = await Task.detached { request.element.read() }.value
-        XCTAssertFalse(created.onMainThread)
-        XCTAssertEqual(created.label, "Line 251: modified")
-        XCTAssertEqual(created.role, .staticText)
-        XCTAssertEqual(created.parent, ObjectIdentifier(gutter))
-        XCTAssertEqual(created.frameInParent, .zero, "No frame was read on the main thread yet")
-        XCTAssertEqual(created.frame, .zero)
-
-        let before = element.read()
-        XCTAssertTrue(before.onMainThread)
-        XCTAssertEqual(before.frameInParent, try XCTUnwrap(gutter.lineRect(forLine: 250)))
-        let offBefore = await Task.detached { request.element.read() }.value
-        XCTAssertEqual(offBefore.frameInParent, before.frameInParent, "The frame read last on the main thread")
-        XCTAssertEqual(offBefore.frame, before.frame)
+        let (pane, gutter) = try makePane(lines: 300, marks: [
+            Mark(kind: .modified, line: 3), Mark(kind: .added, line: 250)
+        ])
+        let elements = gutter.lineAccessibilityElements().compactMap { $0 as? FlowSourceGutterLineElement }
+        let start = try OffMainRequest(element: XCTUnwrap(elements.first))
+        let end = try OffMainRequest(element: XCTUnwrap(elements.last))
+        let before = await Task.detached { start.element.read() }.value
+        XCTAssertFalse(before.onMainThread)
+        XCTAssertEqual(before.label, "Line 4: modified")
+        XCTAssertEqual(before.role, .staticText)
+        XCTAssertEqual(before.parent, ObjectIdentifier(gutter))
+        XCTAssertGreaterThan(before.frameInParent.height, 0)
+        XCTAssertEqual(before.frameInParent, try XCTUnwrap(gutter.lineRect(forLine: 3)))
+        let notYetVisible = await Task.detached { end.element.read() }.value
+        XCTAssertEqual(notYetVisible.frameInParent, .zero)
 
         let range = NSRange(location: (pane.textView.string as NSString).range(of: "line 251").location, length: 0)
         pane.textView.scrollRangeToVisible(range)
         pane.layoutSubtreeIfNeeded()
-        let after = element.read()
-        XCTAssertNotEqual(after.frameInParent.minY, before.frameInParent.minY, accuracy: 1, "It follows the line")
-        let offAfter = await Task.detached { request.element.read() }.value
+        let offAfter = await Task.detached { end.element.read() }.value
         XCTAssertFalse(offAfter.onMainThread)
-        XCTAssertEqual(offAfter.frameInParent, after.frameInParent, "The frame read last on the main thread")
-        XCTAssertEqual(offAfter.frame, after.frame)
-        XCTAssertEqual(offAfter.label, "Line 251: modified")
+        XCTAssertEqual(offAfter.frameInParent, try XCTUnwrap(gutter.lineRect(forLine: 250)))
+        XCTAssertGreaterThan(offAfter.frameInParent.height, 0)
+        XCTAssertEqual(offAfter.label, "Line 251: added")
     }
 
     /// Marks near the end of a long file leave its text to be laid out as it is shown: making the line elements
@@ -389,6 +384,29 @@ final class FlowSourceGutterTests: XCTestCase {
             let colors = Mark.Kind.allCases.map { palette.gutterColor(for: $0) }
             XCTAssertEqual(Set(colors.map(\.description)).count, colors.count)
         }
+    }
+
+    func testBetweenLineInsertionAndRemovalDrawOppositeWedges() throws {
+        let insertion = Mark(kind: .added, line: 2, isBetweenLines: true)
+        let removal = Mark(kind: .removed, line: 4, isBetweenLines: true)
+        let (_, gutter) = try makePane(lines: 8, marks: [insertion, removal])
+        let bitmap = try XCTUnwrap(gutter.bitmapImageRepForCachingDisplay(in: gutter.bounds))
+        gutter.cacheDisplay(in: gutter.bounds, to: bitmap)
+        let scale = CGFloat(bitmap.pixelsWide) / gutter.bounds.width
+        let column = FlowSourceGutterView.Column.wedge
+        let colors = FlowPalette.resolved(for: gutter.effectiveAppearance)
+
+        func pixel(_ mark: Mark, x: CGFloat) throws -> NSColor {
+            let area = try XCTUnwrap(gutter.markRect(for: mark))
+            let y = area.minY + 1.5
+            return try XCTUnwrap(bitmap.colorAt(x: Int(x * scale), y: Int(y * scale))?.usingColorSpace(.sRGB))
+        }
+        let left = column.minX + 1
+        let right = column.maxX - 2
+        try assertColor(pixel(insertion, x: right), colors.gutterColor(for: .added))
+        try assertColor(pixel(removal, x: left), colors.gutterColor(for: .removed))
+        try assertColor(pixel(insertion, x: left), .textBackgroundColor)
+        try assertColor(pixel(removal, x: right), .textBackgroundColor)
     }
 
     func testTheReviewGutterMarksTheSideOnScreen() throws {

@@ -51,8 +51,8 @@ public struct FlowNoiseFilterResult: Hashable, Sendable {
 }
 
 public enum FlowNoiseFilter {
-    /// Shows hidden modified nodes as retained, prunes the causality they triggered, and shows an affected node
-    /// left without causality as retained.
+    /// Shows hidden modified nodes and edges that repeat their labels as retained. Prunes the causality those
+    /// nodes triggered and shows an affected node left without causality as retained.
     public static func apply(_ policy: FlowNoisePolicy, to function: FunctionFlowDelta) -> FlowNoiseFilterResult {
         let hidden = hiddenNodeIDs(policy, in: function)
         guard !hidden.isEmpty else {
@@ -73,11 +73,31 @@ public enum FlowNoiseFilter {
             oldGraph: function.oldGraph,
             newGraph: function.newGraph,
             nodes: nodes,
-            edges: function.edges,
+            edges: hidingEdgeLabels(in: function, ownedBy: hidden),
             dataFlow: function.dataFlow,
             classifications: function.classifications
         )
         return FlowNoiseFilterResult(function: filtered, hiddenNodeIDs: hidden)
+    }
+
+    private static func hidingEdgeLabels(
+        in function: FunctionFlowDelta,
+        ownedBy hidden: Set<StableID>
+    ) -> [FlowEdgeDelta] {
+        let oldNodes = Dictionary(function.nodes.compactMap { node in
+            node.old.map { ($0.id, node) }
+        }, uniquingKeysWith: { first, _ in first })
+        return function.edges.map { change in
+            guard change.state == .modified, let old = change.old, let new = change.new,
+                  old.kind == new.kind, old.label != new.label,
+                  let source = oldNodes[old.source], source.new?.id == new.source,
+                  let target = oldNodes[old.target], target.new?.id == new.target,
+                  [source, target].contains(where: { node in
+                      hidden.contains(node.id) && old.label == node.old?.label && new.label == node.new?.label
+                  })
+            else { return change }
+            return FlowEdgeDelta(id: change.id, old: old, new: new, state: .retained)
+        }
     }
 
     /// The report with every function delta as `policy` shows it.

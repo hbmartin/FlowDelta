@@ -35,42 +35,122 @@ struct RewriteEquivalence {
     let newLocal: (SyntaxNode) -> Bool
     var substitution: Substitution?
 
+    private struct Pair {
+        let old: SyntaxNode
+        let new: SyntaxNode
+        var variable = true
+    }
+
+    /// One way to match a pair. Every child pair has to match before this choice succeeds.
+    private struct Choice {
+        let pairs: [Pair]
+        let rules: Rules
+    }
+
+    private enum Strategy: CaseIterable {
+        case substitute, sameSyntax, compoundAssignment, commutedComparison
+    }
+
+    private struct Frame {
+        let pair: Pair
+        var strategies = Strategy.allCases[...]
+        var alternatives: ArraySlice<Choice> = []
+        var children: ArraySlice<Pair>?
+        var rules: Rules = []
+    }
+
     /// The rules that make `old` equivalent to `new`, or nil when they are not equivalent.
     func compare(_ old: SyntaxNode, _ new: SyntaxNode, variable: Bool = true) -> Rules? {
-        if variable, let substitution, let rules = substitute(substitution, old, new) {
-            return rules
+        var stack = [Frame(pair: Pair(old: old, new: new, variable: variable))]
+        var childResult: Rules?
+        while var frame = stack.popLast() {
+            if frame.children != nil {
+                if let childResult {
+                    frame.rules.formUnion(childResult)
+                } else {
+                    frame.children = nil
+                }
+            }
+            while frame.children == nil {
+                if let choice = frame.alternatives.popFirst() {
+                    frame.children = choice.pairs[...]
+                    frame.rules = choice.rules
+                } else if let strategy = frame.strategies.popFirst() {
+                    frame.alternatives = choices(for: frame.pair, using: strategy)[...]
+                } else {
+                    break
+                }
+            }
+            guard let remaining = frame.children else {
+                childResult = nil
+                continue
+            }
+            guard let next = remaining.first else {
+                childResult = frame.rules
+                continue
+            }
+            frame.children = remaining.dropFirst()
+            stack.append(frame)
+            stack.append(Frame(pair: next))
         }
-        let rules = grammar.rules
-        if rules.literalKinds.contains(old.kind) || rules.literalKinds.contains(new.kind) {
+        return childResult
+    }
+
+    private func choices(for pair: Pair, using strategy: Strategy) -> [Choice] {
+        switch strategy {
+        case .substitute: return substitutions(for: pair)
+        case .sameSyntax: return sameSyntax(pair).map { [$0] } ?? []
+        case .compoundAssignment, .commutedComparison:
+            guard !isLiteral(pair), !pair.old.children.isEmpty, !pair.new.children.isEmpty else { return [] }
+            if strategy == .compoundAssignment {
+                return compoundAssignment(pair.old, pair.new)
+            }
+            return commutedComparison(pair.old, pair.new).map { [$0] } ?? []
+        }
+    }
+
+    private func substitutions(for pair: Pair) -> [Choice] {
+        guard pair.variable, let substitution else { return [] }
+        let local = substitution.isOld ? pair.old : pair.new
+        guard local.children.isEmpty, grammar.variableKinds.contains(local.kind),
+              grammar.nameKey(local.text) == substitution.name
+        else { return [] }
+        let other = substitution.isOld ? pair.new : pair.old
+        return ([other] + (grammar.parenthesized(other).map { [$0] } ?? [])).map { candidate in
+            let comparison = substitution.isOld
+                ? Pair(old: substitution.expression, new: candidate)
+                : Pair(old: candidate, new: substitution.expression)
+            return Choice(pairs: [comparison], rules: .substitution)
+        }
+    }
+
+    private func isLiteral(_ pair: Pair) -> Bool {
+        grammar.rules.literalKinds.contains(pair.old.kind) || grammar.rules.literalKinds.contains(pair.new.kind)
+    }
+
+    private func sameSyntax(_ pair: Pair) -> Choice? {
+        let (old, new) = (pair.old, pair.new)
+        if isLiteral(pair) {
             // By scalars: `String` equality would take `é` and `e` followed by U+0301 for one value.
             let before = FlowNoiseClassifier.literalToken(of: old).map { Array($0.unicodeScalars) }
             let after = FlowNoiseClassifier.literalToken(of: new).map { Array($0.unicodeScalars) }
-            return old.kind == new.kind && before == after ? [] : nil
+            return old.kind == new.kind && before == after ? Choice(pairs: [], rules: []) : nil
         }
         if old.children.isEmpty || new.children.isEmpty {
-            return compareLeaves(old, new, variable: variable)
+            return compareLeaves(old, new, variable: pair.variable).map { Choice(pairs: [], rules: $0) }
         }
-        if let structural = compareChildren(old, new, variable: variable) {
-            return structural
+        guard old.kind == new.kind else { return nil }
+        let oldChildren = grammar.significantChildren(of: old)
+        let newChildren = grammar.significantChildren(of: new)
+        guard oldChildren.count == newChildren.count else { return nil }
+        var previous: SyntaxNode?
+        let children = zip(oldChildren, newChildren).map { oldChild, newChild in
+            let isName = grammar.isNameContext(oldChild, in: old, after: previous)
+                || grammar.isLiteralKey(oldChild, in: old)
+            previous = oldChild
+            return Pair(old: oldChild, new: newChild, variable: pair.variable && !isName)
         }
-        return compoundAssignment(old, new) ?? commutedComparison(old, new)
-    }
-
-    private func substitute(_ substitution: Substitution, _ old: SyntaxNode, _ new: SyntaxNode) -> Rules? {
-        let local = substitution.isOld ? old : new
-        guard local.children.isEmpty, grammar.variableKinds.contains(local.kind),
-              grammar.nameKey(local.text) == substitution.name
-        else { return nil }
-        let other = substitution.isOld ? new : old
-        for candidate in [other] + (grammar.parenthesized(other).map { [$0] } ?? []) {
-            let matched = substitution.isOld
-                ? compare(substitution.expression, candidate)
-                : compare(candidate, substitution.expression)
-            if let matched {
-                return matched.union(.substitution)
-            }
-        }
-        return nil
+        return Choice(pairs: children, rules: [])
     }
 
     private func compareLeaves(_ old: SyntaxNode, _ new: SyntaxNode, variable: Bool) -> Rules? {
@@ -85,77 +165,65 @@ struct RewriteEquivalence {
         return oldKey == newKey ? [] : .rename
     }
 
-    private func compareChildren(_ old: SyntaxNode, _ new: SyntaxNode, variable: Bool) -> Rules? {
-        guard old.kind == new.kind else { return nil }
-        let oldChildren = grammar.significantChildren(of: old)
-        let newChildren = grammar.significantChildren(of: new)
-        guard oldChildren.count == newChildren.count else { return nil }
-        var result: Rules = []
-        var previous: SyntaxNode?
-        for (oldChild, newChild) in zip(oldChildren, newChildren) {
-            let isName = grammar.isNameContext(oldChild, in: old, after: previous)
-                || grammar.isLiteralKey(oldChild, in: old)
-            guard let rules = compare(oldChild, newChild, variable: variable && !isName) else { return nil }
-            result.formUnion(rules)
-            previous = oldChild
-        }
-        return result
-    }
-
     // MARK: Rules
 
     /// `x op= e` on one side and `x = x op e` on the other.
-    private func compoundAssignment(_ old: SyntaxNode, _ new: SyntaxNode) -> Rules? {
+    private func compoundAssignment(_ old: SyntaxNode, _ new: SyntaxNode) -> [Choice] {
         guard let before = grammar.assignment(old), let after = grammar.assignment(new), before.op != after.op
-        else { return nil }
+        else { return [] }
         if after.op == "=", before.op.hasSuffix("=") {
             return expansion(of: before, as: after, compoundIsOld: true)
         }
         if before.op == "=", after.op.hasSuffix("=") {
             return expansion(of: after, as: before, compoundIsOld: false)
         }
-        return nil
+        return []
     }
 
     private func expansion(
         of compound: RewriteGrammar.Assignment,
         as plain: RewriteGrammar.Assignment,
         compoundIsOld: Bool
-    ) -> Rules? {
+    ) -> [Choice] {
         let op = String(compound.op.dropLast())
         // Swift and Go may read the target after the value runs, so an impure value could change what it reads.
         let readsTargetFirst = grammar.language == .javascript || grammar.language == .typescript
         guard RewriteGrammar.compoundOperators.contains(op), grammar.isPlainTarget(compound.target),
               readsTargetFirst || grammar.isPure(compound.value),
               let binary = grammar.binary(grammar.parenthesized(plain.value) ?? plain.value), binary.op == op
-        else { return nil }
+        else { return [] }
         if grammar.isScript {
             let compoundLocal = compoundIsOld ? oldLocal : newLocal
             let plainLocal = compoundIsOld ? newLocal : oldLocal
             guard compound.target.kind == "identifier", plain.target.kind == "identifier",
                   compoundLocal(compound.target), plainLocal(plain.target)
-            else { return nil }
+            else { return [] }
         }
-        func oriented(_ compoundSide: SyntaxNode, _ plainSide: SyntaxNode) -> Rules? {
-            compoundIsOld ? compare(compoundSide, plainSide) : compare(plainSide, compoundSide)
+        func oriented(_ compoundSide: SyntaxNode, _ plainSide: SyntaxNode) -> Pair {
+            compoundIsOld ? Pair(old: compoundSide, new: plainSide) : Pair(old: plainSide, new: compoundSide)
         }
-        guard let target = oriented(compound.target, plain.target),
-              let operand = oriented(compound.target, binary.left),
-              let value = oriented(compound.value, binary.right)
-              ?? grammar.parenthesized(binary.right).flatMap({ oriented(compound.value, $0) })
-              ?? grammar.parenthesized(compound.value).flatMap({ oriented($0, binary.right) })
-        else { return nil }
-        return target.union(operand).union(value).union(.compoundAssignment)
+        let target = oriented(compound.target, plain.target)
+        let operand = oriented(compound.target, binary.left)
+        var values = [oriented(compound.value, binary.right)]
+        if let right = grammar.parenthesized(binary.right) {
+            values.append(oriented(compound.value, right))
+        }
+        if let value = grammar.parenthesized(compound.value) {
+            values.append(oriented(value, binary.right))
+        }
+        return values.map { Choice(pairs: [target, operand, $0], rules: .compoundAssignment) }
     }
 
     /// `a < b` on one side and `b > a` on the other, or `==`/`!=` with its operands swapped.
-    private func commutedComparison(_ old: SyntaxNode, _ new: SyntaxNode) -> Rules? {
+    private func commutedComparison(_ old: SyntaxNode, _ new: SyntaxNode) -> Choice? {
         guard let before = grammar.binary(old), let after = grammar.binary(new),
               RewriteGrammar.mirroredComparisons[before.op] == after.op,
-              allowsComparison(before, isLocal: oldLocal), allowsComparison(after, isLocal: newLocal),
-              let left = compare(before.left, after.right), let right = compare(before.right, after.left)
+              allowsComparison(before, isLocal: oldLocal), allowsComparison(after, isLocal: newLocal)
         else { return nil }
-        return left.union(right).union(.commutedComparison)
+        return Choice(
+            pairs: [Pair(old: before.left, new: after.right), Pair(old: before.right, new: after.left)],
+            rules: .commutedComparison
+        )
     }
 
     private func allowsComparison(_ comparison: RewriteGrammar.Binary, isLocal: (SyntaxNode) -> Bool) -> Bool {
@@ -169,8 +237,10 @@ struct RewriteEquivalence {
             }
         }
         guard let kind = grammar.scalarKind(comparison.left) else { return false }
-        // Python's `None < None` raises an error that names the operator, which the mirror changes.
-        if grammar.language == .python, kind == "none", comparison.op != "==", comparison.op != "!=" {
+        // Python's ordering error for None and complex numbers names the operator, which the mirror changes.
+        if grammar.language == .python, kind == "none" || kind == "imaginary",
+           comparison.op != "==", comparison.op != "!="
+        {
             return false
         }
         return grammar.scalarKind(comparison.right) == kind

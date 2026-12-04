@@ -54,8 +54,18 @@ public struct CallGraphEdge: Codable, Hashable, Sendable, Identifiable {
         id: StableID? = nil,
         caller: StableID,
         callee: StableID,
+        state: DeltaState
+    ) {
+        self.init(id: id, caller: caller, callee: callee, state: state, resolution: nil)
+    }
+
+    /// Creates an edge with the evidence used to resolve the call.
+    public init(
+        id: StableID? = nil,
+        caller: StableID,
+        callee: StableID,
         state: DeltaState,
-        resolution: CallResolution? = nil
+        resolution: CallResolution?
     ) {
         self.id = id ?? StableID(
             namespace: "call-edge",

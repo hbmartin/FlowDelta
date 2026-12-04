@@ -40,6 +40,8 @@ struct IndexStoreSymbolResolver {
     private var relativePaths: [String: String?] = [:]
     private var nodeOfUSR: [String: StableID] = [:]
     private var usrsWithoutNode: Set<String> = []
+    private var usrsWithUnmatchedDefinition: Set<String> = []
+    private var sourceCoordinates: [String: [IndexedLine]?] = [:]
 
     /// A resolver for `graph`'s nodes, which locates the symbols of `sourceDefinitions`, the definition and
     /// declaration occurrences in the analyzed source files.
@@ -72,9 +74,14 @@ struct IndexStoreSymbolResolver {
         }
         let canonical = Self.canonicalName(symbol.name)
         let readerIsTest = readerPath.map(SourcePathRole.isTest) ?? false
-        if let id = only(unlocatedByCanonicalName[canonical], readerIsTest: readerIsTest)
-            ?? only(unlocatedBySimpleName[Self.simpleName(symbol.name)], readerIsTest: readerIsTest)
-        {
+        let hasUnmatchedDefinition = usrsWithUnmatchedDefinition.contains(symbol.usr)
+        if let id = only(
+            unlocatedByCanonicalName[canonical], readerIsTest: readerIsTest, needsUnlocatedNode: hasUnmatchedDefinition
+        ) ?? only(
+            unlocatedBySimpleName[Self.simpleName(symbol.name)],
+            readerIsTest: readerIsTest,
+            needsUnlocatedNode: hasUnmatchedDefinition
+        ) {
             return Match(id: id, resolution: .name)
         }
         return Match(id: external(symbol, canonical: canonical), resolution: .index)
@@ -129,16 +136,21 @@ struct IndexStoreSymbolResolver {
         for occurrence in definitions(usr) where !occurrence.roles.contains(.implicit) {
             if let id = node(at: occurrence.location) {
                 nodeOfUSR[usr] = id
+                locatedNodes.insert(id)
                 return id
             }
+            usrsWithUnmatchedDefinition.insert(usr)
         }
         usrsWithoutNode.insert(usr)
         return nil
     }
 
     /// The only candidate the reader can see, or nil when it sees none or several.
-    private func only(_ candidates: [CallGraphNode]?, readerIsTest: Bool) -> StableID? {
-        let visible = (candidates ?? []).filter { readerIsTest || !SourcePathRole.isTest($0.path ?? "") }
+    private func only(_ candidates: [CallGraphNode]?, readerIsTest: Bool, needsUnlocatedNode: Bool) -> StableID? {
+        let visible = (candidates ?? []).filter { candidate in
+            (readerIsTest || !SourcePathRole.isTest(candidate.path ?? ""))
+                && (!needsUnlocatedNode || candidate.path == nil || candidate.range == nil)
+        }
         return visible.count == 1 ? visible.first?.id : nil
     }
 
@@ -156,17 +168,31 @@ struct IndexStoreSymbolResolver {
     /// The only internal node whose path names the location's file and whose range holds the location: its lines,
     /// and on its first and last line, its columns.
     ///
-    /// The index counts columns in UTF-8 from 1, and ranges count them in UTF-16 from 0. The two agree on ASCII text;
-    /// non-ASCII text before the location on its line can only make it seem later.
     private mutating func node(at location: SymbolLocation) -> StableID? {
-        let line = max(0, location.line - 1)
-        let column = max(0, location.utf8Column - 1)
-        let matches = nodes(inFile: location.path).filter { candidate in
+        guard location.line > 0, location.utf8Column > 0 else { return nil }
+        let line = location.line - 1
+        let candidates = nodes(inFile: location.path)
+        guard !candidates.isEmpty, let column = utf16Column(at: location) else { return nil }
+        let matches = candidates.filter { candidate in
             guard let range = candidate.range, range.start.line <= line, line <= range.end.line else { return false }
             return (line != range.start.line || range.start.utf16Column <= column)
                 && (line != range.end.line || column < range.end.utf16Column)
         }
         return matches.count == 1 ? matches.first?.id : nil
+    }
+
+    private mutating func utf16Column(at location: SymbolLocation) -> Int? {
+        if sourceCoordinates[location.path] == nil {
+            let source = try? String(contentsOfFile: location.path, encoding: .utf8)
+            let lines = source.map { text in
+                text.unicodeScalars.split(separator: "\n", omittingEmptySubsequences: false).map(IndexedLine.init)
+            }
+            sourceCoordinates[location.path] = .some(lines)
+        }
+        guard let cached = sourceCoordinates[location.path], let lines = cached,
+              lines.indices.contains(location.line - 1)
+        else { return nil }
+        return lines[location.line - 1].utf16Column(forByteColumn: location.utf8Column - 1)
     }
 
     /// The internal nodes with a range whose path is the indexed file's, or a relative path it ends with. A relative
@@ -185,5 +211,34 @@ struct IndexStoreSymbolResolver {
         }
         nodesInFile[indexedPath] = inFile
         return inFile
+    }
+}
+
+/// ASCII lines need no conversion table. For other lines, records the UTF-16 column at each UTF-8 scalar boundary.
+private struct IndexedLine {
+    private let byteCount: Int
+    private let columns: [Int]?
+
+    init(_ line: String.UnicodeScalarView.SubSequence) {
+        if line.allSatisfy(\.isASCII) {
+            byteCount = line.count
+            columns = nil
+            return
+        }
+        var mapping = [0]
+        var utf16Column = 0
+        for scalar in line {
+            mapping.append(contentsOf: repeatElement(-1, count: scalar.utf8.count - 1))
+            utf16Column += scalar.utf16.count
+            mapping.append(utf16Column)
+        }
+        byteCount = mapping.count - 1
+        columns = mapping
+    }
+
+    func utf16Column(forByteColumn column: Int) -> Int? {
+        guard column <= byteCount else { return nil }
+        let converted = columns?[column] ?? column
+        return converted >= 0 ? converted : nil
     }
 }

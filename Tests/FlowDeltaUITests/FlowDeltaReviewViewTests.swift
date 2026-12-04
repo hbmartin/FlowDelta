@@ -27,9 +27,10 @@ final class FlowDeltaReviewViewTests: XCTestCase {
             : Bundle.module.resourceURL?
             .appendingPathComponent("__Snapshots__/FlowDeltaReviewViewTests", isDirectory: true)
             .path
+        let png = try XCTUnwrap(ReviewSnapshotPNG.render(view))
         let failure = verifySnapshot(
-            of: view,
-            as: .image(precision: 0.99, perceptualPrecision: 0.98),
+            of: png,
+            as: ReviewSnapshotPNG.strategy,
             record: shouldRecord ? .all : .never,
             snapshotDirectory: snapshotDirectory
         )
@@ -37,13 +38,8 @@ final class FlowDeltaReviewViewTests: XCTestCase {
             XCTFail(failure)
         }
 
-        if let outputPath = ProcessInfo.processInfo.environment["FLOWDELTA_M1_SCREENSHOT_PATH"],
-           let representation = view.bitmapImageRepForCachingDisplay(in: view.bounds)
-        {
-            view.cacheDisplay(in: view.bounds, to: representation)
-            if let data = representation.representation(using: .png, properties: [:]) {
-                try data.write(to: URL(fileURLWithPath: outputPath), options: .atomic)
-            }
+        if let outputPath = ProcessInfo.processInfo.environment["FLOWDELTA_M1_SCREENSHOT_PATH"] {
+            try png.write(to: URL(fileURLWithPath: outputPath), options: .atomic)
         }
     }
 
@@ -228,7 +224,8 @@ final class FlowDeltaReviewViewTests: XCTestCase {
         let recorder = ReviewStateRecorder()
         recorder.extraItems = [NSMenuItem(title: "Host Command", action: nil, keyEquivalent: "")]
         view.delegate = recorder
-        view.pasteboard = NSPasteboard(name: NSPasteboard.Name("FlowDeltaReviewViewTests-\(UUID().uuidString)"))
+        let pasteboard = RecordingReviewPasteboard()
+        view.pasteboardWriter = pasteboard.write
         try view.display(makeShippingReport())
         let node = try XCTUnwrap(view.sourceBackedNodeStableIDs.first)
 
@@ -252,10 +249,10 @@ final class FlowDeltaReviewViewTests: XCTestCase {
         XCTAssertNil(view.sliceDirection)
 
         try perform("Copy Label", in: sliced)
-        let label = try XCTUnwrap(view.pasteboard.string(forType: .string))
+        let label = try XCTUnwrap(pasteboard.contents)
         XCTAssertFalse(label.isEmpty)
         try perform("Copy Location", in: sliced)
-        let location = try XCTUnwrap(view.pasteboard.string(forType: .string))
+        let location = try XCTUnwrap(pasteboard.contents)
         XCTAssertNotNil(location.range(of: #"^Sources/.+\.swift:[1-9][0-9]*$"#, options: .regularExpression), location)
 
         try perform("Show Source", in: sliced)
@@ -265,7 +262,6 @@ final class FlowDeltaReviewViewTests: XCTestCase {
         let beforeAfter = try XCTUnwrap(view
             .contextMenu(forNodeWithStableID: view.renderedGraphNodeStableIDs.first ?? node))
         XCTAssertFalse(beforeAfter.items.map(\.title).contains("Forward Slice from Here"))
-        view.pasteboard.releaseGlobally()
     }
 
     func testCallNodeMenuReviewsTheCalledFunction() throws {

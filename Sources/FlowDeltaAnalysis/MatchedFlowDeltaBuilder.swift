@@ -10,9 +10,8 @@ public struct MatchedFlowDeltaBuilder: Sendable {
 
     public init() {}
 
-    /// Builds a changed callable's function delta from its edit script and flow graphs. It runs on a thread with a
-    /// deep stack, `DeepStack.run`, and blocks the calling thread until it ends, so a body nested as deep as
-    /// `AnalysisLimits.maximumSyntaxDepth` builds on any calling thread.
+    /// Builds a changed callable's function delta from its edit script and flow graphs. Syntax walks use explicit
+    /// work lists so a body nested to `AnalysisLimits.maximumSyntaxDepth` builds on a small caller stack.
     public func build(
         entityChange: EntityChange,
         editScript: EditScript?,
@@ -21,25 +20,6 @@ public struct MatchedFlowDeltaBuilder: Sendable {
         oldDataGraph: DataFlowGraph? = nil,
         newDataGraph: DataFlowGraph? = nil
     ) -> FunctionFlowDelta {
-        DeepStack.run {
-            buildOnThisThread(
-                entityChange: entityChange,
-                editScript: editScript,
-                graphs: (oldGraph, newGraph),
-                dataGraphs: (oldDataGraph, newDataGraph)
-            )
-        }
-    }
-
-    /// `build` on the calling thread.
-    private func buildOnThisThread(
-        entityChange: EntityChange,
-        editScript: EditScript?,
-        graphs: (old: ControlFlowGraph?, new: ControlFlowGraph?),
-        dataGraphs: (old: DataFlowGraph?, new: DataFlowGraph?)
-    ) -> FunctionFlowDelta {
-        let (oldGraph, newGraph) = graphs
-        let (oldDataGraph, newDataGraph) = dataGraphs
         let noise = FlowNoiseClassifier(entityChange: entityChange)
         let pairs = nodePairs(
             oldGraph: oldGraph, newGraph: newGraph, editScript: editScript, change: entityChange, noise: noise
@@ -103,8 +83,10 @@ public struct MatchedFlowDeltaBuilder: Sendable {
             dataFlow: dataFlow,
             classifications: classifications(nodes: nodeDeltas, edges: edgeDeltas, analyses: analyses)
         )
+        let nodeCount = delta.nodes.count
+        let edgeCount = delta.edges.count
         Self.logger.debug(
-            "Built delta for \(delta.displayName, privacy: .public): \(delta.nodes.count) nodes, \(delta.edges.count) edges"
+            "Built delta for \("\(delta.displayName): \(nodeCount) nodes, \(edgeCount) edges", privacy: .public)"
         )
         return delta
     }

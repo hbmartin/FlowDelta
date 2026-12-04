@@ -117,7 +117,9 @@ extension FlowDeltaReviewView {
         for change in delta.paths {
             let item = NSMenuItem(title: ReviewPathText.title(for: change), action: nil, keyEquivalent: "")
             item.representedObject = change.id.rawValue
-            item.toolTip = "\(ReviewPathText.name(of: change.kind)): \(ReviewPathText.route(of: change))"
+            let description = "\(ReviewPathText.name(of: change.kind)): \(ReviewPathText.route(of: change))"
+            item.toolTip = description
+            item.setAccessibilityLabel(description)
             menu.addItem(item)
         }
         if delta.paths.count < delta.changeCounts.total {

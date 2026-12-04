@@ -58,6 +58,7 @@ extension SwiftExtensionScopeContext {
         for files: [FileFlowDelta],
         target: RevisionIdentity,
         analyses: [String: SourceFileAnalysis],
+        unavailablePaths: Set<String> = [],
         limits: AnalysisLimits
     ) throws -> ConcernTypeScopes {
         try Task.checkCancellation()
@@ -78,7 +79,7 @@ extension SwiftExtensionScopeContext {
         })
         var resolver = SwiftExtensionScopes(files: facts, bindings: activeBindings, verifiedPaths: verifiedPaths)
         if !activeBindings.isEmpty {
-            let comparisonPaths = Set(files.compactMap { $0.comparison.new?.path })
+            let comparisonPaths = Set(files.compactMap { $0.comparison.new?.path }).union(unavailablePaths)
             try loadReachableNominals(
                 using: &resolver,
                 analyses: analyses,

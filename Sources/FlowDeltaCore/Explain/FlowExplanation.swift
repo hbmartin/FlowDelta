@@ -19,8 +19,7 @@ public struct FlowExplanation: Codable, Hashable, Sendable {
     public let function: FlowFunctionExplanation
     /// The node the query resolved to, or nil when it named a function, or a line no node covers.
     public let node: FlowNodeExplanation?
-    /// The side a location query's line was read on, which is the base when the query asked for it or no target
-    /// callable covers the line; nil for node and function queries.
+    /// The side a location query was read on, or the side explicitly requested by a caller explaining a known node.
     public let side: FlowExplainSide?
 
     public init(

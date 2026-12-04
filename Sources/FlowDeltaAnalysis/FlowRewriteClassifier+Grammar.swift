@@ -159,6 +159,14 @@ struct RewriteGrammar {
         return children[1]
     }
 
+    func strippingParentheses(_ expression: SyntaxNode) -> SyntaxNode {
+        var node = expression
+        while let inner = parenthesized(node) {
+            node = inner
+        }
+        return node
+    }
+
     func binary(_ node: SyntaxNode) -> Binary? {
         let children = significantChildren(of: node)
         guard children.count == 3, children[1].children.isEmpty,
@@ -189,42 +197,47 @@ struct RewriteGrammar {
     }
 
     /// Whether `node` is a variable or a member chain on one, with no call or subscript: `x`, `self.x`, `a.b.c`.
-    func isPlainTarget(_ node: SyntaxNode) -> Bool {
-        if node.children.isEmpty {
-            return variableKinds.contains(node.kind) || node.kind == "this"
+    func isPlainTarget(_ expression: SyntaxNode) -> Bool {
+        var node = expression
+        while !node.children.isEmpty {
+            switch node.kind {
+            case "self_expression":
+                return true
+            case "navigation_expression":
+                guard let target = node.firstChild(fieldName: "target"),
+                      let suffix = node.firstChild(fieldName: "suffix"), suffix.kind == "navigation_suffix"
+                else { return false }
+                let parts = significantChildren(of: suffix)
+                guard parts.count == 2, parts[0].text == ".", parts[1].children.isEmpty else { return false }
+                node = target
+            case "member_expression", "selector_expression":
+                let children = significantChildren(of: node)
+                guard children.count == 3, children[1].text == ".", children[2].children.isEmpty else { return false }
+                node = children[0]
+            default:
+                return false
+            }
         }
-        let children = significantChildren(of: node)
-        switch node.kind {
-        case "self_expression":
-            return true
-        case "navigation_expression":
-            guard let target = node.firstChild(fieldName: "target"), let suffix = node.firstChild(fieldName: "suffix"),
-                  suffix.kind == "navigation_suffix"
-            else { return false }
-            let parts = significantChildren(of: suffix)
-            return parts.count == 2 && parts[0].text == "." && parts[1].children.isEmpty && isPlainTarget(target)
-        case "member_expression", "selector_expression":
-            return children.count == 3 && children[1].text == "." && children[2].children.isEmpty
-                && isPlainTarget(children[0])
-        default:
-            return false
-        }
+        return variableKinds.contains(node.kind) || node.kind == "this"
     }
 
     /// Whether evaluating `node` only reads: no call, assignment, `await`, `try`, `++`/`--`, `new`, `yield` or
     /// subscript.
     func isPure(_ node: SyntaxNode) -> Bool {
-        if hasEffect(node) {
-            return false
-        }
-        return node.children.allSatisfy(isPure)
+        !node.containsDescendant(where: hasEffect)
     }
 
     /// Whether `node` itself, apart from its children, does more than read.
     func hasEffect(_ node: SyntaxNode) -> Bool {
-        if isScript, node.kind == "member_expression" {
+        if isScript {
             // A plain property access may invoke a getter or proxy trap.
-            return true
+            if node.kind == "member_expression" {
+                return true
+            }
+            // Converting a nonliteral computed key can call the key's toString or valueOf.
+            if node.kind == "computed_property_name" {
+                return significantChildren(of: node).first(where: \.isNamed).flatMap(scalarKind) == nil
+            }
         }
         if Self.effectKinds.contains(node.kind) {
             return true
@@ -234,14 +247,17 @@ struct RewriteGrammar {
 
     /// Literal expressions whose comparison cannot call user code in JavaScript or Python.
     func scalarKind(_ expression: SyntaxNode) -> String? {
-        let node = parenthesized(expression) ?? expression
+        let node = strippingParentheses(expression)
         if node.kind == "string", let first = node.text.first, first == "'" || first == "\"" {
             return node.kind
         }
         switch node.kind {
         case "true", "false": return "bool"
         case "number" where isScript: return node.text.hasSuffix("n") ? "bigint" : "number"
-        case "integer", "float", "none", "null": return node.kind
+        case "integer", "float":
+            return language == .python && (node.text.hasSuffix("j") || node.text.hasSuffix("J"))
+                ? "imaginary" : node.kind
+        case "none", "null": return node.kind
         default: return nil
         }
     }

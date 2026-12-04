@@ -84,6 +84,7 @@ public final class FlowDeltaReviewView: NSView, NSTableViewDataSource, NSTableVi
     public weak var delegate: (any FlowDeltaReviewViewDelegate)?
     /// Where Copy Label and Copy Location put their text.
     public var pasteboard = NSPasteboard.general
+    var pasteboardWriter: ((String) -> Void)?
     /// While above zero, state changes are reported once by whoever raised it, not as each update happens.
     var reportingSuspensionDepth = 0
     var lastReportedState: FlowReviewState?

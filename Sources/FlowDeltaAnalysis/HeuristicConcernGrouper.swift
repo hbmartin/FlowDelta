@@ -43,6 +43,7 @@ public struct HeuristicConcernGrouper: Sendable {
     /// Throws `CancellationError` when a regrouping checkpoint observes task cancellation.
     public func regroupedConcerns(for report: RevisionFlowDeltaReport) throws(CancellationError) -> [FlowConcern] {
         try checkRegroupCancellation()
+        let report = FailedAnalysisFiles(files: report.files, diagnostics: report.diagnostics).forRegrouping(report)
         let resolution = try resolvedScopes(for: report)
         try checkRegroupCancellation()
         let members = Self.members(of: report, resolvedScopes: resolution.scopes)
@@ -85,9 +86,11 @@ public struct HeuristicConcernGrouper: Sendable {
         guard !members.isEmpty else { return [] }
         var groups = UnionFind(count: members.count)
         var links: [FlowConcernLink] = []
-        func join(_ first: Int, _ second: Int, _ reason: FlowConcernLinkReason) {
+        func join(_ first: Int, _ second: Int, _ reason: FlowConcernLinkReason, member: Bool? = nil) {
             if groups.union(first, second) {
-                links.append(FlowConcernLink(from: members[first].id, to: members[second].id, reason: reason))
+                links.append(FlowConcernLink(
+                    from: members[first].id, to: members[second].id, reason: reason, isMemberReference: member
+                ))
             }
         }
         let behavioral = members.indices.filter { members[$0].kind == .behavioral }
@@ -107,7 +110,7 @@ public struct HeuristicConcernGrouper: Sendable {
         }
         // 3. A changed entity's new use of a member that another changed entity adds or changes.
         for (user, definer) in Self.memberLinks(in: report, members: members, behavioral: behavioral) {
-            join(user, definer, .reference)
+            join(user, definer, .reference, member: true)
         }
         // 4. Leftover singletons join the first entity in the same file and type.
         for index in behavioral where groups.size(of: index) == 1 {

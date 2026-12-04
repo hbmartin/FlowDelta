@@ -7,19 +7,30 @@ import FlowDeltaCore
 /// that starts at a loop header begins with "from" and the header, and a retargeted path ends with where it used to
 /// end.
 ///
-/// Labels are cut to `labelLimit` columns, and a menu title to `lineLimit`, each ending in "…".
+/// A menu title keeps its current ending when it must leave part of the route out. Its tooltip and
+/// accessibility value have the whole route.
 enum ReviewPathText {
-    /// The most columns one statement or branch label takes.
-    static let labelLimit = FlowPathRouteText.labelLimit
     /// The most columns a menu title takes.
     static let lineLimit = 90
 
-    /// The change's marker and route, cut to `lineLimit`.
+    /// The change's marker and route, with space kept for the current ending.
     static func title(for change: FlowPathChange) -> String {
-        TerminalText.truncate(fullTitle(for: change), toWidth: lineLimit)
+        let full = fullTitle(for: change)
+        guard TerminalText.columns(of: full) > lineLimit else { return full }
+        let marker = FlowPathRouteText.marker(for: change.kind)
+        let parts = FlowPathRouteText.routeParts(of: change, style: .plain)
+        guard !parts.approach.isEmpty else {
+            return TerminalText.truncate("\(marker) \(parts.terminal)", toWidth: lineLimit)
+        }
+        let separator = parts.approach.hasSuffix(" → ") ? " → " : " "
+        let terminal = TerminalText.truncate(parts.terminal, toWidth: lineLimit - 6)
+        let leadWidth = lineLimit - TerminalText.columns(of: separator + terminal)
+        let approach = String(parts.approach.dropLast(separator.count))
+        let lead = TerminalText.truncate("\(marker) " + approach, toWidth: leadWidth)
+        return lead + separator + terminal
     }
 
-    /// The change's marker and route in full, with each label cut to `labelLimit`.
+    /// The change's marker and route in full.
     static func fullTitle(for change: FlowPathChange) -> String {
         "\(FlowPathRouteText.marker(for: change.kind)) \(route(of: change))"
     }
@@ -36,6 +47,6 @@ enum ReviewPathText {
 
     /// The change's decisions and branches, then where it ends; a retargeted path adds where it used to end.
     static func route(of change: FlowPathChange) -> String {
-        FlowPathRouteText.route(of: change, style: .plain)
+        FlowPathRouteText.route(of: change, style: .plain, limitLabels: false)
     }
 }

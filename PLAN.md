@@ -199,24 +199,19 @@ Compact JSON (about 4.6× smaller) is also deferred, because the goldens are pre
   - `stack --script` run in a temporary clone.
 
   Every JSON output parses, SARIF is checked structurally against 2.1.0, and the coverage dogfood runs on FlowDelta's own lcov.
-- **Distribution.** The Action passes `action-test.yml` on a pull request, and `release.yml` passes a dry run.
+- **Distribution.** The Action passes `action-test.yml` on a same-repository pull request, including a real SARIF upload from the analyzed commit. The default action skips stale PR comments, and the native Linux file-installation tests cover fallback and late destination collisions. The release candidate passes a `release.yml` dry run.
 - **Native UI.**
   - AppKit tests cover every new control, the accessibility rotors and the Explain popover, with Reduce Motion on and off.
   - The reference snapshot is re-recorded deliberately, and a current diagnostic still, `notes/artifacts/m4-reference-review.png`, is inspected. No screen recording is required.
 - **Style and coverage.** The pinned formatter and strict linter pass. Library coverage and every tracked file stay above the ratcheted floors, on macOS and on Linux.
 - **Records.** `notes/018` and `notes/019` record the milestone, and README and this plan are current.
-- **Tagging.** `0.4.0` is tagged only after the root, extension and clean exact-pin consumer gates are green, and only on the maintainer's go-ahead.
+- **Tagging.** Before asking for the maintainer's go-ahead, verify the exact candidate with the root and extension gates, a release dry run and the clean exact-`0.4.0` consumer gate in a disposable local Git mirror. After the authorized tag is pushed, rerun the consumer from a fresh package against the real GitHub URL and verify that it resolves the same commit.
 
 Status at `6318736`: the acceptance cases, determinism, performance, CLI smoke matrix, coverage dogfood and package gate pass (`notes/019`). M14 then merged (`5c8c708`); its reference snapshot was re-recorded for the zoom buttons.
 
 At `bef6581`, PR #27's CI passed in full: macOS tests, both Linux jobs, determinism on each platform and across platforms, the Action built from source, and performance. G1 fixed the two defects validation found, and at `5b1cb92` determinism and the smoke matrix pass again with G1's new outputs.
 
-These remain open:
-- the final integration gate;
-- the `release.yml` dry run;
-- the diagnostic still;
-- the consumer gate;
-- the coverage ratchet.
+The earlier integration results and release dry runs are recorded in [M4 validation](notes/019-m4-validation.md). The [PR #27–#32 follow-up matrix](notes/019-m4-validation.md#pr-review-follow-ups) tracks candidate verification, including the diagnostic still, coverage floors, hosted checks and exact-pin consumer. Every result used for tagging must identify the candidate commit.
 
 ## Constraints and accepted risks
 

@@ -72,6 +72,25 @@ final class ReviewRegionCollapseTests: XCTestCase {
         XCTAssertEqual(node.frame.width, plain.width)
     }
 
+    func testACallerSizedSummaryKeepsAllThreeLabelLines() throws {
+        let id = StableID(rawValue: "custom-summary")
+        let label = "First line\nSecond line\nThird line"
+        let summary = FlowNode(id: id, kind: .basicBlock, label: label, sourceOrder: 0)
+        let view = FlowNodeView(stableID: id)
+        view.frame = NSRect(x: 0, y: 0, width: 180, height: 64)
+        view.configure(
+            node: summary,
+            decoration: FlowNodeDecoration(state: .retained, summaryCount: 3),
+            palette: FlowPalette.resolved(for: view.effectiveAppearance)
+        )
+        view.layoutLayers()
+
+        XCTAssertEqual(view.labelLayer.string as? String, label)
+        let caption = try XCTUnwrap(view.badgeLayers.first { $0.name == "badge:summary" })
+        XCTAssertEqual(caption.position.y, view.bounds.maxY)
+        XCTAssertFalse(caption.frame.intersects(view.labelLayer.frame))
+    }
+
     func testTheAccessibilityActionExpandsAndSurvivesARestyle() throws {
         let view = try Review.makeView()
         view.setCollapsesUnchanged(true)

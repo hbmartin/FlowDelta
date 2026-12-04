@@ -3,11 +3,13 @@
 # Posts the FlowDelta pull request comment, or updates the one this action posted before, through `gh api`. Only a
 # comment by FLOWDELTA_COMMENT_AUTHOR (the token's identity: github-actions[bot] for GITHUB_TOKEN) that starts with
 # the marker is updated, so a comment someone else posts with the marker is never taken over. FLOWDELTA_COMMENT_KEY
-# puts a key in the marker, so each key keeps a comment of its own. A 403, which a token without
+# puts a key in the marker, so each key keeps a comment of its own. Skip a superseded run before it writes a
+# comment, except when a key explicitly identifies the requested revision range. A 403, which a token without
 # `pull-requests: write` gets (as on pull requests from forks), is only a warning. Written for bash 3.2.
 #
 # Environment: FLOWDELTA_REPOSITORY (owner/name), FLOWDELTA_PULL_REQUEST (its number), FLOWDELTA_COMMENT_FILE,
-# FLOWDELTA_COMMENT_AUTHOR (default github-actions[bot]), FLOWDELTA_COMMENT_KEY (optional) and GH_TOKEN.
+# FLOWDELTA_COMMENT_AUTHOR (default github-actions[bot]), FLOWDELTA_COMMENT_KEY (optional),
+# FLOWDELTA_PULL_REQUEST_HEAD, FLOWDELTA_BASE, FLOWDELTA_HEAD and GH_TOKEN.
 
 set -euo pipefail
 
@@ -27,12 +29,19 @@ number=${FLOWDELTA_PULL_REQUEST:?}
 file=${FLOWDELTA_COMMENT_FILE:?}
 author=${FLOWDELTA_COMMENT_AUTHOR:-github-actions[bot]}
 key=${FLOWDELTA_COMMENT_KEY:-}
+event_head=${FLOWDELTA_PULL_REQUEST_HEAD:-}
 [[ $repository =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || invalid "Invalid repository '$repository'."
 [[ $number =~ ^[0-9]+$ ]] || invalid "Invalid pull request number '$number'."
 [[ -f $file ]] || invalid "No comment at $file."
 # validate.sh has refused both already; the jq filter below names the author, so check again.
 is_login "$author" || invalid "Invalid comment-author '$author'."
 is_comment_key "$key" || invalid "Invalid comment-key '$key': use up to 64 letters, digits, dots, dashes and underscores."
+check_head=true
+if [[ -n $key && -n ${FLOWDELTA_BASE:-}${FLOWDELTA_HEAD:-} ]]; then
+    check_head=false
+else
+    is_commit_id "$event_head" || invalid "The pull request event has no valid head commit."
+fi
 
 errors=$(mktemp)
 listing=$(mktemp)
@@ -75,6 +84,16 @@ api() {
 api --paginate "repos/$repository/issues/$number/comments" \
     --jq ".[] | select(.user.login == \"$author\" and (.body | startswith(\"$marker\"))) | .id" > "$listing"
 existing=$(sed -n '1p' "$listing")
+
+if [[ $check_head == true ]]; then
+    api "repos/$repository/pulls/$number" --jq '.head.sha' > "$listing"
+    live_head=$(cat "$listing")
+    is_commit_id "$live_head" || invalid "Could not determine the live head of pull request #$number."
+    if [[ $live_head != "$event_head" ]]; then
+        echo "Skipped the FlowDelta comment on pull request #$number because its head changed."
+        exit 0
+    fi
+fi
 
 if [[ $existing =~ ^[0-9]+$ ]]; then
     api --method PATCH "repos/$repository/issues/comments/$existing" -F "body=@$body" --silent

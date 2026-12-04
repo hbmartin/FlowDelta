@@ -27,19 +27,19 @@ final class MemberReferenceIndexTests: XCTestCase {
         let render = try entity("render", in: report, side: .target)
         let reads = try XCTUnwrap(index.reads(of: render, side: .target))
 
-        XCTAssertEqual(receivers(of: "label", in: render, reads: reads), [.type("Panel")])
+        XCTAssertEqual(receivers(of: "label", in: render, reads: reads), [.owner(["Panel"])])
         XCTAssertEqual(receivers(of: "count", in: render, reads: reads), [.variable("label")])
         XCTAssertEqual(
             receivers(of: "draw", in: render, reads: reads),
-            [.variable("canvas"), .type("Canvas"), .type("Canvas")]
+            [.type("Canvas"), .type("Canvas"), .type("Canvas")]
         )
         XCTAssertEqual(receivers(of: "zero", in: render, reads: reads), [.type("Canvas"), .implicit])
         XCTAssertEqual(receivers(of: "bitWidth", in: render, reads: reads), [.opaque])
         // The offsets index the same receivers as the dotted reads by name, in source order. A bare name such as
         // `make` reads through implicit `self` and has no dotted name's offset.
-        XCTAssertEqual(reads.receivers["draw"], [.variable("canvas"), .type("Canvas"), .type("Canvas")])
+        XCTAssertEqual(reads.receivers["draw"], [.type("Canvas"), .type("Canvas"), .type("Canvas")])
         XCTAssertEqual(reads.receiverAt.count, 8)
-        XCTAssertEqual(reads.receivers["make"], [.type("Panel")])
+        XCTAssertEqual(reads.receivers["make"], [.owner(["Panel"])])
         XCTAssertNil(reads.receiverAt[render.body.range.start.utf16Offset])
     }
 
@@ -107,7 +107,7 @@ final class MemberReferenceIndexTests: XCTestCase {
         XCTAssertEqual(index.containers(declaring: "layout", family: .swift), ["Frame"])
         XCTAssertEqual(index.containers(declaring: "width", family: .script), ["Frame"])
         XCTAssertEqual(index.containers(declaring: "depth", family: .swift), [])
-        XCTAssertEqual(index.typeNames.declared[.swift], ["Canvas", "Frame"])
+        XCTAssertEqual(index.typeNames(on: .target).declared[.swift], ["Canvas", "Frame"])
         XCTAssertTrue(MemberIndex.isCommon("Count"))
         XCTAssertFalse(MemberIndex.isCommon("flowCaseSourceHeader"))
     }

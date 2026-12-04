@@ -69,6 +69,17 @@ final class PathDeltaLimitTests: XCTestCase {
         XCTAssertFalse(unlimited.truncated)
     }
 
+    func testAnAddedFunctionCanUseTheEntirePathSearchBudget() {
+        let function = Fixture.function(old: nil, new: fanOut(10))
+        let delta = FlowPathDelta(function: function, options: FlowPathOptions(maximumSearchSteps: 3))
+
+        XCTAssertTrue(delta.truncated)
+        XCTAssertEqual(delta.paths.map(\.kind), [.added])
+        XCTAssertEqual(delta.pathCounts, FlowPathCounts(old: nil, new: 10))
+        XCTAssertEqual(delta.diagnostics.map(\.code), [.resourceLimit])
+        XCTAssertTrue(delta.diagnostics.first?.message.contains("used all 3 of its steps before it finished") == true)
+    }
+
     func testStepsOneGraphLeavesUnusedGoToTheOther() {
         // The old switch has ten removed cases: 3 steps for the first path and 2 for each other, 21 in all. The new
         // switch has two added cases, 5 steps. Split evenly, the old graph would stop at 13.

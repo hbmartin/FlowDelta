@@ -214,6 +214,17 @@ jobs:
             apk add --no-cache git > /dev/null
             sh /checks/deep-nesting.sh /flowdelta/flowdelta /deep-nesting
           '
+      - name: Test no-overwrite installation with static musl
+        run: |
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE/Sources/FlowDeltaFileAccess:/source:ro" \
+            -v "$GITHUB_WORKSPACE/Tests/FlowDeltaFileAccessTests:/tests:ro" "$ALPINE" sh -euc '
+              apk add --no-cache gcc musl-dev > /dev/null
+              fixture=$(mktemp -d)
+              gcc -static -std=c11 -Wall -Wextra -Werror -I/source/include \
+                /source/FileAccess.c /tests/InstallNewFileTests.c -Wl,--wrap=syscall -o "$fixture/install-new-file"
+              "$fixture/install-new-file" "$fixture"
+            '
 
   macos:
     name: build (macOS arm64)

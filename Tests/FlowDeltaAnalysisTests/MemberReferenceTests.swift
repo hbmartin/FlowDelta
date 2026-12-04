@@ -23,11 +23,11 @@ final class MemberReferenceTests: XCTestCase {
             ),
             (
                 "Builder.swift", .swift,
-                "struct Builder {\n    func lowerSwitch(branch: Item) -> String {\n"
+                "struct Builder {\n    func lowerSwitch(branch: SyntaxNode) -> String {\n"
                     + "        return label(branch)\n    }\n}\n",
                 """
                 struct Builder {
-                    func lowerSwitch(branch: Item) -> String {
+                    func lowerSwitch(branch: SyntaxNode) -> String {
                         return compact(branch.flowCaseSourceHeader)
                     }
                 }
@@ -100,7 +100,9 @@ final class MemberReferenceTests: XCTestCase {
             XCTAssertEqual(concerns.map(\.kind), [.behavioral], label)
             XCTAssertFalse(report.isTangled, label)
             XCTAssertTrue(
-                concerns[0].links.contains(FlowConcernLink(from: user, to: definer, reason: .reference)),
+                concerns[0].links.contains(FlowConcernLink(
+                    from: user, to: definer, reason: .reference, isMemberReference: true
+                )),
                 "\(label): \(concerns[0].links)"
             )
         }
@@ -264,8 +266,8 @@ final class MemberReferenceTests: XCTestCase {
             ),
             (
                 "Render.swift", .swift,
-                "func render(syntaxNode: Item) -> Int {\n    return 1\n}\n",
-                "func render(syntaxNode: Item) -> Int {\n    use(syntaxNode.header)\n    return 1\n}\n"
+                "func render(syntaxNode: SyntaxNode) -> Int {\n    return 1\n}\n",
+                "func render(syntaxNode: SyntaxNode) -> Int {\n    use(syntaxNode.header)\n    return 1\n}\n"
             )
         ])
         XCTAssertEqual(
@@ -288,8 +290,8 @@ final class MemberReferenceTests: XCTestCase {
             ),
             (
                 "Render.swift", .swift,
-                "func render(syntaxNode: Item) -> Int {\n    return 1\n}\n",
-                "func render(syntaxNode: Item) -> Int {\n    use(syntaxNode.header)\n    return 1\n}\n"
+                "func render(syntaxNode: SyntaxNode) -> Int {\n    return 1\n}\n",
+                "func render(syntaxNode: SyntaxNode) -> Int {\n    use(syntaxNode.header)\n    return 1\n}\n"
             )
         ])
         XCTAssertEqual(

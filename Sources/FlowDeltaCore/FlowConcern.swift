@@ -34,11 +34,18 @@ public struct FlowConcernLink: Codable, Hashable, Sendable {
     public let from: StableID
     public let to: StableID
     public let reason: FlowConcernLinkReason
+    /// A member-use link groups concerns. Stack ordering is computed separately from the member change.
+    package let isMemberReference: Bool?
 
     public init(from: StableID, to: StableID, reason: FlowConcernLinkReason) {
+        self.init(from: from, to: to, reason: reason, isMemberReference: nil)
+    }
+
+    package init(from: StableID, to: StableID, reason: FlowConcernLinkReason, isMemberReference: Bool?) {
         self.from = from
         self.to = to
         self.reason = reason
+        self.isMemberReference = isMemberReference
     }
 }
 

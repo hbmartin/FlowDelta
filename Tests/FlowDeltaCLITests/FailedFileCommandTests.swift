@@ -42,6 +42,43 @@ final class FailedFileCommandTests: XCTestCase {
         XCTAssertFalse(script.output.contains("1 of 2 (behavioral)"), script.output)
     }
 
+    func testReplayingALegacyFailedRenameDoesNotPlanItsStaleRemoval() throws {
+        let fixture = try branchesFixture()
+        let healthy = try fixture.report(["main..topic"])
+        let original = try XCTUnwrap(healthy.files.first { $0.path == "Nested.swift" })
+        let base = try XCTUnwrap(original.comparison.old)
+        let target = SourceSnapshot(path: "Moved.swift", revision: healthy.target, language: .swift, text: "oversized")
+        let stale = try XCTUnwrap(original.entityChanges.first { $0.kind == .modified }?.old)
+        let error = AnalysisDiagnostic(severity: .error, code: .resourceLimit, message: "Too big.", path: target.path)
+        let broken = FileFlowDelta(
+            comparison: FileComparison(old: base, new: target),
+            entityChanges: [EntityChange(kind: .removed, old: stale, new: nil, confidence: nil)],
+            functionDeltas: [],
+            diagnostics: [error]
+        )
+        let report = RevisionFlowDeltaReport(
+            base: healthy.base,
+            target: healthy.target,
+            files: [broken],
+            diagnostics: [error],
+            concerns: healthy.concerns
+        )
+        let directory = try temporaryDirectory()
+        let url = directory.appending(path: "legacy.json")
+        try JSONEncoder().encode(report).write(to: url)
+
+        let result = runWithoutGit(["stack", "--report", url.path, "--format", "json"], in: directory)
+        let plan = try decode(FlowStackPlan.self, from: result.output)
+        let slice = try XCTUnwrap(plan.slices.first)
+        XCTAssertEqual(result.status, 1)
+        XCTAssertTrue(result.error.contains("Moved.swift"))
+        XCTAssertEqual(plan.slices.count, 1)
+        XCTAssertEqual(slice.isUnanalyzed, true)
+        XCTAssertTrue(slice.members.isEmpty)
+        XCTAssertEqual(slice.files.map(\.oldPath), ["Nested.swift"])
+        XCTAssertEqual(slice.files.map(\.newPath), ["Moved.swift"])
+    }
+
     func testInterdiffDoesNotCallAFailedFilesFunctionsChangedInOneIteration() throws {
         let fixture = try branchesFixture()
         let note = "Not compared: Nested.swift could not be analyzed in the new iteration, so its functions that only "

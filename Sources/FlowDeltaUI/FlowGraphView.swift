@@ -46,8 +46,13 @@ public final class FlowGraphView: NSView {
     private var fadingEdges: [CALayer] = []
     private(set) var currentLayout: GraphLayoutResult?
     private(set) var currentGraph: ControlFlowGraph?
-    /// A function's start to reveal as the clip view takes its size; see `revealStart(entry:keeping:)`.
-    private var pendingReveal: (entry: StableID, keeping: StableID?)?
+    private enum Reveal {
+        case start(entry: StableID, keeping: StableID?)
+        case center(StableID)
+    }
+
+    /// A reveal to replay as the clip view takes its size.
+    private var pendingReveal: Reveal?
     private var revealGeneration = 0
     private(set) var nodeDecorations: [StableID: FlowNodeDecoration] = [:]
     private var edgeStates: [StableID: DeltaState] = [:]
@@ -449,9 +454,27 @@ public extension FlowGraphView {
     /// Replays a reveal while the enclosing clip view takes its size.
     override func resize(withOldSuperviewSize oldSize: NSSize) {
         super.resize(withOldSuperviewSize: oldSize)
-        if let pendingReveal {
-            revealStart(entry: pendingReveal.entry, keeping: pendingReveal.keeping)
+        switch pendingReveal {
+        case let .start(entry, keeping): revealStart(entry: entry, keeping: keeping)
+        case let .center(id): revealNode(withStableID: id.rawValue)
+        case nil: break
         }
+    }
+
+    /// Scrolls so the node is centered horizontally and near the top. A reveal requested before the graph has
+    /// a visible size waits for the clip view's next layout.
+    func revealNode(withStableID stableID: String) {
+        let id = StableID(rawValue: stableID)
+        guard let frame = currentLayout?.nodeFrames[id] else { return }
+        revealGeneration += 1
+        let visible = visibleRect
+        guard visible.width > 0, visible.height > 0 else {
+            pendingReveal = .center(id)
+            return
+        }
+        pendingReveal = nil
+        let origin = CGPoint(x: frame.midX - visible.width / 2, y: frame.minY - 24)
+        scrollToVisible(CGRect(origin: origin, size: visible.size))
     }
 
     /// Scrolls as when a function is first shown: the entry node near the top and, while the entry and `keeping`
@@ -465,7 +488,7 @@ public extension FlowGraphView {
             pendingReveal = nil
             return
         }
-        pendingReveal = (entry, key)
+        pendingReveal = .start(entry: entry, keeping: key)
         let visible = visibleRect
         guard visible.width > 0, visible.height > 0 else { return }
         revealGeneration += 1

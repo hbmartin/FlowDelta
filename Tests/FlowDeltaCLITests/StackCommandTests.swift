@@ -5,6 +5,29 @@ import Foundation
 import XCTest
 
 final class StackCommandTests: XCTestCase {
+    func testATypeScriptMemberUseThroughAnUnchangedBarrelOrdersTheDefinitionFirst() throws {
+        let fixture = try temporaryGitFixture()
+        try fixture.write("export { Frame } from './Frame';\n", to: "src/model/index.ts")
+        try fixture.write("export class Frame { baseline = 0; }\n", to: "src/model/Frame.ts")
+        try fixture.write(
+            "import { Frame } from './model';\nexport function draw() { return 0; }\n", to: "src/draw.ts"
+        )
+        try fixture.commit("base")
+        try fixture.write("export class Frame { baseline = 0; width = 20; }\n", to: "src/model/Frame.ts")
+        try fixture.write(
+            "import { Frame } from './model';\nexport function draw() { return new Frame().width; }\n",
+            to: "src/draw.ts"
+        )
+        try fixture.commit("use width")
+
+        let report = try fixture.report(["HEAD~1"])
+        XCTAssertEqual(report.files.map(\.path), ["src/draw.ts", "src/model/Frame.ts"])
+        let plan = FlowStackPlanner.plan(report.with(concerns: nil))
+        XCTAssertEqual(plan.slices.map { $0.members.map(\.qualifiedName) }, [["Frame"], ["draw()"]])
+        XCTAssertEqual(plan.edges.first?.strength, .required)
+        XCTAssertEqual(plan.edges.first?.dependencies.first?.reason, .member)
+    }
+
     func testThePlanIsWrittenInEveryFormat() throws {
         let fixture = try sharedFileFixture()
         let report = try fixture.report(["HEAD~1"])

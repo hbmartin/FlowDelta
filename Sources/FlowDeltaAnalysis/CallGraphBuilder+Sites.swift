@@ -19,6 +19,8 @@ struct CallSite: Hashable, Sendable {
     let labels: CallLabels?
     /// A Go call's argument count; nil in the other languages.
     var arity: CallArity?
+    var offset = 0
+    var expectedType: String?
 
     /// Whether the call names its callee as a member of a receiver.
     var isMember: Bool {
@@ -37,19 +39,35 @@ extension CallGraphBuilder {
     /// closure, `super` or any other expression gives no call site.
     ///
     /// The walk keeps its own stack, so that however deeply the body nests it never runs out of the thread's.
-    static func callSites(in body: SyntaxNode, language: SourceLanguage) -> [CallSite] {
+    static func callSites(in body: SyntaxNode, language: SourceLanguage, returnType: String? = nil) -> [CallSite] {
         var sites: [CallSite] = []
         // The nodes still to visit, the next one last: each node's children go on in reverse, so that they come off
         // in source order.
-        var pending: [(node: SyntaxNode, isRoot: Bool)] = [(body, true)]
+        var pending: [(node: SyntaxNode, isRoot: Bool, expectedType: String?)] = [(body, true, nil)]
         while let next = pending.popLast() {
             if !next.isRoot, nestedCallableKinds.contains(next.node.kind) {
                 continue
             }
-            if let site = callSite(of: next.node, language: language) {
+            if var site = callSite(of: next.node, language: language) {
+                site.offset = next.node.range.start.utf16Offset
+                site.expectedType = next.expectedType
                 sites.append(site)
             }
-            pending.append(contentsOf: next.node.children.reversed().map { ($0, false) })
+            let children = next.node.children
+            for child in children.reversed() {
+                let type: String? = if language != .swift {
+                    nil
+                } else if next.node.kind == "property_declaration", child.fieldName == "value" {
+                    children.first { $0.kind == "type_annotation" }.flatMap {
+                        $0.children.last(where: \.isNamed)?.text
+                    }
+                } else if next.node.kind == "control_transfer_statement", children.first?.text == "return" {
+                    returnType
+                } else {
+                    nil
+                }
+                pending.append((child, false, type))
+            }
         }
         return sites
     }
@@ -116,7 +134,7 @@ extension CallGraphBuilder {
             name: name.text,
             shape: .member(
                 nameOffset: name.range.start.utf16Offset,
-                operand: operand?.kind == "identifier" ? operand?.text : nil
+                operand: simpleOperand(operand)
             ),
             labels: nil
         )
@@ -125,6 +143,20 @@ extension CallGraphBuilder {
     private static let memberNameKinds: Set<String> = [
         "property_identifier", "private_property_identifier", "identifier", "field_identifier"
     ]
+
+    private static func simpleOperand(_ node: SyntaxNode?) -> String? {
+        var parts: [String] = []
+        var remaining = node
+        while let attribute = remaining, attribute.kind == "attribute" {
+            guard let name = attribute.firstChild(fieldName: "attribute"), name.kind == "identifier"
+            else { return nil }
+            parts.append(name.text)
+            remaining = attribute.firstChild(fieldName: "object")
+        }
+        guard let remaining, remaining.kind == "identifier" else { return nil }
+        parts.append(remaining.text)
+        return parts.reversed().joined(separator: ".")
+    }
 
     /// A Swift `call_expression` whose callee is a name, a member access (named by its `navigation_suffix`) or an
     /// implicit member such as `.make`. A call with brackets is a subscript.
@@ -139,13 +171,13 @@ extension CallGraphBuilder {
         let labels = swiftLabels(of: suffix, arguments: arguments)
         switch callee.kind {
         case "simple_identifier":
-            return CallSite(name: callee.text, shape: .bare, labels: labels)
+            return CallSite(name: MemberReferences.identifier(callee.text), shape: .bare, labels: labels)
         case "navigation_expression":
             guard let name = callee.firstChild(fieldName: "suffix")?.firstChild(fieldName: "suffix"),
                   name.kind == "simple_identifier"
             else { return nil }
             return CallSite(
-                name: name.text,
+                name: MemberReferences.identifier(name.text),
                 shape: .member(
                     nameOffset: name.range.start.utf16Offset,
                     operand: swiftOperand(callee.firstChild(fieldName: "target"))
@@ -156,7 +188,7 @@ extension CallGraphBuilder {
             guard callee.children.first?.text == ".", let name = callee.firstChild(fieldName: "target"),
                   name.kind == "simple_identifier"
             else { return nil }
-            return CallSite(name: name.text, shape: .implicitMember, labels: labels)
+            return CallSite(name: MemberReferences.identifier(name.text), shape: .implicitMember, labels: labels)
         default:
             return nil
         }
@@ -166,13 +198,15 @@ extension CallGraphBuilder {
     private static func swiftOperand(_ target: SyntaxNode?) -> String? {
         guard let target else { return nil }
         if target.kind == "simple_identifier" {
-            return target.text
+            return MemberReferences.identifier(target.text)
         }
-        let parts = target.text.split(separator: ".", omittingEmptySubsequences: false)
+        let parts = target.text.split(separator: ".", omittingEmptySubsequences: false).map {
+            MemberReferences.identifier(String($0))
+        }
         let isTypeName = target.kind == "navigation_expression" && parts.allSatisfy { part in
             part.first?.isUppercase == true && part.allSatisfy { $0.isLetter || $0.isNumber || $0 == "_" }
         }
-        return isTypeName ? target.text : nil
+        return isTypeName ? parts.joined(separator: ".") : nil
     }
 
     /// The labels of a Swift call's parenthesized arguments, then its trailing closures: `{ } other: { }` passes an
@@ -183,11 +217,11 @@ extension CallGraphBuilder {
         for argument in arguments?.children ?? [] where argument.kind == "value_argument" {
             let references = argument.children.filter { $0.fieldName == "reference_specifier" }
             if !references.isEmpty {
-                labels.arguments.append(contentsOf: references.map(\.text))
+                labels.arguments.append(contentsOf: references.map { MemberReferences.identifier($0.text) })
                 continue
             }
             let label = argument.firstChild(fieldName: "name").flatMap { $0.kind == "value_argument_label" ? $0 : nil }
-            labels.arguments.append(label?.text ?? "_")
+            labels.arguments.append(label.map { MemberReferences.identifier($0.text) } ?? "_")
         }
         var pending: String?
         for child in suffix.children {
@@ -195,7 +229,7 @@ extension CallGraphBuilder {
                 labels.trailingClosures.append(pending)
                 pending = nil
             } else if child.fieldName == "name", child.kind == "simple_identifier" {
-                pending = child.text
+                pending = MemberReferences.identifier(child.text)
             }
         }
         return labels
