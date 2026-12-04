@@ -274,7 +274,9 @@ Matching confidence is part of the model and exports. Nodes labeled `affected` c
 
 Def-use is per statement and intraprocedural: it does not follow aliasing, fields or calls, and a Python name declared `global` or `nonlocal` is not treated as local.
 
-Analysis has hard changed-file, blob, syntax-node, flow-node, and flow-edge limits. A file or function can degrade to diagnostics while the remainder of the report stays usable. Only an exceeded limit is reported as `resourceLimit`; any other failure to analyze a file is `internalInvariant`.
+Analysis has hard changed-file, blob, syntax-node, syntax-depth, flow-node, and flow-edge limits. A file or function can degrade to diagnostics while the remainder of the report stays usable. A file that fails on either side lists no entity changes, rather than listing the other side's entities as added or removed. Only an exceeded limit is reported as `resourceLimit`; any other failure to analyze a file is `internalInvariant`.
+
+The syntax-depth limit is 240 levels, `AnalysisLimits.maximumSyntaxDepth`, far deeper than hand-written code nests. A file nested deeper fails with `Could not analyze <path>: nestingLimitExceeded(limit: 240).`, the other files are still analyzed, and `flowdelta` writes its outputs and exits 1, as it does for any analysis error.
 
 Concern grouping and stack ordering are heuristics, built from evidence in the syntax.
 
