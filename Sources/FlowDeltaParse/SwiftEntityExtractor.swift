@@ -11,7 +11,7 @@ public struct SwiftEntityExtractor: Sendable {
 
     public func entities(in tree: SyntaxTree) -> [SourceEntity] {
         var result: [SourceEntity] = []
-        visit(tree.root, containers: [], insideCallable: false, path: tree.snapshot.path, result: &result)
+        visit(tree.root, path: tree.snapshot.path, result: &result)
         let sorted = result.sorted { ($0.path, $0.range.start, $0.qualifiedName) < (
             $1.path,
             $1.range.start,
@@ -21,35 +21,20 @@ public struct SwiftEntityExtractor: Sendable {
         return sorted
     }
 
-    private func visit(
-        _ node: SyntaxNode,
-        containers: [String],
-        insideCallable: Bool,
-        path: String,
-        result: inout [SourceEntity]
-    ) {
-        if let declaration = declaration(
-            for: node,
-            containers: containers,
-            insideCallable: insideCallable,
-            path: path
-        ) {
-            result.append(declaration.entity)
-            let childIsInsideCallable = insideCallable || Self.isCallable(declaration.entity.kind)
-            for child in node.children {
-                visit(
-                    child,
-                    containers: declaration.childContainers,
-                    insideCallable: childIsInsideCallable,
-                    path: path,
-                    result: &result
-                )
+    /// Appends the entities declared at and below `root` in preorder, without recursion, so that no nesting can
+    /// overflow the thread's stack.
+    private func visit(_ root: SyntaxNode, path: String, result: inout [SourceEntity]) {
+        DeclarationScopeWalk.walk(root) { node, containers, insideCallable in
+            guard let declaration = declaration(
+                for: node,
+                containers: containers,
+                insideCallable: insideCallable,
+                path: path
+            ) else {
+                return (containers, insideCallable)
             }
-            return
-        }
-
-        for child in node.children {
-            visit(child, containers: containers, insideCallable: insideCallable, path: path, result: &result)
+            result.append(declaration.entity)
+            return (declaration.childContainers, insideCallable || Self.isCallable(declaration.entity.kind))
         }
     }
 

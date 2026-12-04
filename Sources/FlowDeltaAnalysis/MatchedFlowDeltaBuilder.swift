@@ -10,6 +10,9 @@ public struct MatchedFlowDeltaBuilder: Sendable {
 
     public init() {}
 
+    /// Builds a changed callable's function delta from its edit script and flow graphs. It runs on a thread with a
+    /// deep stack, `DeepStack.run`, and blocks the calling thread until it ends, so a body nested as deep as
+    /// `AnalysisLimits.maximumSyntaxDepth` builds on any calling thread.
     public func build(
         entityChange: EntityChange,
         editScript: EditScript?,
@@ -18,6 +21,25 @@ public struct MatchedFlowDeltaBuilder: Sendable {
         oldDataGraph: DataFlowGraph? = nil,
         newDataGraph: DataFlowGraph? = nil
     ) -> FunctionFlowDelta {
+        DeepStack.run {
+            buildOnThisThread(
+                entityChange: entityChange,
+                editScript: editScript,
+                graphs: (oldGraph, newGraph),
+                dataGraphs: (oldDataGraph, newDataGraph)
+            )
+        }
+    }
+
+    /// `build` on the calling thread.
+    private func buildOnThisThread(
+        entityChange: EntityChange,
+        editScript: EditScript?,
+        graphs: (old: ControlFlowGraph?, new: ControlFlowGraph?),
+        dataGraphs: (old: DataFlowGraph?, new: DataFlowGraph?)
+    ) -> FunctionFlowDelta {
+        let (oldGraph, newGraph) = graphs
+        let (oldDataGraph, newDataGraph) = dataGraphs
         let noise = FlowNoiseClassifier(entityChange: entityChange)
         let pairs = nodePairs(
             oldGraph: oldGraph, newGraph: newGraph, editScript: editScript, change: entityChange, noise: noise

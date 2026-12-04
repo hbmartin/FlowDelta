@@ -9,9 +9,9 @@ final class HeuristicConcernGrouperDeepNestingTests: XCTestCase {
     func testTheTokensOfADeeplyNestedBodyFitASmallStackInSourceOrder() throws {
         let body = DeepNesting.nestedCalls()
 
-        let read = try XCTUnwrap(DeepNesting.onSmallStack {
+        let read = try DeepNesting.onSmallStack {
             HeuristicConcernGrouper.BodyTokens(body: body, language: .python, skipping: [], typeParameters: nil)
-        }, "the walk crashed or did not finish")
+        }
 
         XCTAssertEqual(read.tokens, DeepNesting.nestedCallTokens)
         XCTAssertEqual(read.identifiers, Set(stride(from: 0, to: 2 * DeepNesting.depth, by: 2)))
@@ -42,9 +42,9 @@ final class HeuristicConcernGrouperDeepNestingTests: XCTestCase {
             DeepNesting.node("string", "string", children: [interpolation])
         ])
 
-        let read = try XCTUnwrap(DeepNesting.onSmallStack {
+        let read = try DeepNesting.onSmallStack {
             HeuristicConcernGrouper.BodyTokens(body: body, language: .python, skipping: [], typeParameters: nil)
-        }, "the walk crashed or did not finish")
+        }
 
         // A literal reads as an empty token, and so does the end of each expression interpolated into it.
         XCTAssertEqual(read.tokens, [""] + (0 ..< DeepNesting.depth).flatMap { ["x\($0)", ""] })
@@ -63,9 +63,9 @@ final class HeuristicConcernGrouperDeepNestingTests: XCTestCase {
             body: DeepNesting.nestedCalls()
         )
 
-        let tokens = try XCTUnwrap(DeepNesting.onSmallStack {
+        let tokens = try DeepNesting.onSmallStack {
             HeuristicConcernGrouper.ownTokens(of: type, members: [])
-        }, "the walk crashed or did not finish")
+        }
 
         XCTAssertEqual(tokens, DeepNesting.nestedCallTokens)
         withExtendedLifetime(type) {}

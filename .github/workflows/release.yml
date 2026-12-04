@@ -163,6 +163,57 @@ jobs:
             /flowdelta/flowdelta analyze --fail-on modified HEAD~1 HEAD > /dev/null || status=$?
             test "$status" = 2
           '
+      - name: Write the deep nesting check
+        # musl gives a new thread a 128 KB stack, so the static binary must run its analysis on threads it starts
+        # with deep stacks. A file nested far deeper than the syntax-depth limit must fail with nestingLimitExceeded
+        # and exit 1, not crash with SIGBUS (138), and a file just within the limit must analyze.
+        run: |
+          mkdir -p "$RUNNER_TEMP/checks"
+          cat > "$RUNNER_TEMP/checks/deep-nesting.sh" <<'SCRIPT'
+          #!/bin/sh
+          # Usage: deep-nesting.sh <flowdelta> <new repository directory>
+          set -eu
+          binary=$1
+          nested() {
+            awk -v n="$1" 'BEGIN { for (i = 0; i < n; i++) printf "f("; printf "1"; for (i = 0; i < n; i++) printf ")" }'
+          }
+          git init -q "$2"
+          cd "$2"
+          git config user.name FlowDelta
+          git config user.email flowdelta@example.com
+          printf 'func f(_ x: Int) -> Int { x }\nfunc g() -> Int { return 1 }\n' > Deep.swift
+          printf 'func f(_ x: Int) -> Int { x }\nfunc h() -> Int { return 1 }\n' > Within.swift
+          git add Deep.swift Within.swift
+          git commit -qm base
+          # Each call nests a Swift argument four levels deeper: 5,000 calls nest Deep.swift about 20,000 levels
+          # deep, and 56 nest Within.swift 230 levels deep, within the limit of 240.
+          printf 'func f(_ x: Int) -> Int { x }\nfunc g() -> Int { return %s }\n' "$(nested 5000)" > Deep.swift
+          printf 'func f(_ x: Int) -> Int { x }\nfunc h() -> Int { return %s }\n' "$(nested 56)" > Within.swift
+          git commit -qam target
+          status=0
+          "$binary" analyze HEAD~1 HEAD > table.txt 2> errors.txt || status=$?
+          cat table.txt errors.txt
+          if [ "$status" != 1 ]; then
+            echo "::error::analyze of a deeply nested file exited $status, not 1."
+            exit 1
+          fi
+          if ! grep -q 'Could not analyze Deep.swift: nestingLimitExceeded(limit: 240)' errors.txt; then
+            echo "::error::analyze did not report Deep.swift's nesting limit."
+            exit 1
+          fi
+          if ! grep -q 'MODIFIED  *h()  *Within.swift' table.txt || grep -q 'Deep.swift' table.txt; then
+            echo "::error::Within.swift, 230 levels deep, did not analyze alone."
+            exit 1
+          fi
+          SCRIPT
+      - name: Deep nesting on the runner
+        run: sh "$RUNNER_TEMP/checks/deep-nesting.sh" "$RUNNER_TEMP/bin/flowdelta" "$RUNNER_TEMP/deep-nesting"
+      - name: Deep nesting in Alpine
+        run: |
+          docker run --rm -v "$RUNNER_TEMP/bin:/flowdelta:ro" -v "$RUNNER_TEMP/checks:/checks:ro" "$ALPINE" sh -euc '
+            apk add --no-cache git > /dev/null
+            sh /checks/deep-nesting.sh /flowdelta/flowdelta /deep-nesting
+          '
 
   macos:
     name: build (macOS arm64)

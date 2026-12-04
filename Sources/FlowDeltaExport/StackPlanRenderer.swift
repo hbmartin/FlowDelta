@@ -5,8 +5,9 @@ import Foundation
 ///
 /// The text says that only the source files FlowDelta analyzed are planned, then lists the slices in landing order
 /// with their members, whole files and hunks, the cycle a collapsed slice records, and the slices each must or should
-/// land after. Files that several slices change follow, each with a `git add -p` hint that names the file literally
-/// and its hunks labeled by slice, then the plan's diagnostics.
+/// land after. A slice that holds a file whose analysis failed is labeled `unanalyzed` rather than with its kind.
+/// Files that several slices change follow, each with a `git add -p` hint that names the file literally and its
+/// hunks labeled by slice, then the plan's diagnostics.
 public struct FlowStackPlanRenderer: Sendable {
     public init() {}
 
@@ -94,7 +95,13 @@ public struct FlowStackPlanRenderer: Sendable {
     }
 
     private func sliceLines(_ slice: FlowStackSlice, number: Int, context: Context) -> [String] {
-        var lines = ["\(number). \(slice.title) [\(slice.kind.rawValue)]"]
+        var lines = ["\(number). \(slice.title) [\(slice.label)]"]
+        if slice.isUnanalyzed == true {
+            lines.append(
+                "   FlowDelta could not analyze this file: the slice holds its whole change, and no dependency "
+                    + "orders it."
+            )
+        }
         let kinds = slice.members.map { $0.change.rawValue.uppercased() }
         let kindWidth = kinds.map(\.count).max() ?? 0
         let names = slice.members.map { TextTable.escapingControlCharacters($0.qualifiedName) }
@@ -154,5 +161,13 @@ public struct FlowStackPlanRenderer: Sendable {
 
     private func pad(_ text: String, _ width: Int) -> String {
         text + String(repeating: " ", count: max(0, width - text.count))
+    }
+}
+
+extension FlowStackSlice {
+    /// What a plan or script calls the slice: `unanalyzed` when it holds a file whose analysis failed, so its kind
+    /// is unknown, and its kind otherwise.
+    var label: String {
+        isUnanalyzed == true ? "unanalyzed" : kind.rawValue
     }
 }

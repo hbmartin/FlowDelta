@@ -8,9 +8,9 @@ final class CallGraphDeepNestingTests: XCTestCase {
     func testCallSitesOfADeeplyNestedBodyFitASmallStackInSourceOrder() throws {
         let body = DeepNesting.nestedCalls()
 
-        let names = try XCTUnwrap(DeepNesting.onSmallStack {
+        let names = try DeepNesting.onSmallStack {
             CallGraphBuilder.callSites(in: body, language: .python).map(\.name)
-        }, "the walk crashed or did not finish")
+        }
 
         XCTAssertEqual(names, (0 ..< DeepNesting.depth).map { "f\($0)" })
         withExtendedLifetime(body) {}
@@ -29,9 +29,9 @@ final class CallGraphDeepNestingTests: XCTestCase {
         let assignment = DeepNesting.node("assign", "assignment", children: [pattern, right])
         let body = DeepNesting.node("block", "block", children: [assignment])
 
-        let names = try XCTUnwrap(DeepNesting.onSmallStack {
+        let names = try DeepNesting.onSmallStack {
             CallResolver.localBindings(in: body, language: .python)
-        }, "the walk crashed or did not finish")
+        }
 
         XCTAssertEqual(names, ["x"])
         withExtendedLifetime(body) {}

@@ -11,7 +11,8 @@ public extension FlowConflictPreview {
     ///
     /// Findings that pair the same two changes collapse to the most severe kind. The findings are ranked (see
     /// `FlowConflictFinding.ranks(before:)`) and cut to `options.maxFindings`, counting the rest in `omittedCount`.
-    /// The errors either report's analysis recorded are kept in `diagnostics`, labeled with the branch. Throws
+    /// The errors either report's analysis recorded are kept in `diagnostics`, labeled with the branch, and each file
+    /// whose analysis failed on either branch adds a warning that the overlap there is unknown. Throws
     /// `baseMismatch` when the reports compare against different bases.
     static func make(
         left: RevisionFlowDeltaReport,
@@ -30,6 +31,12 @@ public extension FlowConflictPreview {
         let ranked = finder.findings()
         // The options' setters do not clamp, so a mutated limit can be negative.
         let kept = Array(ranked.prefix(max(0, options.maxFindings)))
+        let unknown = UnanalyzedFiles(left, right).notes(
+            reports: ("the left branch", "the right branch", "both branches")
+        ) {
+            "Unknown overlap in \($0): it could not be analyzed on \($1), so the preview cannot tell where both "
+                + "branches change it."
+        }
         return FlowConflictPreview(
             base: left.base,
             left: left.target,
@@ -37,6 +44,7 @@ public extension FlowConflictPreview {
             findings: kept,
             omittedCount: ranked.count - kept.count,
             diagnostics: left.analysisErrors(labeled: "Left branch") + right.analysisErrors(labeled: "Right branch")
+                + unknown
         )
     }
 }

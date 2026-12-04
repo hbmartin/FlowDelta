@@ -22,6 +22,9 @@ public struct FlowDeltaAnalyzer: Sendable {
     ///
     /// A pair of old and new paths that the comparison lists more than once is analyzed once, and its file delta
     /// warns about the repeats.
+    ///
+    /// The analysis runs on a thread with a deep stack, `DeepStack.run`, and blocks the calling thread until it
+    /// ends, so a file nested as deep as `AnalysisLimits.maximumSyntaxDepth` analyzes on any calling thread.
     public func analyze(
         _ comparison: RevisionComparison,
         limits: AnalysisLimits = .default
@@ -33,10 +36,22 @@ public struct FlowDeltaAnalyzer: Sendable {
         )
     }
 
-    /// Analyzes a comparison with optional compiler-resolved Swift extension bindings for its target revision.
+    /// Analyzes a comparison with optional compiler-resolved Swift extension bindings for its target revision. Like
+    /// `analyze(_:limits:)`, it runs on a thread with a deep stack and blocks the calling thread until it ends.
     public func analyze(
         _ comparison: RevisionComparison,
         limits: AnalysisLimits = .default,
+        swiftExtensionScopes: SwiftExtensionScopeContext
+    ) throws -> RevisionFlowDeltaReport {
+        try DeepStack.run {
+            try analyzeOnThisThread(comparison, limits: limits, swiftExtensionScopes: swiftExtensionScopes)
+        }
+    }
+
+    /// The serial analysis, on the calling thread.
+    private func analyzeOnThisThread(
+        _ comparison: RevisionComparison,
+        limits: AnalysisLimits,
         swiftExtensionScopes: SwiftExtensionScopeContext
     ) throws -> RevisionFlowDeltaReport {
         let pipeline = pipeline(for: comparison, limits: limits, swiftExtensionScopes: swiftExtensionScopes)
@@ -79,10 +94,12 @@ public struct FlowDeltaAnalyzer: Sendable {
     /// Only exceeding an analysis limit is a resource limit; any other failure to analyze a file is a FlowDelta
     /// invariant violation, so hosts don't suggest raising a limit that would not help.
     static func diagnosticCode(for error: any Error) -> DiagnosticCode {
-        if case SourceSyntaxParserError.nodeLimitExceeded = error {
-            return .resourceLimit
+        switch error {
+        case SourceSyntaxParserError.nodeLimitExceeded, SourceSyntaxParserError.nestingLimitExceeded:
+            .resourceLimit
+        default:
+            .internalInvariant
         }
-        return .internalInvariant
     }
 }
 

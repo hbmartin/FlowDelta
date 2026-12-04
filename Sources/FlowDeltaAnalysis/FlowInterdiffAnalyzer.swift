@@ -11,7 +11,9 @@ import Foundation
 ///    change, such as a function in a file renamed upstream; then the same target declaration (kind, path and
 ///    qualified name). Functions both iterations add, without a base, also pair when `EntityMatcher` over every
 ///    callable of both iterations' changed files matches them by exact name or by signature. A previous candidate
-///    left over is `<` (dropped); a new one is `>` (introduced).
+///    left over is `<` (dropped); a new one is `>` (introduced). In a file whose analysis failed in either
+///    iteration, what the other iteration changes is unknown, so a candidate left over there gets no row; a warning
+///    names the file instead.
 /// 2. **Targets.** A pair's targets are compared node by node: GumTree maps head1's body to head2's, and
 ///    `MatchedFlowDeltaBuilder` builds the iteration delta from the flow graphs the reports embed. Targets with the
 ///    same body need no comparison. When a body has more syntax nodes than the whole-body limit, or a report has no
@@ -56,7 +58,31 @@ public struct FlowInterdiffAnalyzer: Sendable {
 
     /// Compares two reports, calling `loadUpstream` for the upstream change at most once, and only when the bases
     /// differ and both sides have a function with a base left unpaired.
+    ///
+    /// The comparison prefers `DeepStackExecutor`: comparing two bodies nested as deep as
+    /// `AnalysisLimits.maximumSyntaxDepth` overflows the 512 KB stack of a Swift concurrency thread.
     private func interdiff(
+        previous: RevisionFlowDeltaReport,
+        current: RevisionFlowDeltaReport,
+        limits: AnalysisLimits,
+        options: FlowInterdiffOptions,
+        maximumConcurrency: Int,
+        loadUpstream: () async throws -> RevisionComparison?
+    ) async throws -> FlowInterdiff {
+        try await withTaskExecutorPreference(DeepStackExecutor.shared) {
+            try await interdiffOnPreferredExecutor(
+                previous: previous,
+                current: current,
+                limits: limits,
+                options: options,
+                maximumConcurrency: maximumConcurrency,
+                loadUpstream: loadUpstream
+            )
+        }
+    }
+
+    /// `interdiff`, on whichever executor the task prefers.
+    private func interdiffOnPreferredExecutor(
         previous: RevisionFlowDeltaReport,
         current: RevisionFlowDeltaReport,
         limits: AnalysisLimits,
@@ -83,8 +109,11 @@ public struct FlowInterdiffAnalyzer: Sendable {
                 limits: limits
             )
         }
-        var rows = pairing.dropped.map { FlowInterdiffRow.unpaired(previousSources[$0], from: .previous) }
-        rows += pairing.introduced.map { FlowInterdiffRow.unpaired(currentSources[$0], from: .current) }
+        let unanalyzed = UnanalyzedFiles(previous, current)
+        var rows = pairing.dropped.filter { !unanalyzed.contains(previousSources[$0].change) }
+            .map { FlowInterdiffRow.unpaired(previousSources[$0], from: .previous) }
+        rows += pairing.introduced.filter { !unanalyzed.contains(currentSources[$0].change) }
+            .map { FlowInterdiffRow.unpaired(currentSources[$0], from: .current) }
         let compared = try await compareConcurrently(
             pairing.pairs.map { (previousSources[$0.previous], currentSources[$0.current]) },
             limits: ComparisonLimits(
@@ -103,6 +132,10 @@ public struct FlowInterdiffAnalyzer: Sendable {
             diagnostics: compared.flatMap(\.diagnostics)
                 + previous.analysisErrors(labeled: "Previous iteration")
                 + current.analysisErrors(labeled: "New iteration")
+                + unanalyzed.notes(reports: ("the previous iteration", "the new iteration", "both iterations")) {
+                    "Not compared: \($0) could not be analyzed in \($1), so its functions that only one iteration "
+                        + "changes are left out."
+                }
         )
     }
 
