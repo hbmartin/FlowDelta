@@ -195,8 +195,9 @@ public struct FlowInterdiff: Codable, Hashable, Sendable {
     public let unchangedCount: Int
     /// Limits that were hit, comparisons that fell back to whole bodies, and the errors either iteration's analysis
     /// reported, each message starting with the iteration, sorted by path and message. Code an analysis failed on
-    /// looks unchanged or removed, so rows there are missing or wrong. Only those analysis errors have severity
-    /// `.error`.
+    /// looks unchanged or removed, so rows there are missing or wrong, except in a file whose analysis failed as a
+    /// whole: a warning that starts `Not compared:` names the file, and the functions there that only one iteration
+    /// changes get no row. Only the analysis errors have severity `.error`.
     public let diagnostics: [AnalysisDiagnostic]
 
     public init(

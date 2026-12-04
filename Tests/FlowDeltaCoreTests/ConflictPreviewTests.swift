@@ -151,9 +151,15 @@ final class ConflictPreviewTests: XCTestCase {
         let preview = try FlowConflictPreview.make(left: edits.left, right: right)
         let healthy = try FlowConflictPreview.make(left: edits.left, right: edits.right)
 
-        XCTAssertEqual(preview.diagnostics?.map(\.message), ["Right branch: Could not analyze Big.swift: too big."])
-        XCTAssertEqual(preview.diagnostics?.map(\.severity), [.error])
-        XCTAssertEqual(preview.diagnostics?.map(\.path), ["Big.swift"])
+        // The file that could not be analyzed also gets a warning that its overlap is unknown.
+        XCTAssertEqual(preview.diagnostics?.map(\.message), [
+            "Right branch: Could not analyze Big.swift: too big.",
+            "Unknown overlap in Big.swift: it could not be analyzed on the right branch, so the preview cannot tell "
+                + "where both branches change it."
+        ])
+        XCTAssertEqual(preview.diagnostics?.map(\.severity), [.error, .warning])
+        XCTAssertEqual(preview.diagnostics?.map(\.code), [.resourceLimit, .resourceLimit])
+        XCTAssertEqual(preview.diagnostics?.map(\.path), ["Big.swift", "Big.swift"])
         XCTAssertEqual(preview.findings, healthy.findings)
         XCTAssertNil(healthy.diagnostics)
         XCTAssertEqual(try JSONDecoder().decode(FlowConflictPreview.self, from: JSONEncoder().encode(preview)), preview)

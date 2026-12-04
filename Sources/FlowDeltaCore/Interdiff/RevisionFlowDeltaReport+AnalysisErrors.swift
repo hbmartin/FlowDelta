@@ -27,3 +27,70 @@ private struct ErrorPlace: Hashable {
     let range: SourceRange?
     let message: String
 }
+
+package extension AnalysisDiagnostic {
+    /// Whether this is the error of a file whose analysis failed as a whole, such as a file that could not be
+    /// parsed: an error with a path and no range. An error inside a file, such as a function whose flow could not be
+    /// built, has the function's range.
+    var failsItsFile: Bool {
+        severity == .error && path != nil && range == nil
+    }
+}
+
+package extension FileFlowDelta {
+    /// Whether the file's analysis failed on either side, so what it changes is unknown: the report lists the
+    /// error and none of its entities' changes.
+    var analysisFailed: Bool {
+        diagnostics.contains(where: \.failsItsFile)
+    }
+}
+
+/// The files whose analysis failed in either of two reports, such as two branches or two iterations of one, whose
+/// changes there are unknown rather than absent.
+package struct UnanalyzedFiles: Sendable {
+    private struct File {
+        let code: DiagnosticCode
+        var inFirst = false
+        var inSecond = false
+    }
+
+    /// The files by path.
+    private var files: [String: File] = [:]
+    /// Both paths of each file.
+    private var paths: Set<String> = []
+
+    package init(_ first: RevisionFlowDeltaReport, _ second: RevisionFlowDeltaReport) {
+        for (report, isFirst) in [(first, true), (second, false)] {
+            for file in report.files {
+                guard let error = file.diagnostics.first(where: \.failsItsFile) else { continue }
+                var entry = files[file.comparison.path] ?? File(code: error.code)
+                if isFirst {
+                    entry.inFirst = true
+                } else {
+                    entry.inSecond = true
+                }
+                files[file.comparison.path] = entry
+                paths.formUnion([file.comparison.old?.path, file.comparison.new?.path].compactMap(\.self))
+            }
+        }
+    }
+
+    /// Whether either side of `change` is in one of the files.
+    package func contains(_ change: EntityChange) -> Bool {
+        [change.old?.path, change.new?.path].contains { $0.map(paths.contains) ?? false }
+    }
+
+    /// A warning for each file, in path order, with the code of its error and the message `message` makes from its
+    /// path and the report it failed in: `reports.first`, `reports.second` or, when it failed in both,
+    /// `reports.both`.
+    package func notes(
+        reports: (first: String, second: String, both: String),
+        message: (_ path: String, _ report: String) -> String
+    ) -> [AnalysisDiagnostic] {
+        files.keys.sorted().compactMap { path in
+            guard let file = files[path] else { return nil }
+            let report = file.inFirst && file.inSecond ? reports.both : file.inFirst ? reports.first : reports.second
+            return AnalysisDiagnostic(severity: .warning, code: file.code, message: message(path, report), path: path)
+        }
+    }
+}
