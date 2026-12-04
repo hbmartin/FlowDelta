@@ -1,0 +1,67 @@
+@testable import FlowDeltaAnalysis
+import FlowDeltaCore
+import XCTest
+
+/// A file whose analysis fails on either side leaves nothing of itself in the call graph, the member references it
+/// is read from or the concerns: only its error diagnostic remains.
+final class FailedFileIsolationTests: XCTestCase {
+    func testAFailedFileLeavesNoTraceInTheCallGraphOrConcerns() throws {
+        // Deep.swift's `caller` calls `helper` in Helper.swift on both sides, and Deep.swift aliases Inventory as
+        // Store, which Shop.swift's `refill` calls through. Its target nests 5,000 calls, so it fails there.
+        let nested = String(repeating: "f(", count: 5000) + "1" + String(repeating: ")", count: 5000)
+        let comparison = Self.comparison([
+            ("Deep.swift", Self.deep("1"), Self.deep(nested)),
+            ("Helper.swift", "func helper(_ x: Int) -> Int { x }\n", "func helper(_ x: Int) -> Int { x + 1 }\n"),
+            (
+                "Inventory.swift",
+                "enum Inventory {\n    static func restock() -> Int { 1 }\n}\n",
+                "enum Inventory {\n    static func restock() -> Int { 2 }\n}\n"
+            ),
+            ("Shop.swift", "func refill() -> Int { 0 }\n", "func refill() -> Int { Store.restock() }\n")
+        ])
+
+        let report = try FlowDeltaAnalyzer().analyze(comparison)
+
+        let deep = try XCTUnwrap(report.files.first { $0.comparison.path == "Deep.swift" })
+        XCTAssertEqual(deep.entityChanges, [])
+        XCTAssertEqual(deep.functionDeltas, [])
+        XCTAssertEqual(deep.diagnostics.map(\.code), [.resourceLimit])
+        XCTAssertEqual(report.diagnostics, deep.diagnostics)
+        let graph = try XCTUnwrap(report.callGraph)
+        let callables = Set(graph.nodes.filter { !$0.external }.map(\.name))
+        XCTAssertEqual(callables, ["helper(_ x: Int)", "Inventory.restock()", "refill()"])
+        XCTAssertFalse(graph.nodes.contains { $0.path == "Deep.swift" }, "\(graph.nodes)")
+        let names = Dictionary(uniqueKeysWithValues: graph.nodes.map { ($0.id, $0.name) })
+        let edges = graph.edges.map { "\(names[$0.caller] ?? "?") -> \(names[$0.callee] ?? "?")" }
+        // Without Deep.swift's alias, Store names no type, so `refill` calls the external `restock`.
+        XCTAssertEqual(edges, ["refill() -> restock"])
+        XCTAssertEqual(graph.edges.map(\.resolution), [nil])
+        let changed = Dictionary(
+            report.entityChanges.compactMap { change in change.entityID.map { ($0, change) } },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let members = (report.concerns ?? []).flatMap(\.memberIDs)
+        XCTAssertFalse(members.isEmpty)
+        for member in members {
+            let change = try XCTUnwrap(changed[member], "\(member)")
+            XCTAssertNotEqual(change.new?.path ?? change.old?.path, "Deep.swift")
+        }
+    }
+
+    /// Deep.swift, whose `caller` passes `argument` to `helper`.
+    private static func deep(_ argument: String) -> String {
+        "typealias Store = Inventory\n\nfunc f(_ x: Int) -> Int { x }\n\nfunc caller() -> Int { helper(\(argument)) }\n"
+    }
+
+    /// A comparison of Swift files, each given by its path and its base and target text.
+    private static func comparison(_ files: [(path: String, old: String, new: String)]) -> RevisionComparison {
+        let base = RevisionIdentity("base")
+        let target = RevisionIdentity("target")
+        return RevisionComparison(base: base, target: target, files: files.map { file in
+            FileComparison(
+                old: SourceSnapshot(path: file.path, revision: base, language: .swift, text: file.old),
+                new: SourceSnapshot(path: file.path, revision: target, language: .swift, text: file.new)
+            )
+        })
+    }
+}

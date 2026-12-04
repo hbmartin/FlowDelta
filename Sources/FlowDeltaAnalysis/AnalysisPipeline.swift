@@ -40,8 +40,9 @@ struct AnalysisPipeline: Sendable {
     }
 
     /// Matches the revision's entities and lists the changed callables that need a function delta, in file order
-    /// and then triage order. A file that failed on either side takes no part in matching. Throws
-    /// `CancellationError` when the task is cancelled by the time matching ends.
+    /// and then triage order. A file that failed on either side takes no part in matching, and its other side's
+    /// analysis resolves no concern type scope. Throws `CancellationError` when the task is cancelled by the time
+    /// matching ends.
     func triage(_ comparison: RevisionComparison, files: [ParsedFile]) throws -> TriagedRevision {
         var oldEntities: [SourceEntity] = []
         var newEntities: [SourceEntity] = []
@@ -58,8 +59,8 @@ struct AnalysisPipeline: Sendable {
             }
             if let analysis = file.new.analysis, let snapshot = file.comparison.new {
                 newLanguages[snapshot.path] = analysis.tree.snapshot.language
-                targetAnalyses[snapshot.path] = analysis
                 if matches {
+                    targetAnalyses[snapshot.path] = analysis
                     newEntities.append(contentsOf: analysis.entities)
                 }
             }
@@ -144,12 +145,15 @@ struct AnalysisPipeline: Sendable {
     }
 
     /// The call graph of every entity change, which reads each file's snapshots and changes but no function delta.
+    /// A file that failed on either side is left out, so its snapshots' imports and aliases resolve no call.
     ///
     /// The builder stops early when the task is cancelled; this then throws `CancellationError` rather than return
     /// a partial graph.
     func callGraph(for revision: TriagedRevision) throws -> CallGraph {
-        let files = zip(revision.files, revision.fileChanges).map { file, changes in
-            FileFlowDelta(comparison: file.comparison, entityChanges: changes, functionDeltas: [])
+        let files = zip(revision.files, revision.fileChanges).compactMap { file, changes in
+            file.failedOnEitherSide
+                ? nil
+                : FileFlowDelta(comparison: file.comparison, entityChanges: changes, functionDeltas: [])
         }
         let graph = stages.buildCallGraph(files)
         try Task.checkCancellation()
@@ -198,7 +202,8 @@ struct AnalysisPipeline: Sendable {
         return AssembledRevision(files: files, diagnostics: errors)
     }
 
-    /// Resolves concern type scopes, builds the report and groups its concerns. Throws `CancellationError` when
+    /// Resolves concern type scopes, builds the report and groups its concerns. A file that failed on either side is
+    /// left out of grouping, so its snapshots' imports and aliases link no member. Throws `CancellationError` when
     /// the task is cancelled by the time grouping ends, rather than return a report.
     func report(
         _ revision: TriagedRevision,
@@ -221,7 +226,18 @@ struct AnalysisPipeline: Sendable {
             concernTypeScopes: scopes,
             concernScopeVersion: RevisionFlowDeltaReport.currentConcernScopeVersion
         )
-        let grouped = try report.with(concerns: stages.groupConcerns(report))
+        let analyzed = zip(revision.files, assembled.files).filter { !$0.0.failedOnEitherSide }.map(\.1)
+        let grouping = analyzed.count == assembled.files.count ? report : RevisionFlowDeltaReport(
+            base: report.base,
+            target: report.target,
+            files: analyzed,
+            callGraph: callGraph,
+            diagnostics: assembled.diagnostics,
+            concerns: nil,
+            concernTypeScopes: scopes,
+            concernScopeVersion: RevisionFlowDeltaReport.currentConcernScopeVersion
+        )
+        let grouped = try report.with(concerns: stages.groupConcerns(grouping))
         try Task.checkCancellation()
         Self.logger.notice(
             "Analyzed revision delta: \(grouped.files.count) files, \(grouped.entityChanges.count) entities, \(grouped.functionDeltas.count) functions, \(grouped.concerns?.count ?? 0) concerns"
