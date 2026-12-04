@@ -46,7 +46,7 @@ struct CallResolver {
     private let base: SideCallables
     private let target: SideCallables
 
-    init(files: [FileFlowDelta]) {
+    init(files: [FileFlowDelta], pythonImports: RevisionPythonImports) {
         index = MemberIndex(files: files)
         var olds: [(entity: SourceEntity, node: StableID)] = []
         var news: [(entity: SourceEntity, node: StableID)] = []
@@ -58,8 +58,16 @@ struct CallResolver {
                 change.new.map { news.append(($0, node)) }
             }
         }
-        base = SideCallables(olds, snapshots: files.compactMap(\.comparison.old))
-        target = SideCallables(news, snapshots: files.compactMap(\.comparison.new))
+        base = SideCallables(
+            olds,
+            snapshots: files.compactMap(\.comparison.old),
+            modulePythonImports: pythonImports.base
+        )
+        target = SideCallables(
+            news,
+            snapshots: files.compactMap(\.comparison.new),
+            modulePythonImports: pythonImports.target
+        )
     }
 
     /// Where each call in a callable change's base and target bodies goes, in source order. It reads each body's
@@ -199,6 +207,16 @@ struct CallResolver {
     /// A TypeScript or JavaScript bare call: a free function in the caller's file or, for an imported name, the
     /// function it names in the file a relative specifier names.
     private func resolveScriptBare(_ site: CallSite, for caller: Caller) -> Resolved? {
+        if let specifier = caller.fileImports.callableRequires[site.name],
+           let modules = Self.scriptModules(for: specifier, from: caller.entity.path)
+        {
+            let free = caller.callables.commonJSExports.flatMap { path, name in
+                modules.contains(String(Self.scriptStem(of: path)))
+                    ? caller.candidates(named: name).filter { $0.path == path && $0.isFree }
+                    : []
+            }
+            return pick(free, for: site, as: .direct)
+        }
         guard let origin = caller.fileImports.origins[site.name] else {
             let free = caller.candidates(named: site.name).filter { $0.isFree && $0.path == caller.entity.path }
             return pick(free, for: site, as: .direct)
@@ -386,17 +404,30 @@ private struct SideCallables {
     /// What each Python, Go, TypeScript and JavaScript file's imports say, by path.
     let imports: [String: CallImports]
     let defaultExports: [String: String]
+    let commonJSExports: [String: String]
     let goPackagePaths: [String: String]
+    let modulePythonImports: [String: PythonModuleImports]
     private(set) var pythonImports: [StableID: [ScopedPythonImport]] = [:]
 
-    init(_ entries: [(entity: SourceEntity, node: StableID)], snapshots: [SourceSnapshot]) {
+    init(
+        _ entries: [(entity: SourceEntity, node: StableID)],
+        snapshots: [SourceSnapshot],
+        modulePythonImports: [String: PythonModuleImports]
+    ) {
+        self.modulePythonImports = modulePythonImports
         imports = snapshots.reduce(into: [:]) { result, snapshot in
             guard !snapshot.path.isEmpty, snapshot.language != .swift else { return }
-            result[snapshot.path] = CallImports(text: snapshot.text, language: snapshot.language)
+            result[snapshot.path] = snapshot.language == .python
+                ? modulePythonImports[snapshot.path]?.imports
+                : CallImports(text: snapshot.text, language: snapshot.language)
         }
         defaultExports = snapshots.reduce(into: [:]) { result, snapshot in
             guard MemberFamily(snapshot.language) == .script else { return }
             result[snapshot.path] = MemberImports.scriptDefaultExport(in: snapshot.text)
+        }
+        commonJSExports = snapshots.reduce(into: [:]) { result, snapshot in
+            guard MemberFamily(snapshot.language) == .script else { return }
+            result[snapshot.path] = MemberImports.scriptCommonJSExport(in: snapshot.text)
         }
         goPackagePaths = snapshots.reduce(into: [:]) { $0[$1.path] = $1.goPackageImportPath }
         for (_, group) in Dictionary(grouping: entries, by: \.entity.path) {
@@ -506,6 +537,9 @@ private struct Caller {
                 return imports.last { $0.offset <= offset }?.imports
             }
             scope = callables.encloser[current]
+        }
+        if callables.modulePythonImports[entity.path]?.isAmbiguous(name) == true {
+            return nil
         }
         return fileImports
     }

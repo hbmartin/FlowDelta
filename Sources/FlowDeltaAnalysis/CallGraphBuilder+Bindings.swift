@@ -14,6 +14,15 @@ extension CallResolver {
         var names: Set<String> = []
         var pending = [body]
         while let node = pending.popLast() {
+            if language == .python, node.kind == "function_definition" || node.kind == "class_definition" {
+                if let name = node.firstChild(fieldName: "name") {
+                    names.insert(name.text)
+                }
+                continue
+            }
+            if language == .python, node.kind == "lambda" {
+                continue
+            }
             if let fields = binders[node.kind] {
                 for child in node.children where fields.contains(child.fieldName ?? "*") {
                     collectBindings(in: child, into: &names)
