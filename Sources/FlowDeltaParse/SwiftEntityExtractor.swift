@@ -21,26 +21,20 @@ public struct SwiftEntityExtractor: Sendable {
         return sorted
     }
 
-    /// Appends the entities declared at and below `root` in preorder, with an explicit stack so that no nesting can
-    /// overflow the thread's.
+    /// Appends the entities declared at and below `root` in preorder, without recursion, so that no nesting can
+    /// overflow the thread's stack.
     private func visit(_ root: SyntaxNode, path: String, result: inout [SourceEntity]) {
-        var pending = [(node: root, containers: [String](), insideCallable: false)]
-        while let (node, containers, insideCallable) = pending.popLast() {
-            var childContainers = containers
-            var childIsInsideCallable = insideCallable
-            if let declaration = declaration(
+        DeclarationScopeWalk.walk(root) { node, containers, insideCallable in
+            guard let declaration = declaration(
                 for: node,
                 containers: containers,
                 insideCallable: insideCallable,
                 path: path
-            ) {
-                result.append(declaration.entity)
-                childContainers = declaration.childContainers
-                childIsInsideCallable = insideCallable || Self.isCallable(declaration.entity.kind)
+            ) else {
+                return (containers, insideCallable)
             }
-            pending.append(contentsOf: node.children.reversed().map {
-                ($0, childContainers, childIsInsideCallable)
-            })
+            result.append(declaration.entity)
+            return (declaration.childContainers, insideCallable || Self.isCallable(declaration.entity.kind))
         }
     }
 

@@ -36,10 +36,9 @@ public struct SyntaxNode: Codable, Hashable, Sendable, Identifiable {
     /// The node and every node below it, in preorder.
     public var descendants: [SyntaxNode] {
         var result: [SyntaxNode] = []
-        var pending = [self]
-        while let node = pending.popLast() {
+        walkInPreorder { node, _ in
             result.append(node)
-            pending.append(contentsOf: node.children.reversed())
+            return true
         }
         return result
     }
@@ -47,21 +46,26 @@ public struct SyntaxNode: Codable, Hashable, Sendable, Identifiable {
     /// The number of nodes on the longest path from the node down to a leaf, counting both.
     public var height: Int {
         var height = 0
-        var pending = [(node: self, depth: 1)]
-        while let (node, depth) = pending.popLast() {
+        walkInPreorder { _, depth in
             height = max(height, depth)
-            pending.append(contentsOf: node.children.map { ($0, depth + 1) })
+            return true
         }
         return height
     }
 
     /// The trimmed text of each leaf in source order, leaving out empty leaves and comments.
     public var normalizedTokens: [String] {
-        descendants.compactMap { node in
-            guard node.children.isEmpty else { return nil }
-            let token = node.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            return token.isEmpty || node.kind == "comment" ? nil : token
+        var tokens: [String] = []
+        walkInPreorder { node, _ in
+            if node.children.isEmpty, node.kind != "comment" {
+                let token = node.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !token.isEmpty {
+                    tokens.append(token)
+                }
+            }
+            return true
         }
+        return tokens
     }
 
     /// A digest of the node's kinds, text and shape. Two subtrees with equal digests differ at most in whitespace
@@ -70,26 +74,22 @@ public struct SyntaxNode: Codable, Hashable, Sendable, Identifiable {
     /// A leaf contributes its kind and `structuralLeafText`; an inner node its kind, its children's digests and,
     /// when there is any, its `uncoveredTextLabel`.
     public var structuralDigest: String {
-        var nodes: [SyntaxNode] = []
-        var parents: [Int] = []
-        var pending = [(node: self, parent: -1)]
-        while let (node, parent) = pending.popLast() {
-            let position = nodes.count
-            nodes.append(node)
-            parents.append(parent)
-            pending.append(contentsOf: node.children.reversed().map { ($0, position) })
-        }
-        // A reversed preorder reaches every node after all of its descendants and a node's children last to first.
-        var childDigests = [[String]](repeating: [], count: nodes.count)
-        var digest = ""
-        for position in nodes.indices.reversed() {
-            digest = nodes[position].combinedDigest(childDigests: childDigests[position].reversed())
-            childDigests[position] = []
-            if parents[position] >= 0 {
-                childDigests[parents[position]].append(digest)
+        // One frame per node on the path from this node down to the one being digested, holding that node's
+        // children's digests so far; the number of digests is the index of the child to digest next.
+        var frames = [DigestFrame(siblings: [self], index: 0)]
+        while true {
+            let top = frames.count - 1
+            let children = frames[top].siblings[frames[top].index].children
+            let next = frames[top].childDigests.count
+            if next < children.count {
+                frames.append(DigestFrame(siblings: children, index: next))
+                continue
             }
+            let finished = frames.removeLast()
+            let digest = finished.siblings[finished.index].combinedDigest(childDigests: finished.childDigests)
+            guard let parent = frames.indices.last else { return digest }
+            frames[parent].childDigests.append(digest)
         }
-        return digest
     }
 
     /// The node's structural digest from its children's, in order: the one formula behind `structuralDigest` and
@@ -122,14 +122,53 @@ public struct SyntaxNode: Codable, Hashable, Sendable, Identifiable {
 
     /// The first node of this kind in preorder, the node itself included.
     public func firstDescendant(kind: String) -> SyntaxNode? {
-        var pending = [self]
-        while let node = pending.popLast() {
+        var found: SyntaxNode?
+        walkInPreorder { node, _ in
             if node.kind == kind {
-                return node
+                found = node
+                return false
             }
-            pending.append(contentsOf: node.children.reversed())
+            return true
         }
-        return nil
+        return found
+    }
+
+    /// Calls `visit` with each node of the subtree in preorder and its depth, this node's being 1, until `visit`
+    /// returns false. The walk keeps its place in each level's children rather than recursing or copying nodes.
+    private func walkInPreorder(_ visit: (SyntaxNode, Int) -> Bool) {
+        var levels = [ChildCursor(siblings: [self])]
+        while let top = levels.indices.last {
+            let index = levels[top].next
+            guard index < levels[top].siblings.count else {
+                levels.removeLast()
+                continue
+            }
+            levels[top].next += 1
+            guard visit(levels[top].siblings[index], levels.count) else { return }
+            let children = levels[top].siblings[index].children
+            if !children.isEmpty {
+                levels.append(ChildCursor(siblings: children))
+            }
+        }
+    }
+}
+
+/// A walk's place among the children of one node: the children, and the index of the next one to visit.
+private struct ChildCursor {
+    let siblings: [SyntaxNode]
+    var next = 0
+}
+
+/// A node whose structural digest is being computed: `siblings[index]`, and its children's digests so far.
+private struct DigestFrame {
+    let siblings: [SyntaxNode]
+    let index: Int
+    var childDigests: [String] = []
+
+    init(siblings: [SyntaxNode], index: Int) {
+        self.siblings = siblings
+        self.index = index
+        childDigests.reserveCapacity(siblings[index].children.count)
     }
 }
 
