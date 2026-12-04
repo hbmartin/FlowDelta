@@ -48,6 +48,37 @@ final class FailedFileIsolationTests: XCTestCase {
         }
     }
 
+    func testAFailedFilesAliasOrdersNoStackSlice() throws {
+        // Shop.swift's `refill` starts using the member that Inventory.swift adds, through Deep.swift's alias.
+        let nested = String(repeating: "f(", count: 5000) + "1" + String(repeating: ")", count: 5000)
+        let files = { (deep: String) in
+            Self.comparison([
+                ("Deep.swift", Self.deep("1"), Self.deep(deep)),
+                ("Helper.swift", "func helper(_ x: Int) -> Int { x }\n", "func helper(_ x: Int) -> Int { x }\n"),
+                (
+                    "Inventory.swift",
+                    "enum Inventory {\n    static var stock: Int { 1 }\n}\n",
+                    "enum Inventory {\n    static var stock: Int { 1 }\n}\n\n"
+                        + "extension Inventory {\n    static var restock: Int { 2 }\n}\n"
+                ),
+                ("Shop.swift", "func refill() -> Int { 0 }\n", "func refill() -> Int { Store.restock }\n")
+            ])
+        }
+
+        let analyzed = try FlowStackPlanner.plan(FlowDeltaAnalyzer().analyze(files("2")))
+        let failed = try FlowStackPlanner.plan(FlowDeltaAnalyzer().analyze(files(nested)))
+
+        let reasons = { (plan: FlowStackPlan) in plan.edges.flatMap(\.dependencies).map(\.reason) }
+        let slices = { (plan: FlowStackPlan) in plan.slices.map { $0.members.map(\.qualifiedName) } }
+        // Through the alias, the grouper puts the extension and its user in one concern.
+        XCTAssertEqual(slices(analyzed), [["caller()"], ["Inventory", "refill()"]])
+        // Without Deep.swift, nothing links them, and its alias must not order their slices either.
+        XCTAssertEqual(slices(failed), [[], ["Inventory"], ["refill()"]])
+        XCTAssertEqual(reasons(failed), [])
+        XCTAssertEqual(failed.slices.first?.title, "Unanalyzed changes in `Deep.swift`")
+        XCTAssertEqual(failed.slices.first?.members, [])
+    }
+
     /// Deep.swift, whose `caller` passes `argument` to `helper`.
     private static func deep(_ argument: String) -> String {
         "typealias Store = Inventory\n\nfunc f(_ x: Int) -> Int { x }\n\nfunc caller() -> Int { helper(\(argument)) }\n"
