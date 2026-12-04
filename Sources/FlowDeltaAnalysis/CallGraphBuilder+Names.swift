@@ -42,70 +42,31 @@ extension CallResolver {
     ]
 }
 
-/// The full paths of the types that the analyzed files declare, extend or declare members in, on either side and by
-/// family, such as `["FooView", "Coordinator"]` for `FooView.Coordinator` however a declaration spells it, so that two
-/// nested types of the same name stay apart. `MemberIndex.typePath(of:)` and `resolve(type:in:)` read the same paths
-/// for member reads; this type keeps the call graph's reading in one place until the two share it.
-struct TypePaths {
-    /// The paths by last name and family, with those that only test paths declare (index 1) or without them
-    /// (index 0).
-    private let paths: [[MemberFamily: [String: Set<[String]>]]]
+/// The last names of the types that the analyzed files declare, extend or declare members in, on either side and by
+/// family (`MemberIndex.typePath(of:)`), with and without those that only test paths declare: whether a variable is
+/// named after a type that a caller in or outside tests can name. `MemberIndex.resolve(type:in:)` then says which
+/// type the name means where the caller is.
+struct DeclaredTypeNames {
+    /// The names by family, with those that only test paths declare (index 1) or without them (index 0).
+    private let names: [[MemberFamily: Set<String>]]
 
     init(_ entities: [SourceEntity]) {
-        var production: [MemberFamily: [String: Set<[String]>]] = [:]
-        var all: [MemberFamily: [String: Set<[String]>]] = [:]
+        var production: [MemberFamily: Set<String>] = [:]
+        var all: [MemberFamily: Set<String>] = [:]
         for entity in entities {
-            guard let language = SourceLanguage(path: entity.path) else { continue }
-            let isType = entity.kind == .type || entity.kind == .typeExtension
-            let path = Self.normalized(entity.resolvedContainerPath + (isType ? [entity.name] : []))
-            guard let last = path.last else { continue }
-            all[MemberFamily(language), default: [:]][last, default: []].insert(path)
+            guard let language = SourceLanguage(path: entity.path),
+                  let name = MemberIndex.typePath(of: entity).last
+            else { continue }
+            all[MemberFamily(language), default: []].insert(name)
             if !SourcePathRole.isTest(entity.path) {
-                production[MemberFamily(language), default: [:]][last, default: []].insert(path)
+                production[MemberFamily(language), default: []].insert(name)
             }
         }
-        paths = [production, all]
+        names = [production, all]
     }
 
-    /// A container path with each dotted name split into its parts and generic arguments dropped, such as
-    /// `["FooView", "Coordinator"]` for `["FooView.Coordinator"]`.
-    static func normalized(_ path: [String]) -> [String] {
-        path.flatMap { name in
-            name.split(separator: ".").map { String($0.prefix { $0 != "<" }) }
-        }
-    }
-
-    /// Whether a type of the name is declared, by a path that a caller in or outside tests can see.
+    /// Whether a type of the name is declared, by a declaration that a caller in or outside tests can see.
     func declares(_ name: String, family: MemberFamily, includingTests: Bool) -> Bool {
-        paths[includingTests ? 1 : 0][family]?[name] != nil
-    }
-
-    /// Whether a type of the name can hold a callee for a caller in or outside tests: any type for a caller in tests,
-    /// and for another caller any but one that only test paths declare or declare members in.
-    func isVisible(_ name: String, family: MemberFamily, includingTests: Bool) -> Bool {
-        guard !includingTests, let last = Self.normalized([name]).last else { return true }
-        return declares(last, family: family, includingTests: false)
-            || !declares(last, family: family, includingTests: true)
-    }
-
-    /// The path of the type that `type`, such as `["Coordinator"]`, names from inside the types `scope`: the
-    /// innermost type around the caller whose path ends in `type`; else the innermost declared path of `type` inside
-    /// one of those types or at the top level; else the only declared path that ends in `type`.
-    func path(of type: [String], from scope: [String], family: MemberFamily, includingTests: Bool) -> [String]? {
-        // The declared paths that end in the type's last name.
-        guard let last = type.last, let declared = paths[includingTests ? 1 : 0][family]?[last] else { return nil }
-        for length in stride(from: scope.count, through: type.count, by: -1)
-            where scope[..<length].suffix(type.count).elementsEqual(type)
-        {
-            return Array(scope[..<length])
-        }
-        for length in stride(from: scope.count, through: 0, by: -1) {
-            let path = Array(scope[..<length]) + type
-            if declared.contains(path) {
-                return path
-            }
-        }
-        let matches = declared.filter { $0.count > type.count && $0.suffix(type.count).elementsEqual(type) }
-        return matches.count == 1 ? matches.first : nil
+        names[includingTests ? 1 : 0][family]?.contains(name) == true
     }
 }

@@ -185,15 +185,6 @@ struct CallImports: Sendable {
 }
 
 extension CallResolver {
-    /// The SwiftPM module of a Swift file: the directory after the first `Sources` or `Tests` directory of its path,
-    /// such as `App` for `Sources/App/Frame.swift`; nil for a path laid out otherwise.
-    static func swiftModule(ofPath path: String) -> Substring? {
-        let parts = path.split(separator: "/")
-        guard let root = parts.firstIndex(where: { $0 == "Sources" || $0 == "Tests" }), root + 2 < parts.count
-        else { return nil }
-        return parts[root + 1]
-    }
-
     /// The paths, without extensions, of the files that a relative TypeScript or JavaScript specifier names from a
     /// file: `./util` from `src/box.ts` names `src/util` or `src/util/index`. Nil for a package's specifier, such as
     /// `lodash`, which names no analyzed file.

@@ -265,7 +265,7 @@ final class CallGraphResolutionTests: XCTestCase {
             export class Tool { sharpenBlade() {} }
             """),
             added("web/main.js", .javascript, """
-            import { helper } from './helper'
+            import { helper, Tool } from './helper'
             function run() { helper(); tool.sharpenBlade() }
             """)
         ])
@@ -283,6 +283,8 @@ final class CallGraphResolutionTests: XCTestCase {
     func testScriptReceiversAndFreeFunctions() throws {
         let report = try analyzeMembers([
             added("web/shapes.ts", .typescript, """
+            import { Frame } from './other'
+
             export class Shape {
               draw() {}
               static create(): Shape { return new Shape() }

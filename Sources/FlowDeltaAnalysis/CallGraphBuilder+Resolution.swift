@@ -6,14 +6,19 @@ import FlowDeltaCore
 /// language family (TypeScript and JavaScript are one), and a caller outside test paths never resolves to a callable
 /// in one (`SourcePathRole.isTest`): those are dropped before any check that a match is unique. A function declared
 /// inside another callable is visible only to bare calls from the callable it is declared in and the callables
-/// inside that one. Types compare by their full paths (`TypePaths`), so `Outer.Inner` and `Other.Inner` stay apart.
+/// inside that one. Types compare by their full paths (`MemberIndex.typePath(of:)`), so `Outer.Inner` and
+/// `Other.Inner` stay apart, and a callee's type must be one the caller can name where it is
+/// (`MemberIndex.canSee(type:in:from:named:)`): in Swift, of the modules that declare the type, its own module's or
+/// the only one its file imports; in TypeScript, JavaScript and Python, one in its own file or one that an import
+/// names; in Go, one in its own package directory.
 ///
 /// A **member call** `x.N()` resolves by what `MemberReader` says its receiver is:
 /// - a type `T` (`self`, a type name or alias, a constructor call, or a call that declares its result): the callable
-///   `N` of the type `T` names from the caller (`TypePaths.path(of:from:family:includingTests:)`), as `.receiver`. A
-///   Swift receiver such as `Outer.Inner` names that path.
+///   `N` of the type `T` names from the caller (`MemberIndex.resolve(type:in:)`), as `.receiver`. A Swift receiver
+///   such as `Outer.Inner` names that path.
 /// - a variable `v`: the callable `N` of the type named after `v`, such as `Cart` for `cart`, as `.receiver`; when
-///   no type is named after `v`, the callable `N` of the only type that declares a member `N` on either side, unless
+///   no type is named after `v`, the callable `N` of the only type that declares a member `N` on either side
+///   (`MemberIndex.typePaths(declaring:family:includingTests:)`), unless
 ///   the callable is the caller itself or `N` is a common name (`isCommonCallName`) and the call does not pass one
 ///   argument for each of the callable's parameters by its label, one of them telling what it is
 ///   (`CallParameters.names(_:)`), as `.name`.
@@ -40,7 +45,7 @@ struct CallResolver {
     private let index: MemberIndex
     private let base: SideCallables
     private let target: SideCallables
-    private let types: TypePaths
+    private let types: DeclaredTypeNames
 
     init(files: [FileFlowDelta]) {
         index = MemberIndex(files: files)
@@ -58,7 +63,7 @@ struct CallResolver {
         }
         base = SideCallables(olds, imports: Self.imports(in: files.compactMap(\.comparison.old)))
         target = SideCallables(news, imports: Self.imports(in: files.compactMap(\.comparison.new)))
-        types = TypePaths(entities)
+        types = DeclaredTypeNames(entities)
     }
 
     /// What the imports of the Python, Go, TypeScript and JavaScript snapshots say, by path.
@@ -84,10 +89,10 @@ struct CallResolver {
         }
         return (
             change.old.flatMap { old in
-                before.map { callees(in: Caller(entity: old, node: node, callables: base, body: $0)) }
+                before.map { callees(in: Caller(entity: old, node: node, side: .base, callables: base, body: $0)) }
             } ?? [],
             change.new.flatMap { new in
-                after.map { callees(in: Caller(entity: new, node: node, callables: target, body: $0)) }
+                after.map { callees(in: Caller(entity: new, node: node, side: .target, callables: target, body: $0)) }
             } ?? []
         )
     }
@@ -107,7 +112,6 @@ struct CallResolver {
             sites: sites,
             family: MemberFamily(language),
             isTest: SourcePathRole.isTest(entity.path),
-            scope: TypePaths.normalized(entity.resolvedContainerPath),
             bound: bound,
             reads: sites.contains(where: \.isMember) ? index.reads(of: entity, side: side) : nil,
             imports: index.imports(ofPath: entity.path, side: side)
@@ -169,18 +173,20 @@ struct CallResolver {
     /// every free function.
     private func resolveSwiftBare(_ site: CallSite, for caller: Caller) -> Resolved? {
         let named = caller.candidates(named: site.name)
-        let scope = caller.body.scope
+        let scope = caller.scope.typePath
         for length in stride(from: scope.count, to: 0, by: -1) {
             let members = named.filter { $0.containerPath.elementsEqual(scope.prefix(length)) }
             if !members.isEmpty {
                 return pick(members, for: site, as: .receiver)
             }
         }
-        let module = Self.swiftModule(ofPath: caller.entity.path)
+        let module = MemberIndex.swiftModule(ofPath: caller.entity.path)
         let free = named.filter { callable in
             guard callable.isFree else { return false }
-            guard let module, let other = Self.swiftModule(ofPath: callable.path), other != module else { return true }
-            return caller.imports.contains(String(other))
+            guard let module, let other = MemberIndex.swiftModule(ofPath: callable.path), other != module else {
+                return true
+            }
+            return caller.imports.contains(other)
         }
         return pick(free, for: site, as: .direct)
     }
@@ -231,25 +237,22 @@ struct CallResolver {
         }
     }
 
-    /// A receiver type's name parts, or a Swift receiver's dotted type name that ends in them, such as
-    /// `["Outer", "Inner"]` for the type `Inner` read from `Outer.Inner.make()`.
-    private static func typeName(_ type: String, operand: String?) -> [String] {
-        let parts = TypePaths.normalized([type])
-        guard let operand, operand.contains(".") else { return parts }
-        let qualified = operand.split(separator: ".").map(String.init)
-        return qualified.count > parts.count && qualified.suffix(parts.count).elementsEqual(parts) ? qualified : parts
+    /// A receiver type's name without generic arguments, or a Swift receiver's dotted type name that ends in it, such
+    /// as `Outer.Inner` for the type `Inner` read from `Outer.Inner.make()`.
+    private static func typeName(_ type: String, operand: String?) -> String {
+        let name = type.split(separator: ".").map { $0.prefix { $0 != "<" } }.joined(separator: ".")
+        guard let operand, operand.hasSuffix("." + name) else { return name }
+        return operand
     }
 
-    /// The callable of the type the name names from the caller.
-    private func resolveType(_ type: [String], site: CallSite, for caller: Caller) -> Resolved? {
-        guard let path = types.path(
-            of: type,
-            from: caller.body.scope,
-            family: caller.family,
-            includingTests: caller.isTest
-        )
-        else { return nil }
-        return pick(caller.candidates(named: site.name).filter { $0.containerPath == path }, for: site, as: .receiver)
+    /// The callable of the type that the name, as the caller writes it, means where the caller is.
+    private func resolveType(_ name: String, site: CallSite, for caller: Caller) -> Resolved? {
+        guard let path = index.resolve(type: name, in: caller.scope) else { return nil }
+        let members = caller.candidates(named: site.name).filter { callable in
+            callable.containerPath == path
+                && index.canSee(type: path, in: callable.path, from: caller.scope, named: name)
+        }
+        return pick(members, for: site, as: .receiver)
     }
 
     /// The callable of the type named after the variable, or else of the only type that declares the member.
@@ -257,29 +260,21 @@ struct CallResolver {
         // A variable named after a type is that type, which may have no such callable.
         let type = variable.prefix(1).uppercased() + variable.dropFirst()
         if types.declares(type, family: caller.family, includingTests: caller.isTest) {
-            return resolveType([type], site: site, for: caller)
+            return resolveType(type, site: site, for: caller)
         }
         // A common name says nothing by itself, unless the call names the callable's every parameter by its label and
         // one of those labels tells what its argument is.
         let isCommon = Self.isCommonCallName(site.name)
         guard !isCommon || site.labels?.namesSomeArgument == true else { return nil }
-        // The A3 boundary applies before the uniqueness test: a caller outside tests ignores the types that only test
-        // paths declare.
-        // swiftlint:disable:next todo
-        // TODO(WU-1 merge): count `index.typePaths(declaring:family:includingTests: caller.isTest)` instead, whose
-        // full paths keep `A.State` and `B.State` apart even when only one of them declares a callable of the name.
-        let declaring = index.containers(declaring: site.name, family: caller.family)
-            .filter { types.isVisible($0, family: caller.family, includingTests: caller.isTest) }
+        // Full paths keep `A.State` and `B.State` apart even when only one of them declares a callable of the name,
+        // and a caller outside tests ignores the types that only test paths declare.
+        let declaring = index.typePaths(declaring: site.name, family: caller.family, includingTests: caller.isTest)
         guard declaring.count == 1, let only = declaring.first else { return nil }
-        let container = TypePaths.normalized([only])
         let members = caller.candidates(named: site.name).filter { callable in
-            callable.containerPath.count >= container.count && callable.containerPath.suffix(container.count)
-                .elementsEqual(container)
+            callable.containerPath == only && index.canSee(type: only, in: callable.path, from: caller.scope)
         }
-        // Two nested types of the same short name are two types, and a method calling its own name through a
-        // variable calls another type's method.
-        guard Set(members.map(\.containerPath)).count == 1, let resolved = pick(members, for: site, as: .name),
-              resolved.node != caller.node,
+        // A method calling its own name through a variable calls another type's method.
+        guard let resolved = pick(members, for: site, as: .name), resolved.node != caller.node,
               !isCommon || members.allSatisfy({ $0.parameters?.names(site) == true })
         else { return nil }
         return resolved
@@ -331,7 +326,7 @@ struct CallResolver {
 private struct Callable {
     let node: StableID
     let path: String
-    /// The full path of the type the callable is declared in (`TypePaths.normalized`); empty outside types.
+    /// The full path of the type the callable is declared in (`MemberIndex.typePath(of:)`); empty outside types.
     let containerPath: [String]
     /// Whether the callable is a function declared outside any type.
     let isFree: Bool
@@ -376,7 +371,7 @@ private struct SideCallables {
             let callable = Callable(
                 node: node,
                 path: entity.path,
-                containerPath: TypePaths.normalized(entity.resolvedContainerPath),
+                containerPath: MemberIndex.typePath(of: entity),
                 isFree: entity.kind == .function && entity.resolvedContainerPath.isEmpty,
                 isTest: SourcePathRole.isTest(entity.path),
                 parameters: CallParameters(of: entity, language: language)
@@ -395,8 +390,6 @@ private struct CallerBody {
     let sites: [CallSite]
     let family: MemberFamily
     let isTest: Bool
-    /// The full path of the type the callable is declared in.
-    let scope: [String]
     /// The names the entity binds, when it makes a bare call.
     let bound: Set<String>
     /// The entity's member reads, when it makes a member call.
@@ -412,6 +405,16 @@ private struct Caller {
     let node: StableID
     let callables: SideCallables
     let body: CallerBody
+    /// Where the callable is on its side, which decides the types it can name.
+    let scope: MemberScope
+
+    init(entity: SourceEntity, node: StableID, side: MemberIndex.Side, callables: SideCallables, body: CallerBody) {
+        self.entity = entity
+        self.node = node
+        self.callables = callables
+        self.body = body
+        scope = MemberScope(of: entity, family: body.family, side: side)
+    }
 
     var family: MemberFamily {
         body.family
