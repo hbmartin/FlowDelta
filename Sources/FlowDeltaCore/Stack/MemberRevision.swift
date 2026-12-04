@@ -135,17 +135,17 @@ struct MemberRevision {
 
     init(files: [FileFlowDelta]) {
         index = MemberIndex(files: files)
-        for (position, file) in files.enumerated() {
-            let olds = file.entityChanges.compactMap(\.old)
-            let news = file.entityChanges.compactMap(\.new)
-            let base = index.reader(ofFileAt: position, side: .base)
-            let target = index.reader(ofFileAt: position, side: .target)
+        // Each side of a change reads with its own path's entities and snapshot, which differ from the file's when
+        // the entity moved between files.
+        for file in files {
             for change in file.entityChanges where change.kind != .unchanged {
                 guard let id = change.entityID else { continue }
+                let olds = change.old.map { index.entities(atPath: $0.path, side: .base) } ?? []
+                let news = change.new.map { index.entities(atPath: $0.path, side: .target) } ?? []
                 for definition in Self.definitions(of: change, id: id, base: olds, target: news) {
                     definitions[definition.member, default: []].append(definition)
                 }
-                uses += Self.uses(of: change, id: id, base: base, target: target)
+                uses += Self.uses(of: change, id: id, index: index)
             }
         }
     }
@@ -206,18 +206,16 @@ struct MemberRevision {
     // MARK: Uses
 
     /// The members the change starts reading, then those it stops reading, each in name order.
-    private static func uses(
-        of change: EntityChange,
-        id: StableID,
-        base: MemberReader,
-        target: MemberReader
-    ) -> [MemberUse] {
+    private static func uses(of change: EntityChange, id: StableID, index: MemberIndex) -> [MemberUse] {
         guard let entity = change.new ?? change.old, let language = SourceLanguage(path: entity.path) else {
             return []
         }
         let family = MemberFamily(language)
-        let before = change.old.map { base.reads(of: $0, language: language) }
-        let after = change.new.map { target.reads(of: $0, language: language) }
+        func sideReads(of sideEntity: SourceEntity?, on side: MemberIndex.Side) -> MemberReads? {
+            sideEntity.flatMap { index.reader(forPath: $0.path, side: side)?.reads(of: $0, language: language) }
+        }
+        let before = sideReads(of: change.old, on: .base)
+        let after = sideReads(of: change.new, on: .target)
         func changed(_ reads: MemberReads?, over other: MemberReads?, isGone: Bool) -> [MemberUse] {
             guard let reads, let reader = isGone ? change.old : change.new else { return [] }
             let scope = MemberScope(of: reader, family: family, side: isGone ? .base : .target)
