@@ -56,7 +56,31 @@ public struct FlowInterdiffAnalyzer: Sendable {
 
     /// Compares two reports, calling `loadUpstream` for the upstream change at most once, and only when the bases
     /// differ and both sides have a function with a base left unpaired.
+    ///
+    /// The comparison prefers `DeepStackExecutor`: comparing two bodies nested as deep as
+    /// `AnalysisLimits.maximumSyntaxDepth` overflows the 512 KB stack of a Swift concurrency thread.
     private func interdiff(
+        previous: RevisionFlowDeltaReport,
+        current: RevisionFlowDeltaReport,
+        limits: AnalysisLimits,
+        options: FlowInterdiffOptions,
+        maximumConcurrency: Int,
+        loadUpstream: () async throws -> RevisionComparison?
+    ) async throws -> FlowInterdiff {
+        try await withTaskExecutorPreference(DeepStackExecutor.shared) {
+            try await interdiffOnPreferredExecutor(
+                previous: previous,
+                current: current,
+                limits: limits,
+                options: options,
+                maximumConcurrency: maximumConcurrency,
+                loadUpstream: loadUpstream
+            )
+        }
+    }
+
+    /// `interdiff`, on whichever executor the task prefers.
+    private func interdiffOnPreferredExecutor(
         previous: RevisionFlowDeltaReport,
         current: RevisionFlowDeltaReport,
         limits: AnalysisLimits,

@@ -89,6 +89,23 @@ final class DeepNestingTests: XCTestCase {
         }
     }
 
+    func testInterdiffOfIterationsAtTheLimitCompares() async throws {
+        for language in NestedCallSource.languages {
+            let nesting = try NestedCallSource.deepestNesting(language)
+            let previous = try await FlowDeltaAnalyzer().analyzeConcurrently(
+                NestedCallSource.comparison(language, nesting: nesting)
+            )
+            let current = try await FlowDeltaAnalyzer().analyzeConcurrently(
+                NestedCallSource.comparison(language, nesting: nesting - 1)
+            )
+
+            let interdiff = try await FlowInterdiffAnalyzer().interdiff(previous: previous, current: current)
+
+            XCTAssertEqual(interdiff.rows.map(\.qualifiedName), ["g()"], "\(language)")
+            XCTAssertTrue(interdiff.diagnostics.isEmpty, "\(language): \(interdiff.diagnostics)")
+        }
+    }
+
     /// A Python function returning the sum of `terms` ones.
     private static func sum(_ terms: Int) -> SourceSnapshot {
         let value = Array(repeating: "1", count: terms).joined(separator: " + ")
