@@ -36,9 +36,11 @@ extension FlowDeltaReviewView {
         guard let deltaID = explainableNodeID(stableID, in: view), let report = currentReport, let file = currentFile,
               let shown = currentFunction
         else { return nil }
-        // Overloads may share an ID; the node tells them apart.
-        let function = file.functionDeltas.first { $0.id == shown.id && $0.nodes.contains { $0.id == deltaID } }
-            ?? shown
+        // Overloads may share function and node IDs; match the actual entity in the unfiltered report.
+        guard let function = file.functionDeltas.first(where: {
+            $0.id == shown.id && $0.entityChange.entityID == shown.entityChange.entityID
+                && $0.nodes.contains { $0.id == deltaID }
+        }) else { return nil }
         // Coverage or paths of another revision range say nothing about this report.
         let explainer = FlowExplainer(report: report, options: FlowExplainOptions(
             noise: noisePolicy,
@@ -46,7 +48,10 @@ extension FlowDeltaReviewView {
             paths: displayedPathReport
         ))
         do {
-            return try explainer.explain(node: deltaID, in: function, of: file)
+            let side: FlowExplainSide? = presentation == .beforeAfter
+                ? (view === graphView ? .base : .target)
+                : nil
+            return try explainer.explain(node: deltaID, in: function, of: file, side: side)
         } catch {
             Self.logger.error("Could not explain node \(stableID, privacy: .public): \(error, privacy: .public)")
             return nil
@@ -71,9 +76,7 @@ extension FlowDeltaReviewView {
             self?.selectExplainedNode(id, from: view)
         }
         controller.onCopy = { [weak self] text in
-            guard let pasteboard = self?.pasteboard else { return }
-            pasteboard.clearContents()
-            pasteboard.setString(text, forType: .string)
+            self?.copy(text)
         }
         controller.onClose = { [weak self] in
             self?.closeExplanation(returningFocus: true)

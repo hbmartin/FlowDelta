@@ -94,7 +94,8 @@ extension FlowCoverageReport {
                         label: node.label,
                         line: node.sourceRanges.map(\.start.line).min()
                     )
-                }
+                },
+                entityID: function.delta.entityChange.entityID
             )
         }
         self.init(

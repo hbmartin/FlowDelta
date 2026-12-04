@@ -69,10 +69,9 @@ extension FlowExplainContext {
     /// report does not list has no changed paths.
     private func paths(through id: StableID) -> FlowExplainPaths? {
         guard let report = options.paths else { return nil }
-        let candidates = report.functions.filter { $0.id == function.id }
-        let delta = candidates.first { $0.path == function.path && $0.displayName == function.displayName }
-            ?? candidates.first
-        guard let delta else { return FlowExplainPaths(changes: [], truncated: false) }
+        guard let delta = report.delta(for: function, containing: id) else {
+            return FlowExplainPaths(changes: [], truncated: false)
+        }
         let changes = delta.paths.compactMap { change in
             change.steps.first { $0.nodeID == id }.map {
                 FlowExplainPathChange(id: change.id, kind: change.kind, presence: $0.presence)

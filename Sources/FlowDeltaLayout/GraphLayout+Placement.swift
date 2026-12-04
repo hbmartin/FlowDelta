@@ -65,6 +65,7 @@ extension LayeredGraph {
     /// it), else the median of the run's centers, clamped into the room. Edges go in order, so later edges see the
     /// columns earlier ones took. No item changes its slot, and nodes do not move.
     private func straighten(_ centers: inout [CGFloat], spacing: (node: CGFloat, edge: CGFloat)) {
+        let roundingTolerance: CGFloat = 0.000001
         for chain in chains where chain.count > 3 {
             let waypoints = Array(chain.dropFirst().dropLast())
             var start = 0
@@ -75,13 +76,15 @@ extension LayeredGraph {
                     let next = room(of: waypoints[end], centers: centers, spacing: spacing)
                     let low = max(fit.lowerBound, next.lowerBound)
                     let high = min(fit.upperBound, next.upperBound)
-                    guard low <= high else { break }
-                    fit = low ... high
+                    guard low <= high + roundingTolerance else { break }
+                    fit = low ... max(low, high)
                     end += 1
                 }
                 let run = waypoints[start ..< end]
                 let ends = [start == 0 ? chain.first : nil, end == waypoints.count ? chain.last : nil]
-                let column = ends.compactMap { $0.map { centers[$0] } }.first { fit.contains($0) }
+                let column = ends.compactMap { $0.map { centers[$0] } }.first {
+                    $0 >= fit.lowerBound - roundingTolerance && $0 <= fit.upperBound + roundingTolerance
+                }
                     ?? min(max(Self.median(run.map { centers[$0] }) ?? 0, fit.lowerBound), fit.upperBound)
                 for waypoint in run {
                     centers[waypoint] = column

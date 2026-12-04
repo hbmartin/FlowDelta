@@ -201,6 +201,35 @@ final class ExplainNodeTests: XCTestCase {
         XCTAssertEqual(Set(removed.changes.map(\.presence)), [.old])
     }
 
+    func testLegacyOverloadOverlaysUseTheRecordContainingTheNode() throws {
+        let report = ExplainFixture.report()
+        let function = ExplainFixture.shippingTotal
+        let sourcePaths = FlowPathDelta(function: function)
+        let queried = deltaID("x")
+        let path = try XCTUnwrap(sourcePaths.paths.first { $0.steps.contains { $0.nodeID == queried } })
+        let otherPath = try XCTUnwrap(sourcePaths.paths.first { !$0.steps.contains { $0.nodeID == queried } })
+        let records = [otherPath, path].map {
+            FlowPathDelta(
+                id: function.id,
+                displayName: function.displayName,
+                path: function.path,
+                paths: [$0],
+                pathCounts: sourcePaths.pathCounts
+            )
+        }
+        let pathReport = FlowPathDeltaReport(base: report.base, target: report.target, functions: records)
+        let covered = NodeCoverage(id: queried, state: .affected, status: .covered, label: "mutate", line: 5)
+        let other = NodeCoverage(id: deltaID("r0"), state: .added, status: .uncovered, label: "return", line: 1)
+        let coverage = FlowCoverageReport(base: report.base, target: report.target, functions: [other, covered].map {
+            FunctionCoverage(id: function.id, name: function.displayName, path: function.path, nodes: [$0])
+        })
+        let options = FlowExplainOptions(coverage: coverage, paths: pathReport)
+
+        let node = try XCTUnwrap(explain("x", report: report, options: options).node)
+        XCTAssertEqual(node.coverage?.status, .covered)
+        XCTAssertEqual(node.paths?.changes.map(\.id), [path.id])
+    }
+
     func testConcernAndWalkthroughStepsPlaceTheNode() throws {
         let concern = FlowConcern(
             id: StableID(rawValue: "concern"),

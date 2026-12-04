@@ -18,7 +18,7 @@ public struct FlowPathDeltaReport: Codable, Hashable, Sendable {
     /// One path delta per function delta, sorted by function delta ID.
     public let functions: [FlowPathDelta]
 
-    /// Sorts `functions` by ID, then path and display name.
+    /// Sorts `functions` by ID, path, display name and entity ID.
     public init(
         base: RevisionIdentity,
         target: RevisionIdentity,
@@ -31,8 +31,32 @@ public struct FlowPathDeltaReport: Codable, Hashable, Sendable {
         self.target = target
         self.note = note
         self.functions = functions.sorted { lhs, rhs in
-            (lhs.id, lhs.path, lhs.displayName) < (rhs.id, rhs.path, rhs.displayName)
+            (lhs.id, lhs.path, lhs.displayName, lhs.entityID?.rawValue ?? "")
+                < (rhs.id, rhs.path, rhs.displayName, rhs.entityID?.rawValue ?? "")
         }
+    }
+
+    /// The function's report entry. Older reports use path, name and node membership to distinguish overloads.
+    package func delta(for function: FunctionFlowDelta, containing nodeID: StableID? = nil) -> FlowPathDelta? {
+        let candidates = functions.filter { $0.id == function.id && $0.path == function.path }
+        if candidates.count == 1, candidates[0].entityID == nil {
+            return candidates[0]
+        }
+        if let entityID = function.entityChange.entityID,
+           let exact = candidates.first(where: { $0.entityID == entityID })
+        {
+            return exact
+        }
+        let legacy = candidates.filter { $0.entityID == nil && $0.displayName == function.displayName }
+        if let nodeID, let match = legacy.first(where: { delta in
+            delta.paths.contains { $0.steps.contains { $0.nodeID == nodeID } }
+        }) {
+            return match
+        }
+        let nodeIDs = Set(function.nodes.map(\.id))
+        return legacy.first { delta in
+            delta.paths.contains { $0.steps.contains { nodeIDs.contains($0.nodeID) } }
+        } ?? legacy.first { $0.paths.isEmpty }
     }
 
     /// The path delta of each function delta in `report`, which should already be noise-filtered.

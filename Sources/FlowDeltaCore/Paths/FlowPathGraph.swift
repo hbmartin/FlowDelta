@@ -31,6 +31,8 @@ struct FlowPathGraph {
     let keys: [Int]
     /// Each node's `FlowNodeDelta` ID, or its own ID when the delta has no node for it.
     let deltaIDs: [StableID]
+    /// Each edge's delta ID, or the graph edge's ID when the delta has no edge for it.
+    let edgeDeltaIDs: [StableID]
     let labels: [String]
     /// Each node's delta state, `retained` when the delta has no node for it.
     let states: [DeltaState]
@@ -78,6 +80,7 @@ struct FlowPathGraph {
         guard hasChange else {
             keys = []
             deltaIDs = []
+            edgeDeltaIDs = []
             labels = []
             self.states = []
             structural = []
@@ -94,6 +97,7 @@ struct FlowPathGraph {
             deltaPositions[position].map { lookup.nodes[$0].id } ?? index.nodeIDs[position]
         }
         self.deltaIDs = deltaIDs
+        edgeDeltaIDs = index.edges.indices.map { edgeDeltaList[$0]?.id ?? index.edges[$0].id }
         labels = index.nodes.map(\.label)
         self.states = states
         structural = index.nodes.map(\.isStructural)

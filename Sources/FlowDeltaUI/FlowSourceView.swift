@@ -121,6 +121,11 @@ public final class FlowSourceView: NSView {
         updateColors()
     }
 
+    override public func layout() {
+        super.layout()
+        gutterView.refreshVisibleAccessibilityFrames()
+    }
+
     /// Layer colors are resolved once, so they are resolved for this view's appearance rather than the app's.
     private func updateColors() {
         effectiveAppearance.performAsCurrentDrawingAppearance {

@@ -138,8 +138,12 @@ extension FlowDeltaReviewView {
         }
     }
 
-    private func copy(_ text: String?) {
+    func copy(_ text: String?) {
         guard let text else { return }
+        if let pasteboardWriter {
+            pasteboardWriter(text)
+            return
+        }
         pasteboard.clearContents()
         pasteboard.setString(text, forType: .string)
     }

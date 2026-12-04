@@ -143,6 +143,12 @@ public struct FlowPathChange: Codable, Hashable, Sendable, Identifiable {
     public let terminal: FlowPathTerminal
     /// Where the old path ended, for a retargeted path.
     public let oldTerminal: FlowPathTerminal?
+    /// The base label of the last statement when the path was retargeted.
+    public let oldTerminalLabel: String?
+    /// The control-flow edge delta IDs of each route, in traversal order, including a closing back edge.
+    /// Nil for an absent route or a report written without edge IDs.
+    public let oldEdgeIDs: [StableID]?
+    public let newEdgeIDs: [StableID]?
 
     public init(
         id: StableID,
@@ -153,6 +159,32 @@ public struct FlowPathChange: Codable, Hashable, Sendable, Identifiable {
         terminal: FlowPathTerminal,
         oldTerminal: FlowPathTerminal? = nil
     ) {
+        self.init(
+            id: id,
+            kind: kind,
+            signature: signature,
+            oldSignature: oldSignature,
+            steps: steps,
+            terminal: terminal,
+            oldTerminal: oldTerminal,
+            oldTerminalLabel: nil,
+            oldEdgeIDs: nil,
+            newEdgeIDs: nil
+        )
+    }
+
+    init(
+        id: StableID,
+        kind: FlowPathChangeKind,
+        signature: FlowPathSignature,
+        oldSignature: FlowPathSignature?,
+        steps: [FlowPathStep],
+        terminal: FlowPathTerminal,
+        oldTerminal: FlowPathTerminal?,
+        oldTerminalLabel: String?,
+        oldEdgeIDs: [StableID]?,
+        newEdgeIDs: [StableID]?
+    ) {
         self.id = id
         self.kind = kind
         self.signature = signature
@@ -160,6 +192,9 @@ public struct FlowPathChange: Codable, Hashable, Sendable, Identifiable {
         self.steps = steps
         self.terminal = terminal
         self.oldTerminal = oldTerminal
+        self.oldTerminalLabel = oldTerminalLabel
+        self.oldEdgeIDs = oldEdgeIDs
+        self.newEdgeIDs = newEdgeIDs
     }
 }
 

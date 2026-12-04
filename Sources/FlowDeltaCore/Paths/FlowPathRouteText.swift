@@ -34,55 +34,69 @@ package enum FlowPathRouteText {
     package static func route(
         of change: FlowPathChange,
         branchText: (String) -> String = { $0 },
-        style: LabelStyle = .codeSpan
+        style: LabelStyle = .codeSpan,
+        limitLabels: Bool = true
     ) -> String {
-        let statement = { (label: String?) in statementText(label, style: style) }
+        let parts = routeParts(of: change, branchText: branchText, style: style, limitLabels: limitLabels)
+        return parts.approach + parts.terminal + (parts.previous.map { " (was \($0))" } ?? "")
+    }
+
+    /// The route before its current ending, the ending itself, and the previous ending of a retargeted path.
+    package static func routeParts(
+        of change: FlowPathChange,
+        branchText: (String) -> String = { $0 },
+        style: LabelStyle = .codeSpan,
+        limitLabels: Bool = true
+    ) -> (approach: String, terminal: String, previous: String?) {
+        func labelText(_ label: String) -> String {
+            limitLabels ? shortened(label) : singleLine(label)
+        }
+        func statement(_ label: String?) -> String {
+            let text = labelText(label ?? "")
+            switch style {
+            case .codeSpan: return FlowWalkthrough.code(text)
+            case .plain: return text.isEmpty ? "\"\"" : text
+            }
+        }
         var labels: [StableID: String] = [:]
         for step in change.steps where labels[step.nodeID] == nil {
             labels[step.nodeID] = step.label
         }
         let signature = change.signature
         let lastDecision = signature.decisions.last?.nodeID
-        var parts: [String] = signature.decisions.enumerated().map { index, decision in
-            let taken = branch(decision.branch, branchText: branchText, writeStatement: statement)
+        let parts: [String] = signature.decisions.enumerated().map { index, decision in
+            let taken = branch(decision.branch, branchText: branchText, labelText: labelText, writeStatement: statement)
             let isStart = index == 0 && !signature.startsAtEntry && decision.nodeID == signature.start
             return isStart ? taken : "\(statement(labels[decision.nodeID])) \(taken)"
         }
-        parts.append(ending(change.terminal, lastDecision: lastDecision, labels: labels, writeStatement: statement))
-        var text = parts.joined(separator: " → ")
+        let terminal = ending(change.terminal, lastDecision: lastDecision, labels: labels, writeStatement: statement)
+        var approach = parts.isEmpty ? "" : parts.joined(separator: " → ") + " → "
         if !signature.startsAtEntry {
             let startLabel = labels[signature.start]
                 ?? (change.terminal.headerID == signature.start ? change.terminal.headerLabel : nil)
-            text = "from \(statement(startLabel)): " + text
+            approach = "from \(statement(startLabel)): " + approach
         }
+        var previous: String?
         if let old = change.oldTerminal {
             let oldDecision = (change.oldSignature ?? signature).decisions.last?.nodeID
-            text += " (was \(ending(old, lastDecision: oldDecision, labels: labels, writeStatement: statement)))"
+            if let oldID = old.lastStatementID, let oldLabel = change.oldTerminalLabel {
+                labels[oldID] = oldLabel
+            }
+            previous = ending(old, lastDecision: oldDecision, labels: labels, writeStatement: statement)
         }
-        return text
-    }
-
-    /// A code span of a statement label, shortened.
-    package static func code(_ label: String?) -> String {
-        FlowWalkthrough.code(shortened(label ?? ""))
-    }
-
-    /// A statement label, shortened, in `style`; an empty label is `""`.
-    package static func statementText(_ label: String?, style: LabelStyle) -> String {
-        switch style {
-        case .codeSpan: return code(label)
-        case .plain:
-            let text = shortened(label ?? "")
-            return text.isEmpty ? "\"\"" : text
-        }
+        return (approach, terminal, previous)
     }
 
     /// The label on one line, with runs of whitespace as one space, cut to `labelLimit` columns.
     package static func shortened(_ label: String) -> String {
-        TerminalText.truncate(label.split(whereSeparator: \.isWhitespace).joined(separator: " "), toWidth: labelLimit)
+        TerminalText.truncate(singleLine(label), toWidth: labelLimit)
     }
 
     // MARK: Private
+
+    private static func singleLine(_ label: String) -> String {
+        label.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
 
     /// Where a path ends: its last statement, unless that is its last decision, then how it leaves.
     private static func ending(
@@ -105,12 +119,13 @@ package enum FlowPathRouteText {
     private static func branch(
         _ branch: FlowPathBranch,
         branchText: (String) -> String,
+        labelText: (String) -> String,
         writeStatement: (String?) -> String
     ) -> String {
         if branch.kind == .switchCase, let label = branch.label {
             return writeStatement(label)
         }
-        return branchText(branch.label.map(shortened) ?? branchName(branch.kind))
+        return branchText(branch.label.map(labelText) ?? branchName(branch.kind))
     }
 
     private static func branchName(_ kind: FlowEdgeKind) -> String {

@@ -10,7 +10,11 @@ extension FlowExplainContext {
             return FlowExplainNodeCoverage(status: .notApplicable)
         }
         let path = targetPath
-        let listed = report.functions.first { $0.id == function.id && $0.path == path }?.status(ofNode: node.id)
+        let candidates = report.functions.filter { $0.id == function.id && $0.path == path }
+        let exact = function.entityChange.entityID.flatMap { id in candidates.first { $0.entityID == id } }
+        let listed = exact?.status(ofNode: node.id) ?? candidates.lazy
+            .filter { $0.entityID == nil && $0.name == function.displayName }
+            .compactMap { $0.status(ofNode: node.id) }.first
         guard let records = records(for: path, in: report) else {
             return FlowExplainNodeCoverage(status: listed ?? .unknown)
         }

@@ -60,13 +60,20 @@ public struct FunctionCoverage: Codable, Hashable, Sendable, Identifiable {
     public let name: String
     /// The repository-relative target path.
     public let path: String
+    /// The entity's ID, which distinguishes overloads sharing a function delta ID. Nil in older reports.
+    public let entityID: StableID?
     /// The added, modified and affected nodes, sorted by line (nodes without one last) and ID.
     public let nodes: [NodeCoverage]
 
     public init(id: StableID, name: String, path: String, nodes: [NodeCoverage]) {
+        self.init(id: id, name: name, path: path, nodes: nodes, entityID: nil)
+    }
+
+    init(id: StableID, name: String, path: String, nodes: [NodeCoverage], entityID: StableID?) {
         self.id = id
         self.name = name
         self.path = path
+        self.entityID = entityID
         self.nodes = nodes.sorted { ($0.line ?? Int.max, $0.id) < ($1.line ?? Int.max, $1.id) }
     }
 

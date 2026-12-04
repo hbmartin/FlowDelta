@@ -25,8 +25,9 @@ final class ReviewPathOverlayTests: XCTestCase {
             XCTAssertLessThanOrEqual(item.title.count, ReviewPathText.lineLimit)
             XCTAssertTrue(item.isEnabled)
             XCTAssertEqual(item.toolTip?.contains(ReviewPathText.route(of: change)), true)
+            XCTAssertEqual(item.accessibilityLabel(), item.toolTip)
         }
-        let long = try XCTUnwrap(view.pathsPopUp.itemArray.first { $0.title.hasSuffix("…") }, "Long routes are cut")
+        let long = try XCTUnwrap(view.pathsPopUp.itemArray.first { $0.title.contains("…") }, "Long routes are cut")
         XCTAssertGreaterThan(long.toolTip?.count ?? 0, long.title.count)
         XCTAssertEqual(view.pathsPopUp.indexOfSelectedItem, 0)
         XCTAssertNil(view.state.highlightedPathID)
@@ -162,6 +163,38 @@ final class ReviewPathOverlayTests: XCTestCase {
             $0.source == last && $0.target == header && $0.kind == .loopBack && edges.contains($0.id.rawValue)
         })
         XCTAssertEqual(view.emphasizedGraphNodeStableIDs?.contains(header.rawValue), true)
+    }
+
+    func testLegacyPathReportsRebuildTheSameHighlightFromTheDisplayedGraphs() throws {
+        let (view, report) = try makeReview()
+        let fresh = FlowPathDeltaReport(report: report)
+        view.setPathReport(fresh)
+        let delta = try XCTUnwrap(view.currentPathDelta)
+        let loop = try XCTUnwrap(delta.paths.first { $0.terminal.kind == .loopBack })
+        view.setHighlightedPath(loop.id.rawValue)
+        let original = try XCTUnwrap(view.highlightedPathEdgeIDs())
+        XCTAssertFalse(original.isEmpty)
+
+        let legacy = FlowPathChange(
+            id: loop.id,
+            kind: loop.kind,
+            signature: loop.signature,
+            oldSignature: loop.oldSignature,
+            steps: loop.steps,
+            terminal: loop.terminal,
+            oldTerminal: loop.oldTerminal
+        )
+        view.setPathReport(FlowPathDeltaReport(base: report.base, target: report.target, functions: [
+            FlowPathDelta(
+                id: delta.id,
+                displayName: delta.displayName,
+                path: delta.path,
+                paths: [legacy],
+                pathCounts: delta.pathCounts
+            )
+        ]))
+        view.setHighlightedPath(loop.id.rawValue)
+        XCTAssertEqual(view.highlightedPathEdgeIDs(), original)
     }
 
     func testAPathAndASliceClearEachOther() throws {

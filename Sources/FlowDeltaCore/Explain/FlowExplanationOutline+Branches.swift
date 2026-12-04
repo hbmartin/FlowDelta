@@ -102,7 +102,8 @@ private extension FlowExplanationOutline {
         }
         var children: [Branch] = []
         if let old = node.oldLabel {
-            children.append(Branch(title: "Was", parts: [.code(old)]))
+            let isBase = side == .base
+            children.append(Branch(title: isBase ? "Now" : "Was", parts: [.code(isBase ? node.label : old)]))
         }
         if let confidence = node.confidence {
             let match = "\(confidence.tier.rawValue) \(score(confidence.score))"
@@ -133,13 +134,14 @@ private extension FlowExplanationOutline {
                 )
             }
         ))
+        let label = side == .base ? node.oldLabel ?? node.label : node.label
         let startLine = side == .base && node.oldLine != nil
             ? Self.line(new: nil, old: node.oldLine)
             : Self.line(new: node.newLine, old: node.oldLine)
         let location = startLine.map { ", \($0)" } ?? ""
         return Branch(
             title: "Node",
-            parts: [.code(node.label), .text(" (\(state)\(location))")],
+            parts: [.code(label), .text(" (\(state)\(location))")],
             children: children
         )
     }

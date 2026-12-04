@@ -9,6 +9,8 @@ struct FlowPathSearch {
         let position: Int
         /// The frame entered before this one, or -1 at a segment start.
         let parent: Int
+        /// The edge from the parent frame, or -1 at a segment start.
+        let incomingEdge: Int
         /// The latest frame on the way here whose node is a statement, or -1.
         let lastStatement: Int
     }
@@ -54,7 +56,7 @@ struct FlowPathSearch {
         for segmentStart in graph.segmentStarts where graph.reachesChange[segmentStart] {
             start = segmentStart
             decisions = []
-            enter(segmentStart, parent: -1, passed: graph.changedNodes[segmentStart], depth: 0)
+            enter(segmentStart, parent: -1, edge: -1, passed: graph.changedNodes[segmentStart], depth: 0)
             guard run(budget: budget) else {
                 isExhausted = true
                 break
@@ -91,15 +93,15 @@ struct FlowPathSearch {
             let target = index.edgeTargets[edge]
             let passedTarget = passed || graph.changedNodes[target]
             if passedTarget || graph.reachesChange[target] {
-                enter(target, parent: visit.frame, passed: passedTarget, depth: decisions.count)
+                enter(target, parent: visit.frame, edge: edge, passed: passedTarget, depth: decisions.count)
             }
         }
         return true
     }
 
-    private mutating func enter(_ position: Int, parent: Int, passed: Bool, depth: Int) {
+    private mutating func enter(_ position: Int, parent: Int, edge: Int, passed: Bool, depth: Int) {
         let lastStatement = graph.structural[position] ? (parent < 0 ? -1 : frames[parent].lastStatement) : frames.count
-        frames.append(Frame(position: position, parent: parent, lastStatement: lastStatement))
+        frames.append(Frame(position: position, parent: parent, incomingEdge: edge, lastStatement: lastStatement))
         if graph.orderedOutgoing[position].isEmpty {
             if passed {
                 paths.append(Path(
@@ -122,6 +124,22 @@ struct FlowPathSearch {
             frame = frames[frame].parent
         }
         return nodes.reversed()
+    }
+
+    /// The delta IDs of the exact edges taken, including the closing edge of a loop segment.
+    func edgeIDs(of path: Path) -> [StableID] {
+        var ids = path.cutEdge >= 0 ? [graph.edgeDeltaIDs[path.cutEdge]] : []
+        var frame = path.lastFrame
+        while frames[frame].incomingEdge >= 0 {
+            ids.append(graph.edgeDeltaIDs[frames[frame].incomingEdge])
+            frame = frames[frame].parent
+        }
+        return ids.reversed()
+    }
+
+    func lastStatementLabel(of path: Path) -> String? {
+        let last = frames[path.lastFrame].lastStatement
+        return last < 0 ? nil : graph.labels[frames[last].position]
     }
 
     /// Where the path ends, with delta IDs.

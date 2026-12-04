@@ -60,6 +60,20 @@ final class FlowDeltaReviewRevealTests: XCTestCase {
         XCTAssertTrue(graph.visibleRect.contains(frame), "Resizing keeps the node in view")
     }
 
+    func testPublicRevealCentersTheRequestedNode() throws {
+        let view = try shownShippingReview(width: 1280)
+        let graph: FlowGraphView = view.graphView
+        let projection = try XCTUnwrap(view.currentProjection)
+        let id = projection.graph.entryID
+        let entry = try XCTUnwrap(view.currentLayout?.nodeFrames[id])
+        XCTAssertEqual(graph.visibleRect.minX, 0, "The default reveal starts at the leading edge")
+
+        graph.revealNode(withStableID: id.rawValue)
+
+        XCTAssertTrue(graph.visibleRect.contains(entry))
+        XCTAssertEqual(graph.visibleRect.midX, entry.midX, accuracy: 1)
+    }
+
     func testTheRevealStopsFollowingThePaneWhenTheRunLoopTurns() throws {
         let view = try shownShippingReview(width: 1280)
         let turned = expectation(description: "The run loop turns")

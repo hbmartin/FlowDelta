@@ -7,7 +7,8 @@ import Synchronization
 ///
 /// Each kind has a glyph, so marks read without color: `+` added, `−` removed, `~` modified, `○` affected and `!`
 /// untested on a badge. A change also gets a bar in its state's color along the text, and lines the other side has
-/// between two of this side's lines get a wedge at the boundary. Colors come from `FlowPalette`. Each marked line is
+/// between two of this side's lines get an insertion or deletion wedge at the boundary. Colors come from
+/// `FlowPalette`. Each marked line is
 /// an accessibility element that reads its marks, such as "Line 3: lines removed above; modified, untested", with
 /// the line's frame wherever the text has scrolled it.
 @MainActor
@@ -26,6 +27,9 @@ final class FlowSourceGutterView: NSRulerView {
     var marks: FlowSourceMarks? {
         didSet {
             lineElements = makeLineElements()
+            elementsByLine = Dictionary(uniqueKeysWithValues: lineElements.map { ($0.line, $0) })
+            visibleAccessibilityLines = []
+            refreshVisibleAccessibilityFrames()
             needsDisplay = true
             NSAccessibility.post(element: self, notification: .layoutChanged)
         }
@@ -35,10 +39,16 @@ final class FlowSourceGutterView: NSRulerView {
     private var lineStarts: [Int] = [0]
     /// One accessibility element per marked line, in line order.
     private var lineElements: [FlowSourceGutterLineElement] = []
+    private var elementsByLine: [Int: FlowSourceGutterLineElement] = [:]
+    private var visibleAccessibilityLines: Set<Int> = []
+    private var refreshingAccessibilityFrames = false
 
     /// Reads the lines of the text view's new string.
     func textDidChange() {
         lineStarts = Self.lineStarts(of: textView?.string ?? "")
+        lineElements.forEach { $0.clearFrames() }
+        visibleAccessibilityLines = []
+        needsLayout = true
         needsDisplay = true
     }
 
@@ -46,8 +56,24 @@ final class FlowSourceGutterView: NSRulerView {
     func clientViewDidScroll() {
         needsDisplay = true
         if !lineElements.isEmpty {
+            refreshVisibleAccessibilityFrames()
             NSAccessibility.post(element: self, notification: .layoutChanged)
         }
+    }
+
+    /// Publish only the marked lines around the viewport. TextKit can lay out a long file incrementally.
+    func refreshVisibleAccessibilityFrames() {
+        guard !lineElements.isEmpty, !bounds.isEmpty, !refreshingAccessibilityFrames else { return }
+        refreshingAccessibilityFrames = true
+        defer { refreshingAccessibilityFrames = false }
+        let visible = Set(visibleLines(in: bounds).filter { elementsByLine[$0] != nil })
+        for line in visibleAccessibilityLines.subtracting(visible) {
+            elementsByLine[line]?.clearFrames()
+        }
+        for line in visible {
+            elementsByLine[line]?.refreshFrames()
+        }
+        visibleAccessibilityLines = visible
     }
 
     init() {
@@ -76,6 +102,11 @@ final class FlowSourceGutterView: NSRulerView {
 
     override var requiredThickness: CGFloat {
         Self.thickness
+    }
+
+    override func layout() {
+        super.layout()
+        refreshVisibleAccessibilityFrames()
     }
 
     // MARK: Geometry
@@ -201,7 +232,7 @@ final class FlowSourceGutterView: NSRulerView {
         for (mark, area) in drawnMarks(in: rect) {
             let color = palette.gutterColor(for: mark.kind)
             if mark.isBetweenLines {
-                drawWedge(in: area, color: color)
+                drawWedge(in: area, kind: mark.kind, color: color)
             } else if mark.kind == .untested {
                 drawBadge(in: area, palette: palette)
             } else {
@@ -223,12 +254,15 @@ final class FlowSourceGutterView: NSRulerView {
         }
     }
 
-    private func drawWedge(in rect: NSRect, color: NSColor) {
+    private func drawWedge(in rect: NSRect, kind: FlowSourceMark.Kind, color: NSColor) {
         let path = NSBezierPath()
-        let tip = NSPoint(x: Column.wedge.maxX - 1, y: rect.midY)
-        path.move(to: NSPoint(x: Column.wedge.minX, y: rect.minY))
+        let trailing = Column.wedge.maxX - 1
+        let left = Column.wedge.minX
+        let tip = NSPoint(x: kind == .added ? left : trailing, y: rect.midY)
+        let base = kind == .added ? trailing : left
+        path.move(to: NSPoint(x: base, y: rect.minY))
         path.line(to: tip)
-        path.line(to: NSPoint(x: Column.wedge.minX, y: rect.maxY))
+        path.line(to: NSPoint(x: base, y: rect.maxY))
         path.close()
         color.setFill()
         path.fill()
@@ -294,8 +328,8 @@ final class FlowSourceGutterView: NSRulerView {
 /// A marked line of the gutter, as assistive apps read it. Its line, label, role and parent are fixed when it is made,
 /// so any thread may read them. On the main thread its frame is asked of the gutter each time, so it follows the line
 /// as the text scrolls. On another thread, where the gutter's text cannot be laid out, its frame is the one read last
-/// on the main thread, and zero before the first. Making an element asks nothing of the layout manager, so marking a
-/// long file leaves its text to be laid out as it is shown.
+/// on the main thread. The gutter publishes frames for visible lines after layout and scrolling; a line it has not
+/// laid out has no cached frame.
 final class FlowSourceGutterLineElement: NSAccessibilityElement {
     /// A line's frame in the gutter and on screen.
     private struct Frames {
@@ -308,7 +342,7 @@ final class FlowSourceGutterLineElement: NSAccessibilityElement {
     let line: Int
     private let label: String
     private weak var gutter: FlowSourceGutterView?
-    /// The frames read last on the main thread.
+    /// The frames published from the main thread.
     private let lastFrames = Mutex(Frames.zero)
 
     @MainActor
@@ -337,6 +371,16 @@ final class FlowSourceGutterLineElement: NSAccessibilityElement {
 
     override func accessibilityFrame() -> NSRect {
         currentFrames().onScreen
+    }
+
+    @MainActor
+    func refreshFrames() {
+        let current = Self.frames(ofLine: line, in: gutter)
+        lastFrames.withLock { $0 = current }
+    }
+
+    func clearFrames() {
+        lastFrames.withLock { $0 = .zero }
     }
 
     /// The line's frames: asked of the gutter on the main thread and kept for other threads, which get those kept.

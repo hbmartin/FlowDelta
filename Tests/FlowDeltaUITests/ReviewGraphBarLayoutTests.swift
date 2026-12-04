@@ -36,7 +36,7 @@ final class ReviewGraphBarLayoutTests: XCTestCase {
         let emptyWidth = view.pathsPopUp.frame.width
         view.setPathReport(FlowPathDeltaReport(report: report))
         let long = try XCTUnwrap(
-            view.pathsPopUp.itemArray.firstIndex { $0.title.hasSuffix("…") },
+            view.pathsPopUp.itemArray.firstIndex { $0.title.contains("…") },
             "\(view.pathsPopUp.itemTitles)"
         )
         choosePath(at: long, in: view)
@@ -47,6 +47,8 @@ final class ReviewGraphBarLayoutTests: XCTestCase {
         let change = try XCTUnwrap(view.highlightedPathChange)
         let title = ReviewPathText.fullTitle(for: change)
         XCTAssertGreaterThan(title.count, ReviewPathText.lineLimit, "The menu item's title is cut")
+        let terminal = FlowPathRouteText.routeParts(of: change, style: .plain).terminal
+        XCTAssertTrue(view.pathsPopUp.titleOfSelectedItem?.hasSuffix(terminal) == true)
         XCTAssertEqual(
             view.pathsPopUp.toolTip?.contains(ReviewPathText.route(of: change)),
             true,

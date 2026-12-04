@@ -82,7 +82,8 @@ extension FlowDeltaReviewView {
     }
 
     /// Tab moves through the review in visual order: the header controls, the tangled and walkthrough bars, the
-    /// triage list, the detail header, the graph bar, the graphs on screen and the source, then back to the header.
+    /// triage list, the detail header, the graph bar, the graphs on screen and the source, then on to the host's
+    /// controls or back to the header in a standalone review.
     /// AppKit skips hidden and disabled controls, and buttons unless Full Keyboard Access is on, so every control
     /// stays in the loop.
     func configureKeyViewLoop() {
@@ -94,12 +95,21 @@ extension FlowDeltaReviewView {
             collapseUnchangedButton, pathsPopUp, coverageButton, zoomOutButton, zoomInButton, fitButton,
             graphView
         ]
+        let source = sourceView.textView
+        let allViews = views + [comparisonGraphView, source]
+        func outside(_ view: NSView) -> Bool {
+            guard let host = window?.contentView, host !== self, isDescendant(of: host) else { return false }
+            return view !== host && view.isDescendant(of: host) && !view.isDescendant(of: self)
+        }
+        let incoming = allViews.lazy.compactMap(\.previousKeyView).first(where: outside)
+        let outgoing = allViews.reversed().lazy.compactMap(\.nextKeyView).first(where: outside)
         for (view, next) in zip(views, views.dropFirst()) {
             view.nextKeyView = next
         }
-        graphView.nextKeyView = comparisonGraphIsVisible ? comparisonGraphView : sourceView.textView
-        comparisonGraphView.nextKeyView = comparisonGraphIsVisible ? sourceView.textView : nil
-        sourceView.textView.nextKeyView = hiddenNoiseButton
+        graphView.nextKeyView = comparisonGraphIsVisible ? comparisonGraphView : source
+        comparisonGraphView.nextKeyView = comparisonGraphIsVisible ? source : nil
+        source.nextKeyView = outgoing ?? incoming ?? hiddenNoiseButton
+        incoming?.nextKeyView = hiddenNoiseButton
     }
 }
 
@@ -108,7 +118,7 @@ public extension FlowDeltaReviewView {
     /// own. Starting in the triage list keeps the review's loop; a host that names its own first responder keeps it.
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if let window, window.initialFirstResponder == nil {
+        if let window, window.contentView === self, window.initialFirstResponder == nil {
             window.initialFirstResponder = tableView
         }
     }

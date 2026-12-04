@@ -7,6 +7,106 @@ import Foundation
 import XCTest
 
 final class LayoutRoutingTests: XCTestCase {
+    func testAClimbingDataRunStaysClearOfAnotherBranchsControlEdge() {
+        let graph = LayoutFixture.graph(
+            ["entry", "a", "b", "e", "g", "c", "d", "h", "f", "exit"],
+            [
+                ("entry", "a", .switchCase), ("entry", "b", .switchCase),
+                ("entry", "e", .switchCase), ("entry", "g", .switchCase),
+                ("a", "c", .fallthrough), ("b", "d", .fallthrough), ("e", "f", .fallthrough),
+                ("g", "h", .fallthrough), ("c", "exit", .fallthrough), ("d", "exit", .fallthrough),
+                ("f", "exit", .fallthrough), ("h", "exit", .fallthrough),
+                ("a", "d", .dataDependency), ("b", "c", .dataDependency), ("a", "entry", .dataDependency)
+            ]
+        )
+        let columns: [String: CGFloat] = [
+            "entry": 600, "a": 300, "b": 600, "e": 900, "g": 1200,
+            "c": 300, "d": 600, "h": 950, "f": 1250, "exit": 600
+        ]
+        let anchors = Dictionary(uniqueKeysWithValues: columns.map {
+            (LayoutFixture.id($0.key), CGPoint(x: $0.value, y: 0))
+        })
+        let result = DominatorAnchoredLayout().layout(graph: graph, anchors: anchors)
+        RouteInvariants.assertHold(graph, result)
+    }
+
+    func testNearlyAlignedDataPortsAreExactlyOrthogonal() throws {
+        let graph = LayoutFixture.graph(
+            ["entry", "a", "exit"],
+            [("entry", "a", .fallthrough), ("a", "exit", .fallthrough), ("entry", "a", .dataDependency)]
+        )
+        let anchors = [
+            LayoutFixture.id("entry"): CGPoint(x: 300, y: 0),
+            LayoutFixture.id("a"): CGPoint(x: 300.005, y: 0)
+        ]
+        let result = DominatorAnchoredLayout().layout(graph: graph, anchors: anchors)
+        let edge = try XCTUnwrap(graph.edges.first { $0.kind == .dataDependency })
+        let points = try XCTUnwrap(result.edgeRoutes[edge.id]).points
+        XCTAssertEqual(points.count, 2)
+        XCTAssertEqual(points.first?.x, points.last?.x)
+    }
+
+    func testReciprocalSameRowDependenciesUseSeparateLines() throws {
+        let graph = LayoutFixture.graph(
+            ["entry", "a", "b", "exit"],
+            [
+                ("entry", "a", .conditionTrue), ("entry", "b", .conditionFalse),
+                ("a", "exit", .fallthrough), ("b", "exit", .fallthrough),
+                ("a", "b", .dataDependency), ("b", "a", .dataDependency)
+            ]
+        )
+        let sizes = [
+            LayoutFixture.id("a"): CGSize(width: 180, height: 40),
+            LayoutFixture.id("b"): CGSize(width: 180, height: 80)
+        ]
+        let result = DominatorAnchoredLayout().layout(graph: graph, nodeSizes: sizes)
+        let routes = try graph.edges.filter { $0.kind == .dataDependency }.map { edge in
+            try XCTUnwrap(result.edgeRoutes[edge.id]).points
+        }
+        XCTAssertEqual(routes.map(\.count), [2, 2])
+        XCTAssertNotEqual(routes[0][0].y, routes[1][0].y)
+        RouteInvariants.assertHold(graph, result)
+    }
+
+    func testAnchoredRelayoutDoesNotAddATrackForRoundingNoise() throws {
+        var generator = SplitMix64(seed: 3)
+        // Advance to the review's reproducible graph with touching waypoint intervals.
+        for round in 0 ... 125 {
+            let count = 5 + generator.next(below: 28)
+            let control = LayoutFixture.randomReachable(
+                nodeCount: count,
+                extraEdgeCount: generator.next(below: count * 2 + 1),
+                using: &generator
+            )
+            var pairs = Set<[Int]>()
+            var edges = control.edges
+            for _ in 0 ..< count * 2 {
+                let pair = [generator.next(below: count), generator.next(below: count)]
+                if pairs.insert(pair).inserted {
+                    let ids = pair.map { LayoutFixture.id("n\($0)") }
+                    edges.append(FlowEdge(source: ids[0], target: ids[1], kind: .dataDependency))
+                }
+            }
+            let sizes = LayoutFixture.randomSizes(for: control, using: &generator)
+            guard round == 125 else { continue }
+            let graph = ControlFlowGraph(
+                entityID: control.entityID,
+                nodes: control.nodes,
+                edges: edges,
+                entryID: control.entryID,
+                exitID: control.exitID,
+                errorExitID: control.errorExitID
+            )
+            let engine = DominatorAnchoredLayout()
+            let original = engine.layout(graph: graph, nodeSizes: sizes)
+            let anchors = original.nodeFrames.mapValues { CGPoint(x: $0.midX, y: $0.midY) }
+            let anchored = engine.layout(graph: graph, nodeSizes: sizes, anchors: anchors)
+            for (id, frame) in original.nodeFrames {
+                XCTAssertEqual(try XCTUnwrap(anchored.nodeFrames[id]).minY, frame.minY, accuracy: 0.000001, "\(id)")
+            }
+        }
+    }
+
     func testShippingTargetGraphKeepsEveryRouteInvariant() {
         let (graph, sizes) = LayoutFixture.shippingTarget()
         let result = DominatorAnchoredLayout().layout(graph: graph, nodeSizes: sizes)

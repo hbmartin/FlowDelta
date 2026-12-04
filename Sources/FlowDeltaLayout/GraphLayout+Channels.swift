@@ -118,12 +118,13 @@ struct RouteChannels {
         for dependency in dependencies.ids.indices where dependencies.shapes[dependency] != .beside {
             let source = dependencies.sources[dependency]
             let target = dependencies.targets[dependency]
+            let rising = graph.ranks[target] <= graph.ranks[source]
             places[offset + dependency] = builder.dependency(
                 offset + dependency,
                 ranks: (graph.ranks[source], graph.ranks[target]),
                 ends: (data.exitX[dependency], data.entryX[dependency]),
                 laneX: data.laneX[dependency],
-                keys: (.dataFrom(source), .dataInto(target))
+                keys: (.dataFrom(source, rising: rising), .dataInto(target, rising: rising))
             )
         }
         runs = builder.runs
@@ -153,13 +154,14 @@ struct RouteChannels {
         columns.reserveCapacity(chain.count)
         for item in chain {
             let x = centers[item]
-            if let last = columns.last, abs(last - x) < 0.01 {
-                columns.append(last)
-            } else {
-                columns.append(x)
-            }
+            columns.append(columns.last.map { snapped(x, to: $0) } ?? x)
         }
         return columns
+    }
+
+    /// Aligns almost coincident ports before both track assignment and route drawing.
+    static func snapped(_ x: CGFloat, to other: CGFloat) -> CGFloat {
+        abs(x - other) < 0.01 ? other : x
     }
 
     /// How many forward edges leave each node with a bend in the gap below it.
@@ -182,9 +184,9 @@ private struct Builder {
         case into(Int)
         case corridor(Int, entering: Bool)
         case own(Int, Int)
-        /// The data dependencies leaving a node, and those entering one.
-        case dataFrom(Int)
-        case dataInto(Int)
+        /// A rising route occupies a different side of the track from a descending route.
+        case dataFrom(Int, rising: Bool)
+        case dataInto(Int, rising: Bool)
     }
 
     private(set) var runs: [[ChannelRun]]
@@ -248,7 +250,7 @@ private struct Builder {
         if let laneX {
             return lane(edge, ranks: ranks, ends: ends, laneX: laneX, keys: keys)
         }
-        guard abs(ends.exit - ends.entry) >= 0.01 else {
+        guard ends.exit != ends.entry else {
             columns[ranks.source + 1].append(ends.exit)
             return [nil]
         }
