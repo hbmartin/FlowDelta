@@ -171,8 +171,11 @@ package struct MemberReceiverBindings: Sendable {
                     typeName(leaves.dropFirst($0 + 1).map(\.text))
                 }
                 bindNested(
-                    MemberReferences.identifier(name.text), type: type, explicitlyTyped: colon != nil,
-                    in: range, into: &bindings
+                    MemberReferences.identifier(name.text),
+                    type: type,
+                    explicitlyTyped: colon != nil,
+                    in: range,
+                    into: &bindings
                 )
             }
             return
@@ -229,8 +232,11 @@ package struct MemberReceiverBindings: Sendable {
                 typeName(MemberDeclarations.leaves(of: $0).map(\.text))
             }
             bindScriptPattern(
-                pattern, type: type == "any" ? nil : type, explicitlyTyped: annotation != nil && type != "any",
-                in: range, into: &bindings
+                pattern,
+                type: type == "any" ? nil : type,
+                explicitlyTyped: annotation != nil && type != "any",
+                in: range,
+                into: &bindings
             )
         }
     }
