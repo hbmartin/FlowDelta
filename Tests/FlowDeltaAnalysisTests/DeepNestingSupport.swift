@@ -3,6 +3,80 @@ import FlowDeltaParse
 import Foundation
 import XCTest
 
+/// Syntax trees nested thousands of levels deep, built without the parser and its depth limit, and a thread with a
+/// small stack to walk them on: the walks over a body must keep their own stacks, so that a synchronous `analyze`,
+/// which runs on its caller's stack, cannot overflow it.
+enum DeepNesting {
+    static let depth = 5000
+
+    /// `f0(f1(…f4999()…))`, as Python reads it.
+    static func nestedCalls() -> SyntaxNode {
+        var call: SyntaxNode?
+        for level in (0 ..< depth).reversed() {
+            let arguments = [node("open-\(level)", "(", text: "(", isNamed: false)] + (call.map { [$0] } ?? [])
+                + [node("close-\(level)", ")", text: ")", isNamed: false)]
+            call = node("call-\(level)", "call", children: [
+                node("f-\(level)", "identifier", field: "function", text: "f\(level)"),
+                node("arguments-\(level)", "argument_list", field: "arguments", children: arguments)
+            ])
+        }
+        return call ?? node("empty", "block")
+    }
+
+    /// The tokens of `nestedCalls()` in source order: `f0`, `(`, `f1`, `(`, …, and then every `)`.
+    static let nestedCallTokens = (0 ..< depth).flatMap { ["f\($0)", "("] } + Array(repeating: ")", count: depth)
+
+    static func node(
+        _ id: String,
+        _ kind: String,
+        field: String? = nil,
+        text: String = "",
+        isNamed: Bool = true,
+        children: [SyntaxNode] = []
+    ) -> SyntaxNode {
+        SyntaxNode(
+            id: StableID(rawValue: id),
+            kind: kind,
+            fieldName: field,
+            range: zeroRange,
+            text: text,
+            isNamed: isNamed,
+            children: children
+        )
+    }
+
+    static let zeroRange = SourceRange(
+        start: SourceLocation(utf8Offset: 0, utf16Offset: 0, line: 0, utf16Column: 0),
+        end: SourceLocation(utf8Offset: 0, utf16Offset: 0, line: 0, utf16Column: 0)
+    )
+
+    /// What `work` returns, or throws, on a new thread with a 512 KB stack, the size of the stacks of Swift
+    /// concurrency's and Dispatch's threads on Darwin. Throws `SmallStackTimeout` when `work` does not finish within
+    /// a minute. The caller keeps any deep tree alive until then, so that the thread never frees it: freeing a tree
+    /// recurses too.
+    static func onSmallStack<Value: Sendable>(_ work: @escaping @Sendable () throws -> Value) throws -> Value {
+        let box = ResultBox<Value>()
+        let finished = DispatchSemaphore(value: 0)
+        let thread = Thread {
+            box.result = Result { try work() }
+            finished.signal()
+        }
+        thread.stackSize = 512 * 1024
+        thread.start()
+        guard finished.wait(timeout: .now() + 60) == .success else {
+            throw SmallStackTimeout()
+        }
+        return try box.result.get()
+    }
+
+    /// `onSmallStack`'s work did not finish within a minute.
+    struct SmallStackTimeout: Error, CustomStringConvertible {
+        var description: String {
+            "the work on the small stack did not finish within a minute"
+        }
+    }
+}
+
 /// Source files whose function `g` returns nested calls `f(f(…1…))`, in each language FlowDelta parses.
 enum NestedCallSource {
     static let languages: [SourceLanguage] = [.swift, .python, .typescript, .javascript, .go]
@@ -81,21 +155,8 @@ enum NestedCallSource {
     }
 }
 
-/// Runs `body` on a new thread with a 512 KB stack, the size of the stacks of Swift concurrency's and Dispatch's
-/// threads on Darwin, waits for it and returns its result.
-func onSmallStack<Value: Sendable>(_ body: @escaping @Sendable () throws -> Value) throws -> Value {
-    let box = ResultBox<Value>()
-    let done = DispatchSemaphore(value: 0)
-    let thread = Thread {
-        box.result = Result { try body() }
-        done.signal()
-    }
-    thread.stackSize = 512 * 1024
-    thread.start()
-    done.wait()
-    return try box.result.get()
-}
-
+/// The outcome of work on another thread, which that thread writes before it signals a semaphore and the waiting
+/// thread reads after.
 private final class ResultBox<Value>: @unchecked Sendable {
     var result: Result<Value, any Error> = .failure(CancellationError())
 }

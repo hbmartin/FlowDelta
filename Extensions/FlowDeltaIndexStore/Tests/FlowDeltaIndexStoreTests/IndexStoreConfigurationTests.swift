@@ -248,10 +248,11 @@ final class IndexStoreConfigurationTests: XCTestCase {
         return String(data: outputData, encoding: .utf8) ?? ""
     }
 
+    /// The whole of one line, whose columns hold every definition on it.
     private func sourceRange(line: Int) -> SourceRange {
         SourceRange(
             start: SourceLocation(utf8Offset: 0, utf16Offset: 0, line: line, utf16Column: 0),
-            end: SourceLocation(utf8Offset: 1, utf16Offset: 1, line: line, utf16Column: 1)
+            end: SourceLocation(utf8Offset: 1000, utf16Offset: 1000, line: line, utf16Column: 1000)
         )
     }
 }

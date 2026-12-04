@@ -12,7 +12,7 @@ final class FlowNoiseDeepSyntaxTests: XCTestCase {
         let tree = Tree(Self.groups(depth: 5000))
 
         let tokens = try withExtendedLifetime(tree) {
-            try onSmallStack { [unowned tree] in
+            try DeepNesting.onSmallStack { [unowned tree] in
                 FlowNoiseClassifier.tokens(of: tree.root, rules: rules)
             }
         }
@@ -24,8 +24,8 @@ final class FlowNoiseDeepSyntaxTests: XCTestCase {
 
     func testTokensKeepTheirOrderAroundStatements() {
         let rules = LanguageProfile.profile(for: .swift).noise
-        let statement = Self.node("return_statement", children: [
-            Self.node("return", text: "return", isNamed: false),
+        let statement = DeepNesting.node("statement", "return_statement", children: [
+            DeepNesting.node("return", "return", text: "return", isNamed: false),
             Self.groups(depth: 2)
         ])
 
@@ -45,31 +45,14 @@ final class FlowNoiseDeepSyntaxTests: XCTestCase {
 
     /// `depth` parenthesized expressions, each grouping the next, around the literal `1`.
     private static func groups(depth: Int) -> SyntaxNode {
-        var node = Self.node("integer_literal", text: "1")
-        for _ in 0 ..< depth {
-            node = Self.node("parenthesized_expression", children: [
-                Self.node("(", text: "(", isNamed: false),
+        var node = DeepNesting.node("literal", "integer_literal", text: "1")
+        for level in 0 ..< depth {
+            node = DeepNesting.node("group-\(level)", "parenthesized_expression", children: [
+                DeepNesting.node("open-\(level)", "(", text: "(", isNamed: false),
                 node,
-                Self.node(")", text: ")", isNamed: false)
+                DeepNesting.node("close-\(level)", ")", text: ")", isNamed: false)
             ])
         }
         return node
-    }
-
-    private static func node(
-        _ kind: String,
-        text: String = "",
-        isNamed: Bool = true,
-        children: [SyntaxNode] = []
-    ) -> SyntaxNode {
-        let location = SourceLocation(utf8Offset: 0, utf16Offset: 0, line: 0, utf16Column: 0)
-        return SyntaxNode(
-            id: StableID(rawValue: UUID().uuidString),
-            kind: kind,
-            range: SourceRange(start: location, end: location),
-            text: text,
-            isNamed: isNamed,
-            children: children
-        )
     }
 }

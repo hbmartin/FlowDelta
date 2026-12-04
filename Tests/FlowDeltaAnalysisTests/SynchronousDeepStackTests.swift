@@ -14,8 +14,8 @@ final class SynchronousDeepStackTests: XCTestCase {
             )
             let scopes = SwiftExtensionScopeContext(targetRevision: comparison.target, bindings: [])
 
-            let report = try onSmallStack { try FlowDeltaAnalyzer().analyze(comparison) }
-            let scoped = try onSmallStack {
+            let report = try DeepNesting.onSmallStack { try FlowDeltaAnalyzer().analyze(comparison) }
+            let scoped = try DeepNesting.onSmallStack {
                 try FlowDeltaAnalyzer().analyze(comparison, swiftExtensionScopes: scopes)
             }
 
@@ -34,13 +34,13 @@ final class SynchronousDeepStackTests: XCTestCase {
                 nesting: NestedCallSource.deepestNesting(language)
             )
 
-            let analysis = try onSmallStack { try SourceAnalyzer().analyze(snapshot) }
+            let analysis = try DeepNesting.onSmallStack { try SourceAnalyzer().analyze(snapshot) }
 
             XCTAssertEqual(analysis.entities.map(\.name), ["f", "g"], "\(language)")
             XCTAssertEqual(analysis.graphs.count, 2, "\(language)")
             XCTAssertTrue(analysis.diagnostics.isEmpty, "\(language): \(analysis.diagnostics)")
             if language == .swift {
-                let swift = try onSmallStack { try SwiftSourceAnalyzer().analyze(snapshot) }
+                let swift = try DeepNesting.onSmallStack { try SwiftSourceAnalyzer().analyze(snapshot) }
                 XCTAssertEqual(swift, analysis)
             }
         }
@@ -49,7 +49,9 @@ final class SynchronousDeepStackTests: XCTestCase {
     func testAConflictPreviewAtTheLimitSucceedsOnASmallStack() throws {
         let comparison = try NestedCallSource.comparison(.swift, nesting: NestedCallSource.deepestNesting(.swift))
 
-        let preview = try onSmallStack { try FlowConflictAnalyzer().preview(left: comparison, right: comparison) }
+        let preview = try DeepNesting.onSmallStack {
+            try FlowConflictAnalyzer().preview(left: comparison, right: comparison)
+        }
 
         XCTAssertEqual(preview.base, comparison.base)
         XCTAssertNil(preview.diagnostics)
@@ -69,7 +71,7 @@ final class SynchronousDeepStackTests: XCTestCase {
             confidence: MatchConfidence(tier: .exactName, score: 1)
         )
 
-        let delta = try onSmallStack {
+        let delta = try DeepNesting.onSmallStack {
             MatchedFlowDeltaBuilder().build(
                 entityChange: change,
                 editScript: nil,

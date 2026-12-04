@@ -37,7 +37,7 @@ final class DeepNestingTests: XCTestCase {
         for language in NestedCallSource.languages {
             let snapshot = NestedCallSource.snapshot(language, nesting: Self.tooDeep)
             let expected = SourceSyntaxParserError.nestingLimitExceeded(limit: Self.limit)
-            let parseError = try onSmallStack { () -> SourceSyntaxParserError? in
+            let parseError = try DeepNesting.onSmallStack { () -> SourceSyntaxParserError? in
                 do {
                     _ = try SourceSyntaxParser().parse(snapshot)
                     return nil
@@ -46,7 +46,7 @@ final class DeepNestingTests: XCTestCase {
                 }
             }
             XCTAssertEqual(parseError, expected, "\(language)")
-            let analysisError = try onSmallStack { () -> SourceSyntaxParserError? in
+            let analysisError = try DeepNesting.onSmallStack { () -> SourceSyntaxParserError? in
                 do {
                     _ = try SourceAnalyzer().parse(snapshot, limits: .default)
                     return nil
@@ -63,9 +63,12 @@ final class DeepNestingTests: XCTestCase {
         let shallow = try SourceSyntaxParser().parse(Self.sum(2)).root.height
         let terms = Self.limit - shallow + 2
 
-        let atLimit = try onSmallStack { try SourceSyntaxParser().parse(Self.sum(terms)).root.height }
+        let atLimit = try DeepNesting.onSmallStack {
+            try SourceSyntaxParser().parse(Self.sum(terms)).root.height
+        }
         XCTAssertEqual(atLimit, Self.limit)
-        XCTAssertThrowsError(try onSmallStack { try SourceSyntaxParser().parse(Self.sum(terms + 1)) }) { error in
+        let tooDeep = Self.sum(terms + 1)
+        XCTAssertThrowsError(try DeepNesting.onSmallStack { try SourceSyntaxParser().parse(tooDeep) }) { error in
             XCTAssertEqual(error as? SourceSyntaxParserError, .nestingLimitExceeded(limit: Self.limit))
         }
     }
@@ -74,7 +77,9 @@ final class DeepNestingTests: XCTestCase {
         for language in NestedCallSource.languages {
             let nesting = try NestedCallSource.deepestNesting(language)
             let snapshot = NestedCallSource.snapshot(language, nesting: nesting)
-            let entities = try onSmallStack { try SourceAnalyzer().parse(snapshot, limits: .default).entities }
+            let entities = try DeepNesting.onSmallStack {
+                try SourceAnalyzer().parse(snapshot, limits: .default).entities
+            }
             XCTAssertEqual(entities.map(\.name), ["f", "g"], "\(language)")
 
             let report = try await FlowDeltaAnalyzer().analyzeConcurrently(

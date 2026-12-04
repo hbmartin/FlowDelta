@@ -44,10 +44,10 @@ final class ConcurrentAnalysisCancellationTests: XCTestCase {
             Self.waitForCancellation(upTo: 60)
             return try buildFlow(entity, language, limits)
         }
-        stages.buildCallGraph = { changes in
+        stages.buildCallGraph = { files in
             // A call graph that takes a minute unless it is cancelled, as `CallGraphBuilder` checks per change.
             Self.waitForCancellation(upTo: 60)
-            return CallGraphBuilder().build(from: changes)
+            return CallGraphBuilder().build(files: files)
         }
         let analyzer = FlowDeltaAnalyzer(stages: stages)
         let comparison = comparison(functions: 2)
