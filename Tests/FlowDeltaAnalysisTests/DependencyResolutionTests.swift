@@ -42,7 +42,8 @@ final class DependencyResolutionTests: XCTestCase {
         declare global {
           interface Unfinished {}
         """
-        let ranges = MemberImports.scriptGlobalRanges(in: text)
+        let ranges = MemberImports.scriptModuleFacts(in: text, language: .typescript, path: "entry.ts")?
+            .globalRanges ?? []
         let buffer = Array(text.utf16)
         XCTAssertEqual(ranges.map { String(decoding: buffer[$0], as: UTF16.self) }, [
             "{\n  interface Visible {}\n}"

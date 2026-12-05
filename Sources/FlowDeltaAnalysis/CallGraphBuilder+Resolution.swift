@@ -10,7 +10,7 @@ import FlowDeltaCore
 /// `Other.Inner` stay apart, and a callee's type must be one the caller can name where it is
 /// (`MemberIndex.canSee(type:in:from:named:)`): in Swift, of the modules that declare the type, its own module's or
 /// the only one its file imports; in TypeScript, JavaScript and Python, one in its own file or one that an import
-/// names; in Go, one in its own package directory.
+/// names; in Go, one in its own Go package, with test declarations visible only from test files.
 ///
 /// A **member call** `x.N()` resolves by what `MemberReader` says its receiver is:
 /// - a type `T` (`self`, a type name or alias, a constructor call, or a call that declares its result): the callable
@@ -33,7 +33,7 @@ import FlowDeltaCore
 /// `N` in the same file or, when the file imports `N` with `from m import N`, in the file or package `__init__.py`
 /// that `m` names (`pythonModuleFiles(for:from:)`), else the external node; in TypeScript and JavaScript a free
 /// function `N` in the same file or, when the file imports `N` by a relative specifier, in the file that specifier
-/// names; in Go a free function `N` in the same directory.
+/// names; in Go a free function `N` in the same Go package, with test declarations visible only from test files.
 ///
 /// A callable takes part only when it can take the call's arguments: in Swift by their labels, defaults, variadics
 /// and trailing closures, and in Go by their count (`CallParameters`). A call that still matches more than one
@@ -223,32 +223,27 @@ struct CallResolver {
     /// A TypeScript or JavaScript bare call: a free function in the caller's file or, for an imported name, the
     /// function it names in the file a relative specifier names.
     private func resolveScriptBare(_ site: CallSite, for caller: Caller) -> Resolved? {
-        if let specifier = caller.fileImports.callableRequires[site.name],
-           let modules = Self.scriptModules(for: specifier, from: caller.entity.path)
-        {
-            let free = caller.callables.commonJSExports.flatMap { path, name in
-                modules.contains(String(Self.scriptStem(of: path)))
-                    ? caller.candidates(named: name).filter { $0.path == path && $0.isFree }
-                    : []
-            }
-            return pick(free, for: site, as: .direct)
-        }
-        guard let origin = caller.fileImports.origins[site.name] else {
+        let imports = caller.fileImports
+        let origin = imports.origins[site.name]
+        let wholeRequire = imports.callableRequires[site.name]
+        guard let specifier = wholeRequire ?? origin?.specifier else {
             let free = caller.candidates(named: site.name).filter { $0.isFree && $0.path == caller.entity.path }
             return pick(free, for: site, as: .direct)
         }
-        guard let modules = Self.scriptModules(for: origin.specifier, from: caller.entity.path) else { return nil }
-        if origin.name == "default" {
-            let defaults = caller.callables.defaultExports.filter {
-                modules.contains(String(Self.scriptStem(of: $0.key)))
+        guard let modules = Self.scriptModules(for: specifier, from: caller.entity.path) else { return nil }
+        let targets = modules.flatMap { caller.callables.scriptModulesByStem[$0] ?? [:] }
+        let free = targets.flatMap { path, facts -> [Callable] in
+            let local = if wholeRequire != nil {
+                facts.commonJSExport
+            } else if let property = imports.propertyRequires[site.name] {
+                facts.commonJSProperties[property.name]
+            } else if let origin {
+                facts.localExports[origin.name] ?? (origin.name == "default" ? nil : origin.name)
+            } else {
+                nil as String?
             }
-            let free = defaults.flatMap { path, name in
-                caller.candidates(named: name).filter { $0.path == path && $0.isFree }
-            }
-            return pick(free, for: site, as: .direct)
-        }
-        let free = caller.candidates(named: origin.name).filter { callable in
-            callable.isFree && modules.contains(String(Self.scriptStem(of: callable.path)))
+            guard let local else { return [] }
+            return caller.candidates(named: local).filter { $0.isFree && $0.path == path }
         }
         return pick(free, for: site, as: .direct)
     }
@@ -281,12 +276,10 @@ struct CallResolver {
     // MARK: Member calls
 
     private func resolveMember(_ site: CallSite, at offset: Int, operand: String?, for caller: Caller) -> Resolved? {
-        if let operand {
-            if let targets = site.pythonComprehensionTargets,
-               targets.contains(String(operand.prefix { $0 != "." }))
-            {
-                return nil
-            }
+        let isComprehensionTarget = operand.map {
+            site.pythonComprehensionTargets?.contains(String($0.prefix { $0 != "." })) == true
+        } ?? false
+        if let operand, !isComprehensionTarget {
             if let binding = caller.pythonClassBinding(named: operand, at: site) {
                 guard case .imported = binding else { return nil }
                 return resolveModule(operand, site: site, for: caller)
@@ -296,18 +289,28 @@ struct CallResolver {
         switch receiver {
         case let .owner(path):
             return resolveTypePath(path, written: nil, site: site, for: caller)
+        case let .propertyType(declaration):
+            let owner = declaration.family == .go
+                ? index.goMemberOwner(site.name, receiver: declaration.typePath, scope: declaration)
+                : declaration.typePath
+            let members = caller.candidates(named: site.name).filter {
+                $0.containerPath == owner && index.sameUnit(path: $0.path, as: declaration)
+            }
+            return pick(members, for: site, as: .receiver)
         case let .type(type):
             return resolveType(Self.typeName(type, operand: operand), site: site, for: caller)
         case let .variable(variable):
-            if let operand, !caller.binds(variable, at: site),
+            if let operand, !isComprehensionTarget, !caller.binds(variable, at: site),
                let imported = caller.imports(binding: operand, at: site),
                imported.aliases[operand] != nil
             {
                 return resolveModule(operand, site: site, for: caller)
             }
             return resolveVariable(variable, site: site, for: caller)
+        case .weakLocal:
+            return resolveGoMemberHint(site, for: caller)
         case .opaque:
-            return resolveModule(operand, site: site, for: caller)
+            return isComprehensionTarget ? nil : resolveModule(operand, site: site, for: caller)
         case .implicit:
             return nil
         }
@@ -367,6 +370,16 @@ struct CallResolver {
               !isCommon || members.allSatisfy({ $0.parameters?.names(site) == true })
         else { return nil }
         return resolved
+    }
+
+    private func resolveGoMemberHint(_ site: CallSite, for caller: Caller) -> Resolved? {
+        guard caller.family == .go, !Self.isCommonCallName(site.name) else { return nil }
+        let members = caller.candidates(named: site.name).filter {
+            !$0.containerPath.isEmpty && $0.node != caller.node
+                && index.canSeeGoDeclaration(in: $0.path, from: caller.scope)
+        }
+        guard members.count == 1 else { return nil }
+        return pick(members, for: site, as: .name)
     }
 
     /// A Go package's or Python module's free function, through the name or alias the file imports it by.
@@ -437,8 +450,7 @@ private struct SideCallables {
     private(set) var encloser: [StableID: StableID] = [:]
     /// What each Python, Go, TypeScript and JavaScript file's imports say, by path.
     let imports: [String: CallImports]
-    let defaultExports: [String: String]
-    let commonJSExports: [String: String]
+    let scriptModulesByStem: [String: [String: ScriptModuleFacts]]
     let goPackagePaths: [String: String]
     let modulePythonImports: [String: PythonModuleImports]
     private(set) var pythonImports: [StableID: [ScopedPythonImport]] = [:]
@@ -454,16 +466,18 @@ private struct SideCallables {
         self.modulePythonImports = modulePythonImports
         imports = snapshots.reduce(into: [:]) { result, snapshot in
             guard !snapshot.path.isEmpty, snapshot.language != .swift else { return }
-            result[snapshot.path] = snapshot.language == .python
-                ? modulePythonImports[snapshot.path]?.imports
-                : CallImports(text: snapshot.text, language: snapshot.language)
+            if let facts = index.reader(forPath: snapshot.path, side: side)?.scriptFacts {
+                result[snapshot.path] = CallImports(scriptFacts: facts)
+            } else {
+                result[snapshot.path] = snapshot.language == .python
+                    ? modulePythonImports[snapshot.path]?.imports
+                    : CallImports(text: snapshot.text, language: snapshot.language)
+            }
         }
-        defaultExports = snapshots.reduce(into: [:]) { result, snapshot in
-            guard MemberFamily(snapshot.language) == .script else { return }
-            result[snapshot.path] = MemberImports.scriptDefaultExport(in: snapshot.text)
-        }
-        commonJSExports = snapshots.reduce(into: [:]) { result, snapshot in
-            result[snapshot.path] = index.reader(forPath: snapshot.path, side: side)?.scriptCommonJSExport
+        scriptModulesByStem = snapshots.reduce(into: [:]) { result, snapshot in
+            guard let facts = index.reader(forPath: snapshot.path, side: side)?.scriptFacts else { return }
+            let stem = String(CallResolver.scriptStem(of: snapshot.path))
+            result[stem, default: [:]][snapshot.path] = facts
         }
         goPackagePaths = snapshots.reduce(into: [:]) { $0[$1.path] = $1.goPackageImportPath }
         for (_, group) in Dictionary(grouping: entries, by: \.entity.path) {

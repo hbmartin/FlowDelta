@@ -24,6 +24,11 @@ package struct MemberIndex: Sendable {
     /// Each path's reader on each side, of its entities and of the snapshot whose path it is.
     private let readers: [Side: [String: MemberReader]]
 
+    struct LocatedProperty: Hashable, Sendable {
+        let scope: MemberScope
+        let type: MemberPropertyType
+    }
+
     /// What one side declares, by family: all of it, and what test paths do not declare.
     private struct Declarations {
         private var all = MemberDeclarationTables()
@@ -66,6 +71,24 @@ package struct MemberIndex: Sendable {
                 }
             }
         }
+
+        mutating func insert(definition scope: MemberScope) {
+            all.definitionScopes[scope.family, default: [:]][scope.typePath, default: []].insert(scope)
+            if !scope.isTest {
+                production.definitionScopes[scope.family, default: [:]][scope.typePath, default: []].insert(scope)
+            }
+        }
+
+        mutating func insert(property name: String, types: Set<MemberPropertyType>, scope: MemberScope) {
+            guard !types.isEmpty else { return }
+            let located = types.map { LocatedProperty(scope: scope, type: $0) }
+            all.properties[scope.family, default: [:]][scope.typePath, default: [:]][name, default: []]
+                .formUnion(located)
+            if !scope.isTest {
+                production.properties[scope.family, default: [:]][scope.typePath, default: [:]][name, default: []]
+                    .formUnion(located)
+            }
+        }
     }
 
     /// Indexes the files' snapshots and entity changes; it reads neither function deltas nor diagnostics, so a file
@@ -76,8 +99,13 @@ package struct MemberIndex: Sendable {
         var declaredBase = Declarations()
         var declaredTarget = Declarations()
         for file in files {
-            Self.declare(file.entityChanges.compactMap(\.old), into: &declaredBase, typeNames: &baseNames)
-            Self.declare(file.entityChanges.compactMap(\.new), into: &declaredTarget, typeNames: &targetNames)
+            Self.declare(file.entityChanges.compactMap(\.old), side: .base, into: &declaredBase, typeNames: &baseNames)
+            Self.declare(
+                file.entityChanges.compactMap(\.new),
+                side: .target,
+                into: &declaredTarget,
+                typeNames: &targetNames
+            )
         }
         // A path's entities and snapshot go together, even when a file that comes first holds an entity moved out of
         // that path: an added file's change can hold the base side of an entity from the file it moved out of.
@@ -146,7 +174,15 @@ package struct MemberIndex: Sendable {
     /// It reads the entity's whole body, so a caller that looks up many names in one entity reads it once.
     package func reads(of entity: SourceEntity, side: Side) -> MemberReads? {
         guard let language = SourceLanguage(path: entity.path) else { return nil }
-        return reader(forPath: entity.path, side: side)?.reads(of: entity, language: language)
+        let scope = MemberScope(of: entity, family: MemberFamily(language), side: side)
+        return reader(forPath: entity.path, side: side)?
+            .reads(of: entity, language: language) { owner, member, isStatic in
+                propertyReceiver(member, on: owner, isStatic: isStatic, from: scope)
+            }
+    }
+
+    func propertyTables(for scope: MemberScope) -> MemberDeclarationTables {
+        declarations(scope.side).tables(includingTests: scope.isTest)
     }
 
     /// The modules and packages that the side of the file with the path imports, by the names its code uses for
@@ -403,31 +439,38 @@ package struct MemberIndex: Sendable {
         guard let entry = readers[scope.path] else { return false }
         struct Search: Hashable {
             let path: String
-            let exported: String
+            let names: [String]
         }
-        func sources(of specifier: String, from importer: String, exporting names: Set<String>) -> [Search] {
+        func sources(of specifier: String, from importer: String, exporting names: [String]) -> [Search] {
             // Resolve paths against the current revision, including index files and module aliases.
             readers.keys.filter { MemberImports.module(specifier, importedBy: importer, is: $0, family: .script) }
-                .flatMap { candidate in names.map { Search(path: candidate, exported: $0) } }
+                .map { Search(path: $0, names: names) }
         }
         var pending = entry.moduleImports.flatMap { statement in
-            let names = scriptNames(from: statement, written: name, reader: entry)
-            return names.map { sources(of: statement.module, from: scope.path, exporting: $0) } ?? []
+            (scriptNames(from: statement, written: name, reader: entry) ?? []).flatMap {
+                sources(of: statement.module, from: scope.path, exporting: $0)
+            }
         }
         var visited: Set<Search> = []
         var definingPaths: Set<String> = []
         while let candidate = pending.popLast() {
-            guard visited.insert(candidate).inserted, let reader = readers[candidate.path] else { continue }
-            if declaring.contains(candidate.path),
-               candidate.exported == exported || candidate.exported == "default" && reader.scriptDefault == exported
+            guard visited.insert(candidate).inserted, let reader = readers[candidate.path],
+                  let first = candidate.names.first
+            else { continue }
+            let rest = Array(candidate.names.dropFirst())
+            let local = reader.scriptLocalExports[first] ?? (first == "default" ? nil : first)
+            if declaring.contains(candidate.path), let local,
+               [local] + rest == typePath || rest.isEmpty && local == exported
             {
                 definingPaths.insert(candidate.path)
             }
             for statement in reader.scriptReexports {
-                if let original = statement.names[candidate.exported] {
-                    pending += sources(of: statement.module, from: candidate.path, exporting: [original])
-                } else if candidate.exported != "default", statement.importsAll {
-                    pending += sources(of: statement.module, from: candidate.path, exporting: [candidate.exported])
+                if let original = statement.names[first] {
+                    pending += sources(of: statement.module, from: candidate.path, exporting: [original] + rest)
+                } else if statement.namespaces.contains(first), !rest.isEmpty {
+                    pending += sources(of: statement.module, from: candidate.path, exporting: rest)
+                } else if first != "default", statement.importsAll {
+                    pending += sources(of: statement.module, from: candidate.path, exporting: candidate.names)
                 }
             }
         }
@@ -436,19 +479,20 @@ package struct MemberIndex: Sendable {
 
     private func scriptNames(
         from statement: MemberModuleImport, written: String?, reader: MemberReader
-    ) -> Set<String>? {
+    ) -> Set<[String]>? {
         if let written {
-            if let name = statement.names[written] {
-                return [name]
+            let parts = written.split(separator: ".").map(String.init)
+            guard let first = parts.first else { return nil }
+            if let name = statement.names[first] {
+                return [[name] + parts.dropFirst()]
             }
-            let parts = written.split(separator: ".")
-            if let namespace = parts.first, parts.count > 1, statement.namespaces.contains(String(namespace)) {
-                return [String(parts[1])]
+            if parts.count > 1, statement.namespaces.contains(first) {
+                return [Array(parts.dropFirst())]
             }
             return nil
         }
         let qualified = statement.namespaces.flatMap { reader.qualifiedNames[$0] ?? [] }
-        let names = Set(statement.names.values).union(qualified)
+        let names = Set(statement.names.values.map { [$0] }).union(qualified.map { [$0] })
         return names.isEmpty ? nil : names
     }
 
@@ -468,7 +512,7 @@ package struct MemberIndex: Sendable {
     }
 
     /// The directory of a Swift file's SwiftPM module, such as `Sources/App`, or nil for a path laid out otherwise.
-    private static func swiftUnit(ofPath path: String) -> String? {
+    static func swiftUnit(ofPath path: String) -> String? {
         let parts = path.split(separator: "/")
         guard let root = parts.firstIndex(where: { $0 == "Sources" || $0 == "Tests" }), root + 2 < parts.count
         else { return nil }
@@ -485,6 +529,7 @@ package struct MemberIndex: Sendable {
 
     private static func declare(
         _ entities: [SourceEntity],
+        side: Side,
         into declared: inout Declarations,
         typeNames: inout MemberTypeNames
     ) {
@@ -503,10 +548,10 @@ package struct MemberIndex: Sendable {
                     typeNames.insertGoEmbeddings(of: entity)
                 }
             }
+            if language == .go, entity.kind == .function {
+                typeNames.insertGoResults(of: entity, isTest: isTest)
+            }
             if let result = MemberDeclarations.resultType(of: entity, language: language) {
-                if language == .go {
-                    typeNames.insertGoResult(result, of: entity, isTest: isTest)
-                }
                 typeNames.insert(result: result, of: entity.name, family: family)
             }
             let typePath = Self.typePath(of: entity)
@@ -514,21 +559,45 @@ package struct MemberIndex: Sendable {
             // Only a type's declaration, not an extension or a member, says which unit declares it.
             let unit = entity.kind == .type ? Self.unit(of: entity.path, family: family) : nil
             declared.insert(type: typePath, unit: unit, family: family, isTest: isTest)
+            let scope = MemberScope(of: entity, family: family, side: side)
+            if entity.kind == .type {
+                declared.insert(definition: scope)
+            }
             guard !MemberDeclarations.isLocal(entity, in: entities) else { continue }
-            var names = Set(MemberDeclarations.declarations(in: entity, language: language, entities: entities).keys)
-            if let method = MemberDeclarations.methodName(of: entity) {
-                names.insert(method)
-            }
-            let goPackage = language == .go ? typeNames.goPackage(of: entity.path) : nil
-            for name in names {
-                declared.insert(member: name, of: typePath, family: family, goPackage: goPackage, isTest: isTest)
-            }
+            let members = MemberDeclarations.declarations(in: entity, language: language, entities: entities)
+            Self.recordMembers(members, of: entity, scope: scope, typeNames: typeNames, into: &declared)
+        }
+    }
+
+    private static func recordMembers(
+        _ members: [String: MemberDeclaration],
+        of entity: SourceEntity,
+        scope: MemberScope,
+        typeNames: MemberTypeNames,
+        into declared: inout Declarations
+    ) {
+        var names = Set(members.keys)
+        for (name, declaration) in members {
+            declared.insert(property: name, types: declaration.receiverTypes, scope: scope)
+        }
+        if let method = MemberDeclarations.methodName(of: entity) {
+            names.insert(method)
+        }
+        let goPackage = scope.family == .go ? typeNames.goPackage(of: entity.path) : nil
+        for name in names {
+            declared.insert(
+                member: name,
+                of: scope.typePath,
+                family: scope.family,
+                goPackage: goPackage,
+                isTest: scope.isTest
+            )
         }
     }
 }
 
 /// What some of one side's files declare, by family.
-private struct MemberDeclarationTables {
+struct MemberDeclarationTables {
     /// The full paths of the types that declare each member, by member name.
     var members: [MemberFamily: [String: Set<[String]>]] = [:]
     var goMembers: [GoPackage: [String: Set<[String]>]] = [:]
@@ -536,6 +605,8 @@ private struct MemberDeclarationTables {
     var types: [MemberFamily: [String: Set<[String]>]] = [:]
     /// The units that declare each type, by full path: Swift modules' directories, files, and Go package directories.
     var units: [MemberFamily: [[String]: Set<String>]] = [:]
+    var definitionScopes: [MemberFamily: [[String]: Set<MemberScope>]] = [:]
+    var properties: [MemberFamily: [[String]: [String: Set<MemberIndex.LocatedProperty>]]] = [:]
 }
 
 /// Where a reader is, which decides what a type name in it can mean (`MemberIndex.resolve(type:in:)`) and which

@@ -32,8 +32,8 @@ package struct MemberReader: Sendable {
     /// `Util.Props`.
     let qualifiedNames: [String: Set<String>]
     let scriptReexports: [MemberModuleImport]
-    let scriptDefault: String?
-    package let scriptCommonJSExport: String?
+    let scriptLocalExports: [String: String]
+    package let scriptFacts: ScriptModuleFacts?
     let isAmbientScript: Bool
     let scriptGlobalTypes: Set<[String]>
 
@@ -46,30 +46,33 @@ package struct MemberReader: Sendable {
     ) {
         self.entities = entities
         self.typeNames = typeNames
-        imports = snapshot.map { MemberImports.names(in: $0.text, language: $0.language) } ?? []
-        let statements = snapshot.map { MemberImports.moduleImports(in: $0.text, language: $0.language) } ?? []
+        let facts = snapshot?.scriptFacts
+        scriptFacts = facts
+        let statements = facts?.imports.map(\.0) ?? snapshot.map {
+            MemberImports.moduleImports(in: $0.text, language: $0.language)
+        } ?? []
+        imports = if facts != nil {
+            Set(statements.flatMap { Array($0.names.keys) + Array($0.namespaces) })
+        } else {
+            snapshot.map { MemberImports.names(in: $0.text, language: $0.language) } ?? []
+        }
         let namespaces = Set(statements.flatMap(\.namespaces))
         importNamespaces = namespaces
         moduleImports = statements
         qualifiedNames = namespaces.isEmpty
             ? [:]
             : snapshot.map { MemberImports.qualifiedNames(in: $0.text, by: namespaces) } ?? [:]
-        if let snapshot, MemberFamily(snapshot.language) == .script {
-            let facts = MemberImports.scriptModuleFacts(
-                in: snapshot.text, language: snapshot.language, path: snapshot.path
-            )
-            scriptReexports = facts?.reexports ?? []
-            scriptDefault = MemberImports.scriptDefaultExport(in: snapshot.text)
-            scriptCommonJSExport = facts?.commonJSExport
-            isAmbientScript = snapshot.path.hasSuffix(".d.ts") && facts?.isModule == false
-            let ranges = MemberImports.scriptGlobalRanges(in: snapshot.text)
+        if let snapshot, let facts {
+            scriptReexports = facts.reexports
+            scriptLocalExports = facts.localExports
+            isAmbientScript = [".d.ts", ".d.mts", ".d.cts"].contains(where: snapshot.path.lowercased().hasSuffix)
+                && facts.scope == .ambient
             scriptGlobalTypes = Set(entities.filter { entity in
-                entity.kind == .type && ranges.contains { $0.contains(entity.range.start.utf16Offset) }
+                entity.kind == .type && facts.globalRanges.contains { $0.contains(entity.range.start.utf16Offset) }
             }.map(MemberIndex.typePath))
         } else {
             scriptReexports = supplementalReexports
-            scriptDefault = nil
-            scriptCommonJSExport = nil
+            scriptLocalExports = [:]
             isAmbientScript = false
             scriptGlobalTypes = []
         }
@@ -85,7 +88,11 @@ package struct MemberReader: Sendable {
         MemberDeclarations.resultType(of: entity, language: language)
     }
 
-    package func reads(of entity: SourceEntity, language: SourceLanguage) -> MemberReads {
+    func reads(
+        of entity: SourceEntity,
+        language: SourceLanguage,
+        resolveProperty: (MemberReceiver, String, Bool) -> MemberReceiver? = { _, _, _ in nil }
+    ) -> MemberReads {
         let nested = nestedRanges(of: entity)
         let tokens = MemberDeclarations.leaves(of: entity.body, outside: nested)
         // A Python or script assignment such as `self.x = 1` can declare its member; a Swift or Go one needs the
@@ -104,7 +111,9 @@ package struct MemberReader: Sendable {
             let member = MemberReferences.identifier(token.text)
             guard token.isNamed, dot.text == "." || dot.text == "?.", MemberReferences.isIdentifier(member)
             else { continue }
-            let classified = receiver(ofDotAt: index - 1, in: tokens, context: context)
+            let classified = readReceiver(
+                ofDotAt: index - 1, in: tokens, context: context, earlier: receiverAt, resolveProperty: resolveProperty
+            )
             receiverAt[token.range.start.utf16Offset] = classified
             if classified == .implicit, index >= 2, tokens[index - 2].text == "\\" {
                 keyPathMembers.insert(member)
@@ -143,6 +152,32 @@ package struct MemberReader: Sendable {
         )
     }
 
+    private func readReceiver(
+        ofDotAt dot: Int,
+        in tokens: [SyntaxNode],
+        context: Context,
+        earlier: [Int: MemberReceiver],
+        resolveProperty: (MemberReceiver, String, Bool) -> MemberReceiver?
+    ) -> MemberReceiver {
+        let direct = receiver(ofDotAt: dot, in: tokens, context: context)
+        guard direct == .opaque, dot >= 3 else { return direct }
+        let fieldIndex = ["?", "!"].contains(tokens[dot - 1].text) ? dot - 2 : dot - 1
+        guard fieldIndex >= 2, [".", "?."].contains(tokens[fieldIndex - 1].text),
+              let owner = earlier[tokens[fieldIndex].range.start.utf16Offset]
+        else { return direct }
+        let expression = fieldIndex - 2
+        let spelling = MemberReferences.identifier(tokens[expression].text)
+        let staticAccess = if context.selfNames.contains(spelling) {
+            spelling == "Self" || spelling == "cls" || context.isStatic
+        } else if case .type = owner {
+            spelling.first?.isUppercase == true
+                && !context.bindings.contains(spelling, at: tokens[expression].range.start.utf16Offset)
+        } else {
+            false
+        }
+        return resolveProperty(owner, MemberReferences.identifier(tokens[fieldIndex].text), staticAccess) ?? direct
+    }
+
     /// The tokens that an entity's reads come from: its body's leaves in source order, without comments and, for a
     /// type, without the entities declared inside it.
     package func tokens(of entity: SourceEntity) -> [SyntaxNode] {
@@ -160,6 +195,7 @@ package struct MemberReader: Sendable {
         let ownerPath: [String]
         let bindings: MemberReceiverBindings
         let path: String
+        let isStatic: Bool
 
         var selfReceiver: MemberReceiver? {
             guard let selfType else { return nil }
@@ -175,7 +211,10 @@ package struct MemberReader: Sendable {
             selfNames: selfNames(of: entity, language: language),
             ownerPath: MemberIndex.typePath(of: entity),
             bindings: MemberReceiverBindings(entity: entity, language: language, typeNames: typeNames),
-            path: entity.path
+            path: entity.path,
+            isStatic: entity.declarationHeader?.prefix { $0 != "(" }.contains {
+                $0 == "static" || $0 == "class" || $0 == "classmethod"
+            } == true
         )
     }
 
@@ -279,7 +318,7 @@ package struct MemberReader: Sendable {
             return qualifiedType(endingAt: tokenIndex, in: tokens, context: context).map(MemberReceiver.type) ?? .opaque
         }
         if let binding = context.bindings.binding(named: text, at: token.range.start.utf16Offset) {
-            return binding.type.map(MemberReceiver.type) ?? (binding.annotated ? .opaque : .variable(text))
+            return binding.receiver(named: text)
         }
         if context.selfNames.contains(text) {
             return context.selfReceiver ?? .opaque

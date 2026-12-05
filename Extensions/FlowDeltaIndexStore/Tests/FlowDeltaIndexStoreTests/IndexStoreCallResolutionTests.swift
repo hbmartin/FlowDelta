@@ -303,6 +303,40 @@ final class IndexStoreCallResolutionTests: XCTestCase {
         XCTAssertEqual(try enricher.enrich(graph, sourceFiles: [localCaller, localHelper]), graph)
     }
 
+    func testSubdirectoryRootsMatchRepositoryRelativePathsAndPreserveAmbiguousEdges() throws {
+        let source = "/* 🧪 */ func helper() {}\nfunc caller() { helper() }"
+        let fixture = try Fixture(files: ["ios/Lib.swift": source], checkout: "indexed")
+        addTeardownBlock { fixture.remove() }
+        let indexed = fixture.root.appendingPathComponent("indexed")
+        let local = fixture.root.appendingPathComponent("local")
+        try FileManager.default.moveItem(at: indexed, to: local)
+        let mapping = try XCTUnwrap(IndexStoreSourcePathMapping(
+            indexedRoot: indexed.appendingPathComponent("ios").path,
+            localRoot: local.appendingPathComponent("ios").path
+        ))
+        let enricher = try IndexStoreCallGraphEnricher(configuration: IndexStoreConfiguration(
+            storePath: fixture.configuration.storePath,
+            databasePath: fixture.root.appendingPathComponent("subdirectory-database").path,
+            libraryPath: fixture.configuration.libraryPath,
+            sourcePathMapping: mapping
+        ))
+        let nodes = [
+            Fixture.node(id("helper"), "helper()", path: "ios/Lib.swift", lines: 0 ... 0),
+            Fixture.node(id("caller"), "caller()", path: "ios/Lib.swift", lines: 1 ... 1)
+        ]
+        let direct = CallGraphEdge(caller: id("caller"), callee: id("helper"), state: .added, resolution: .direct)
+        let indexedEdge = CallGraphEdge(caller: id("caller"), callee: id("helper"), state: .added, resolution: .index)
+        let sourceFiles = [local.appendingPathComponent("ios/Lib.swift").path]
+        let graph = CallGraph(nodes: nodes, edges: [direct])
+        XCTAssertEqual(try enricher.enrich(graph, sourceFiles: sourceFiles).edges, [indexedEdge])
+
+        let competing = CallGraph(
+            nodes: nodes + [Fixture.node(id("decoy"), "helper()", path: "Lib.swift", lines: 0 ... 0)],
+            edges: [direct]
+        )
+        XCTAssertEqual(try enricher.enrich(competing, sourceFiles: sourceFiles), competing)
+    }
+
     func testIndexedPathsAlreadyUnderTheNestedLocalRootAreReadAsIs() throws {
         let source = "/* 🧪 */ func helper() {}\nfunc caller() { helper() }"
         let fixture = try Fixture(files: ["Lib.swift": source], checkout: "indexed")

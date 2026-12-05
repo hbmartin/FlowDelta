@@ -8,6 +8,13 @@ struct MemberDeclaration: Equatable {
     /// Whether a declaration is a Swift enum case or `static` or `class` property, which an implicit member
     /// expression such as `.empty` can name (`MemberSyntax.declaresTypeMembers(_:language:)`).
     var isTypeLevel = false
+    var receiverTypes: Set<MemberPropertyType> = []
+}
+
+struct MemberPropertyType: Hashable, Sendable {
+    let name: String?
+    let isStatic: Bool
+    let isExplicit: Bool
 }
 
 /// The members an entity declares, and how a change to it changes them, for `MemberReferences`.
@@ -54,7 +61,7 @@ enum MemberDeclarations {
         guard isType || entity.kind == .method && MemberSyntax.declaresAssignedMembers(language) else { return [:] }
         let nested = isType ? nestedRanges(in: entity, entities: entities) : []
         var result: [String: MemberDeclaration] = [:]
-        func visit(_ node: SyntaxNode) {
+        func visit(_ node: SyntaxNode, infer: Bool) {
             if isInside(node, nested) {
                 return
             }
@@ -64,6 +71,7 @@ enum MemberDeclarations {
             guard names.isEmpty else {
                 let tokens = leaves(of: node).map(\.text)
                 let isTypeLevel = isType && MemberSyntax.declaresTypeMembers(node, language: language)
+                let property = MemberSyntax.propertyType(declaredBy: node, language: language, infer: infer)
                 for spelledName in names {
                     let name = MemberReferences.identifier(spelledName)
                     guard MemberReferences.isIdentifier(name) else { continue }
@@ -73,12 +81,20 @@ enum MemberDeclarations {
                     if isTypeLevel {
                         result[name, default: MemberDeclaration()].isTypeLevel = true
                     }
+                    if let property {
+                        result[name, default: MemberDeclaration()].receiverTypes.insert(property)
+                    }
                 }
                 return
             }
-            node.children.forEach(visit)
+            let unconditional = infer && !node.kind.hasPrefix("if_") && !node.kind.hasPrefix("for_")
+                && !node.kind.hasPrefix("while_") && !node.kind.hasPrefix("function_")
+                && !node.kind.contains("lambda") && node.kind != "arrow_function"
+            for child in node.children {
+                visit(child, infer: unconditional)
+            }
         }
-        visit(entity.body)
+        visit(entity.body, infer: true)
         return result
     }
 

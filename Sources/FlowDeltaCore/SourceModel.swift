@@ -97,6 +97,13 @@ public struct SourceSnapshot: Codable, Hashable, Sendable {
     public let goPackageImportPath: String?
     /// Re-export statements from unchanged local modules reachable from this file's imports.
     package let scriptModuleReexports: [String: [MemberModuleImport]]?
+    let scriptFactsCache: ScriptFactsCache?
+
+    var scriptFacts: ScriptModuleFacts? {
+        scriptFactsCache?.facts {
+            MemberImports.scriptModuleFacts(in: text, language: language, path: path)
+        }
+    }
 
     public init(path: String, revision: RevisionIdentity, language: SourceLanguage, text: String) {
         self.init(path: path, revision: revision, language: language, text: text, goPackageImportPath: nil)
@@ -123,12 +130,84 @@ public struct SourceSnapshot: Codable, Hashable, Sendable {
         goPackageImportPath: String?,
         scriptModuleReexports: [String: [MemberModuleImport]]?
     ) {
+        self.init(
+            path: path,
+            revision: revision,
+            language: language,
+            text: text,
+            goPackageImportPath: goPackageImportPath,
+            scriptModuleReexports: scriptModuleReexports,
+            scriptFactsCache: MemberFamily(language) == .script ? ScriptFactsCache() : nil
+        )
+    }
+
+    private init(
+        path: String,
+        revision: RevisionIdentity,
+        language: SourceLanguage,
+        text: String,
+        goPackageImportPath: String?,
+        scriptModuleReexports: [String: [MemberModuleImport]]?,
+        scriptFactsCache: ScriptFactsCache?
+    ) {
         self.path = path
         self.revision = revision
         self.language = language
         self.text = text
         self.goPackageImportPath = goPackageImportPath
         self.scriptModuleReexports = scriptModuleReexports
+        self.scriptFactsCache = scriptFactsCache
+    }
+
+    package func with(scriptModuleReexports: [String: [MemberModuleImport]]) -> Self {
+        Self(
+            path: path,
+            revision: revision,
+            language: language,
+            text: text,
+            goPackageImportPath: goPackageImportPath,
+            scriptModuleReexports: scriptModuleReexports,
+            scriptFactsCache: scriptFactsCache
+        )
+    }
+
+    package var scriptDependencies: [MemberModuleImport] {
+        guard let scriptFacts else { return [] }
+        return scriptFacts.imports.map(\.0) + scriptFacts.reexports
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case path, revision, language, text, goPackageImportPath, scriptModuleReexports
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(
+            path: values.decode(String.self, forKey: .path),
+            revision: values.decode(RevisionIdentity.self, forKey: .revision),
+            language: values.decode(SourceLanguage.self, forKey: .language),
+            text: values.decode(String.self, forKey: .text),
+            goPackageImportPath: values.decodeIfPresent(String.self, forKey: .goPackageImportPath),
+            scriptModuleReexports: values.decodeIfPresent(
+                [String: [MemberModuleImport]].self,
+                forKey: .scriptModuleReexports
+            )
+        )
+    }
+
+    public static func == (lhs: SourceSnapshot, rhs: SourceSnapshot) -> Bool {
+        lhs.path == rhs.path && lhs.revision == rhs.revision && lhs.language == rhs.language && lhs.text == rhs.text
+            && lhs.goPackageImportPath == rhs.goPackageImportPath && lhs.scriptModuleReexports == rhs
+            .scriptModuleReexports
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(path)
+        hasher.combine(revision)
+        hasher.combine(language)
+        hasher.combine(text)
+        hasher.combine(goPackageImportPath)
+        hasher.combine(scriptModuleReexports)
     }
 }
 

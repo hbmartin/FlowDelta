@@ -1,15 +1,14 @@
 import Foundation
 
-/// The module and package names a file imports, read from its text, and each language's well-known globals.
+/// The module and package names a file imports, and each language's well-known globals.
 ///
-/// Swift and script imports and Swift type aliases are read only from the lines that name their keyword, which a
-/// text search finds, since most of a file's lines import nothing.
+/// Swift imports and type aliases are read from the lines that name their keyword.
 package enum MemberImports {
     static func names(in text: String, language: SourceLanguage) -> Set<String> {
         let family = MemberFamily(language)
         let lines: [Substring] = switch family {
         case .swift: lines(of: text, containingAnyOf: ["import"])
-        case .script: lines(of: text, containingAnyOf: ["import", "require"])
+        case .script: []
         // An import list continues on lines without the keyword.
         case .go, .python: text.range(of: "import", options: .literal) == nil
             ? []
@@ -25,7 +24,7 @@ package enum MemberImports {
             case .python:
                 names.formUnion(pythonImports(trimmed, inBlock: &inBlock))
             case .script:
-                names.formUnion(scriptImports(trimmed))
+                break
             case .swift:
                 let source = trimmed[..<(trimmed.range(of: "//")?.lowerBound ?? trimmed.endIndex)]
                 let words = source.split(whereSeparator: \.isWhitespace)
@@ -69,7 +68,8 @@ package enum MemberImports {
     /// `from m import a` also imports the submodule `m.a`, if there is one, as the namespace `a`.
     package static func moduleImports(in text: String, language: SourceLanguage) -> [MemberModuleImport] {
         switch MemberFamily(language) {
-        case .script: scriptModuleImports(in: text)
+        case .script:
+            scriptModuleFacts(in: text, language: language, path: "")?.imports.map(\.0) ?? []
         case .python: pythonModuleImports(in: text)
         case .swift, .go: []
         }
@@ -331,22 +331,6 @@ package enum MemberImports {
             inBlock = false
         }
         return list.split(separator: ",").compactMap { importedName($0, dotted: false) }
-    }
-
-    /// `import * as Y`, `import X, { a, b as c }`, and `const X = require(…)`.
-    private static func scriptImports(_ line: String) -> [String] {
-        let isImport = line.hasPrefix("import ") && line.contains(" from ")
-        let isRequire = (line.hasPrefix("const ") || line.hasPrefix("let ") || line.hasPrefix("var "))
-            && line.contains("require(")
-        guard isImport || isRequire else { return [] }
-        let head = line.split(separator: isImport ? " from " : "=", maxSplits: 1).first ?? ""
-        let words = head.dropFirst(isImport ? "import ".count : 0)
-            .split(whereSeparator: { $0 == "," || $0 == "{" || $0 == "}" })
-        return words.compactMap { word in
-            let parts = word.split(separator: " ")
-            guard let last = parts.last, !["const", "let", "var", "type"].contains(String(last)) else { return nil }
-            return MemberReferences.isIdentifier(String(last)) ? String(last) : nil
-        }
     }
 
     /// The name an import clause binds: its alias, or its first (or only) dotted component.

@@ -14,6 +14,8 @@ final class IndexStoreConfigurationTests: XCTestCase {
         XCTAssertNil(IndexStoreConfiguration(environment: environment)?.sourcePathMapping)
         environment[IndexStoreConfiguration.indexedSourceRootEnvironmentKey] = "/ci/checkout/"
         XCTAssertNil(IndexStoreConfiguration(environment: environment))
+        environment[IndexStoreConfiguration.localSourceRootEnvironmentKey] = ""
+        XCTAssertNil(IndexStoreConfiguration(environment: environment))
         environment[IndexStoreConfiguration.localSourceRootEnvironmentKey] = "relative"
         XCTAssertNil(IndexStoreConfiguration(environment: environment))
         environment[IndexStoreConfiguration.localSourceRootEnvironmentKey] = "/local/checkout"

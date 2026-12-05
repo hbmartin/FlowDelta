@@ -104,6 +104,51 @@ enum MemberSyntax {
         return tokens
     }
 
+    static func propertyType(
+        declaredBy node: SyntaxNode, language: SourceLanguage, infer: Bool
+    ) -> MemberPropertyType? {
+        guard propertyKinds.contains(node.kind) else { return nil }
+        if language == .swift, node.children.filter({ $0.fieldName == "name" }).count != 1 {
+            return nil
+        }
+        let annotation = node.firstChild(fieldName: "type") ?? node.children.first { $0.kind == "type_annotation" }
+        let value = node.firstChild(fieldName: "value") ?? node.firstChild(fieldName: "right")
+        let isStatic = declaresTypeMembers(node, language: language)
+            || node.children.contains { $0.text == "static" && !$0.isNamed }
+        let name = if let annotation {
+            ReceiverTypeHint.read(MemberDeclarations.leaves(of: annotation).map(\.text), language: language).type
+        } else if let value, infer {
+            constructorType(of: value, language: language)
+        } else {
+            nil as String?
+        }
+        return MemberPropertyType(name: name, isStatic: isStatic, isExplicit: annotation != nil)
+    }
+
+    private static let propertyKinds: Set<String> = [
+        "assignment", "assignment_expression", "field_declaration", "field_definition", "property_declaration",
+        "property_signature", "protocol_property_declaration", "public_field_definition"
+    ]
+
+    private static func constructorType(of value: SyntaxNode, language: SourceLanguage) -> String? {
+        let constructor: SyntaxNode? = switch (language, value.kind) {
+        case (.go, "composite_literal"): value.firstChild(fieldName: "type")
+        case (.swift, "call_expression"): value.children.first
+        case (.typescript, "new_expression"),
+             (.javascript, "new_expression"): value.firstChild(fieldName: "constructor")
+        case (.python, "call"): value.firstChild(fieldName: "function")
+        default: nil
+        }
+        guard let constructor,
+              let type = ReceiverTypeHint.read(
+                  MemberDeclarations.leaves(of: constructor).map(\.text),
+                  language: language
+              ).type,
+              type.split(separator: ".").last?.first?.isUppercase == true
+        else { return nil }
+        return type
+    }
+
     private static func inferredType(of value: SyntaxNode, language: SourceLanguage) -> String? {
         switch value.kind {
         case "integer_literal", "real_literal", "boolean_literal", "nil", "number", "string", "true", "false":

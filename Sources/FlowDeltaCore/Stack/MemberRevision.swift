@@ -19,8 +19,12 @@ package enum MemberReceiver: Hashable, Sendable {
     case type(String)
     /// The lexical owner of Swift's `self` and `Self`, already resolved to a declaration path.
     case owner([String])
+    /// A field's value type, including the declaration's unit even when the caller cannot name that type directly.
+    case propertyType(MemberScope)
     /// A variable, which names no type unless it is a type's name with a lowercase first letter.
     case variable(String)
+    /// A fresh untyped binding that can supply only a unique member-name hint.
+    case weakLocal
     /// A Swift implicit member or key path such as `.python` or `\.depth`, whose type the context gives.
     case implicit
     /// A subscript result or a call whose type is unknown, an imported module or package, `super`, or a well-known
@@ -46,8 +50,8 @@ package struct MemberTypeNames: Equatable, Sendable {
     private var results: [MemberFamily: [String: Set<String>]] = [:]
     private var goNamesByPath: [String: String] = [:]
     private var goNamesByDirectory: [String: Set<String>] = [:]
-    private var goResults: [GoPackage: [String: Set<String>]] = [:]
-    private var goTestResults: [GoPackage: [String: Set<String>]] = [:]
+    private var goResults: [GoPackage: [String: Set<[ReceiverTypeHint]>]] = [:]
+    private var goTestResults: [GoPackage: [String: Set<[ReceiverTypeHint]>]] = [:]
     private var goEmbeddings: [GoPackage: [String: Set<String>]] = [:]
     private var goBindings: [GoPackage: [String: Set<String>]] = [:]
 
@@ -94,20 +98,26 @@ package struct MemberTypeNames: Equatable, Sendable {
         return GoPackage(directory: directory, name: names.first)
     }
 
-    mutating func insertGoResult(_ type: String, of entity: SourceEntity, isTest: Bool) {
-        guard entity.kind == .function, let unit = goPackage(of: entity.path) else { return }
+    mutating func insertGoResults(of entity: SourceEntity, isTest: Bool) {
+        let types = ReceiverTypeHint.goResults(of: entity)
+        guard !types.isEmpty, let unit = goPackage(of: entity.path) else { return }
         if isTest {
-            goTestResults[unit, default: [:]][entity.name, default: []].insert(type)
+            goTestResults[unit, default: [:]][entity.name, default: []].insert(types)
         } else {
-            goResults[unit, default: [:]][entity.name, default: []].insert(type)
+            goResults[unit, default: [:]][entity.name, default: []].insert(types)
         }
     }
 
     func goResult(of name: String, in path: String) -> String? {
-        guard let unit = goPackage(of: path) else { return nil }
+        let types = goResults(of: name, in: path)
+        return types.count == 1 ? types.first?.type : nil
+    }
+
+    func goResults(of name: String, in path: String) -> [ReceiverTypeHint] {
+        guard let unit = goPackage(of: path) else { return [] }
         let production = goResults[unit]?[name] ?? []
         let visible = SourcePathRole.isTest(path) ? production.union(goTestResults[unit]?[name] ?? []) : production
-        return visible.count == 1 ? visible.first : nil
+        return visible.count == 1 ? visible.first ?? [] : []
     }
 
     mutating func insertGoEmbeddings(of entity: SourceEntity) {
@@ -298,7 +308,7 @@ struct MemberRevision {
         }
         let family = MemberFamily(language)
         func sideReads(of sideEntity: SourceEntity?, on side: MemberIndex.Side) -> MemberReads? {
-            sideEntity.flatMap { index.reader(forPath: $0.path, side: side)?.reads(of: $0, language: language) }
+            sideEntity.flatMap { index.reads(of: $0, side: side) }
         }
         let before = sideReads(of: change.old, on: .base)
         let after = sideReads(of: change.new, on: .target)
