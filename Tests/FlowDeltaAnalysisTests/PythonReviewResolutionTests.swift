@@ -134,6 +134,33 @@ final class PythonReviewResolutionTests: XCTestCase {
         ])
     }
 
+    func testLambdaDefaultAssignmentsShadowImportedFunctionsInTheEnclosingFunction() throws {
+        let report = try analyzeMembers([
+            ("one.py", .python, "", "def check(): pass"),
+            ("run.py", .python, "", """
+            from one import check
+            def replacement(): pass
+            def comprehension_default():
+                values = [lambda arg=(check := replacement): arg for item in (0,)]
+                return check()
+            def plain_default():
+                factory = lambda arg=(check := replacement): arg
+                return check()
+            def iteration_only():
+                values = [check for check in (0,)]
+                return check()
+            def lambda_body():
+                values = [lambda: (check := replacement) for item in (0,)]
+                return check()
+            """)
+        ])
+
+        try assertCheckEdges(in: report, are: [
+            "comprehension_default()": ["external"], "plain_default()": ["external"],
+            "iteration_only()": ["one.py"], "lambda_body()": ["one.py"]
+        ])
+    }
+
     func testModuleDefinitionsAndImportsReplaceEarlierBindingsInSourceOrder() throws {
         let report = try analyzeMembers([
             ("one.py", .python, "", "def check(): pass\ndef verify(): pass"),

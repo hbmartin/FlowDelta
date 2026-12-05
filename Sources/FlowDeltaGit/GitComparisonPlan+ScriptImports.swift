@@ -20,7 +20,8 @@ extension GitComparisonPlan {
             let texts = try await scriptImportTexts(paths, source: source, runner: runner, limit: min(limit, 16384))
             pending = []
             for (path, text) in texts {
-                let exports = MemberImports.scriptReexports(in: text)
+                guard let language = SourceLanguage(path: path) else { continue }
+                let exports = MemberImports.scriptReexports(in: text, language: language, path: path)
                 guard !exports.isEmpty else { continue }
                 reexports[path] = exports
                 pending += exports.flatMap { MemberImports.scriptCandidatePaths(for: $0.module, importedBy: path) }
@@ -55,7 +56,7 @@ extension GitComparisonPlan {
 
     private static func scriptImportCandidates(_ snapshot: SourceSnapshot) -> [String] {
         let statements = MemberImports.moduleImports(in: snapshot.text, language: snapshot.language)
-            + MemberImports.scriptReexports(in: snapshot.text)
+            + MemberImports.scriptReexports(in: snapshot.text, language: snapshot.language, path: snapshot.path)
         return statements.flatMap { MemberImports.scriptCandidatePaths(for: $0.module, importedBy: snapshot.path) }
     }
 

@@ -268,12 +268,14 @@ final class ReviewResolutionTests: XCTestCase {
             "export { a, b }\nexport * from './z'",
             "export { a, b };\nexport * from './z'"
         ] {
-            let reexports = MemberImports.scriptReexports(in: text)
+            let reexports = MemberImports.scriptReexports(in: text, language: .typescript, path: "barrel.ts")
             XCTAssertEqual(reexports.map(\.module), ["./z"], text)
             XCTAssertEqual(reexports.first?.names, [:], text)
             XCTAssertEqual(reexports.first?.importsAll, true, text)
         }
-        let named = MemberImports.scriptReexports(in: "export {\n a as b /* comment */\n} from './z';")
+        let named = MemberImports.scriptReexports(
+            in: "export {\n a as b /* comment */\n} from './z';", language: .typescript, path: "barrel.ts"
+        )
         XCTAssertEqual(named.first?.names, ["b": "a"])
     }
 

@@ -61,10 +61,10 @@ final class ScriptAndSwiftReviewResolutionTests: XCTestCase {
             "make\n+ another;",
             "make /* factory */ `tagged`;"
         ] {
-            XCTAssertNil(MemberImports.scriptCommonJSExport(in: "module.exports = " + expression), expression)
+            XCTAssertNil(scriptFacts("module.exports = " + expression)?.commonJSExport, expression)
         }
         for expression in ["make;", "make /* trailing */ ;", "make // trailing\nconst next = 1", "make\n"] {
-            XCTAssertEqual(MemberImports.scriptCommonJSExport(in: "module.exports = " + expression), "make")
+            XCTAssertEqual(scriptFacts("module.exports = " + expression)?.commonJSExport, "make")
         }
         let report = try analyzeMembers([
             ("factory.js", .javascript, "", """
@@ -86,7 +86,7 @@ final class ScriptAndSwiftReviewResolutionTests: XCTestCase {
         `;
         const regex = /[/*]/; export { Widget } from './right';
         """
-        XCTAssertEqual(MemberImports.scriptReexports(in: barrel).map(\.module), ["./right"])
+        XCTAssertEqual(scriptFacts(barrel)?.reexports.map(\.module), ["./right"])
         let report = try analyzeMembers([
             ("barrel.ts", .typescript, "", barrel),
             ("right.ts", .typescript, "export class Widget {}", "export class Widget { Render() {} }"),
@@ -118,9 +118,45 @@ final class ScriptAndSwiftReviewResolutionTests: XCTestCase {
             "const element = <div></div>; /*\n; export * from './wrong';\n*/"
         ]
         for fragment in fragments {
-            XCTAssertEqual(MemberImports.scriptCommonJSExport(in: fragment + "\nmodule.exports = make;"), "make")
-            let reexports = MemberImports.scriptReexports(in: fragment + "\nexport { Widget } from './right';")
-            XCTAssertEqual(reexports.map(\.module), ["./right"], fragment)
+            let facts = scriptFacts(
+                fragment + "\nmodule.exports = make;\nexport { Widget } from './right';", path: "barrel.tsx"
+            )
+            XCTAssertEqual(facts?.commonJSExport, "make", fragment)
+            XCTAssertEqual(facts?.reexports.map(\.module), ["./right"], fragment)
+        }
+    }
+
+    func testRegexAfterAClassDeclarationOrDebuggerKeepsLaterExportsVisible() {
+        for path in ["barrel.js", "barrel.ts"] {
+            for preceding in ["class Marker {}", "export class Marker {}", "debugger"] {
+                let text = """
+                \(preceding)
+                /[/*]/.test(input);
+                module.exports = make;
+                export*from './right';
+                """
+                let facts = scriptFacts(text, path: path)
+                XCTAssertEqual(facts?.commonJSExport, "make", preceding)
+                XCTAssertEqual(facts?.reexports.map(\.module), ["./right"], preceding)
+            }
+        }
+    }
+
+    func testJSXTextDoesNotSupplyReexportsOrCommonJSAssignments() {
+        let text = """
+        const marker = "😀é";
+        const element = <div>
+        ; export*from './wrong';
+        ; export { Widget } from './another';
+        ; module.exports = wrong;
+        </div>;
+        module.exports = make;
+        export { Widget } from './right';
+        """
+        for path in ["barrel.tsx", "barrel.jsx"] {
+            let facts = scriptFacts(text, path: path)
+            XCTAssertEqual(facts?.reexports, [MemberModuleImport(module: "./right", names: ["Widget": "Widget"])], path)
+            XCTAssertEqual(facts?.commonJSExport, "make", path)
         }
     }
 
@@ -137,9 +173,9 @@ final class ScriptAndSwiftReviewResolutionTests: XCTestCase {
             """#
         ]
         for fragment in fragments {
-            XCTAssertEqual(MemberImports.scriptCommonJSExport(in: fragment + "\nmodule.exports = make;"), "make")
-            let reexports = MemberImports.scriptReexports(in: fragment + "\nexport * from './right';")
-            XCTAssertEqual(reexports.map(\.module), ["./right"], fragment)
+            let facts = scriptFacts(fragment + "\nmodule.exports = make;\nexport * from './right';")
+            XCTAssertEqual(facts?.commonJSExport, "make", fragment)
+            XCTAssertEqual(facts?.reexports.map(\.module), ["./right"], fragment)
         }
     }
 
@@ -152,6 +188,8 @@ final class ScriptAndSwiftReviewResolutionTests: XCTestCase {
         export type/* comment */*from './types';
         export// comment
         { Button } from './line';
+        export
+        { Panel as Overlay } from './split';
         exported = './wrong';
         export { Local }
         export*from './last';
@@ -163,9 +201,10 @@ final class ScriptAndSwiftReviewResolutionTests: XCTestCase {
             MemberModuleImport(module: "./spaced", namespaces: ["spaced"]),
             MemberModuleImport(module: "./types", importsAll: true),
             MemberModuleImport(module: "./line", names: ["Button": "Button"]),
+            MemberModuleImport(module: "./split", names: ["Overlay": "Panel"]),
             MemberModuleImport(module: "./last", importsAll: true)
         ]
-        XCTAssertEqual(MemberImports.scriptReexports(in: text), expected)
+        XCTAssertEqual(scriptFacts(text)?.reexports, expected)
     }
 
     func testACompactReexportMakesADeclarationFileAModule() throws {
@@ -175,6 +214,28 @@ final class ScriptAndSwiftReviewResolutionTests: XCTestCase {
         ])
 
         XCTAssertTrue(MemberReferences.references(in: report.files).isEmpty)
+    }
+
+    func testNestedReexportsKeepDeclarationFilesAmbient() throws {
+        let declarations = """
+        declare module "first-package" {
+            export*from 'other-package';
+        }
+        declare module "second-package" {
+            export * from 'other-package';
+        }
+        interface Hidden { width: number }
+        """
+        let facts = try XCTUnwrap(scriptFacts(declarations, path: "entry.d.ts"))
+        XCTAssertFalse(facts.isModule)
+        XCTAssertTrue(facts.reexports.isEmpty)
+        let report = try analyzeMembers([
+            ("entry.d.ts", .typescript, "", declarations),
+            ("use.ts", .typescript, "", "export function use(value: Hidden) { return value.width; }")
+        ])
+        let references = MemberReferences.references(in: report.files)
+        XCTAssertEqual(references.map(\.member), ["width"])
+        XCTAssertEqual(references.map(\.definer), try [changedEntityID("Hidden", in: report)])
     }
 
     func testScriptLoopAssignmentsKeepTheOuterReceiverType() throws {
@@ -205,5 +266,10 @@ final class ScriptAndSwiftReviewResolutionTests: XCTestCase {
         }
         """)])
         XCTAssertTrue(callEdges(in: script, from: ["read"]).contains("read -> Panel.Render receiver added"))
+    }
+
+    private func scriptFacts(_ text: String, path: String = "barrel.ts") -> ScriptModuleFacts? {
+        guard let language = SourceLanguage(path: path) else { return nil }
+        return MemberImports.scriptModuleFacts(in: text, language: language, path: path)
     }
 }
