@@ -39,24 +39,42 @@ public struct CallGraphBuilder: Sendable {
     /// When the task is cancelled, stops at the next change and returns an empty graph, so a caller that can be
     /// cancelled checks for cancellation before using it.
     public func build(files: [FileFlowDelta]) -> CallGraph {
+        build(files: files, limits: .default)
+    }
+
+    /// Builds from standalone snapshots using the caller's syntax limits for Python namespace facts.
+    public func build(files: [FileFlowDelta], limits: AnalysisLimits) -> CallGraph {
         var imported = RevisionPythonImports()
         let parser = SourceSyntaxParser()
         for file in files {
             if Task.isCancelled {
                 return CallGraph(nodes: [], edges: [])
             }
-            if let old = file.comparison.old, old.language == .python, old.text.contains("import"),
-               let tree = try? parser.parse(old)
-            {
-                imported.base[old.path] = PythonModuleImports(root: tree.root)
+            if let old = file.comparison.old, old.language == .python, imported.base[old.path] == nil {
+                imported.base[old.path] = Self.pythonImports(for: old, side: "base", parser: parser, limits: limits)
             }
-            if let new = file.comparison.new, new.language == .python, new.text.contains("import"),
-               let tree = try? parser.parse(new)
-            {
-                imported.target[new.path] = PythonModuleImports(root: tree.root)
+            if let new = file.comparison.new, new.language == .python, imported.target[new.path] == nil {
+                imported.target[new.path] = Self.pythonImports(for: new, side: "target", parser: parser, limits: limits)
             }
         }
         return build(files: files, pythonImports: imported)
+    }
+
+    private static func pythonImports(
+        for snapshot: SourceSnapshot, side: String, parser: SourceSyntaxParser, limits: AnalysisLimits
+    ) -> PythonModuleImports {
+        do {
+            return try PythonModuleImports(root: parser.parse(snapshot, limits: limits).root)
+        } catch {
+            if !(error is CancellationError) {
+                let detail = String(describing: error)
+                logger
+                    .warning(
+                        "Python namespace unavailable for \(side, privacy: .public) \(snapshot.path, privacy: .public): \(detail, privacy: .public)"
+                    )
+            }
+            return .unavailable
+        }
     }
 
     func build(files: [FileFlowDelta], pythonImports: RevisionPythonImports) -> CallGraph {

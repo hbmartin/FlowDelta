@@ -1,13 +1,12 @@
 import FlowDeltaCore
 
 extension CallResolver {
-    /// The names a Go, TypeScript, JavaScript or Python body binds anywhere inside it, the parameters of the
-    /// functions inside it included: Go `:=`, `var`, `const`, `range` and type-switch names; TypeScript and JavaScript
-    /// `const`, `let` and `var` names, destructured ones included, and `catch` and `for … of` names; and Python
+    /// The names a TypeScript, JavaScript or Python body binds. TypeScript and JavaScript contribute
+    /// `const`, `let` and `var` names, destructured ones included, and `catch` and `for … of` names. Python contributes
     /// assignment, `for`, `with … as`, `except … as` and `:=` targets. Comprehension loop targets are tracked at
     /// each call site instead. A bare call of one calls the bound value rather
     /// than a function of the same name. Scopes are not told apart, which can only leave a call unresolved. Swift
-    /// bindings are `MemberImplicitReads.boundNames`.
+    /// bindings are `MemberImplicitReads.boundNames`. Go uses scoped `MemberReceiverBindings`.
     ///
     /// The walks keep their own stacks, so that however deeply the body nests they never run out of the thread's.
     static func localBindings(in body: SyntaxNode, language: SourceLanguage) -> Set<String> {
@@ -15,9 +14,15 @@ extension CallResolver {
         var names: Set<String> = []
         var pending = [body]
         while let node = pending.popLast() {
-            if language == .python, node.kind == "function_definition" || node.kind == "class_definition" {
-                if let name = node.firstChild(fieldName: "name") {
+            if language == .python,
+               ["function_definition", "class_definition", "decorated_definition"].contains(node.kind)
+            {
+                let declaration = PythonEvaluatedExpressions.declaration(in: node)
+                if let name = declaration.firstChild(fieldName: "name") {
                     names.insert(name.text)
+                }
+                for expression in PythonEvaluatedExpressions.beforeBody(of: node) {
+                    names.formUnion(PythonComprehension.escapingAssignmentTargets(in: expression))
                 }
                 continue
             }

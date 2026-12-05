@@ -18,6 +18,7 @@ public struct IndexStoreSourcePathMapping: Equatable, Sendable {
 }
 
 public struct IndexStoreConfiguration: Equatable, Sendable {
+    private static let logger = Logger(subsystem: "com.hbmartin.FlowDelta", category: "IndexStore")
     public static let storePathEnvironmentKey = "FLOWDELTA_INDEXSTORE_PATH"
     public static let databasePathEnvironmentKey = "FLOWDELTA_INDEXDATABASE_PATH"
     public static let libraryPathEnvironmentKey = "FLOWDELTA_LIBINDEXSTORE_PATH"
@@ -50,16 +51,23 @@ public struct IndexStoreConfiguration: Equatable, Sendable {
               !databasePath.isEmpty,
               !libraryPath.isEmpty
         else { return nil }
-        let indexed = environment[Self.indexedSourceRootEnvironmentKey]
-        let local = environment[Self.localSourceRootEnvironmentKey]
+        let keys = [Self.indexedSourceRootEnvironmentKey, Self.localSourceRootEnvironmentKey]
         var mapping: IndexStoreSourcePathMapping?
-        if indexed != nil || local != nil {
-            guard let indexed, let local, let roots = IndexStoreSourcePathMapping(
-                indexedRoot: indexed,
-                localRoot: local
+        if keys.contains(where: { environment[$0] != nil }) {
+            let invalid = keys.filter { key in
+                guard let value = environment[key] else { return true }
+                return !value.hasPrefix("/") || value.contains("\0")
+            }
+            guard invalid.isEmpty else {
+                let variables = invalid.joined(separator: ", ")
+                Self.logger
+                    .warning("IndexStore source mapping requires absolute paths for \(variables, privacy: .public)")
+                return nil
+            }
+            mapping = IndexStoreSourcePathMapping(
+                indexedRoot: environment[Self.indexedSourceRootEnvironmentKey] ?? "",
+                localRoot: environment[Self.localSourceRootEnvironmentKey] ?? ""
             )
-            else { return nil }
-            mapping = roots
         }
         self.init(
             storePath: storePath, databasePath: databasePath, libraryPath: libraryPath, sourcePathMapping: mapping

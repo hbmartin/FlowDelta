@@ -158,9 +158,12 @@ final class ReviewResolutionTests: XCTestCase {
         ])
 
         XCTAssertEqual(callEdges(in: report, from: ["run"]), [
-            "run -> ?ship - added",
+            "run -> Actual.ship receiver added",
             "run -> Product.Box.build receiver added"
         ])
+        let ship = try changedEntityID("ship", in: "Actual", of: report)
+        let references = MemberReferences.references(in: report.files).filter { $0.member == "ship" }
+        XCTAssertEqual(references.map(\.definer), [ship])
     }
 
     func testSwiftNestedBindingsShadowTheOuterTypeOnlyInsideTheirScope() throws {

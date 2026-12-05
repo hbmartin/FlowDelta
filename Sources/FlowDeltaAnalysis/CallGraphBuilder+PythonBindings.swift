@@ -17,9 +17,11 @@ enum PythonNamespaceBinding: Hashable, Sendable {
 /// unconditional declaration replaces the previous binding.
 struct PythonModuleImports: Sendable {
     private let bindings: [String: PythonNamespaceBinding]
+    private let isAvailable: Bool
     private(set) var imports = CallImports()
 
     init(root: SyntaxNode) {
+        isAvailable = true
         let suite = PythonNamespaceEvent.inSuite(root, collectComprehensionBindings: true)
         bindings = suite.mapValues { events in
             PythonNamespaceEvent.binding(in: events) ?? .opaque
@@ -31,8 +33,30 @@ struct PythonModuleImports: Sendable {
         }
     }
 
+    private init() {
+        bindings = [:]
+        isAvailable = false
+    }
+
+    static let unavailable = Self()
+
     func binding(named name: String) -> PythonNamespaceBinding? {
-        bindings[name]
+        isAvailable ? bindings[name] : .opaque
+    }
+}
+
+enum PythonEvaluatedExpressions {
+    static func declaration(in node: SyntaxNode) -> SyntaxNode {
+        node.kind == "decorated_definition" ? node.firstChild(fieldName: "definition") ?? node : node
+    }
+
+    /// Expressions evaluated by the scope creating the callable, in source order.
+    static func beforeBody(of node: SyntaxNode) -> [SyntaxNode] {
+        let definition = declaration(in: node)
+        let decorators = node.kind == "decorated_definition" ? node.children.filter { $0.kind == "decorator" } : []
+        let defaults = definition.firstChild(fieldName: "parameters")?.children
+            .compactMap { $0.firstChild(fieldName: "value") } ?? []
+        return decorators + defaults
     }
 }
 
@@ -47,9 +71,7 @@ enum PythonComprehension {
         var pending = [node]
         while let current = pending.popLast() {
             if current.kind == "lambda" {
-                if let parameters = current.firstChild(fieldName: "parameters") {
-                    pending.append(contentsOf: parameters.children.compactMap { $0.firstChild(fieldName: "value") })
-                }
+                pending.append(contentsOf: PythonEvaluatedExpressions.beforeBody(of: current))
                 continue
             }
             if current.kind == "named_expression" {
@@ -106,8 +128,7 @@ private struct PythonNamespaceEvent {
         var events: [String: [Self]] = [:]
         var pending = root.children.reversed().map { ($0, false) }
         while let (node, conditional) = pending.popLast() {
-            let statement = node.kind == "decorated_definition" ? node
-                .firstChild(fieldName: "definition") ?? node : node
+            let statement = PythonEvaluatedExpressions.declaration(in: node)
             let offset = node.range.end.utf16Offset
             switch statement.kind {
             case "class_definition", "function_definition":
@@ -115,8 +136,13 @@ private struct PythonNamespaceEvent {
                 let value: PythonNamespaceBinding = statement.kind == "function_definition"
                     ? .function(at: statement.range.start.utf16Offset) : .opaque
                 events[name.text, default: []].append(Self(offset: offset, value: value, conditional: conditional))
+                pending.append(contentsOf: PythonEvaluatedExpressions.beforeBody(of: node).reversed().map {
+                    ($0, conditional)
+                })
             case "lambda":
-                continue
+                pending.append(contentsOf: PythonEvaluatedExpressions.beforeBody(of: node).reversed().map {
+                    ($0, conditional)
+                })
             case let kind where PythonComprehension.kinds.contains(kind):
                 guard collectComprehensionBindings else { continue }
                 // A comprehension may not iterate. A generator may not be consumed at all.

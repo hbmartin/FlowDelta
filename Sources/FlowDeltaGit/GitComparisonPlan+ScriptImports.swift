@@ -44,20 +44,14 @@ extension GitComparisonPlan {
             pending += exports.flatMap { MemberImports.scriptCandidatePaths(for: $0.module, importedBy: path) }
         }
         guard !relevant.isEmpty else { return snapshot }
-        return SourceSnapshot(
-            path: snapshot.path,
-            revision: snapshot.revision,
-            language: snapshot.language,
-            text: snapshot.text,
-            goPackageImportPath: snapshot.goPackageImportPath,
-            scriptModuleReexports: relevant
-        )
+        return snapshot.with(scriptModuleReexports: relevant)
     }
 
     private static func scriptImportCandidates(_ snapshot: SourceSnapshot) -> [String] {
-        let statements = MemberImports.moduleImports(in: snapshot.text, language: snapshot.language)
-            + MemberImports.scriptReexports(in: snapshot.text, language: snapshot.language, path: snapshot.path)
-        return statements.flatMap { MemberImports.scriptCandidatePaths(for: $0.module, importedBy: snapshot.path) }
+        snapshot.scriptDependencies.flatMap { MemberImports.scriptCandidatePaths(
+            for: $0.module,
+            importedBy: snapshot.path
+        ) }
     }
 
     private func scriptImportTexts(

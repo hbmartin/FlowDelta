@@ -238,7 +238,7 @@ final class ScriptAndSwiftReviewResolutionTests: XCTestCase {
         XCTAssertEqual(references.map(\.definer), try [changedEntityID("Hidden", in: report)])
     }
 
-    func testScriptLoopAssignmentsKeepTheOuterReceiverType() throws {
+    func testScriptLoopsUseDeclaredOrInferredTypes() throws {
         let report = try analyzeMembers([
             ("types.ts", .typescript, "", "export class Panel { Render() {} }; export class Other { Render() {} }"),
             ("use.ts", .typescript, "", """
@@ -254,10 +254,10 @@ final class ScriptAndSwiftReviewResolutionTests: XCTestCase {
         ])
         XCTAssertEqual(callEdges(in: report, from: ["assigned", "declared"]), [
             "assigned -> Panel.Render receiver added",
-            "declared -> ?Render - added",
+            "declared -> Other.Render receiver added",
             "declared -> Panel.Render receiver added"
         ])
-        XCTAssertEqual(MemberReferences.references(in: report.files).filter { $0.member == "Render" }.count, 2)
+        XCTAssertEqual(MemberReferences.references(in: report.files).filter { $0.member == "Render" }.count, 3)
         let script = try analyzeMembers([("loop.js", .javascript, "", """
         class Panel { Render() {} }
         function read(values) {
@@ -265,7 +265,7 @@ final class ScriptAndSwiftReviewResolutionTests: XCTestCase {
             for (panel of values) { panel.Render(); }
         }
         """)])
-        XCTAssertTrue(callEdges(in: script, from: ["read"]).contains("read -> Panel.Render receiver added"))
+        XCTAssertTrue(callEdges(in: script, from: ["read"]).contains("read -> ?Render - added"))
     }
 
     private func scriptFacts(_ text: String, path: String = "barrel.ts") -> ScriptModuleFacts? {

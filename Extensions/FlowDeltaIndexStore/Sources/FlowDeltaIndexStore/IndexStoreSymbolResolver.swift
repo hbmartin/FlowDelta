@@ -46,6 +46,7 @@ struct IndexStoreSymbolResolver {
     private var unlocatedBySimpleName: [String: [CallGraphNode]] = [:]
     private var externalByCanonicalName: [String: [CallGraphNode]]
     private var nodesInFile: [String: [CallGraphNode]] = [:]
+    private var ambiguousFiles: Set<String> = []
     /// The directories that hold the repository-relative node paths, as the indexed files revealed them.
     private var roots: Set<String> = []
     private var relativePaths: [String: String?] = [:]
@@ -118,8 +119,9 @@ struct IndexStoreSymbolResolver {
             return cached
         }
         let pathsInFile = nodes(inFile: indexedPath).compactMap(\.path)
+        let resolvedLocal = Self.resolvedPath(localPath(for: indexedPath))
         let relative = pathsInFile.max { ($0.count, $0) < ($1.count, $1) }
-            ?? mappedRelativePath(indexedPath) ?? Self.relative(Self.resolvedPath(indexedPath), below: roots)
+            ?? Self.relative(resolvedLocal, below: roots) ?? mappedRelativePath(indexedPath)
         relativePaths[indexedPath] = relative
         return relative
     }
@@ -226,6 +228,9 @@ struct IndexStoreSymbolResolver {
     private mutating func node(for occurrence: SymbolOccurrence) -> DefinitionMatch {
         let location = occurrence.location
         let candidates = nodes(inFile: location.path)
+        if ambiguousFiles.contains(location.path) {
+            return .uncertain
+        }
         guard !candidates.isEmpty else { return .unmatched }
         guard location.line > 0, location.utf8Column > 0, let column = utf16Column(at: location) else {
             return .uncertain
@@ -274,19 +279,31 @@ struct IndexStoreSymbolResolver {
             return cached
         }
         let resolved = Self.resolvedPath(indexedPath)
+        let resolvedLocal = Self.resolvedPath(localPath(for: indexedPath))
         let mappedRelative = mappedRelativePath(indexedPath)
-        let inFile = internalNodes.filter { candidate in
-            guard let path = candidate.path, candidate.range != nil else { return false }
-            if !localSourceRoots.isEmpty {
-                return resolvedPaths[candidate.id] == resolved || mappedRelative == path
-            }
-            return resolvedPaths[candidate.id] == resolved || resolved.hasSuffix("/\(path)")
+        let candidates = internalNodes.filter { $0.path != nil && $0.range != nil }
+        let exact = candidates.filter {
+            resolvedPaths[$0.id] == resolved || resolvedPaths[$0.id] == resolvedLocal
         }
-        for path in inFile.compactMap(\.path) where resolved.hasSuffix("/\(path)") {
-            roots.insert(String(resolved.dropLast(path.count + 1)))
+        let relative = candidates.filter { $0.path == mappedRelative }
+        let suffix = candidates.filter { candidate in
+            guard let path = candidate.path, !path.hasPrefix("/"),
+                  sourcePathMapping == nil || mappedRelative != nil
+            else { return false }
+            return resolvedLocal.hasSuffix("/" + path)
         }
-        nodesInFile[indexedPath] = inFile
-        return inFile
+        let matches = !exact.isEmpty ? exact : !suffix.isEmpty ? suffix : relative
+        let paths = Set(matches.compactMap(\.path))
+        guard paths.count <= 1 else {
+            ambiguousFiles.insert(indexedPath)
+            nodesInFile[indexedPath] = []
+            return []
+        }
+        for path in paths where resolvedLocal.hasSuffix("/" + path) {
+            roots.insert(String(resolvedLocal.dropLast(path.count + 1)))
+        }
+        nodesInFile[indexedPath] = matches
+        return matches
     }
 }
 

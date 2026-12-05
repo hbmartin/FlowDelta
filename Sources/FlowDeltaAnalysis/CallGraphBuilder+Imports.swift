@@ -1,7 +1,7 @@
 import FlowDeltaCore
 import Foundation
 
-/// What a file's imports say about the callees of its calls, read from its text.
+/// What a file's imports say about the callees of its calls.
 struct CallImports: Sendable {
     /// Where a name that a TypeScript, JavaScript or Python file imports comes from.
     struct Origin: Hashable, Sendable {
@@ -18,6 +18,7 @@ struct CallImports: Sendable {
     /// Each module alias and its full import path.
     private(set) var aliases: [String: String] = [:]
     private(set) var callableRequires: [String: String] = [:]
+    private(set) var propertyRequires: [String: Origin] = [:]
 
     func binds(_ name: String) -> Bool {
         aliases[name] != nil || origins[name] != nil
@@ -25,23 +26,29 @@ struct CallImports: Sendable {
 
     init() {}
 
-    init(text: String, language: SourceLanguage) {
-        switch MemberFamily(language) {
-        case .script:
-            for (statement, isRequire) in MemberImports.scriptModuleStatements(in: text) {
-                for (local, exported) in statement.names {
-                    origins[local] = Origin(name: exported, specifier: statement.module)
-                }
-                for namespace in statement.namespaces {
-                    aliases[namespace] = statement.module
-                    if isRequire {
-                        callableRequires[namespace] = statement.module
-                    }
+    init(scriptFacts: ScriptModuleFacts) {
+        for (statement, kind) in scriptFacts.imports {
+            for (local, exported) in statement.names {
+                let origin = Origin(name: exported, specifier: statement.module)
+                origins[local] = origin
+                if kind == .requireProperty {
+                    propertyRequires[local] = origin
                 }
             }
+            for namespace in statement.namespaces {
+                aliases[namespace] = statement.module
+                if kind == .wholeRequire {
+                    callableRequires[namespace] = statement.module
+                }
+            }
+        }
+    }
+
+    init(text: String, language: SourceLanguage) {
+        switch MemberFamily(language) {
         case .python: readPython(text)
         case .go: readGo(text)
-        case .swift: break
+        case .swift, .script: break
         }
     }
 

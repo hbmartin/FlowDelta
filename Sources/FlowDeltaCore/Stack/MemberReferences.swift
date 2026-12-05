@@ -140,6 +140,13 @@ package enum MemberReferences {
                     definition.typePath == path
                         && index.canSee(type: path, in: definition.path, from: use.scope)
                 }
+            case let .propertyType(declaration):
+                let owner = declaration.family == .go
+                    ? index.goMemberOwner(use.member, receiver: declaration.typePath, scope: declaration)
+                    : declaration.typePath
+                linked += candidates.filter {
+                    $0.typePath == owner && index.sameUnit(path: $0.path, as: declaration)
+                }
             case let .type(name):
                 guard let receiverType = index.resolve(type: name, in: use.scope) else { continue }
                 let type = use.family == .go
@@ -157,6 +164,10 @@ package enum MemberReferences {
                 linked += implicitMatches(named, use: use, index: index)
             case .opaque:
                 break
+            case .weakLocal:
+                if !use.isGone {
+                    linked += sole(candidates, use: use, index: index)
+                }
             case let .variable(name):
                 linked += variableMatches(candidates, variable: name, use: use, index: index)
             }
