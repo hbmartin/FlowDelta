@@ -50,8 +50,8 @@ package struct MemberReceiverBindings: Sendable {
         bindings: inout [String: [Binding]]
     ) {
         let bodyScope = body.range.start.utf16Offset ..< body.range.end.utf16Offset
-        var pending = body.children.reversed().map { ($0, bodyScope) }
-        while let (node, enclosingScope) = pending.popLast() {
+        var pending: [(SyntaxNode, Range<Int>, SyntaxNode?)] = body.children.reversed().map { ($0, bodyScope, nil) }
+        while let (node, enclosingScope, switchAlias) = pending.popLast() {
             if functions.contains(node.kind) {
                 continue
             }
@@ -73,6 +73,9 @@ package struct MemberReceiverBindings: Sendable {
             }
             switch language {
             case .go:
+                if let switchAlias, node.kind == "type_case" || node.kind == "default_case" {
+                    bindGoTypeSwitch(switchAlias, in: node, into: &bindings)
+                }
                 collectGo(
                     node,
                     in: range,
@@ -88,7 +91,9 @@ package struct MemberReceiverBindings: Sendable {
             case .python:
                 break
             }
-            pending.append(contentsOf: node.children.reversed().map { ($0, scope) })
+            let alias = language == .go && node.kind == "type_switch_statement"
+                ? node.firstChild(fieldName: "alias") : nil
+            pending.append(contentsOf: node.children.reversed().map { ($0, scope, alias) })
         }
     }
 
@@ -128,9 +133,6 @@ package struct MemberReceiverBindings: Sendable {
         let names: [SyntaxNode]
         let values: [SyntaxNode]
         switch node.kind {
-        case "type_switch_statement":
-            bindGoTypeSwitch(node, into: &bindings)
-            return
         case "var_spec", "const_spec":
             names = node.children.filter { $0.fieldName == "name" }
             values = expressionList(node.firstChild(fieldName: "value"))
@@ -157,16 +159,18 @@ package struct MemberReceiverBindings: Sendable {
         }
     }
 
-    private static func bindGoTypeSwitch(_ node: SyntaxNode, into bindings: inout [String: [Binding]]) {
-        let aliases = expressionList(node.firstChild(fieldName: "alias"))
-        guard aliases.count == 1, let alias = aliases.first, alias.kind == "identifier" else { return }
-        for branch in node.children where branch.kind == "type_case" || branch.kind == "default_case" {
-            guard let colon = branch.children.first(where: { !$0.isNamed && $0.text == ":" }) else { continue }
-            let types = branch.children.filter { $0.fieldName == "type" && $0.isNamed }
-            let type = types.count == 1 ? types.first.flatMap(goNamedType(of:)) : nil
-            let range = colon.range.end.utf16Offset ..< branch.range.end.utf16Offset
-            bind(alias.text, type: type, in: range, scopeStart: branch.range.start.utf16Offset, into: &bindings)
-        }
+    /// Enter each case after the initializer so the narrower guard alias takes precedence within the case.
+    private static func bindGoTypeSwitch(
+        _ aliasList: SyntaxNode, in branch: SyntaxNode, into bindings: inout [String: [Binding]]
+    ) {
+        let aliases = expressionList(aliasList)
+        guard aliases.count == 1, let alias = aliases.first, alias.kind == "identifier",
+              let colon = branch.children.first(where: { !$0.isNamed && $0.text == ":" })
+        else { return }
+        let types = branch.children.filter { $0.fieldName == "type" && $0.isNamed }
+        let type = types.count == 1 ? types.first.flatMap(goNamedType(of:)) : nil
+        let range = colon.range.end.utf16Offset ..< branch.range.end.utf16Offset
+        bind(alias.text, type: type, in: range, scopeStart: branch.range.start.utf16Offset, into: &bindings)
     }
 
     private static func expressionList(_ node: SyntaxNode?) -> [SyntaxNode] {

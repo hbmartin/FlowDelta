@@ -21,6 +21,8 @@ struct CallSite: Hashable, Sendable {
     var arity: CallArity?
     var offset = 0
     var expectedType: String?
+    /// Nil in the enclosing scope, even if the call is in a comprehension's first iterable.
+    var pythonComprehensionTargets: Set<String>?
 
     /// Whether the call names its callee as a member of a receiver.
     var isMember: Bool {
@@ -51,11 +53,14 @@ extension CallGraphBuilder {
             if var site = callSite(of: next.node, language: language) {
                 site.offset = next.node.range.start.utf16Offset
                 site.expectedType = next.expectedType
+                site.pythonComprehensionTargets = next.pythonScope?.targets
                 sites.append(site)
             }
             let children = next.node.children
             let annotations = language == .swift && next.node.kind == "property_declaration"
                 ? swiftValueAnnotations(in: children) : [:]
+            let comprehension = language == .python && PythonComprehension.kinds.contains(next.node.kind)
+                ? ComprehensionChildren(children, enclosing: next.pythonScope?.targets) : nil
             for (index, child) in children.enumerated().reversed() {
                 let isClosure = language == .swift && child.kind == "lambda_literal"
                 let annotation = annotations[index]
@@ -71,7 +76,10 @@ extension CallGraphBuilder {
                 let result = isClosure
                     ? swiftFunctionResult(child.firstChild(fieldName: "type")) ?? swiftFunctionResult(annotation)
                     : next.returnType
-                pending.append(CallContext(node: child, isRoot: false, expectedType: type, returnType: result))
+                let scope = comprehension?.scope(for: child) ?? next.pythonScope?.scope(for: child)
+                pending.append(CallContext(
+                    node: child, isRoot: false, expectedType: type, returnType: result, pythonScope: scope
+                ))
             }
         }
         return sites
@@ -82,6 +90,51 @@ extension CallGraphBuilder {
         let isRoot: Bool
         let expectedType: String?
         let returnType: String?
+        var pythonScope: PythonCallScope?
+    }
+
+    private enum PythonCallScope {
+        case comprehension(Set<String>)
+        case firstClause(targets: Set<String>, enclosing: Set<String>?)
+
+        var targets: Set<String> {
+            switch self {
+            case let .comprehension(targets), let .firstClause(targets, _): targets
+            }
+        }
+
+        func scope(for child: SyntaxNode) -> Self? {
+            switch self {
+            case .comprehension:
+                return self
+            case let .firstClause(targets, enclosing):
+                if child.fieldName == "right" {
+                    return enclosing.map(Self.comprehension)
+                }
+                return .comprehension(targets)
+            }
+        }
+    }
+
+    private struct ComprehensionChildren {
+        let firstClause: StableID?
+        let targets: Set<String>
+        let enclosing: Set<String>?
+
+        init(_ children: [SyntaxNode], enclosing: Set<String>?) {
+            let clauses = children.filter { $0.kind == "for_in_clause" }
+            firstClause = clauses.first?.id
+            var names = enclosing ?? []
+            for clause in clauses {
+                CallResolver.collectBindingTargets(of: clause, family: .python, into: &names)
+            }
+            targets = names
+            self.enclosing = enclosing
+        }
+
+        func scope(for child: SyntaxNode) -> PythonCallScope {
+            child.id == firstClause ? .firstClause(targets: targets, enclosing: enclosing) : .comprehension(targets)
+        }
     }
 
     private static func swiftValueAnnotations(in children: [SyntaxNode]) -> [Int: SyntaxNode] {

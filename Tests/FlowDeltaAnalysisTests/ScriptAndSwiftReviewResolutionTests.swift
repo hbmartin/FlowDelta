@@ -105,6 +105,78 @@ final class ScriptAndSwiftReviewResolutionTests: XCTestCase {
         XCTAssertEqual(report.entityChanges.first { $0.entityID == reference.definer }?.new?.path, "right.ts")
     }
 
+    func testRegexContextPreservesExportsAndDoesNotMistakeDivisionForARegex() {
+        let fragments = [
+            "function make() { return /[/*]/; }",
+            "function make() { throw /[/*]/; }",
+            "function make() { if (ready) /[/*]/.test(input); }",
+            "function make() {}\n/[/*]/.test(input);",
+            "function make() { return size\n / scale; /*\n; export * from './wrong';\n*/ }",
+            "function make() { return object.return / scale; /*\n; export * from './wrong';\n*/ }",
+            "const ratio = {}\n / scale; /*\n; export * from './wrong';\n*/",
+            "const ratio = function() {}\n / scale; /*\n; export * from './wrong';\n*/",
+            "const element = <div></div>; /*\n; export * from './wrong';\n*/"
+        ]
+        for fragment in fragments {
+            XCTAssertEqual(MemberImports.scriptCommonJSExport(in: fragment + "\nmodule.exports = make;"), "make")
+            let reexports = MemberImports.scriptReexports(in: fragment + "\nexport { Widget } from './right';")
+            XCTAssertEqual(reexports.map(\.module), ["./right"], fragment)
+        }
+    }
+
+    func testNestedTemplateExpressionsKeepTheirContentsOutOfModuleScanning() {
+        let fragments = [
+            #"const value = `prefix ${"`"} suffix`;"#,
+            #"""
+            const value = `
+            ; module.exports = wrong;
+            ; export * from './wrong';
+            ${{ fragment: `nested ${"`"}`, regex: /[/*]/ /* } */ }.fragment}
+            \` \${escaped}
+            `;
+            """#
+        ]
+        for fragment in fragments {
+            XCTAssertEqual(MemberImports.scriptCommonJSExport(in: fragment + "\nmodule.exports = make;"), "make")
+            let reexports = MemberImports.scriptReexports(in: fragment + "\nexport * from './right';")
+            XCTAssertEqual(reexports.map(\.module), ["./right"], fragment)
+        }
+    }
+
+    func testCompactReexportsKeepTheirNamedStarNamespaceAndTypeBindings() {
+        let text = """
+        export/* comment */{ Widget as Card } from './named';
+        export*from './star';
+        export*as ns from './namespace';
+        export * as spaced from './spaced';
+        export type/* comment */*from './types';
+        export// comment
+        { Button } from './line';
+        exported = './wrong';
+        export { Local }
+        export*from './last';
+        """
+        let expected = [
+            MemberModuleImport(module: "./named", names: ["Card": "Widget"]),
+            MemberModuleImport(module: "./star", importsAll: true),
+            MemberModuleImport(module: "./namespace", namespaces: ["ns"]),
+            MemberModuleImport(module: "./spaced", namespaces: ["spaced"]),
+            MemberModuleImport(module: "./types", importsAll: true),
+            MemberModuleImport(module: "./line", names: ["Button": "Button"]),
+            MemberModuleImport(module: "./last", importsAll: true)
+        ]
+        XCTAssertEqual(MemberImports.scriptReexports(in: text), expected)
+    }
+
+    func testACompactReexportMakesADeclarationFileAModule() throws {
+        let report = try analyzeMembers([
+            ("entry.d.ts", .typescript, "", "export*from './other';\ninterface Hidden { width: number }"),
+            ("use.ts", .typescript, "", "export function use(value: Hidden) { return value.width; }")
+        ])
+
+        XCTAssertTrue(MemberReferences.references(in: report.files).isEmpty)
+    }
+
     func testScriptLoopAssignmentsKeepTheOuterReceiverType() throws {
         let report = try analyzeMembers([
             ("types.ts", .typescript, "", "export class Panel { Render() {} }; export class Other { Render() {} }"),

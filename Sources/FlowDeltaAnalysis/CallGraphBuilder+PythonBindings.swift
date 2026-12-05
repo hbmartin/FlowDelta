@@ -20,7 +20,7 @@ struct PythonModuleImports: Sendable {
     private(set) var imports = CallImports()
 
     init(root: SyntaxNode) {
-        let suite = PythonNamespaceEvent.inSuite(root)
+        let suite = PythonNamespaceEvent.inSuite(root, collectComprehensionBindings: true)
         bindings = suite.mapValues { events in
             PythonNamespaceEvent.binding(in: events) ?? .opaque
         }
@@ -33,6 +33,31 @@ struct PythonModuleImports: Sendable {
 
     func binding(named name: String) -> PythonNamespaceBinding? {
         bindings[name]
+    }
+}
+
+enum PythonComprehension {
+    static let kinds: Set<String> = [
+        "list_comprehension", "dictionary_comprehension", "set_comprehension", "generator_expression"
+    ]
+
+    /// Lambda defaults execute where the lambda is created. The lambda's body has its own scope.
+    static func escapingAssignmentTargets(in node: SyntaxNode) -> Set<String> {
+        var names: Set<String> = []
+        var pending = [node]
+        while let current = pending.popLast() {
+            if current.kind == "lambda" {
+                if let parameters = current.firstChild(fieldName: "parameters") {
+                    pending.append(contentsOf: parameters.children.compactMap { $0.firstChild(fieldName: "value") })
+                }
+                continue
+            }
+            if current.kind == "named_expression" {
+                CallResolver.collectBindingTargets(of: current, family: .python, into: &names)
+            }
+            pending.append(contentsOf: current.children)
+        }
+        return names
     }
 }
 
@@ -77,7 +102,7 @@ private struct PythonNamespaceEvent {
     let value: PythonNamespaceBinding
     let conditional: Bool
 
-    static func inSuite(_ root: SyntaxNode) -> [String: [Self]] {
+    static func inSuite(_ root: SyntaxNode, collectComprehensionBindings: Bool = false) -> [String: [Self]] {
         var events: [String: [Self]] = [:]
         var pending = root.children.reversed().map { ($0, false) }
         while let (node, conditional) = pending.popLast() {
@@ -90,9 +115,14 @@ private struct PythonNamespaceEvent {
                 let value: PythonNamespaceBinding = statement.kind == "function_definition"
                     ? .function(at: statement.range.start.utf16Offset) : .opaque
                 events[name.text, default: []].append(Self(offset: offset, value: value, conditional: conditional))
-            case "lambda", "list_comprehension", "dictionary_comprehension", "set_comprehension",
-                 "generator_expression":
+            case "lambda":
                 continue
+            case let kind where PythonComprehension.kinds.contains(kind):
+                guard collectComprehensionBindings else { continue }
+                // A comprehension may not iterate. A generator may not be consumed at all.
+                for name in PythonComprehension.escapingAssignmentTargets(in: node) {
+                    events[name, default: []].append(Self(offset: offset, value: .opaque, conditional: true))
+                }
             case "import_statement", "import_from_statement":
                 let imported = CallImports(text: statement.text, language: .python)
                 for name in Set(imported.aliases.keys).union(imported.origins.keys) {

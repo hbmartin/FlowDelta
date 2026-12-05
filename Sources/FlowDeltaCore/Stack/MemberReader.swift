@@ -54,9 +54,11 @@ package struct MemberReader: Sendable {
             ? [:]
             : snapshot.map { MemberImports.qualifiedNames(in: $0.text, by: namespaces) } ?? [:]
         if let snapshot, MemberFamily(snapshot.language) == .script {
-            scriptReexports = MemberImports.scriptReexports(in: snapshot.text)
+            let reexports = MemberImports.scriptReexports(in: snapshot.text)
+            scriptReexports = reexports
             scriptDefault = MemberImports.scriptDefaultExport(in: snapshot.text)
-            isAmbientScript = snapshot.path.hasSuffix(".d.ts") && !MemberImports.isScriptModule(snapshot.text)
+            isAmbientScript = snapshot.path.hasSuffix(".d.ts") && reexports.isEmpty
+                && !MemberImports.isScriptModule(snapshot.text)
             let ranges = MemberImports.scriptGlobalRanges(in: snapshot.text)
             scriptGlobalTypes = Set(entities.filter { entity in
                 entity.kind == .type && ranges.contains { $0.contains(entity.range.start.utf16Offset) }

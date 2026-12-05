@@ -48,6 +48,92 @@ final class PythonReviewResolutionTests: XCTestCase {
         ])
     }
 
+    func testClassComprehensionsUseTheClassNamespaceOnlyForTheFirstIterable() throws {
+        let report = try analyzeMembers([
+            ("one.py", .python, "", "def check(): return (1,)"),
+            ("two.py", .python, "", "def check(): return (2,)"),
+            ("run.py", .python, "", """
+            from one import check
+            import one as lib
+            def direct():
+                class C:
+                    from two import check
+                    results = check()
+            def first():
+                class C:
+                    from two import check
+                    results = [item for item in check()]
+            def body():
+                class C:
+                    from two import check
+                    results = {item: check() for item in (0,)}
+            def filtered():
+                class C:
+                    from two import check
+                    results = {item for item in (0,) if check()}
+            def later():
+                class C:
+                    from two import check
+                    results = (inner for outer in (0,) for inner in check())
+            def nested():
+                class C:
+                    from two import check
+                    results = [x for x in [check() for y in check()]]
+            def qualified():
+                class C:
+                    import two as lib
+                    results = [lib.check() for item in (0,)]
+            def shadowed(callbacks):
+                class C:
+                    from two import check
+                    results = [check() for check in callbacks]
+            def shadowed_qualified(callbacks):
+                class C:
+                    import two as lib
+                    results = [lib.check() for lib in callbacks]
+            def shadowed_nested(callbacks):
+                class C:
+                    results = [[check() for inner in (0,)] for check in callbacks]
+            def does_not_leak(callbacks):
+                results = [check() for check in callbacks]
+                return check()
+            """)
+        ])
+
+        try assertCheckEdges(in: report, are: [
+            "direct()": ["two.py"], "first()": ["two.py"], "body()": ["one.py"], "filtered()": ["one.py"],
+            "later()": ["one.py"], "nested()": ["one.py", "two.py"], "qualified()": ["one.py"],
+            "shadowed(callbacks)": ["external"], "shadowed_qualified(callbacks)": ["external"],
+            "shadowed_nested(callbacks)": ["external"], "does_not_leak(callbacks)": ["external", "one.py"]
+        ])
+    }
+
+    func testModuleComprehensionAssignmentsInvalidateEarlierImports() throws {
+        let importCheck = "from one import check\n"
+        let replacement = "def replacement(): pass\n"
+        let assigning = "values = [(check := replacement) for item in (0,)]\n"
+        let bodies = [
+            "assigned": importCheck + replacement + assigning,
+            "restored": replacement + assigning + importCheck,
+            "local_loop": importCheck + "values = [check for check in (0,)]\n",
+            "local_lambda": importCheck + replacement + "values = [lambda: (check := replacement) for item in (0,)]\n",
+            "lambda_default": importCheck + replacement
+                + "values = [lambda x=(check := replacement): x for x in (0,)]\n",
+            "generator": importCheck + replacement + "values = tuple((check := replacement) for item in (0,))\n",
+            "nested": importCheck + replacement + "values = [[(check := replacement) for x in (0,)] for y in (0,)]\n"
+        ]
+        let sources: [MemberSource] = bodies.sorted { $0.key < $1.key }.map { name, source in
+            (name + ".py", .python, "", source + "def \(name)(): return check()\n")
+        }
+        let report = try analyzeMembers([("one.py", .python, "", "def check(): pass")] + sources)
+
+        try assertCheckEdges(in: report, are: [
+            "assigned()": ["external"], "restored()": ["one.py"], "local_loop()": ["one.py"],
+            "local_lambda()": ["one.py"], "lambda_default()": ["external"], "generator()": ["external"],
+            "nested()": ["external"]
+        ])
+    }
+
     func testModuleDefinitionsAndImportsReplaceEarlierBindingsInSourceOrder() throws {
         let report = try analyzeMembers([
             ("one.py", .python, "", "def check(): pass\ndef verify(): pass"),
@@ -107,5 +193,28 @@ final class PythonReviewResolutionTests: XCTestCase {
             return "\(path) \(edge.state.rawValue)"
         }
         XCTAssertEqual(edges.sorted(), ["one.py removed", "run.py added"])
+    }
+
+    private func assertCheckEdges(
+        in report: RevisionFlowDeltaReport,
+        are expected: [String: Set<String>],
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) throws {
+        let graph = try XCTUnwrap(report.callGraph, file: file, line: line)
+        let nodes = Dictionary(uniqueKeysWithValues: graph.nodes.map { ($0.id, $0) })
+        var actual: [String: Set<String>] = [:]
+        for edge in graph.edges {
+            guard let caller = nodes[edge.caller]?.name, let callee = nodes[edge.callee],
+                  callee.name == "check()" || callee.name == "check"
+            else { continue }
+            if let path = callee.path {
+                XCTAssertEqual(edge.resolution, .direct, file: file, line: line)
+                actual[caller, default: []].insert(path)
+            } else {
+                actual[caller, default: []].insert("external")
+            }
+        }
+        XCTAssertEqual(actual, expected, file: file, line: line)
     }
 }
