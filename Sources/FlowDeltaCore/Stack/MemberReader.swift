@@ -33,6 +33,7 @@ package struct MemberReader: Sendable {
     let qualifiedNames: [String: Set<String>]
     let scriptReexports: [MemberModuleImport]
     let scriptDefault: String?
+    package let scriptCommonJSExport: String?
     let isAmbientScript: Bool
     let scriptGlobalTypes: Set<[String]>
 
@@ -54,11 +55,13 @@ package struct MemberReader: Sendable {
             ? [:]
             : snapshot.map { MemberImports.qualifiedNames(in: $0.text, by: namespaces) } ?? [:]
         if let snapshot, MemberFamily(snapshot.language) == .script {
-            let reexports = MemberImports.scriptReexports(in: snapshot.text)
-            scriptReexports = reexports
+            let facts = MemberImports.scriptModuleFacts(
+                in: snapshot.text, language: snapshot.language, path: snapshot.path
+            )
+            scriptReexports = facts?.reexports ?? []
             scriptDefault = MemberImports.scriptDefaultExport(in: snapshot.text)
-            isAmbientScript = snapshot.path.hasSuffix(".d.ts") && reexports.isEmpty
-                && !MemberImports.isScriptModule(snapshot.text)
+            scriptCommonJSExport = facts?.commonJSExport
+            isAmbientScript = snapshot.path.hasSuffix(".d.ts") && facts?.isModule == false
             let ranges = MemberImports.scriptGlobalRanges(in: snapshot.text)
             scriptGlobalTypes = Set(entities.filter { entity in
                 entity.kind == .type && ranges.contains { $0.contains(entity.range.start.utf16Offset) }
@@ -66,6 +69,7 @@ package struct MemberReader: Sendable {
         } else {
             scriptReexports = supplementalReexports
             scriptDefault = nil
+            scriptCommonJSExport = nil
             isAmbientScript = false
             scriptGlobalTypes = []
         }

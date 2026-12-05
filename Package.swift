@@ -45,7 +45,14 @@ var dependencies: [Package.Dependency] = [
 #endif
 
 var targets: [Target] = [
-    .target(name: "FlowDeltaCore"),
+    .target(
+        name: "FlowDeltaCore",
+        dependencies: [
+            .product(name: "SwiftTreeSitter", package: "SwiftTreeSitter"),
+            .product(name: "TreeSitterJavaScript", package: "tree-sitter-javascript"),
+            .product(name: "TreeSitterTypeScript", package: "tree-sitter-typescript")
+        ]
+    ),
     .target(
         name: "FlowDeltaParse",
         dependencies: [

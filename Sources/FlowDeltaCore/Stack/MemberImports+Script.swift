@@ -1,4 +1,14 @@
 import Foundation
+import SwiftTreeSitter
+import TreeSitterJavaScript
+import TreeSitterTSX
+import TreeSitterTypeScript
+
+struct ScriptModuleFacts {
+    var reexports: [MemberModuleImport] = []
+    var isModule = false
+    var commonJSExport: String?
+}
 
 extension MemberImports {
     static func scriptModuleImports(in text: String) -> [MemberModuleImport] {
@@ -21,22 +31,6 @@ extension MemberImports {
                 isRequire
             )
         }
-    }
-
-    package static func scriptCommonJSExport(in text: String) -> String? {
-        let exports = "module.exports"
-        let assignments = scriptStatementStarts(in: text, matching: exports).compactMap { start -> Substring? in
-            let tail = scriptTrivia(in: start.dropFirst(exports.count)).rest
-            guard tail.first == "=", !tail.hasPrefix("=="), !tail.hasPrefix("=>") else { return nil }
-            return scriptTrivia(in: tail.dropFirst()).rest
-        }
-        guard assignments.count == 1, let value = assignments.first else { return nil }
-        let name = value.prefix(while: isNameCharacter)
-        let identifier = String(name)
-        guard MemberReferences.isIdentifier(identifier),
-              scriptReferenceEnds(at: value[name.endIndex...])
-        else { return nil }
-        return identifier
     }
 
     package static func scriptDefaultExport(in text: String) -> String? {
@@ -69,241 +63,156 @@ extension MemberImports {
         return nil
     }
 
-    /// Relative modules re-exported by a script file, together with the names they supply.
-    package static func scriptReexports(in text: String) -> [MemberModuleImport] {
-        scriptStatementStarts(in: text, matching: "export").compactMap { start in
-            let afterKeyword = start.dropFirst("export".count)
-            guard let next = afterKeyword.first, !isNameCharacter(next) else { return nil }
-            let tail = scriptTrivia(in: afterKeyword).rest
-            guard tail.first == "{" || tail.first == "*" || tail.prefix(while: isNameCharacter) == "type",
-                  let statement = scriptStatement(from: tail)
-            else { return nil }
-            let header = statement.bindings[...]
-            let typePrefix = header.prefix(while: isNameCharacter)
-            let clause = (typePrefix == "type" ? header[typePrefix.endIndex...] : header).drop(while: \.isWhitespace)
-            if clause.first == "{", let close = clause.firstIndex(of: "}"),
-               clause[clause.index(after: close)...].trimmingCharacters(in: .whitespacesAndNewlines) == "from"
-            {
-                return scriptImport(of: statement.module, bindings: Substring("import " + clause), isRequire: false)
-            }
-            guard clause.first == "*" else { return nil }
-            let words = clause.dropFirst().split(whereSeparator: \.isWhitespace)
-            if words == ["from"] {
-                return MemberModuleImport(module: statement.module, importsAll: true)
-            }
-            guard words.count == 3, words[0] == "as", words[2] == "from",
-                  MemberReferences.isIdentifier(String(words[1]))
-            else { return nil }
-            return MemberModuleImport(module: statement.module, namespaces: [String(words[1])])
-        }
+    /// Relative modules re-exported at file scope, together with the names they supply.
+    package static func scriptReexports(
+        in text: String, language: SourceLanguage, path: String
+    ) -> [MemberModuleImport] {
+        guard text.contains("export") else { return [] }
+        return scriptModuleFacts(in: text, language: language, path: path, includeCommonJS: false)?.reexports ?? []
     }
 
-    /// Find potential statement starts without treating delimiters inside comments or literals as code.
-    private static func scriptStatementStarts(in text: String, matching prefix: String) -> [Substring] {
-        guard text.contains(prefix) else { return [] }
-        var starts: [Substring] = []
-        var index = text.startIndex
-        var atStart = true
-        var context = ScriptTokenContext()
-        while index < text.endIndex {
-            let (rest, lineBreak) = scriptTrivia(in: text[index...])
-            guard let character = rest.first else { break }
-            atStart = atStart || lineBreak
-            if atStart, rest.hasPrefix(prefix) {
-                starts.append(rest)
-            }
-            if character == "`" {
-                index = scriptTemplateEnd(in: rest)
-                context.consumeLiteral()
-            } else {
-                index = context.advance(in: rest, startingWith: character, afterLineBreak: lineBreak)
-            }
-            atStart = character == ";"
+    /// Discover complete statements even when the parser recovered from an unrelated syntax error.
+    static func scriptModuleFacts(
+        in text: String, language: SourceLanguage, path: String, includeCommonJS: Bool = true
+    ) -> ScriptModuleFacts? {
+        let hasCommonJS = includeCommonJS && text.contains("module.exports")
+        var facts = ScriptModuleFacts()
+        guard hasCommonJS || text.contains("export") || text.contains("import") else { return facts }
+        guard let parser = scriptParser(language: language, path: path),
+              let root = parser.parse(text)?.rootNode
+        else { return nil }
+
+        let cursor = root.treeCursor
+        if cursor.goToFirstChild() {
+            repeat {
+                guard let node = cursor.currentNode, !node.isMissing else { continue }
+                if node.nodeType == "import_statement" {
+                    facts.isModule = true
+                }
+                let exported: (node: Node, text: String)? = switch node.nodeType {
+                case "export_statement": (node, text)
+                case "expression_statement": scriptSplitExport(of: node, in: text, parser: parser)
+                default: nil
+                }
+                if let exported {
+                    facts.isModule = true
+                    if let reexport = scriptReexport(of: exported.node, in: exported.text) {
+                        facts.reexports.append(reexport)
+                    }
+                }
+            } while cursor.gotoNextSibling()
         }
-        return starts
+        if hasCommonJS {
+            facts.commonJSExport = scriptCommonJSExport(in: text, root: root)
+        }
+        return facts
     }
 
-    private enum ScriptParenthesis {
-        case group, control, function(declaration: Bool)
+    private static func scriptParser(language: SourceLanguage, path: String) -> Parser? {
+        let grammar: Language
+        switch language {
+        case .javascript:
+            grammar = Language(language: tree_sitter_javascript())
+        case .typescript where path.lowercased().hasSuffix(".tsx"):
+            grammar = Language(language: tree_sitter_tsx())
+        case .typescript:
+            grammar = Language(language: tree_sitter_typescript())
+        case .swift, .python, .go:
+            return nil
+        }
+        let parser = Parser()
+        do {
+            try parser.setLanguage(grammar)
+        } catch {
+            return nil
+        }
+        return parser
     }
 
-    /// Newlines can begin a statement without changing whether a following slash can start an operand.
-    private struct ScriptTokenContext {
-        private var allowsRegex = true
-        private var afterDot = false
-        private var controlHead = false
-        private var functionHead: Bool?
-        private var nextBrace: Bool?
-        private var parentheses: [ScriptParenthesis] = []
-        private var braces: [Bool] = []
-        private var statementStart: Bool
+    /// The pinned grammars split a named export after a line break following the keyword.
+    /// Reparse only a file-scope, standalone export keyword and a bounded named clause.
+    private static func scriptSplitExport(
+        of node: Node, in text: String, parser: Parser
+    ) -> (node: Node, text: String)? {
+        guard let keyword = node.namedChild(at: 0), keyword.nodeType == "identifier",
+              let range = Range(keyword.range, in: text), text[range] == "export"
+        else { return nil }
+        let (clause, lineBreak) = scriptTrivia(in: text[range.upperBound...].prefix(scriptStatementLimit))
+        guard lineBreak, clause.first == "{" else { return nil }
+        let statement = "export " + clause
+        guard let exported = parser.parse(statement)?.rootNode?.namedChild(at: 0),
+              exported.nodeType == "export_statement", !exported.hasError
+        else { return nil }
+        return (exported, statement)
+    }
 
-        init(statementStart: Bool = true) {
-            self.statementStart = statementStart
+    private static func scriptReexport(of node: Node, in text: String) -> MemberModuleImport? {
+        // The pinned TypeScript grammar recovers export type * from as an export with a source and an error child.
+        // Read the clause within that statement's range so a neighboring statement cannot supply the source.
+        guard let source = node.child(byFieldName: "source"), source.nodeType == "string", !source.hasError,
+              let range = Range(node.range, in: text)
+        else { return nil }
+        let tail = scriptTrivia(in: text[range].dropFirst("export".count)).rest
+        guard tail.first == "{" || tail.first == "*" || tail.prefix(while: isNameCharacter) == "type",
+              let statement = scriptStatement(from: tail)
+        else { return nil }
+        let header = statement.bindings[...]
+        let typePrefix = header.prefix(while: isNameCharacter)
+        let clause = (typePrefix == "type" ? header[typePrefix.endIndex...] : header).drop(while: \.isWhitespace)
+        if clause.first == "{", let close = clause.firstIndex(of: "}"),
+           clause[clause.index(after: close)...].trimmingCharacters(in: .whitespacesAndNewlines) == "from"
+        {
+            return scriptImport(of: statement.module, bindings: Substring("import " + clause), isRequire: false)
         }
-
-        var isInsideBraces: Bool {
-            !braces.isEmpty
+        guard clause.first == "*" else { return nil }
+        let words = clause.dropFirst().split(whereSeparator: \.isWhitespace)
+        if words == ["from"] {
+            return MemberModuleImport(module: statement.module, importsAll: true)
         }
+        guard words.count == 3, words[0] == "as", words[2] == "from",
+              MemberReferences.isIdentifier(String(words[1]))
+        else { return nil }
+        return MemberModuleImport(module: statement.module, namespaces: [String(words[1])])
+    }
 
-        mutating func consumeLiteral() {
-            allowsRegex = false
-            afterDot = false
-            controlHead = false
-            functionHead = nil
-            nextBrace = nil
-            statementStart = false
-        }
-
-        mutating func advance(
-            in text: Substring, startingWith character: Character, afterLineBreak: Bool
-        ) -> String.Index {
-            if character == "'" || character == "\"" || character == "/" && allowsRegex,
-               let end = scriptDelimitedEnd(in: text, delimiter: character)
-            {
-                consumeLiteral()
-                return end
-            }
-            let word = text.prefix(while: MemberImports.isNameCharacter)
-            if !word.isEmpty {
-                consumeWord(word, in: text, afterLineBreak: afterLineBreak)
-                return word.endIndex
-            }
-            return consumePunctuation(character, in: text)
-        }
-
-        private mutating func consumeWord(_ word: Substring, in text: Substring, afterLineBreak: Bool) {
-            if word == "function", !afterDot,
-               let next = scriptTrivia(in: text[word.endIndex...]).rest.first,
-               next == "(" || next == "*" || MemberImports.isNameCharacter(next)
-            {
-                functionHead = statementStart || afterLineBreak && !allowsRegex
-            }
-            allowsRegex = !afterDot && Self.expressionKeywords.contains(word)
-            controlHead = !afterDot && Self.controlKeywords.contains(word)
-            nextBrace = Self.blockKeywords.contains(word) && !afterDot ? true : nil
-            statementStart = statementStart && Self.declarationPrefixes.contains(word)
-            afterDot = false
-        }
-
-        private mutating func consumePunctuation(_ character: Character, in text: Substring) -> String.Index {
-            let brace = nextBrace
-            let startsStatement = statementStart
-            nextBrace = nil
-            statementStart = false
-            defer {
-                afterDot = character == "."
-                controlHead = false
-                if character != "*" {
-                    functionHead = nil
+    private static func scriptCommonJSExport(in text: String, root: Node) -> String? {
+        let cursor = root.treeCursor
+        var seenAssignment = false
+        var exported: String?
+        while let statement = cursor.currentNode {
+            if let assignment = scriptExportsAssignment(in: statement, text: text) {
+                guard !seenAssignment else { return nil }
+                seenAssignment = true
+                if let right = assignment.child(byFieldName: "right"), right.nodeType == "identifier",
+                   let range = Range(right.range, in: text), MemberReferences.isIdentifier(String(text[range])),
+                   scriptReferenceEnds(at: text[range.upperBound...])
+                {
+                    exported = String(text[range])
                 }
             }
-            if text.hasPrefix("++") || text.hasPrefix("--") {
-                return text.index(text.startIndex, offsetBy: 2)
-            }
-            switch character {
-            case "(":
-                let paren = functionHead.map { ScriptParenthesis.function(declaration: $0) }
-                    ?? (controlHead ? .control : .group)
-                parentheses.append(paren)
-                allowsRegex = true
-            case ")":
-                switch parentheses.popLast() {
-                case .control:
-                    nextBrace = true
-                    allowsRegex = true
-                case let .function(declaration):
-                    nextBrace = declaration
-                    allowsRegex = false
-                case .group, nil:
-                    allowsRegex = false
-                }
-            case "{":
-                braces.append(brace ?? startsStatement)
-                statementStart = brace != nil || startsStatement
-                allowsRegex = true
-            case "}":
-                statementStart = braces.popLast() == true
-                allowsRegex = statementStart
-            case ";":
-                statementStart = true
-                allowsRegex = true
-            case "<":
-                // A contiguous closing tag does not start a regex in JSX or TSX.
-                allowsRegex = !text.hasPrefix("</")
-            default:
-                allowsRegex = "[,:?=+-*/%&|^!~>".contains(character)
-            }
-            return text.index(after: text.startIndex)
-        }
-
-        private static let expressionKeywords: Set<Substring> = [
-            "await", "case", "delete", "do", "else", "in", "instanceof", "return", "throw", "typeof", "void", "yield"
-        ]
-        private static let controlKeywords: Set<Substring> = ["catch", "for", "if", "switch", "while", "with"]
-        private static let blockKeywords: Set<Substring> = ["do", "else", "finally", "try"]
-        private static let declarationPrefixes: Set<Substring> = ["async", "default", "export"]
-    }
-
-    private static func scriptDelimitedEnd(in text: Substring, delimiter: Character) -> String.Index? {
-        let regex = delimiter == "/"
-        var index = text.index(after: text.startIndex)
-        var inClass = false
-        while index < text.endIndex {
-            let character = text[index]
-            index = text.index(after: index)
-            if character == delimiter, !inClass {
-                return regex ? text[index...].prefix(while: isNameCharacter).endIndex : index
-            }
-            if character == "\\", index < text.endIndex {
-                if regex, text[index].isNewline {
-                    return nil
-                }
-                index = text.index(after: index)
-            } else if regex, character == "[" || character == "]" {
-                inClass = character == "["
-            } else if character.isNewline {
-                return regex ? nil : text.index(before: index)
-            }
-        }
-        return regex ? nil : text.endIndex
-    }
-
-    /// Skip template text and its substitutions without exposing their tokens as module statements.
-    private static func scriptTemplateEnd(in text: Substring) -> String.Index {
-        // Nil denotes template text. An interpolation uses the same token and brace context as ordinary code.
-        var frames: [ScriptTokenContext?] = [nil]
-        var index = text.index(after: text.startIndex)
-        while let depth = frames.indices.last, index < text.endIndex {
-            if frames[depth] == nil {
-                let character = text[index]
-                index = text.index(after: index)
-                if character == "`" {
-                    frames.removeLast()
-                } else if character == "$", index < text.endIndex, text[index] == "{" {
-                    index = text.index(after: index)
-                    frames.append(ScriptTokenContext(statementStart: false))
-                } else if character == "\\", index < text.endIndex {
-                    index = text.index(after: index)
-                }
+            // Template and JSX contents do not introduce module statements for this analysis.
+            if !opaqueScriptNodes.contains(statement.nodeType ?? ""), cursor.goToFirstChild() {
                 continue
             }
-            let (rest, lineBreak) = scriptTrivia(in: text[index...])
-            guard let character = rest.first else { return text.endIndex }
-            switch character {
-            case "}" where frames[depth]?.isInsideBraces != true:
-                frames.removeLast()
-                index = text.index(after: rest.startIndex)
-            case "`":
-                frames[depth]?.consumeLiteral()
-                frames.append(nil)
-                index = text.index(after: rest.startIndex)
-            default:
-                index = frames[depth]?.advance(in: rest, startingWith: character, afterLineBreak: lineBreak)
-                    ?? text.index(after: rest.startIndex)
+            while !cursor.gotoNextSibling() {
+                guard cursor.gotoParent() else { return exported }
             }
         }
-        return index
+        return exported
+    }
+
+    private static let opaqueScriptNodes: Set<String> = [
+        "ERROR", "ambient_declaration", "comment", "jsx_element", "jsx_self_closing_element", "regex", "string",
+        "template_string"
+    ]
+
+    private static func scriptExportsAssignment(in statement: Node, text: String) -> Node? {
+        guard statement.nodeType == "expression_statement",
+              let assignment = statement.namedChild(at: 0), assignment.nodeType == "assignment_expression",
+              let left = assignment.child(byFieldName: "left"), left.nodeType == "member_expression",
+              let range = Range(left.range, in: text), text[range] == "module.exports"
+        else { return nil }
+        return assignment
     }
 
     private static func scriptTrivia(in text: Substring) -> (rest: Substring, lineBreak: Bool) {
@@ -355,14 +264,6 @@ extension MemberImports {
         let path = components.joined(separator: "/")
         let stems = path.isEmpty ? ["index"] : [path, path + "/index"]
         return stems.flatMap { stem in scriptExtensions.map { stem + $0 } }
-    }
-
-    static func isScriptModule(_ text: String) -> Bool {
-        lines(of: text, containingAnyOf: ["import", "export"]).contains { line in
-            let code = line.drop(while: \.isWhitespace)
-            return code.hasPrefix("import ") || code.hasPrefix("import{") || code.hasPrefix("export ")
-                || code.hasPrefix("export{")
-        }
     }
 
     /// Ranges of explicit TypeScript global augmentations, which remain global in module files.
@@ -423,10 +324,12 @@ extension MemberImports {
     /// The text of a script statement before its first string literal, with each `//` or `/* */` comment replaced by
     /// a space, and that literal's contents: the module of `import … from './card'` or `require('./card')`. Nil when
     /// no literal starts within the statement's first 4000 characters.
+    private static let scriptStatementLimit = 4000
+
     private static func scriptStatement(from text: Substring) -> (bindings: String, module: String)? {
         var bindings = ""
         var index = text.startIndex
-        let end = text.index(index, offsetBy: 4000, limitedBy: text.endIndex) ?? text.endIndex
+        let end = text.index(index, offsetBy: scriptStatementLimit, limitedBy: text.endIndex) ?? text.endIndex
         let slice = text[..<end]
         while index < end {
             let character = text[index]

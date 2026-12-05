@@ -22,6 +22,7 @@ extension CallResolver {
                 continue
             }
             if language == .python, node.kind == "lambda" {
+                names.formUnion(PythonComprehension.escapingAssignmentTargets(in: node))
                 continue
             }
             if language != .python || node.kind != "for_in_clause" {

@@ -35,8 +35,15 @@ final class StackCommandTests: XCTestCase {
         const marker = `prefix ${"`"}
         ; export*from '../decoy';
         suffix`;
+        const label = <div>
+        ; export*from '../decoy';
+        </div>;
+        class Marker {}
+        /[/*]/.test('marker');
+        debugger
+        /[/*]/.test('marker');
         export*from './public';
-        """#, to: "src/model/index.ts")
+        """#, to: "src/model/index.tsx")
         try fixture.write("export/* note */{ Frame } from './Frame';\n", to: "src/model/public.ts")
         let original = "export class Frame { baseline = 0; }\n"
         let extended = "export class Frame { baseline = 0; width = 20; render() {} }\n"

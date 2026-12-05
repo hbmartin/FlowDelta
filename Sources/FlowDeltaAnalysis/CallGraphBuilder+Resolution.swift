@@ -47,7 +47,8 @@ struct CallResolver {
     private let target: SideCallables
 
     init(files: [FileFlowDelta], pythonImports: RevisionPythonImports) {
-        index = MemberIndex(files: files)
+        let index = MemberIndex(files: files)
+        self.index = index
         var olds: [(entity: SourceEntity, node: StableID)] = []
         var news: [(entity: SourceEntity, node: StableID)] = []
         for file in files {
@@ -61,12 +62,16 @@ struct CallResolver {
         base = SideCallables(
             olds,
             snapshots: files.compactMap(\.comparison.old),
-            modulePythonImports: pythonImports.base
+            modulePythonImports: pythonImports.base,
+            index: index,
+            side: .base
         )
         target = SideCallables(
             news,
             snapshots: files.compactMap(\.comparison.new),
-            modulePythonImports: pythonImports.target
+            modulePythonImports: pythonImports.target,
+            index: index,
+            side: .target
         )
     }
 
@@ -442,7 +447,9 @@ private struct SideCallables {
     init(
         _ entries: [(entity: SourceEntity, node: StableID)],
         snapshots: [SourceSnapshot],
-        modulePythonImports: [String: PythonModuleImports]
+        modulePythonImports: [String: PythonModuleImports],
+        index: MemberIndex,
+        side: MemberIndex.Side
     ) {
         self.modulePythonImports = modulePythonImports
         imports = snapshots.reduce(into: [:]) { result, snapshot in
@@ -456,8 +463,7 @@ private struct SideCallables {
             result[snapshot.path] = MemberImports.scriptDefaultExport(in: snapshot.text)
         }
         commonJSExports = snapshots.reduce(into: [:]) { result, snapshot in
-            guard MemberFamily(snapshot.language) == .script else { return }
-            result[snapshot.path] = MemberImports.scriptCommonJSExport(in: snapshot.text)
+            result[snapshot.path] = index.reader(forPath: snapshot.path, side: side)?.scriptCommonJSExport
         }
         goPackagePaths = snapshots.reduce(into: [:]) { $0[$1.path] = $1.goPackageImportPath }
         for (_, group) in Dictionary(grouping: entries, by: \.entity.path) {
