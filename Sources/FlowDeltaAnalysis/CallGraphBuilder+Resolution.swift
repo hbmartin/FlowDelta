@@ -158,7 +158,8 @@ struct CallResolver {
     // MARK: Bare calls
 
     private func resolveBare(_ site: CallSite, for caller: Caller) -> Resolved? {
-        if let binding = caller.pythonClassBinding(named: site.name, at: site.offset) {
+        guard site.pythonComprehensionTargets?.contains(site.name) != true else { return nil }
+        if let binding = caller.pythonClassBinding(named: site.name, at: site) {
             switch binding {
             case let .function(offset):
                 let matches = caller.callables.locals[caller.entity.id]?[site.name] ?? []
@@ -173,7 +174,7 @@ struct CallResolver {
         if !local.isEmpty {
             return pick(local, for: site, as: .direct)
         }
-        guard !caller.binds(site.name, at: site.offset) else { return nil }
+        guard !caller.binds(site.name, at: site) else { return nil }
         switch caller.family {
         case .swift:
             return resolveSwiftBare(site, for: caller)
@@ -250,7 +251,7 @@ struct CallResolver {
     /// A Python bare call: a free function in the caller's file or, for a name that `from … import` brings in, the
     /// function it names in the module's file or package `__init__.py`.
     private func resolvePythonBare(_ site: CallSite, for caller: Caller) -> Resolved? {
-        guard let imports = caller.imports(binding: site.name, at: site.offset) else { return nil }
+        guard let imports = caller.imports(binding: site.name, at: site) else { return nil }
         guard let origin = imports.origins[site.name] else {
             guard !imports.binds(site.name) else { return nil }
             let binding = caller.callables.modulePythonImports[caller.entity.path]?.binding(named: site.name)
@@ -275,9 +276,16 @@ struct CallResolver {
     // MARK: Member calls
 
     private func resolveMember(_ site: CallSite, at offset: Int, operand: String?, for caller: Caller) -> Resolved? {
-        if let operand, let binding = caller.pythonClassBinding(named: operand, at: site.offset) {
-            guard case .imported = binding else { return nil }
-            return resolveModule(operand, site: site, for: caller)
+        if let operand {
+            if let targets = site.pythonComprehensionTargets,
+               targets.contains(String(operand.prefix { $0 != "." }))
+            {
+                return nil
+            }
+            if let binding = caller.pythonClassBinding(named: operand, at: site) {
+                guard case .imported = binding else { return nil }
+                return resolveModule(operand, site: site, for: caller)
+            }
         }
         guard let receiver = caller.body.reads?.receiverAt[offset] else { return nil }
         switch receiver {
@@ -286,8 +294,8 @@ struct CallResolver {
         case let .type(type):
             return resolveType(Self.typeName(type, operand: operand), site: site, for: caller)
         case let .variable(variable):
-            if let operand, !caller.binds(variable, at: site.offset),
-               let imported = caller.imports(binding: operand, at: site.offset),
+            if let operand, !caller.binds(variable, at: site),
+               let imported = caller.imports(binding: operand, at: site),
                imported.aliases[operand] != nil
             {
                 return resolveModule(operand, site: site, for: caller)
@@ -358,8 +366,8 @@ struct CallResolver {
 
     /// A Go package's or Python module's free function, through the name or alias the file imports it by.
     private func resolveModule(_ operand: String?, site: CallSite, for caller: Caller) -> Resolved? {
-        guard let operand, !caller.binds(operand, at: site.offset),
-              let imports = caller.imports(binding: operand, at: site.offset), let module = imports.aliases[operand]
+        guard let operand, !caller.binds(operand, at: site),
+              let imports = caller.imports(binding: operand, at: site), let module = imports.aliases[operand]
         else { return nil }
         let matches: (String) -> Bool
         switch caller.family {
@@ -540,20 +548,21 @@ private struct Caller {
         body.isTest
     }
 
-    func binds(_ name: String, at offset: Int) -> Bool {
-        if let binding = pythonClassBinding(named: name, at: offset) {
+    func binds(_ name: String, at site: CallSite) -> Bool {
+        if let binding = pythonClassBinding(named: name, at: site) {
             return binding.imports(for: name) == nil
         }
-        return body.goBindings?.contains(name, at: offset) ?? body.bound.contains(name)
+        return body.goBindings?.contains(name, at: site.offset) ?? body.bound.contains(name)
     }
 
-    func pythonClassBinding(named name: String, at offset: Int) -> PythonNamespaceBinding? {
-        guard let scope = callables.pythonClassScopes[entity.id]?.last(where: { $0.range.contains(offset) })
+    func pythonClassBinding(named name: String, at site: CallSite) -> PythonNamespaceBinding? {
+        guard site.pythonComprehensionTargets == nil,
+              let scope = callables.pythonClassScopes[entity.id]?.last(where: { $0.range.contains(site.offset) })
         else { return nil }
-        if let binding = scope.binding(named: name, at: offset) {
+        if let binding = scope.binding(named: name, at: site.offset) {
             return binding
         }
-        if let dot = name.firstIndex(of: "."), scope.binding(named: String(name[..<dot]), at: offset) != nil {
+        if let dot = name.firstIndex(of: "."), scope.binding(named: String(name[..<dot]), at: site.offset) != nil {
             return .opaque
         }
         return nil
@@ -569,16 +578,16 @@ private struct Caller {
     }
 
     /// An import in the caller's lexical scope shadows the file binding, even before its statement executes.
-    func imports(binding name: String, at offset: Int) -> CallImports? {
+    func imports(binding name: String, at site: CallSite) -> CallImports? {
         guard family == .python else { return fileImports }
-        if let binding = pythonClassBinding(named: name, at: offset) {
+        if let binding = pythonClassBinding(named: name, at: site) {
             return binding.imports(for: name)
         }
         var scope: StableID? = entity.id
         while let current = scope {
             let imports = callables.pythonImports[current]?.filter { $0.imports.binds(name) } ?? []
             if !imports.isEmpty {
-                return imports.last { $0.offset <= offset }?.imports
+                return imports.last { $0.offset <= site.offset }?.imports
             }
             scope = callables.encloser[current]
         }

@@ -28,6 +28,56 @@ final class StackCommandTests: XCTestCase {
         XCTAssertEqual(plan.edges.first?.dependencies.first?.reason, .member)
     }
 
+    func testCompactReexportsThroughUnchangedBarrelsPreserveTheExactDependencyOnReplay() throws {
+        let fixture = try temporaryGitFixture()
+        try fixture.write(#"""
+        function matches(text: string) { return /[/*]/.test(text); }
+        const marker = `prefix ${"`"}
+        ; export*from '../decoy';
+        suffix`;
+        export*from './public';
+        """#, to: "src/model/index.ts")
+        try fixture.write("export/* note */{ Frame } from './Frame';\n", to: "src/model/public.ts")
+        let original = "export class Frame { baseline = 0; }\n"
+        let extended = "export class Frame { baseline = 0; width = 20; render() {} }\n"
+        for path in ["src/model/Frame.ts", "src/decoy.ts"] {
+            try fixture.write(original, to: path)
+        }
+        let header = "import { Frame } from './model';\n"
+        try fixture.write(header + "export function draw(frame: Frame) { return 0; }\n", to: "src/draw.ts")
+        try fixture.commit("base")
+        for path in ["src/model/Frame.ts", "src/decoy.ts"] {
+            try fixture.write(extended, to: path)
+        }
+        try fixture.write(
+            header + "export function draw(frame: Frame) { frame.render(); return frame.width; }\n", to: "src/draw.ts"
+        )
+        try fixture.commit("draw the imported Frame")
+
+        let report = try fixture.report(["HEAD~1"])
+        let graph = try XCTUnwrap(report.callGraph)
+        let nodes = Dictionary(uniqueKeysWithValues: graph.nodes.map { ($0.id, $0) })
+        let edge = try XCTUnwrap(graph.edges.first { nodes[$0.callee]?.name == "Frame.render()" })
+        XCTAssertEqual(nodes[edge.callee]?.path, "src/model/Frame.ts")
+        XCTAssertEqual(edge.resolution, .receiver)
+        let frameChanges = report.entityChanges.filter { $0.new?.path == "src/model/Frame.ts" }
+        let definition = try XCTUnwrap(frameChanges.first { $0.new?.name == "Frame" }?.entityID)
+        let renderer = try XCTUnwrap(frameChanges.first { $0.new?.name == "render" }?.entityID)
+        let draw = try XCTUnwrap(report.entityChanges.first { $0.new?.name == "draw" }?.entityID)
+        let plan = FlowStackPlanner.plan(report.with(concerns: nil))
+        let memberDependencies = plan.edges.flatMap(\.dependencies).filter {
+            $0.reason == .member && $0.dependent == draw
+        }
+        XCTAssertEqual(Set(memberDependencies.map(\.prerequisite)), [definition, renderer])
+
+        let saved = try fixture.saveReport(["HEAD~1"], as: "report.json")
+        let fresh = fixture.run(["stack", "--format", "json", "HEAD~1"])
+        let replay = try runWithoutGit(["stack", "--format", "json", "--report", saved], in: temporaryDirectory())
+        XCTAssertEqual(fresh.status, 0, fresh.error)
+        XCTAssertEqual(replay.status, 0, replay.error)
+        XCTAssertEqual(replay.output, fresh.output)
+    }
+
     func testThePlanIsWrittenInEveryFormat() throws {
         let fixture = try sharedFileFixture()
         let report = try fixture.report(["HEAD~1"])

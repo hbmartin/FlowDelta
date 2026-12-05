@@ -37,6 +37,45 @@ final class GoReviewResolutionTests: XCTestCase {
         ])
     }
 
+    func testTypeSwitchCaseAliasTakesPrecedenceOverItsInitializer() throws {
+        let report = try analyzeMembers([("run.go", .go, "", """
+        package app
+        type Panel struct{}
+        type Fallback struct{}
+        func (Panel) Render() {}
+        func (Fallback) Render() {}
+        func Same(value interface { Render() }) {
+            p := Fallback{}
+            switch p := value; p := p.(type) {
+            case Panel: p.Render()
+            case *Panel, Fallback: p.Render()
+            default: p.Render()
+            }
+            p.Render()
+        }
+        func Distinct(value any) {
+            switch q := value; p := q.(type) {
+            case Panel: p.Render()
+            }
+        }
+        """)])
+
+        XCTAssertEqual(callEdges(in: report, from: ["Distinct", "Same"]), [
+            "Distinct -> Panel.Render receiver added",
+            "Same -> ?Render - added",
+            "Same -> Fallback.Render receiver added",
+            "Same -> Panel.Render receiver added"
+        ])
+        let same = try changedEntityID("Same", in: report)
+        let references = MemberReferences.references(in: report.files).filter {
+            $0.user == same && $0.member == "Render"
+        }
+        XCTAssertEqual(Set(references.map(\.definer)), try [
+            changedEntityID("Render", in: "Panel", of: report),
+            changedEntityID("Render", in: "Fallback", of: report)
+        ])
+    }
+
     func testSameBlockShortDeclarationsPreserveParameterAndLocalTypes() throws {
         let report = try analyzeMembers([("run.go", .go, "", """
         package app

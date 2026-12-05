@@ -4,7 +4,8 @@ extension CallResolver {
     /// The names a Go, TypeScript, JavaScript or Python body binds anywhere inside it, the parameters of the
     /// functions inside it included: Go `:=`, `var`, `const`, `range` and type-switch names; TypeScript and JavaScript
     /// `const`, `let` and `var` names, destructured ones included, and `catch` and `for … of` names; and Python
-    /// assignment, `for`, `with … as`, `except … as` and `:=` targets. A bare call of one calls the bound value rather
+    /// assignment, `for`, `with … as`, `except … as` and `:=` targets. Comprehension loop targets are tracked at
+    /// each call site instead. A bare call of one calls the bound value rather
     /// than a function of the same name. Scopes are not told apart, which can only leave a call unresolved. Swift
     /// bindings are `MemberImplicitReads.boundNames`.
     ///
@@ -23,7 +24,9 @@ extension CallResolver {
             if language == .python, node.kind == "lambda" {
                 continue
             }
-            collectBindingTargets(of: node, family: family, into: &names)
+            if language != .python || node.kind != "for_in_clause" {
+                collectBindingTargets(of: node, family: family, into: &names)
+            }
             pending.append(contentsOf: node.children)
         }
         return names
