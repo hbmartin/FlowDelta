@@ -10,7 +10,7 @@ extension CallResolver {
     ///
     /// The walks keep their own stacks, so that however deeply the body nests they never run out of the thread's.
     static func localBindings(in body: SyntaxNode, language: SourceLanguage) -> Set<String> {
-        guard let binders = binderFields[MemberFamily(language)] else { return [] }
+        let family = MemberFamily(language)
         var names: Set<String> = []
         var pending = [body]
         while let node = pending.popLast() {
@@ -23,14 +23,17 @@ extension CallResolver {
             if language == .python, node.kind == "lambda" {
                 continue
             }
-            if let fields = binders[node.kind] {
-                for child in node.children where fields.contains(child.fieldName ?? "*") {
-                    collectBindings(in: child, into: &names)
-                }
-            }
+            collectBindingTargets(of: node, family: family, into: &names)
             pending.append(contentsOf: node.children)
         }
         return names
+    }
+
+    static func collectBindingTargets(of node: SyntaxNode, family: MemberFamily, into names: inout Set<String>) {
+        guard let fields = binderFields[family]?[node.kind] else { return }
+        for child in node.children where fields.contains(child.fieldName ?? "*") {
+            collectBindings(in: child, into: &names)
+        }
     }
 
     /// The fields of each binding node that hold what it binds, by family; `*` for the children that have no field.

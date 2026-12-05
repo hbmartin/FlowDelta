@@ -130,54 +130,7 @@ struct CallImports: Sendable {
     }
 }
 
-/// Module-level imports found in the parsed file. Conditional imports can add a possible binding, while an
-/// unconditional import replaces the bindings before it.
-struct PythonModuleImports: Sendable {
-    private struct Binding: Hashable, Sendable {
-        let origin: CallImports.Origin?
-        let alias: String?
-    }
-
-    private var alternatives: [String: Set<Binding>] = [:]
-    private(set) var imports = CallImports()
-
-    init(root: SyntaxNode) {
-        var pending = root.children.reversed().map { ($0, false) }
-        while let (node, conditional) = pending.popLast() {
-            switch node.kind {
-            case "class_definition", "function_definition", "lambda":
-                continue
-            case "import_statement", "import_from_statement":
-                let declaration = CallImports(text: node.text, language: .python)
-                for name in Set(declaration.aliases.keys).union(declaration.origins.keys) {
-                    let binding = Binding(origin: declaration.origins[name], alias: declaration.aliases[name])
-                    if conditional {
-                        alternatives[name, default: []].insert(binding)
-                    } else {
-                        alternatives[name] = [binding]
-                    }
-                }
-            default:
-                let nested = conditional || Self.conditionalKinds.contains(node.kind)
-                pending.append(contentsOf: node.children.reversed().map { ($0, nested) })
-            }
-        }
-        for (name, choices) in alternatives where choices.count == 1 {
-            guard let binding = choices.first else { continue }
-            imports.setPythonBinding(name, origin: binding.origin, alias: binding.alias)
-        }
-    }
-
-    func isAmbiguous(_ name: String) -> Bool {
-        (alternatives[name]?.count ?? 0) > 1
-    }
-
-    private static let conditionalKinds: Set<String> = [
-        "for_statement", "if_statement", "match_statement", "try_statement", "while_statement", "with_statement"
-    ]
-}
-
-private extension CallImports {
+extension CallImports {
     mutating func setPythonBinding(_ name: String, origin: Origin?, alias: String?) {
         origins[name] = origin
         aliases[name] = alias

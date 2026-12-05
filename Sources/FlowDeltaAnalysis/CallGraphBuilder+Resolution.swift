@@ -158,6 +158,17 @@ struct CallResolver {
     // MARK: Bare calls
 
     private func resolveBare(_ site: CallSite, for caller: Caller) -> Resolved? {
+        if let binding = caller.pythonClassBinding(named: site.name, at: site.offset) {
+            switch binding {
+            case let .function(offset):
+                let matches = caller.callables.locals[caller.entity.id]?[site.name] ?? []
+                return pick(matches.filter { $0.declarationOffset == offset }, for: site, as: .direct)
+            case .imported:
+                return resolvePythonBare(site, for: caller)
+            case .opaque:
+                return nil
+            }
+        }
         let local = caller.localFunctions(named: site.name)
         if !local.isEmpty {
             return pick(local, for: site, as: .direct)
@@ -167,9 +178,8 @@ struct CallResolver {
         case .swift:
             return resolveSwiftBare(site, for: caller)
         case .go:
-            let directory = Self.directory(of: caller.entity.path)
             let free = caller.candidates(named: site.name)
-                .filter { $0.isFree && Self.directory(of: $0.path) == directory }
+                .filter { $0.isFree && index.canSeeGoDeclaration(in: $0.path, from: caller.scope) }
             return pick(free, for: site, as: .direct)
         case .python:
             return resolvePythonBare(site, for: caller)
@@ -240,11 +250,17 @@ struct CallResolver {
     /// A Python bare call: a free function in the caller's file or, for a name that `from … import` brings in, the
     /// function it names in the module's file or package `__init__.py`.
     private func resolvePythonBare(_ site: CallSite, for caller: Caller) -> Resolved? {
-        guard let origin = caller.imports(binding: site.name, at: site.offset)?.origins[site.name] else {
-            if caller.imports(binding: site.name, at: site.offset) == nil {
-                return nil
+        guard let imports = caller.imports(binding: site.name, at: site.offset) else { return nil }
+        guard let origin = imports.origins[site.name] else {
+            guard !imports.binds(site.name) else { return nil }
+            let binding = caller.callables.modulePythonImports[caller.entity.path]?.binding(named: site.name)
+            let free = caller.candidates(named: site.name).filter { callee in
+                guard callee.isFree, callee.path == caller.entity.path else { return false }
+                if case let .function(offset) = binding {
+                    return callee.declarationOffset == offset
+                }
+                return true
             }
-            let free = caller.candidates(named: site.name).filter { $0.isFree && $0.path == caller.entity.path }
             return pick(free, for: site, as: .direct)
         }
         let module = Self.pythonModuleFiles(for: origin.specifier, from: caller.entity.path)
@@ -259,6 +275,10 @@ struct CallResolver {
     // MARK: Member calls
 
     private func resolveMember(_ site: CallSite, at offset: Int, operand: String?, for caller: Caller) -> Resolved? {
+        if let operand, let binding = caller.pythonClassBinding(named: operand, at: site.offset) {
+            guard case .imported = binding else { return nil }
+            return resolveModule(operand, site: site, for: caller)
+        }
         guard let receiver = caller.body.reads?.receiverAt[offset] else { return nil }
         switch receiver {
         case let .owner(path):
@@ -383,6 +403,7 @@ struct CallResolver {
 private struct Callable {
     let node: StableID
     let path: String
+    let declarationOffset: Int
     /// The full path of the type the callable is declared in (`MemberIndex.typePath(of:)`); empty outside types.
     let containerPath: [String]
     /// Whether the callable is a function declared outside any type.
@@ -408,6 +429,7 @@ private struct SideCallables {
     let goPackagePaths: [String: String]
     let modulePythonImports: [String: PythonModuleImports]
     private(set) var pythonImports: [StableID: [ScopedPythonImport]] = [:]
+    private(set) var pythonClassScopes: [StableID: [PythonClassScope]] = [:]
 
     init(
         _ entries: [(entity: SourceEntity, node: StableID)],
@@ -452,10 +474,14 @@ private struct SideCallables {
             guard let language = SourceLanguage(path: entity.path) else { continue }
             if language == .python {
                 pythonImports[entity.id] = ScopedPythonImport.inBody(entity.body)
+                if entity.body.text.contains("class") {
+                    pythonClassScopes[entity.id] = PythonClassScope.inBody(entity.body)
+                }
             }
             let callable = Callable(
                 node: node,
                 path: entity.path,
+                declarationOffset: entity.range.start.utf16Offset,
                 containerPath: MemberIndex.typePath(of: entity),
                 isFree: entity.kind == .function && entity.resolvedContainerPath.isEmpty,
                 isStatic: entity.declarationHeader?.prefix { $0 != "(" }.contains {
@@ -515,7 +541,22 @@ private struct Caller {
     }
 
     func binds(_ name: String, at offset: Int) -> Bool {
-        body.goBindings?.contains(name, at: offset) ?? body.bound.contains(name)
+        if let binding = pythonClassBinding(named: name, at: offset) {
+            return binding.imports(for: name) == nil
+        }
+        return body.goBindings?.contains(name, at: offset) ?? body.bound.contains(name)
+    }
+
+    func pythonClassBinding(named name: String, at offset: Int) -> PythonNamespaceBinding? {
+        guard let scope = callables.pythonClassScopes[entity.id]?.last(where: { $0.range.contains(offset) })
+        else { return nil }
+        if let binding = scope.binding(named: name, at: offset) {
+            return binding
+        }
+        if let dot = name.firstIndex(of: "."), scope.binding(named: String(name[..<dot]), at: offset) != nil {
+            return .opaque
+        }
+        return nil
     }
 
     var imports: Set<String> {
@@ -530,6 +571,9 @@ private struct Caller {
     /// An import in the caller's lexical scope shadows the file binding, even before its statement executes.
     func imports(binding name: String, at offset: Int) -> CallImports? {
         guard family == .python else { return fileImports }
+        if let binding = pythonClassBinding(named: name, at: offset) {
+            return binding.imports(for: name)
+        }
         var scope: StableID? = entity.id
         while let current = scope {
             let imports = callables.pythonImports[current]?.filter { $0.imports.binds(name) } ?? []
@@ -538,7 +582,7 @@ private struct Caller {
             }
             scope = callables.encloser[current]
         }
-        if callables.modulePythonImports[entity.path]?.isAmbiguous(name) == true {
+        if callables.modulePythonImports[entity.path]?.binding(named: name) == .opaque {
             return nil
         }
         return fileImports
@@ -556,8 +600,14 @@ private struct Caller {
     func localFunctions(named name: String) -> [Callable] {
         var scope: StableID? = entity.id
         while let current = scope {
-            if let found = callables.locals[current]?[name], !found.isEmpty {
-                return found
+            if let found = callables.locals[current]?[name] {
+                let classScopes = callables.pythonClassScopes[current] ?? []
+                let visible = found.filter { candidate in
+                    !classScopes.contains { $0.range.contains(candidate.declarationOffset) }
+                }
+                if !visible.isEmpty {
+                    return visible
+                }
             }
             scope = callables.encloser[current]
         }

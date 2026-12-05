@@ -54,11 +54,11 @@ extension CallGraphBuilder {
                 sites.append(site)
             }
             let children = next.node.children
-            for child in children.reversed() {
+            let annotations = language == .swift && next.node.kind == "property_declaration"
+                ? swiftValueAnnotations(in: children) : [:]
+            for (index, child) in children.enumerated().reversed() {
                 let isClosure = language == .swift && child.kind == "lambda_literal"
-                let annotation = next.node.kind == "property_declaration" && child.fieldName == "value"
-                    ? children.first { $0.kind == "type_annotation" }?.children.last(where: \.isNamed)
-                    : nil
+                let annotation = annotations[index]
                 let type: String? = if language != .swift {
                     nil
                 } else if let annotation, !isClosure {
@@ -84,11 +84,30 @@ extension CallGraphBuilder {
         let returnType: String?
     }
 
+    private static func swiftValueAnnotations(in children: [SyntaxNode]) -> [Int: SyntaxNode] {
+        var annotations: [Int: SyntaxNode] = [:]
+        var annotation: SyntaxNode?
+        for (index, child) in children.enumerated() {
+            if child.kind == "type_annotation" {
+                annotation = child.children.last(where: isSwiftTypeSyntax)
+            } else if !child.isNamed, child.text == "," {
+                annotation = nil
+            } else if child.fieldName == "value" {
+                annotations[index] = annotation
+            }
+        }
+        return annotations
+    }
+
     private static func swiftFunctionResult(_ signature: SyntaxNode?) -> String? {
         guard let signature, ["function_type", "lambda_function_type"].contains(signature.kind),
               let arrow = signature.children.firstIndex(where: { !$0.isNamed && $0.text == "->" })
         else { return nil }
-        return signature.children.dropFirst(arrow + 1).first(where: \.isNamed)?.text
+        return signature.children.dropFirst(arrow + 1).first(where: isSwiftTypeSyntax)?.text
+    }
+
+    private static func isSwiftTypeSyntax(_ node: SyntaxNode) -> Bool {
+        node.isNamed && node.kind != "comment" && node.kind != "multiline_comment"
     }
 
     private static let nestedCallableKinds: Set<String> = [

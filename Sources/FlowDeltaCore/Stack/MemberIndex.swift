@@ -48,10 +48,22 @@ package struct MemberIndex: Sendable {
             }
         }
 
-        mutating func insert(member: String, of type: [String], family: MemberFamily, isTest: Bool) {
+        mutating func insert(
+            member: String,
+            of type: [String],
+            family: MemberFamily,
+            goPackage: GoPackage?,
+            isTest: Bool
+        ) {
             all.members[family, default: [:]][member, default: []].insert(type)
+            if let goPackage {
+                all.goMembers[goPackage, default: [:]][member, default: []].insert(type)
+            }
             if !isTest {
                 production.members[family, default: [:]][member, default: []].insert(type)
+                if let goPackage {
+                    production.goMembers[goPackage, default: [:]][member, default: []].insert(type)
+                }
             }
         }
     }
@@ -192,8 +204,10 @@ package struct MemberIndex: Sendable {
     /// Go promotes a member from the shallowest embedded type that declares it, provided its path is unique.
     package func goMemberOwner(_ member: String, receiver: [String], scope: MemberScope) -> [String]? {
         guard let root = receiver.last else { return nil }
-        let declaring = typePaths(declaring: member, family: .go, side: scope.side, includingTests: scope.isTest)
         let names = typeNames(on: scope.side)
+        guard let unit = names.goPackage(of: scope.path),
+              let declaring = declarations(scope.side).tables(includingTests: scope.isTest).goMembers[unit]?[member]
+        else { return nil }
         var level = [root: 1]
         var visited = Set<String>()
         while !level.isEmpty {
@@ -205,7 +219,7 @@ package struct MemberIndex: Sendable {
             visited.formUnion(level.keys)
             var next: [String: Int] = [:]
             for (owner, count) in level {
-                for embedded in names.goEmbeddedTypes(of: owner, in: scope.path) where !visited.contains(embedded) {
+                for embedded in names.goEmbeddedTypes(of: owner, in: unit) where !visited.contains(embedded) {
                     next[embedded] = min(2, next[embedded, default: 0] + count)
                 }
             }
@@ -298,7 +312,7 @@ package struct MemberIndex: Sendable {
     ///   names it, as `name` when given (`{ Props }`, `{ Props as P }` for `P`, Python's `from m import Props` or `*`),
     ///   or through a namespace or default import, or Python's `import m`, that the file qualifies it with
     ///   (`Util.Props`); never when the reader's own file declares a type of that path.
-    /// - Go: only a type in the reader's own package directory.
+    /// - Go: only a type in the reader's own package.
     ///
     /// A reader outside test paths ignores the declarations in test paths.
     package func canSee(type typePath: [String], in path: String, from scope: MemberScope, named name: String? = nil)
@@ -306,10 +320,17 @@ package struct MemberIndex: Sendable {
     {
         switch scope.family {
         case .swift: canSeeSwiftType(typePath, in: path, from: scope)
-        case .go: Self.directory(of: path) == Self.directory(of: scope.path)
+        case .go:
+            canSeeGoDeclaration(in: path, from: scope)
         case .script: canSeeScriptType(typePath, in: path, from: scope, named: name)
         case .python: canSeeImportedType(typePath, in: path, from: scope, named: name)
         }
+    }
+
+    package func canSeeGoDeclaration(in path: String, from scope: MemberScope) -> Bool {
+        let names = typeNames(on: scope.side)
+        guard let unit = names.goPackage(of: scope.path) else { return false }
+        return names.goPackage(of: path) == unit && (scope.isTest || !SourcePathRole.isTest(path))
     }
 
     /// The SwiftPM module of a Swift file: the directory after the first `Sources` or `Tests` directory of its path,
@@ -483,8 +504,8 @@ package struct MemberIndex: Sendable {
                 }
             }
             if let result = MemberDeclarations.resultType(of: entity, language: language) {
-                if language == .go, !isTest {
-                    typeNames.insertGoResult(result, of: entity)
+                if language == .go {
+                    typeNames.insertGoResult(result, of: entity, isTest: isTest)
                 }
                 typeNames.insert(result: result, of: entity.name, family: family)
             }
@@ -498,8 +519,9 @@ package struct MemberIndex: Sendable {
             if let method = MemberDeclarations.methodName(of: entity) {
                 names.insert(method)
             }
+            let goPackage = language == .go ? typeNames.goPackage(of: entity.path) : nil
             for name in names {
-                declared.insert(member: name, of: typePath, family: family, isTest: isTest)
+                declared.insert(member: name, of: typePath, family: family, goPackage: goPackage, isTest: isTest)
             }
         }
     }
@@ -509,6 +531,7 @@ package struct MemberIndex: Sendable {
 private struct MemberDeclarationTables {
     /// The full paths of the types that declare each member, by member name.
     var members: [MemberFamily: [String: Set<[String]>]] = [:]
+    var goMembers: [GoPackage: [String: Set<[String]>]] = [:]
     /// The full paths of the types, by last name.
     var types: [MemberFamily: [String: Set<[String]>]] = [:]
     /// The units that declare each type, by full path: Swift modules' directories, files, and Go package directories.

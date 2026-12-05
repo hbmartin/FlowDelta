@@ -235,6 +235,34 @@ package enum MemberImports {
         return words.count > 1 ? lines.sorted { $0.startIndex < $1.startIndex } : lines
     }
 
+    /// A Go package clause follows only whitespace, a possible BOM, and comments such as build constraints.
+    static func goPackageName(in text: String) -> String? {
+        var source = text[...]
+        if source.first == "\u{FEFF}" {
+            source.removeFirst()
+        }
+        guard let declaration = skippingGoTrivia(source), declaration.hasPrefix("package") else { return nil }
+        let clause = declaration.dropFirst("package".count)
+        guard let name = skippingGoTrivia(clause), name.startIndex != clause.startIndex else { return nil }
+        let identifier = String(name.prefix(while: isNameCharacter))
+        return MemberReferences.isIdentifier(identifier) ? identifier : nil
+    }
+
+    private static func skippingGoTrivia(_ text: Substring) -> Substring? {
+        var source = text
+        while true {
+            source = source.drop(while: \.isWhitespace)
+            if source.hasPrefix("//") {
+                source = source.drop(while: { !$0.isNewline })
+            } else if source.hasPrefix("/*") {
+                guard let end = source.dropFirst(2).range(of: "*/")?.upperBound else { return nil }
+                source = source[end...]
+            } else {
+                return source
+            }
+        }
+    }
+
     // MARK: Languages
 
     private static let scriptGlobals: Set<String> = [

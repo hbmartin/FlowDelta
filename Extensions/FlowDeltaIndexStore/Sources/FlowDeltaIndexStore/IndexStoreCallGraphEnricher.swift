@@ -137,20 +137,25 @@ public final class IndexStoreCallGraphEnricher: CallGraphEnriching, @unchecked S
             }
         )
         var calls: [IndexedCall] = []
+        var uncertainCalls: Set<IndexedNamedCall> = []
         for occurrence in occurrences where occurrence.roles.contains(.call) {
             guard let callerRelation = occurrence.relations.first(where: {
                 $0.roles.contains(.calledBy) || $0.roles.contains(.containedBy)
             }) else { continue }
             let filePath = resolver.relativePath(ofIndexed: occurrence.location.path)
-            guard let caller = resolver.match(callerRelation.symbol, readerPath: filePath),
-                  let callee = resolver.match(occurrence.symbol, readerPath: resolver.path(of: caller.id) ?? filePath),
-                  caller.id != callee.id
-            else { continue }
+            guard let caller = resolver.match(callerRelation.symbol, readerPath: filePath) else { continue }
+            let name = IndexStoreSymbolResolver.simpleName(occurrence.symbol.name)
+            let readerPath = resolver.path(of: caller.id) ?? filePath
+            guard let callee = resolver.match(occurrence.symbol, readerPath: readerPath) else {
+                uncertainCalls.insert(IndexedNamedCall(caller: caller.id, name: name))
+                continue
+            }
+            guard caller.id != callee.id else { continue }
             calls.append(IndexedCall(
                 caller: caller.id,
                 callee: callee.id,
                 resolution: caller.resolution == .index && callee.resolution == .index ? .index : .name,
-                calleeName: IndexStoreSymbolResolver.simpleName(occurrence.symbol.name)
+                calleeName: name
             ))
         }
         let indexedEndpoints = Set(calls.flatMap { [$0.caller, $0.callee] })
@@ -158,7 +163,8 @@ public final class IndexStoreCallGraphEnricher: CallGraphEnriching, @unchecked S
             calls,
             into: graph,
             addedNodes: resolver.addedNodes.values.filter { indexedEndpoints.contains($0.id) },
-            locatedNodes: resolver.locatedNodes
+            locatedNodes: resolver.locatedNodes,
+            uncertainCalls: uncertainCalls
         )
         Self.logger.notice(
             "IndexStoreDB enriched call graph from \(sourceFiles.count) files to \(enriched.nodes.count) nodes and \(enriched.edges.count) edges"

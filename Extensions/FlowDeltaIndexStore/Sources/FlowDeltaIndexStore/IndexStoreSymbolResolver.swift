@@ -165,7 +165,8 @@ struct IndexStoreSymbolResolver {
     }
 
     private func localPath(for indexedPath: String) -> String {
-        guard let sourcePathMapping, let relative = Self.relativeSource(indexedPath, below: indexedSourceRoots)
+        guard let sourcePathMapping, Self.relativeSource(indexedPath, below: localSourceRoots) == nil,
+              let relative = Self.relativeSource(indexedPath, below: indexedSourceRoots)
         else { return indexedPath }
         return URL(fileURLWithPath: sourcePathMapping.localRoot).appendingPathComponent(relative).path
     }

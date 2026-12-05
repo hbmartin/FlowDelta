@@ -24,20 +24,19 @@ extension MemberImports {
     }
 
     package static func scriptCommonJSExport(in text: String) -> String? {
-        let assignments = lines(of: text, containingAnyOf: ["module.exports"]).flatMap(statementStarts)
-            .compactMap { line -> Substring? in
-                guard line.hasPrefix("module.exports") else { return nil }
-                let tail = line.dropFirst("module.exports".count).drop(while: \.isWhitespace)
-                guard tail.first == "=" else { return nil }
-                return tail.dropFirst().drop(while: \.isWhitespace)
-            }
+        let exports = "module.exports"
+        let assignments = scriptStatementStarts(in: text, matching: exports).compactMap { start -> Substring? in
+            let tail = scriptTrivia(in: start.dropFirst(exports.count)).rest
+            guard tail.first == "=", !tail.hasPrefix("=="), !tail.hasPrefix("=>") else { return nil }
+            return scriptTrivia(in: tail.dropFirst()).rest
+        }
         guard assignments.count == 1, let value = assignments.first else { return nil }
         let name = value.prefix(while: isNameCharacter)
-        let rest = value.dropFirst(name.count).drop(while: \.isWhitespace)
-        guard MemberReferences.isIdentifier(String(name)),
-              rest.isEmpty || rest.hasPrefix(";") || rest.hasPrefix("//") || rest.hasPrefix("/*")
+        let identifier = String(name)
+        guard MemberReferences.isIdentifier(identifier),
+              scriptReferenceEnds(at: value[name.endIndex...])
         else { return nil }
-        return String(name)
+        return identifier
     }
 
     package static func scriptDefaultExport(in text: String) -> String? {
@@ -72,9 +71,9 @@ extension MemberImports {
 
     /// Relative modules re-exported by a script file, together with the names they supply.
     package static func scriptReexports(in text: String) -> [MemberModuleImport] {
-        lines(of: text, containingAnyOf: ["export"]).flatMap(statementStarts).compactMap { start in
-            guard start.hasPrefix("export "),
-                  let statement = scriptStatement(from: text[start.startIndex...])
+        scriptStatementStarts(in: text, matching: "export").compactMap { start in
+            guard let next = start.dropFirst("export".count).first, next.isWhitespace || next == "{" || next == "*",
+                  let statement = scriptStatement(from: start)
             else { return nil }
             let header = statement.bindings.dropFirst("export".count).trimmingCharacters(in: .whitespacesAndNewlines)
             let clause = header.hasPrefix("type ") ? header.dropFirst("type ".count)[...] : header[...]
@@ -92,35 +91,89 @@ extension MemberImports {
         }
     }
 
-    private static func statementStarts(_ line: Substring) -> [Substring] {
-        var starts = [line.drop(while: \.isWhitespace)]
-        var index = line.startIndex
-        while index < line.endIndex {
-            let character = line[index]
-            index = line.index(after: index)
-            switch character {
-            case ";":
-                starts.append(line[index...].drop(while: \.isWhitespace))
-            case "'", "\"", "`":
-                while index < line.endIndex {
-                    let next = line[index]
-                    index = line.index(after: index)
-                    if next == character {
-                        break
-                    }
-                    if next == "\\", index < line.endIndex {
-                        index = line.index(after: index)
-                    }
-                }
-            case "/":
-                if let after = commentEnd(in: line[line.index(before: index)...]) {
-                    index = after
-                }
-            default:
+    /// Find potential statement starts without treating delimiters inside comments or literals as code.
+    private static func scriptStatementStarts(in text: String, matching prefix: String) -> [Substring] {
+        guard text.contains(prefix) else { return [] }
+        var starts: [Substring] = []
+        var index = text.startIndex
+        var atStart = true
+        var previous: Character?
+        while index < text.endIndex {
+            let rest = text[index...]
+            let trivia = scriptTrivia(in: rest)
+            if trivia.rest.startIndex != index {
+                atStart = atStart || trivia.lineBreak
+                index = trivia.rest.startIndex
+                continue
+            }
+            let character = text[index]
+            if atStart, rest.hasPrefix(prefix) {
+                starts.append(rest)
+            }
+            let literalEnd = scriptLiteralEnd(in: rest, allowsRegex: atStart || previous.map {
+                "=(:,[?!".contains($0)
+            } == true)
+            index = literalEnd ?? text.index(after: index)
+            atStart = character == ";"
+            previous = character
+        }
+        return starts
+    }
+
+    private static func scriptLiteralEnd(in text: Substring, allowsRegex: Bool) -> String.Index? {
+        guard let delimiter = text.first else { return nil }
+        let regex = delimiter == "/" && allowsRegex
+        guard regex || "'\"`".contains(delimiter) else { return nil }
+        var index = text.index(after: text.startIndex)
+        var inClass = false
+        while index < text.endIndex {
+            let character = text[index]
+            index = text.index(after: index)
+            if character == delimiter, !inClass {
+                return index
+            }
+            if character == "\\", index < text.endIndex {
+                index = text.index(after: index)
+            } else if regex, character == "[" || character == "]" {
+                inClass = character == "["
+            } else if character.isNewline, delimiter != "`" {
+                return nil
+            }
+        }
+        return regex ? nil : text.endIndex
+    }
+
+    private static func scriptTrivia(in text: Substring) -> (rest: Substring, lineBreak: Bool) {
+        var rest = text
+        var lineBreak = false
+        while let first = rest.first {
+            if first.isWhitespace {
+                lineBreak = lineBreak || first.isNewline
+                rest = rest.dropFirst()
+            } else if first == "/", let end = commentEnd(in: rest) {
+                lineBreak = lineBreak || rest[..<end].contains(where: \.isNewline)
+                rest = rest[end...]
+            } else {
                 break
             }
         }
-        return starts
+        return (rest, lineBreak)
+    }
+
+    private static func scriptReferenceEnds(at text: Substring) -> Bool {
+        let (rest, lineBreak) = scriptTrivia(in: text)
+        guard let next = rest.first, next != ";", next != "}" else { return true }
+        guard lineBreak else { return false }
+        // On a new line the expression may still continue, even across a comment.
+        if rest.hasPrefix("++") || rest.hasPrefix("--") {
+            return true
+        }
+        if next == "!", !rest.hasPrefix("!=") {
+            return true
+        }
+        guard !"(.[]`?+-*/%<>=!&^|,:".contains(next) else { return false }
+        let word = rest.prefix(while: isNameCharacter)
+        return !["in", "instanceof", "as", "satisfies"].contains(word)
     }
 
     /// Repository-relative paths for a local script module, using the same stems as member visibility.
