@@ -116,11 +116,15 @@ extension MemberImports {
                 index = scriptTemplateEnd(in: rest)
                 context.consumeLiteral()
             } else {
-                index = context.advance(in: rest, startingWith: character)
+                index = context.advance(in: rest, startingWith: character, afterLineBreak: lineBreak)
             }
             atStart = character == ";"
         }
         return starts
+    }
+
+    private enum ScriptParenthesis {
+        case group, control, function(declaration: Bool)
     }
 
     /// Newlines can begin a statement without changing whether a following slash can start an operand.
@@ -128,15 +132,32 @@ extension MemberImports {
         private var allowsRegex = true
         private var afterDot = false
         private var controlHead = false
-        private var parentheses: [Bool] = []
+        private var functionHead: Bool?
+        private var nextBrace: Bool?
+        private var parentheses: [ScriptParenthesis] = []
+        private var braces: [Bool] = []
+        private var statementStart: Bool
+
+        init(statementStart: Bool = true) {
+            self.statementStart = statementStart
+        }
+
+        var isInsideBraces: Bool {
+            !braces.isEmpty
+        }
 
         mutating func consumeLiteral() {
             allowsRegex = false
             afterDot = false
             controlHead = false
+            functionHead = nil
+            nextBrace = nil
+            statementStart = false
         }
 
-        mutating func advance(in text: Substring, startingWith character: Character) -> String.Index {
+        mutating func advance(
+            in text: Substring, startingWith character: Character, afterLineBreak: Bool
+        ) -> String.Index {
             if character == "'" || character == "\"" || character == "/" && allowsRegex,
                let end = scriptDelimitedEnd(in: text, delimiter: character)
             {
@@ -145,27 +166,74 @@ extension MemberImports {
             }
             let word = text.prefix(while: MemberImports.isNameCharacter)
             if !word.isEmpty {
-                allowsRegex = !afterDot && Self.expressionKeywords.contains(word)
-                controlHead = !afterDot && Self.controlKeywords.contains(word)
-                afterDot = false
+                consumeWord(word, in: text, afterLineBreak: afterLineBreak)
                 return word.endIndex
             }
-            if text.hasPrefix("++") || text.hasPrefix("--") {
-                afterDot = false
+            return consumePunctuation(character, in: text)
+        }
+
+        private mutating func consumeWord(_ word: Substring, in text: Substring, afterLineBreak: Bool) {
+            if word == "function", !afterDot,
+               let next = scriptTrivia(in: text[word.endIndex...]).rest.first,
+               next == "(" || next == "*" || MemberImports.isNameCharacter(next)
+            {
+                functionHead = statementStart || afterLineBreak && !allowsRegex
+            }
+            allowsRegex = !afterDot && Self.expressionKeywords.contains(word)
+            controlHead = !afterDot && Self.controlKeywords.contains(word)
+            nextBrace = Self.blockKeywords.contains(word) && !afterDot ? true : nil
+            statementStart = statementStart && Self.declarationPrefixes.contains(word)
+            afterDot = false
+        }
+
+        private mutating func consumePunctuation(_ character: Character, in text: Substring) -> String.Index {
+            let brace = nextBrace
+            let startsStatement = statementStart
+            nextBrace = nil
+            statementStart = false
+            defer {
+                afterDot = character == "."
                 controlHead = false
+                if character != "*" {
+                    functionHead = nil
+                }
+            }
+            if text.hasPrefix("++") || text.hasPrefix("--") {
                 return text.index(text.startIndex, offsetBy: 2)
             }
             switch character {
             case "(":
-                parentheses.append(controlHead)
+                let paren = functionHead.map { ScriptParenthesis.function(declaration: $0) }
+                    ?? (controlHead ? .control : .group)
+                parentheses.append(paren)
                 allowsRegex = true
             case ")":
-                allowsRegex = parentheses.popLast() == true
+                switch parentheses.popLast() {
+                case .control:
+                    nextBrace = true
+                    allowsRegex = true
+                case let .function(declaration):
+                    nextBrace = declaration
+                    allowsRegex = false
+                case .group, nil:
+                    allowsRegex = false
+                }
+            case "{":
+                braces.append(brace ?? startsStatement)
+                statementStart = brace != nil || startsStatement
+                allowsRegex = true
+            case "}":
+                statementStart = braces.popLast() == true
+                allowsRegex = statementStart
+            case ";":
+                statementStart = true
+                allowsRegex = true
+            case "<":
+                // A contiguous closing tag does not start a regex in JSX or TSX.
+                allowsRegex = !text.hasPrefix("</")
             default:
-                allowsRegex = "{[;,:?=+-*/%&|^!~<>".contains(character)
+                allowsRegex = "[,:?=+-*/%&|^!~>".contains(character)
             }
-            afterDot = character == "."
-            controlHead = false
             return text.index(after: text.startIndex)
         }
 
@@ -173,6 +241,8 @@ extension MemberImports {
             "await", "case", "delete", "do", "else", "in", "instanceof", "return", "throw", "typeof", "void", "yield"
         ]
         private static let controlKeywords: Set<Substring> = ["catch", "for", "if", "switch", "while", "with"]
+        private static let blockKeywords: Set<Substring> = ["do", "else", "finally", "try"]
+        private static let declarationPrefixes: Set<Substring> = ["async", "default", "export"]
     }
 
     private static func scriptDelimitedEnd(in text: Substring, delimiter: Character) -> String.Index? {
@@ -199,47 +269,37 @@ extension MemberImports {
         return regex ? nil : text.endIndex
     }
 
-    private struct ScriptTemplateFrame {
-        var interpolation: ScriptTokenContext?
-        var braces = 0
-    }
-
     /// Skip template text and its substitutions without exposing their tokens as module statements.
     private static func scriptTemplateEnd(in text: Substring) -> String.Index {
-        var frames = [ScriptTemplateFrame()]
+        // Nil denotes template text. An interpolation uses the same token and brace context as ordinary code.
+        var frames: [ScriptTokenContext?] = [nil]
         var index = text.index(after: text.startIndex)
         while let depth = frames.indices.last, index < text.endIndex {
-            if frames[depth].interpolation == nil {
+            if frames[depth] == nil {
                 let character = text[index]
                 index = text.index(after: index)
                 if character == "`" {
                     frames.removeLast()
                 } else if character == "$", index < text.endIndex, text[index] == "{" {
                     index = text.index(after: index)
-                    frames.append(ScriptTemplateFrame(interpolation: ScriptTokenContext()))
+                    frames.append(ScriptTokenContext(statementStart: false))
                 } else if character == "\\", index < text.endIndex {
                     index = text.index(after: index)
                 }
                 continue
             }
-            let rest = scriptTrivia(in: text[index...]).rest
+            let (rest, lineBreak) = scriptTrivia(in: text[index...])
             guard let character = rest.first else { return text.endIndex }
             switch character {
-            case "}" where frames[depth].braces == 0:
+            case "}" where frames[depth]?.isInsideBraces != true:
                 frames.removeLast()
                 index = text.index(after: rest.startIndex)
             case "`":
-                frames[depth].interpolation?.consumeLiteral()
-                frames.append(ScriptTemplateFrame())
+                frames[depth]?.consumeLiteral()
+                frames.append(nil)
                 index = text.index(after: rest.startIndex)
             default:
-                if character == "{" {
-                    frames[depth].braces += 1
-                }
-                if character == "}" {
-                    frames[depth].braces -= 1
-                }
-                index = frames[depth].interpolation?.advance(in: rest, startingWith: character)
+                index = frames[depth]?.advance(in: rest, startingWith: character, afterLineBreak: lineBreak)
                     ?? text.index(after: rest.startIndex)
             }
         }

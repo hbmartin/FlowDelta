@@ -110,8 +110,12 @@ final class ScriptAndSwiftReviewResolutionTests: XCTestCase {
             "function make() { return /[/*]/; }",
             "function make() { throw /[/*]/; }",
             "function make() { if (ready) /[/*]/.test(input); }",
+            "function make() {}\n/[/*]/.test(input);",
             "function make() { return size\n / scale; /*\n; export * from './wrong';\n*/ }",
-            "function make() { return object.return / scale; /*\n; export * from './wrong';\n*/ }"
+            "function make() { return object.return / scale; /*\n; export * from './wrong';\n*/ }",
+            "const ratio = {}\n / scale; /*\n; export * from './wrong';\n*/",
+            "const ratio = function() {}\n / scale; /*\n; export * from './wrong';\n*/",
+            "const element = <div></div>; /*\n; export * from './wrong';\n*/"
         ]
         for fragment in fragments {
             XCTAssertEqual(MemberImports.scriptCommonJSExport(in: fragment + "\nmodule.exports = make;"), "make")
