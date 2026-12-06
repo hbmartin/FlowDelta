@@ -210,7 +210,7 @@ struct ScriptModuleSyntax {
         for node in namedChildren(of: root) {
             readModuleStatement(node, into: &facts)
         }
-        let commonJS = ScriptCommonJSAssignments.read(in: root, using: self)
+        let commonJS = ScriptCommonJSAssignments.read(in: root, using: self, isModule: facts.isModule)
         facts.hasCommonJSWrites = commonJS.hasWrites
         facts.commonJSExport = commonJS.root
         facts.commonJSProperties = commonJS.properties
@@ -292,7 +292,7 @@ struct ScriptModuleSyntax {
         }
     }
 
-    private func readImports(_ node: Node) -> [(MemberModuleImport, ScriptModuleFacts.ImportKind)] {
+    func readImports(_ node: Node) -> [(MemberModuleImport, ScriptModuleFacts.ImportKind)] {
         guard !node.hasError, node.range.length <= Self.statementLimit else { return [] }
         let children = namedChildren(of: node)
         if let binding = children.first(where: { $0.nodeType == "import_require_clause" }),
@@ -636,7 +636,7 @@ struct ScriptModuleSyntax {
     func referenceEnds(after right: Node) -> Bool {
         guard let range = Range(right.range, in: text) else { return false }
         let (rest, lineBreak) = trivia(in: text[range.upperBound...])
-        guard let next = rest.first, next != ";", next != "}" else { return true }
+        guard let next = rest.first, next != ";", next != "}", next != ")" else { return true }
         guard lineBreak else { return false }
         // The grammar can recover by splitting a continuation onto a separate line.
         if rest.hasPrefix("++") || rest.hasPrefix("--") || next == "!" && !rest.hasPrefix("!=") {

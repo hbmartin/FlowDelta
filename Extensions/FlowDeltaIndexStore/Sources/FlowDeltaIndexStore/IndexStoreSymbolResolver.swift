@@ -386,9 +386,12 @@ struct IndexStoreSymbolResolver {
         guard paths.count == 1, let path = paths.first else {
             if paths.count > 1 {
                 ambiguousFiles.insert(indexedPath)
-            } else if !eligible.isEmpty, !FileManager.default.isReadableFile(atPath: resolvedLocal) {
-                // The path could identify a graph node if the original source were still readable.
-                uncertainFiles.insert(indexedPath)
+            } else if !eligible.isEmpty {
+                let lacksRoot = checkout == nil && mapped == nil
+                let unreadable = !FileManager.default.isReadableFile(atPath: resolvedLocal)
+                if lacksRoot || unreadable {
+                    uncertainFiles.insert(indexedPath)
+                }
             }
             nodesInFile[indexedPath] = []
             return []

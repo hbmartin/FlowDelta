@@ -127,10 +127,11 @@ final class PR41ScriptResolutionTests: XCTestCase {
         function typed(value: Service) { value.start(); value.run(); }
         function constructed() { const value = new Service(); value.start(); value.run(); }
         function classOnly() { Service.start(); Service.run(); }
+        class StaticService { run() {} }
         class Holder {
             service = new Service();
             start = this.service.run();
-            static service = new Service();
+            static service = new StaticService();
             static finish = this.service.run();
         }
         """)])
@@ -145,9 +146,14 @@ final class PR41ScriptResolutionTests: XCTestCase {
             "typed -> Service.run receiver added"
         ])
         let holder = try XCTUnwrap(report.entityChanges.compactMap(\.new).first { $0.name == "Holder" })
-        let reads = MemberIndex(files: report.files).reads(of: holder, side: .target)
-        XCTAssertEqual(reads?.receivers["run"]?.count, 2)
-        XCTAssertFalse(reads?.receivers["run"]?.contains(.opaque) ?? true)
+        let index = MemberIndex(files: report.files)
+        let reads = try XCTUnwrap(index.reads(of: holder, side: .target))
+        let types = reads.receivers["run", default: []].compactMap { receiver -> [String]? in
+            guard case let .propertyType(scope) = receiver else { return nil }
+            return scope.typePath
+        }
+        XCTAssertEqual(reads.receivers["run"]?.count, 2)
+        XCTAssertEqual(types, [["Service"], ["StaticService"]])
     }
 
     func testScriptStaticAndInstanceFieldsCanShareAName() throws {

@@ -569,15 +569,13 @@ package struct MemberIndex: Sendable {
             if language == .go, entity.kind == .function {
                 typeNames.insertGoResults(of: entity, isTest: isTest)
             }
-            if let result = MemberDeclarations.resultType(of: entity, language: language) {
-                typeNames.insert(result: result, of: entity.name, family: family)
-            }
+            let scope = MemberScope(of: entity, family: family, side: side)
+            typeNames.recordResult(of: entity, language: language, scope: scope)
             let typePath = Self.typePath(of: entity)
             guard !typePath.isEmpty else { continue }
             // Only a type's declaration, not an extension or a member, says which unit declares it.
             let unit = entity.kind == .type ? Self.unit(of: entity.path, family: family) : nil
             declared.insert(type: typePath, unit: unit, family: family, isTest: isTest)
-            let scope = MemberScope(of: entity, family: family, side: side)
             if entity.kind == .type {
                 declared.insert(definition: scope)
             }

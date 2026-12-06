@@ -4,10 +4,10 @@ package struct MemberReceiverBindings: Sendable {
         case annotated, known, variable, weak
     }
 
-    struct PythonImportBinding: Sendable {
-        let module: String
-        let member: String?
-        let prefix: [String]
+    enum PythonImportBinding: Hashable, Sendable {
+        case symbol(module: String, member: String)
+        case namespace(String)
+        case package(Set<String>)
     }
 
     struct Binding: Sendable {
@@ -18,7 +18,7 @@ package struct MemberReceiverBindings: Sendable {
         let scopeStart: Int?
         var scriptScope: Range<Int>?
         var scriptClassDeclaration: ScriptLocalClassID?
-        var scriptCallable: SyntaxNode?
+        var scriptCallables: Set<StableID> = []
         var pythonImport: PythonImportBinding?
 
         var type: String? {
@@ -195,7 +195,7 @@ package struct MemberReceiverBindings: Sendable {
         scopeStart: Int? = nil,
         scriptScope: Range<Int>? = nil,
         scriptClassDeclaration: ScriptLocalClassID? = nil,
-        scriptCallable: SyntaxNode? = nil,
+        scriptCallables: Set<StableID> = [],
         pythonImport: PythonImportBinding? = nil,
         into bindings: inout [String: [Binding]]
     ) {
@@ -208,7 +208,7 @@ package struct MemberReceiverBindings: Sendable {
             scopeStart: scopeStart,
             scriptScope: scriptScope,
             scriptClassDeclaration: scriptClassDeclaration,
-            scriptCallable: scriptCallable,
+            scriptCallables: scriptCallables,
             pythonImport: pythonImport
         ))
     }

@@ -31,7 +31,10 @@ struct ScriptReceiverFlow {
     let path: String
     var bindings: [String: [Binding]]
     private var declaredHints: [Location: ReceiverTypeHint] = [:]
-    private var writes: [Range<Int>: [Location: ReceiverTypeHint]] = [:]
+    private var writes: [Range<Int>: [Location: Value]] = [:]
+    var callableNodes: [StableID: SyntaxNode] = [:]
+    var loopCallTargets: [StableID: Set<StableID>] = [:]
+    var unreachableLoopCalls: Set<StableID> = []
 
     init(entity: SourceEntity, language: SourceLanguage, annotations: [(String, ReceiverTypeHint)]) {
         self.language = language
@@ -182,6 +185,7 @@ struct ScriptReceiverFlow {
 
     private mutating func scheduleCallable(_ node: SyntaxNode, in parent: Context, pending: inout [Step]) -> Bool {
         guard Self.callables.contains(node.kind), let body = node.firstChild(fieldName: "body") else { return false }
+        callableNodes[node.id] = node
         if node.kind.hasSuffix("_declaration"), let name = node.firstChild(fieldName: "name") {
             seed(name, in: parent.scope)
             MemberReceiverBindings.addBinding(
@@ -190,7 +194,7 @@ struct ScriptReceiverFlow {
                 evidence: .known,
                 in: parent.scope,
                 scriptScope: parent.scope,
-                scriptCallable: node,
+                scriptCallables: [node.id],
                 into: &bindings
             )
         }
@@ -216,7 +220,7 @@ struct ScriptReceiverFlow {
         }
     }
 
-    private static func branches(of node: SyntaxNode) -> [SyntaxNode] {
+    static func branches(of node: SyntaxNode) -> [SyntaxNode] {
         switch node.kind {
         case "if_statement", "ternary_expression":
             ["consequence", "alternative"].compactMap { node.firstChild(fieldName: $0) }
@@ -294,7 +298,7 @@ struct ScriptReceiverFlow {
                 name,
                 hint: pattern.kind == "identifier" ? hint : ReceiverTypeHint(),
                 evidence: annotation != nil && !erased ? .annotated : known ? .known : .variable,
-                callable: pattern.kind == "identifier" ? callback(value) : nil,
+                callables: pattern.kind == "identifier" ? callbackTargets(of: value) : [],
                 from: node.range.end.utf16Offset,
                 scope: context.scope,
                 in: context
@@ -310,10 +314,10 @@ struct ScriptReceiverFlow {
         for name in Self.names(in: target) {
             guard let scope = binding(name, at: target.range.start.utf16Offset)?.scriptScope else { continue }
             let effective = assignedHint(hint, to: Location(name: name, scope: scope))
-            let callable = node.kind == "assignment_expression" && target.kind == "identifier"
-                ? callback(node.firstChild(fieldName: "right")) : nil
+            let callables = node.kind == "assignment_expression" && target.kind == "identifier"
+                ? callbackTargets(of: node.firstChild(fieldName: "right")) : []
             let end = node.range.end.utf16Offset
-            apply(name, hint: effective, callable: callable, from: end, scope: scope, in: context)
+            apply(name, hint: effective, callables: callables, from: end, scope: scope, in: context)
         }
     }
 
@@ -334,7 +338,8 @@ struct ScriptReceiverFlow {
             let newBlockBinding = kind == "let" || kind == "const"
             let former = binding(name, at: right.range.start.utf16Offset)
             let freshVar = kind == "var" && former?.from == context.callable.lowerBound
-                && former?.evidence == .known && former?.hint == ReceiverTypeHint() && former?.scriptCallable == nil
+                && former?.evidence == .known && former?.hint == ReceiverTypeHint() && former?.scriptCallables
+                .isEmpty == true
             let shadowed = binding(name, at: right.range.start.utf16Offset, excluding: context.scope) != nil
             let heuristic = loopHint == ReceiverTypeHint() && (newBlockBinding && !shadowed || freshVar)
             let evidence: Evidence = heuristic ? .variable : .known
@@ -369,30 +374,40 @@ struct ScriptReceiverFlow {
         let end = offset ?? node.range.end.utf16Offset
         for location in locations where end < location.scope.upperBound {
             guard let incoming = binding(location.name, at: start, in: location.scope) else { continue }
-            var hints = Set(changes.map { $0[location] ?? incoming.hint })
+            let initial = Value(hint: incoming.hint, callables: incoming.scriptCallables)
+            var values = changes.map { $0[location] ?? initial }
             if hasFallthrough {
-                hints.insert(incoming.hint)
+                values.append(initial)
             }
+            let hints = Set(values.map(\.hint))
             let hint = hints.count == 1 ? hints.first ?? ReceiverTypeHint() : ReceiverTypeHint()
-            apply(location.name, hint: assignedHint(hint, to: location), from: end, scope: location.scope, in: context)
+            let callables = values.reduce(into: Set<StableID>()) { $0.formUnion($1.callables) }
+            apply(
+                location.name,
+                hint: assignedHint(hint, to: location),
+                callables: callables,
+                from: end,
+                scope: location.scope,
+                in: context
+            )
         }
     }
 
-    private func assignedHint(_ hint: ReceiverTypeHint, to location: Location) -> ReceiverTypeHint {
+    func assignedHint(_ hint: ReceiverTypeHint, to location: Location) -> ReceiverTypeHint {
         hint == ReceiverTypeHint() ? declaredHints[location] ?? hint : hint
     }
 
-    private mutating func apply(
+    mutating func apply(
         _ name: String,
         hint: ReceiverTypeHint,
         evidence: Evidence = .known,
-        callable: SyntaxNode? = nil,
+        callables: Set<StableID> = [],
         from start: Int,
         scope: Range<Int>,
         in context: Context
     ) {
         if let branch = context.branch {
-            writes[branch, default: [:]][Location(name: name, scope: scope)] = hint
+            writes[branch, default: [:]][Location(name: name, scope: scope)] = Value(hint: hint, callables: callables)
         }
         let end = min(scope.upperBound, context.callable.upperBound, context.branch?.upperBound ?? scope.upperBound)
         MemberReceiverBindings.addBinding(
@@ -401,7 +416,7 @@ struct ScriptReceiverFlow {
             evidence: evidence,
             in: start ..< max(start, end),
             scriptScope: scope,
-            scriptCallable: callable,
+            scriptCallables: callables,
             into: &bindings
         )
     }
@@ -426,13 +441,13 @@ struct ScriptReceiverFlow {
         }
     }
 
-    private func binding(
+    func binding(
         _ name: String, at offset: Int, in scope: Range<Int>? = nil, excluding excluded: Range<Int>? = nil
     ) -> Binding? {
         MemberReceiverBindings.lexicalBinding(in: bindings[name] ?? [], at: offset, in: scope, excluding: excluded)
     }
 
-    private static func names(in pattern: SyntaxNode) -> [String] {
+    static func names(in pattern: SyntaxNode) -> [String] {
         var names: [String] = []
         var pending = [pattern]
         while let node = pending.popLast() {
@@ -461,136 +476,13 @@ struct ScriptReceiverFlow {
         "augmented_assignment_expression",
         "update_expression"
     ]
-    private static let callables: Set<String> = [
+    static let callables: Set<String> = [
         "arrow_function", "function_declaration", "function_expression", "generator_function",
         "generator_function_declaration", "method_definition"
     ]
     private static let scopes: Set<String> = [
         "statement_block", "for_in_statement", "for_statement", "switch_body", "catch_clause"
     ]
-}
-
-private extension ScriptReceiverFlow {
-    struct Location: Hashable {
-        let name: String
-        let scope: Range<Int>
-    }
-
-    /// Writes that can change an existing lexical binding. Property mutation does not rebind its receiver.
-    struct Mutation {
-        let location: Location
-        let hint: ReceiverTypeHint
-    }
-
-    func mutations(in roots: [SyntaxNode]) -> [Mutation] {
-        var pending = roots
-        var visitedClosures: Set<StableID> = []
-        var result: [Mutation] = []
-        while let node = pending.popLast() {
-            guard !Self.callables.contains(node.kind) else { continue }
-            if node.kind == "call_expression" {
-                for closure in callbacks(in: node) where visitedClosures.insert(closure.id).inserted {
-                    if let body = closure.firstChild(fieldName: "body") {
-                        pending.append(body)
-                    }
-                }
-            }
-            let (target, value) = Self.writtenValue(of: node)
-            if let target {
-                let hint = target.kind == "identifier" ? literal(value) : ReceiverTypeHint()
-                let position = target.range.start.utf16Offset
-                for name in Self.names(in: target) {
-                    if let scope = binding(name, at: position)?.scriptScope {
-                        result.append(Mutation(location: Location(name: name, scope: scope), hint: hint))
-                    }
-                }
-            }
-            pending.append(contentsOf: node.children.filter(\.isNamed))
-        }
-        return result
-    }
-
-    static func writtenValue(of node: SyntaxNode) -> (SyntaxNode?, SyntaxNode?) {
-        switch node.kind {
-        case "assignment_expression":
-            (node.firstChild(fieldName: "left"), node.firstChild(fieldName: "right"))
-        case "augmented_assignment_expression", "update_expression", "for_in_statement":
-            (node.firstChild(fieldName: "left") ?? node.firstChild(fieldName: "argument"), nil)
-        case "variable_declarator":
-            if let value = node.firstChild(fieldName: "value") {
-                (node.firstChild(fieldName: "name"), value)
-            } else {
-                (nil, nil)
-            }
-        default:
-            (nil, nil)
-        }
-    }
-
-    mutating func prepareLoop(_ node: SyntaxNode, in context: Context) {
-        guard let body = node.firstChild(fieldName: "body") else { return }
-        let condition = node.firstChild(fieldName: "condition")
-        let bodyStart = body.range.start.utf16Offset
-        let start = min(condition?.range.start.utf16Offset ?? bodyStart, bodyStart)
-        let roots = [body, condition, node.firstChild(fieldName: "increment")].compactMap(\.self)
-        let byLocation = Dictionary(grouping: mutations(in: roots), by: \.location)
-        for (location, changes) in byLocation where location.scope.contains(start) {
-            guard let incoming = binding(location.name, at: start, in: location.scope),
-                  changes.contains(where: { $0.hint == ReceiverTypeHint() || $0.hint != incoming.hint })
-            else { continue }
-            let end = min(
-                location.scope.upperBound,
-                context.callable.upperBound,
-                node.range.end.utf16Offset,
-                context.branch?.upperBound ?? context.callable.upperBound
-            )
-            MemberReceiverBindings.addBinding(
-                location.name,
-                hint: assignedHint(ReceiverTypeHint(), to: location),
-                evidence: .known,
-                in: start ..< max(start, end),
-                scriptScope: location.scope,
-                into: &bindings
-            )
-        }
-    }
-
-    mutating func applyCallbackEffects(of node: SyntaxNode, in context: Context) {
-        let call = node.range.utf16Range
-        var captures: Set<Location> = []
-        for closure in callbacks(in: node) {
-            guard let body = closure.firstChild(fieldName: "body") else { continue }
-            let range = body.range.utf16Range
-            let locations = mutations(in: [body]).map(\.location)
-            captures.formUnion(locations.filter {
-                $0.scope.contains(call.lowerBound) && $0.scope.count > range.count
-                    && binding($0.name, at: call.lowerBound)?.scriptScope == $0.scope
-            })
-        }
-        for location in captures {
-            let hint = assignedHint(ReceiverTypeHint(), to: location)
-            apply(location.name, hint: hint, from: call.upperBound, scope: location.scope, in: context)
-        }
-    }
-
-    func callbacks(in call: SyntaxNode) -> [SyntaxNode] {
-        let arguments = call.firstChild(fieldName: "arguments")?.children.filter(\.isNamed) ?? []
-        return (arguments + (call.firstChild(fieldName: "function").map { [$0] } ?? [])).compactMap(callback)
-    }
-
-    func callback(_ value: SyntaxNode?) -> SyntaxNode? {
-        guard var value else { return nil }
-        while ["parenthesized_expression", "as_expression", "satisfies_expression"].contains(value.kind),
-              let operand = value.children.first(where: { $0.isNamed && !$0.kind.hasSuffix("comment") })
-        {
-            value = operand
-        }
-        if Self.callables.contains(value.kind) {
-            return value
-        }
-        guard value.kind == "identifier" else { return nil }
-        return binding(value.text, at: value.range.start.utf16Offset)?.scriptCallable
-    }
 }
 
 extension MemberReceiverBindings {

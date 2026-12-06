@@ -337,6 +337,21 @@ final class IndexStoreCallResolutionTests: XCTestCase {
         XCTAssertEqual(try enricher.enrich(competing, sourceFiles: sourceFiles), competing)
     }
 
+    func testUnanchoredCompetingSuffixesKeepTheInternalGraph() throws {
+        let fixture = try fixture(["Sources/Lib.swift": "func helper() {}\nfunc caller() { helper() }"])
+        let path = "Sources/Lib.swift"
+        let caller = Fixture.node(id("caller"), "caller()", path: path, lines: 1 ... 1)
+        let helper = Fixture.node(id("helper"), "helper()", path: path, lines: 0 ... 0)
+        let decoy = Fixture.node(id("decoy"), "helper()", path: "Lib.swift", lines: 0 ... 0)
+        let edge = CallGraphEdge(caller: caller.id, callee: helper.id, state: .added, resolution: .direct)
+        let competing = CallGraph(nodes: [caller, helper, decoy], edges: [edge])
+        XCTAssertEqual(try fixture.enricher.enrich(competing, sourceFiles: fixture.sourceFiles), competing)
+
+        let unique = CallGraph(nodes: [caller, helper], edges: [edge])
+        let expected = CallGraphEdge(caller: caller.id, callee: helper.id, state: .added, resolution: .index)
+        XCTAssertEqual(try fixture.enricher.enrich(unique, sourceFiles: fixture.sourceFiles).edges, [expected])
+    }
+
     func testMappedIndexRejectsALoneShorterGraphPath() throws {
         let fixture = try Fixture(files: [
             "Feature/Caller.swift": "func caller() { helper() }",

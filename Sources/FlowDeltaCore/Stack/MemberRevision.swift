@@ -57,6 +57,12 @@ package struct MemberTypeNames: Equatable, Sendable {
     package private(set) var aliases: [String: String] = [:]
     /// The result types each callable name declares, by family.
     private var results: [MemberFamily: [String: Set<String>]] = [:]
+    struct PythonCallable: Hashable, Sendable {
+        let scope: MemberScope
+        let result: String?
+    }
+
+    private(set) var pythonCallables: [String: [PythonCallable]] = [:]
     private var goNamesByPath: [String: String] = [:]
     private var goNamesByDirectory: [String: Set<String>] = [:]
     private var goResults: [GoPackage: [String: Set<[ReceiverTypeHint]>]] = [:]
@@ -93,8 +99,14 @@ package struct MemberTypeNames: Equatable, Sendable {
         declared[family, default: []].insert(type)
     }
 
-    mutating func insert(result type: String, of callable: String, family: MemberFamily) {
-        results[family, default: [:]][callable, default: []].insert(type)
+    mutating func recordResult(of entity: SourceEntity, language: SourceLanguage, scope: MemberScope) {
+        let result = MemberDeclarations.resultType(of: entity, language: language)
+        if let result {
+            results[scope.family, default: [:]][entity.name, default: []].insert(result)
+        }
+        if language == .python, entity.kind == .function, scope.typePath.isEmpty {
+            pythonCallables[entity.name, default: []].append(PythonCallable(scope: scope, result: result))
+        }
     }
 
     func goPackage(of path: String) -> GoPackage? {
