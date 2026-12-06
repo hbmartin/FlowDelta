@@ -110,7 +110,8 @@ enum MemberSyntax {
         infer: Bool,
         inType: Bool,
         inStaticMethod: Bool,
-        constructor: ((SyntaxNode) -> ReceiverTypeHint)?
+        constructor: ((SyntaxNode) -> ReceiverTypeHint)?,
+        scriptAnnotation: ((SyntaxNode) -> ReceiverTypeHint)?
     ) -> MemberPropertyType? {
         guard propertyKinds.contains(node.kind) else { return nil }
         if language == .swift, node.children.filter({ $0.fieldName == "name" }).count != 1 {
@@ -120,8 +121,11 @@ enum MemberSyntax {
         let value = node.firstChild(fieldName: "value") ?? node.firstChild(fieldName: "right")
         let isStatic = declaresTypeMembers(node, language: language) || isStaticField(node)
             || language == .python && inType || inStaticMethod
-        let hint = if let annotation {
-            ReceiverTypeHint.read(MemberDeclarations.leaves(of: annotation).map(\.text), language: language)
+        let annotationTokens = annotation.map { MemberDeclarations.leaves(of: $0).map(\.text) }
+        let hint = if let annotation, let scriptAnnotation {
+            scriptAnnotation(annotation)
+        } else if let annotationTokens {
+            ReceiverTypeHint.read(annotationTokens, language: language)
         } else if let value, infer {
             constructor?(value) ?? ReceiverTypeHint(type: constructorType(of: value, language: language))
         } else {
@@ -132,7 +136,9 @@ enum MemberSyntax {
             pythonImport: hint.pythonImport,
             scriptClass: hint.scriptClass,
             isStatic: isStatic,
-            isExplicit: annotation != nil
+            isExplicit: annotation != nil,
+            pythonInstanceAnnotation: language == .python && inType
+                && annotationTokens.map { !$0.prefix { $0 != "[" }.contains("ClassVar") } == true
         )
     }
 

@@ -29,6 +29,7 @@ package enum MemberReceiver: Hashable, Sendable {
     case propertyType(MemberScope)
     case pythonImportedType(PythonReceiverImport)
     case scriptType(String, isStatic: Bool)
+    case scriptImportedType(MemberScope, isStatic: Bool)
     case scriptLocalClass(ScriptLocalClassID, isStatic: Bool)
     /// A variable, which names no type unless it is a type's name with a lowercase first letter.
     case variable(String)
@@ -60,9 +61,10 @@ package struct MemberTypeNames: Equatable, Sendable {
     struct PythonCallable: Hashable, Sendable {
         let scope: MemberScope
         let result: String?
+        let declarationOffset: Int
     }
 
-    private(set) var pythonCallables: [String: [PythonCallable]] = [:]
+    private(set) var pythonCallables: [String: Set<PythonCallable>] = [:]
     private var goNamesByPath: [String: String] = [:]
     private var goNamesByDirectory: [String: Set<String>] = [:]
     private var goResults: [GoPackage: [String: Set<[ReceiverTypeHint]>]] = [:]
@@ -99,13 +101,20 @@ package struct MemberTypeNames: Equatable, Sendable {
         declared[family, default: []].insert(type)
     }
 
-    mutating func recordResult(of entity: SourceEntity, language: SourceLanguage, scope: MemberScope) {
+    mutating func recordResult(
+        of entity: SourceEntity, language: SourceLanguage, scope: MemberScope, enclosed: Bool
+    ) {
         let result = MemberDeclarations.resultType(of: entity, language: language)
         if let result {
             results[scope.family, default: [:]][entity.name, default: []].insert(result)
         }
-        if language == .python, entity.kind == .function, scope.typePath.isEmpty {
-            pythonCallables[entity.name, default: []].append(PythonCallable(scope: scope, result: result))
+        if language == .python, entity.kind == .function, scope.typePath.isEmpty, !enclosed {
+            let callable = PythonCallable(
+                scope: scope,
+                result: result,
+                declarationOffset: entity.range.start.utf16Offset
+            )
+            pythonCallables[entity.name, default: []].insert(callable)
         }
     }
 

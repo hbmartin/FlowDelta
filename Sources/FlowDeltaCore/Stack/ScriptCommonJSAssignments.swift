@@ -1,14 +1,15 @@
 import SwiftTreeSitter
 
 enum ScriptCommonJSAssignments {
+    typealias ExportTarget = ScriptModuleFacts.ExportTarget
     private enum Destination: Hashable {
         case module, property(String), aliasProperty(String), aliasBinding
     }
 
     private struct Write {
         let destination: Destination
-        let local: String?
-        let objectProperties: [String: [String?]]
+        let local: ExportTarget?
+        let objectProperties: [String: [ExportTarget?]]
         let guaranteed: Bool
         let aliasAfterWrite: AliasState?
 
@@ -31,7 +32,7 @@ enum ScriptCommonJSAssignments {
 
     static func read(
         in root: Node, using syntax: ScriptModuleSyntax, isModule: Bool
-    ) -> (root: String?, properties: [String: String], hasWrites: Bool) {
+    ) -> (root: ExportTarget?, properties: [String: ExportTarget], hasWrites: Bool) {
         guard syntax.text.contains("exports") else { return (nil, [:], false) }
         var writes: [Write] = []
         let localNames = blockBindings(in: root, using: syntax)
@@ -253,10 +254,10 @@ enum ScriptCommonJSAssignments {
         return false
     }
 
-    private static func propertyExports(from writes: [Write]) -> (properties: [String: String], hasWrites: Bool) {
+    private static func propertyExports(from writes: [Write]) -> (properties: [String: ExportTarget], hasWrites: Bool) {
         var alias = AliasState.attached
         var hasWrites = false
-        var properties: [String: [String?]] = [:]
+        var properties: [String: [ExportTarget?]] = [:]
         for write in writes {
             switch write.destination {
             case .module where write.guaranteed:
@@ -273,11 +274,19 @@ enum ScriptCommonJSAssignments {
                 alias = write.aliasAfterWrite ?? alias
             case let .property(name):
                 hasWrites = true
-                properties[name, default: []].append(write.local)
+                if write.guaranteed {
+                    properties[name] = [write.local]
+                } else {
+                    properties[name, default: []].append(write.local)
+                }
             case let .aliasProperty(name):
                 if alias != .detached {
                     hasWrites = true
-                    properties[name, default: []].append(alias == .attached ? write.local : nil)
+                    if alias == .attached, write.guaranteed {
+                        properties[name] = [write.local]
+                    } else {
+                        properties[name, default: []].append(nil)
+                    }
                 }
             }
         }
@@ -319,19 +328,62 @@ enum ScriptCommonJSAssignments {
         _ value: Node,
         shadowed: Set<String>,
         using syntax: ScriptModuleSyntax
-    ) -> String? {
-        guard let name = syntax.name(value), !shadowed.contains(name) else { return nil }
-        return name
+    ) -> ExportTarget? {
+        guard let name = syntax.name(value) else { return nil }
+        if !shadowed.contains(name) {
+            return ExportTarget(name: name)
+        }
+        var parent = value.parent
+        while let scope = parent, scope.nodeType != "program" {
+            if blockBindings(in: scope, using: syntax).contains(name) {
+                let candidates = syntax.namedChildren(of: scope).filter {
+                    lexicalBindings(in: $0, using: syntax).contains(name)
+                }
+                guard candidates.count == 1, let function = candidates.first,
+                      ["function_declaration", "generator_function_declaration"].contains(function.nodeType ?? ""),
+                      !hasWrite(to: name, in: scope, using: syntax)
+                else { return nil }
+                let isRebound = hoistedBindings(in: scope, using: syntax).contains(name)
+                return isRebound ? nil : ExportTarget(name: name, declarationOffset: function.range.location)
+            }
+            if opaqueNodes.contains(scope.nodeType ?? "") {
+                let parameters = scope.child(byFieldName: "parameters").map(syntax.namedChildren(of:))
+                    ?? scope.child(byFieldName: "parameter").map { [$0] } ?? []
+                if parameters.flatMap(syntax.bindingNames).contains(name)
+                    || syntax.name(scope.child(byFieldName: "name")) == name
+                    || scope.child(byFieldName: "body")
+                    .map({ hoistedBindings(in: $0, using: syntax).contains(name) }) == true
+                {
+                    return nil
+                }
+            }
+            parent = scope.parent
+        }
+        return nil
+    }
+
+    private static func hasWrite(to name: String, in scope: Node, using syntax: ScriptModuleSyntax) -> Bool {
+        var pending = syntax.namedChildren(of: scope)
+        while let node = pending.popLast() {
+            if let target = node.child(byFieldName: "left") ?? node.child(byFieldName: "argument"),
+               ["assignment_expression", "augmented_assignment_expression", "update_expression", "for_in_statement"]
+               .contains(node.nodeType ?? ""), syntax.bindingNames(target).contains(name)
+            {
+                return true
+            }
+            pending.append(contentsOf: syntax.namedChildren(of: node))
+        }
+        return false
     }
 
     private static func objectProperties(
         of value: Node, shadowed: Set<String>, using syntax: ScriptModuleSyntax
-    ) -> [String: [String?]] {
+    ) -> [String: [ExportTarget?]] {
         guard value.nodeType == "object", !value.hasError else { return [:] }
-        var properties: [String: [String?]] = [:]
+        var properties: [String: [ExportTarget?]] = [:]
         for child in syntax.namedChildren(of: value) {
             if child.nodeType == "shorthand_property_identifier", let name = syntax.name(child) {
-                properties[name, default: []].append(fileReference(child, shadowed: shadowed, using: syntax))
+                properties[name] = [fileReference(child, shadowed: shadowed, using: syntax)]
                 continue
             }
             let key = child.child(byFieldName: "key") ?? child.child(byFieldName: "name")
@@ -340,7 +392,7 @@ enum ScriptCommonJSAssignments {
             let local = value.flatMap {
                 $0.nodeType == "identifier" ? fileReference($0, shadowed: shadowed, using: syntax) : nil
             }
-            properties[name, default: []].append(local)
+            properties[name] = [local]
         }
         return properties
     }

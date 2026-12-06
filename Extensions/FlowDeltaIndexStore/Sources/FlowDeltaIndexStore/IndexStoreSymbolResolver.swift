@@ -53,6 +53,9 @@ struct IndexStoreSymbolResolver {
     // Only files supplied by the analyzer can establish a checkout or a root for a graph's relative paths.
     private var checkouts: Set<String> = []
     private var roots: Set<String> = []
+    private var graphCheckouts: Set<String> = []
+    private var standaloneRoots: Set<String> = []
+    private var witnessedPaths: [String: Set<String>] = [:]
     private var relativePaths: [String: String?] = [:]
     private var nodeOfUSR: [String: StableID] = [:]
     private var usrsWithoutNode: Set<String> = []
@@ -82,7 +85,7 @@ struct IndexStoreSymbolResolver {
         analyzedFiles = Set(sourceFiles.map(Self.resolvedPath))
         externalByCanonicalName = Dictionary(grouping: graph.nodes.filter(\.external)) { Self.canonicalName($0.name) }
         self.definitions = definitions
-        establishRoots()
+        establishRoots(using: sourceDefinitions)
         for occurrence in sourceDefinitions where !occurrence.roles.contains(.implicit) {
             if case let .node(id) = node(for: occurrence) {
                 nodeOfUSR[occurrence.symbol.usr] = id
@@ -116,13 +119,14 @@ struct IndexStoreSymbolResolver {
         return Match(id: external(symbol, canonical: canonical), resolution: .index)
     }
 
-    /// The path of an internal node, or nil for an external node or a node without a path.
-    func path(of id: StableID) -> String? {
-        internalByID[id]?.path
+    /// The path used to decide whether an internal caller can see test declarations.
+    mutating func path(of id: StableID) -> String? {
+        guard let path = internalByID[id]?.path else { return nil }
+        return path.hasPrefix("/") ? relativePath(ofIndexed: path) : path
     }
 
-    /// The repository-relative path of an indexed file: the longest path of the nodes in it, or else its path below
-    /// the deepest directory that holds another indexed file's nodes. Nil when neither is known.
+    /// The indexed file's relative graph path, then its path below its local checkout, an explicit source mapping,
+    /// or an inferred graph root. Nil means there is no relative path suitable for classifying the file.
     ///
     /// An indexed path is absolute, and the directories above the repository say nothing about its test role.
     mutating func relativePath(ofIndexed indexedPath: String) -> String? {
@@ -134,7 +138,7 @@ struct IndexStoreSymbolResolver {
         let relative = pathsInFile.first { !$0.hasPrefix("/") }
             ?? checkoutRelativePath(resolvedLocal) ?? mappedRelativePath(indexedPath)
             ?? Self.relative(resolvedLocal, below: roots)
-        relativePaths[indexedPath] = relative
+        relativePaths[indexedPath] = .some(relative)
         return relative
     }
 
@@ -239,6 +243,7 @@ struct IndexStoreSymbolResolver {
     ///
     private mutating func node(for occurrence: SymbolOccurrence) -> DefinitionMatch {
         let location = occurrence.location
+        corroborateStandaloneDefinition(occurrence)
         let candidates = nodes(inFile: location.path)
         if ambiguousFiles.contains(location.path) || uncertainFiles.contains(location.path) {
             return .uncertain
@@ -247,12 +252,7 @@ struct IndexStoreSymbolResolver {
         guard location.line > 0, location.utf8Column > 0, let column = utf16Column(at: location) else {
             return .uncertain
         }
-        let line = location.line - 1
-        let matches = candidates.filter { candidate in
-            guard let range = candidate.range, range.start.line <= line, line <= range.end.line else { return false }
-            return (line != range.start.line || range.start.utf16Column <= column)
-                && (line != range.end.line || column < range.end.utf16Column)
-        }
+        let matches = candidates.filter { Self.contains(location.line - 1, column: column, in: $0) }
         if matches.count == 1, let only = matches.first {
             return .node(only.id)
         }
@@ -284,26 +284,75 @@ struct IndexStoreSymbolResolver {
         return lines[location.line - 1].utf16Column(forByteColumn: location.utf8Column - 1)
     }
 
-    private mutating func establishRoots() {
-        for path in analyzedFiles.sorted() {
-            let suffixes = graphSuffixes(of: path)
-            let mapped = mappedRelativePath(path)
-            let candidates = suffixes.filter { matchesMapping($0, relative: mapped) }
-            if let checkout = checkoutRoot(from: URL(fileURLWithPath: path).deletingLastPathComponent())?.path,
-               Self.relative(path, below: [checkout]).map(candidates.contains) == true
-            {
+    private static func contains(_ line: Int, column: Int, in candidate: CallGraphNode) -> Bool {
+        guard let range = candidate.range, range.start.line <= line, line <= range.end.line else { return false }
+        return (line != range.start.line || range.start.utf16Column <= column)
+            && (line != range.end.line || column < range.end.utf16Column)
+    }
+
+    private mutating func establishRoots(using definitions: [SymbolOccurrence]) {
+        for path in analyzedFiles {
+            if let checkout = checkout(containing: path) {
                 checkouts.insert(checkout)
             }
-            if candidates.count == 1, let spelling = candidates.first {
-                roots.insert(String(path.dropLast(spelling.count + 1)))
+        }
+        var rootEvidence: [String: Set<String>] = [:]
+        for definition in definitions where !definition.roles.contains(.implicit) {
+            let location = definition.location
+            let path = Self.resolvedPath(localPath(for: location.path))
+            guard analyzedFiles.contains(path), location.line > 0, location.utf8Column > 0 else { continue }
+            let mapped = mappedRelativePath(location.path)
+            let suffixes = graphSuffixes(of: path).filter { matchesMapping($0, relative: mapped) }
+            guard !suffixes.isEmpty, let column = utf16Column(at: location) else { continue }
+            let name = Self.simpleName(definition.symbol.name)
+            for spelling in suffixes where relativeNodes[spelling, default: []].contains(where: {
+                Self.simpleName($0.name) == name && Self.contains(location.line - 1, column: column, in: $0)
+            }) {
+                witnessedPaths[path, default: []].insert(spelling)
             }
         }
+        for (path, spellings) in witnessedPaths {
+            if let checkout = checkout(containing: path),
+               Self.relative(path, below: [checkout]).map(spellings.contains) == true
+            {
+                graphCheckouts.insert(checkout)
+            }
+            guard spellings.count == 1, let spelling = spellings.first else { continue }
+            let root = String(path.dropLast(spelling.count + 1))
+            rootEvidence[root, default: []].insert(path)
+            if checkout(containing: path) == nil {
+                standaloneRoots.insert(root)
+            }
+        }
+        roots = Set(rootEvidence.compactMap { root, files in files.count > 1 ? root : nil })
+    }
+
+    private mutating func corroborateStandaloneDefinition(_ occurrence: SymbolOccurrence) {
+        let location = occurrence.location
+        let path = Self.resolvedPath(localPath(for: location.path))
+        guard witnessedPaths[path] == nil, !standaloneRoots.isEmpty, checkout(containing: path) == nil,
+              mappedRelativePath(location.path) == nil, location.line > 0, location.utf8Column > 0
+        else { return }
+        let suffixes = graphSuffixes(of: path)
+        guard suffixes.count == 1, let spelling = suffixes.first,
+              standaloneRoots.contains(String(path.dropLast(spelling.count + 1))),
+              let column = utf16Column(at: location),
+              relativeNodes[spelling, default: []].contains(where: {
+                  Self.simpleName($0.name) == Self.simpleName(occurrence.symbol.name)
+                      && Self.contains(location.line - 1, column: column, in: $0)
+              })
+        else { return }
+        witnessedPaths[path] = [spelling]
+        nodesInFile[location.path] = nil
+        uncertainFiles.remove(location.path)
+    }
+
+    private mutating func checkout(containing path: String) -> String? {
+        checkoutRoot(from: URL(fileURLWithPath: path).deletingLastPathComponent())?.path
     }
 
     private mutating func checkoutRelativePath(_ path: String) -> String? {
-        guard let checkout = checkoutRoot(from: URL(fileURLWithPath: path).deletingLastPathComponent())?.path,
-              checkouts.contains(checkout)
-        else { return nil }
+        guard let checkout = checkout(containing: path) else { return nil }
         return Self.relative(path, below: [checkout])
     }
 
@@ -364,34 +413,22 @@ struct IndexStoreSymbolResolver {
         let suffixes = graphSuffixes(of: resolvedLocal)
         let mapped = mappedRelativePath(indexedPath)
         let eligible = suffixes.filter { matchesMapping($0, relative: mapped) }
-        let checkout = checkoutRelativePath(resolvedLocal)
-        let paths: [String]
-        if let checkout {
-            paths = eligible.filter { $0 == checkout }
-        } else if mapped != nil {
-            paths = eligible
-        } else if let root = checkoutRoot(from: URL(fileURLWithPath: resolvedLocal).deletingLastPathComponent()),
-                  !checkouts.contains(root.path), !analyzedFiles.contains(resolvedLocal)
-        {
-            if !eligible.isEmpty {
-                uncertainFiles.insert(indexedPath)
-            }
-            paths = []
-        } else {
-            let rooted = Set(roots.compactMap { Self.relative(resolvedLocal, below: [$0]) })
-            paths = eligible
-                .filter { rooted.contains($0) || analyzedFiles.contains(resolvedLocal) && eligible.count == 1 }
+        let checkout = checkout(containing: resolvedLocal)
+        if let checkout, !checkouts.contains(checkout), mapped == nil {
+            nodesInFile[indexedPath] = []
+            return []
         }
-
+        let (paths, hasGraphRoot) = matchingPaths(
+            from: eligible, local: resolvedLocal, checkout: checkout, mapped: mapped != nil
+        )
         guard paths.count == 1, let path = paths.first else {
             if paths.count > 1 {
                 ambiguousFiles.insert(indexedPath)
-            } else if !eligible.isEmpty {
-                let lacksRoot = checkout == nil && mapped == nil
-                let unreadable = !FileManager.default.isReadableFile(atPath: resolvedLocal)
-                if lacksRoot || unreadable {
-                    uncertainFiles.insert(indexedPath)
-                }
+            } else if !eligible.isEmpty,
+                      !FileManager.default.isReadableFile(atPath: resolvedLocal)
+                      || !hasGraphRoot
+            {
+                uncertainFiles.insert(indexedPath)
             }
             nodesInFile[indexedPath] = []
             return []
@@ -399,6 +436,33 @@ struct IndexStoreSymbolResolver {
         let matches = relativeNodes[path] ?? []
         nodesInFile[indexedPath] = matches
         return matches
+    }
+
+    private func matchingPaths(
+        from eligible: [String], local: String, checkout: String?, mapped: Bool
+    ) -> (paths: [String], hasGraphRoot: Bool) {
+        let checkoutPath = checkout.flatMap { Self.relative(local, below: [$0]) }
+        let inferred = Set(roots.compactMap { root -> String? in
+            if let checkout, root != checkout, !root.hasPrefix(checkout + "/") {
+                return nil
+            }
+            return Self.relative(local, below: [root])
+        })
+        let paths: [String] = if let checkoutPath, eligible.contains(checkoutPath) {
+            [checkoutPath]
+        } else if let checkout, graphCheckouts.contains(checkout) {
+            []
+        } else if mapped {
+            eligible
+        } else if !inferred.isEmpty {
+            eligible.filter(inferred.contains)
+        } else if checkout == nil, eligible.count == 1 {
+            eligible.filter { witnessedPaths[local]?.contains($0) == true }
+        } else {
+            []
+        }
+
+        return (paths, mapped || !inferred.isEmpty || checkout.map(graphCheckouts.contains) == true)
     }
 }
 

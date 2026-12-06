@@ -159,7 +159,7 @@ struct CallResolver {
 
     /// The names a caller binds, which a bare call then calls rather than a callable of the same name.
     static func boundNames(of entity: SourceEntity, language: SourceLanguage) -> Set<String> {
-        if language == .go || language == .python {
+        if language != .swift {
             return Set(entity.parameterNames ?? [])
         }
         return MemberImplicitReads.boundNames(of: entity, language: language)
@@ -237,22 +237,39 @@ struct CallResolver {
         else { return nil }
         let targets = modules.flatMap { caller.callables.scriptModulesByStem[$0] ?? [:] }
         let free = targets.flatMap { path, facts -> [Callable] in
-            let local: String? = switch binding.kind {
+            let target: ScriptModuleFacts.ExportTarget? = switch binding.kind {
             case .wholeRequire:
-                facts.commonJSExport
+                facts.commonJSRoot
             case .requireProperty, .destructuredRequire:
                 binding.name.flatMap { name in
-                    facts.hasCommonJSWrites ? facts.commonJSProperties[name] : facts.runtimeLocalExports[name]
+                    if facts.hasCommonJSWrites {
+                        return facts.commonJSPropertyTargets[name]
+                    }
+                    return facts.runtimeLocalExports[name].map { ScriptModuleFacts.ExportTarget(name: $0) }
                 }
             case .esModule:
-                binding.name.flatMap { facts.localExports[$0] ?? ($0 == "default" ? nil : $0) }
+                binding.name.flatMap { name in
+                    (facts.localExports[name] ?? (name == "default" ? nil : name))
+                        .map { ScriptModuleFacts.ExportTarget(name: $0) }
+                }
             case .typeOnly:
                 nil
             }
-            guard let local else { return [] }
-            return caller.candidates(named: local).filter { $0.isFree && $0.path == path }
+            return target.map { scriptExportCandidates($0, in: path, for: caller) } ?? []
         }
         return pick(free, for: site, as: .direct)
+    }
+
+    private func scriptExportCandidates(
+        _ target: ScriptModuleFacts.ExportTarget, in path: String, for caller: Caller
+    ) -> [Callable] {
+        if let offset = target.declarationOffset {
+            guard let found = caller.callables.scriptFunctionsByOffset[path]?[offset],
+                  caller.isTest || !found.isTest
+            else { return [] }
+            return [found]
+        }
+        return caller.candidates(named: target.name).filter { $0.isFree && $0.path == path }
     }
 
     /// A Python bare call: a free function in the caller's file or, for a name that `from … import` brings in, the
@@ -303,10 +320,13 @@ struct CallResolver {
         case let .owner(path):
             return resolveTypePath(path, written: nil, site: site, for: caller)
         case let .pythonImportedType(imported):
-            guard let declaration = index.pythonImportedScope(imported, from: caller.scope) else { return nil }
-            return resolvePropertyType(declaration, site: site, for: caller)
+            return resolvePythonImportedReceiver(
+                imported, site: site, operand: operand, canResolveModule: canResolveModule, for: caller
+            )
         case let .propertyType(declaration):
             return resolvePropertyType(declaration, site: site, for: caller)
+        case let .scriptImportedType(declaration, isStatic):
+            return resolvePropertyType(declaration, site: site, for: caller, isStatic: isStatic)
         case let .scriptType(type, isStatic):
             return resolveType(Self.typeName(type, operand: operand), site: site, for: caller, isStatic: isStatic)
         case let .scriptLocalClass(local, isStatic):
@@ -332,13 +352,24 @@ struct CallResolver {
         }
     }
 
-    private func resolvePropertyType(_ declaration: MemberScope, site: CallSite, for caller: Caller) -> Resolved? {
+    private func resolvePythonImportedReceiver(
+        _ imported: PythonReceiverImport, site: CallSite, operand: String?, canResolveModule: Bool, for caller: Caller
+    ) -> Resolved? {
+        if let declaration = index.pythonImportedScope(imported, from: caller.scope) {
+            return resolvePropertyType(declaration, site: site, for: caller)
+        }
+        return imported.classOnly && canResolveModule ? resolveModule(operand, site: site, for: caller) : nil
+    }
+
+    private func resolvePropertyType(
+        _ declaration: MemberScope, site: CallSite, for caller: Caller, isStatic: Bool = false
+    ) -> Resolved? {
         let owner = declaration.family == .go
             ? index.goMemberOwner(site.name, receiver: declaration.typePath, scope: declaration)
             : declaration.typePath
         let members = caller.candidates(named: site.name).filter {
             $0.containerPath == owner && index.sameUnit(path: $0.path, as: declaration)
-                && (declaration.family != .script || !$0.isStatic)
+                && (declaration.family != .script || $0.isStatic == isStatic)
         }
         return pick(members, for: site, as: .receiver)
     }
@@ -427,6 +458,17 @@ struct CallResolver {
         case .script:
             guard let modules = MemberImports.scriptModuleStems(for: module, importedBy: caller.entity.path)
             else { return nil }
+            if imports.scriptBindings[operand]?.kind == .wholeRequire {
+                let targets = modules.flatMap { caller.callables.scriptModulesByStem[$0] ?? [:] }
+                if targets.contains(where: \.value.hasCommonJSWrites) {
+                    let candidates = targets.flatMap { path, facts in
+                        facts.commonJSPropertyTargets[site.name].map {
+                            scriptExportCandidates($0, in: path, for: caller)
+                        } ?? []
+                    }
+                    return pick(candidates, for: site, as: .direct)
+                }
+            }
             matches = { modules.contains(MemberImports.scriptStem(of: $0)) }
         case .swift:
             return nil

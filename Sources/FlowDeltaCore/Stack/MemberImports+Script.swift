@@ -4,90 +4,6 @@ import TreeSitterJavaScript
 import TreeSitterTSX
 import TreeSitterTypeScript
 
-package struct ScriptModuleFacts: Sendable {
-    enum Scope: Sendable {
-        case ambient, module, uncertain
-    }
-
-    package enum ImportKind: Hashable, Sendable {
-        case esModule, typeOnly, wholeRequire, destructuredRequire, requireProperty
-    }
-
-    package struct ImportBinding: Equatable, Sendable {
-        package let module: String
-        package let name: String?
-        package let kind: ImportKind
-    }
-
-    var scope: Scope = .ambient
-    package var imports: [(MemberModuleImport, ImportKind)] = []
-    package var importBindings: [String: ImportBinding] = [:]
-    private var typeImportBindings: [String: ImportBinding] = [:]
-    var explicitLocalExportNames: Set<String> = []
-    var reexports: [MemberModuleImport] = []
-    package var localExports: [String: String] = [:]
-    package var runtimeLocalExports: [String: String] = [:]
-    package var hasCommonJSWrites = false
-    package var commonJSExport: String?
-    package var commonJSProperties: [String: String] = [:]
-    var globalRanges: [Range<Int>] = []
-
-    var activeImports: [MemberModuleImport] {
-        imports.compactMap { statement, kind in
-            if statement.names.isEmpty, statement.namespaces.isEmpty {
-                return statement
-            }
-            var active = statement
-            active.names = statement.names.filter {
-                typeBinding($0.key) == ImportBinding(module: statement.module, name: $0.value, kind: kind)
-            }
-            active.namespaces = statement.namespaces.filter {
-                typeBinding($0) == ImportBinding(module: statement.module, name: nil, kind: kind)
-            }
-            return active.names.isEmpty && active.namespaces.isEmpty ? nil : active
-        }
-    }
-
-    private func typeBinding(_ local: String) -> ImportBinding? {
-        typeImportBindings[local] ?? importBindings[local]
-    }
-
-    mutating func recordImport(_ entry: (MemberModuleImport, ImportKind)) {
-        let (statement, kind) = entry
-        imports.append(entry)
-        var bindings = statement.names.mapValues { ImportBinding(module: statement.module, name: $0, kind: kind) }
-        for local in statement.namespaces {
-            bindings[local] = ImportBinding(module: statement.module, name: nil, kind: kind)
-        }
-        if kind == .typeOnly {
-            typeImportBindings.merge(bindings) { _, latest in latest }
-        } else {
-            importBindings.merge(bindings) { _, latest in latest }
-        }
-    }
-
-    var exportSurface: (reexports: [MemberModuleImport], localNames: Set<String>, localExports: [String: String]) {
-        var routes = reexports
-        var locals = localExports
-        for (exported, local) in localExports.sorted(by: { $0.key < $1.key }) {
-            guard let binding = typeBinding(local), binding.kind == .esModule || binding.kind == .typeOnly else {
-                continue
-            }
-            locals[exported] = nil
-            if let name = binding.name {
-                routes.append(MemberModuleImport(module: binding.module, names: [exported: name]))
-            } else {
-                routes.append(MemberModuleImport(module: binding.module, namespaces: [exported]))
-            }
-        }
-        return (routes, explicitLocalExportNames, locals)
-    }
-
-    var isModule: Bool {
-        scope == .module
-    }
-}
-
 package extension MemberImports {
     static func scriptReexports(
         in text: String, language: SourceLanguage, path: String
@@ -212,8 +128,8 @@ struct ScriptModuleSyntax {
         }
         let commonJS = ScriptCommonJSAssignments.read(in: root, using: self, isModule: facts.isModule)
         facts.hasCommonJSWrites = commonJS.hasWrites
-        facts.commonJSExport = commonJS.root
-        facts.commonJSProperties = commonJS.properties
+        facts.commonJSRoot = commonJS.root
+        facts.commonJSPropertyTargets = commonJS.properties
         return facts
     }
 
@@ -299,7 +215,9 @@ struct ScriptModuleSyntax {
            let module = literal(namedChildren(of: binding).last),
            let local = name(namedChildren(of: binding).first)
         {
-            return [(MemberModuleImport(module: module, namespaces: [local]), .wholeRequire)]
+            let kind: ScriptModuleFacts.ImportKind = hasTypeModifier(node) || hasTypeModifier(binding)
+                ? .typeOnly : .wholeRequire
+            return [(MemberModuleImport(module: module, namespaces: [local]), kind)]
         }
         guard let module = literal(node.child(byFieldName: "source")), !module.isEmpty else { return [] }
         if let clause = children.first(where: { $0.nodeType == "import_clause" }) {

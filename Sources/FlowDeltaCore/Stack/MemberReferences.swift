@@ -186,6 +186,11 @@ package enum MemberReferences {
         case let .pythonImportedType(imported):
             guard let declaration = index.pythonImportedScope(imported, from: use.scope) else { return [] }
             return candidates.filter { $0.typePath == declaration.typePath && $0.path == declaration.path }
+        case let .scriptImportedType(declaration, isStatic):
+            return candidates.filter {
+                $0.typePath == declaration.typePath && $0.path == declaration.path
+                    && $0.scriptAccessLevels.contains(isStatic)
+            }
         case let .scriptType(name, isStatic):
             guard let type = index.resolve(type: name, in: use.scope) else { return [] }
             return candidates.filter {

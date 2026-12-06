@@ -17,6 +17,11 @@ struct MemberPropertyType: Hashable, Sendable {
     let scriptClass: ScriptLocalClassID?
     let isStatic: Bool
     let isExplicit: Bool
+    var pythonInstanceAnnotation = false
+
+    var hasReceiver: Bool {
+        name != nil || pythonImport != nil || scriptClass != nil
+    }
 }
 
 /// The members an entity declares, and how a change to it changes them, for `MemberReferences`.
@@ -53,6 +58,23 @@ enum MemberDeclarations {
         }
     }
 
+    static func enclosedPythonFunctions(in entities: [SourceEntity]) -> Set<StableID> {
+        var found: Set<StableID> = []
+        var callables: [SourceEntity] = []
+        for entity in entities.filter({ isCallable($0.kind) }).sorted(by: {
+            ($0.range.start, $1.range.end, $0.id) < ($1.range.start, $0.range.end, $1.id)
+        }) {
+            while let parent = callables.last, parent.range.end < entity.range.end || parent.range == entity.range {
+                callables.removeLast()
+            }
+            if !callables.isEmpty {
+                found.insert(entity.id)
+            }
+            callables.append(entity)
+        }
+        return found
+    }
+
     /// Whether two sides of a method declare it alike: the same modifiers, parameters and results.
     static func hasSameSignature(_ old: SourceEntity, as new: SourceEntity) -> Bool {
         old.declarationHeader == new.declarationHeader
@@ -70,27 +92,34 @@ enum MemberDeclarations {
         let nested = isType ? nestedRanges(in: entity, entities: entities) : []
         var pythonFlow: PythonReceiverFlow?
         var scriptFlow: ScriptReceiverFlow?
+        func prepareScriptFlow() {
+            if scriptFlow == nil {
+                scriptFlow = MemberReceiverBindings.scriptFlow(of: entity, language: language, in: entities)
+            }
+        }
         let constructor: ((SyntaxNode) -> ReceiverTypeHint)? = if language == .python {
             { value in
                 guard value.kind == "call", let function = value.firstChild(fieldName: "function"),
                       let type = MemberReceiverBindings.typeName(leaves(of: function).map(\.text))
                 else { return ReceiverTypeHint() }
                 if pythonFlow == nil {
-                    pythonFlow = MemberReceiverBindings.pythonFlow(of: entity)
+                    pythonFlow = MemberReceiverBindings.pythonFlow(of: entity, in: entities)
                 }
                 return pythonFlow?.constructor(type, at: function.range.start.utf16Offset) ?? ReceiverTypeHint()
             }
-        } else if MemberFamily(language) == .script, !isType {
+        } else if MemberFamily(language) == .script {
             { value in
                 guard value.kind == "new_expression" else { return ReceiverTypeHint() }
-                if scriptFlow == nil {
-                    scriptFlow = MemberReceiverBindings.scriptFlow(of: entity, language: language)
-                }
+                prepareScriptFlow()
                 return scriptFlow?.literal(value) ?? ReceiverTypeHint()
             }
         } else {
             nil
         }
+        let scriptAnnotation: ((SyntaxNode) -> ReceiverTypeHint)? = MemberFamily(language) == .script ? { annotation in
+            prepareScriptFlow()
+            return scriptFlow?.annotatedHint(annotation) ?? ReceiverTypeHint()
+        } : nil
         var result: [String: MemberDeclaration] = [:]
         func visit(_ node: SyntaxNode, infer: Bool) {
             if isInside(node, nested) || language == .python && !isType && pythonNestedScope(node) {
@@ -108,7 +137,8 @@ enum MemberDeclarations {
                     infer: infer,
                     inType: isType,
                     inStaticMethod: entity.kind == .method && MemberFamily(language) == .script && isStatic(entity),
-                    constructor: constructor
+                    constructor: constructor,
+                    scriptAnnotation: scriptAnnotation
                 )
                 for spelledName in names {
                     let name = MemberReferences.identifier(spelledName)

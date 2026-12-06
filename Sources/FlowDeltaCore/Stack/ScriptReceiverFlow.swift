@@ -29,16 +29,24 @@ struct ScriptReceiverFlow {
 
     let language: SourceLanguage
     let path: String
+    let fileNames: Set<String>
     var bindings: [String: [Binding]]
     private var declaredHints: [Location: ReceiverTypeHint] = [:]
     private var writes: [Range<Int>: [Location: Value]] = [:]
     var callableNodes: [StableID: SyntaxNode] = [:]
     var loopCallTargets: [StableID: Set<StableID>] = [:]
+    var loopLabels: [StableID: Set<String>] = [:]
     var unreachableLoopCalls: Set<StableID> = []
 
-    init(entity: SourceEntity, language: SourceLanguage, annotations: [(String, ReceiverTypeHint)]) {
+    init(
+        entity: SourceEntity,
+        language: SourceLanguage,
+        annotations: [(String, ReceiverTypeHint)],
+        fileNames: Set<String> = []
+    ) {
         self.language = language
         path = entity.path
+        self.fileNames = fileNames
         bindings = [:]
         let annotated = Dictionary(annotations, uniquingKeysWith: { _, latest in latest })
         let scope = entity.body.range.utf16Range
@@ -90,6 +98,12 @@ struct ScriptReceiverFlow {
             return
         }
         let context = Self.scopes.contains(node.kind) ? parent.inScope(node.range.utf16Range) : parent
+        if node.kind == "labeled_statement" {
+            let labeled = ScriptLoopCallbacks.labeledBody(of: node)
+            if ScriptLoopCallbacks.loops.contains(labeled.body.kind) {
+                loopLabels[labeled.body.id, default: []].formUnion(labeled.names)
+            }
+        }
         if ["class_declaration", "abstract_class_declaration"].contains(node.kind) {
             seedClass(node, in: context.scope)
         }
@@ -102,7 +116,7 @@ struct ScriptReceiverFlow {
         }
         if Self.assignments.contains(node.kind) {
             pending.append(.assignment(node, context))
-        } else if node.kind == "call_expression" {
+        } else if Self.isInvocation(node) {
             pending.append(.call(node, context))
         }
         let branches = Self.branches(of: node)
@@ -194,7 +208,7 @@ struct ScriptReceiverFlow {
                 evidence: .known,
                 in: parent.scope,
                 scriptScope: parent.scope,
-                scriptCallables: [node.id],
+                scriptCallback: ScriptCallbackValue(targets: [node.id], truth: .truthy),
                 into: &bindings
             )
         }
@@ -298,7 +312,7 @@ struct ScriptReceiverFlow {
                 name,
                 hint: pattern.kind == "identifier" ? hint : ReceiverTypeHint(),
                 evidence: annotation != nil && !erased ? .annotated : known ? .known : .variable,
-                callables: pattern.kind == "identifier" ? callbackTargets(of: value) : [],
+                callback: pattern.kind == "identifier" ? callbackValue(of: value) : ScriptCallbackValue(),
                 from: node.range.end.utf16Offset,
                 scope: context.scope,
                 in: context
@@ -314,10 +328,15 @@ struct ScriptReceiverFlow {
         for name in Self.names(in: target) {
             guard let scope = binding(name, at: target.range.start.utf16Offset)?.scriptScope else { continue }
             let effective = assignedHint(hint, to: Location(name: name, scope: scope))
-            let callables = node.kind == "assignment_expression" && target.kind == "identifier"
-                ? callbackTargets(of: node.firstChild(fieldName: "right")) : []
+            let old = binding(name, at: target.range.start.utf16Offset, in: scope)?.scriptCallback
+                ?? ScriptCallbackValue()
+            let taken = Self.assignmentTaken(node, old: old)
+            guard taken != false else { continue }
+            let rhs = Self.writtenValue(of: node).1
+            let new = target.kind == "identifier" ? callbackValue(of: rhs) : ScriptCallbackValue()
+            let callback = taken == true ? new : old.joined(with: new)
             let end = node.range.end.utf16Offset
-            apply(name, hint: effective, callables: callables, from: end, scope: scope, in: context)
+            apply(name, hint: effective, callback: callback, from: end, scope: scope, in: context)
         }
     }
 
@@ -332,7 +351,10 @@ struct ScriptReceiverFlow {
         let declared = kind == nil && language == .typescript ? former?.scriptScope.flatMap { scope in
             declaredHints[Location(name: pattern.text, scope: scope)]
         } : nil
-        let loopHint = declared ?? ReceiverTypeHint(type: pattern.kind == "identifier" ? type : nil)
+        let local = pattern.kind == "identifier" && node.firstChild(fieldName: "operator")?.text == "of"
+            ? hint.scriptElementClass : nil
+        let loopHint = declared ?? (local.map { ReceiverTypeHint(scriptClass: $0) }
+            ?? ReceiverTypeHint(type: pattern.kind == "identifier" ? type : nil))
         let start = body.range.start.utf16Offset
         for name in Self.names(in: pattern) {
             let newBlockBinding = kind == "let" || kind == "const"
@@ -374,18 +396,20 @@ struct ScriptReceiverFlow {
         let end = offset ?? node.range.end.utf16Offset
         for location in locations where end < location.scope.upperBound {
             guard let incoming = binding(location.name, at: start, in: location.scope) else { continue }
-            let initial = Value(hint: incoming.hint, callables: incoming.scriptCallables)
+            let initial = Value(hint: incoming.hint, callback: incoming.scriptCallback)
             var values = changes.map { $0[location] ?? initial }
             if hasFallthrough {
                 values.append(initial)
             }
             let hints = Set(values.map(\.hint))
             let hint = hints.count == 1 ? hints.first ?? ReceiverTypeHint() : ReceiverTypeHint()
-            let callables = values.reduce(into: Set<StableID>()) { $0.formUnion($1.callables) }
+            let callbacks = values.map(\.callback)
+            let callback = callbacks.dropFirst()
+                .reduce(callbacks.first ?? ScriptCallbackValue()) { $0.joined(with: $1) }
             apply(
                 location.name,
                 hint: assignedHint(hint, to: location),
-                callables: callables,
+                callback: callback,
                 from: end,
                 scope: location.scope,
                 in: context
@@ -401,13 +425,13 @@ struct ScriptReceiverFlow {
         _ name: String,
         hint: ReceiverTypeHint,
         evidence: Evidence = .known,
-        callables: Set<StableID> = [],
+        callback: ScriptCallbackValue = ScriptCallbackValue(),
         from start: Int,
         scope: Range<Int>,
         in context: Context
     ) {
         if let branch = context.branch {
-            writes[branch, default: [:]][Location(name: name, scope: scope)] = Value(hint: hint, callables: callables)
+            writes[branch, default: [:]][Location(name: name, scope: scope)] = Value(hint: hint, callback: callback)
         }
         let end = min(scope.upperBound, context.callable.upperBound, context.branch?.upperBound ?? scope.upperBound)
         MemberReceiverBindings.addBinding(
@@ -416,17 +440,23 @@ struct ScriptReceiverFlow {
             evidence: evidence,
             in: start ..< max(start, end),
             scriptScope: scope,
-            scriptCallables: callables,
+            scriptCallback: callback,
             into: &bindings
         )
     }
 
-    private func annotatedHint(_ annotation: SyntaxNode) -> ReceiverTypeHint {
+    func annotatedHint(_ annotation: SyntaxNode) -> ReceiverTypeHint {
         let hint = ReceiverTypeHint.read(MemberDeclarations.leaves(of: annotation).map(\.text), language: language)
-        guard let name = hint.type,
-              let local = binding(name, at: annotation.range.start.utf16Offset)?.scriptClassDeclaration
-        else { return hint }
-        return ReceiverTypeHint(scriptClass: local)
+        let offset = annotation.range.start.utf16Offset
+        if let name = hint.type, let local = binding(name, at: offset)?.scriptClassDeclaration {
+            return ReceiverTypeHint(scriptClass: local)
+        }
+        if let name = hint.iteration?.first.flatMap(\.self),
+           let local = binding(name, at: offset)?.scriptClassDeclaration
+        {
+            return ReceiverTypeHint(scriptElementClass: local)
+        }
+        return hint
     }
 
     func literal(_ value: SyntaxNode?) -> ReceiverTypeHint {
