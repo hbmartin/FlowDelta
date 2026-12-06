@@ -10,6 +10,8 @@ enum ScriptCommonJSAssignments {
         let destination: Destination
         let local: ExportTarget?
         let objectProperties: [String: Property]
+        /// A certain replacement of `module.exports` with an object literal whose every property was read.
+        let objectLiteral: Bool
         let guaranteed: Bool
         let aliasAfterWrite: AliasState?
 
@@ -43,10 +45,21 @@ enum ScriptCommonJSAssignments {
         case apply(Write)
     }
 
-    static func read(
-        in root: Node, using syntax: ScriptModuleSyntax, isModule: Bool
-    ) -> (root: ExportTarget?, properties: [String: ExportTarget], hasWrites: Bool) {
-        guard syntax.text.contains("exports") else { return (nil, [:], false) }
+    /// The CommonJS export surface a file's writes leave.
+    struct Surface {
+        var root: ExportTarget?
+        /// Each property with a single known value.
+        var properties: [String: ExportTarget] = [:]
+        var hasWrites = false
+        /// Every property a write may have set, known value or not.
+        var written: Set<String> = []
+        /// Whether the properties written are all there is: the last replacement of `module.exports` is a certain
+        /// object literal.
+        var closed = false
+    }
+
+    static func read(in root: Node, using syntax: ScriptModuleSyntax, isModule: Bool) -> Surface {
+        guard syntax.text.contains("exports") else { return Surface() }
         var writes: [Write] = []
         let scopes = Scopes(root: root, syntax: syntax, isModule: isModule)
         let localNames = scopes.bindings(in: root)
@@ -62,9 +75,9 @@ enum ScriptCommonJSAssignments {
             }
         }
         let replacements = writes.filter { $0.destination == .module }
-        let root = replacements.count == 1 ? replacements.first?.local : nil
-        let surface = propertyExports(from: writes)
-        return (root, surface.properties, surface.hasWrites)
+        var surface = propertyExports(from: writes)
+        surface.root = replacements.count == 1 ? replacements.first?.local : nil
+        return surface
     }
 
     private static func schedule(
@@ -214,9 +227,10 @@ enum ScriptCommonJSAssignments {
         return false
     }
 
-    private static func propertyExports(from writes: [Write]) -> (properties: [String: ExportTarget], hasWrites: Bool) {
+    private static func propertyExports(from writes: [Write]) -> Surface {
         var alias = AliasState.attached
         var hasWrites = false
+        var closed = false
         var properties: [String: Property] = [:]
         for write in writes {
             switch write.destination {
@@ -224,8 +238,10 @@ enum ScriptCommonJSAssignments {
                 hasWrites = true
                 properties = write.objectProperties
                 alias = .detached
+                closed = write.objectLiteral
             case .module:
                 hasWrites = true
+                closed = false
                 properties = properties.mapValues { Property(targets: [nil], mayBeAccessor: $0.mayBeAccessor) }
                 for (name, property) in write.objectProperties where property.mayBeAccessor {
                     properties[name, default: Property(targets: [nil])].mayBeAccessor = true
@@ -248,7 +264,12 @@ enum ScriptCommonJSAssignments {
                 }
             }
         }
-        return (properties.compactMapValues { $0.targets.count == 1 ? $0.targets[0] : nil }, hasWrites)
+        return Surface(
+            properties: properties.compactMapValues { $0.targets.count == 1 ? $0.targets[0] : nil },
+            hasWrites: hasWrites,
+            written: Set(properties.keys),
+            closed: closed
+        )
     }
 
     private static func write(
@@ -266,9 +287,13 @@ enum ScriptCommonJSAssignments {
         let local = guaranteed && right.nodeType == "identifier" && syntax.referenceEnds(after: right)
             ? fileReference(right, shadowed: shadowed, scopes: scopes) : nil
         let properties: [String: Property]
+        var objectLiteral = false
         if destination == .module {
             let object = right.nodeType == "identifier" ? scopes.stableObject(for: right) : right
             properties = object.map { objectProperties(of: $0, shadowed: shadowed, scopes: scopes) } ?? [:]
+            if guaranteed, let object, object.nodeType == "object", !object.hasError {
+                objectLiteral = !properties.isEmpty || syntax.namedChildren(of: object).isEmpty
+            }
         } else {
             properties = [:]
         }
@@ -283,6 +308,7 @@ enum ScriptCommonJSAssignments {
             destination: destination,
             local: local,
             objectProperties: properties,
+            objectLiteral: objectLiteral,
             guaranteed: guaranteed,
             aliasAfterWrite: alias
         )

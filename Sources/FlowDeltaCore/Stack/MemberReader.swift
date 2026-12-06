@@ -117,8 +117,8 @@ package struct MemberReader: Sendable {
         }
     }
 
-    func pythonCapturedNames(of entity: SourceEntity) -> Set<String> {
-        pythonCaptures?.names(for: entity) ?? []
+    func pythonCapturedBindings(of entity: SourceEntity) -> PythonCapturedBindings {
+        pythonCaptures?.bindings(for: entity) ?? PythonCapturedBindings()
     }
 
     /// The local declaration and module routes for the requested script export.
@@ -300,7 +300,7 @@ package struct MemberReader: Sendable {
                 entities: entities,
                 scriptFileNames: scriptFileNames,
                 simpleScriptConstructors: simpleScriptConstructors,
-                pythonCaptured: pythonCaptures?.names(for: entity) ?? []
+                pythonCaptured: pythonCaptures?.bindings(for: entity) ?? PythonCapturedBindings()
             ),
             path: entity.path,
             isStatic: MemberFamily(language) == .script ? entity.kind == .method && MemberDeclarations.isStatic(entity)
@@ -437,13 +437,7 @@ package struct MemberReader: Sendable {
         // After a keyword, such as Swift's `case .swift:`, the dot starts an implicit member.
         guard tokens[tokenIndex].isNamed else { return context.family == .swift ? .implicit : .opaque }
         if tokenIndex > 0, [".", "?."].contains(tokens[tokenIndex - 1].text) {
-            if context.family == .python {
-                var first = tokenIndex
-                while first >= 2, tokens[first - 1].text == ".", tokens[first - 2].isNamed,
-                      MemberReferences.isIdentifier(tokens[first - 2].text)
-                {
-                    first -= 2
-                }
+            if context.family == .python, let first = Self.dottedRoot(endingAt: tokenIndex, in: tokens) {
                 let root = tokens[first]
                 if let binding = context.bindings.binding(named: root.text, at: root.range.start.utf16Offset),
                    binding.pythonImport != nil
@@ -568,12 +562,8 @@ extension MemberReader {
         let token = tokens[index - 1]
         let callee = token.text
         if family == .script || family == .python {
-            var start = index - 1
-            while start >= 2, tokens[start - 1].text == ".", tokens[start - 2].isNamed,
-                  MemberReferences.isIdentifier(tokens[start - 2].text)
-            {
-                start -= 2
-            }
+            let rooted = Self.dottedRoot(endingAt: index - 1, in: tokens)
+            let start = rooted ?? Self.dottedStart(endingAt: index - 1, in: tokens)
             let root = tokens[start]
             let name = tokens[start ..< index].map(\.text).joined()
             if family == .script, start > 0, tokens[start - 1].kind == "new" {
@@ -585,7 +575,7 @@ extension MemberReader {
                 return .scriptType(name, isStatic: false)
             }
             let local = context.bindings.binding(named: root.text, at: root.range.start.utf16Offset)
-            if family == .python, let local,
+            if family == .python, rooted != nil, let local,
                local.pythonImport != nil || callee.first?.isUppercase == true
             {
                 let hint = PythonReceiverFlow.constructor(name) { _ in local }
@@ -602,6 +592,24 @@ extension MemberReader {
         return typeNames.result(of: callee, family: family).map {
             family == .script ? .scriptType($0, isStatic: false) : .type($0)
         } ?? .opaque
+    }
+
+    /// The first token of the dotted name `a.b.c` that ends at `index`.
+    private static func dottedStart(endingAt index: Int, in tokens: [SyntaxNode]) -> Int {
+        var first = index
+        while first >= 2, tokens[first - 1].text == ".", tokens[first - 2].isNamed,
+              MemberReferences.isIdentifier(tokens[first - 2].text)
+        {
+            first -= 2
+        }
+        return first
+    }
+
+    /// The first token of the dotted name that ends at `index`, or nil when that name is an attribute of an earlier
+    /// result, as `Panel` is in `factory().Panel`, which no binding in scope can name.
+    static func dottedRoot(endingAt index: Int, in tokens: [SyntaxNode]) -> Int? {
+        let first = dottedStart(endingAt: index, in: tokens)
+        return first == 0 || tokens[first - 1].text != "." ? first : nil
     }
 
     /// Whether the token opens what a plain `)` closes: `(`, or a Swift string interpolation's `\(` or `\#(`. A `(`

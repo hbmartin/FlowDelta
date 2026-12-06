@@ -127,7 +127,7 @@ public final class IndexStoreCallGraphEnricher: CallGraphEnriching, @unchecked S
     /// Each call's ends are found as `IndexStoreSymbolResolver` describes. A call is `.index` when neither end was
     /// matched only by name, whether its symbol's definition located an internal node or the end is external; one
     /// with an end matched only by name is `.name`. A callee's name matches a node in a test path only from a caller
-    /// in a test path, judged by the caller's repository-relative path: its node's, or else its file's. The calls
+    /// in a test path, judged by the caller's path below its repository: its node's, or else its file's. The calls
     /// merge into the graph as `IndexStoreCallMerge` describes: they confirm the edges they cover, and drop the edges
     /// they contradict.
     public func enrich(_ graph: CallGraph, sourceFiles: [String]) throws -> CallGraph {
@@ -147,9 +147,13 @@ public final class IndexStoreCallGraphEnricher: CallGraphEnriching, @unchecked S
                     + database.occurrences(ofUSR: usr, roles: .declaration)
             }
         )
+        let callOccurrences = occurrences.filter { $0.roles.contains(.call) }
+        resolver.corroborateDefinitions(of: callOccurrences.flatMap { occurrence in
+            [occurrence.symbol.usr] + occurrence.relations.map(\.symbol.usr)
+        })
         var calls: [IndexedCall] = []
         var uncertainCalls: Set<IndexedNamedCall> = []
-        for occurrence in occurrences where occurrence.roles.contains(.call) {
+        for occurrence in callOccurrences {
             guard let callerRelation = occurrence.relations.first(where: {
                 $0.roles.contains(.calledBy) || $0.roles.contains(.containedBy)
             }) else { continue }

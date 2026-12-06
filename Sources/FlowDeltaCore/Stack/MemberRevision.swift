@@ -105,7 +105,8 @@ package struct MemberTypeNames: Equatable, Sendable {
         of entity: SourceEntity, language: SourceLanguage, scope: MemberScope, enclosed: Bool
     ) {
         let result = MemberDeclarations.resultType(of: entity, language: language)
-        if let result {
+        // A Python function nested in another body is no name a bare call elsewhere can reach.
+        if let result, !(language == .python && enclosed) {
             results[scope.family, default: [:]][entity.name, default: []].insert(result)
         }
         if language == .python, entity.kind == .function, scope.typePath.isEmpty, !enclosed {
@@ -298,7 +299,7 @@ struct MemberRevision {
                     in: entity,
                     language: $0,
                     entities: olds,
-                    pythonCaptured: index.pythonCapturedNames(of: entity, side: .base)
+                    pythonCaptured: index.pythonCapturedBindings(of: entity, side: .base)
                 )
             }
         } ?? [:]
@@ -308,7 +309,7 @@ struct MemberRevision {
                     in: entity,
                     language: $0,
                     entities: news,
-                    pythonCaptured: index.pythonCapturedNames(of: entity, side: .target)
+                    pythonCaptured: index.pythonCapturedBindings(of: entity, side: .target)
                 )
             }
         } ?? [:]

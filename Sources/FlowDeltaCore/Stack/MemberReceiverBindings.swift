@@ -61,14 +61,14 @@ package struct MemberReceiverBindings: Sendable {
         entities: [SourceEntity] = [],
         scriptFileNames: Set<String> = [],
         simpleScriptConstructors: [String: Int] = [:],
-        pythonCaptured: Set<String> = []
+        pythonCaptured: PythonCapturedBindings = PythonCapturedBindings()
     ) {
         let body = entity.body
         let start = body.range.start.utf16Offset
         let end = body.range.end.utf16Offset
         var result: [String: [Binding]] = [:]
         if language == .python {
-            byName = Self.pythonFlow(of: entity, captured: pythonCaptured).bindings
+            byName = Self.pythonFlow(of: entity, captured: pythonCaptured.states).bindings
             return
         }
         if MemberFamily(language) == .script {
@@ -103,7 +103,7 @@ package struct MemberReceiverBindings: Sendable {
         byName = result
     }
 
-    static func pythonFlow(of entity: SourceEntity, captured: Set<String>) -> PythonReceiverFlow {
+    static func pythonFlow(of entity: SourceEntity, captured: PythonReceiverFlow.Bindings) -> PythonReceiverFlow {
         PythonReceiverFlow(
             entity: entity,
             annotations: parameters(of: entity, language: .python),
@@ -118,19 +118,26 @@ package struct MemberReceiverBindings: Sendable {
         fileNames: Set<String> = [],
         simpleConstructors: [String: Int] = [:]
     ) -> ScriptReceiverFlow {
-        // Run the enclosing lexical body when it can contribute local classes to this entity.
-        let owner = entities.filter {
-            $0.id != entity.id && $0.path == entity.path && MemberDeclarations.isCallable($0.kind)
-                && $0.body.range.start <= entity.range.start && entity.range.end <= $0.body.range.end
-                && $0.body.text.contains("class")
+        // Run the enclosing lexical body when it declares a local class, which this entity can then see.
+        let classes = entities.filter { $0.kind == .type && $0.body.kind == "class_body" && $0.path == entity.path }
+        let owner = classes.isEmpty ? entity : entities.filter { outer in
+            outer.id != entity.id && outer.path == entity.path && MemberDeclarations.isCallable(outer.kind)
+                && outer.body.range.start <= entity.range.start && entity.range.end <= outer.body.range.end
+                && classes.contains {
+                    outer.body.range.start <= $0.range.start && $0.range.end <= outer.body.range.end
+                }
         }.max { $0.range.utf16Range.count < $1.range.utf16Range.count } ?? entity
         let annotations = parameters(of: owner, language: language)
+        // The entity's own parameters then bind as they would in its own flow.
+        let focus = owner.id != entity.id && MemberDeclarations.isCallable(entity.kind)
+            ? entity.body.range.utf16Range : nil
         var flow = ScriptReceiverFlow(
             entity: owner,
             language: language,
             annotations: annotations,
             fileNames: fileNames,
-            simpleConstructors: simpleConstructors
+            simpleConstructors: simpleConstructors,
+            focus: focus
         )
         flow.collect(in: owner.body)
         return flow
