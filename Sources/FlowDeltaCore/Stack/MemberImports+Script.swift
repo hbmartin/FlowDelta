@@ -9,8 +9,8 @@ package struct ScriptModuleFacts: Sendable {
         case ambient, module, uncertain
     }
 
-    package enum ImportKind: Equatable, Sendable {
-        case esModule, wholeRequire, destructuredRequire, requireProperty
+    package enum ImportKind: Hashable, Sendable {
+        case esModule, typeOnly, wholeRequire, destructuredRequire, requireProperty
     }
 
     package struct ImportBinding: Equatable, Sendable {
@@ -22,6 +22,7 @@ package struct ScriptModuleFacts: Sendable {
     var scope: Scope = .ambient
     package var imports: [(MemberModuleImport, ImportKind)] = []
     package var importBindings: [String: ImportBinding] = [:]
+    private var typeImportBindings: [String: ImportBinding] = [:]
     var explicitLocalExportNames: Set<String> = []
     var reexports: [MemberModuleImport] = []
     package var localExports: [String: String] = [:]
@@ -36,24 +37,48 @@ package struct ScriptModuleFacts: Sendable {
             }
             var active = statement
             active.names = statement.names.filter {
-                importBindings[$0.key] == ImportBinding(module: statement.module, name: $0.value, kind: kind)
+                typeBinding($0.key) == ImportBinding(module: statement.module, name: $0.value, kind: kind)
             }
             active.namespaces = statement.namespaces.filter {
-                importBindings[$0] == ImportBinding(module: statement.module, name: nil, kind: kind)
+                typeBinding($0) == ImportBinding(module: statement.module, name: nil, kind: kind)
             }
             return active.names.isEmpty && active.namespaces.isEmpty ? nil : active
         }
     }
 
+    private func typeBinding(_ local: String) -> ImportBinding? {
+        typeImportBindings[local] ?? importBindings[local]
+    }
+
     mutating func recordImport(_ entry: (MemberModuleImport, ImportKind)) {
         let (statement, kind) = entry
         imports.append(entry)
-        for (local, name) in statement.names {
-            importBindings[local] = ImportBinding(module: statement.module, name: name, kind: kind)
-        }
+        var bindings = statement.names.mapValues { ImportBinding(module: statement.module, name: $0, kind: kind) }
         for local in statement.namespaces {
-            importBindings[local] = ImportBinding(module: statement.module, name: nil, kind: kind)
+            bindings[local] = ImportBinding(module: statement.module, name: nil, kind: kind)
         }
+        if kind == .typeOnly {
+            typeImportBindings.merge(bindings) { _, latest in latest }
+        } else {
+            importBindings.merge(bindings) { _, latest in latest }
+        }
+    }
+
+    var exportSurface: (reexports: [MemberModuleImport], localNames: Set<String>, localExports: [String: String]) {
+        var routes = reexports
+        var locals = localExports
+        for (exported, local) in localExports.sorted(by: { $0.key < $1.key }) {
+            guard let binding = typeBinding(local), binding.kind == .esModule || binding.kind == .typeOnly else {
+                continue
+            }
+            locals[exported] = nil
+            if let name = binding.name {
+                routes.append(MemberModuleImport(module: binding.module, names: [exported: name]))
+            } else {
+                routes.append(MemberModuleImport(module: binding.module, namespaces: [exported]))
+            }
+        }
+        return (routes, explicitLocalExportNames, locals)
     }
 
     var isModule: Bool {
@@ -66,14 +91,13 @@ package extension MemberImports {
         in text: String, language: SourceLanguage, path: String
     ) -> [MemberModuleImport] {
         guard text.contains("export") else { return [] }
-        return scriptModuleFacts(in: text, language: language, path: path)?.reexports ?? []
+        return scriptModuleFacts(in: text, language: language, path: path)?.exportSurface.reexports ?? []
     }
 
     static func scriptExportSurface(
         in text: String, language: SourceLanguage, path: String
-    ) -> (reexports: [MemberModuleImport], localNames: Set<String>) {
-        let facts = scriptModuleFacts(in: text, language: language, path: path)
-        return (facts?.reexports ?? [], facts?.explicitLocalExportNames ?? [])
+    ) -> (reexports: [MemberModuleImport], localNames: Set<String>, localExports: [String: String]) {
+        scriptModuleFacts(in: text, language: language, path: path)?.exportSurface ?? ([], [], [:])
     }
 
     internal static func scriptModuleFacts(
@@ -188,7 +212,7 @@ struct ScriptModuleSyntax {
         switch node.nodeType {
         case "import_statement":
             facts.scope = .module
-            if let binding = readImport(node) {
+            for binding in readImports(node) {
                 facts.recordImport(binding)
             }
         case "export_statement":
@@ -232,38 +256,59 @@ struct ScriptModuleSyntax {
         }
     }
 
-    private func readImport(_ node: Node) -> (MemberModuleImport, ScriptModuleFacts.ImportKind)? {
-        guard !node.hasError, node.range.length <= Self.statementLimit else { return nil }
+    private func readImports(_ node: Node) -> [(MemberModuleImport, ScriptModuleFacts.ImportKind)] {
+        guard !node.hasError, node.range.length <= Self.statementLimit else { return [] }
         let children = namedChildren(of: node)
         if let binding = children.first(where: { $0.nodeType == "import_require_clause" }),
            let module = literal(namedChildren(of: binding).last),
            let local = name(namedChildren(of: binding).first)
         {
-            return (MemberModuleImport(module: module, namespaces: [local]), .wholeRequire)
+            return [(MemberModuleImport(module: module, namespaces: [local]), .wholeRequire)]
         }
-        guard let module = literal(node.child(byFieldName: "source")), !module.isEmpty else { return nil }
-        var statement = MemberModuleImport(module: module)
+        guard let module = literal(node.child(byFieldName: "source")), !module.isEmpty else { return [] }
         if let clause = children.first(where: { $0.nodeType == "import_clause" }) {
-            for binding in namedChildren(of: clause) {
-                switch binding.nodeType {
-                case "identifier":
-                    if let local = name(binding) {
-                        statement.names[local] = "default"
-                    }
-                case "namespace_import":
-                    if let local = name(namedChildren(of: binding).last) {
-                        statement.namespaces.insert(local)
-                    }
-                case "named_imports":
-                    statement.names.merge(
-                        specifiers(binding, kind: "import_specifier"), uniquingKeysWith: { first, _ in first }
-                    )
-                default:
-                    break
-                }
+            let imports = esImportBindings(in: clause, module: module, typeOnly: hasTypeModifier(node))
+            if !imports.isEmpty {
+                return imports
             }
         }
-        return (statement, .esModule)
+        return [(MemberModuleImport(module: module), .esModule)]
+    }
+
+    private func esImportBindings(
+        in clause: Node, module: String, typeOnly: Bool
+    ) -> [(MemberModuleImport, ScriptModuleFacts.ImportKind)] {
+        typealias Kind = ScriptModuleFacts.ImportKind
+        let statementKind: Kind = typeOnly ? .typeOnly : .esModule
+        let empty = MemberModuleImport(module: module)
+        var statements: [Kind: MemberModuleImport] = [:]
+        for binding in namedChildren(of: clause) {
+            switch binding.nodeType {
+            case "identifier":
+                if let local = name(binding) {
+                    statements[statementKind, default: empty].names[local] = "default"
+                }
+            case "namespace_import":
+                if let local = name(namedChildren(of: binding).last) {
+                    statements[statementKind, default: empty].namespaces.insert(local)
+                }
+            case "named_imports":
+                for specifier in namedChildren(of: binding) where specifier.nodeType == "import_specifier" {
+                    guard let (local, original) = specifierNames(specifier) else { continue }
+                    let kind: Kind = hasTypeModifier(specifier) ? .typeOnly : statementKind
+                    if statements[kind, default: empty].names[local] == nil {
+                        statements[kind, default: empty].names[local] = original
+                    }
+                }
+            default:
+                break
+            }
+        }
+        return [Kind.esModule, .typeOnly].compactMap { kind in statements[kind].map { ($0, kind) } }
+    }
+
+    private func hasTypeModifier(_ node: Node) -> Bool {
+        language == .typescript && children(of: node).contains { $0.nodeType == "type" && !$0.isNamed }
     }
 
     private func readExport(_ node: Node, into facts: inout ScriptModuleFacts) {
@@ -309,12 +354,18 @@ struct ScriptModuleSyntax {
 
     private func specifiers(_ node: Node, kind: String) -> [String: String] {
         namedChildren(of: node).reduce(into: [:]) { names, binding in
-            guard binding.nodeType == kind, !binding.hasError,
-                  let original = name(binding.child(byFieldName: "name") ?? namedChildren(of: binding).first)
-            else { return }
-            let alias = name(binding.child(byFieldName: "alias") ?? namedChildren(of: binding).last) ?? original
-            names[alias] = original
+            if binding.nodeType == kind, let (alias, original) = specifierNames(binding) {
+                names[alias] = original
+            }
         }
+    }
+
+    private func specifierNames(_ binding: Node) -> (alias: String, original: String)? {
+        guard !binding.hasError,
+              let original = name(binding.child(byFieldName: "name") ?? namedChildren(of: binding).first)
+        else { return nil }
+        let alias = name(binding.child(byFieldName: "alias") ?? namedChildren(of: binding).last) ?? original
+        return (alias, original)
     }
 
     private func readVariableBindings(_ node: Node, into facts: inout ScriptModuleFacts) {

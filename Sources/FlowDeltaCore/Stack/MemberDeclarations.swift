@@ -38,7 +38,9 @@ enum MemberDeclarations {
     }
 
     static func isStatic(_ entity: SourceEntity) -> Bool {
-        entity.declarationHeader?.prefix { $0 != "(" }.contains { $0 == "static" || $0 == "class" } ?? false
+        entity.scriptIsStatic
+            ?? entity.declarationHeader?.prefix { $0 != "(" }.contains { $0 == "static" || $0 == "class" }
+            ?? false
     }
 
     /// Whether the entity is a function declared inside another callable.

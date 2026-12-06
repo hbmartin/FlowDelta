@@ -12,6 +12,12 @@ package enum MemberFamily: Hashable, Sendable {
     }
 }
 
+/// Identifies a class declaration in a single revision, independent of its spelling elsewhere.
+package struct ScriptLocalClassID: Hashable, Sendable {
+    package let path: String
+    package let offset: Int
+}
+
 /// What a member read's receiver says about the type it reads.
 package enum MemberReceiver: Hashable, Sendable {
     /// A known or capitalized type name
@@ -21,6 +27,7 @@ package enum MemberReceiver: Hashable, Sendable {
     case owner([String])
     /// A field's value type, including the declaration's unit even when the caller cannot name that type directly.
     case propertyType(MemberScope)
+    case scriptLocalClass(ScriptLocalClassID, isStatic: Bool)
     /// A variable, which names no type unless it is a type's name with a lowercase first letter.
     case variable(String)
     /// A fresh untyped binding that can supply only a unique member-name hint.
@@ -177,6 +184,7 @@ struct MemberDefinition {
     /// The definer's file.
     let path: String
     let family: MemberFamily
+    let scriptLocalClass: ScriptLocalClassID?
     /// Whether the member is the method entity itself, rather than a declaration in a type's or method's body.
     let isMethod: Bool
     /// A Swift enum case or type property can be named by an implicit member expression such as `.empty`.
@@ -233,7 +241,7 @@ struct MemberRevision {
                 guard let id = change.entityID else { continue }
                 let olds = change.old.map { index.entities(atPath: $0.path, side: .base) } ?? []
                 let news = change.new.map { index.entities(atPath: $0.path, side: .target) } ?? []
-                for definition in Self.definitions(of: change, id: id, base: olds, target: news) {
+                for definition in Self.definitions(of: change, id: id, base: olds, target: news, index: index) {
                     definitions[definition.member, default: []].append(definition)
                 }
                 uses += Self.uses(of: change, id: id, index: index)
@@ -248,10 +256,15 @@ struct MemberRevision {
         of change: EntityChange,
         id: StableID,
         base olds: [SourceEntity],
-        target news: [SourceEntity]
+        target news: [SourceEntity],
+        index: MemberIndex
     ) -> [MemberDefinition] {
-        let old = change.old.flatMap { MemberDeclarations.isLocal($0, in: olds) ? nil : $0 }
-        let new = change.new.flatMap { MemberDeclarations.isLocal($0, in: news) ? nil : $0 }
+        let old = change.old.flatMap {
+            index.scriptLocalClass(of: $0, side: .base) == nil && MemberDeclarations.isLocal($0, in: olds) ? nil : $0
+        }
+        let new = change.new.flatMap {
+            index.scriptLocalClass(of: $0, side: .target) == nil && MemberDeclarations.isLocal($0, in: news) ? nil : $0
+        }
         let oldLanguage = old.flatMap { SourceLanguage(path: $0.path) }
         let newLanguage = new.flatMap { SourceLanguage(path: $0.path) }
         let before = old.flatMap { entity in
@@ -290,6 +303,7 @@ struct MemberRevision {
                 typePath: MemberIndex.typePath(of: entity),
                 path: entity.path,
                 family: MemberFamily(language),
+                scriptLocalClass: index.scriptLocalClass(of: entity, side: kind == .removed ? .base : .target),
                 isMethod: methods.contains(name),
                 isTypeLevel: declaration?.isTypeLevel ?? (methods.contains(name)
                     && MemberFamily(language) == .script && MemberDeclarations.isStatic(entity)),
@@ -320,8 +334,12 @@ struct MemberRevision {
                 // Only the receivers that the side reads more often say which type the new reads are about, even
                 // when the other side reads the member as often through other receivers.
                 let receivers = reads.receivers[member] ?? []
-                let current = Dictionary(grouping: receivers, by: index.identityAcrossRevisions)
-                let previous = Dictionary(grouping: other?.receivers[member] ?? [], by: index.identityAcrossRevisions)
+                let current = Dictionary(grouping: receivers) {
+                    index.identityAcrossRevisions(of: $0, side: scope.side)
+                }
+                let previous = Dictionary(grouping: other?.receivers[member] ?? []) {
+                    index.identityAcrossRevisions(of: $0, side: isGone ? .target : .base)
+                }
                 let added = Set(current.flatMap { identity, matches in
                     matches.dropFirst(previous[identity]?.count ?? 0)
                 })

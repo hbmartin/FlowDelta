@@ -399,6 +399,61 @@ final class IndexStoreCallResolutionTests: XCTestCase {
         XCTAssertEqual(try enricher.enrich(graph, sourceFiles: [file.path]).edges, [edge])
     }
 
+    func testForeignCheckoutCannotClaimAnAppGraphPath() throws {
+        let fixture = try fixture([
+            "app/App.swift": "func caller() { helper(); own() }",
+            "app/Own.swift": "func own() {}",
+            "dependency/Sources/Lib.swift": "func helper() {}"
+        ])
+        for directory in ["app", "dependency"] {
+            try Fixture.run(
+                "/usr/bin/git",
+                arguments: ["init", "--quiet", fixture.root.appendingPathComponent(directory).path]
+            )
+        }
+        let caller = Fixture.node(id("caller"), "caller()", path: "App.swift", lines: 0 ... 0)
+        let own = Fixture.node(id("own"), "own()", path: "Own.swift", lines: 0 ... 0)
+        let decoys = ["Sources/Lib.swift", "Lib.swift"].map { path in
+            Fixture.node(id(path), "helper()", path: path, lines: 0 ... 0)
+        }
+        let graph = CallGraph(nodes: [caller, own] + decoys, edges: [])
+        let sources = fixture.sourceFiles.filter { $0.contains("/app/") }
+        let result = try fixture.enricher.enrich(graph, sourceFiles: sources)
+        XCTAssertEqual(result.edges, [
+            CallGraphEdge(caller: caller.id, callee: own.id, state: .retained, resolution: .index)
+        ])
+        XCTAssertEqual(try fixture.enricher.enrich(graph, sourceFiles: sources.reversed()), result)
+    }
+
+    func testExplicitMappingSurvivesAnUnrelatedAncestorCheckout() throws {
+        let fixture = try Fixture(
+            files: ["Lib.swift": "func helper() {}\nfunc caller() { helper() }"],
+            checkout: "indexed"
+        )
+        addTeardownBlock { fixture.remove() }
+        let indexed = fixture.root.appendingPathComponent("indexed")
+        let ancestor = fixture.root.appendingPathComponent("unrelated")
+        let local = ancestor.appendingPathComponent("review")
+        try Fixture.run("/usr/bin/git", arguments: ["init", "--quiet", ancestor.path])
+        try FileManager.default.moveItem(at: indexed, to: local)
+        let mapping = try XCTUnwrap(IndexStoreSourcePathMapping(indexedRoot: indexed.path, localRoot: local.path))
+        let enricher = try IndexStoreCallGraphEnricher(configuration: IndexStoreConfiguration(
+            storePath: fixture.configuration.storePath,
+            databasePath: fixture.root.appendingPathComponent("mapped-database").path,
+            libraryPath: fixture.configuration.libraryPath,
+            sourcePathMapping: mapping
+        ))
+        let caller = Fixture.node(id("caller"), "caller()", path: "Lib.swift", lines: 1 ... 1)
+        let helper = Fixture.node(id("helper"), "helper()", path: "Lib.swift", lines: 0 ... 0)
+        let graph = CallGraph(nodes: [caller, helper], edges: [
+            CallGraphEdge(caller: caller.id, callee: helper.id, state: .added, resolution: .direct)
+        ])
+        let sources = [local.appendingPathComponent("Lib.swift").path]
+        XCTAssertEqual(try enricher.enrich(graph, sourceFiles: sources).edges, [
+            CallGraphEdge(caller: caller.id, callee: helper.id, state: .added, resolution: .index)
+        ])
+    }
+
     func testUnreadableSameNameCalleeKeepsOnlyItsCallersFallback() throws {
         let fixture = try fixture([
             "A.swift": "enum A { static func helper() {} }",

@@ -42,6 +42,7 @@ extension MemberIndex {
     enum ReceiverIdentity: Hashable {
         case receiver(MemberReceiver)
         case property(MemberFamily, [String], DeclarationUnit)
+        case localClass(StableID, isStatic: Bool)
     }
 
     enum DeclarationUnit: Hashable {
@@ -50,7 +51,10 @@ extension MemberIndex {
         case goPackage(GoPackage)
     }
 
-    func identityAcrossRevisions(of receiver: MemberReceiver) -> ReceiverIdentity {
+    func identityAcrossRevisions(of receiver: MemberReceiver, side: Side) -> ReceiverIdentity {
+        if case let .scriptLocalClass(local, isStatic) = receiver, let id = localScriptClasses.changes[side]?[local] {
+            return .localClass(id, isStatic: isStatic)
+        }
         guard case let .propertyType(scope) = receiver else { return .receiver(receiver) }
         let unit: DeclarationUnit = switch scope.family {
         case .swift: Self.swiftUnit(ofPath: scope.path).map(DeclarationUnit.swiftModule) ?? .file(scope.path)

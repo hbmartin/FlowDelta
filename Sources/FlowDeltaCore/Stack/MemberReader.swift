@@ -23,6 +23,7 @@ package struct MemberReads: Sendable {
 package struct MemberReader: Sendable {
     private let entities: [SourceEntity]
     private let typeNames: MemberTypeNames
+    private let scriptClasses: [StableID: ScriptLocalClassID]
     /// The modules and packages the file imports, by the names its code uses for them.
     package let imports: Set<String>
     /// The import statements of a TypeScript, JavaScript or Python file, in source order.
@@ -34,6 +35,7 @@ package struct MemberReader: Sendable {
     let scriptReexports: [MemberModuleImport]
     let scriptLocalExports: [String: String]
     let scriptExplicitLocalExportNames: Set<String>
+    private let legacyLocalExports: Set<String>
     package let scriptFacts: ScriptModuleFacts?
     let isAmbientScript: Bool
     let scriptGlobalTypes: Set<[String]>
@@ -44,10 +46,13 @@ package struct MemberReader: Sendable {
         snapshot: SourceSnapshot?,
         typeNames: MemberTypeNames,
         supplementalReexports: [MemberModuleImport] = [],
-        supplementalExplicitExports: [String] = []
+        supplementalExplicitExports: [String] = [],
+        supplementalLocalExports: [String: String]? = nil,
+        scriptClasses: [StableID: ScriptLocalClassID] = [:]
     ) {
         self.entities = entities
         self.typeNames = typeNames
+        self.scriptClasses = scriptClasses
         let facts = snapshot?.scriptFacts
         scriptFacts = facts
         let statements = facts?.activeImports ?? snapshot.map {
@@ -65,9 +70,11 @@ package struct MemberReader: Sendable {
             ? [:]
             : snapshot.map { MemberImports.qualifiedNames(in: $0.text, by: namespaces) } ?? [:]
         if let snapshot, let facts {
-            scriptReexports = facts.reexports
-            scriptLocalExports = facts.localExports
-            scriptExplicitLocalExportNames = facts.explicitLocalExportNames
+            let surface = facts.exportSurface
+            scriptReexports = surface.reexports
+            scriptLocalExports = surface.localExports
+            scriptExplicitLocalExportNames = surface.localNames
+            legacyLocalExports = []
             isAmbientScript = [".d.ts", ".d.mts", ".d.cts"].contains(where: snapshot.path.lowercased().hasSuffix)
                 && facts.scope == .ambient
             scriptGlobalTypes = Set(entities.filter { entity in
@@ -75,14 +82,15 @@ package struct MemberReader: Sendable {
             }.map(MemberIndex.typePath))
         } else {
             scriptReexports = supplementalReexports
-            scriptLocalExports = [:]
+            scriptLocalExports = supplementalLocalExports ?? [:]
             scriptExplicitLocalExportNames = Set(supplementalExplicitExports)
+            legacyLocalExports = supplementalLocalExports == nil
+                ? Set(entities.filter { $0.kind == .type }.map(\.name)) : []
             isAmbientScript = false
             scriptGlobalTypes = []
         }
     }
 
-    /// The name of the type that a script or Python file imports under the name `local`, such as `Props` for `P` from
     /// The local declaration and module routes for the requested script export.
     func scriptExport(
         named name: String, followedBy tail: [String]
@@ -95,7 +103,8 @@ package struct MemberReader: Sendable {
                 }
                 return tail.isEmpty ? nil : (statement.module, tail)
             }
-            return (scriptLocalExports[name], sources)
+            let legacy = name != "default" && explicit.isEmpty && legacyLocalExports.contains(name) ? name : nil
+            return (scriptLocalExports[name] ?? legacy, sources)
         }
         guard name != "default" else { return (scriptLocalExports[name], []) }
         return (name, scriptReexports.filter(\.importsAll).map { ($0.module, [name] + tail) })
@@ -222,8 +231,12 @@ package struct MemberReader: Sendable {
         let bindings: MemberReceiverBindings
         let path: String
         let isStatic: Bool
+        let scriptClass: ScriptLocalClassID?
 
         var selfReceiver: MemberReceiver? {
+            if let scriptClass {
+                return .scriptLocalClass(scriptClass, isStatic: isStatic)
+            }
             guard let selfType else { return nil }
             return family == .swift ? .owner(ownerPath) : .type(selfType)
         }
@@ -238,9 +251,11 @@ package struct MemberReader: Sendable {
             ownerPath: MemberIndex.typePath(of: entity),
             bindings: MemberReceiverBindings(entity: entity, language: language, typeNames: typeNames),
             path: entity.path,
-            isStatic: entity.declarationHeader?.prefix { $0 != "(" }.contains {
-                $0 == "static" || $0 == "class" || $0 == "classmethod"
-            } == true
+            isStatic: MemberFamily(language) == .script ? MemberDeclarations.isStatic(entity)
+                : entity.declarationHeader?.prefix { $0 != "(" }.contains {
+                    $0 == "static" || $0 == "class" || $0 == "classmethod"
+                } == true,
+            scriptClass: scriptClasses[entity.id]
         )
     }
 
@@ -331,7 +346,7 @@ package struct MemberReader: Sendable {
         let token = tokens[tokenIndex]
         let text = MemberReferences.identifier(token.text)
         if text == ")" {
-            return callResult(endingAt: tokenIndex, in: tokens, family: context.family)
+            return callResult(endingAt: tokenIndex, in: tokens, context: context)
         }
         // A subscript result, a literal or `super` names no type.
         guard text != "super", MemberReferences.isIdentifier(text) else { return .opaque }
@@ -404,7 +419,7 @@ extension MemberReader {
     /// whose every declaration in the analyzed files returns the same type name.
     ///
     /// It scans back to the matching `(`, so the work is the call's length.
-    private func callResult(endingAt close: Int, in tokens: [SyntaxNode], family: MemberFamily) -> MemberReceiver {
+    private func callResult(endingAt close: Int, in tokens: [SyntaxNode], context: Context) -> MemberReceiver {
         var depth = 0
         var index = close
         while index >= 0 {
@@ -419,7 +434,14 @@ extension MemberReader {
             index -= 1
         }
         guard index > 0, tokens[index - 1].isNamed else { return .opaque }
-        let callee = tokens[index - 1].text
+        let family = context.family
+        let token = tokens[index - 1]
+        let callee = token.text
+        if family == .script, index >= 2, tokens[index - 2].kind == "new",
+           let binding = context.bindings.binding(named: callee, at: token.range.start.utf16Offset)
+        {
+            return binding.scriptClassDeclaration.map { .scriptLocalClass($0, isStatic: false) } ?? .opaque
+        }
         if family == .swift, let type = typeNames.aliases[callee] {
             return .type(type)
         }
