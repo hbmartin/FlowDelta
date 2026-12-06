@@ -33,6 +33,7 @@ package struct MemberReader: Sendable {
     let qualifiedNames: [String: Set<String>]
     let scriptReexports: [MemberModuleImport]
     let scriptLocalExports: [String: String]
+    let scriptExplicitLocalExportNames: Set<String>
     package let scriptFacts: ScriptModuleFacts?
     let isAmbientScript: Bool
     let scriptGlobalTypes: Set<[String]>
@@ -42,13 +43,14 @@ package struct MemberReader: Sendable {
         entities: [SourceEntity],
         snapshot: SourceSnapshot?,
         typeNames: MemberTypeNames,
-        supplementalReexports: [MemberModuleImport] = []
+        supplementalReexports: [MemberModuleImport] = [],
+        supplementalExplicitExports: [String] = []
     ) {
         self.entities = entities
         self.typeNames = typeNames
         let facts = snapshot?.scriptFacts
         scriptFacts = facts
-        let statements = facts?.imports.map(\.0) ?? snapshot.map {
+        let statements = facts?.activeImports ?? snapshot.map {
             MemberImports.moduleImports(in: $0.text, language: $0.language)
         } ?? []
         imports = if facts != nil {
@@ -65,6 +67,7 @@ package struct MemberReader: Sendable {
         if let snapshot, let facts {
             scriptReexports = facts.reexports
             scriptLocalExports = facts.localExports
+            scriptExplicitLocalExportNames = facts.explicitLocalExportNames
             isAmbientScript = [".d.ts", ".d.mts", ".d.cts"].contains(where: snapshot.path.lowercased().hasSuffix)
                 && facts.scope == .ambient
             scriptGlobalTypes = Set(entities.filter { entity in
@@ -73,15 +76,38 @@ package struct MemberReader: Sendable {
         } else {
             scriptReexports = supplementalReexports
             scriptLocalExports = [:]
+            scriptExplicitLocalExportNames = Set(supplementalExplicitExports)
             isAmbientScript = false
             scriptGlobalTypes = []
         }
     }
 
     /// The name of the type that a script or Python file imports under the name `local`, such as `Props` for `P` from
+    /// The local declaration and module routes for the requested script export.
+    func scriptExport(
+        named name: String, followedBy tail: [String]
+    ) -> (local: String?, reexports: [(module: String, names: [String])]) {
+        let explicit = scriptReexports.filter { $0.names[name] != nil || $0.namespaces.contains(name) }
+        if !explicit.isEmpty || scriptExplicitLocalExportNames.contains(name) {
+            let sources = explicit.compactMap { statement -> (String, [String])? in
+                if let original = statement.names[name] {
+                    return (statement.module, [original] + tail)
+                }
+                return tail.isEmpty ? nil : (statement.module, tail)
+            }
+            return (scriptLocalExports[name], sources)
+        }
+        guard name != "default" else { return (scriptLocalExports[name], []) }
+        return (name, scriptReexports.filter(\.importsAll).map { ($0.module, [name] + tail) })
+    }
+
     /// `{ Props as P }`, or else `local` itself.
     func importedName(of local: String) -> String {
         moduleImports.lazy.compactMap { $0.names[local] }.first { $0 != "default" } ?? local
+    }
+
+    package static func isStatic(_ entity: SourceEntity) -> Bool {
+        MemberDeclarations.isStatic(entity)
     }
 
     package static func declaredResultType(of entity: SourceEntity, language: SourceLanguage) -> String? {

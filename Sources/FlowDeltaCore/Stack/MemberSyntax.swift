@@ -105,7 +105,7 @@ enum MemberSyntax {
     }
 
     static func propertyType(
-        declaredBy node: SyntaxNode, language: SourceLanguage, infer: Bool
+        declaredBy node: SyntaxNode, language: SourceLanguage, infer: Bool, shadowingConstructors: Set<String>
     ) -> MemberPropertyType? {
         guard propertyKinds.contains(node.kind) else { return nil }
         if language == .swift, node.children.filter({ $0.fieldName == "name" }).count != 1 {
@@ -118,7 +118,7 @@ enum MemberSyntax {
         let name = if let annotation {
             ReceiverTypeHint.read(MemberDeclarations.leaves(of: annotation).map(\.text), language: language).type
         } else if let value, infer {
-            constructorType(of: value, language: language)
+            constructorType(of: value, language: language, shadowedBy: shadowingConstructors)
         } else {
             nil as String?
         }
@@ -130,7 +130,9 @@ enum MemberSyntax {
         "property_signature", "protocol_property_declaration", "public_field_definition"
     ]
 
-    private static func constructorType(of value: SyntaxNode, language: SourceLanguage) -> String? {
+    private static func constructorType(
+        of value: SyntaxNode, language: SourceLanguage, shadowedBy names: Set<String>
+    ) -> String? {
         let constructor: SyntaxNode? = switch (language, value.kind) {
         case (.go, "composite_literal"): value.firstChild(fieldName: "type")
         case (.swift, "call_expression"): value.children.first
@@ -139,7 +141,8 @@ enum MemberSyntax {
         case (.python, "call"): value.firstChild(fieldName: "function")
         default: nil
         }
-        guard let constructor,
+        guard let constructor, let root = MemberReceiverBindings.constructorRoot(constructor),
+              !names.contains(root.text),
               let type = ReceiverTypeHint.read(
                   MemberDeclarations.leaves(of: constructor).map(\.text),
                   language: language

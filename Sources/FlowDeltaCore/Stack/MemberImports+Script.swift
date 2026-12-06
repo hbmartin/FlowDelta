@@ -13,13 +13,48 @@ package struct ScriptModuleFacts: Sendable {
         case esModule, wholeRequire, destructuredRequire, requireProperty
     }
 
+    package struct ImportBinding: Equatable, Sendable {
+        package let module: String
+        package let name: String?
+        package let kind: ImportKind
+    }
+
     var scope: Scope = .ambient
     package var imports: [(MemberModuleImport, ImportKind)] = []
+    package var importBindings: [String: ImportBinding] = [:]
+    var explicitLocalExportNames: Set<String> = []
     var reexports: [MemberModuleImport] = []
     package var localExports: [String: String] = [:]
     package var commonJSExport: String?
     package var commonJSProperties: [String: String] = [:]
     var globalRanges: [Range<Int>] = []
+
+    var activeImports: [MemberModuleImport] {
+        imports.compactMap { statement, kind in
+            if statement.names.isEmpty, statement.namespaces.isEmpty {
+                return statement
+            }
+            var active = statement
+            active.names = statement.names.filter {
+                importBindings[$0.key] == ImportBinding(module: statement.module, name: $0.value, kind: kind)
+            }
+            active.namespaces = statement.namespaces.filter {
+                importBindings[$0] == ImportBinding(module: statement.module, name: nil, kind: kind)
+            }
+            return active.names.isEmpty && active.namespaces.isEmpty ? nil : active
+        }
+    }
+
+    mutating func recordImport(_ entry: (MemberModuleImport, ImportKind)) {
+        let (statement, kind) = entry
+        imports.append(entry)
+        for (local, name) in statement.names {
+            importBindings[local] = ImportBinding(module: statement.module, name: name, kind: kind)
+        }
+        for local in statement.namespaces {
+            importBindings[local] = ImportBinding(module: statement.module, name: nil, kind: kind)
+        }
+    }
 
     var isModule: Bool {
         scope == .module
@@ -32,6 +67,13 @@ package extension MemberImports {
     ) -> [MemberModuleImport] {
         guard text.contains("export") else { return [] }
         return scriptModuleFacts(in: text, language: language, path: path)?.reexports ?? []
+    }
+
+    static func scriptExportSurface(
+        in text: String, language: SourceLanguage, path: String
+    ) -> (reexports: [MemberModuleImport], localNames: Set<String>) {
+        let facts = scriptModuleFacts(in: text, language: language, path: path)
+        return (facts?.reexports ?? [], facts?.explicitLocalExportNames ?? [])
     }
 
     internal static func scriptModuleFacts(
@@ -81,8 +123,18 @@ package extension MemberImports {
 
     /// Repository-relative paths for a local script module, using the same stems as member visibility.
     static func scriptCandidatePaths(for module: String, importedBy path: String) -> [String] {
-        guard module == "." || module == ".." || module.hasPrefix("./") || module.hasPrefix("../") else { return [] }
-        let stem = stem(of: module, extensions: scriptExtensions)
+        (scriptModuleStems(for: module, importedBy: path) ?? []).flatMap { stem in
+            scriptExtensions.map { stem + $0 }
+        }
+    }
+
+    static func scriptStem(of path: String) -> String {
+        stem(of: path, extensions: scriptExtensions)
+    }
+
+    static func scriptModuleStems(for module: String, importedBy path: String) -> [String]? {
+        guard module == "." || module == ".." || module.hasPrefix("./") || module.hasPrefix("../") else { return nil }
+        let stem = scriptStem(of: module)
         var components = directory(of: path).split(separator: "/")
         for part in stem.split(separator: "/") where part != "." {
             if part == ".." {
@@ -93,8 +145,7 @@ package extension MemberImports {
             }
         }
         let path = components.joined(separator: "/")
-        let stems = path.isEmpty ? ["index"] : [path, path + "/index"]
-        return stems.flatMap { stem in scriptExtensions.map { stem + $0 } }
+        return path.isEmpty ? ["index"] : [path, path + "/index"]
     }
 }
 
@@ -116,7 +167,7 @@ final class ScriptFactsCache: @unchecked Sendable {
     }
 }
 
-private struct ScriptModuleSyntax {
+struct ScriptModuleSyntax {
     let text: String
     let language: SourceLanguage
     let path: String
@@ -138,7 +189,7 @@ private struct ScriptModuleSyntax {
         case "import_statement":
             facts.scope = .module
             if let binding = readImport(node) {
-                facts.imports.append(binding)
+                facts.recordImport(binding)
             }
         case "export_statement":
             readExport(node, into: &facts)
@@ -150,7 +201,7 @@ private struct ScriptModuleSyntax {
         case "expression_statement":
             readRecoveredExpression(node, into: &facts)
         case "lexical_declaration", "variable_declaration":
-            facts.imports += namedChildren(of: node).compactMap(readRequire)
+            readVariableBindings(node, into: &facts)
         case "ambient_declaration":
             if !node.hasError, children(of: node).contains(where: { $0.nodeType == "global" }),
                let body = namedChildren(of: node).first(where: { $0.nodeType == "statement_block" })
@@ -165,7 +216,12 @@ private struct ScriptModuleSyntax {
     }
 
     private func readRecoveredExpression(_ node: Node, into facts: inout ScriptModuleFacts) {
-        if let (export, normalized) = splitExport(node) {
+        if let expression = namedChildren(of: node).first, expression.nodeType == "assignment_expression",
+           !expression.hasError, let pattern = expression.child(byFieldName: "left"),
+           let value = expression.child(byFieldName: "right")
+        {
+            recordBinding(pattern, value: value, into: &facts)
+        } else if let (export, normalized) = splitExport(node) {
             ScriptModuleSyntax(text: normalized, language: language, path: path).readExport(export, into: &facts)
         } else if let expression = namedChildren(of: node).first, expression.nodeType == "function_expression",
                   expression.child(byFieldName: "name") != nil
@@ -230,20 +286,24 @@ private struct ScriptModuleSyntax {
         }
         guard !node.hasError else { return }
         if let clause, clause.range.length <= Self.statementLimit {
-            facts.localExports.merge(
-                specifiers(clause, kind: "export_specifier"), uniquingKeysWith: { first, _ in first }
-            )
-        } else if self.children(of: node).contains(where: { $0.nodeType == "default" }),
-                  let target = node.child(byFieldName: "declaration") ?? node.child(byFieldName: "value")
-                  ?? children.last,
-                  let local = name(target.child(byFieldName: "name") ?? target)
-        {
-            facts.localExports["default"] = local
-        }
-        if let declaration = node.child(byFieldName: "declaration"),
-           declaration.nodeType == "lexical_declaration" || declaration.nodeType == "variable_declaration"
-        {
-            facts.imports += namedChildren(of: declaration).compactMap(readRequire)
+            let exports = specifiers(clause, kind: "export_specifier")
+            facts.explicitLocalExportNames.formUnion(exports.keys)
+            facts.localExports.merge(exports, uniquingKeysWith: { first, _ in first })
+        } else if self.children(of: node).contains(where: { $0.nodeType == "default" }) {
+            facts.explicitLocalExportNames.insert("default")
+            let value = node.child(byFieldName: "value") ?? children.last
+            let reference = value?.nodeType == "identifier" ? value : nil
+            let declarationName = node.child(byFieldName: "declaration")?.child(byFieldName: "name")
+            if let local = name(declarationName ?? reference) {
+                facts.localExports["default"] = local
+            }
+        } else if let declaration = node.child(byFieldName: "declaration") {
+            let declared = declaredNames(declaration)
+            for name in declared {
+                facts.explicitLocalExportNames.insert(name)
+                facts.localExports[name] = name
+            }
+            readVariableBindings(declaration, into: &facts)
         }
     }
 
@@ -257,14 +317,49 @@ private struct ScriptModuleSyntax {
         }
     }
 
-    private func readRequire(_ node: Node) -> (MemberModuleImport, ScriptModuleFacts.ImportKind)? {
-        guard node.nodeType == "variable_declarator", !node.hasError, node.range.length <= Self.statementLimit,
-              let binding = node.child(byFieldName: "name"), let value = node.child(byFieldName: "value")
-        else { return nil }
-        if value.nodeType == "member_expression", let local = name(binding),
-           let property = name(value.child(byFieldName: "property")),
-           let module = require(value.child(byFieldName: "object"))
-        {
+    private func readVariableBindings(_ node: Node, into facts: inout ScriptModuleFacts) {
+        guard node.nodeType == "lexical_declaration" || node.nodeType == "variable_declaration" else { return }
+        for declaration in namedChildren(of: node) where declaration.nodeType == "variable_declarator" {
+            guard !declaration.hasError, let pattern = declaration.child(byFieldName: "name"),
+                  let value = declaration.child(byFieldName: "value")
+            else { continue }
+            recordBinding(pattern, value: value, into: &facts)
+        }
+    }
+
+    private func recordBinding(_ pattern: Node, value: Node, into facts: inout ScriptModuleFacts) {
+        for local in bindingNames(pattern) {
+            facts.importBindings[local] = nil
+        }
+        if value.range.length <= Self.statementLimit, let binding = readRequire(pattern, value: value) {
+            facts.recordImport(binding)
+        }
+    }
+
+    private func declaredNames(_ node: Node) -> [String] {
+        if node.nodeType == "lexical_declaration" || node.nodeType == "variable_declaration" {
+            return namedChildren(of: node).compactMap { $0.child(byFieldName: "name") }.flatMap(bindingNames)
+        }
+        return name(node.child(byFieldName: "name")).map { [$0] } ?? []
+    }
+
+    private func bindingNames(_ node: Node) -> [String] {
+        switch node.nodeType {
+        case "identifier", "shorthand_property_identifier_pattern":
+            name(node).map { [$0] } ?? []
+        case "pair_pattern":
+            node.child(byFieldName: "value").map(bindingNames) ?? []
+        case "assignment_pattern", "object_assignment_pattern":
+            node.child(byFieldName: "left").map(bindingNames) ?? []
+        case "array_pattern", "object_pattern", "rest_pattern":
+            namedChildren(of: node).flatMap(bindingNames)
+        default:
+            []
+        }
+    }
+
+    private func readRequire(_ binding: Node, value: Node) -> (MemberModuleImport, ScriptModuleFacts.ImportKind)? {
+        if let (object, property) = staticMember(value), let local = name(binding), let module = require(object) {
             return (MemberModuleImport(module: module, names: [local: property]), .requireProperty)
         }
         guard let module = require(value) else { return nil }
@@ -372,6 +467,16 @@ private struct ScriptModuleSyntax {
         return String(spelled)
     }
 
+    func staticMember(_ node: Node) -> (object: Node, key: String)? {
+        guard let object = node.child(byFieldName: "object") else { return nil }
+        let key: String? = switch node.nodeType {
+        case "member_expression": name(node.child(byFieldName: "property"))
+        case "subscript_expression": literal(node.child(byFieldName: "index"))
+        default: nil
+        }
+        return key.map { (object, $0) }
+    }
+
     private func literal(_ node: Node?) -> String? {
         guard let node, node.nodeType == "string", !node.hasError, let str = spelling(node), str.count >= 2
         else { return nil }
@@ -419,87 +524,4 @@ private struct ScriptModuleSyntax {
         let word = rest.prefix(while: MemberImports.isNameCharacter)
         return !["in", "instanceof", "as", "satisfies"].contains(word)
     }
-}
-
-private enum ScriptCommonJSAssignments {
-    private enum Destination: Hashable {
-        case module, property(String), alias(String)
-    }
-
-    private struct Write {
-        let destination: Destination
-        let local: String?
-        let offset: Int
-        let guaranteed: Bool
-    }
-
-    static func read(in root: Node, using syntax: ScriptModuleSyntax) -> (root: String?, properties: [String: String]) {
-        guard syntax.text.contains("exports") else { return (nil, [:]) }
-        var writes: [Write] = []
-        var pending = [(root, true)]
-        while let (node, direct) = pending.popLast() {
-            if let assignment = write(in: node, direct: direct, using: syntax) {
-                writes.append(assignment)
-            }
-            guard !opaqueNodes.contains(node.nodeType ?? "") else { continue }
-            let guaranteed = direct && ["program", "statement_block", "expression_statement"]
-                .contains(node.nodeType ?? "")
-            pending.append(contentsOf: syntax.namedChildren(of: node).reversed().map { ($0, guaranteed) })
-        }
-        let module = writes.filter { $0.destination == .module }
-        let root = module.count == 1 ? module.first?.local : nil
-        let properties = writes.reduce(into: [String: [String?]]()) { properties, write in
-            switch write.destination {
-            case .module:
-                break
-            case let .property(name):
-                let afterReplacement = module.isEmpty || module.count == 1
-                    && module[0].guaranteed && module[0].offset < write.offset
-                properties[name, default: []].append(afterReplacement ? write.local : nil)
-            case let .alias(name):
-                if module.isEmpty {
-                    properties[name, default: []].append(write.local)
-                }
-            }
-        }
-        return (root, properties.compactMapValues { $0.count == 1 ? $0[0] : nil })
-    }
-
-    private static func write(in node: Node, direct: Bool, using syntax: ScriptModuleSyntax) -> Write? {
-        guard node.nodeType == "assignment_expression" || node.nodeType == "augmented_assignment_expression",
-              let left = node.child(byFieldName: "left"), let destination = destination(of: left, using: syntax)
-        else { return nil }
-        let right = node.child(byFieldName: "right")
-        let guaranteed = direct && node.nodeType == "assignment_expression"
-        let isDirectReference = guaranteed && right?.nodeType == "identifier"
-            && right.map(syntax.referenceEnds(after:)) == true
-        return Write(
-            destination: destination,
-            local: isDirectReference ? syntax.name(right) : nil,
-            offset: node.range.location,
-            guaranteed: guaranteed
-        )
-    }
-
-    private static func destination(of left: Node, using syntax: ScriptModuleSyntax) -> Destination? {
-        guard left.nodeType == "member_expression", let property = syntax.name(left.child(byFieldName: "property")),
-              let object = left.child(byFieldName: "object")
-        else { return nil }
-        if syntax.name(object) == "module", property == "exports" {
-            return .module
-        }
-        if syntax.spelling(object) == "module.exports" {
-            return .property(property)
-        }
-        if syntax.name(object) == "exports" {
-            return .alias(property)
-        }
-        return nil
-    }
-
-    private static let opaqueNodes: Set<String> = [
-        "ERROR", "ambient_declaration", "arrow_function", "class", "class_declaration", "function_declaration",
-        "function_expression", "generator_function", "generator_function_declaration", "jsx_element",
-        "jsx_self_closing_element", "method_definition", "regex", "string", "template_string"
-    ]
 }

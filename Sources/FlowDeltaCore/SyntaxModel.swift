@@ -145,7 +145,7 @@ public struct SyntaxNode: Codable, Hashable, Sendable, Identifiable {
 
     /// Calls `visit` with each node of the subtree in preorder and its depth, this node's being 1, until `visit`
     /// returns false. The walk keeps its place in each level's children rather than recursing or copying nodes.
-    private func walkInPreorder(_ visit: (SyntaxNode, Int) -> Bool) {
+    func walkInPreorder(_ visit: (SyntaxNode, Int) -> Bool) {
         var levels = [ChildCursor(siblings: [self])]
         while let top = levels.indices.last {
             let index = levels[top].next

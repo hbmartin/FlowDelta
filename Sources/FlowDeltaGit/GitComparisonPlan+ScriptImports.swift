@@ -2,17 +2,19 @@ import FlowDeltaCore
 import Foundation
 
 extension GitComparisonPlan {
-    /// Reads only module re-export headers for unchanged modules reached by a changed script file.
+    typealias ScriptExportSurface = (reexports: [MemberModuleImport], localNames: Set<String>)
+
+    /// Reads export headers from unchanged modules reached by a changed script file.
     func supplementalScriptReexports(
         in snapshots: [SourceSnapshot], source: Source, runner: GitCommandRunner, limit: Int
-    ) async throws -> [String: [MemberModuleImport]] {
+    ) async throws -> [String: ScriptExportSurface] {
         let scripts = snapshots.filter { $0.language == .typescript || $0.language == .javascript }
         guard !scripts.isEmpty else { return [:] }
         // Bound Git paths probed, bytes per source file and rounds of re-export traversal.
         var remaining = 192
         var seen = Set(scripts.map(\.path))
         var pending = scripts.flatMap(Self.scriptImportCandidates).filter { !seen.contains($0) }
-        var reexports: [String: [MemberModuleImport]] = [:]
+        var surfaces: [String: ScriptExportSurface] = [:]
         for _ in 0 ..< 6 where !pending.isEmpty && remaining > 0 {
             try Task.checkCancellation()
             let paths = Array(Set(pending)).sorted().prefix(remaining).filter { seen.insert($0).inserted }
@@ -21,30 +23,38 @@ extension GitComparisonPlan {
             pending = []
             for (path, text) in texts {
                 guard let language = SourceLanguage(path: path) else { continue }
-                let exports = MemberImports.scriptReexports(in: text, language: language, path: path)
-                guard !exports.isEmpty else { continue }
-                reexports[path] = exports
-                pending += exports.flatMap { MemberImports.scriptCandidatePaths(for: $0.module, importedBy: path) }
-                    .filter { !seen.contains($0) }
+                let surface = MemberImports.scriptExportSurface(in: text, language: language, path: path)
+                guard !surface.reexports.isEmpty || !surface.localNames.isEmpty else { continue }
+                surfaces[path] = surface
+                pending += surface.reexports.flatMap { MemberImports.scriptCandidatePaths(
+                    for: $0.module,
+                    importedBy: path
+                ) }
+                .filter { !seen.contains($0) }
             }
         }
-        return reexports
+        return surfaces
     }
 
-    static func attachScriptReexports(_ available: [String: [MemberModuleImport]], to snapshot: SourceSnapshot)
+    static func attachScriptReexports(_ available: [String: ScriptExportSurface], to snapshot: SourceSnapshot)
         -> SourceSnapshot
     {
         guard !available.isEmpty, snapshot.language == .typescript || snapshot.language == .javascript
         else { return snapshot }
-        var relevant: [String: [MemberModuleImport]] = [:]
+        var relevant: [String: ScriptExportSurface] = [:]
         var pending = scriptImportCandidates(snapshot)
         while let path = pending.popLast() {
-            guard relevant[path] == nil, let exports = available[path] else { continue }
-            relevant[path] = exports
-            pending += exports.flatMap { MemberImports.scriptCandidatePaths(for: $0.module, importedBy: path) }
+            guard relevant[path] == nil, let surface = available[path] else { continue }
+            relevant[path] = surface
+            pending += surface.reexports
+                .flatMap { MemberImports.scriptCandidatePaths(for: $0.module, importedBy: path) }
         }
         guard !relevant.isEmpty else { return snapshot }
-        return snapshot.with(scriptModuleReexports: relevant)
+        let local = relevant.filter { !$0.value.localNames.isEmpty }.mapValues { $0.localNames.sorted() }
+        return snapshot.with(
+            scriptModuleReexports: relevant.filter { !$0.value.reexports.isEmpty }.mapValues(\.reexports),
+            scriptModuleExplicitExports: local.isEmpty ? nil : local
+        )
     }
 
     private static func scriptImportCandidates(_ snapshot: SourceSnapshot) -> [String] {

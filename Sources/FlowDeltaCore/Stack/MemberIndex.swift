@@ -130,17 +130,21 @@ package struct MemberIndex: Sendable {
         for side in [Side.base, .target] {
             let owned = snapshots[side] ?? [:]
             let held = entities[side] ?? [:]
-            let supplemental = owned.values.sorted { $0.path < $1.path }
-                .reduce(into: [String: [MemberModuleImport]]()) { result, snapshot in
-                    result.merge(snapshot.scriptModuleReexports ?? [:], uniquingKeysWith: { first, _ in first })
-                }
+            let ordered = owned.values.sorted { $0.path < $1.path }
+            let supplemental = ordered.reduce(into: [String: [MemberModuleImport]]()) { result, snapshot in
+                result.merge(snapshot.scriptModuleReexports ?? [:], uniquingKeysWith: { first, _ in first })
+            }
+            let explicit = ordered.reduce(into: [String: [String]]()) { result, snapshot in
+                result.merge(snapshot.scriptModuleExplicitExports ?? [:], uniquingKeysWith: { first, _ in first })
+            }
             // A path that no snapshot has still reads its entities' bodies, but it imports nothing.
-            for path in Set(owned.keys).union(held.keys).union(supplemental.keys) {
+            for path in Set(owned.keys).union(held.keys).union(supplemental.keys).union(explicit.keys) {
                 pathReaders[side, default: [:]][path] = MemberReader(
                     entities: held[path] ?? [],
                     snapshot: owned[path],
                     typeNames: side == .base ? baseNames : targetNames,
-                    supplementalReexports: supplemental[path] ?? []
+                    supplementalReexports: supplemental[path] ?? [],
+                    supplementalExplicitExports: explicit[path] ?? []
                 )
             }
         }
@@ -458,20 +462,14 @@ package struct MemberIndex: Sendable {
                   let first = candidate.names.first
             else { continue }
             let rest = Array(candidate.names.dropFirst())
-            let local = reader.scriptLocalExports[first] ?? (first == "default" ? nil : first)
-            if declaring.contains(candidate.path), let local,
+            let exports = reader.scriptExport(named: first, followedBy: rest)
+            if declaring.contains(candidate.path), let local = exports.local,
                [local] + rest == typePath || rest.isEmpty && local == exported
             {
                 definingPaths.insert(candidate.path)
             }
-            for statement in reader.scriptReexports {
-                if let original = statement.names[first] {
-                    pending += sources(of: statement.module, from: candidate.path, exporting: [original] + rest)
-                } else if statement.namespaces.contains(first), !rest.isEmpty {
-                    pending += sources(of: statement.module, from: candidate.path, exporting: rest)
-                } else if first != "default", statement.importsAll {
-                    pending += sources(of: statement.module, from: candidate.path, exporting: candidate.names)
-                }
+            for reexport in exports.reexports {
+                pending += sources(of: reexport.module, from: candidate.path, exporting: reexport.names)
             }
         }
         return definingPaths == [path]

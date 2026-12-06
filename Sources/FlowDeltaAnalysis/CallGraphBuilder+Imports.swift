@@ -17,8 +17,7 @@ struct CallImports: Sendable {
     private(set) var origins: [String: Origin] = [:]
     /// Each module alias and its full import path.
     private(set) var aliases: [String: String] = [:]
-    private(set) var callableRequires: [String: String] = [:]
-    private(set) var propertyRequires: [String: Origin] = [:]
+    private(set) var scriptBindings: [String: ScriptModuleFacts.ImportBinding] = [:]
 
     func binds(_ name: String) -> Bool {
         aliases[name] != nil || origins[name] != nil
@@ -27,20 +26,9 @@ struct CallImports: Sendable {
     init() {}
 
     init(scriptFacts: ScriptModuleFacts) {
-        for (statement, kind) in scriptFacts.imports {
-            for (local, exported) in statement.names {
-                let origin = Origin(name: exported, specifier: statement.module)
-                origins[local] = origin
-                if kind == .requireProperty {
-                    propertyRequires[local] = origin
-                }
-            }
-            for namespace in statement.namespaces {
-                aliases[namespace] = statement.module
-                if kind == .wholeRequire {
-                    callableRequires[namespace] = statement.module
-                }
-            }
+        scriptBindings = scriptFacts.importBindings
+        for (local, binding) in scriptBindings where binding.name == nil {
+            aliases[local] = binding.module
         }
     }
 
@@ -174,35 +162,6 @@ struct ScopedPythonImport {
 }
 
 extension CallResolver {
-    /// The paths, without extensions, of the files that a relative TypeScript or JavaScript specifier names from a
-    /// file: `./util` from `src/box.ts` names `src/util` or `src/util/index`. Nil for a package's specifier, such as
-    /// `lodash`, which names no analyzed file.
-    static func scriptModules(for specifier: String, from path: String) -> Set<String>? {
-        guard specifier == "." || specifier == ".." || specifier.hasPrefix("./") || specifier.hasPrefix("../")
-        else { return nil }
-        var parts = directory(of: path).split(separator: "/")
-        for part in specifier.split(separator: "/") {
-            if part == ".." {
-                _ = parts.popLast()
-            } else if part != "." {
-                parts.append(part)
-            }
-        }
-        let module = String(scriptStem(of: parts.joined(separator: "/")))
-        return [module, module + "/index"]
-    }
-
-    /// A TypeScript or JavaScript path without its extension.
-    static func scriptStem(of path: String) -> Substring {
-        let name = path.split(separator: "/", omittingEmptySubsequences: false).last ?? ""
-        guard let dot = name.lastIndex(of: "."),
-              scriptExtensions.contains(String(name[name.index(after: dot)...]))
-        else { return path[...] }
-        return path.dropLast(name.distance(from: dot, to: name.endIndex))
-    }
-
-    private static let scriptExtensions: Set<String> = ["cjs", "cts", "js", "jsx", "mjs", "mts", "ts", "tsx"]
-
     /// The files a Python module names from a file, and whether they are exact paths. A relative module names its
     /// file or package from the file's package, each dot past the first going up a level: `..core` from
     /// `app/pkg/sub/run.py` names `app/pkg/core.py` or `app/pkg/core/__init__.py`, and `..` names

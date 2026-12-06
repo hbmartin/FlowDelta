@@ -152,12 +152,12 @@ package enum MemberImports {
     static func module(_ module: String, importedBy importer: String, is path: String, family: MemberFamily) -> Bool {
         switch family {
         case .script:
-            let file = Self.stem(of: path, extensions: scriptExtensions)
-            let stems = [file] + (file.hasSuffix("/index") ? [String(file.dropLast("/index".count))] : [])
-            var name = Self.stem(of: module, extensions: scriptExtensions)
-            if name.hasPrefix(".") {
-                return stems.contains(normalized(directory(of: importer) + "/" + name))
+            let file = scriptStem(of: path)
+            if let targets = scriptModuleStems(for: module, importedBy: importer) {
+                return targets.contains(file)
             }
+            let stems = [file] + (file.hasSuffix("/index") ? [String(file.dropLast("/index".count))] : [])
+            var name = scriptStem(of: module)
             for alias in ["@/", "~/"] where name.hasPrefix(alias) {
                 name.removeFirst(alias.count)
             }
