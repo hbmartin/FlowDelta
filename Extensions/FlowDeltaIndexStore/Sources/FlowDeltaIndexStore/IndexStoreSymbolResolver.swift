@@ -122,7 +122,11 @@ struct IndexStoreSymbolResolver {
     /// The path used to decide whether an internal caller can see test declarations.
     mutating func path(of id: StableID) -> String? {
         guard let path = internalByID[id]?.path else { return nil }
-        return path.hasPrefix("/") ? relativePath(ofIndexed: path) : path
+        return rolePath(path)
+    }
+
+    private mutating func rolePath(_ path: String) -> String? {
+        path.hasPrefix("/") ? relativePath(ofIndexed: path) : path
     }
 
     /// The indexed file's relative graph path, then its path below its local checkout, an explicit source mapping,
@@ -219,12 +223,19 @@ struct IndexStoreSymbolResolver {
     }
 
     /// The only candidate the reader can see, or nil when it sees none or several.
-    private func only(_ candidates: [CallGraphNode]?, readerIsTest: Bool, needsUnlocatedNode: Bool) -> StableID? {
-        let visible = (candidates ?? []).filter { candidate in
-            (readerIsTest || !SourcePathRole.isTest(candidate.path ?? ""))
-                && (!needsUnlocatedNode || candidate.path == nil || candidate.range == nil)
+    private mutating func only(
+        _ candidates: [CallGraphNode]?, readerIsTest: Bool, needsUnlocatedNode: Bool
+    ) -> StableID? {
+        var match: StableID?
+        for candidate in candidates ?? [] {
+            guard !needsUnlocatedNode || candidate.path == nil || candidate.range == nil else { continue }
+            if !readerIsTest, let path = candidate.path {
+                guard let relative = rolePath(path), !SourcePathRole.isTest(relative) else { continue }
+            }
+            guard match == nil else { return nil }
+            match = candidate.id
         }
-        return visible.count == 1 ? visible.first?.id : nil
+        return match
     }
 
     private mutating func external(_ symbol: Symbol, canonical: String) -> StableID {

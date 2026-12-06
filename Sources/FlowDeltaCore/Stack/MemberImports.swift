@@ -157,11 +157,8 @@ package enum MemberImports {
                 return targets.contains(file)
             }
             let stems = [file] + (file.hasSuffix("/index") ? [String(file.dropLast("/index".count))] : [])
-            var name = scriptStem(of: module)
-            for alias in ["@/", "~/"] where name.hasPrefix(alias) {
-                name.removeFirst(alias.count)
-            }
-            return name.contains("/") && stems.contains { $0 == name || $0.hasSuffix("/" + name) }
+            guard let name = scriptModuleSuffix(for: module) else { return false }
+            return stems.contains { $0 == name || $0.hasSuffix("/" + name) }
         case .python:
             let file = Self.stem(of: path, extensions: [".py"])
             let stems = [file] + (file.hasSuffix("/__init__") ? [String(file.dropLast("/__init__".count))] : [])

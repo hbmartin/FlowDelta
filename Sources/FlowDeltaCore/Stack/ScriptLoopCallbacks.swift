@@ -132,6 +132,22 @@ struct ScriptLoopCallbacks {
     }
 
     private mutating func replayExpressionOrSuite(_ node: SyntaxNode, state: inout State) -> Bool {
+        if ScriptReceiverFlow.logicalOperator(node) != nil, let target = node.firstChild(fieldName: "left"),
+           let value = node.firstChild(fieldName: "right")
+        {
+            guard replay(target, state: &state) else { return false }
+            let taken = flow.logicalAssignmentTaken(node) { state[$0] }
+            if taken != false {
+                var assigned = state
+                if replay(value, state: &assigned) {
+                    assign(target, value: value, state: &assigned)
+                    state = taken == true ? assigned : joined([state, assigned], at: target.range.end.utf16Offset)
+                } else if taken == true {
+                    return false
+                }
+            }
+            return true
+        }
         let branches = ScriptReceiverFlow.branches(of: node)
         if !branches.isEmpty {
             return replayBranches(of: node, branches: branches, state: &state)
@@ -152,11 +168,16 @@ struct ScriptLoopCallbacks {
             calls[node.id, default: []].formUnion(possible)
             let closures = possible.compactMap { flow.callableNodes[$0] }
             let position = node.range.start.utf16Offset
-            for mutation in flow.callbackWrites(closures, at: position) {
-                let location = mutation.location
-                let previous = state[location] ?? flow.binding(location.name, at: position, in: location.scope)?
-                    .scriptCallback ?? ScriptCallbackValue()
-                state[location] = previous.joined(with: mutation.callback)
+            let effects = flow.invocationWrites(of: node, closures: closures)
+            let writes = Dictionary(grouping: effects.writes, by: \.location)
+            for (location, mutations) in writes {
+                if mutations.count == 1, let write = mutations.first, effects.definite.contains(write.site) {
+                    state[location] = write.callback
+                } else {
+                    let previous = state[location] ?? flow.binding(location.name, at: position, in: location.scope)?
+                        .scriptCallback ?? ScriptCallbackValue()
+                    state[location] = mutations.reduce(previous) { $0.joined(with: $1.callback) }
+                }
             }
         }
         return node.kind != "return_statement" && node.kind != "throw_statement"

@@ -293,10 +293,24 @@ struct MemberRevision {
         let oldLanguage = old.flatMap { SourceLanguage(path: $0.path) }
         let newLanguage = new.flatMap { SourceLanguage(path: $0.path) }
         let before = old.flatMap { entity in
-            oldLanguage.map { MemberDeclarations.declarations(in: entity, language: $0, entities: olds) }
+            oldLanguage.map {
+                MemberDeclarations.declarations(
+                    in: entity,
+                    language: $0,
+                    entities: olds,
+                    pythonCaptured: index.pythonCapturedNames(of: entity, side: .base)
+                )
+            }
         } ?? [:]
         let after = new.flatMap { entity in
-            newLanguage.map { MemberDeclarations.declarations(in: entity, language: $0, entities: news) }
+            newLanguage.map {
+                MemberDeclarations.declarations(
+                    in: entity,
+                    language: $0,
+                    entities: news,
+                    pythonCaptured: index.pythonCapturedNames(of: entity, side: .target)
+                )
+            }
         } ?? [:]
         var changes = MemberDeclarations.changes(from: before, to: after)
         var methods: Set<String> = []
@@ -334,7 +348,7 @@ struct MemberRevision {
                 entity: id,
                 member: name,
                 container: container,
-                typePath: MemberIndex.typePath(of: entity),
+                typePath: index.indexedTypePath(of: entity, side: kind == .removed ? .base : .target),
                 path: entity.path,
                 family: family,
                 scriptLocalClass: index.scriptLocalClass(of: entity, side: kind == .removed ? .base : .target),
@@ -363,7 +377,7 @@ struct MemberRevision {
         let after = sideReads(of: change.new, on: .target)
         func changed(_ reads: MemberReads?, over other: MemberReads?, isGone: Bool) -> [MemberUse] {
             guard let reads, let reader = isGone ? change.old : change.new else { return [] }
-            let scope = MemberScope(of: reader, family: family, side: isGone ? .base : .target)
+            let scope = index.scope(of: reader, family: family, side: isGone ? .base : .target)
             return reads.receivers.keys.sorted().compactMap { member in
                 // Only the receivers that the side reads more often say which type the new reads are about, even
                 // when the other side reads the member as often through other receivers.

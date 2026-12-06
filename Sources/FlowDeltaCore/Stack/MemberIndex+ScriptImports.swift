@@ -5,7 +5,7 @@ extension MemberIndex {
         var modulePaths: [Side: ScriptModulePaths] = [:]
         for side in [Side.base, .target] {
             let readers = pathReaders[side] ?? [:]
-            let paths = ScriptModulePaths(readers.keys)
+            let paths = ScriptModulePaths(readers: readers)
             modulePaths[side] = paths
             guard let declarations = tables[side] else { continue }
             for (path, var reader) in readers where SourceLanguage(path: path).map(MemberFamily.init) == .script {
@@ -36,13 +36,17 @@ extension MemberIndex {
     func canSeeScriptType(_ typePath: [String], in path: String, from scope: MemberScope, named name: String?)
         -> Bool
     {
-        guard path != scope.path else { return true }
-        let declaring = units(declaring: typePath, in: scope)
-        guard let exported = typePath.first, !declaring.contains(scope.path) else {
-            return false
+        guard let exported = typePath.first else { return false }
+        let isDeclaredModule = exported.hasPrefix("\"")
+        if path == scope.path, !isDeclaredModule || scope.typePath.first == exported {
+            return true
         }
+        let declaring = units(declaring: typePath, in: scope)
+        guard isDeclaredModule || !declaring.contains(scope.path) else { return false }
         let readers = readers[scope.side] ?? [:]
-        if let definer = readers[path], definer.isAmbientScript || definer.scriptGlobalTypes.contains(typePath) {
+        if !isDeclaredModule, let definer = readers[path],
+           definer.isAmbientScript || definer.scriptGlobalTypes.contains(typePath)
+        {
             return name == nil || name == exported
         }
         guard let entry = readers[scope.path] else { return false }
@@ -91,12 +95,16 @@ extension MemberIndex {
             let path: String
             let names: [String]
         }
+        var found: Set<MemberScope> = []
         func sources(_ module: String, from importer: String, names: [String]) -> [Search] {
-            paths.sources(of: module, from: importer).map { Search(path: $0, names: names) }
+            if let units = paths.ambient[module] {
+                let typePath = [ambientModuleComponent(module)] + names
+                found.formUnion((tables.definitionScopes[.script]?[typePath] ?? []).filter { units.contains($0.path) })
+            }
+            return paths.sources(of: module, from: importer).map { Search(path: $0, names: names) }
         }
         var pending = starts.flatMap { sources($0.0, from: path, names: $0.1) }
         var visited: Set<Search> = []
-        var found: Set<MemberScope> = []
         while let candidate = pending.popLast() {
             guard visited.insert(candidate).inserted, let reader = readers[candidate.path],
                   let first = candidate.names.first
@@ -140,8 +148,17 @@ extension MemberIndex {
 struct ScriptModulePaths: Sendable {
     let stems: [String: Set<String>]
     let suffixes: [String: Set<String>]
+    let ambient: [String: Set<String>]
 
-    init(_ paths: some Sequence<String>) {
+    init(readers: [String: MemberReader]) {
+        var ambient: [String: Set<String>] = [:]
+        for (path, reader) in readers {
+            for module in reader.scriptFacts?.ambientModules.keys.map(\.self) ?? [] {
+                ambient[module, default: []].insert(path)
+            }
+        }
+        self.ambient = ambient
+        let paths = readers.keys
         var stems: [String: Set<String>] = [:]
         var suffixes: [String: Set<String>] = [:]
         for path in paths where SourceLanguage(path: path).map(MemberFamily.init) == .script {
@@ -163,10 +180,7 @@ struct ScriptModulePaths: Sendable {
         if let names = MemberImports.scriptModuleStems(for: module, importedBy: path) {
             return names.reduce(into: []) { $0.formUnion(stems[$1] ?? []) }
         }
-        var spelling = MemberImports.scriptStem(of: module)
-        if spelling.hasPrefix("@/") || spelling.hasPrefix("~/") {
-            spelling.removeFirst(2)
-        }
-        return spelling.contains("/") ? suffixes[spelling] ?? [] : []
+        guard let spelling = MemberImports.scriptModuleSuffix(for: module) else { return [] }
+        return suffixes[spelling] ?? []
     }
 }

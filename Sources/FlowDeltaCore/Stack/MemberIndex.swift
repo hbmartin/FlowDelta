@@ -128,6 +128,9 @@ package struct MemberIndex: Sendable {
                 }
             }
         }
+        let captureIndices = entities.mapValues { files in
+            files.filter { SourceLanguage(path: $0.key) == .python }.mapValues(PythonCaptureIndex.init)
+        }
         let localClasses = ScriptLocalClassIndex(entities: entities, files: files)
         var baseNames = MemberTypeNames(snapshots: files.compactMap(\.comparison.old))
         var targetNames = MemberTypeNames(snapshots: files.compactMap(\.comparison.new))
@@ -138,6 +141,8 @@ package struct MemberIndex: Sendable {
                 group,
                 side: .base,
                 localScriptClasses: localClasses.membership[.base] ?? [:],
+                pythonCaptures: group.first.flatMap { captureIndices[.base]?[$0.path] },
+                scriptFacts: group.first.flatMap { snapshots[.base]?[$0.path]?.scriptFacts },
                 into: &declaredBase,
                 typeNames: &baseNames
             )
@@ -147,6 +152,8 @@ package struct MemberIndex: Sendable {
                 group,
                 side: .target,
                 localScriptClasses: localClasses.membership[.target] ?? [:],
+                pythonCaptures: group.first.flatMap { captureIndices[.target]?[$0.path] },
+                scriptFacts: group.first.flatMap { snapshots[.target]?[$0.path]?.scriptFacts },
                 into: &declaredTarget,
                 typeNames: &targetNames
             )
@@ -177,7 +184,8 @@ package struct MemberIndex: Sendable {
                     supplementalReexports: supplemental[path] ?? [],
                     supplementalExplicitExports: explicit[path] ?? [],
                     supplementalLocalExports: localExports[path],
-                    scriptClasses: localClasses.membership[side] ?? [:]
+                    scriptClasses: localClasses.membership[side] ?? [:],
+                    pythonCaptures: captureIndices[side]?[path]
                 )
             }
         }
@@ -219,11 +227,33 @@ package struct MemberIndex: Sendable {
     /// It reads the entity's whole body, so a caller that looks up many names in one entity reads it once.
     package func reads(of entity: SourceEntity, side: Side) -> MemberReads? {
         guard let language = SourceLanguage(path: entity.path) else { return nil }
-        let scope = MemberScope(of: entity, family: MemberFamily(language), side: side)
+        let scope = scope(of: entity, family: MemberFamily(language), side: side)
         return reader(forPath: entity.path, side: side)?
             .reads(of: entity, language: language) { owner, member, isStatic in
                 propertyReceiver(member, on: owner, isStatic: isStatic, from: scope)
             }
+    }
+
+    package func indexedTypePath(of entity: SourceEntity, side: Side) -> [String] {
+        Self.indexedTypePath(of: entity, facts: reader(forPath: entity.path, side: side)?.scriptFacts)
+    }
+
+    package func scope(of entity: SourceEntity, family: MemberFamily, side: Side) -> MemberScope {
+        MemberScope(of: entity, family: family, side: side, typePath: indexedTypePath(of: entity, side: side))
+    }
+
+    static func indexedTypePath(of entity: SourceEntity, facts: ScriptModuleFacts?) -> [String] {
+        let path = typePath(of: entity)
+        guard !path.isEmpty, let module = facts?.ambientModule(at: entity.range.start.utf16Offset) else { return path }
+        return [ambientModuleComponent(module)] + path
+    }
+
+    static func ambientModuleComponent(_ module: String) -> String {
+        "\"\(module)\""
+    }
+
+    func pythonCapturedNames(of entity: SourceEntity, side: Side) -> Set<String> {
+        reader(forPath: entity.path, side: side)?.pythonCapturedNames(of: entity) ?? []
     }
 
     func propertyTables(for scope: MemberScope) -> MemberDeclarationTables {
@@ -500,11 +530,12 @@ package struct MemberIndex: Sendable {
         _ entities: [SourceEntity],
         side: Side,
         localScriptClasses: [StableID: ScriptLocalClassID],
+        pythonCaptures: PythonCaptureIndex?,
+        scriptFacts: ScriptModuleFacts?,
         into declared: inout Declarations,
         typeNames: inout MemberTypeNames
     ) {
-        let enclosed = entities.first.flatMap { SourceLanguage(path: $0.path) } == .python
-            ? MemberDeclarations.enclosedPythonFunctions(in: entities) : []
+        let enclosed = pythonCaptures?.enclosed ?? []
         var isTestPath: [String: Bool] = [:]
         for entity in entities {
             guard let language = SourceLanguage(path: entity.path) else { continue }
@@ -531,9 +562,9 @@ package struct MemberIndex: Sendable {
             if language == .go, entity.kind == .function {
                 typeNames.insertGoResults(of: entity, isTest: isTest)
             }
-            let scope = MemberScope(of: entity, family: family, side: side)
+            let typePath = indexedTypePath(of: entity, facts: scriptFacts)
+            let scope = MemberScope(of: entity, family: family, side: side, typePath: typePath)
             typeNames.recordResult(of: entity, language: language, scope: scope, enclosed: enclosed.contains(entity.id))
-            let typePath = Self.typePath(of: entity)
             guard !typePath.isEmpty else { continue }
             // Only a type's declaration, not an extension or a member, says which unit declares it.
             let unit = entity.kind == .type ? Self.unit(of: entity.path, family: family) : nil
@@ -542,7 +573,12 @@ package struct MemberIndex: Sendable {
                 declared.insert(definition: scope)
             }
             guard !MemberDeclarations.isLocal(entity, in: entities) else { continue }
-            let members = MemberDeclarations.declarations(in: entity, language: language, entities: entities)
+            let members = MemberDeclarations.declarations(
+                in: entity,
+                language: language,
+                entities: entities,
+                pythonCaptured: pythonCaptures?.names(for: entity) ?? []
+            )
             Self.recordMembers(members, of: entity, scope: scope, typeNames: typeNames, into: &declared)
         }
     }
@@ -601,9 +637,9 @@ package struct MemberScope: Hashable, Sendable {
     /// Whether the reader is in a test path (`SourcePathRole.isTest`), so that it sees test declarations too.
     package let isTest: Bool
 
-    package init(of entity: SourceEntity, family: MemberFamily, side: MemberIndex.Side) {
+    package init(of entity: SourceEntity, family: MemberFamily, side: MemberIndex.Side, typePath: [String]? = nil) {
         path = entity.path
-        typePath = MemberIndex.typePath(of: entity)
+        self.typePath = typePath ?? MemberIndex.typePath(of: entity)
         self.family = family
         self.side = side
         isTest = SourcePathRole.isTest(entity.path)

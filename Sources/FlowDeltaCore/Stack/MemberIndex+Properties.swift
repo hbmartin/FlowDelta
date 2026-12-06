@@ -29,17 +29,30 @@ extension MemberIndex {
             return nil
         }
         let path = scope.family == .go ? goMemberOwner(member, receiver: root, scope: exact ?? scope) ?? root : root
-        var visible = tables.properties[scope.family]?[path]?[member, default: []].filter { property in
+        let visible = tables.properties[scope.family]?[path]?[member, default: []].filter { property in
             guard property.type.isStatic == isStatic || scope.family == .python && !isStatic else { return false }
             if let exact {
                 return sameUnit(path: property.scope.path, as: exact)
             }
             return canSee(type: path, in: property.scope.path, from: scope, named: written)
         } ?? []
-        if scope.family == .python, !isStatic, visible.contains(where: { !$0.type.isStatic }) {
-            visible = visible.filter { !$0.type.isStatic || $0.type.pythonInstanceAnnotation }
+        let candidates = scope.family == .python ? Self.pythonProperties(visible, isStatic: isStatic) : visible
+        return commonPropertyReceiver(candidates, tables: tables, scope: scope)
+    }
+
+    private static func pythonProperties(_ visible: [LocatedProperty], isStatic: Bool) -> [LocatedProperty] {
+        if isStatic {
+            return visible.filter { !$0.type.pythonAnnotationOnly }
         }
-        return commonPropertyReceiver(visible, tables: tables, scope: scope)
+        let instance = visible.filter { !$0.type.isStatic }
+        if instance.isEmpty {
+            return visible
+        }
+        if instance.contains(where: \.type.hasReceiver) {
+            return instance
+        }
+        let annotations = visible.filter(\.type.pythonInstanceAnnotation)
+        return annotations.isEmpty ? instance : annotations
     }
 
     private func commonPropertyReceiver(
@@ -78,8 +91,16 @@ extension MemberIndex {
     package func pythonImportedScope(_ imported: PythonReceiverImport, from scope: MemberScope) -> MemberScope? {
         let tables = propertyTables(for: scope)
         let definitions = tables.definitionScopes[.python]?[imported.typePath] ?? []
-        let classes = definitions.filter {
+        var classes = definitions.filter {
             MemberImports.module(imported.module, importedBy: scope.path, is: $0.path, family: .python)
+        }
+        if let module = imported.nestedIn {
+            let outer = imported.module.split(separator: ".").last.map(String.init) ?? ""
+            let nested = tables.definitionScopes[.python]?[[outer] + imported.typePath] ?? []
+            classes.formUnion(nested.filter {
+                MemberImports.module(module, importedBy: scope.path, is: $0.path, family: .python)
+            })
+            return classes.count == 1 ? classes.first : nil
         }
         if imported.classOnly {
             return classes.count == 1 ? classes.first : nil

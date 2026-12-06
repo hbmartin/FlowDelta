@@ -549,3 +549,26 @@ final class IndexStoreCallResolutionTests: XCTestCase {
         ]))
     }
 }
+
+extension IndexStoreCallResolutionTests {
+    func testAbsoluteCandidatesUseTheirCheckoutRelativeTestRole() throws {
+        let checkout = "test/specs/repo"
+        let fixture = try Fixture(files: [
+            "Caller.swift": "func caller() { helper() }\nfunc helper() {}",
+            "Tests/Other.swift": "func testAnchor() {}"
+        ], checkout: checkout)
+        defer { fixture.remove() }
+        try Fixture.run(
+            "/usr/bin/git",
+            arguments: ["init", "--quiet", fixture.root.appendingPathComponent(checkout).path]
+        )
+        let caller = CallGraphNode(id: id("caller"), name: "caller()", path: fixture.sourceFiles[0], state: .retained)
+        let helper = CallGraphNode(id: id("helper"), name: "helper()", path: fixture.sourceFiles[0], state: .retained)
+        let decoy = CallGraphNode(id: id("decoy"), name: "helper()", path: fixture.sourceFiles[1], state: .retained)
+        let graph = CallGraph(nodes: [caller, helper, decoy], edges: [])
+        let enriched = try fixture.enricher.enrich(graph, sourceFiles: fixture.sourceFiles)
+        XCTAssertEqual(enriched.edges, [
+            CallGraphEdge(caller: caller.id, callee: helper.id, state: .retained, resolution: .name)
+        ])
+    }
+}

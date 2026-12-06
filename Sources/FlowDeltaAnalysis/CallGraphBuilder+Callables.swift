@@ -87,7 +87,7 @@ struct SideCallables {
                 node: node,
                 path: entity.path,
                 declarationOffset: entity.range.start.utf16Offset,
-                containerPath: MemberIndex.typePath(of: entity),
+                containerPath: index.indexedTypePath(of: entity, side: side),
                 isFree: entity.kind == .function && entity.resolvedContainerPath.isEmpty,
                 isStatic: MemberReader.isStatic(entity),
                 isTest: SourcePathRole.isTest(entity.path),
