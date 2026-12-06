@@ -47,6 +47,7 @@ struct IndexStoreSymbolResolver {
     private var externalByCanonicalName: [String: [CallGraphNode]]
     private var nodesInFile: [String: [CallGraphNode]] = [:]
     private var ambiguousFiles: Set<String> = []
+    private var checkoutRootsByDirectory: [URL: URL?] = [:]
     /// The directories that hold the repository-relative node paths, as the indexed files revealed them.
     private var roots: Set<String> = []
     private var relativePaths: [String: String?] = [:]
@@ -120,7 +121,8 @@ struct IndexStoreSymbolResolver {
         }
         let pathsInFile = nodes(inFile: indexedPath).compactMap(\.path)
         let resolvedLocal = Self.resolvedPath(localPath(for: indexedPath))
-        let relative = pathsInFile.max { ($0.count, $0) < ($1.count, $1) }
+        let relative = checkoutRelativePath(resolvedLocal) ?? pathsInFile.filter { !$0.hasPrefix("/") }
+            .max { ($0.count, $0) < ($1.count, $1) }
             ?? Self.relative(resolvedLocal, below: roots) ?? mappedRelativePath(indexedPath)
         relativePaths[indexedPath] = relative
         return relative
@@ -272,8 +274,39 @@ struct IndexStoreSymbolResolver {
         return lines[location.line - 1].utf16Column(forByteColumn: location.utf8Column - 1)
     }
 
-    /// The internal nodes with a range whose path is the indexed file's, or a relative path it ends with. A relative
-    /// path also reveals the directory that holds it.
+    private mutating func checkoutRelativePath(_ path: String) -> String? {
+        let file = URL(fileURLWithPath: path)
+        let configured = sourcePathMapping.flatMap { mapping in
+            checkoutRoot(from: URL(fileURLWithPath: Self.resolvedPath(mapping.localRoot)))
+        }
+        let root = configured ?? checkoutRoot(from: file.deletingLastPathComponent())
+        return root.flatMap { Self.relative(path, below: [$0.path]) }
+    }
+
+    /// Finds the checkout containing a local source. A worktree's .git file is a checkout marker too.
+    private mutating func checkoutRoot(from startingDirectory: URL) -> URL? {
+        var directory = startingDirectory.standardizedFileURL
+        var visited: [URL] = []
+        var root: URL?
+        while directory.path != "/" {
+            if let cached = checkoutRootsByDirectory[directory] {
+                root = cached
+                break
+            }
+            visited.append(directory)
+            if FileManager.default.fileExists(atPath: directory.appendingPathComponent(".git").path) {
+                root = directory
+                break
+            }
+            directory.deleteLastPathComponent()
+        }
+        for directory in visited {
+            checkoutRootsByDirectory[directory] = .some(root)
+        }
+        return root
+    }
+
+    /// The ranged internal nodes whose graph paths identify the indexed file.
     private mutating func nodes(inFile indexedPath: String) -> [CallGraphNode] {
         if let cached = nodesInFile[indexedPath] {
             return cached
@@ -283,18 +316,26 @@ struct IndexStoreSymbolResolver {
         let mappedRelative = mappedRelativePath(indexedPath)
         let candidates = internalNodes.filter { $0.path != nil && $0.range != nil }
         let exact = candidates.filter {
-            resolvedPaths[$0.id] == resolved || resolvedPaths[$0.id] == resolvedLocal
+            $0.path?.hasPrefix("/") == true
+                && (resolvedPaths[$0.id] == resolved || resolvedPaths[$0.id] == resolvedLocal)
         }
-        let relative = candidates.filter { $0.path == mappedRelative }
         let suffix = candidates.filter { candidate in
-            guard let path = candidate.path, !path.hasPrefix("/"),
-                  sourcePathMapping == nil || mappedRelative != nil
-            else { return false }
+            guard let path = candidate.path, !path.hasPrefix("/") else { return false }
             return resolvedLocal.hasSuffix("/" + path)
         }
-        let matches = !exact.isEmpty ? exact : !suffix.isEmpty ? suffix : relative
+        let matches: [CallGraphNode] = if !exact.isEmpty {
+            exact
+        } else if let relative = checkoutRelativePath(resolvedLocal) {
+            suffix.filter { $0.path == relative }
+        } else if let mappedRelative {
+            suffix.filter {
+                $0.path == mappedRelative || $0.path?.hasSuffix("/" + mappedRelative) == true
+            }
+        } else {
+            sourcePathMapping == nil ? suffix : []
+        }
         let paths = Set(matches.compactMap(\.path))
-        guard paths.count <= 1 else {
+        guard paths.count <= 1, !matches.isEmpty || suffix.isEmpty else {
             ambiguousFiles.insert(indexedPath)
             nodesInFile[indexedPath] = []
             return []

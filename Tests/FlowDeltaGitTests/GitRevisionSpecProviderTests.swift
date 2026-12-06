@@ -39,6 +39,29 @@ final class GitRevisionSpecProviderTests: XCTestCase {
         }
     }
 
+    func testRootBarrelsRecordExplicitNamesOnBothSidesWithoutChangingTheirSnapshots() async throws {
+        let repository = try TemporaryGitRepository()
+        let header = "import { Value } from './';\n"
+        try repository.write(header + "export const count = 1;\n", to: "use.ts")
+        try repository.write("export interface Value {}\nexport * from './other';\n", to: "index.ts")
+        try repository.write("export interface Value { name: string }", to: "other.ts")
+        try repository.commit("base")
+        try repository.write(header + "export const count = 2;\n", to: "use.ts")
+        try repository.commit("target")
+
+        let comparison = try await GitCLIRevisionProvider().comparison(
+            repositoryURL: repository.url, base: "HEAD^", target: "HEAD"
+        )
+        XCTAssertEqual(comparison.files.map(\.path), ["use.ts"])
+        let file = try XCTUnwrap(comparison.files.first)
+        for snapshot in try [XCTUnwrap(file.old), XCTUnwrap(file.new)] {
+            XCTAssertEqual(snapshot.scriptModuleReexports?["index.ts"]?.map(\.module), ["./other"])
+            XCTAssertEqual(snapshot.scriptModuleExplicitExports?["index.ts"], ["Value"])
+            let data = try JSONEncoder().encode(snapshot)
+            XCTAssertEqual(try JSONDecoder().decode(SourceSnapshot.self, from: data), snapshot)
+        }
+    }
+
     func testSupplementalScriptLookupFailureKeepsTheChangedSourceComparison() async throws {
         let repository = try TemporaryGitRepository()
         let path = "app.ts"

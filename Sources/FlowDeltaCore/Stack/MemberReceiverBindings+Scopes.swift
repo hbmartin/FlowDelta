@@ -1,4 +1,28 @@
 extension MemberReceiverBindings {
+    static func constructorRoot(_ constructor: SyntaxNode) -> SyntaxNode? {
+        MemberDeclarations.leaves(of: constructor).first
+    }
+
+    static func inferredLiteral(
+        _ node: SyntaxNode?, language: SourceLanguage, shadows: (SyntaxNode) -> Bool = { _ in false }
+    ) -> ReceiverTypeHint {
+        guard let node else { return ReceiverTypeHint() }
+        let constructor = node.kind == "new_expression" ? node.firstChild(fieldName: "constructor")
+            : language == .python && node.kind == "call" ? node.firstChild(fieldName: "function") : nil
+        if let constructor, let type = typeName(MemberDeclarations.leaves(of: constructor).map(\.text)),
+           type.split(separator: ".").last?.first?.isUppercase == true,
+           let root = constructorRoot(constructor), !shadows(root)
+        {
+            return ReceiverTypeHint(type: type)
+        }
+        if ["array", "list", "tuple", "set"].contains(node.kind) {
+            let children = node.children.filter { $0.isNamed && !$0.kind.hasSuffix("comment") }
+            let hints = Set(children.map { inferredLiteral($0, language: language, shadows: shadows).type })
+            return ReceiverTypeHint(iteration: [hints.count == 1 ? hints.first.flatMap(\.self) : nil])
+        }
+        return ReceiverTypeHint()
+    }
+
     private static func elementType(
         of node: SyntaxNode, language: SourceLanguage, bindings: [String: [Binding]]
     ) -> String? {
@@ -67,59 +91,6 @@ extension MemberReceiverBindings {
         }
     }
 
-    static func collectScript(
-        _ node: SyntaxNode, through end: Int, language: SourceLanguage, into bindings: inout [String: [Binding]]
-    ) {
-        guard let body = node.firstChild(fieldName: "body") else { return }
-        let range = body.range.start.utf16Offset ..< body.range.end.utf16Offset
-        if node.kind == "for_in_statement" {
-            collectScriptLoop(node, range: range, through: end, language: language, into: &bindings)
-        }
-        guard node.kind == "arrow_function" || node.kind == "function_expression" else { return }
-        let parameters = node.firstChild(fieldName: "parameters")?.children.filter(\.isNamed)
-            ?? node.firstChild(fieldName: "parameter").map { [$0] } ?? []
-        for parameter in parameters {
-            let pattern = parameter.firstChild(fieldName: "pattern") ?? parameter
-            let annotation = parameter.firstChild(fieldName: "type")
-            let hint = annotation.map {
-                ReceiverTypeHint.read(MemberDeclarations.leaves(of: $0).map(\.text), language: language)
-            } ?? ReceiverTypeHint()
-            if pattern.kind == "identifier", hint.iteration != nil {
-                addBinding(pattern.text, hint: hint, evidence: .annotated, in: range, into: &bindings)
-            } else {
-                bindScriptPattern(
-                    pattern,
-                    type: hint.type == "any" ? nil : hint.type,
-                    explicitlyTyped: annotation != nil && hint.type != "any",
-                    in: range,
-                    into: &bindings
-                )
-            }
-        }
-    }
-
-    private static func collectScriptLoop(
-        _ node: SyntaxNode,
-        range: Range<Int>,
-        through end: Int,
-        language: SourceLanguage,
-        into bindings: inout [String: [Binding]]
-    ) {
-        guard let left = node.firstChild(fieldName: "left"),
-              let right = node.firstChild(fieldName: "right") else { return }
-        let type = node.firstChild(fieldName: "operator")?.text == "of"
-            ? elementType(of: right, language: language, bindings: bindings) : nil
-        if let declaration = node.firstChild(fieldName: "kind"), ["let", "const", "var"].contains(declaration.text) {
-            bindScriptPattern(left, type: type, in: range, into: &bindings)
-        } else if left.kind == "identifier" {
-            let former = visibleBinding(left.text, at: right, in: bindings)
-            guard language != .typescript || former?.hasAnnotation != true else { return }
-            bindLoopTarget(left.text, type: type, former: former, body: range, through: end, into: &bindings)
-        } else {
-            bindScriptPattern(left, type: nil, explicitlyTyped: true, in: range, into: &bindings)
-        }
-    }
-
     static func collectPython(
         _ node: SyntaxNode, through end: Int, into bindings: inout [String: [Binding]]
     ) {
@@ -184,28 +155,5 @@ extension MemberReceiverBindings {
         guard ["pattern_list", "tuple_pattern", "list_pattern", "list_splat_pattern"].contains(node.kind)
         else { return [] }
         return node.children.filter(\.isNamed).flatMap(pythonTargets)
-    }
-
-    static func bindScriptPattern(
-        _ pattern: SyntaxNode,
-        type: String?,
-        explicitlyTyped: Bool = false,
-        in range: Range<Int>,
-        into bindings: inout [String: [Binding]]
-    ) {
-        switch pattern.kind {
-        case "identifier", "shorthand_property_identifier_pattern":
-            bindNested(pattern.text, type: type, explicitlyTyped: explicitlyTyped, in: range, into: &bindings)
-        case "object_pattern", "array_pattern", "rest_pattern":
-            for child in pattern.children where child.isNamed {
-                bindScriptPattern(child, type: nil, in: range, into: &bindings)
-            }
-        case "assignment_pattern", "object_assignment_pattern", "pair_pattern":
-            if let child = pattern.firstChild(fieldName: pattern.kind == "pair_pattern" ? "value" : "left") {
-                bindScriptPattern(child, type: nil, in: range, into: &bindings)
-            }
-        default:
-            break
-        }
     }
 }

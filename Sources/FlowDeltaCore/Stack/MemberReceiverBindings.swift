@@ -10,6 +10,7 @@ package struct MemberReceiverBindings: Sendable {
         let from: Int
         let through: Int
         let scopeStart: Int?
+        var scriptScope: Range<Int>?
 
         var type: String? {
             hint.type
@@ -43,11 +44,16 @@ package struct MemberReceiverBindings: Sendable {
         } else {
             Self.parameters(of: entity, language: language)
         }
+        if MemberFamily(language) == .script {
+            var flow = ScriptReceiverFlow(entity: entity, language: language, annotations: parameters)
+            flow.collect(in: body)
+            byName = flow.bindings
+            return
+        }
         for (name, hint) in parameters {
-            let erased = language == .typescript && hint.type == "any"
             result[name, default: []].append(Binding(
-                hint: erased ? ReceiverTypeHint() : hint,
-                evidence: erased ? .variable : .annotated,
+                hint: hint,
+                evidence: .annotated,
                 from: start,
                 through: end,
                 scopeStart: language == .go ? start : nil
@@ -62,7 +68,11 @@ package struct MemberReceiverBindings: Sendable {
     }
 
     func binding(named name: String, at offset: Int) -> Binding? {
-        byName[name]?.last { $0.from <= offset && offset < $0.through }
+        guard let matches = byName[name] else { return nil }
+        if matches.last?.scriptScope != nil {
+            return Self.scriptBinding(in: matches, at: offset)
+        }
+        return matches.last { $0.from <= offset && offset < $0.through }
     }
 
     private static func collect(
@@ -118,7 +128,7 @@ package struct MemberReceiverBindings: Sendable {
             case .swift:
                 collectSwift(node, through: enclosingScope.upperBound, into: &bindings)
             case .typescript, .javascript:
-                collectScript(node, through: enclosingScope.upperBound, language: language, into: &bindings)
+                break
             case .python:
                 collectPython(node, through: enclosingScope.upperBound, into: &bindings)
             }
@@ -152,6 +162,7 @@ package struct MemberReceiverBindings: Sendable {
         evidence: Evidence,
         in range: Range<Int>,
         scopeStart: Int? = nil,
+        scriptScope: Range<Int>? = nil,
         into bindings: inout [String: [Binding]]
     ) {
         guard !range.isEmpty, name != "_", MemberReferences.isIdentifier(name) else { return }
@@ -160,7 +171,8 @@ package struct MemberReceiverBindings: Sendable {
             evidence: evidence,
             from: range.lowerBound,
             through: range.upperBound,
-            scopeStart: scopeStart
+            scopeStart: scopeStart,
+            scriptScope: scriptScope
         ))
     }
 
@@ -290,23 +302,6 @@ package struct MemberReceiverBindings: Sendable {
         return bindings[name]?.last { $0.from <= offset && offset < $0.through }
     }
 
-    static func inferredLiteral(_ node: SyntaxNode?, language: SourceLanguage) -> ReceiverTypeHint {
-        guard let node else { return ReceiverTypeHint() }
-        let constructor = node.kind == "new_expression" ? node.firstChild(fieldName: "constructor")
-            : language == .python && node.kind == "call" ? node.firstChild(fieldName: "function") : nil
-        if let constructor, let type = typeName(MemberDeclarations.leaves(of: constructor).map(\.text)),
-           type.split(separator: ".").last?.first?.isUppercase == true
-        {
-            return ReceiverTypeHint(type: type)
-        }
-        if ["array", "list", "tuple", "set"].contains(node.kind) {
-            let children = node.children.filter { $0.isNamed && !$0.kind.hasSuffix("comment") }
-            let hints = Set(children.map { inferredLiteral($0, language: language).type })
-            return ReceiverTypeHint(iteration: [hints.count == 1 ? hints.first.flatMap(\.self) : nil])
-        }
-        return ReceiverTypeHint()
-    }
-
     private static func bindNestedCallable(
         _ node: SyntaxNode, language: SourceLanguage, into bindings: inout [String: [Binding]]
     ) -> SyntaxNode? {
@@ -322,19 +317,15 @@ package struct MemberReceiverBindings: Sendable {
             let names = parameter.children.filter { $0.fieldName == "name" }
             let pattern = parameter.firstChild(fieldName: "pattern") ?? names.first
                 ?? parameter.children.first(where: { $0.kind == "identifier" }) ?? parameter
-            for name in language == .go ? names : [pattern] {
-                if MemberReferences.isIdentifier(name.text) {
-                    addBinding(
-                        name.text,
-                        hint: hint,
-                        evidence: annotation == nil ? .known : .annotated,
-                        in: range,
-                        scopeStart: range.lowerBound,
-                        into: &bindings
-                    )
-                } else if language == .javascript || language == .typescript {
-                    bindScriptPattern(name, type: nil, explicitlyTyped: true, in: range, into: &bindings)
-                }
+            for name in language == .go ? names : [pattern] where MemberReferences.isIdentifier(name.text) {
+                addBinding(
+                    name.text,
+                    hint: hint,
+                    evidence: annotation == nil ? .known : .annotated,
+                    in: range,
+                    scopeStart: range.lowerBound,
+                    into: &bindings
+                )
             }
         }
         return body
@@ -507,9 +498,6 @@ package struct MemberReceiverBindings: Sendable {
         case .swift where node.kind == "property_declaration":
             name = node.firstChild(fieldName: "name")?.firstDescendant(kind: "simple_identifier")
             annotation = node.children.first { $0.kind == "type_annotation" }
-        case .typescript where node.kind == "variable_declarator", .javascript where node.kind == "variable_declarator":
-            name = node.firstChild(fieldName: "name")
-            annotation = node.firstChild(fieldName: "type")
         case .python where node.kind == "assignment":
             name = node.firstChild(fieldName: "left")
             annotation = node.firstChild(fieldName: "type")

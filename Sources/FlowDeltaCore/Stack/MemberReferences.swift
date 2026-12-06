@@ -146,6 +146,7 @@ package enum MemberReferences {
                     : declaration.typePath
                 linked += candidates.filter {
                     $0.typePath == owner && index.sameUnit(path: $0.path, as: declaration)
+                        && (declaration.family != .script || !$0.isTypeLevel)
                 }
             case let .type(name):
                 guard let receiverType = index.resolve(type: name, in: use.scope) else { continue }

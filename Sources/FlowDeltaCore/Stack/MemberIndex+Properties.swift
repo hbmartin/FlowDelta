@@ -39,11 +39,41 @@ extension MemberIndex {
         return .propertyType(first)
     }
 
+    enum ReceiverIdentity: Hashable {
+        case receiver(MemberReceiver)
+        case property(MemberFamily, [String], DeclarationUnit)
+    }
+
+    enum DeclarationUnit: Hashable {
+        case file(String)
+        case swiftModule(String)
+        case goPackage(GoPackage)
+    }
+
+    func identityAcrossRevisions(of receiver: MemberReceiver) -> ReceiverIdentity {
+        guard case let .propertyType(scope) = receiver else { return .receiver(receiver) }
+        let unit: DeclarationUnit = switch scope.family {
+        case .swift: Self.swiftUnit(ofPath: scope.path).map(DeclarationUnit.swiftModule) ?? .file(scope.path)
+        case .go: typeNames(on: scope.side).goPackage(of: scope.path)
+            .map(DeclarationUnit.goPackage) ?? .file(scope.path)
+        case .script, .python: .file(scope.path)
+        }
+        return .property(scope.family, scope.typePath, unit)
+    }
+
     package func sameUnit(path: String, as declaration: MemberScope) -> Bool {
         switch declaration.family {
         case .swift:
-            guard let module = Self.swiftUnit(ofPath: declaration.path) else { return path == declaration.path }
-            return Self.swiftUnit(ofPath: path) == module
+            if let module = Self.swiftUnit(ofPath: declaration.path) {
+                return Self.swiftUnit(ofPath: path) == module
+            }
+            if path == declaration.path {
+                return true
+            }
+            guard Self.swiftUnit(ofPath: path) == nil, declaration.isTest || !SourcePathRole.isTest(path)
+            else { return false }
+            let definitions = propertyTables(for: declaration).definitionScopes[.swift]?[declaration.typePath]
+            return definitions == [declaration]
         case .go:
             return canSeeGoDeclaration(in: path, from: declaration)
         case .script, .python:

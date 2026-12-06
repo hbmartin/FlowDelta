@@ -179,8 +179,8 @@ struct MemberDefinition {
     let family: MemberFamily
     /// Whether the member is the method entity itself, rather than a declaration in a type's or method's body.
     let isMethod: Bool
-    /// Whether the member is a Swift enum case or `static` or `class` property, which an implicit member expression
-    /// such as `.empty` can name.
+    /// A Swift enum case or type property can be named by an implicit member expression such as `.empty`.
+    /// A static script method can be named through its class.
     let isTypeLevel: Bool
     let change: Change
     /// Whether both the base and the target declare the definer.
@@ -291,7 +291,8 @@ struct MemberRevision {
                 path: entity.path,
                 family: MemberFamily(language),
                 isMethod: methods.contains(name),
-                isTypeLevel: declaration?.isTypeLevel ?? false,
+                isTypeLevel: declaration?.isTypeLevel ?? (methods.contains(name)
+                    && MemberFamily(language) == .script && MemberDeclarations.isStatic(entity)),
                 change: kind,
                 isModified: change.old != nil && change.new != nil,
                 isTest: SourcePathRole.isTest(entity.path)
@@ -318,14 +319,12 @@ struct MemberRevision {
             return reads.receivers.keys.sorted().compactMap { member in
                 // Only the receivers that the side reads more often say which type the new reads are about, even
                 // when the other side reads the member as often through other receivers.
-                var surplus: [MemberReceiver: Int] = [:]
-                for receiver in reads.receivers[member] ?? [] {
-                    surplus[receiver, default: 0] += 1
-                }
-                for receiver in other?.receivers[member] ?? [] {
-                    surplus[receiver, default: 0] -= 1
-                }
-                let added = Set(surplus.filter { $0.value > 0 }.keys)
+                let receivers = reads.receivers[member] ?? []
+                let current = Dictionary(grouping: receivers, by: index.identityAcrossRevisions)
+                let previous = Dictionary(grouping: other?.receivers[member] ?? [], by: index.identityAcrossRevisions)
+                let added = Set(current.flatMap { identity, matches in
+                    matches.dropFirst(previous[identity]?.count ?? 0)
+                })
                 guard !added.isEmpty else { return nil }
                 return MemberUse(
                     entity: id,

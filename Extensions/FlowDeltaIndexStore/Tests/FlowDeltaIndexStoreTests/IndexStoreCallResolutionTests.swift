@@ -337,6 +337,43 @@ final class IndexStoreCallResolutionTests: XCTestCase {
         XCTAssertEqual(try enricher.enrich(competing, sourceFiles: sourceFiles), competing)
     }
 
+    func testMappedIndexRejectsALoneShorterGraphPath() throws {
+        let fixture = try Fixture(files: [
+            "Feature/Caller.swift": "func caller() { helper() }",
+            "Feature/Lib.swift": "func helper() {}"
+        ], checkout: "indexed")
+        addTeardownBlock { fixture.remove() }
+        let indexed = fixture.root.appendingPathComponent("indexed")
+        let local = fixture.root.appendingPathComponent("local")
+        try FileManager.default.moveItem(at: indexed, to: local)
+        let feature = local.appendingPathComponent("Feature")
+        let sources = ["Caller.swift", "Lib.swift"].map { feature.appendingPathComponent($0).path }
+        let caller = Fixture.node(id("caller"), "caller()", path: "Feature/Caller.swift", lines: 0 ... 0)
+        let decoy = Fixture.node(id("decoy"), "helper()", path: "Lib.swift", lines: 0 ... 0)
+        let nested = Fixture.node(id("nested"), "helper()", path: "Feature/Lib.swift", lines: 0 ... 0)
+        let fallback = CallGraph(nodes: [caller, decoy], edges: [])
+        let expected = CallGraphEdge(caller: caller.id, callee: nested.id, state: .retained, resolution: .index)
+        let cases = [("root", indexed, local), ("subdirectory", indexed.appendingPathComponent("Feature"), feature)]
+        for (label, original, replacement) in cases {
+            if label == "subdirectory" {
+                try Data("gitdir: /tmp/index-fixture".utf8).write(to: local.appendingPathComponent(".git"))
+            }
+            let mapping = try XCTUnwrap(IndexStoreSourcePathMapping(
+                indexedRoot: original.path,
+                localRoot: replacement.path
+            ))
+            let enricher = try IndexStoreCallGraphEnricher(configuration: IndexStoreConfiguration(
+                storePath: fixture.configuration.storePath,
+                databasePath: fixture.root.appendingPathComponent(label).path,
+                libraryPath: fixture.configuration.libraryPath,
+                sourcePathMapping: mapping
+            ))
+            XCTAssertEqual(try enricher.enrich(fallback, sourceFiles: sources), fallback, label)
+            let exact = CallGraph(nodes: [caller, nested], edges: [])
+            XCTAssertEqual(try enricher.enrich(exact, sourceFiles: sources).edges, [expected], label)
+        }
+    }
+
     func testIndexedPathsAlreadyUnderTheNestedLocalRootAreReadAsIs() throws {
         let source = "/* 🧪 */ func helper() {}\nfunc caller() { helper() }"
         let fixture = try Fixture(files: ["Lib.swift": source], checkout: "indexed")

@@ -75,18 +75,15 @@ struct CallResolver {
         )
     }
 
-    /// Where each call in a callable change's base and target bodies goes, in source order. It reads each body's
-    /// call sites, bound names and receivers once, and only once for both sides when they read alike.
+    /// Where each call in a callable change's base and target bodies goes, in source order. Identical bodies
+    /// share their syntax scan, while receiver and import evidence always comes from the side being resolved.
     func callees(of change: EntityChange) -> (base: [Callee], target: [Callee]) {
         let node = CallGraphNode.stableID(for: change)
         let after = change.new.flatMap { body(of: $0, side: .target) }
         var before: CallerBody?
         if let old = change.old {
-            before = if let new = change.new, let after, readsAlike(old, new) {
-                after
-            } else {
-                body(of: old, side: .base)
-            }
+            let shared = change.new.flatMap { syntaxMatches(old, $0) ? after : nil }
+            before = body(of: old, side: .base, sharingSyntaxWith: shared)
         }
         return (
             change.old.flatMap { old in
@@ -99,16 +96,19 @@ struct CallResolver {
     }
 
     /// What one side of a callable's body says about its calls, or nil when its language is unknown.
-    private func body(of entity: SourceEntity, side: MemberIndex.Side) -> CallerBody? {
+    private func body(
+        of entity: SourceEntity, side: MemberIndex.Side, sharingSyntaxWith shared: CallerBody? = nil
+    ) -> CallerBody? {
         guard let language = SourceLanguage(path: entity.path) else { return nil }
-        let returnType = MemberReader.declaredResultType(of: entity, language: language)
-        let sites = CallGraphBuilder.callSites(in: entity.body, language: language, returnType: returnType)
-        var bound: Set<String> = []
-        if !sites.isEmpty {
-            bound = Self.boundNames(of: entity, language: language)
-            if language != .swift, language != .go {
-                bound.formUnion(Self.localBindings(in: entity.body, language: language))
-            }
+        let sites: [CallSite]
+        let bound: Set<String>
+        if let shared {
+            sites = shared.sites
+            bound = shared.bound
+        } else {
+            let returnType = MemberReader.declaredResultType(of: entity, language: language)
+            sites = CallGraphBuilder.callSites(in: entity.body, language: language, returnType: returnType)
+            bound = Self.callerBindings(of: entity, language: language, hasCalls: !sites.isEmpty)
         }
         let reads = sites.contains(where: \.isMember) ? index.reads(of: entity, side: side) : nil
         return CallerBody(
@@ -128,15 +128,19 @@ struct CallResolver {
         )
     }
 
-    /// Whether the two sides of a callable read their calls alike: the same path, container, header, parameters and
-    /// body text in files with the same imports, so that their call sites, bound names and receivers are the same,
-    /// although the call sites' offsets are the target's.
-    private func readsAlike(_ old: SourceEntity, _ new: SourceEntity) -> Bool {
-        old.path == new.path && old.resolvedContainerPath == new.resolvedContainerPath
+    private func syntaxMatches(_ old: SourceEntity, _ new: SourceEntity) -> Bool {
+        old.path == new.path && old.kind == new.kind && old.resolvedContainerPath == new.resolvedContainerPath
             && old.declarationHeader == new.declarationHeader && old.parameterNames == new.parameterNames
             && old.body.text == new.body.text && old.body.range.start == new.body.range.start
-            && index.typeNames(on: .base) == index.typeNames(on: .target)
-            && index.imports(ofPath: old.path, side: .base) == index.imports(ofPath: new.path, side: .target)
+    }
+
+    private static func callerBindings(of entity: SourceEntity, language: SourceLanguage, hasCalls: Bool)
+        -> Set<String>
+    {
+        guard hasCalls else { return [] }
+        let parameters = boundNames(of: entity, language: language)
+        guard language != .swift, language != .go else { return parameters }
+        return parameters.union(localBindings(in: entity.body, language: language))
     }
 
     /// Where each call in one side of a callable's body goes.
@@ -224,23 +228,21 @@ struct CallResolver {
     /// function it names in the file a relative specifier names.
     private func resolveScriptBare(_ site: CallSite, for caller: Caller) -> Resolved? {
         let imports = caller.fileImports
-        let origin = imports.origins[site.name]
-        let wholeRequire = imports.callableRequires[site.name]
-        guard let specifier = wholeRequire ?? origin?.specifier else {
+        guard let binding = imports.scriptBindings[site.name] else {
             let free = caller.candidates(named: site.name).filter { $0.isFree && $0.path == caller.entity.path }
             return pick(free, for: site, as: .direct)
         }
-        guard let modules = Self.scriptModules(for: specifier, from: caller.entity.path) else { return nil }
+        guard let modules = MemberImports.scriptModuleStems(for: binding.module, importedBy: caller.entity.path)
+        else { return nil }
         let targets = modules.flatMap { caller.callables.scriptModulesByStem[$0] ?? [:] }
         let free = targets.flatMap { path, facts -> [Callable] in
-            let local = if wholeRequire != nil {
+            let local: String? = switch binding.kind {
+            case .wholeRequire:
                 facts.commonJSExport
-            } else if let property = imports.propertyRequires[site.name] {
-                facts.commonJSProperties[property.name]
-            } else if let origin {
-                facts.localExports[origin.name] ?? (origin.name == "default" ? nil : origin.name)
-            } else {
-                nil as String?
+            case .requireProperty, .destructuredRequire:
+                binding.name.flatMap { facts.commonJSProperties[$0] }
+            case .esModule:
+                binding.name.flatMap { facts.localExports[$0] ?? ($0 == "default" ? nil : $0) }
             }
             guard let local else { return [] }
             return caller.candidates(named: local).filter { $0.isFree && $0.path == path }
@@ -295,6 +297,7 @@ struct CallResolver {
                 : declaration.typePath
             let members = caller.candidates(named: site.name).filter {
                 $0.containerPath == owner && index.sameUnit(path: $0.path, as: declaration)
+                    && (declaration.family != .script || !$0.isStatic)
             }
             return pick(members, for: site, as: .receiver)
         case let .type(type):
@@ -397,8 +400,9 @@ struct CallResolver {
                 paths.files.contains { path == $0 || !paths.isExact && path.hasSuffix("/" + $0) }
             }
         case .script:
-            guard let modules = Self.scriptModules(for: module, from: caller.entity.path) else { return nil }
-            matches = { modules.contains(String(Self.scriptStem(of: $0))) }
+            guard let modules = MemberImports.scriptModuleStems(for: module, importedBy: caller.entity.path)
+            else { return nil }
+            matches = { modules.contains(MemberImports.scriptStem(of: $0)) }
         case .swift:
             return nil
         }
@@ -476,7 +480,7 @@ private struct SideCallables {
         }
         scriptModulesByStem = snapshots.reduce(into: [:]) { result, snapshot in
             guard let facts = index.reader(forPath: snapshot.path, side: side)?.scriptFacts else { return }
-            let stem = String(CallResolver.scriptStem(of: snapshot.path))
+            let stem = MemberImports.scriptStem(of: snapshot.path)
             result[stem, default: [:]][snapshot.path] = facts
         }
         goPackagePaths = snapshots.reduce(into: [:]) { $0[$1.path] = $1.goPackageImportPath }
@@ -512,9 +516,7 @@ private struct SideCallables {
                 declarationOffset: entity.range.start.utf16Offset,
                 containerPath: MemberIndex.typePath(of: entity),
                 isFree: entity.kind == .function && entity.resolvedContainerPath.isEmpty,
-                isStatic: entity.declarationHeader?.prefix { $0 != "(" }.contains {
-                    $0 == "static" || $0 == "class"
-                } ?? false,
+                isStatic: MemberReader.isStatic(entity),
                 isTest: SourcePathRole.isTest(entity.path),
                 parameters: CallParameters(of: entity, language: language)
             )

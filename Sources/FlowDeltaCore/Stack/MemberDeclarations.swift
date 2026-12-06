@@ -37,6 +37,10 @@ enum MemberDeclarations {
         return entity.kind == .method && MemberReferences.isIdentifier(name) ? name : nil
     }
 
+    static func isStatic(_ entity: SourceEntity) -> Bool {
+        entity.declarationHeader?.prefix { $0 != "(" }.contains { $0 == "static" || $0 == "class" } ?? false
+    }
+
     /// Whether the entity is a function declared inside another callable.
     static func isLocal(_ entity: SourceEntity, in entities: [SourceEntity]) -> Bool {
         entity.kind == .method && entities.contains { other in
@@ -60,9 +64,10 @@ enum MemberDeclarations {
         // Only a Python or script method's assignments declare members, so a Swift or Go method's body goes unread.
         guard isType || entity.kind == .method && MemberSyntax.declaresAssignedMembers(language) else { return [:] }
         let nested = isType ? nestedRanges(in: entity, entities: entities) : []
+        let pythonLocals = language == .python && !isType ? pythonLocalNames(in: entity) : []
         var result: [String: MemberDeclaration] = [:]
         func visit(_ node: SyntaxNode, infer: Bool) {
-            if isInside(node, nested) {
+            if isInside(node, nested) || language == .python && !isType && pythonNestedScope(node) {
                 return
             }
             let names = isType
@@ -71,7 +76,9 @@ enum MemberDeclarations {
             guard names.isEmpty else {
                 let tokens = leaves(of: node).map(\.text)
                 let isTypeLevel = isType && MemberSyntax.declaresTypeMembers(node, language: language)
-                let property = MemberSyntax.propertyType(declaredBy: node, language: language, infer: infer)
+                let property = MemberSyntax.propertyType(
+                    declaredBy: node, language: language, infer: infer, shadowingConstructors: pythonLocals
+                )
                 for spelledName in names {
                     let name = MemberReferences.identifier(spelledName)
                     guard MemberReferences.isIdentifier(name) else { continue }
@@ -96,6 +103,63 @@ enum MemberDeclarations {
         }
         visit(entity.body, infer: true)
         return result
+    }
+
+    private static func pythonNestedScope(_ node: SyntaxNode) -> Bool {
+        ["function_definition", "class_definition", "lambda", "decorated_definition"].contains(node.kind)
+    }
+
+    private static func pythonLocalNames(in entity: SourceEntity) -> Set<String> {
+        var names = Set(entity.parameterNames ?? [])
+        var globals: Set<String> = []
+        entity.body.walkInPreorder { node, _ in
+            if pythonNestedScope(node) {
+                let definition = node.firstChild(fieldName: "definition") ?? node
+                if let name = definition.firstChild(fieldName: "name") {
+                    names.insert(name.text)
+                }
+                return false
+            }
+            switch node.kind {
+            case "assignment", "augmented_assignment", "for_statement":
+                if let target = node.firstChild(fieldName: "left") {
+                    names.formUnion(pythonBindingNames(in: target))
+                }
+            case "named_expression":
+                if let name = node.firstChild(fieldName: "name") {
+                    names.insert(name.text)
+                }
+            case "global_statement":
+                globals.formUnion(node.children.filter { $0.kind == "identifier" }.map(\.text))
+            case "nonlocal_statement":
+                names.formUnion(node.children.filter { $0.kind == "identifier" }.map(\.text))
+            case "import_statement", "import_from_statement":
+                for child in node.children where child.fieldName == "name" {
+                    let local = child.firstChild(fieldName: "alias")?.text
+                        ?? child.text.split(separator: ".").first.map(String.init)
+                    if let local {
+                        names.insert(local)
+                    }
+                }
+            default:
+                break
+            }
+            return true
+        }
+        return names.subtracting(globals)
+    }
+
+    private static func pythonBindingNames(in pattern: SyntaxNode) -> [String] {
+        var names: [String] = []
+        pattern.walkInPreorder { node, _ in
+            if node.kind == "identifier" {
+                names.append(node.text)
+                return false
+            }
+            return ["pattern_list", "tuple_pattern", "list_pattern", "list_splat_pattern", "tuple", "list"]
+                .contains(node.kind)
+        }
+        return names
     }
 
     /// How each member's declarations differ between the sides.
