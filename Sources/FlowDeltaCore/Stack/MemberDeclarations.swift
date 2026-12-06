@@ -69,7 +69,7 @@ enum MemberDeclarations {
         in entity: SourceEntity,
         language: SourceLanguage,
         entities: [SourceEntity],
-        pythonCaptured: Set<String> = []
+        pythonCaptured: PythonCapturedBindings = PythonCapturedBindings()
     ) -> [String: MemberDeclaration] {
         let isType = ownType(of: entity) != nil
         // Only a Python or script method's assignments declare members, so a Swift or Go method's body goes unread.
@@ -88,7 +88,7 @@ enum MemberDeclarations {
                       let type = MemberReceiverBindings.typeName(leaves(of: function).map(\.text))
                 else { return ReceiverTypeHint() }
                 if pythonFlow == nil {
-                    pythonFlow = MemberReceiverBindings.pythonFlow(of: entity, captured: pythonCaptured)
+                    pythonFlow = MemberReceiverBindings.pythonFlow(of: entity, captured: pythonCaptured.states)
                 }
                 return pythonFlow?.constructor(type, at: function.range.start.utf16Offset) ?? ReceiverTypeHint()
             }

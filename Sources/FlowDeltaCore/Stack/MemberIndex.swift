@@ -252,8 +252,8 @@ package struct MemberIndex: Sendable {
         "\"\(module)\""
     }
 
-    func pythonCapturedNames(of entity: SourceEntity, side: Side) -> Set<String> {
-        reader(forPath: entity.path, side: side)?.pythonCapturedNames(of: entity) ?? []
+    func pythonCapturedBindings(of entity: SourceEntity, side: Side) -> PythonCapturedBindings {
+        reader(forPath: entity.path, side: side)?.pythonCapturedBindings(of: entity) ?? PythonCapturedBindings()
     }
 
     func propertyTables(for scope: MemberScope) -> MemberDeclarationTables {
@@ -577,7 +577,7 @@ package struct MemberIndex: Sendable {
                 in: entity,
                 language: language,
                 entities: entities,
-                pythonCaptured: pythonCaptures?.names(for: entity) ?? []
+                pythonCaptured: pythonCaptures?.bindings(for: entity) ?? PythonCapturedBindings()
             )
             Self.recordMembers(members, of: entity, scope: scope, typeNames: typeNames, into: &declared)
         }

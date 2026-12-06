@@ -43,8 +43,10 @@ struct PythonReceiverFlow {
     private var journal: [(name: String, previous: State?)] = []
     private var journalScopes: [Range<Int>] = []
     private var classPath: [String] = []
+    /// The write sites of each enclosing function body being visited, innermost last.
+    private var enclosingWrites: [[String: [Int]]] = []
 
-    init(entity: SourceEntity, annotations: [(String, ReceiverTypeHint)], captured: Set<String> = []) {
+    init(entity: SourceEntity, annotations: [(String, ReceiverTypeHint)], captured: Bindings = [:]) {
         let body = entity.body
         let scope = body.range.utf16Range
         let region = Region(scope: scope, through: scope.upperBound)
@@ -54,8 +56,8 @@ struct PythonReceiverFlow {
         }
         if MemberDeclarations.isCallable(entity.kind) {
             let names = Self.lexicalNames(in: body)
-            for name in captured.subtracting(names.globals) {
-                state[name] = .unknown
+            for (name, value) in captured where !names.globals.contains(name) {
+                state[name] = value
             }
             for name in names.locals {
                 state[name] = .unbound
@@ -65,8 +67,12 @@ struct PythonReceiverFlow {
             }
         }
         let typed = Dictionary(annotations, uniquingKeysWith: { _, last in last })
-        for name in Set(entity.parameterNames ?? []).union(typed.keys) {
+        let parameters = Set(entity.parameterNames ?? []).union(typed.keys)
+        for name in parameters {
             state[name] = typed[name].map(State.type) ?? .variable
+        }
+        if MemberDeclarations.isCallable(entity.kind) {
+            enclosingWrites = [Self.writeSites(in: body, parameters: parameters)]
         }
         record(state, from: scope.lowerBound, in: region)
         visit(body, in: region, state: &state)
@@ -116,7 +122,7 @@ struct PythonReceiverFlow {
         return ReceiverTypeHint(pythonImport: imported)
     }
 
-    private func binding(_ name: String, at offset: Int) -> MemberReceiverBindings.Binding? {
+    func binding(_ name: String, at offset: Int) -> MemberReceiverBindings.Binding? {
         MemberReceiverBindings.lexicalBinding(in: bindings[name] ?? [], at: offset)
     }
 
@@ -423,24 +429,34 @@ struct PythonReceiverFlow {
             let names = Self.lexicalNames(in: body)
             var values = Dictionary(uniqueKeysWithValues: names.locals.map { ($0, State.unbound) })
             if classPath.isEmpty {
+                // A closure reads a captured name when it runs, so only a name bound once, before the closure, keeps
+                // its outer binding; the closure's bindings hide every other one.
+                let start = node.range.start.utf16Offset
                 for name in state.keys where values[name] == nil && !names.globals.contains(name) {
+                    if let sites = enclosingWrites.last, Self.isStable(sites[name], before: start) {
+                        continue
+                    }
                     values[name] = .unknown
                 }
             }
             for name in names.nonlocals {
                 values[name] = state[name] ?? .unknown
             }
+            var parameterNames: Set<String> = []
             let parameters = definition.firstChild(fieldName: "parameters")?.children.filter(\.isNamed) ?? []
             for parameter in parameters {
                 let target = parameter.firstChild(fieldName: "name")
                     ?? parameter.children.first(where: { $0.kind == "identifier" }) ?? parameter
                 for name in Self.pattern(target) {
+                    parameterNames.insert(name)
                     values[name] = parameter.firstChild(fieldName: "type").map { .type(Self.annotationHint($0)) }
                         ?? (binding(name, at: scope.lowerBound) == nil ? .variable : .unknown)
                 }
             }
             record(values, from: scope.lowerBound, in: nested)
+            enclosingWrites.append(Self.writeSites(in: body, parameters: parameterNames))
             visit(body, in: nested, state: &values)
+            enclosingWrites.removeLast()
         }
         if let name = definition.firstChild(fieldName: "name")?.text {
             let value = definition.kind == "class_definition" && !classPath.isEmpty
@@ -519,44 +535,6 @@ extension PythonReceiverFlow {
     }
 
     typealias Bindings = [String: State]
-
-    static func lexicalNames(in body: SyntaxNode)
-        -> (locals: Set<String>, nonlocals: Set<String>, globals: Set<String>, writes: Set<String>)
-    {
-        var writes: Set<String> = []
-        var globals: Set<String> = []
-        var nonlocals: Set<String> = []
-        var pending = [body]
-        while let node = pending.popLast() {
-            let definition = PythonEvaluatedExpressions.declaration(in: node)
-            switch definition.kind {
-            case "function_definition", "lambda", "class_definition":
-                if let name = definition.firstChild(fieldName: "name") {
-                    writes.insert(name.text)
-                }
-                pending.append(contentsOf: PythonEvaluatedExpressions.beforeBody(of: node))
-                if let base = definition.firstChild(fieldName: "superclasses") {
-                    pending.append(base)
-                }
-            case "global_statement":
-                globals.formUnion(node.children.filter { $0.kind == "identifier" }.map(\.text))
-            case "nonlocal_statement":
-                nonlocals.formUnion(node.children.filter { $0.kind == "identifier" }.map(\.text))
-            case "import_statement", "import_from_statement":
-                writes.formUnion(imports(in: definition).keys)
-            case "except_clause", "except_group_clause":
-                writes.formUnion(exceptionAliases(in: node))
-                pending.append(contentsOf: node.children.filter(\.isNamed))
-            case "case_clause":
-                writes.formUnion(node.children.filter { $0.kind == "case_pattern" }.flatMap(matchCaptures))
-                pending.append(contentsOf: definition.children.filter(\.isNamed))
-            default:
-                writes.formUnion(targets(of: definition))
-                pending.append(contentsOf: definition.children.filter(\.isNamed))
-            }
-        }
-        return (writes.subtracting(globals).subtracting(nonlocals), nonlocals, globals, writes)
-    }
 
     static func matchCaptures(_ node: SyntaxNode) -> [String] {
         switch node.kind {

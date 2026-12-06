@@ -61,14 +61,14 @@ package struct MemberReceiverBindings: Sendable {
         entities: [SourceEntity] = [],
         scriptFileNames: Set<String> = [],
         simpleScriptConstructors: [String: Int] = [:],
-        pythonCaptured: Set<String> = []
+        pythonCaptured: PythonCapturedBindings = PythonCapturedBindings()
     ) {
         let body = entity.body
         let start = body.range.start.utf16Offset
         let end = body.range.end.utf16Offset
         var result: [String: [Binding]] = [:]
         if language == .python {
-            byName = Self.pythonFlow(of: entity, captured: pythonCaptured).bindings
+            byName = Self.pythonFlow(of: entity, captured: pythonCaptured.states).bindings
             return
         }
         if MemberFamily(language) == .script {
@@ -103,7 +103,7 @@ package struct MemberReceiverBindings: Sendable {
         byName = result
     }
 
-    static func pythonFlow(of entity: SourceEntity, captured: Set<String>) -> PythonReceiverFlow {
+    static func pythonFlow(of entity: SourceEntity, captured: PythonReceiverFlow.Bindings) -> PythonReceiverFlow {
         PythonReceiverFlow(
             entity: entity,
             annotations: parameters(of: entity, language: .python),
