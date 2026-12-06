@@ -7,13 +7,15 @@ import IndexStoreDB
 /// - A symbol defined inside an internal node is that node, found by `.index`. A definition lies inside a
 ///   node when its file is the node's and its line and column fall in the node's range. Implicit definitions, such
 ///   as a struct's synthesized `init()`, which the index places at the type's name, locate nothing. Definitions in
-///   the analyzed source files are read up front; any other symbol's definitions are looked up when it is first met.
+///   the analyzed source files are read up front; any other symbol's definitions are looked up when it is first met,
+///   after `corroborateDefinitions(of:)` has let every called symbol's definitions vouch for their files.
 ///   For nested ranges the innermost declaration must agree with the symbol. Missing or ambiguous coordinates within
 ///   the analyzed source leave the existing edges in place.
 /// - Otherwise the only internal node with the symbol's full name, or failing that its simple name, is found by
 ///   `.name`. Names match only internal nodes that no definition in the source files located, since a located node
 ///   is already known by its own symbol. A reader outside test paths never matches a node in a test path
-///   (`SourcePathRole`), judged by repository-relative paths; a reader in a test path matches any node.
+///   (`SourcePathRole`); a reader in a test path matches any node. Both are judged by their paths below the
+///   repository, a mapping or a graph root, or by their own path when none of those holds it.
 /// - Any other symbol is an external node, found by `.index`: an existing one with the same full name, or a new one
 ///   for its USR.
 struct IndexStoreSymbolResolver {
@@ -61,6 +63,7 @@ struct IndexStoreSymbolResolver {
     private var usrsWithoutNode: Set<String> = []
     private var usrsWithUnmatchedDefinition: Set<String> = []
     private var usrsWithUncertainDefinition: Set<String> = []
+    private var definitionsByUSR: [String: [SymbolOccurrence]] = [:]
     private var sourceCoordinates: [String: [IndexedLine]?] = [:]
 
     /// A resolver for `graph`'s nodes, which locates the symbols of `sourceDefinitions`, the definition and
@@ -97,8 +100,8 @@ struct IndexStoreSymbolResolver {
         unlocatedBySimpleName = Dictionary(grouping: unlocated) { Self.simpleName($0.name) }
     }
 
-    /// The node of `symbol` as read from `readerPath`, a repository-relative path whose test role decides which nodes
-    /// its name can match. A reader whose path is unknown counts as production code.
+    /// The node of `symbol` as read from `readerPath`, whose test role decides which nodes its name can match: a path
+    /// as `path(of:)` or `relativePath(ofIndexed:)` gives it. A reader whose path is unknown counts as production code.
     mutating func match(_ symbol: Symbol, readerPath: String?) -> Match? {
         if let id = located(symbol.usr) {
             return Match(id: id, resolution: .index)
@@ -125,8 +128,32 @@ struct IndexStoreSymbolResolver {
         return rolePath(path)
     }
 
-    private mutating func rolePath(_ path: String) -> String? {
-        path.hasPrefix("/") ? relativePath(ofIndexed: path) : path
+    /// The path whose test role a graph path has: a relative one as is, and an absolute one below its checkout,
+    /// mapping or graph root, or as is when none of those holds it, since nothing then tells which of its directories
+    /// lie above the repository.
+    private mutating func rolePath(_ path: String) -> String {
+        path.hasPrefix("/") ? relativePath(ofIndexed: path) ?? path : path
+    }
+
+    /// Lets the definitions of these symbols vouch for the graph paths of files outside the analyzed ones before any
+    /// symbol is matched, so that no match depends on the order in which calls are met.
+    mutating func corroborateDefinitions(of usrs: some Sequence<String>) {
+        guard !standaloneRoots.isEmpty else { return }
+        for usr in Set(usrs) where nodeOfUSR[usr] == nil {
+            for occurrence in definitionOccurrences(usr) where !occurrence.roles.contains(.implicit) {
+                corroborateStandaloneDefinition(occurrence)
+            }
+        }
+    }
+
+    /// A symbol's definition and declaration occurrences, looked up once.
+    private mutating func definitionOccurrences(_ usr: String) -> [SymbolOccurrence] {
+        if let cached = definitionsByUSR[usr] {
+            return cached
+        }
+        let found = definitions(usr)
+        definitionsByUSR[usr] = found
+        return found
     }
 
     /// The indexed file's relative graph path, then its path below its local checkout, an explicit source mapping,
@@ -206,7 +233,7 @@ struct IndexStoreSymbolResolver {
             return id
         }
         guard !usrsWithoutNode.contains(usr) else { return nil }
-        for occurrence in definitions(usr) where !occurrence.roles.contains(.implicit) {
+        for occurrence in definitionOccurrences(usr) where !occurrence.roles.contains(.implicit) {
             switch node(for: occurrence) {
             case let .node(id):
                 nodeOfUSR[usr] = id
@@ -222,15 +249,16 @@ struct IndexStoreSymbolResolver {
         return nil
     }
 
-    /// The only candidate the reader can see, or nil when it sees none or several.
+    /// The only candidate the reader can see, or nil when it sees none or several. A candidate's test role is judged
+    /// as the reader's is.
     private mutating func only(
         _ candidates: [CallGraphNode]?, readerIsTest: Bool, needsUnlocatedNode: Bool
     ) -> StableID? {
         var match: StableID?
         for candidate in candidates ?? [] {
             guard !needsUnlocatedNode || candidate.path == nil || candidate.range == nil else { continue }
-            if !readerIsTest, let path = candidate.path {
-                guard let relative = rolePath(path), !SourcePathRole.isTest(relative) else { continue }
+            if !readerIsTest, let path = candidate.path, SourcePathRole.isTest(rolePath(path)) {
+                continue
             }
             guard match == nil else { return nil }
             match = candidate.id
