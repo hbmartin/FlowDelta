@@ -66,7 +66,7 @@ final class MemberReferenceIndexTests: XCTestCase {
         let sendReads = try XCTUnwrap(index.reads(of: send, side: .target))
         XCTAssertEqual(
             receivers(of: "open", in: send, reads: sendReads),
-            [.type("Client"), .variable("client"), .type("Client")]
+            [.scriptType("Client", isStatic: false), .variable("client"), .scriptType("Client", isStatic: false)]
         )
         XCTAssertEqual(receivers(of: "log", in: send, reads: sendReads), [.opaque])
 
@@ -131,7 +131,7 @@ final class MemberReferenceIndexTests: XCTestCase {
         }
 
         XCTAssertEqual(try receiver(before: "frame"), .variable("frame"))
-        XCTAssertEqual(try receiver(before: ")"), .type("Frame"))
+        XCTAssertEqual(try receiver(before: ")"), .scriptType("Frame", isStatic: false))
         XCTAssertEqual(try receiver(before: "]"), .opaque)
         XCTAssertEqual(reader.receiver(at: tokens.count, in: tokens, context: context), .opaque)
         XCTAssertEqual(reader.receiver(at: -1, in: tokens, context: context), .opaque)

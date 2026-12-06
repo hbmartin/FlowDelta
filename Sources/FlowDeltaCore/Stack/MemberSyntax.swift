@@ -105,7 +105,12 @@ enum MemberSyntax {
     }
 
     static func propertyType(
-        declaredBy node: SyntaxNode, language: SourceLanguage, infer: Bool, shadowingConstructors: Set<String>
+        declaredBy node: SyntaxNode,
+        language: SourceLanguage,
+        infer: Bool,
+        inType: Bool,
+        inStaticMethod: Bool,
+        constructor: ((SyntaxNode) -> ReceiverTypeHint)?
     ) -> MemberPropertyType? {
         guard propertyKinds.contains(node.kind) else { return nil }
         if language == .swift, node.children.filter({ $0.fieldName == "name" }).count != 1 {
@@ -113,16 +118,26 @@ enum MemberSyntax {
         }
         let annotation = node.firstChild(fieldName: "type") ?? node.children.first { $0.kind == "type_annotation" }
         let value = node.firstChild(fieldName: "value") ?? node.firstChild(fieldName: "right")
-        let isStatic = declaresTypeMembers(node, language: language)
-            || node.children.contains { $0.text == "static" && !$0.isNamed }
-        let name = if let annotation {
-            ReceiverTypeHint.read(MemberDeclarations.leaves(of: annotation).map(\.text), language: language).type
+        let isStatic = declaresTypeMembers(node, language: language) || isStaticField(node)
+            || language == .python && inType || inStaticMethod
+        let hint = if let annotation {
+            ReceiverTypeHint.read(MemberDeclarations.leaves(of: annotation).map(\.text), language: language)
         } else if let value, infer {
-            constructorType(of: value, language: language, shadowedBy: shadowingConstructors)
+            constructor?(value) ?? ReceiverTypeHint(type: constructorType(of: value, language: language))
         } else {
-            nil as String?
+            ReceiverTypeHint()
         }
-        return MemberPropertyType(name: name, isStatic: isStatic, isExplicit: annotation != nil)
+        return MemberPropertyType(
+            name: hint.type,
+            pythonImport: hint.pythonImport,
+            scriptClass: hint.scriptClass,
+            isStatic: isStatic,
+            isExplicit: annotation != nil
+        )
+    }
+
+    static func isStaticField(_ node: SyntaxNode) -> Bool {
+        node.children.contains { $0.kind == "static" && !$0.isNamed }
     }
 
     private static let propertyKinds: Set<String> = [
@@ -131,7 +146,7 @@ enum MemberSyntax {
     ]
 
     private static func constructorType(
-        of value: SyntaxNode, language: SourceLanguage, shadowedBy names: Set<String>
+        of value: SyntaxNode, language: SourceLanguage
     ) -> String? {
         let constructor: SyntaxNode? = switch (language, value.kind) {
         case (.go, "composite_literal"): value.firstChild(fieldName: "type")
@@ -141,13 +156,11 @@ enum MemberSyntax {
         case (.python, "call"): value.firstChild(fieldName: "function")
         default: nil
         }
-        guard let constructor, let root = MemberReceiverBindings.constructorRoot(constructor),
-              !names.contains(root.text),
-              let type = ReceiverTypeHint.read(
-                  MemberDeclarations.leaves(of: constructor).map(\.text),
-                  language: language
-              ).type,
-              type.split(separator: ".").last?.first?.isUppercase == true
+        guard let constructor, let type = ReceiverTypeHint.read(
+            MemberDeclarations.leaves(of: constructor).map(\.text),
+            language: language
+        ).type,
+            type.split(separator: ".").last?.first?.isUppercase == true
         else { return nil }
         return type
     }

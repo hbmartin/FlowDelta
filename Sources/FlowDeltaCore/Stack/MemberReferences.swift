@@ -136,29 +136,6 @@ package enum MemberReferences {
         var linked: [MemberDefinition] = []
         for receiver in use.receivers {
             switch receiver {
-            case let .scriptLocalClass(local, isStatic):
-                linked += available.filter { $0.scriptLocalClass == local && $0.isTypeLevel == isStatic }
-            case let .owner(path):
-                linked += candidates.filter { definition in
-                    definition.typePath == path
-                        && index.canSee(type: path, in: definition.path, from: use.scope)
-                }
-            case let .propertyType(declaration):
-                let owner = declaration.family == .go
-                    ? index.goMemberOwner(use.member, receiver: declaration.typePath, scope: declaration)
-                    : declaration.typePath
-                linked += candidates.filter {
-                    $0.typePath == owner && index.sameUnit(path: $0.path, as: declaration)
-                        && (declaration.family != .script || !$0.isTypeLevel)
-                }
-            case let .type(name):
-                guard let receiverType = index.resolve(type: name, in: use.scope) else { continue }
-                let type = use.family == .go
-                    ? index.goMemberOwner(use.member, receiver: receiverType, scope: use.scope) : receiverType
-                linked += candidates.filter { definition in
-                    definition.typePath == type
-                        && index.canSee(type: definition.typePath, in: definition.path, from: use.scope, named: name)
-                }
             case .implicit:
                 // An implicit member expression such as `.empty` names a case or a static member; a key path such as
                 // `\.depth` names an instance member.
@@ -173,10 +150,59 @@ package enum MemberReferences {
                     linked += sole(candidates, use: use, index: index)
                 }
             case let .variable(name):
-                linked += variableMatches(candidates, variable: name, use: use, index: index)
+                let instances = use.family == .script ? candidates
+                    .filter { $0.scriptAccessLevels.contains(false) } : candidates
+                linked += variableMatches(instances, variable: name, use: use, index: index)
+            default:
+                linked += typedMatches(receiver, in: use, candidates: candidates, available: available, index: index)
             }
         }
         return linked
+    }
+
+    private static func typedMatches(
+        _ receiver: MemberReceiver,
+        in use: MemberUse,
+        candidates: [MemberDefinition],
+        available: [MemberDefinition],
+        index: MemberIndex
+    ) -> [MemberDefinition] {
+        switch receiver {
+        case let .scriptLocalClass(local, isStatic):
+            return available.filter { $0.scriptLocalClass == local && $0.scriptAccessLevels.contains(isStatic) }
+        case let .owner(path):
+            return candidates.filter { definition in
+                definition.typePath == path
+                    && index.canSee(type: path, in: definition.path, from: use.scope)
+            }
+        case let .propertyType(declaration):
+            let owner = declaration.family == .go
+                ? index.goMemberOwner(use.member, receiver: declaration.typePath, scope: declaration)
+                : declaration.typePath
+            return candidates.filter {
+                $0.typePath == owner && index.sameUnit(path: $0.path, as: declaration)
+                    && (declaration.family != .script || $0.scriptAccessLevels.contains(false))
+            }
+        case let .pythonImportedType(imported):
+            guard let declaration = index.pythonImportedScope(imported, from: use.scope) else { return [] }
+            return candidates.filter { $0.typePath == declaration.typePath && $0.path == declaration.path }
+        case let .scriptType(name, isStatic):
+            guard let type = index.resolve(type: name, in: use.scope) else { return [] }
+            return candidates.filter {
+                $0.typePath == type && $0.scriptAccessLevels.contains(isStatic)
+                    && index.canSee(type: type, in: $0.path, from: use.scope, named: name)
+            }
+        case let .type(name):
+            guard let receiverType = index.resolve(type: name, in: use.scope) else { return [] }
+            let type = use.family == .go
+                ? index.goMemberOwner(use.member, receiver: receiverType, scope: use.scope) : receiverType
+            return candidates.filter { definition in
+                definition.typePath == type
+                    && index.canSee(type: definition.typePath, in: definition.path, from: use.scope, named: name)
+            }
+        default:
+            return []
+        }
     }
 
     /// The candidates whose type the variable is named after, when that name means their type where the reader is,

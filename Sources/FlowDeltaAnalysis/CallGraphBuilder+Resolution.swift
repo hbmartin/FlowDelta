@@ -122,7 +122,8 @@ struct CallResolver {
                 ? reads?.bindings ?? MemberReceiverBindings(
                     entity: entity,
                     language: language,
-                    typeNames: index.typeNames(on: side)
+                    typeNames: index.typeNames(on: side),
+                    goImports: index.imports(ofPath: entity.path, side: side)
                 )
                 : nil
         )
@@ -150,7 +151,7 @@ struct CallResolver {
             case .bare: resolveBare(site, for: caller)
             case let .member(offset, operand): resolveMember(site, at: offset, operand: operand, for: caller)
             case .implicitMember:
-                site.expectedType.flatMap { resolveType($0, site: site, for: caller, staticOnly: true) }
+                site.expectedType.flatMap { resolveType($0, site: site, for: caller, isStatic: true) }
             }
             return resolved.map { .node($0.node, $0.resolution) } ?? .external(site.name)
         }
@@ -240,7 +241,9 @@ struct CallResolver {
             case .wholeRequire:
                 facts.commonJSExport
             case .requireProperty, .destructuredRequire:
-                binding.name.flatMap { facts.commonJSProperties[$0] }
+                binding.name.flatMap { name in
+                    facts.hasCommonJSWrites ? facts.commonJSProperties[name] : facts.runtimeLocalExports[name]
+                }
             case .esModule:
                 binding.name.flatMap { facts.localExports[$0] ?? ($0 == "default" ? nil : $0) }
             case .typeOnly:
@@ -288,25 +291,32 @@ struct CallResolver {
             return resolveModule(operand, site: site, for: caller)
         }
         guard let receiver = caller.body.reads?.receiverAt[offset] else { return nil }
+        return resolveReceiver(
+            receiver, site: site, operand: operand, canResolveModule: !isComprehensionTarget, for: caller
+        )
+    }
+
+    private func resolveReceiver(
+        _ receiver: MemberReceiver, site: CallSite, operand: String?, canResolveModule: Bool, for caller: Caller
+    ) -> Resolved? {
         switch receiver {
         case let .owner(path):
             return resolveTypePath(path, written: nil, site: site, for: caller)
+        case let .pythonImportedType(imported):
+            guard let declaration = index.pythonImportedScope(imported, from: caller.scope) else { return nil }
+            return resolvePropertyType(declaration, site: site, for: caller)
         case let .propertyType(declaration):
-            let owner = declaration.family == .go
-                ? index.goMemberOwner(site.name, receiver: declaration.typePath, scope: declaration)
-                : declaration.typePath
-            let members = caller.candidates(named: site.name).filter {
-                $0.containerPath == owner && index.sameUnit(path: $0.path, as: declaration)
-                    && (declaration.family != .script || !$0.isStatic)
-            }
-            return pick(members, for: site, as: .receiver)
+            return resolvePropertyType(declaration, site: site, for: caller)
+        case let .scriptType(type, isStatic):
+            return resolveType(Self.typeName(type, operand: operand), site: site, for: caller, isStatic: isStatic)
         case let .scriptLocalClass(local, isStatic):
             let methods = caller.callables.scriptLocalMethods[local]?[site.name] ?? []
             return pick(methods.filter { $0.isStatic == isStatic }, for: site, as: .receiver)
         case let .type(type):
             return resolveType(Self.typeName(type, operand: operand), site: site, for: caller)
         case let .variable(variable):
-            if let operand, !isComprehensionTarget, !caller.binds(variable, at: site),
+            if let operand, canResolveModule, !caller.binds(variable, at: site),
+               caller.family != .python || caller.body.reads?.bindings.contains(variable, at: site.offset) != true,
                let imported = caller.imports(binding: operand, at: site),
                imported.aliases[operand] != nil
             {
@@ -316,10 +326,21 @@ struct CallResolver {
         case .weakLocal:
             return resolveGoMemberHint(site, for: caller)
         case .opaque:
-            return isComprehensionTarget ? nil : resolveModule(operand, site: site, for: caller)
+            return canResolveModule ? resolveModule(operand, site: site, for: caller) : nil
         case .implicit:
             return nil
         }
+    }
+
+    private func resolvePropertyType(_ declaration: MemberScope, site: CallSite, for caller: Caller) -> Resolved? {
+        let owner = declaration.family == .go
+            ? index.goMemberOwner(site.name, receiver: declaration.typePath, scope: declaration)
+            : declaration.typePath
+        let members = caller.candidates(named: site.name).filter {
+            $0.containerPath == owner && index.sameUnit(path: $0.path, as: declaration)
+                && (declaration.family != .script || !$0.isStatic)
+        }
+        return pick(members, for: site, as: .receiver)
     }
 
     /// A receiver type's name without generic arguments, or a Swift receiver's dotted type name that ends in it, such
@@ -332,21 +353,21 @@ struct CallResolver {
 
     /// The callable of the type that the name, as the caller writes it, means where the caller is.
     private func resolveType(
-        _ name: String, site: CallSite, for caller: Caller, staticOnly: Bool = false
+        _ name: String, site: CallSite, for caller: Caller, isStatic: Bool? = nil
     ) -> Resolved? {
         guard let path = index.resolve(type: name, in: caller.scope) else { return nil }
         if caller.family == .go {
             guard let owner = index.goMemberOwner(site.name, receiver: path, scope: caller.scope) else { return nil }
-            return resolveTypePath(owner, written: name, site: site, for: caller, staticOnly: staticOnly)
+            return resolveTypePath(owner, written: name, site: site, for: caller, isStatic: isStatic)
         }
-        return resolveTypePath(path, written: name, site: site, for: caller, staticOnly: staticOnly)
+        return resolveTypePath(path, written: name, site: site, for: caller, isStatic: isStatic)
     }
 
     private func resolveTypePath(
-        _ path: [String], written name: String?, site: CallSite, for caller: Caller, staticOnly: Bool = false
+        _ path: [String], written name: String?, site: CallSite, for caller: Caller, isStatic: Bool? = nil
     ) -> Resolved? {
         let members = caller.candidates(named: site.name).filter { callable in
-            callable.containerPath == path && (!staticOnly || callable.isStatic)
+            callable.containerPath == path && (isStatic == nil || isStatic == callable.isStatic)
                 && index.canSee(type: path, in: callable.path, from: caller.scope, named: name)
         }
         return pick(members, for: site, as: .receiver)
@@ -358,7 +379,7 @@ struct CallResolver {
         // A variable named after a type is that type, which may have no such callable.
         let type = variable.prefix(1).uppercased() + variable.dropFirst()
         if index.resolve(type: type, in: caller.scope) != nil {
-            return resolveType(type, site: site, for: caller)
+            return resolveType(type, site: site, for: caller, isStatic: caller.family == .script ? false : nil)
         }
         // A common name says nothing by itself, unless the call names the callable's every parameter by its label and
         // one of those labels tells what its argument is.
@@ -369,7 +390,8 @@ struct CallResolver {
         let declaring = index.typePaths(declaring: site.name, family: caller.family, includingTests: caller.isTest)
         guard declaring.count == 1, let only = declaring.first else { return nil }
         let members = caller.candidates(named: site.name).filter { callable in
-            callable.containerPath == only && index.canSee(type: only, in: callable.path, from: caller.scope)
+            callable.containerPath == only && (caller.family != .script || !callable.isStatic)
+                && index.canSee(type: only, in: callable.path, from: caller.scope)
         }
         // A method calling its own name through a variable calls another type's method.
         guard let resolved = pick(members, for: site, as: .name), resolved.node != caller.node,

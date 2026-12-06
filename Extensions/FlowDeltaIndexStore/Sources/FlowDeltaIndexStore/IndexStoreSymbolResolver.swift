@@ -48,6 +48,7 @@ struct IndexStoreSymbolResolver {
     private var externalByCanonicalName: [String: [CallGraphNode]]
     private var nodesInFile: [String: [CallGraphNode]] = [:]
     private var ambiguousFiles: Set<String> = []
+    private var uncertainFiles: Set<String> = []
     private var checkoutRootsByDirectory: [URL: URL?] = [:]
     // Only files supplied by the analyzer can establish a checkout or a root for a graph's relative paths.
     private var checkouts: Set<String> = []
@@ -239,7 +240,7 @@ struct IndexStoreSymbolResolver {
     private mutating func node(for occurrence: SymbolOccurrence) -> DefinitionMatch {
         let location = occurrence.location
         let candidates = nodes(inFile: location.path)
-        if ambiguousFiles.contains(location.path) {
+        if ambiguousFiles.contains(location.path) || uncertainFiles.contains(location.path) {
             return .uncertain
         }
         guard !candidates.isEmpty else { return .unmatched }
@@ -372,6 +373,9 @@ struct IndexStoreSymbolResolver {
         } else if let root = checkoutRoot(from: URL(fileURLWithPath: resolvedLocal).deletingLastPathComponent()),
                   !checkouts.contains(root.path), !analyzedFiles.contains(resolvedLocal)
         {
+            if !eligible.isEmpty {
+                uncertainFiles.insert(indexedPath)
+            }
             paths = []
         } else {
             let rooted = Set(roots.compactMap { Self.relative(resolvedLocal, below: [$0]) })
@@ -380,8 +384,11 @@ struct IndexStoreSymbolResolver {
         }
 
         guard paths.count == 1, let path = paths.first else {
-            if !suffixes.isEmpty {
+            if paths.count > 1 {
                 ambiguousFiles.insert(indexedPath)
+            } else if !eligible.isEmpty, !FileManager.default.isReadableFile(atPath: resolvedLocal) {
+                // The path could identify a graph node if the original source were still readable.
+                uncertainFiles.insert(indexedPath)
             }
             nodesInFile[indexedPath] = []
             return []

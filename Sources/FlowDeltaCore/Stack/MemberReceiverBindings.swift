@@ -4,6 +4,12 @@ package struct MemberReceiverBindings: Sendable {
         case annotated, known, variable, weak
     }
 
+    struct PythonImportBinding: Sendable {
+        let module: String
+        let member: String?
+        let prefix: [String]
+    }
+
     struct Binding: Sendable {
         let hint: ReceiverTypeHint
         let evidence: Evidence
@@ -12,12 +18,17 @@ package struct MemberReceiverBindings: Sendable {
         let scopeStart: Int?
         var scriptScope: Range<Int>?
         var scriptClassDeclaration: ScriptLocalClassID?
+        var scriptCallable: SyntaxNode?
+        var pythonImport: PythonImportBinding?
 
         var type: String? {
             hint.type
         }
 
-        func receiver(named name: String) -> MemberReceiver {
+        func receiver(named name: String, family: MemberFamily) -> MemberReceiver {
+            if let imported = hint.pythonImport {
+                return .pythonImportedType(imported)
+            }
             if let localClass = hint.scriptClass {
                 return .scriptLocalClass(localClass, isStatic: false)
             }
@@ -25,7 +36,7 @@ package struct MemberReceiverBindings: Sendable {
                 return .scriptLocalClass(localClass, isStatic: true)
             }
             if let type {
-                return .type(type)
+                return family == .script ? .scriptType(type, isStatic: false) : .type(type)
             }
             switch evidence {
             case .annotated, .known: return .opaque
@@ -37,22 +48,23 @@ package struct MemberReceiverBindings: Sendable {
 
     private let byName: [String: [Binding]]
 
-    package init(entity: SourceEntity, language: SourceLanguage, typeNames: MemberTypeNames) {
+    package init(
+        entity: SourceEntity, language: SourceLanguage, typeNames: MemberTypeNames, goImports: Set<String> = []
+    ) {
         let body = entity.body
         let start = body.range.start.utf16Offset
         let end = body.range.end.utf16Offset
         var result: [String: [Binding]] = [:]
-        let parameters: [(String, ReceiverTypeHint)] = if language == .go {
-            Self.goParameterBindings(of: entity)
-        } else {
-            Self.parameters(of: entity, language: language)
-        }
-        if MemberFamily(language) == .script {
-            var flow = ScriptReceiverFlow(entity: entity, language: language, annotations: parameters)
-            flow.collect(in: body)
-            byName = flow.bindings
+        if language == .python {
+            byName = Self.pythonFlow(of: entity).bindings
             return
         }
+        if MemberFamily(language) == .script {
+            byName = Self.scriptFlow(of: entity, language: language).bindings
+            return
+        }
+        let parameters = language == .go ? Self.goParameterBindings(of: entity)
+            : Self.parameters(of: entity, language: language)
         for (name, hint) in parameters {
             result[name, default: []].append(Binding(
                 hint: hint,
@@ -62,8 +74,26 @@ package struct MemberReceiverBindings: Sendable {
                 scopeStart: language == .go ? start : nil
             ))
         }
-        Self.collect(in: body, language: language, path: entity.path, typeNames: typeNames, bindings: &result)
+        Self.collect(
+            in: body,
+            language: language,
+            path: entity.path,
+            typeNames: typeNames,
+            goImports: goImports,
+            bindings: &result
+        )
         byName = result
+    }
+
+    static func pythonFlow(of entity: SourceEntity) -> PythonReceiverFlow {
+        PythonReceiverFlow(entity: entity, annotations: parameters(of: entity, language: .python))
+    }
+
+    static func scriptFlow(of entity: SourceEntity, language: SourceLanguage) -> ScriptReceiverFlow {
+        let annotations = parameters(of: entity, language: language)
+        var flow = ScriptReceiverFlow(entity: entity, language: language, annotations: annotations)
+        flow.collect(in: entity.body)
+        return flow
     }
 
     package func contains(_ name: String, at offset: Int) -> Bool {
@@ -73,7 +103,7 @@ package struct MemberReceiverBindings: Sendable {
     func binding(named name: String, at offset: Int) -> Binding? {
         guard let matches = byName[name] else { return nil }
         if matches.last?.scriptScope != nil {
-            return Self.scriptBinding(in: matches, at: offset)
+            return Self.lexicalBinding(in: matches, at: offset)
         }
         return matches.last { $0.from <= offset && offset < $0.through }
     }
@@ -83,6 +113,7 @@ package struct MemberReceiverBindings: Sendable {
         language: SourceLanguage,
         path: String,
         typeNames: MemberTypeNames,
+        goImports: Set<String>,
         bindings: inout [String: [Binding]]
     ) {
         let bodyScope = body.range.start.utf16Offset ..< body.range.end.utf16Offset
@@ -99,18 +130,16 @@ package struct MemberReceiverBindings: Sendable {
                 ? node.range.start.utf16Offset ..< node.range.end.utf16Offset : enclosingScope
             let start = node.range.end.utf16Offset
             let range = start ..< max(start, scope.upperBound)
-            if let (name, annotation) = localBinding(in: node, language: language) {
-                let hint = annotation.map { ReceiverTypeHint.read(
-                    MemberDeclarations.leaves(of: $0).map(\.text),
-                    language: language
-                ) }
-                let erased = language == .typescript && hint?.type == "any"
-                let shadows = bindings[name]?.contains { $0.from <= start && start < $0.through } == true
-                let value = node.firstChild(fieldName: "value") ?? node.firstChild(fieldName: "right")
+            if language == .swift, let name = swiftLocalName(in: node) {
+                let annotation = node.children.first { $0.kind == "type_annotation" }
+                let hint = annotation.map {
+                    ReceiverTypeHint.read(MemberDeclarations.leaves(of: $0).map(\.text), language: .swift)
+                } ?? ReceiverTypeHint()
+                let shadows = visibleBinding(name, at: node, in: bindings) != nil
                 addBinding(
                     name,
-                    hint: erased ? ReceiverTypeHint() : hint ?? inferredLiteral(value, language: language),
-                    evidence: annotation != nil && !erased ? .annotated : shadows ? .known : .variable,
+                    hint: hint,
+                    evidence: annotation != nil ? .annotated : shadows ? .known : .variable,
                     in: range,
                     into: &bindings
                 )
@@ -126,14 +155,13 @@ package struct MemberReceiverBindings: Sendable {
                     scopeStart: scope.lowerBound,
                     path: path,
                     typeNames: typeNames,
+                    imports: goImports,
                     into: &bindings
                 )
             case .swift:
                 collectSwift(node, through: enclosingScope.upperBound, into: &bindings)
-            case .typescript, .javascript:
+            case .typescript, .javascript, .python:
                 break
-            case .python:
-                collectPython(node, through: enclosingScope.upperBound, into: &bindings)
             }
             let alias = language == .go && node.kind == "type_switch_statement"
                 ? node.firstChild(fieldName: "alias") : nil
@@ -167,6 +195,8 @@ package struct MemberReceiverBindings: Sendable {
         scopeStart: Int? = nil,
         scriptScope: Range<Int>? = nil,
         scriptClassDeclaration: ScriptLocalClassID? = nil,
+        scriptCallable: SyntaxNode? = nil,
+        pythonImport: PythonImportBinding? = nil,
         into bindings: inout [String: [Binding]]
     ) {
         guard !range.isEmpty, name != "_", MemberReferences.isIdentifier(name) else { return }
@@ -177,7 +207,9 @@ package struct MemberReceiverBindings: Sendable {
             through: range.upperBound,
             scopeStart: scopeStart,
             scriptScope: scriptScope,
-            scriptClassDeclaration: scriptClassDeclaration
+            scriptClassDeclaration: scriptClassDeclaration,
+            scriptCallable: scriptCallable,
+            pythonImport: pythonImport
         ))
     }
 
@@ -198,6 +230,7 @@ package struct MemberReceiverBindings: Sendable {
         scopeStart: Int,
         path: String,
         typeNames: MemberTypeNames,
+        imports: Set<String>,
         into bindings: inout [String: [Binding]]
     ) {
         let names: [SyntaxNode]
@@ -217,6 +250,9 @@ package struct MemberReceiverBindings: Sendable {
         let explicit = declared
             .map { ReceiverTypeHint.read(MemberDeclarations.leaves(of: $0).map(\.text), language: .go) }
         let inferred = goBindingTypes(in: node, values: values, path: path, typeNames: typeNames, bindings: bindings)
+        let importedCalls = values.map { value in
+            Self.isGoImportedCall(value, imports: imports, bindings: bindings)
+        }
         for (index, name) in names.enumerated() where name.kind == "identifier" {
             // Go's short declaration reuses variables already declared in this block, including parameters
             // in the function body. Their types cannot change through assignment.
@@ -227,15 +263,37 @@ package struct MemberReceiverBindings: Sendable {
                 continue
             }
             let hint = explicit ?? (inferred.count == names.count ? inferred[index] : ReceiverTypeHint())
+            let imported = importedCalls.count == 1 ? importedCalls[0]
+                : importedCalls.indices.contains(index) && importedCalls[index]
             addBinding(
                 name.text,
                 hint: hint,
-                evidence: former == nil && declared == nil && hint.iteration == nil ? .weak : .known,
+                evidence: former == nil && declared == nil && hint.iteration == nil && !imported ? .weak : .known,
                 in: range,
                 scopeStart: scopeStart,
                 into: &bindings
             )
         }
+    }
+
+    /// An unknown result from another package supplies no same-package method hint.
+    private static func isGoImportedCall(
+        _ expression: SyntaxNode, imports: Set<String>, bindings: [String: [Binding]]
+    ) -> Bool {
+        var node = expression
+        while node.kind == "parenthesized_expression", let nested = node.children.first(where: \.isNamed) {
+            node = nested
+        }
+        guard node.kind == "call_expression", var function = node.firstChild(fieldName: "function") else {
+            return false
+        }
+        if function.kind == "index_expression", let operand = function.firstChild(fieldName: "operand") {
+            function = operand
+        }
+        guard function.kind == "selector_expression", let operand = function.firstChild(fieldName: "operand"),
+              operand.kind == "identifier", imports.contains(operand.text)
+        else { return false }
+        return visibleBinding(operand.text, at: operand, in: bindings) == nil
     }
 
     /// Enter each case after the initializer so the narrower guard alias takes precedence within the case.
@@ -420,6 +478,17 @@ package struct MemberReceiverBindings: Sendable {
         }
     }
 
+    private static let functions: Set<String> = [
+        "func_literal", "function_declaration", "function_definition", "lambda", "method_definition"
+    ]
+    private static let scopes: Set<String> = [
+        "block", "communication_case", "default_case", "expression_case", "expression_switch_statement",
+        "for_statement", "if_statement", "select_statement", "statement_block", "statements", "type_case",
+        "type_switch_statement", "while_statement"
+    ]
+}
+
+extension MemberReceiverBindings {
     /// Simple parameter annotations as present in the saved declaration header.
     private static func parameters(of entity: SourceEntity, language: SourceLanguage) -> [(String, ReceiverTypeHint)] {
         guard MemberDeclarations.isCallable(entity.kind), language != .go,
@@ -496,29 +565,9 @@ package struct MemberReceiverBindings: Sendable {
         return name.joined()
     }
 
-    private static func localBinding(in node: SyntaxNode, language: SourceLanguage) -> (String, SyntaxNode?)? {
-        let name: SyntaxNode?
-        let annotation: SyntaxNode?
-        switch language {
-        case .swift where node.kind == "property_declaration":
-            name = node.firstChild(fieldName: "name")?.firstDescendant(kind: "simple_identifier")
-            annotation = node.children.first { $0.kind == "type_annotation" }
-        case .python where node.kind == "assignment":
-            name = node.firstChild(fieldName: "left")
-            annotation = node.firstChild(fieldName: "type")
-        default:
-            return nil
-        }
-        guard let name, name.kind == "identifier" || name.kind == "simple_identifier" else { return nil }
-        return (MemberReferences.identifier(name.text), annotation)
+    private static func swiftLocalName(in node: SyntaxNode) -> String? {
+        guard node.kind == "property_declaration" else { return nil }
+        let name = node.firstChild(fieldName: "name")?.firstDescendant(kind: "simple_identifier")
+        return name.map { MemberReferences.identifier($0.text) }
     }
-
-    private static let functions: Set<String> = [
-        "func_literal", "function_declaration", "function_definition", "lambda", "method_definition"
-    ]
-    private static let scopes: Set<String> = [
-        "block", "communication_case", "default_case", "expression_case", "expression_switch_statement",
-        "for_statement", "if_statement", "select_statement", "statement_block", "statements", "type_case",
-        "type_switch_statement", "while_statement"
-    ]
 }

@@ -51,23 +51,25 @@ public struct IndexStoreConfiguration: Equatable, Sendable {
               !databasePath.isEmpty,
               !libraryPath.isEmpty
         else { return nil }
-        let keys = [Self.indexedSourceRootEnvironmentKey, Self.localSourceRootEnvironmentKey]
+        let indexed = environment[Self.indexedSourceRootEnvironmentKey]
+        let local = environment[Self.localSourceRootEnvironmentKey]
         var mapping: IndexStoreSourcePathMapping?
-        if keys.contains(where: { environment[$0] != nil }) {
-            let invalid = keys.filter { key in
-                guard let value = environment[key] else { return true }
-                return !value.hasPrefix("/") || value.contains("\0")
+        if indexed != nil || local != nil {
+            guard let indexed, let local else {
+                let missing = indexed == nil ? Self.indexedSourceRootEnvironmentKey : Self.localSourceRootEnvironmentKey
+                Self.logger.warning("IndexStore source mapping also requires \(missing, privacy: .public) to be set")
+                return nil
             }
+            let invalid = [(Self.indexedSourceRootEnvironmentKey, indexed), (Self.localSourceRootEnvironmentKey, local)]
+                .filter { !$0.1.hasPrefix("/") || $0.1.contains("\0") }
+                .map(\.0)
             guard invalid.isEmpty else {
                 let variables = invalid.joined(separator: ", ")
                 Self.logger
                     .warning("IndexStore source mapping requires absolute paths for \(variables, privacy: .public)")
                 return nil
             }
-            mapping = IndexStoreSourcePathMapping(
-                indexedRoot: environment[Self.indexedSourceRootEnvironmentKey] ?? "",
-                localRoot: environment[Self.localSourceRootEnvironmentKey] ?? ""
-            )
+            mapping = IndexStoreSourcePathMapping(indexedRoot: indexed, localRoot: local)
         }
         self.init(
             storePath: storePath, databasePath: databasePath, libraryPath: libraryPath, sourcePathMapping: mapping
