@@ -59,11 +59,33 @@ extension MemberIndex {
     }
 
     package func pythonImportedScope(_ imported: PythonReceiverImport, from scope: MemberScope) -> MemberScope? {
-        let definitions = propertyTables(for: scope).definitionScopes[.python]?[imported.typePath] ?? []
-        let matching = definitions.filter {
+        let tables = propertyTables(for: scope)
+        let definitions = tables.definitionScopes[.python]?[imported.typePath] ?? []
+        let classes = definitions.filter {
             MemberImports.module(imported.module, importedBy: scope.path, is: $0.path, family: .python)
         }
-        return matching.count == 1 ? matching.first : nil
+        let factories = pythonFactories(namedBy: imported, from: scope)
+        if classes.count == 1, factories.isEmpty {
+            return classes.first
+        }
+        guard classes.isEmpty, factories.count == 1, let factory = factories.first, let name = factory.result,
+              let result = resolve(type: name, in: factory.scope)
+        else { return nil }
+        let visible = (tables.definitionScopes[.python]?[result] ?? []).filter {
+            canSee(type: result, in: $0.path, from: factory.scope, named: name)
+        }
+        let local = visible.filter { $0.path == factory.scope.path }
+        return local.count == 1 ? local.first : visible.count == 1 ? visible.first : nil
+    }
+
+    private func pythonFactories(namedBy imported: PythonReceiverImport, from scope: MemberScope)
+        -> [MemberTypeNames.PythonCallable]
+    {
+        guard imported.typePath.count == 1, let symbol = imported.typePath.first else { return [] }
+        return (typeNames(on: scope.side).pythonCallables[symbol] ?? []).filter {
+            (scope.isTest || !$0.scope.isTest)
+                && MemberImports.module(imported.module, importedBy: scope.path, is: $0.scope.path, family: .python)
+        }
     }
 
     enum ReceiverIdentity: Hashable {
