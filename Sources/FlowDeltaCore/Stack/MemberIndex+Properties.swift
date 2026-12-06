@@ -6,37 +6,64 @@ extension MemberIndex {
         let written: String?
         let exact: MemberScope?
         switch owner {
-        case let .type(name):
+        case let .type(name), let .scriptType(name, _):
             guard let path = resolve(type: name, in: scope) else { return nil }
             (root, written, exact) = (path, name, nil)
         case let .owner(path):
             (root, written, exact) = (path, nil, nil)
         case let .propertyType(declaration):
             (root, written, exact) = (declaration.typePath, nil, declaration)
+        case let .pythonImportedType(imported):
+            guard let declaration = pythonImportedScope(imported, from: scope) else { return nil }
+            (root, written, exact) = (declaration.typePath, nil, declaration)
         default:
             return nil
         }
         let path = scope.family == .go ? goMemberOwner(member, receiver: root, scope: exact ?? scope) ?? root : root
         let tables = propertyTables(for: scope)
-        let visible = tables.properties[scope.family]?[path]?[member, default: []].filter { property in
+        var visible = tables.properties[scope.family]?[path]?[member, default: []].filter { property in
             guard property.type.isStatic == isStatic || scope.family == .python && !isStatic else { return false }
             if let exact {
                 return sameUnit(path: property.scope.path, as: exact)
             }
             return canSee(type: path, in: property.scope.path, from: scope, named: written)
         } ?? []
+        // An instance attribute takes precedence over a Python class attribute with the same name.
+        if scope.family == .python, !isStatic, visible.contains(where: { !$0.type.isStatic }) {
+            visible.removeAll { $0.type.isStatic }
+        }
         let stated = visible.filter(\.type.isExplicit)
         let candidates = stated.isEmpty ? visible : stated
-        let types = candidates.compactMap { property -> MemberScope? in
-            guard let name = property.type.name, let type = resolve(type: name, in: property.scope) else { return nil }
-            let definitions = tables.definitionScopes[scope.family]?[type] ?? []
-            let matches = definitions.filter { canSee(type: type, in: $0.path, from: property.scope, named: name) }
-            return matches.count == 1 ? matches.first : nil
-        }
+        let types = candidates.compactMap { propertyValueReceiver(for: $0, tables: tables) }
         guard let first = types.first, types.count == candidates.count,
-              types.allSatisfy({ $0.typePath == first.typePath && sameUnit(path: $0.path, as: first) })
+              types.allSatisfy({ identityAcrossRevisions(of: $0, side: scope.side)
+                      == identityAcrossRevisions(of: first, side: scope.side) })
         else { return nil }
-        return .propertyType(first)
+        return first
+    }
+
+    private func propertyValueReceiver(
+        for property: LocatedProperty,
+        tables: MemberDeclarationTables
+    ) -> MemberReceiver? {
+        if let imported = property.type.pythonImport {
+            return pythonImportedScope(imported, from: property.scope).map(MemberReceiver.propertyType)
+        }
+        if let local = property.type.scriptClass {
+            return .scriptLocalClass(local, isStatic: false)
+        }
+        guard let name = property.type.name, let type = resolve(type: name, in: property.scope) else { return nil }
+        let definitions = tables.definitionScopes[property.scope.family]?[type] ?? []
+        let matches = definitions.filter { canSee(type: type, in: $0.path, from: property.scope, named: name) }
+        return matches.count == 1 ? matches.first.map(MemberReceiver.propertyType) : nil
+    }
+
+    package func pythonImportedScope(_ imported: PythonReceiverImport, from scope: MemberScope) -> MemberScope? {
+        let definitions = propertyTables(for: scope).definitionScopes[.python]?[imported.typePath] ?? []
+        let matching = definitions.filter {
+            MemberImports.module(imported.module, importedBy: scope.path, is: $0.path, family: .python)
+        }
+        return matching.count == 1 ? matching.first : nil
     }
 
     enum ReceiverIdentity: Hashable {

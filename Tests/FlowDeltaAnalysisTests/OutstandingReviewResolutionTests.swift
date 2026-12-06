@@ -129,14 +129,15 @@ final class OutstandingReviewResolutionTests: XCTestCase {
         XCTAssertEqual(references.map(\.definer), [launch])
     }
 
-    func testUnknownGoReceiverHintsDoNotReuseAnOuterBinding() throws {
+    func testImportedGoFactoryResultsDoNotUseSamePackageMethodHints() throws {
         let report = try analyzeMembers([("run.go", .go, "", """
         package app
         import "example.com/factory"
         type Parcel struct{}
         func (Parcel) Deliver() {}
         func Fresh() {
-            p := factory.New()
+            p, err := factory.New()
+            if err != nil { return }
             p.Deliver()
         }
         func Shadows(p Parcel) {
@@ -147,8 +148,20 @@ final class OutstandingReviewResolutionTests: XCTestCase {
         }
         """)])
         XCTAssertEqual(callEdges(in: report, from: ["Fresh", "Shadows"]).filter { $0.contains("Deliver") }, [
-            "Fresh -> Parcel.Deliver name added", "Shadows -> ?Deliver - added"
+            "Fresh -> ?Deliver - added", "Shadows -> ?Deliver - added"
         ])
+    }
+
+    func testGoUppercasePackageVariableIsAValueReceiver() throws {
+        let report = try analyzeMembers([("run.go", .go, "", """
+        package app
+        type Store struct{}
+        func (Store) Save() {}
+        type Owner struct{ Store Store }
+        var Active = Owner{}
+        func Run() { Active.Store.Save() }
+        """)])
+        XCTAssertTrue(callEdges(in: report, from: ["Run"]).contains("Run -> Store.Save receiver added"))
     }
 
     func testChainedReceiverTypesComeFromPropertiesAcrossFiles() throws {

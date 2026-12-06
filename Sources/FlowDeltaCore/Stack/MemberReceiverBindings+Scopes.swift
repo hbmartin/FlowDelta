@@ -23,13 +23,6 @@ extension MemberReceiverBindings {
         return ReceiverTypeHint()
     }
 
-    private static func elementType(
-        of node: SyntaxNode, language: SourceLanguage, bindings: [String: [Binding]]
-    ) -> String? {
-        let hint = visibleBinding(node.text, at: node, in: bindings)?.hint ?? inferredLiteral(node, language: language)
-        return hint.iteration?.first.flatMap(\.self)
-    }
-
     static func collectSwift(
         _ node: SyntaxNode, through end: Int, into bindings: inout [String: [Binding]]
     ) {
@@ -89,71 +82,5 @@ extension MemberReceiverBindings {
                 }
             }
         }
-    }
-
-    static func collectPython(
-        _ node: SyntaxNode, through end: Int, into bindings: inout [String: [Binding]]
-    ) {
-        if node.kind == "for_statement", let left = node.firstChild(fieldName: "left"),
-           let right = node.firstChild(fieldName: "right"), let body = node.firstChild(fieldName: "body")
-        {
-            let type = left.kind == "identifier" ? elementType(of: right, language: .python, bindings: bindings) : nil
-            for name in pythonTargets(left) {
-                let former = visibleBinding(name, at: right, in: bindings)
-                bindLoopTarget(
-                    name,
-                    type: type,
-                    former: former,
-                    body: body.range.utf16Range,
-                    through: end,
-                    into: &bindings
-                )
-            }
-        }
-        if ["list_comprehension", "dictionary_comprehension", "set_comprehension", "generator_expression"]
-            .contains(node.kind), let body = node.firstChild(fieldName: "body")
-        {
-            for clause in node.children where clause.kind == "for_in_clause" {
-                guard let left = clause.firstChild(fieldName: "left"), let right = clause.firstChild(fieldName: "right")
-                else { continue }
-                let type = left
-                    .kind == "identifier" ? elementType(of: right, language: .python, bindings: bindings) : nil
-                for name in pythonTargets(left) {
-                    bind(name, type: type, in: body.range.utf16Range, into: &bindings)
-                    bind(
-                        name,
-                        type: type,
-                        in: right.range.end.utf16Offset ..< node.range.end.utf16Offset,
-                        into: &bindings
-                    )
-                }
-            }
-        }
-    }
-
-    private static func bindLoopTarget(
-        _ name: String,
-        type: String?,
-        former: Binding?,
-        body: Range<Int>,
-        through end: Int,
-        into bindings: inout [String: [Binding]]
-    ) {
-        bind(name, type: type, in: body, into: &bindings)
-        bind(
-            name,
-            type: former?.type == type ? type : nil,
-            in: body.upperBound ..< max(body.upperBound, end),
-            into: &bindings
-        )
-    }
-
-    private static func pythonTargets(_ node: SyntaxNode) -> [String] {
-        if node.kind == "identifier" {
-            return [node.text]
-        }
-        guard ["pattern_list", "tuple_pattern", "list_pattern", "list_splat_pattern"].contains(node.kind)
-        else { return [] }
-        return node.children.filter(\.isNamed).flatMap(pythonTargets)
     }
 }

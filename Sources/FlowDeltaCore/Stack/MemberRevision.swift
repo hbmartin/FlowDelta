@@ -27,6 +27,8 @@ package enum MemberReceiver: Hashable, Sendable {
     case owner([String])
     /// A field's value type, including the declaration's unit even when the caller cannot name that type directly.
     case propertyType(MemberScope)
+    case pythonImportedType(PythonReceiverImport)
+    case scriptType(String, isStatic: Bool)
     case scriptLocalClass(ScriptLocalClassID, isStatic: Bool)
     /// A variable, which names no type unless it is a type's name with a lowercase first letter.
     case variable(String)
@@ -188,8 +190,10 @@ struct MemberDefinition {
     /// Whether the member is the method entity itself, rather than a declaration in a type's or method's body.
     let isMethod: Bool
     /// A Swift enum case or type property can be named by an implicit member expression such as `.empty`.
-    /// A static script method can be named through its class.
+    /// A static script method can also be named through its class.
     let isTypeLevel: Bool
+    /// A script class may declare an instance and a static field with the same name.
+    let scriptAccessLevels: Set<Bool>
     let change: Change
     /// Whether both the base and the target declare the definer.
     let isModified: Bool
@@ -296,17 +300,26 @@ struct MemberRevision {
                   let container = MemberDeclarations.container(of: entity)
             else { return nil }
             let declaration = kind == .removed ? before[name] : after[name]
+            let isMethod = methods.contains(name)
+            let family = MemberFamily(language)
+            let accessLevels: Set<Bool> = if family != .script {
+                []
+            } else if isMethod {
+                [MemberDeclarations.isStatic(entity)]
+            } else {
+                Set(declaration?.receiverTypes.map(\.isStatic) ?? [false])
+            }
             return MemberDefinition(
                 entity: id,
                 member: name,
                 container: container,
                 typePath: MemberIndex.typePath(of: entity),
                 path: entity.path,
-                family: MemberFamily(language),
+                family: family,
                 scriptLocalClass: index.scriptLocalClass(of: entity, side: kind == .removed ? .base : .target),
-                isMethod: methods.contains(name),
-                isTypeLevel: declaration?.isTypeLevel ?? (methods.contains(name)
-                    && MemberFamily(language) == .script && MemberDeclarations.isStatic(entity)),
+                isMethod: isMethod,
+                isTypeLevel: declaration?.isTypeLevel == true || isMethod && accessLevels.contains(true),
+                scriptAccessLevels: accessLevels,
                 change: kind,
                 isModified: change.old != nil && change.new != nil,
                 isTest: SourcePathRole.isTest(entity.path)

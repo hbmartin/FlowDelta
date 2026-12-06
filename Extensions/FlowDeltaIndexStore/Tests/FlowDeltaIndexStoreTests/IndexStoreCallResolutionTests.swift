@@ -368,7 +368,15 @@ final class IndexStoreCallResolutionTests: XCTestCase {
                 libraryPath: fixture.configuration.libraryPath,
                 sourcePathMapping: mapping
             ))
-            XCTAssertEqual(try enricher.enrich(fallback, sourceFiles: sources), fallback, label)
+            let outside = try enricher.enrich(fallback, sourceFiles: sources)
+            let external = try XCTUnwrap(outside.nodes.first { $0.external && $0.name == "helper()" }, label)
+            let externalCall = CallGraphEdge(
+                caller: caller.id,
+                callee: external.id,
+                state: .retained,
+                resolution: .index
+            )
+            XCTAssertEqual(outside.edges, [externalCall], label)
             let exact = CallGraph(nodes: [caller, nested], edges: [])
             XCTAssertEqual(try enricher.enrich(exact, sourceFiles: sources).edges, [expected], label)
         }

@@ -26,6 +26,8 @@ package struct ScriptModuleFacts: Sendable {
     var explicitLocalExportNames: Set<String> = []
     var reexports: [MemberModuleImport] = []
     package var localExports: [String: String] = [:]
+    package var runtimeLocalExports: [String: String] = [:]
+    package var hasCommonJSWrites = false
     package var commonJSExport: String?
     package var commonJSProperties: [String: String] = [:]
     var globalRanges: [Range<Int>] = []
@@ -105,12 +107,16 @@ package extension MemberImports {
         language: SourceLanguage,
         path: String
     ) -> ScriptModuleFacts? {
-        let declaration = [".d.ts", ".d.cts", ".d.mts"].contains(where: path.lowercased().hasSuffix)
+        let declaration = isScriptDeclarationFile(path)
         guard declaration || hasScriptModuleSyntax(in: text) else { return ScriptModuleFacts() }
         guard let parser = scriptParser(language: language, path: path),
               let root = parser.parse(text)?.rootNode
         else { return nil }
         return ScriptModuleSyntax(text: text, language: language, path: path).facts(from: root)
+    }
+
+    static func isScriptDeclarationFile(_ path: String) -> Bool {
+        [".d.ts", ".d.cts", ".d.mts"].contains(where: path.lowercased().hasSuffix)
     }
 
     /// Populate a snapshot's facts from the tree its caller has already parsed.
@@ -198,14 +204,44 @@ struct ScriptModuleSyntax {
     private static let statementLimit = 4000
 
     func facts(from root: Node) -> ScriptModuleFacts {
-        var facts = ScriptModuleFacts(scope: root.hasError ? .uncertain : .ambient)
+        let uncertain = root.hasError && (!MemberImports.isScriptDeclarationFile(path)
+            || namedChildren(of: root).contains(where: hasIncompleteModuleMarker))
+        var facts = ScriptModuleFacts(scope: uncertain ? .uncertain : .ambient)
         for node in namedChildren(of: root) {
             readModuleStatement(node, into: &facts)
         }
         let commonJS = ScriptCommonJSAssignments.read(in: root, using: self)
+        facts.hasCommonJSWrites = commonJS.hasWrites
         facts.commonJSExport = commonJS.root
         facts.commonJSProperties = commonJS.properties
         return facts
+    }
+
+    /// Recognize a broken file-scope import or export without treating strings, comments or dynamic imports as syntax.
+    private func hasIncompleteModuleMarker(_ node: Node) -> Bool {
+        if node.nodeType == "expression_statement", let first = namedChildren(of: node).first {
+            return name(first) == "export" || hasIncompleteModuleMarker(first)
+        }
+        if let block = unclosedFileScopeBlock(in: node) {
+            return namedChildren(of: block).contains {
+                $0.nodeType == "export_statement" || $0.nodeType == "import_statement"
+                    || hasIncompleteModuleMarker($0)
+            }
+        }
+        guard node.nodeType == "ERROR" else { return false }
+        let tokens = children(of: node).filter { $0.nodeType != "comment" }
+        for (index, token) in tokens.enumerated() {
+            if token.nodeType == "export" || hasIncompleteModuleMarker(token) {
+                return true
+            }
+            if token.nodeType == "import" {
+                let next = tokens.dropFirst(index + 1).first?.nodeType
+                if next != "(", next != "." {
+                    return true
+                }
+            }
+        }
+        return false
     }
 
     private func readModuleStatement(_ node: Node, into facts: inout ScriptModuleFacts) {
@@ -330,23 +366,43 @@ struct ScriptModuleSyntax {
             return
         }
         guard !node.hasError else { return }
+        readLocalExport(node, clause: clause, into: &facts)
+    }
+
+    private func readLocalExport(_ node: Node, clause: Node?, into facts: inout ScriptModuleFacts) {
         if let clause, clause.range.length <= Self.statementLimit {
             let exports = specifiers(clause, kind: "export_specifier")
             facts.explicitLocalExportNames.formUnion(exports.keys)
             facts.localExports.merge(exports, uniquingKeysWith: { first, _ in first })
-        } else if self.children(of: node).contains(where: { $0.nodeType == "default" }) {
+            if !hasTypeModifier(node) {
+                for binding in namedChildren(of: clause) where binding.nodeType == "export_specifier"
+                    && !hasTypeModifier(binding)
+                {
+                    if let (exported, local) = specifierNames(binding) {
+                        facts.runtimeLocalExports[exported] = local
+                    }
+                }
+            }
+        } else if children(of: node).contains(where: { $0.nodeType == "default" }) {
             facts.explicitLocalExportNames.insert("default")
-            let value = node.child(byFieldName: "value") ?? children.last
+            let value = node.child(byFieldName: "value") ?? namedChildren(of: node).last
             let reference = value?.nodeType == "identifier" ? value : nil
-            let declarationName = node.child(byFieldName: "declaration")?.child(byFieldName: "name")
+            let declaration = node.child(byFieldName: "declaration")
+            let declarationName = declaration?.child(byFieldName: "name")
             if let local = name(declarationName ?? reference) {
                 facts.localExports["default"] = local
+                if reference != nil || Self.runtimeDeclarations.contains(declaration?.nodeType ?? "") {
+                    facts.runtimeLocalExports["default"] = local
+                }
             }
         } else if let declaration = node.child(byFieldName: "declaration") {
             let declared = declaredNames(declaration)
             for name in declared {
                 facts.explicitLocalExportNames.insert(name)
                 facts.localExports[name] = name
+                if Self.runtimeDeclarations.contains(declaration.nodeType ?? "") {
+                    facts.runtimeLocalExports[name] = name
+                }
             }
             readVariableBindings(declaration, into: &facts)
         }
@@ -387,19 +443,29 @@ struct ScriptModuleSyntax {
         }
     }
 
+    private static let runtimeDeclarations: Set<String> = [
+        "class_declaration", "function_declaration", "generator_function_declaration", "lexical_declaration",
+        "variable_declaration", "enum_declaration"
+    ]
+
     private func declaredNames(_ node: Node) -> [String] {
+        if node.nodeType == "ambient_declaration", let declaration = namedChildren(of: node).first {
+            return declaredNames(declaration)
+        }
         if node.nodeType == "lexical_declaration" || node.nodeType == "variable_declaration" {
             return namedChildren(of: node).compactMap { $0.child(byFieldName: "name") }.flatMap(bindingNames)
         }
         return name(node.child(byFieldName: "name")).map { [$0] } ?? []
     }
 
-    private func bindingNames(_ node: Node) -> [String] {
+    func bindingNames(_ node: Node) -> [String] {
         switch node.nodeType {
         case "identifier", "shorthand_property_identifier_pattern":
             name(node).map { [$0] } ?? []
         case "pair_pattern":
             node.child(byFieldName: "value").map(bindingNames) ?? []
+        case "required_parameter", "optional_parameter":
+            node.child(byFieldName: "pattern").map(bindingNames) ?? []
         case "assignment_pattern", "object_assignment_pattern":
             node.child(byFieldName: "left").map(bindingNames) ?? []
         case "array_pattern", "object_pattern", "rest_pattern":
@@ -469,17 +535,22 @@ struct ScriptModuleSyntax {
 
     /// Recover complete exports directly inside a file-scope block with a missing closer.
     private func recoverExports(in node: Node, boundary: Node? = nil) -> [Node] {
-        guard node.hasError, Self.recoverableBlockOwners.contains(node.nodeType ?? ""),
-              let block = node.nodeType == "statement_block"
-              ? node : node.child(byFieldName: "body") ?? node.child(byFieldName: "consequence"),
-              block.nodeType == "statement_block", block.childCount > 0,
-              let closer = block.child(at: block.childCount - 1), closer.nodeType == "}", closer.isMissing,
-              let indent = lineIndent(of: boundary ?? node)
+        guard let block = unclosedFileScopeBlock(in: node), let indent = lineIndent(of: boundary ?? node)
         else { return [] }
         return namedChildren(of: block).filter {
             $0.nodeType == "export_statement" && (!$0.hasError || isRecoverableTypeStar($0, text: text))
                 && lineIndent(of: $0) == indent
         }
+    }
+
+    private func unclosedFileScopeBlock(in node: Node) -> Node? {
+        guard node.hasError, Self.recoverableBlockOwners.contains(node.nodeType ?? ""),
+              let block = node.nodeType == "statement_block"
+              ? node : node.child(byFieldName: "body") ?? node.child(byFieldName: "consequence"),
+              block.nodeType == "statement_block", block.childCount > 0,
+              let closer = block.child(at: block.childCount - 1), closer.nodeType == "}", closer.isMissing
+        else { return nil }
+        return block
     }
 
     private static let recoverableBlockOwners: Set<String> = [
