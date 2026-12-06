@@ -46,18 +46,18 @@ struct CallResolver {
     private let base: SideCallables
     private let target: SideCallables
 
-    init(files: [FileFlowDelta], pythonImports: RevisionPythonImports) {
+    init(
+        files: [FileFlowDelta],
+        callables: [(change: EntityChange, node: StableID)],
+        pythonImports: RevisionPythonImports
+    ) {
         let index = MemberIndex(files: files)
         self.index = index
         var olds: [(entity: SourceEntity, node: StableID)] = []
         var news: [(entity: SourceEntity, node: StableID)] = []
-        for file in files {
-            for change in file.entityChanges {
-                guard CallGraphBuilder.isCallable(change.old?.kind ?? change.new?.kind) else { continue }
-                let node = CallGraphNode.stableID(for: change)
-                change.old.map { olds.append(($0, node)) }
-                change.new.map { news.append(($0, node)) }
-            }
+        for (change, node) in callables {
+            change.old.map { olds.append(($0, node)) }
+            change.new.map { news.append(($0, node)) }
         }
         base = SideCallables(
             olds,
@@ -77,8 +77,7 @@ struct CallResolver {
 
     /// Where each call in a callable change's base and target bodies goes, in source order. Identical bodies
     /// share their syntax scan, while receiver and import evidence always comes from the side being resolved.
-    func callees(of change: EntityChange) -> (base: [Callee], target: [Callee]) {
-        let node = CallGraphNode.stableID(for: change)
+    func callees(of change: EntityChange, node: StableID) -> (base: [Callee], target: [Callee]) {
         let after = change.new.flatMap { body(of: $0, side: .target) }
         var before: CallerBody?
         if let old = change.old {
@@ -87,10 +86,10 @@ struct CallResolver {
         }
         return (
             change.old.flatMap { old in
-                before.map { callees(in: Caller(entity: old, node: node, side: .base, callables: base, body: $0)) }
+                before.map { callees(in: Caller(entity: old, node: node, callables: base, body: $0)) }
             } ?? [],
             change.new.flatMap { new in
-                after.map { callees(in: Caller(entity: new, node: node, side: .target, callables: target, body: $0)) }
+                after.map { callees(in: Caller(entity: new, node: node, callables: target, body: $0)) }
             } ?? []
         )
     }
@@ -113,7 +112,7 @@ struct CallResolver {
         let reads = sites.contains(where: \.isMember) ? index.reads(of: entity, side: side) : nil
         return CallerBody(
             sites: sites,
-            family: MemberFamily(language),
+            scope: index.scope(of: entity, family: MemberFamily(language), side: side),
             isTest: SourcePathRole.isTest(entity.path),
             bound: bound,
             reads: reads,
@@ -499,7 +498,11 @@ struct CallResolver {
 /// What one side of a callable's body says about its calls.
 private struct CallerBody {
     let sites: [CallSite]
-    let family: MemberFamily
+    let scope: MemberScope
+    var family: MemberFamily {
+        scope.family
+    }
+
     let isTest: Bool
     /// The names the entity binds, when it makes a bare call.
     let bound: Set<String>
@@ -520,12 +523,12 @@ private struct Caller {
     /// Where the callable is on its side, which decides the types it can name.
     let scope: MemberScope
 
-    init(entity: SourceEntity, node: StableID, side: MemberIndex.Side, callables: SideCallables, body: CallerBody) {
+    init(entity: SourceEntity, node: StableID, callables: SideCallables, body: CallerBody) {
         self.entity = entity
         self.node = node
         self.callables = callables
         self.body = body
-        scope = MemberScope(of: entity, family: body.family, side: side)
+        scope = body.scope
     }
 
     var family: MemberFamily {

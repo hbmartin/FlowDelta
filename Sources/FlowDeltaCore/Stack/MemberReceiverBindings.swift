@@ -59,18 +59,26 @@ package struct MemberReceiverBindings: Sendable {
         typeNames: MemberTypeNames,
         goImports: Set<String> = [],
         entities: [SourceEntity] = [],
-        scriptFileNames: Set<String> = []
+        scriptFileNames: Set<String> = [],
+        simpleScriptConstructors: [String: Int] = [:],
+        pythonCaptured: Set<String> = []
     ) {
         let body = entity.body
         let start = body.range.start.utf16Offset
         let end = body.range.end.utf16Offset
         var result: [String: [Binding]] = [:]
         if language == .python {
-            byName = Self.pythonFlow(of: entity, in: entities).bindings
+            byName = Self.pythonFlow(of: entity, captured: pythonCaptured).bindings
             return
         }
         if MemberFamily(language) == .script {
-            byName = Self.scriptFlow(of: entity, language: language, in: entities, fileNames: scriptFileNames).bindings
+            byName = Self.scriptFlow(
+                of: entity,
+                language: language,
+                in: entities,
+                fileNames: scriptFileNames,
+                simpleConstructors: simpleScriptConstructors
+            ).bindings
             return
         }
         let parameters = language == .go ? Self.goParameterBindings(of: entity)
@@ -95,11 +103,11 @@ package struct MemberReceiverBindings: Sendable {
         byName = result
     }
 
-    static func pythonFlow(of entity: SourceEntity, in entities: [SourceEntity] = []) -> PythonReceiverFlow {
+    static func pythonFlow(of entity: SourceEntity, captured: Set<String>) -> PythonReceiverFlow {
         PythonReceiverFlow(
             entity: entity,
             annotations: parameters(of: entity, language: .python),
-            captured: PythonReceiverFlow.capturedNames(of: entity, in: entities)
+            captured: captured
         )
     }
 
@@ -107,7 +115,8 @@ package struct MemberReceiverBindings: Sendable {
         of entity: SourceEntity,
         language: SourceLanguage,
         in entities: [SourceEntity] = [],
-        fileNames: Set<String> = []
+        fileNames: Set<String> = [],
+        simpleConstructors: [String: Int] = [:]
     ) -> ScriptReceiverFlow {
         // Run the enclosing lexical body when it can contribute local classes to this entity.
         let owner = entities.filter {
@@ -116,7 +125,13 @@ package struct MemberReceiverBindings: Sendable {
                 && $0.body.text.contains("class")
         }.max { $0.range.utf16Range.count < $1.range.utf16Range.count } ?? entity
         let annotations = parameters(of: owner, language: language)
-        var flow = ScriptReceiverFlow(entity: owner, language: language, annotations: annotations, fileNames: fileNames)
+        var flow = ScriptReceiverFlow(
+            entity: owner,
+            language: language,
+            annotations: annotations,
+            fileNames: fileNames,
+            simpleConstructors: simpleConstructors
+        )
         flow.collect(in: owner.body)
         return flow
     }

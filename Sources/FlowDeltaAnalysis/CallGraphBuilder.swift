@@ -81,12 +81,12 @@ public struct CallGraphBuilder: Sendable {
         let empty = CallGraph(nodes: [], edges: [])
         guard let callables = Self.callableNodes(in: files), !Task.isCancelled else { return empty }
         var nodes = callables.nodes
-        let resolver = CallResolver(files: files, pythonImports: pythonImports)
+        let resolver = CallResolver(files: files, callables: callables.callers, pythonImports: pythonImports)
         var base = ResolvedPairs()
         var target = ResolvedPairs()
         for (change, caller) in callables.callers {
             guard !Task.isCancelled else { return empty }
-            let callees = resolver.callees(of: change)
+            let callees = resolver.callees(of: change, node: caller)
             for callee in callees.base {
                 base.insert(caller: caller, callee: callee, nodes: &nodes)
             }
@@ -120,11 +120,23 @@ public struct CallGraphBuilder: Sendable {
     ) -> (nodes: [StableID: CallGraphNode], callers: [(change: EntityChange, node: StableID)])? {
         var nodes: [StableID: CallGraphNode] = [:]
         var callers: [(change: EntityChange, node: StableID)] = []
+        var collisions: [StableID: Int] = [:]
         for file in files {
             for change in file.entityChanges where isCallable(change.old?.kind ?? change.new?.kind) {
                 guard !Task.isCancelled else { return nil }
                 guard let entity = change.new ?? change.old else { continue }
-                let id = CallGraphNode.stableID(for: change)
+                let original = CallGraphNode.stableID(for: change)
+                let id: StableID
+                if nodes[original] != nil, SourceLanguage(path: entity.path).map(MemberFamily.init) == .script {
+                    // Blocks and ambient modules can contain distinct callables with identical source signatures.
+                    collisions[original, default: 0] += 1
+                    id = StableID(
+                        namespace: "script-call-node",
+                        components: [original.rawValue, String(collisions[original] ?? 0)]
+                    )
+                } else {
+                    id = original
+                }
                 nodes[id] = CallGraphNode(
                     id: id,
                     name: entity.qualifiedName,

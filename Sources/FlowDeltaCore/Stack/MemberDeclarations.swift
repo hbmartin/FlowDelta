@@ -18,6 +18,7 @@ struct MemberPropertyType: Hashable, Sendable {
     let isStatic: Bool
     let isExplicit: Bool
     var pythonInstanceAnnotation = false
+    var pythonAnnotationOnly = false
 
     var hasReceiver: Bool {
         name != nil || pythonImport != nil || scriptClass != nil
@@ -58,23 +59,6 @@ enum MemberDeclarations {
         }
     }
 
-    static func enclosedPythonFunctions(in entities: [SourceEntity]) -> Set<StableID> {
-        var found: Set<StableID> = []
-        var callables: [SourceEntity] = []
-        for entity in entities.filter({ isCallable($0.kind) }).sorted(by: {
-            ($0.range.start, $1.range.end, $0.id) < ($1.range.start, $0.range.end, $1.id)
-        }) {
-            while let parent = callables.last, parent.range.end < entity.range.end || parent.range == entity.range {
-                callables.removeLast()
-            }
-            if !callables.isEmpty {
-                found.insert(entity.id)
-            }
-            callables.append(entity)
-        }
-        return found
-    }
-
     /// Whether two sides of a method declare it alike: the same modifiers, parameters and results.
     static func hasSameSignature(_ old: SourceEntity, as new: SourceEntity) -> Bool {
         old.declarationHeader == new.declarationHeader
@@ -84,7 +68,8 @@ enum MemberDeclarations {
     static func declarations(
         in entity: SourceEntity,
         language: SourceLanguage,
-        entities: [SourceEntity]
+        entities: [SourceEntity],
+        pythonCaptured: Set<String> = []
     ) -> [String: MemberDeclaration] {
         let isType = ownType(of: entity) != nil
         // Only a Python or script method's assignments declare members, so a Swift or Go method's body goes unread.
@@ -103,7 +88,7 @@ enum MemberDeclarations {
                       let type = MemberReceiverBindings.typeName(leaves(of: function).map(\.text))
                 else { return ReceiverTypeHint() }
                 if pythonFlow == nil {
-                    pythonFlow = MemberReceiverBindings.pythonFlow(of: entity, in: entities)
+                    pythonFlow = MemberReceiverBindings.pythonFlow(of: entity, captured: pythonCaptured)
                 }
                 return pythonFlow?.constructor(type, at: function.range.start.utf16Offset) ?? ReceiverTypeHint()
             }

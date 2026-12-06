@@ -25,6 +25,8 @@ package struct MemberReader: Sendable {
     private let typeNames: MemberTypeNames
     private let scriptClasses: [StableID: ScriptLocalClassID]
     private let scriptFileNames: Set<String>
+    private let simpleScriptConstructors: [String: Int]
+    private let pythonCaptures: PythonCaptureIndex?
     var importedScriptValues: [String: MemberScope] = [:]
     var importedScriptTypes: [String: Set<MemberScope>] = [:]
     let scriptTypeImports: [MemberModuleImport]
@@ -52,16 +54,32 @@ package struct MemberReader: Sendable {
         supplementalReexports: [MemberModuleImport] = [],
         supplementalExplicitExports: [String] = [],
         supplementalLocalExports: [String: String]? = nil,
-        scriptClasses: [StableID: ScriptLocalClassID] = [:]
+        scriptClasses: [StableID: ScriptLocalClassID] = [:],
+        pythonCaptures: PythonCaptureIndex? = nil
     ) {
         self.entities = entities
         self.typeNames = typeNames
         self.scriptClasses = scriptClasses
+        self.pythonCaptures = pythonCaptures
         let facts = snapshot?.scriptFacts
         scriptFacts = facts
         scriptFileNames = Set(entities.filter { entity in
             entity.kind == .topLevelBinding || entity.kind == .function || entity.kind == .type
         }.map(\.name)).union(facts?.importBindings.keys.map(\.self) ?? [])
+        let classes = entities.filter {
+            $0.kind == .type && $0.resolvedContainerPath.isEmpty && scriptClasses[$0.id] == nil
+        }
+        simpleScriptConstructors = Dictionary(grouping: classes, by: \.name).compactMapValues { declarations in
+            guard let entity = declarations.first, declarations.count == 1,
+                  let header = entity.declarationHeader, header.contains("class"),
+                  !header.contains("extends"), !header.contains("@"),
+                  entity.body.children.filter(\.isNamed).allSatisfy({ member in
+                      member.kind.hasSuffix("comment") || member.kind == "method_definition"
+                          && member.firstChild(fieldName: "name")?.text != "constructor"
+                  })
+            else { return nil }
+            return entity.range.end.utf16Offset
+        }
         let statements = facts?.activeImports ?? snapshot.map {
             MemberImports.moduleImports(in: $0.text, language: $0.language)
         } ?? []
@@ -97,6 +115,10 @@ package struct MemberReader: Sendable {
             isAmbientScript = false
             scriptGlobalTypes = []
         }
+    }
+
+    func pythonCapturedNames(of entity: SourceEntity) -> Set<String> {
+        pythonCaptures?.names(for: entity) ?? []
     }
 
     /// The local declaration and module routes for the requested script export.
@@ -269,14 +291,16 @@ package struct MemberReader: Sendable {
             family: MemberFamily(language),
             selfType: MemberDeclarations.container(of: entity),
             selfNames: selfNames(of: entity, language: language),
-            ownerPath: MemberIndex.typePath(of: entity),
+            ownerPath: MemberIndex.indexedTypePath(of: entity, facts: scriptFacts),
             bindings: MemberReceiverBindings(
                 entity: entity,
                 language: language,
                 typeNames: typeNames,
                 goImports: language == .go ? imports : [],
                 entities: entities,
-                scriptFileNames: scriptFileNames
+                scriptFileNames: scriptFileNames,
+                simpleScriptConstructors: simpleScriptConstructors,
+                pythonCaptured: pythonCaptures?.names(for: entity) ?? []
             ),
             path: entity.path,
             isStatic: MemberFamily(language) == .script ? entity.kind == .method && MemberDeclarations.isStatic(entity)
@@ -313,16 +337,28 @@ package struct MemberReader: Sendable {
             }
             let classified = last.flatMap { tokenAt[$0.range.start.utf16Offset] }
                 .map { receiver(at: $0, in: tokens, context: context) } ?? .opaque
-            let value = Self.destructuredReceiver(classified, expression: expression)
+            let value = destructuredReceiver(classified, expression: expression, context: context)
             return destructuring.members.filter(MemberReferences.isIdentifier).map { ($0, value) }
         }
     }
 
-    private static func destructuredReceiver(_ receiver: MemberReceiver, expression: SyntaxNode?) -> MemberReceiver {
+    private func destructuredReceiver(
+        _ receiver: MemberReceiver, expression: SyntaxNode?, context: Context
+    ) -> MemberReceiver {
         guard let expression, expression.kind == "as_expression",
-              expression.children.last(where: \.isNamed)?.kind != "type_query"
+              let annotation = expression.children.last(where: \.isNamed), annotation.kind != "type_query"
         else { return receiver }
-        // The last token names the cast's type. The destructuring reads the cast value.
+        let hint = ReceiverTypeHint.read(MemberDeclarations.leaves(of: annotation).map(\.text), language: .typescript)
+        if let type = hint.type, let root = type.split(separator: ".").first.map(String.init) {
+            if let local = context.bindings.binding(named: root, at: annotation.range.start.utf16Offset)?
+                .scriptClassDeclaration, root == type
+            {
+                return .scriptLocalClass(local, isStatic: false)
+            }
+            if scriptTypeImports.contains(where: { $0.names[root] != nil || $0.namespaces.contains(root) }) {
+                return .scriptType(type, isStatic: false)
+            }
+        }
         return switch receiver {
         case let .scriptType(type, _): .scriptType(type, isStatic: false)
         case let .scriptImportedType(scope, _): .scriptImportedType(scope, isStatic: false)

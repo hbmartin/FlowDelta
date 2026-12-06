@@ -21,6 +21,8 @@ struct ScriptReceiverFlow {
         case visit(SyntaxNode, Context)
         case declaration(SyntaxNode, Context)
         case assignment(SyntaxNode, Context)
+        case logicalStart(SyntaxNode, SyntaxNode)
+        case logicalEnd(SyntaxNode, SyntaxNode, Context)
         case loop(SyntaxNode, Context)
         case loopEntry(SyntaxNode, Context)
         case call(SyntaxNode, Context)
@@ -30,9 +32,13 @@ struct ScriptReceiverFlow {
     let language: SourceLanguage
     let path: String
     let fileNames: Set<String>
+    let simpleConstructors: [String: Int]
+    var immutableLocations: Set<Location> = []
+    var lexicalInitializations: [Location: Int] = [:]
+    var skippedLogicalRights: Set<StableID> = []
     var bindings: [String: [Binding]]
-    private var declaredHints: [Location: ReceiverTypeHint] = [:]
-    private var writes: [Range<Int>: [Location: Value]] = [:]
+    var declaredHints: [Location: ReceiverTypeHint] = [:]
+    var writes: [Range<Int>: [Location: Value]] = [:]
     var callableNodes: [StableID: SyntaxNode] = [:]
     var loopCallTargets: [StableID: Set<StableID>] = [:]
     var loopLabels: [StableID: Set<String>] = [:]
@@ -42,11 +48,13 @@ struct ScriptReceiverFlow {
         entity: SourceEntity,
         language: SourceLanguage,
         annotations: [(String, ReceiverTypeHint)],
-        fileNames: Set<String> = []
+        fileNames: Set<String> = [],
+        simpleConstructors: [String: Int] = [:]
     ) {
         self.language = language
         path = entity.path
         self.fileNames = fileNames
+        self.simpleConstructors = simpleConstructors
         bindings = [:]
         let annotated = Dictionary(annotations, uniquingKeysWith: { _, latest in latest })
         let scope = entity.body.range.utf16Range
@@ -78,18 +86,51 @@ struct ScriptReceiverFlow {
                 events.append(step)
             }
         }
+        var logicalPaths: [Bool?] = []
         for event in events {
             switch event {
-            case let .declaration(node, context): declare(node, in: context)
-            case let .assignment(node, context): assign(node, in: context)
-            case let .loop(node, context): enterLoop(node, in: context)
-            case let .loopEntry(node, context): prepareLoop(node, in: context)
-            case let .call(node, context): applyCallbackEffects(of: node, in: context)
-            case let .join(node, branches, hasFallthrough, offset, context):
-                join(node, branches: branches, hasFallthrough: hasFallthrough, at: offset, in: context)
-            case .visit:
-                break
+            case let .logicalStart(node, right):
+                let taken = logicalPaths.last == .some(false) ? false : logicalAssignmentTaken(node)
+                if taken == false {
+                    skippedLogicalRights.insert(right.id)
+                }
+                logicalPaths.append(taken)
+                continue
+            case let .logicalEnd(node, right, context):
+                let taken = logicalPaths.removeLast()
+                if taken != false {
+                    let branch = right.range.utf16Range
+                    assign(node, in: context.inBranch(branch), definitelyTaken: true)
+                    join(
+                        node,
+                        branches: [branch],
+                        hasFallthrough: taken == nil,
+                        at: nil,
+                        context,
+                        before: node.firstChild(fieldName: "left")?.range.end.utf16Offset
+                    )
+                }
+                continue
+            default:
+                if logicalPaths.last == .some(false) {
+                    continue
+                }
             }
+            execute(event)
+        }
+    }
+
+    private mutating func execute(_ event: Step) {
+        switch event {
+        case let .declaration(node, context): declare(node, in: context)
+        case let .assignment(node, context): assign(node, in: context)
+        case let .loop(node, context): enterLoop(node, in: context)
+        case let .loopEntry(node, context): prepareLoop(node, in: context)
+        case let .call(node, context): applyCallbackEffects(of: node, in: context)
+        case let .join(node, branches, hasFallthrough, offset, context):
+            join(node, branches: branches, hasFallthrough: hasFallthrough, at: offset, context)
+        case .visit, .logicalStart, .logicalEnd:
+            break
         }
     }
 
@@ -112,6 +153,15 @@ struct ScriptReceiverFlow {
         }
         if node.kind == "lexical_declaration" || node.kind == "variable_declaration" {
             scheduleDeclarations(node, in: context, pending: &pending)
+            return
+        }
+        if Self.logicalOperator(node) != nil, let left = node.firstChild(fieldName: "left"),
+           let right = node.firstChild(fieldName: "right")
+        {
+            pending.append(.logicalEnd(node, right, context))
+            pending.append(.visit(right, context.inBranch(right.range.utf16Range)))
+            pending.append(.logicalStart(node, right))
+            pending.append(.visit(left, context))
             return
         }
         if Self.assignments.contains(node.kind) {
@@ -225,6 +275,15 @@ struct ScriptReceiverFlow {
         for declaration in node.children.reversed() where declaration.kind == "variable_declarator" {
             guard let pattern = declaration.firstChild(fieldName: "name") else { continue }
             seed(pattern, in: scope)
+            if !isVar {
+                let locations = Self.names(in: pattern).map { Location(name: $0, scope: scope) }
+                for location in locations {
+                    lexicalInitializations[location] = declaration.range.end.utf16Offset
+                }
+                if node.children.contains(where: { $0.kind == "const" }) {
+                    immutableLocations.formUnion(locations)
+                }
+            }
             if let value = declaration.firstChild(fieldName: "value") {
                 pending.append(.declaration(declaration, context.inScope(scope)))
                 pending.append(.visit(value, context))
@@ -320,7 +379,7 @@ struct ScriptReceiverFlow {
         }
     }
 
-    private mutating func assign(_ node: SyntaxNode, in context: Context) {
+    private mutating func assign(_ node: SyntaxNode, in context: Context, definitelyTaken: Bool = false) {
         guard let target = node.firstChild(fieldName: "left") ?? node.firstChild(fieldName: "argument")
         else { return }
         let hint = node.kind == "assignment_expression" && target.kind == "identifier"
@@ -330,7 +389,7 @@ struct ScriptReceiverFlow {
             let effective = assignedHint(hint, to: Location(name: name, scope: scope))
             let old = binding(name, at: target.range.start.utf16Offset, in: scope)?.scriptCallback
                 ?? ScriptCallbackValue()
-            let taken = Self.assignmentTaken(node, old: old)
+            let taken = definitelyTaken ? true : Self.assignmentTaken(node, old: old)
             guard taken != false else { continue }
             let rhs = Self.writtenValue(of: node).1
             let new = target.kind == "identifier" ? callbackValue(of: rhs) : ScriptCallbackValue()
@@ -384,65 +443,6 @@ struct ScriptReceiverFlow {
                 )
             }
         }
-    }
-
-    private mutating func join(
-        _ node: SyntaxNode, branches: [Range<Int>], hasFallthrough: Bool, at offset: Int?, in context: Context
-    ) {
-        let changes = branches.map { writes.removeValue(forKey: $0) ?? [:] }
-        let locations = Set(changes.flatMap(\.keys))
-        let start = (node.firstChild(fieldName: "condition") ?? node.firstChild(fieldName: "right"))?
-            .range.end.utf16Offset ?? node.range.start.utf16Offset
-        let end = offset ?? node.range.end.utf16Offset
-        for location in locations where end < location.scope.upperBound {
-            guard let incoming = binding(location.name, at: start, in: location.scope) else { continue }
-            let initial = Value(hint: incoming.hint, callback: incoming.scriptCallback)
-            var values = changes.map { $0[location] ?? initial }
-            if hasFallthrough {
-                values.append(initial)
-            }
-            let hints = Set(values.map(\.hint))
-            let hint = hints.count == 1 ? hints.first ?? ReceiverTypeHint() : ReceiverTypeHint()
-            let callbacks = values.map(\.callback)
-            let callback = callbacks.dropFirst()
-                .reduce(callbacks.first ?? ScriptCallbackValue()) { $0.joined(with: $1) }
-            apply(
-                location.name,
-                hint: assignedHint(hint, to: location),
-                callback: callback,
-                from: end,
-                scope: location.scope,
-                in: context
-            )
-        }
-    }
-
-    func assignedHint(_ hint: ReceiverTypeHint, to location: Location) -> ReceiverTypeHint {
-        hint == ReceiverTypeHint() ? declaredHints[location] ?? hint : hint
-    }
-
-    mutating func apply(
-        _ name: String,
-        hint: ReceiverTypeHint,
-        evidence: Evidence = .known,
-        callback: ScriptCallbackValue = ScriptCallbackValue(),
-        from start: Int,
-        scope: Range<Int>,
-        in context: Context
-    ) {
-        if let branch = context.branch {
-            writes[branch, default: [:]][Location(name: name, scope: scope)] = Value(hint: hint, callback: callback)
-        }
-        let end = min(scope.upperBound, context.callable.upperBound, context.branch?.upperBound ?? scope.upperBound)
-        MemberReceiverBindings.addBinding(
-            name,
-            hint: hint,
-            evidence: evidence,
-            in: start ..< max(start, end),
-            scriptScope: scope,
-            scriptCallback: callback,
-            into: &bindings
-        )
     }
 
     func annotatedHint(_ annotation: SyntaxNode) -> ReceiverTypeHint {

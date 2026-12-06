@@ -43,6 +43,11 @@ package struct ScriptModuleFacts: Sendable {
     }
 
     var globalRanges: [Range<Int>] = []
+    var ambientModules: [String: [Range<Int>]] = [:]
+
+    func ambientModule(at offset: Int) -> String? {
+        ambientModules.first { $0.value.contains { $0.contains(offset) } }?.key
+    }
 
     var activeImports: [MemberModuleImport] {
         filteredImports(preferTypes: false)

@@ -138,6 +138,8 @@ enum MemberSyntax {
             isStatic: isStatic,
             isExplicit: annotation != nil,
             pythonInstanceAnnotation: language == .python && inType
+                && annotationTokens.map { !$0.prefix { $0 != "[" }.contains("ClassVar") } == true,
+            pythonAnnotationOnly: language == .python && inType && annotation != nil && value == nil
                 && annotationTokens.map { !$0.prefix { $0 != "[" }.contains("ClassVar") } == true
         )
     }

@@ -1,0 +1,270 @@
+import SwiftTreeSitter
+
+extension ScriptCommonJSAssignments {
+    private struct ScopeKey: Hashable {
+        let offset: Int
+        let length: Int
+        let kind: String?
+
+        init(_ node: Node) {
+            offset = node.range.location
+            length = node.range.length
+            kind = node.nodeType
+        }
+    }
+
+    final class Scopes {
+        let root: Node
+        let syntax: ScriptModuleSyntax
+        private let isModule: Bool
+        private var bound: [ScopeKey: Set<String>] = [:]
+        private var locals: [ScopeKey: [String: [Node]]] = [:]
+        private var hoists: [ScopeKey: Set<String>] = [:]
+        private var assigned: [ScopeKey: Set<String>] = [:]
+        private var annexFunctions: [ScopeKey: Set<String>] = [:]
+        private var strictBodies: [ScopeKey: Bool] = [:]
+        private lazy var references = identifierReferences()
+
+        init(root: Node, syntax: ScriptModuleSyntax, isModule: Bool) {
+            self.root = root
+            self.syntax = syntax
+            self.isModule = isModule
+        }
+
+        func bindings(in scope: Node) -> Set<String> {
+            let key = ScopeKey(scope)
+            if let names = bound[key] {
+                return names
+            }
+            let names: Set<String>
+            switch scope.nodeType {
+            case "program", "statement_block":
+                names = Set(declarations(in: scope).keys)
+            case "catch_clause", "for_statement", "for_in_statement", "switch_body":
+                names = blockBindings(in: scope, using: syntax)
+            default:
+                return []
+            }
+            bound[key] = names
+            return names
+        }
+
+        func declarations(in scope: Node) -> [String: [Node]] {
+            let key = ScopeKey(scope)
+            if let declarations = locals[key] {
+                return declarations
+            }
+            var declarations: [String: [Node]] = [:]
+            for child in syntax.namedChildren(of: scope) {
+                for name in Set(lexicalBindings(in: child, using: syntax)) {
+                    declarations[name, default: []].append(child)
+                }
+            }
+            locals[key] = declarations
+            return declarations
+        }
+
+        func hoisted(in scope: Node) -> Set<String> {
+            let key = ScopeKey(scope)
+            if let names = hoists[key] {
+                return names
+            }
+            let names = hoistedBindings(in: scope, using: syntax)
+            hoists[key] = names
+            return names
+        }
+
+        func writes(in scope: Node) -> Set<String> {
+            let key = ScopeKey(scope)
+            if let names = assigned[key] {
+                return names
+            }
+            let names = writtenNames(in: scope, using: syntax)
+            assigned[key] = names
+            return names
+        }
+
+        func mayRebindFunction(_ name: String, at node: Node, declaredIn scope: Node?) -> Bool {
+            var parent = node.parent
+            var body = root
+            while let current = parent {
+                if Self.isCallable(current), let callableBody = current.child(byFieldName: "body") {
+                    body = callableBody
+                    break
+                }
+                parent = current.parent
+            }
+            let key = ScopeKey(body)
+            guard scope == nil || scope.map(ScopeKey.init) == key, !isStrict(body) else { return false }
+            if let names = annexFunctions[key] {
+                return names.contains(name)
+            }
+            var names: Set<String> = []
+            var pending = syntax.namedChildren(of: body).map { ($0, false) }
+            while let (child, nested) = pending.popLast() {
+                if nested, child.nodeType == "function_declaration",
+                   let name = syntax.name(child.child(byFieldName: "name"))
+                {
+                    names.insert(name)
+                }
+                if !opaqueNodes.contains(child.nodeType ?? "") {
+                    pending.append(contentsOf: syntax.namedChildren(of: child).map { ($0, true) })
+                }
+            }
+            annexFunctions[key] = names
+            return names.contains(name)
+        }
+
+        private func isStrict(_ body: Node) -> Bool {
+            let key = ScopeKey(body)
+            if let cached = strictBodies[key] {
+                return cached
+            }
+            var strict = isModule
+            for statement in syntax.namedChildren(of: body) {
+                guard statement.nodeType == "expression_statement",
+                      let string = syntax.namedChildren(of: statement).first, string.nodeType == "string"
+                else { break }
+                if let spelling = syntax.spelling(string), spelling == "'use strict'" || spelling == "\"use strict\"" {
+                    strict = true
+                    break
+                }
+            }
+            if !strict {
+                var parent = body.parent?.parent
+                while let current = parent {
+                    if Self.isCallable(current), let outer = current.child(byFieldName: "body") {
+                        strict = isStrict(outer)
+                        break
+                    }
+                    if current.nodeType == "program" {
+                        strict = isStrict(current)
+                        break
+                    }
+                    parent = current.parent
+                }
+            }
+            strictBodies[key] = strict
+            return strict
+        }
+
+        private static func isCallable(_ node: Node) -> Bool {
+            let kind = node.nodeType ?? ""
+            return kind.contains("function") || kind == "method_definition"
+        }
+
+        func stableObject(for reference: Node) -> Node? {
+            guard let name = syntax.name(reference) else { return nil }
+            var parent = reference.parent
+            while let scope = parent,
+                  transparentNodes.contains(scope.nodeType ?? "") || scope.nodeType == "assignment_expression"
+            {
+                defer { parent = scope.parent }
+                guard bindings(in: scope).contains(name) else { continue }
+                let candidates = declarations(in: scope)[name] ?? []
+                guard candidates.count == 1, let statement = candidates.first,
+                      statement.nodeType == "lexical_declaration",
+                      statement.child(byFieldName: "kind")?.nodeType == "const",
+                      statement.range.location < reference.range.location,
+                      !writes(in: scope).contains(name)
+                else { return nil }
+                for binding in syntax.namedChildren(of: statement) {
+                    if let identifier = binding.child(byFieldName: "name"), syntax.name(identifier) == name,
+                       let value = binding.child(byFieldName: "value"), value.nodeType == "object",
+                       references[name]?.allSatisfy({ $0 == ScopeKey(reference) || $0 == ScopeKey(identifier) }) == true
+                    {
+                        return value
+                    }
+                }
+                return nil
+            }
+            return nil
+        }
+
+        private func identifierReferences() -> [String: Set<ScopeKey>] {
+            var references: [String: Set<ScopeKey>] = [:]
+            var pending = [root]
+            while let node = pending.popLast() {
+                if ["identifier", "shorthand_property_identifier"].contains(node.nodeType ?? ""),
+                   let name = syntax.name(node)
+                {
+                    references[name, default: []].insert(ScopeKey(node))
+                }
+                pending.append(contentsOf: syntax.namedChildren(of: node))
+            }
+            return references
+        }
+    }
+
+    private static func blockBindings(in node: Node, using syntax: ScriptModuleSyntax) -> Set<String> {
+        switch node.nodeType {
+        case "program", "statement_block":
+            return Set(syntax.namedChildren(of: node).flatMap { lexicalBindings(in: $0, using: syntax) })
+        case "catch_clause":
+            return Set(node.child(byFieldName: "parameter").map(syntax.bindingNames) ?? [])
+        case "for_statement":
+            return Set(node.child(byFieldName: "initializer").map { lexicalBindings(in: $0, using: syntax) } ?? [])
+        case "for_in_statement":
+            guard let kind = node.child(byFieldName: "kind")?.nodeType, kind == "let" || kind == "const",
+                  let target = node.child(byFieldName: "left")
+            else { return [] }
+            return Set(syntax.bindingNames(target))
+        case "switch_body":
+            return Set(syntax.namedChildren(of: node).flatMap(syntax.namedChildren(of:))
+                .flatMap { lexicalBindings(in: $0, using: syntax) })
+        default:
+            return []
+        }
+    }
+
+    private static func lexicalBindings(in statement: Node, using syntax: ScriptModuleSyntax) -> [String] {
+        switch statement.nodeType {
+        case "lexical_declaration":
+            declaratorNames(in: statement, using: syntax)
+        case "function_declaration", "generator_function_declaration", "class_declaration":
+            syntax.name(statement.child(byFieldName: "name")).map { [$0] } ?? []
+        case "export_statement":
+            statement.child(byFieldName: "declaration").map { lexicalBindings(in: $0, using: syntax) } ?? []
+        case "import_statement":
+            syntax.readImports(statement).flatMap { Array($0.0.names.keys) + Array($0.0.namespaces) }
+        default:
+            []
+        }
+    }
+
+    private static func hoistedBindings(in body: Node, using syntax: ScriptModuleSyntax) -> Set<String> {
+        var pending = [body]
+        var names: Set<String> = []
+        while let node = pending.popLast() {
+            guard !opaqueNodes.contains(node.nodeType ?? "") else { continue }
+            if node.nodeType == "variable_declaration" {
+                names.formUnion(declaratorNames(in: node, using: syntax))
+            } else if node.nodeType == "for_in_statement", node.child(byFieldName: "kind")?.nodeType == "var",
+                      let target = node.child(byFieldName: "left")
+            {
+                names.formUnion(syntax.bindingNames(target))
+            }
+            pending.append(contentsOf: syntax.namedChildren(of: node))
+        }
+        return names
+    }
+
+    private static func declaratorNames(in statement: Node, using syntax: ScriptModuleSyntax) -> [String] {
+        syntax.namedChildren(of: statement).compactMap { $0.child(byFieldName: "name") }.flatMap(syntax.bindingNames)
+    }
+
+    private static func writtenNames(in scope: Node, using syntax: ScriptModuleSyntax) -> Set<String> {
+        var names: Set<String> = []
+        var pending = syntax.namedChildren(of: scope)
+        while let node = pending.popLast() {
+            if let target = node.child(byFieldName: "left") ?? node.child(byFieldName: "argument"),
+               ["assignment_expression", "augmented_assignment_expression", "update_expression", "for_in_statement"]
+               .contains(node.nodeType ?? "")
+            {
+                names.formUnion(syntax.bindingNames(target))
+            }
+            pending.append(contentsOf: syntax.namedChildren(of: node))
+        }
+        return names
+    }
+}

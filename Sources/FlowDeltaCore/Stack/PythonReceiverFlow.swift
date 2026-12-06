@@ -3,6 +3,7 @@ package struct PythonReceiverImport: Hashable, Sendable {
     let module: String
     let typePath: [String]
     package var classOnly = false
+    var nestedIn: String?
 }
 
 package enum PythonEvaluatedExpressions {
@@ -95,7 +96,11 @@ struct PythonReceiverFlow {
                 imported = PythonReceiverImport(module: module, typePath: [member])
             } else {
                 let separator = module.hasSuffix(".") ? "" : "."
-                imported = PythonReceiverImport(module: module + separator + member, typePath: tail)
+                imported = PythonReceiverImport(
+                    module: module + separator + member,
+                    typePath: tail,
+                    nestedIn: module
+                )
             }
         case let .namespace(module):
             guard !tail.isEmpty else { return ReceiverTypeHint() }
@@ -186,6 +191,14 @@ struct PythonReceiverFlow {
         }
     }
 
+    func values(at checkpoint: Int, names: Set<String>) -> Bindings {
+        var found: Bindings = [:]
+        for entry in journal[checkpoint...] where names.contains(entry.name) && found[entry.name] == nil {
+            found[entry.name] = entry.previous ?? .unbound
+        }
+        return found
+    }
+
     mutating func restore(_ checkpoint: Int, state: inout Bindings) {
         for entry in journal[checkpoint...].reversed() {
             state[entry.name] = entry.previous
@@ -254,6 +267,9 @@ struct PythonReceiverFlow {
         in region: Region,
         state: inout Bindings
     ) -> Bool {
+        if node.kind == "except_clause" || node.kind == "except_group_clause" {
+            return visitHandler(node, in: region, state: &state)
+        }
         for child in node.children where child.isNamed {
             if !visit(child, in: region, state: &state) {
                 return false
@@ -279,6 +295,24 @@ struct PythonReceiverFlow {
                 in: region,
                 to: &state
             )
+        }
+        return true
+    }
+
+    private mutating func visitHandler(_ node: SyntaxNode, in region: Region, state: inout Bindings) -> Bool {
+        let aliases = Self.exceptionAliases(in: node)
+        for child in node.children where child.isNamed {
+            if child.kind == "block" {
+                apply(
+                    Dictionary(uniqueKeysWithValues: aliases.map { ($0, State.unknown) }),
+                    from: child.range.start.utf16Offset,
+                    in: region,
+                    to: &state
+                )
+            }
+            if !visit(child, in: region, state: &state) {
+                return false
+            }
         }
         return true
     }
@@ -335,6 +369,24 @@ struct PythonReceiverFlow {
         default:
             nil
         }
+    }
+
+    private init(classPath: [String]) {
+        self.classPath = classPath
+    }
+
+    /// Replay the finalizer on one incoming path without publishing path-specific bindings at its source offsets.
+    func finalizerTransfer(
+        _ node: SyntaxNode, in region: Region, startingWith updates: Bindings, state: Bindings
+    ) -> Bindings? {
+        let names = Set(MemberDeclarations.leaves(of: node).filter { $0.kind == "identifier" }.map(\.text))
+        var input = names.reduce(into: Bindings()) { selected, name in
+            selected[name] = updates[name] ?? state[name]
+        }
+        var isolated = Self(classPath: classPath)
+        isolated.record(input, from: node.range.start.utf16Offset, in: region)
+        guard let result = isolated.evaluate(node, in: region, state: &input) else { return nil }
+        return updates.merging(result) { _, last in last }
     }
 
     func valueHint(_ node: SyntaxNode?) -> ReceiverTypeHint {
@@ -459,19 +511,6 @@ struct PythonReceiverFlow {
 }
 
 extension PythonReceiverFlow {
-    static func capturedNames(of entity: SourceEntity, in entities: [SourceEntity]) -> Set<String> {
-        entities.reduce(into: []) { names, outer in
-            guard MemberDeclarations.isCallable(outer.kind), outer.id != entity.id,
-                  outer.path == entity.path, outer.body.range.start <= entity.range.start,
-                  entity.range.end <= outer.body.range.end
-            else { return }
-            names.formUnion(lexicalNames(in: outer.body).locals)
-            names.formUnion(outer.parameterNames ?? [])
-        }
-    }
-}
-
-extension PythonReceiverFlow {
     enum State: Hashable {
         case unbound, unknown, variable
         case type(ReceiverTypeHint)
@@ -505,6 +544,9 @@ extension PythonReceiverFlow {
                 nonlocals.formUnion(node.children.filter { $0.kind == "identifier" }.map(\.text))
             case "import_statement", "import_from_statement":
                 writes.formUnion(imports(in: definition).keys)
+            case "except_clause", "except_group_clause":
+                writes.formUnion(exceptionAliases(in: node))
+                pending.append(contentsOf: node.children.filter(\.isNamed))
             case "case_clause":
                 writes.formUnion(node.children.filter { $0.kind == "case_pattern" }.flatMap(matchCaptures))
                 pending.append(contentsOf: definition.children.filter(\.isNamed))

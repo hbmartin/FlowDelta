@@ -78,6 +78,15 @@ package extension MemberImports {
         stem(of: path, extensions: scriptExtensions)
     }
 
+    static func scriptModuleSuffix(for module: String) -> String? {
+        let stem = scriptStem(of: module)
+        if stem.hasPrefix("@/") || stem.hasPrefix("~/") {
+            let suffix = String(stem.dropFirst(2))
+            return suffix.isEmpty ? nil : suffix
+        }
+        return stem.contains("/") ? stem : nil
+    }
+
     static func scriptModuleStems(for module: String, importedBy path: String) -> [String]? {
         guard module == "." || module == ".." || module.hasPrefix("./") || module.hasPrefix("../") else { return nil }
         let stem = scriptStem(of: module)
@@ -179,6 +188,12 @@ struct ScriptModuleSyntax {
         case "lexical_declaration", "variable_declaration":
             readVariableBindings(node, into: &facts)
         case "ambient_declaration":
+            if !node.hasError, let module = namedChildren(of: node).first(where: { $0.nodeType == "module" }),
+               let specifier = literal(module.child(byFieldName: "name")),
+               let body = module.child(byFieldName: "body")
+            {
+                facts.ambientModules[specifier, default: []].append(body.range.location ..< NSMaxRange(body.range))
+            }
             if !node.hasError, children(of: node).contains(where: { $0.nodeType == "global" }),
                let body = namedChildren(of: node).first(where: { $0.nodeType == "statement_block" })
             {

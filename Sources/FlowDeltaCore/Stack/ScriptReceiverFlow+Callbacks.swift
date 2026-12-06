@@ -29,24 +29,32 @@ extension ScriptReceiverFlow {
         let hint: ReceiverTypeHint
         let callback: ScriptCallbackValue
         let site: StableID
+        let range: Range<Int>
     }
 
     private func mutations(in roots: [SyntaxNode], reached: Set<StableID>? = nil)
         -> (writes: [Mutation], unreachableCalls: Set<StableID>)
     {
-        var pending = roots.map { ($0, true) }
+        var pending: [(SyntaxNode, Bool, Range<Int>?)] = roots.map { ($0, true, nil) }
         var visitedClosures: Set<StableID> = []
         var result: [Mutation] = []
         var unreachable: Set<StableID> = []
-        while let (node, inLoop) = pending.popLast() {
-            guard !Self.callables.contains(node.kind) else { continue }
-            let active = !inLoop || reached?.contains(node.id) != false
-            pending.append(contentsOf: node.children.filter(\.isNamed).map { ($0, inLoop) })
+        while let (node, inLoop, suspension) = pending.popLast() {
+            let range = node.range.utf16Range
+            guard !Self.callables.contains(node.kind), range.lowerBound < (suspension?.upperBound ?? Int.max),
+                  !skippedLogicalRights.contains(node.id) || inLoop && reached != nil
+            else { continue }
+            let active = (!inLoop || reached?.contains(node.id) != false)
+                && Self.runsBeforeSuspension(range, suspension: suspension)
+            pending.append(contentsOf: node.children.filter(\.isNamed).map { ($0, inLoop, suspension) })
             if Self.isInvocation(node) {
                 if active {
                     for closure in callbacks(in: node) where visitedClosures.insert(closure.id).inserted {
                         if let body = closure.firstChild(fieldName: "body") {
-                            pending.append((body, false))
+                            let execution = executor(in: node, closures: [closure])
+                            if execution?.generator != true {
+                                pending.append((body, false, execution?.suspension))
+                            }
                         }
                     }
                 } else {
@@ -71,7 +79,8 @@ extension ScriptReceiverFlow {
                     location: Location(name: name, scope: scope),
                     hint: hint,
                     callback: target.kind == "identifier" ? callbackValue(of: value) : ScriptCallbackValue(),
-                    site: node.id
+                    site: node.id,
+                    range: node.range.utf16Range
                 )
             }
         }
@@ -139,8 +148,9 @@ extension ScriptReceiverFlow {
     mutating func applyCallbackEffects(of node: SyntaxNode, in context: Context) {
         let call = node.range.utf16Range
         let closures = callbacks(in: node)
-        let byLocation = Dictionary(grouping: callbackWrites(closures, at: call.lowerBound), by: \.location)
-        let definite = definiteExecutorWrites(of: node, closures: closures)
+        let effects = invocationWrites(of: node, closures: closures)
+        let byLocation = Dictionary(grouping: effects.writes, by: \.location)
+        let definite = effects.definite
         for (location, writes) in byLocation {
             guard let incoming = binding(location.name, at: call.lowerBound, in: location.scope) else { continue }
             let exact = writes.count == 1 && definite.contains(writes[0].site)
@@ -168,20 +178,187 @@ extension ScriptReceiverFlow {
         }
     }
 
-    private func definiteExecutorWrites(of node: SyntaxNode, closures: [SyntaxNode]) -> Set<StableID> {
+    func invocationWrites(
+        of node: SyntaxNode, closures: [SyntaxNode]
+    ) -> (writes: [Mutation], definite: Set<StableID>) {
+        let offset = node.range.start.utf16Offset
+        guard let executor = executor(in: node, closures: closures) else {
+            return (callbackWrites(closures, at: offset), [])
+        }
+        guard !executor.generator else { return ([], []) }
+        let writes = callbackWrites(closures, at: offset)
+        let immediate = writes.filter { Self.runsBeforeSuspension($0.range, suspension: executor.suspension) }
+        return (immediate, executor.definite)
+    }
+
+    private func executor(in node: SyntaxNode, closures: [SyntaxNode])
+        -> (generator: Bool, suspension: Range<Int>?, definite: Set<StableID>)?
+    {
         guard node.kind == "new_expression", let constructor = node.firstChild(fieldName: "constructor"),
               constructor.kind == "identifier", constructor.text == "Promise", !fileNames.contains("Promise"),
               binding("Promise", at: constructor.range.start.utf16Offset) == nil,
               closures.count == 1, let closure = closures.first,
               let body = closure.firstChild(fieldName: "body"),
               Self.callbackOperands(in: node).first.flatMap(Self.callbackOperand)?.id == closure.id
-        else { return [] }
-        // A straight-line assignment prefix is reached even when the remaining executor can leave early.
-        let statements = body.kind == "statement_block" ? body.children.filter(\.isNamed) : [body]
-        let expressions = statements.map { statement in
-            statement.kind == "expression_statement" ? statement.children.first(where: \.isNamed) : statement
+        else { return nil }
+        if closure.kind.contains("generator") {
+            return (true, nil, [])
         }
-        return Set(expressions.prefix { $0?.kind == "assignment_expression" }.compactMap { $0?.id })
+        var suspension: Range<Int>?
+        var definite: Set<StableID> = []
+        var uninterrupted = true
+        let statements = body.kind == "statement_block" ? body.children.filter(\.isNamed) : [body]
+        for statement in statements where !statement.kind.hasSuffix("comment") {
+            let expression = statement.kind == "expression_statement"
+                ? statement.children.first(where: \.isNamed) ?? statement : statement
+            if let awaitNode = Self.unconditionalAwait(in: expression) {
+                suspension = awaitNode.range.utf16Range
+                break
+            }
+            if uninterrupted, expression.kind == "assignment_expression",
+               let left = expression.firstChild(fieldName: "left"), left.kind == "identifier",
+               let right = expression.firstChild(fieldName: "right"),
+               isImmediatelyWritable(left, from: node.range.start.utf16Offset), completesImmediately(right)
+            {
+                definite.insert(expression.id)
+            } else {
+                uninterrupted = false
+            }
+        }
+        return (false, suspension, definite)
+    }
+
+    /// A write inside the operand of await runs before the enclosing await expression suspends.
+    private static func runsBeforeSuspension(_ range: Range<Int>, suspension: Range<Int>?) -> Bool {
+        guard let suspension else { return true }
+        return range.upperBound <= suspension.lowerBound
+            || range.lowerBound > suspension.lowerBound && range.upperBound <= suspension.upperBound
+    }
+
+    /// Walk operands evaluated on every straight-line path. A conditional or optional operand may never run.
+    private static func unconditionalAwait(in node: SyntaxNode) -> SyntaxNode? {
+        if node.kind == "await_expression" {
+            return node
+        }
+        let children: [SyntaxNode]
+        switch node.kind {
+        case "ternary_expression", "if_statement":
+            children = [node.firstChild(fieldName: "condition")].compactMap(\.self)
+        case "binary_expression" where ["&&", "||", "??"].contains(node.firstChild(fieldName: "operator")?.text ?? ""):
+            children = [node.firstChild(fieldName: "left")].compactMap(\.self)
+        case "augmented_assignment_expression" where logicalOperator(node) != nil:
+            children = [node.firstChild(fieldName: "left")].compactMap(\.self)
+        case "call_expression", "subscript_expression", "member_expression":
+            if node.children.contains(where: { $0.kind == "optional_chain" }) {
+                children = [node.firstChild(fieldName: "function") ?? node.firstChild(fieldName: "object")]
+                    .compactMap(\.self)
+            } else {
+                children = node.children.filter(\.isNamed)
+            }
+        case "assignment_expression", "augmented_assignment_expression", "binary_expression", "unary_expression",
+             "parenthesized_expression", "as_expression", "satisfies_expression", "array", "spread_element",
+             "sequence_expression", "variable_declarator", "lexical_declaration", "variable_declaration",
+             "return_statement", "throw_statement", "arguments", "new_expression":
+            children = node.children.filter(\.isNamed)
+        default:
+            return nil
+        }
+        return children.lazy.compactMap(unconditionalAwait).first
+    }
+
+    private func isImmediatelyWritable(_ target: SyntaxNode, from offset: Int) -> Bool {
+        guard let scope = binding(target.text, at: target.range.start.utf16Offset)?.scriptScope else { return false }
+        let location = Location(name: target.text, scope: scope)
+        return !immutableLocations.contains(location) && (lexicalInitializations[location] ?? 0) <= offset
+    }
+
+    private func completesImmediately(_ node: SyntaxNode) -> Bool {
+        guard let value = Self.callbackOperand(node) else { return false }
+        if ["number", "string", "true", "false", "null", "arrow_function", "function_expression"].contains(value.kind) {
+            return true
+        }
+        guard value.kind == "new_expression", let type = value.firstChild(fieldName: "constructor"),
+              type.kind == "identifier",
+              value.firstChild(fieldName: "arguments")?.children.contains(where: \.isNamed) != true,
+              let declared = simpleConstructors[type.text], declared <= type.range.start.utf16Offset
+        else { return false }
+        return binding(type.text, at: type.range.start.utf16Offset) == nil
+    }
+
+    func logicalAssignmentTaken(
+        _ node: SyntaxNode, overriding: (Location) -> ScriptCallbackValue? = { _ in nil }
+    ) -> Bool? {
+        guard let left = node.firstChild(fieldName: "left"), left.kind == "identifier",
+              let binding = binding(left.text, at: left.range.end.utf16Offset), let scope = binding.scriptScope
+        else { return nil }
+        return Self.assignmentTaken(
+            node,
+            old: overriding(Location(name: left.text, scope: scope)) ?? binding.scriptCallback
+        )
+    }
+
+    mutating func join(
+        _ node: SyntaxNode,
+        branches: [Range<Int>],
+        hasFallthrough: Bool,
+        at offset: Int?,
+        _ context: Context,
+        before: Int? = nil
+    ) {
+        let changes = branches.map { writes.removeValue(forKey: $0) ?? [:] }
+        let locations = Set(changes.flatMap(\.keys))
+        let start = before ?? (node.firstChild(fieldName: "condition") ?? node.firstChild(fieldName: "right"))?
+            .range.end.utf16Offset ?? node.range.start.utf16Offset
+        let end = offset ?? node.range.end.utf16Offset
+        for location in locations where end < location.scope.upperBound {
+            guard let incoming = binding(location.name, at: start, in: location.scope) else { continue }
+            let initial = Value(hint: incoming.hint, callback: incoming.scriptCallback)
+            var values = changes.map { $0[location] ?? initial }
+            if hasFallthrough {
+                values.append(initial)
+            }
+            let hints = Set(values.map(\.hint))
+            let hint = hints.count == 1 ? hints.first ?? ReceiverTypeHint() : ReceiverTypeHint()
+            let callbacks = values.map(\.callback)
+            let callback = callbacks.dropFirst()
+                .reduce(callbacks.first ?? ScriptCallbackValue()) { $0.joined(with: $1) }
+            apply(
+                location.name,
+                hint: assignedHint(hint, to: location),
+                callback: callback,
+                from: end,
+                scope: location.scope,
+                in: context
+            )
+        }
+    }
+
+    func assignedHint(_ hint: ReceiverTypeHint, to location: Location) -> ReceiverTypeHint {
+        hint == ReceiverTypeHint() ? declaredHints[location] ?? hint : hint
+    }
+
+    mutating func apply(
+        _ name: String,
+        hint: ReceiverTypeHint,
+        evidence: Evidence = .known,
+        callback: ScriptCallbackValue = ScriptCallbackValue(),
+        from start: Int,
+        scope: Range<Int>,
+        in context: Context
+    ) {
+        if let branch = context.branch {
+            writes[branch, default: [:]][Location(name: name, scope: scope)] = Value(hint: hint, callback: callback)
+        }
+        let end = min(scope.upperBound, context.callable.upperBound, context.branch?.upperBound ?? scope.upperBound)
+        MemberReceiverBindings.addBinding(
+            name,
+            hint: hint,
+            evidence: evidence,
+            in: start ..< max(start, end),
+            scriptScope: scope,
+            scriptCallback: callback,
+            into: &bindings
+        )
     }
 
     static func isInvocation(_ node: SyntaxNode) -> Bool {

@@ -95,10 +95,12 @@ extension PythonReceiverFlow {
             visit(child, in: region, state: &state)
         }
         var outputs: [Bindings] = []
-        var exhaustive = false
-        for item in body.children where item.kind == "case_clause" && !exhaustive {
+        var remaining: Bindings? = [:]
+        for item in body.children where item.kind == "case_clause" {
+            guard let entry = remaining else { break }
             let start = checkpoint(in: region)
             let caseRegion = region.ending(at: item.range.end.utf16Offset)
+            apply(entry, from: item.range.start.utf16Offset, in: caseRegion, to: &state)
             let patterns = item.children.filter { $0.kind == "case_pattern" }
             let captures = Set(patterns.flatMap(Self.matchCaptures))
             let captureEnd = patterns.last?.range.end.utf16Offset ?? item.range.start.utf16Offset
@@ -112,14 +114,21 @@ extension PythonReceiverFlow {
             if let guardNode {
                 visit(guardNode, in: caseRegion, state: &state)
             }
-            if let suite = item.firstChild(fieldName: "consequence"), visit(suite, in: caseRegion, state: &state) {
+            let condition = guardNode?.children.first(where: \.isNamed)
+            let truth = condition.flatMap(Self.constantTruth(of:))
+            let guardFailure = guardNode != nil && truth != true ? changes(since: start, in: state) : nil
+            if truth != false, let suite = item.firstChild(fieldName: "consequence"),
+               visit(suite, in: caseRegion, state: &state)
+            {
                 outputs.append(changes(since: start, in: state))
             }
-            exhaustive = guardNode == nil && patterns.contains(where: Self.irrefutablePattern)
             restore(start, state: &state)
+            let miss = patterns.contains(where: Self.irrefutablePattern) ? nil : entry
+            let fallthroughs = [miss, guardFailure].compactMap(\.self)
+            remaining = fallthroughs.isEmpty ? nil : joinedBranches(fallthroughs, in: state)
         }
-        if !exhaustive {
-            outputs.append([:])
+        if let remaining {
+            outputs.append(remaining)
         }
         merge(outputs, at: node.range.end.utf16Offset, in: region, into: &state)
         return !outputs.isEmpty
@@ -161,10 +170,25 @@ extension PythonReceiverFlow {
             normal = evaluate(alternative, in: section, startingWith: entry, state: &state)
         }
         var outputs = normal.map { [$0] } ?? []
-        for handler in node.children where handler.kind == "except_clause" {
+        var unwinding = [exceptional]
+        for handler in node.children where handler.kind == "except_clause" || handler.kind == "except_group_clause" {
             let section = region.ending(at: handler.range.end.utf16Offset)
+            let before = (loops.last?.breaks.count ?? 0, loops.last?.continues.count ?? 0)
+            let aliases = Self.exceptionAliases(in: handler)
+            let cleared = Dictionary(uniqueKeysWithValues: aliases.map { ($0, State.unknown) })
             if let result = evaluate(handler, in: section, startingWith: exceptional, state: &state) {
-                outputs.append(result)
+                outputs.append(result.merging(cleared) { _, last in last })
+            }
+            if !aliases.isEmpty {
+                if let index = loops.indices.last, loops[index].scope == region.scope {
+                    for exit in before.0 ..< loops[index].breaks.count {
+                        loops[index].breaks[exit].merge(cleared) { _, last in last }
+                    }
+                    for exit in before.1 ..< loops[index].continues.count {
+                        loops[index].continues[exit].merge(cleared) { _, last in last }
+                    }
+                }
+                unwinding.append(exceptional.merging(cleared) { _, last in last })
             }
         }
         if let finalizer = node.children.first(where: { $0.kind == "finally_clause" }) {
@@ -172,7 +196,7 @@ extension PythonReceiverFlow {
                 finalizer,
                 in: region,
                 continuing: outputs,
-                exceptional: exceptional,
+                unwinding: unwinding,
                 earlierExits: (oldBreaks, oldContinues),
                 state: &state
             )
@@ -181,43 +205,66 @@ extension PythonReceiverFlow {
         return !outputs.isEmpty
     }
 
+    static func exceptionAliases(in handler: SyntaxNode) -> Set<String> {
+        let targets = handler.children.filter { $0.kind == "as_pattern" }.flatMap(Self.targets(of:))
+        let alias = handler.firstChild(fieldName: "alias").map(Self.pattern) ?? []
+        return Set(targets + alias)
+    }
+
     private mutating func visitFinally(
         _ finalizer: SyntaxNode,
         in region: Region,
         continuing: [Bindings],
-        exceptional: Bindings,
+        unwinding: [Bindings],
         earlierExits: (breaks: Int, continues: Int),
         state: inout Bindings
     ) -> [Bindings] {
-        let earlierBreaks = loops.last?.breaks.count ?? 0
-        let earlierContinues = loops.last?.continues.count ?? 0
         let section = region.ending(at: finalizer.range.end.utf16Offset)
-        let entry = joinedBranches(continuing + [exceptional], in: state)
-        let final = evaluate(finalizer, in: section, startingWith: entry, state: &state)
-        let writes = Self.lexicalNames(in: finalizer).writes
-        if let index = loops.indices.last, loops[index].scope == region.scope {
-            if final == nil {
-                loops[index].breaks.removeSubrange(earlierExits.breaks ..< earlierBreaks)
-                loops[index].continues.removeSubrange(earlierExits.continues ..< earlierContinues)
-            } else {
-                for exit in earlierExits.breaks ..< earlierBreaks {
-                    for name in writes {
-                        loops[index].breaks[exit][name] = .unknown
-                    }
-                }
-                for exit in earlierExits.continues ..< earlierContinues {
-                    for name in writes {
-                        loops[index].continues[exit][name] = .unknown
-                    }
-                }
+        let activeLoop = loops.indices.last.flatMap { loops[$0].scope == region.scope ? $0 : nil }
+        let priorBreaks = activeLoop.map { Array(loops[$0].breaks.dropFirst(earlierExits.breaks)) } ?? []
+        let priorContinues = activeLoop.map { Array(loops[$0].continues.dropFirst(earlierExits.continues)) } ?? []
+        // Loop exits are deltas from the loop header. The state here is the entry to the try.
+        let loopCheckpoint = activeLoop.map { loops[$0].checkpoint }
+        let loopEntry = loopCheckpoint.map { changes(since: $0, in: state) } ?? [:]
+        let priorValues = loopCheckpoint.map { values(at: $0, names: Set(loopEntry.keys)) } ?? [:]
+        func atTry(_ exit: Bindings) -> Bindings {
+            priorValues.merging(exit) { _, last in last }
+        }
+        let inputs = continuing + unwinding + priorBreaks.map(atTry) + priorContinues.map(atTry)
+        let entry = joinedBranches(inputs, in: state)
+        _ = evaluate(finalizer, in: section, startingWith: entry, state: &state)
+        let current = state
+        var transfers: [Bindings: Bindings] = [:]
+        var terminated: Set<Bindings> = []
+        func transfer(_ input: Bindings) -> Bindings? {
+            if terminated.contains(input) {
+                return nil
             }
+            if let cached = transfers[input] {
+                return cached
+            }
+            let result = finalizerTransfer(finalizer, in: section, startingWith: input, state: current)
+            if let result {
+                transfers[input] = result
+            } else {
+                terminated.insert(input)
+            }
+            return result
         }
-        if let final {
-            let finalWrites = Dictionary(uniqueKeysWithValues: writes.map { name in
-                (name, final[name] ?? state[name] ?? .unknown)
-            })
-            return continuing.map { $0.merging(finalWrites) { _, last in last } }
+        let continuingOutputs = continuing.compactMap(transfer)
+        if let index = activeLoop {
+            let endBreaks = earlierExits.breaks + priorBreaks.count
+            let endContinues = earlierExits.continues + priorContinues.count
+            let breaks = priorBreaks.map(atTry).compactMap(transfer)
+            let continues = priorContinues.map(atTry).compactMap(transfer)
+            func fromLoop(_ delta: Bindings) -> Bindings {
+                loopEntry.merging(delta) { _, last in last }
+            }
+            loops[index].breaks.replaceSubrange(earlierExits.breaks ..< endBreaks, with: breaks.map(fromLoop))
+            loops[index].continues.replaceSubrange(
+                earlierExits.continues ..< endContinues, with: continues.map(fromLoop)
+            )
         }
-        return []
+        return continuingOutputs
     }
 }
