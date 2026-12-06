@@ -34,8 +34,23 @@ package struct ScriptModuleFacts: Sendable {
 
     package var commonJSRoot: ExportTarget?
     package var commonJSPropertyTargets: [String: ExportTarget] = [:]
+    /// Every property a CommonJS write may have set, whether or not its value is known.
+    package var commonJSWrittenProperties: Set<String> = []
+    /// Whether the written properties are the whole CommonJS surface: `module.exports` was last replaced, for certain,
+    /// by an object literal.
+    package var commonJSSurfaceIsClosed = false
     package var commonJSExport: String? {
         commonJSRoot?.name
+    }
+
+    /// What `require`'s result exposes as the property: its known CommonJS value, else the file's declaration of
+    /// that name unless a write may have set the property otherwise or the surface is known to lack it.
+    package func commonJSMember(_ name: String) -> ExportTarget? {
+        if let target = commonJSPropertyTargets[name] {
+            return target
+        }
+        guard hasCommonJSWrites else { return ExportTarget(name: name) }
+        return commonJSSurfaceIsClosed || commonJSWrittenProperties.contains(name) ? nil : ExportTarget(name: name)
     }
 
     package var commonJSProperties: [String: String] {

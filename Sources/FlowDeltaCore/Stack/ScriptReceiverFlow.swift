@@ -43,14 +43,19 @@ struct ScriptReceiverFlow {
     var loopCallTargets: [StableID: Set<StableID>] = [:]
     var loopLabels: [StableID: Set<String>] = [:]
     var unreachableLoopCalls: Set<StableID> = []
+    /// The body of the entity this flow is for, when the flow runs from an enclosing function's body: bindings of
+    /// scopes around it shadow nothing, as they don't exist in the entity's own flow.
+    private let focus: Range<Int>?
 
     init(
         entity: SourceEntity,
         language: SourceLanguage,
         annotations: [(String, ReceiverTypeHint)],
         fileNames: Set<String> = [],
-        simpleConstructors: [String: Int] = [:]
+        simpleConstructors: [String: Int] = [:],
+        focus: Range<Int>? = nil
     ) {
+        self.focus = focus
         self.language = language
         path = entity.path
         self.fileNames = fileNames
@@ -324,8 +329,9 @@ struct ScriptReceiverFlow {
             let typed = pattern.kind == "identifier" && annotation != nil && hint.type != "any"
             let permitsHint = node.kind == "arrow_function" || node.kind == "function_expression"
             for name in Self.names(in: pattern) {
-                let shadows = binding(name, at: scope.lowerBound, excluding: scope) != nil
-                let evidence: Evidence = typed ? .annotated : permitsHint && !shadows ? .variable : .known
+                let shadows = shadows(name, at: scope.lowerBound, excluding: scope)
+                let variable = scope == focus || permitsHint && !shadows
+                let evidence: Evidence = typed ? .annotated : variable ? .variable : .known
                 if typed, hint != ReceiverTypeHint() {
                     declaredHints[Location(name: name, scope: scope)] = hint
                 }
@@ -365,7 +371,7 @@ struct ScriptReceiverFlow {
             if pattern.kind == "identifier", !erased, let stated, stated != ReceiverTypeHint() {
                 declaredHints[Location(name: name, scope: context.scope)] = stated
             }
-            let known = binding(name, at: node.range.start.utf16Offset, excluding: context.scope) != nil
+            let known = shadows(name, at: node.range.start.utf16Offset, excluding: context.scope)
                 || value?.kind == "new_expression" && hint == ReceiverTypeHint()
             apply(
                 name,
@@ -421,7 +427,7 @@ struct ScriptReceiverFlow {
             let freshVar = kind == "var" && former?.from == context.callable.lowerBound
                 && former?.evidence == .known && former?.hint == ReceiverTypeHint() && former?.scriptCallables
                 .isEmpty == true
-            let shadowed = binding(name, at: right.range.start.utf16Offset, excluding: context.scope) != nil
+            let shadowed = shadows(name, at: right.range.start.utf16Offset, excluding: context.scope)
             let heuristic = loopHint == ReceiverTypeHint() && (newBlockBinding && !shadowed || freshVar)
             let evidence: Evidence = heuristic ? .variable : .known
             let scope: Range<Int>? = switch kind {
@@ -475,6 +481,17 @@ struct ScriptReceiverFlow {
         _ name: String, at offset: Int, in scope: Range<Int>? = nil, excluding excluded: Range<Int>? = nil
     ) -> Binding? {
         MemberReceiverBindings.lexicalBinding(in: bindings[name] ?? [], at: offset, in: scope, excluding: excluded)
+    }
+
+    /// Whether a scope other than `excluded` binds the name at the offset, leaving out the scopes around `focus`.
+    private func shadows(_ name: String, at offset: Int, excluding excluded: Range<Int>) -> Bool {
+        (bindings[name] ?? []).contains { candidate in
+            guard candidate.from <= offset, offset < candidate.through, let lexical = candidate.scriptScope,
+                  lexical != excluded
+            else { return false }
+            guard let focus, lexical != focus else { return true }
+            return !(lexical.lowerBound <= focus.lowerBound && focus.upperBound <= lexical.upperBound)
+        }
     }
 
     static func names(in pattern: SyntaxNode) -> [String] {

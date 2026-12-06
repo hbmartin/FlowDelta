@@ -461,7 +461,7 @@ struct CallResolver {
                 let targets = modules.flatMap { caller.callables.scriptModulesByStem[$0] ?? [:] }
                 if targets.contains(where: \.value.hasCommonJSWrites) {
                     let candidates = targets.flatMap { path, facts in
-                        facts.commonJSPropertyTargets[site.name].map {
+                        facts.commonJSMember(site.name).map {
                             scriptExportCandidates($0, in: path, for: caller)
                         } ?? []
                     }

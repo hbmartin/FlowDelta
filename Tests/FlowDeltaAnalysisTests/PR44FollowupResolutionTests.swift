@@ -99,4 +99,65 @@ final class PR44FollowupResolutionTests: XCTestCase {
             "client -> ?save - added"
         ])
     }
+
+    // MARK: JavaScript and TypeScript
+
+    func testNestedScriptParametersKeepNameEvidenceBesideLocalClasses() throws {
+        let report = try analyzeMembers([("list.ts", .typescript, "", """
+        class Store { save() {} }
+        declare function load(): unknown
+        export function list(el: { className: string }) {
+            function persist(store) { store.save() }
+            el.className = 'x'
+            persist(null)
+        }
+        export function build(store: unknown) {
+            class Local { run() {} }
+            function keep(store) { store.save() }
+            function fresh() { const store = load(); store.save() }
+            keep(null)
+            fresh()
+            return new Local()
+        }
+        """)])
+        XCTAssertEqual(callEdges(in: report, from: ["persist", "keep", "fresh"]).filter { $0.contains("save") }, [
+            "fresh -> Store.save receiver added",
+            "keep -> Store.save receiver added",
+            "persist -> Store.save receiver added"
+        ])
+    }
+
+    func testWholeRequireFallsBackToModuleFunctionsUnlessTheSurfaceIsKnown() throws {
+        let report = try analyzeMembers([
+            ("umd.js", .javascript, "", """
+            (function (root, f) { if (typeof exports === 'object') module.exports = f() })(this, function () {
+                function foo() {}
+                return { foo }
+            })
+            """),
+            ("closed.js", .javascript, "", """
+            function foo() {}
+            function bar() {}
+            module.exports = { foo };
+            """),
+            ("use.js", .javascript, "", """
+            const umd = require('./umd')
+            const closed = require('./closed')
+            export function a() { umd.foo() }
+            export function b() { closed.bar() }
+            export function c() { closed.foo() }
+            """)
+        ])
+        XCTAssertEqual(callEdges(in: report, from: ["a", "b", "c"]), [
+            "a -> foo direct added", "b -> ?bar - added", "c -> foo direct added"
+        ])
+        let graph = try XCTUnwrap(report.callGraph)
+        let byID = Dictionary(uniqueKeysWithValues: graph.nodes.map { ($0.id, $0) })
+        let paths = Dictionary(uniqueKeysWithValues: graph.edges.compactMap { edge -> (String, String)? in
+            guard let caller = byID[edge.caller]?.name, let path = byID[edge.callee]?.path else { return nil }
+            return (caller, path)
+        })
+        XCTAssertEqual(paths["a()"], "umd.js")
+        XCTAssertEqual(paths["c()"], "closed.js")
+    }
 }
