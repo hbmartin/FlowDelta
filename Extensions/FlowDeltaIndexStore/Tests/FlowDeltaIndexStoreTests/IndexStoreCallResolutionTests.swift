@@ -422,6 +422,45 @@ final class IndexStoreCallResolutionTests: XCTestCase {
         XCTAssertEqual(try enricher.enrich(graph, sourceFiles: [file.path]).edges, [edge])
     }
 
+    func testAbsoluteTestPathsAllowFallbackWithoutClassifyingCheckoutAncestors() throws {
+        let fixture = try Fixture(
+            files: ["Tests/Caller.swift": "func caller() { helper() }\nfunc helper() {}"],
+            checkout: "repo"
+        )
+        defer { fixture.remove() }
+        try Fixture.run(
+            "/usr/bin/git",
+            arguments: ["init", "--quiet", fixture.root.appendingPathComponent("repo").path]
+        )
+        let path = try XCTUnwrap(fixture.sourceFiles.first)
+        let caller = CallGraphNode(id: id("caller"), name: "caller()", path: path, state: .retained)
+        let helper = CallGraphNode(id: id("helper"), name: "helper()", path: path, state: .retained)
+        let original = CallGraph(nodes: [caller, helper], edges: [])
+        let enriched = try fixture.enricher.enrich(original, sourceFiles: fixture.sourceFiles)
+        XCTAssertEqual(enriched.edges, [
+            CallGraphEdge(caller: caller.id, callee: helper.id, state: .retained, resolution: .name)
+        ])
+    }
+
+    func testAnAnalyzedSubdirectoryFileCannotClaimAShorterGraphPath() throws {
+        let fixture = try Fixture(files: [
+            "pkg/Anchor.swift": "func anchor() {}",
+            "pkg/Sources/App/Utils.swift": "func actualHelper() {}\nfunc actualCaller() { actualHelper() }"
+        ], checkout: "mono")
+        defer { fixture.remove() }
+        try Fixture.run(
+            "/usr/bin/git",
+            arguments: ["init", "--quiet", fixture.root.appendingPathComponent("mono").path]
+        )
+        let graph = CallGraph(nodes: [
+            Fixture.node(id("anchor"), "anchor()", path: "Anchor.swift", lines: 0 ... 0),
+            Fixture.node(id("decoyHelper"), "decoyHelper()", path: "Utils.swift", lines: 0 ... 0),
+            Fixture.node(id("decoyCaller"), "decoyCaller()", path: "Utils.swift", lines: 1 ... 1)
+        ], edges: [])
+        let enriched = try fixture.enricher.enrich(graph, sourceFiles: fixture.sourceFiles)
+        XCTAssertFalse(enriched.edges.contains { $0.caller == id("decoyCaller") || $0.callee == id("decoyHelper") })
+    }
+
     func testForeignCheckoutCannotClaimAnAppGraphPath() throws {
         let fixture = try fixture([
             "app/App.swift": "func caller() { helper(); own() }",
@@ -442,8 +481,10 @@ final class IndexStoreCallResolutionTests: XCTestCase {
         let graph = CallGraph(nodes: [caller, own] + decoys, edges: [])
         let sources = fixture.sourceFiles.filter { $0.contains("/app/") }
         let result = try fixture.enricher.enrich(graph, sourceFiles: sources)
-        XCTAssertEqual(result.edges, [
-            CallGraphEdge(caller: caller.id, callee: own.id, state: .retained, resolution: .index)
+        let external = try XCTUnwrap(result.nodes.first { $0.external && $0.name == "helper()" })
+        XCTAssertEqual(Set(result.edges), [
+            CallGraphEdge(caller: caller.id, callee: own.id, state: .retained, resolution: .index),
+            CallGraphEdge(caller: caller.id, callee: external.id, state: .retained, resolution: .index)
         ])
         XCTAssertEqual(try fixture.enricher.enrich(graph, sourceFiles: sources.reversed()), result)
     }

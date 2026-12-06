@@ -2,6 +2,15 @@ extension MemberIndex {
     func propertyReceiver(
         _ member: String, on owner: MemberReceiver, isStatic: Bool, from scope: MemberScope
     ) -> MemberReceiver? {
+        let tables = propertyTables(for: scope)
+        if case let .scriptLocalClass(local, _) = owner {
+            let properties = tables.scriptLocalProperties[local]?[member] ?? []
+            return commonPropertyReceiver(
+                properties.filter { $0.type.isStatic == isStatic },
+                tables: tables,
+                scope: scope
+            )
+        }
         let root: [String]
         let written: String?
         let exact: MemberScope?
@@ -11,7 +20,7 @@ extension MemberIndex {
             (root, written, exact) = (path, name, nil)
         case let .owner(path):
             (root, written, exact) = (path, nil, nil)
-        case let .propertyType(declaration):
+        case let .propertyType(declaration), let .scriptImportedType(declaration, _):
             (root, written, exact) = (declaration.typePath, nil, declaration)
         case let .pythonImportedType(imported):
             guard let declaration = pythonImportedScope(imported, from: scope) else { return nil }
@@ -20,7 +29,6 @@ extension MemberIndex {
             return nil
         }
         let path = scope.family == .go ? goMemberOwner(member, receiver: root, scope: exact ?? scope) ?? root : root
-        let tables = propertyTables(for: scope)
         var visible = tables.properties[scope.family]?[path]?[member, default: []].filter { property in
             guard property.type.isStatic == isStatic || scope.family == .python && !isStatic else { return false }
             if let exact {
@@ -28,12 +36,21 @@ extension MemberIndex {
             }
             return canSee(type: path, in: property.scope.path, from: scope, named: written)
         } ?? []
-        // An instance attribute takes precedence over a Python class attribute with the same name.
         if scope.family == .python, !isStatic, visible.contains(where: { !$0.type.isStatic }) {
-            visible.removeAll { $0.type.isStatic }
+            visible = visible.filter { !$0.type.isStatic || $0.type.pythonInstanceAnnotation }
         }
+        return commonPropertyReceiver(visible, tables: tables, scope: scope)
+    }
+
+    private func commonPropertyReceiver(
+        _ visible: [LocatedProperty], tables: MemberDeclarationTables, scope: MemberScope
+    ) -> MemberReceiver? {
         let stated = visible.filter(\.type.isExplicit)
-        let candidates = stated.isEmpty ? visible : stated
+        let candidates: [LocatedProperty] = if scope.family == .python, !stated.isEmpty {
+            visible.filter { $0.type.isExplicit || !$0.type.isStatic && $0.type.hasReceiver }
+        } else {
+            stated.isEmpty ? visible : stated
+        }
         let types = candidates.compactMap { propertyValueReceiver(for: $0, tables: tables) }
         guard let first = types.first, types.count == candidates.count,
               types.allSatisfy({ identityAcrossRevisions(of: $0, side: scope.side)
@@ -64,6 +81,9 @@ extension MemberIndex {
         let classes = definitions.filter {
             MemberImports.module(imported.module, importedBy: scope.path, is: $0.path, family: .python)
         }
+        if imported.classOnly {
+            return classes.count == 1 ? classes.first : nil
+        }
         let factories = pythonFactories(namedBy: imported, from: scope)
         if classes.count == 1, factories.isEmpty {
             return classes.first
@@ -79,7 +99,7 @@ extension MemberIndex {
     }
 
     private func pythonFactories(namedBy imported: PythonReceiverImport, from scope: MemberScope)
-        -> [MemberTypeNames.PythonCallable]
+        -> Set<MemberTypeNames.PythonCallable>
     {
         guard imported.typePath.count == 1, let symbol = imported.typePath.first else { return [] }
         return (typeNames(on: scope.side).pythonCallables[symbol] ?? []).filter {
@@ -92,6 +112,7 @@ extension MemberIndex {
         case receiver(MemberReceiver)
         case property(MemberFamily, [String], DeclarationUnit)
         case localClass(StableID, isStatic: Bool)
+        case scriptImport([String], String, isStatic: Bool)
     }
 
     enum DeclarationUnit: Hashable {
@@ -103,6 +124,9 @@ extension MemberIndex {
     func identityAcrossRevisions(of receiver: MemberReceiver, side: Side) -> ReceiverIdentity {
         if case let .scriptLocalClass(local, isStatic) = receiver, let id = localScriptClasses.changes[side]?[local] {
             return .localClass(id, isStatic: isStatic)
+        }
+        if case let .scriptImportedType(scope, isStatic) = receiver {
+            return .scriptImport(scope.typePath, scope.path, isStatic: isStatic)
         }
         guard case let .propertyType(scope) = receiver else { return .receiver(receiver) }
         let unit: DeclarationUnit = switch scope.family {

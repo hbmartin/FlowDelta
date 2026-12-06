@@ -1,10 +1,12 @@
 /// Computes the callable targets that can reach calls on any loop iteration.
 struct ScriptLoopCallbacks {
     typealias Location = ScriptReceiverFlow.Location
-    typealias State = [Location: Set<StableID>]
+    typealias State = [Location: ScriptCallbackValue]
 
     struct Control {
         let isLoop: Bool
+        var isSwitch = false
+        var labels: Set<String> = []
         var breaks: [State] = []
         var continues: [State] = []
     }
@@ -14,7 +16,9 @@ struct ScriptLoopCallbacks {
     var reached: Set<StableID> = []
     var controls: [Control] = []
 
-    mutating func replayLoop(_ node: SyntaxNode, incoming: State) -> (entry: State, exit: State) {
+    mutating func replayLoop(
+        _ node: SyntaxNode, incoming: State, labels: Set<String> = []
+    ) -> (entry: State, exit: State) {
         guard let body = node.firstChild(fieldName: "body") else { return (incoming, incoming) }
         let kind = node.kind
         let condition = node.firstChild(fieldName: "condition")
@@ -27,9 +31,10 @@ struct ScriptLoopCallbacks {
                 replay(condition, state: &state)
             }
             if kind == "for_in_statement", let target = node.firstChild(fieldName: "left") {
+                replay(target, state: &state)
                 assign(target, value: nil, state: &state)
             }
-            controls.append(Control(isLoop: true))
+            controls.append(Control(isLoop: true, labels: labels))
             let fallsThrough = replay(body, state: &state)
             let exits = controls.removeLast()
             var backEdges = exits.continues + (fallsThrough ? [state] : [])
@@ -56,12 +61,11 @@ struct ScriptLoopCallbacks {
         reached.insert(node.id)
         guard !ScriptReceiverFlow.callables.contains(node.kind) else { return true }
         switch node.kind {
-        case "for_statement", "while_statement", "for_in_statement", "do_statement":
-            if let before = node.firstChild(fieldName: "initializer") ?? node.firstChild(fieldName: "right") {
-                replay(before, state: &state)
-            }
-            state = replayLoop(node, incoming: state).exit
+        case let kind where Self.loops.contains(kind):
+            replayNestedLoop(node, labels: [], state: &state)
             return true
+        case "labeled_statement":
+            return replayLabel(node, state: &state)
         case "break_statement", "continue_statement":
             return replayTransfer(node, state: state)
         default:
@@ -69,12 +73,59 @@ struct ScriptLoopCallbacks {
         }
     }
 
+    static let loops = ["for_statement", "while_statement", "for_in_statement", "do_statement"]
+
+    private mutating func replayNestedLoop(_ node: SyntaxNode, labels: Set<String>, state: inout State) {
+        if let before = node.firstChild(fieldName: "initializer") ?? node.firstChild(fieldName: "right") {
+            replay(before, state: &state)
+        }
+        state = replayLoop(node, incoming: state, labels: labels).exit
+    }
+
+    static func labeledBody(of node: SyntaxNode) -> (body: SyntaxNode, names: Set<String>, statements: Set<StableID>) {
+        var labels: Set<String> = []
+        var statements: Set<StableID> = []
+        var body = node
+        while body.kind == "labeled_statement",
+              let label = body.firstChild(fieldName: "label"), let child = body.firstChild(fieldName: "body")
+        {
+            statements.insert(body.id)
+            labels.insert(label.text)
+            body = child
+        }
+        return (body, labels, statements)
+    }
+
+    private mutating func replayLabel(_ node: SyntaxNode, state: inout State) -> Bool {
+        let (body, labels, statements) = Self.labeledBody(of: node)
+        reached.formUnion(statements)
+        guard body.id != node.id else { return true }
+        if Self.loops.contains(body.kind) {
+            reached.insert(body.id)
+            replayNestedLoop(body, labels: labels, state: &state)
+            return true
+        }
+        controls.append(Control(isLoop: false, labels: labels))
+        let fallsThrough = replay(body, state: &state)
+        let stopped = controls.removeLast().breaks
+        let paths = stopped + (fallsThrough ? [state] : [])
+        guard !paths.isEmpty else { return false }
+        state = joined(paths, at: body.range.start.utf16Offset)
+        return true
+    }
+
     private mutating func replayTransfer(_ node: SyntaxNode, state: State) -> Bool {
-        // Labeled transfers can leave a different enclosing region.
-        guard node.firstChild(fieldName: "label") == nil else { return true }
-        if node.kind == "break_statement", let index = controls.indices.last {
+        let breaking = node.kind == "break_statement"
+        let label = node.firstChild(fieldName: "label")?.text
+        guard let index = controls.lastIndex(where: { control in
+            if let label {
+                return control.labels.contains(label) && (breaking || control.isLoop)
+            }
+            return control.isLoop || breaking && control.isSwitch
+        }) else { return false }
+        if breaking {
             controls[index].breaks.append(state)
-        } else if let index = controls.lastIndex(where: \.isLoop) {
+        } else {
             controls[index].continues.append(state)
         }
         return false
@@ -92,11 +143,20 @@ struct ScriptLoopCallbacks {
         }
         let (target, value) = ScriptReceiverFlow.writtenValue(of: node)
         if let target {
-            assign(target, value: value, state: &state)
+            assign(target, value: value, operation: node, state: &state)
         }
-        if node.kind == "call_expression" {
-            for operand in ScriptReceiverFlow.callbackOperands(in: node) {
-                calls[node.id, default: []].formUnion(targets(of: operand, in: state))
+        if ScriptReceiverFlow.isInvocation(node) {
+            let possible = ScriptReceiverFlow.callbackOperands(in: node).reduce(into: Set<StableID>()) {
+                $0.formUnion(flow.callbackValue(of: $1, overriding: { state[$0] }).targets)
+            }
+            calls[node.id, default: []].formUnion(possible)
+            let closures = possible.compactMap { flow.callableNodes[$0] }
+            let position = node.range.start.utf16Offset
+            for mutation in flow.callbackWrites(closures, at: position) {
+                let location = mutation.location
+                let previous = state[location] ?? flow.binding(location.name, at: position, in: location.scope)?
+                    .scriptCallback ?? ScriptCallbackValue()
+                state[location] = previous.joined(with: mutation.callback)
             }
         }
         return node.kind != "return_statement" && node.kind != "throw_statement"
@@ -112,7 +172,7 @@ struct ScriptLoopCallbacks {
         }
         let isSwitch = node.kind == "switch_statement"
         if isSwitch {
-            controls.append(Control(isLoop: false))
+            controls.append(Control(isLoop: false, isSwitch: true))
         }
         var outputs = branches.compactMap { branch -> State? in
             var branchState = state
@@ -129,34 +189,35 @@ struct ScriptLoopCallbacks {
         return finalizer.map { replay($0, state: &state) } ?? true
     }
 
-    private func assign(_ target: SyntaxNode, value: SyntaxNode?, state: inout State) {
+    private func assign(
+        _ target: SyntaxNode, value: SyntaxNode?, operation: SyntaxNode? = nil, state: inout State
+    ) {
         let position = target.range.start.utf16Offset
-        let assigned = target.kind == "identifier" ? targets(of: value, in: state) : []
+        let assigned = target.kind == "identifier"
+            ? flow.callbackValue(of: value, overriding: { state[$0] }) : ScriptCallbackValue()
         for name in ScriptReceiverFlow.names(in: target) {
-            if let scope = flow.binding(name, at: position)?.scriptScope {
-                state[Location(name: name, scope: scope)] = assigned
+            if let binding = flow.binding(name, at: position), let scope = binding.scriptScope {
+                let location = Location(name: name, scope: scope)
+                let old = state[location] ?? binding.scriptCallback
+                let taken = operation == nil ? true : operation.flatMap { ScriptReceiverFlow.assignmentTaken(
+                    $0,
+                    old: old
+                ) }
+                if taken != false {
+                    state[location] = taken == true ? assigned : old.joined(with: assigned)
+                }
             }
         }
-    }
-
-    private func targets(of value: SyntaxNode?, in state: State) -> Set<StableID> {
-        guard let operand = ScriptReceiverFlow.callbackOperand(value) else { return [] }
-        if ScriptReceiverFlow.callables.contains(operand.kind) {
-            return [operand.id]
-        }
-        guard operand.kind == "identifier",
-              let binding = flow.binding(operand.text, at: operand.range.start.utf16Offset),
-              let scope = binding.scriptScope
-        else { return [] }
-        return state[Location(name: operand.text, scope: scope)] ?? binding.scriptCallables
     }
 
     private func joined(_ paths: [State], at position: Int) -> State {
         let locations = Set(paths.flatMap(\.keys))
         return Dictionary(uniqueKeysWithValues: locations.map { location in
-            let before = flow.binding(location.name, at: position, in: location.scope)?.scriptCallables ?? []
-            let targets = paths.reduce(into: Set<StableID>()) { $0.formUnion($1[location] ?? before) }
-            return (location, targets)
+            let before = flow.binding(location.name, at: position, in: location.scope)?.scriptCallback
+                ?? ScriptCallbackValue()
+            let values = paths.map { $0[location] ?? before }
+            let value = values.dropFirst().reduce(values.first ?? before) { $0.joined(with: $1) }
+            return (location, value)
         })
     }
 }

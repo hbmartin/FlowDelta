@@ -18,8 +18,13 @@ package struct MemberReceiverBindings: Sendable {
         let scopeStart: Int?
         var scriptScope: Range<Int>?
         var scriptClassDeclaration: ScriptLocalClassID?
-        var scriptCallables: Set<StableID> = []
+        var scriptCallback = ScriptCallbackValue()
+        var scriptCallables: Set<StableID> {
+            scriptCallback.targets
+        }
+
         var pythonImport: PythonImportBinding?
+        var pythonClassObject: String?
 
         var type: String? {
             hint.type
@@ -49,18 +54,23 @@ package struct MemberReceiverBindings: Sendable {
     private let byName: [String: [Binding]]
 
     package init(
-        entity: SourceEntity, language: SourceLanguage, typeNames: MemberTypeNames, goImports: Set<String> = []
+        entity: SourceEntity,
+        language: SourceLanguage,
+        typeNames: MemberTypeNames,
+        goImports: Set<String> = [],
+        entities: [SourceEntity] = [],
+        scriptFileNames: Set<String> = []
     ) {
         let body = entity.body
         let start = body.range.start.utf16Offset
         let end = body.range.end.utf16Offset
         var result: [String: [Binding]] = [:]
         if language == .python {
-            byName = Self.pythonFlow(of: entity).bindings
+            byName = Self.pythonFlow(of: entity, in: entities).bindings
             return
         }
         if MemberFamily(language) == .script {
-            byName = Self.scriptFlow(of: entity, language: language).bindings
+            byName = Self.scriptFlow(of: entity, language: language, in: entities, fileNames: scriptFileNames).bindings
             return
         }
         let parameters = language == .go ? Self.goParameterBindings(of: entity)
@@ -85,14 +95,29 @@ package struct MemberReceiverBindings: Sendable {
         byName = result
     }
 
-    static func pythonFlow(of entity: SourceEntity) -> PythonReceiverFlow {
-        PythonReceiverFlow(entity: entity, annotations: parameters(of: entity, language: .python))
+    static func pythonFlow(of entity: SourceEntity, in entities: [SourceEntity] = []) -> PythonReceiverFlow {
+        PythonReceiverFlow(
+            entity: entity,
+            annotations: parameters(of: entity, language: .python),
+            captured: PythonReceiverFlow.capturedNames(of: entity, in: entities)
+        )
     }
 
-    static func scriptFlow(of entity: SourceEntity, language: SourceLanguage) -> ScriptReceiverFlow {
-        let annotations = parameters(of: entity, language: language)
-        var flow = ScriptReceiverFlow(entity: entity, language: language, annotations: annotations)
-        flow.collect(in: entity.body)
+    static func scriptFlow(
+        of entity: SourceEntity,
+        language: SourceLanguage,
+        in entities: [SourceEntity] = [],
+        fileNames: Set<String> = []
+    ) -> ScriptReceiverFlow {
+        // Run the enclosing lexical body when it can contribute local classes to this entity.
+        let owner = entities.filter {
+            $0.id != entity.id && $0.path == entity.path && MemberDeclarations.isCallable($0.kind)
+                && $0.body.range.start <= entity.range.start && entity.range.end <= $0.body.range.end
+                && $0.body.text.contains("class")
+        }.max { $0.range.utf16Range.count < $1.range.utf16Range.count } ?? entity
+        let annotations = parameters(of: owner, language: language)
+        var flow = ScriptReceiverFlow(entity: owner, language: language, annotations: annotations, fileNames: fileNames)
+        flow.collect(in: owner.body)
         return flow
     }
 
@@ -195,8 +220,9 @@ package struct MemberReceiverBindings: Sendable {
         scopeStart: Int? = nil,
         scriptScope: Range<Int>? = nil,
         scriptClassDeclaration: ScriptLocalClassID? = nil,
-        scriptCallables: Set<StableID> = [],
+        scriptCallback: ScriptCallbackValue = ScriptCallbackValue(),
         pythonImport: PythonImportBinding? = nil,
+        pythonClassObject: String? = nil,
         into bindings: inout [String: [Binding]]
     ) {
         guard !range.isEmpty, name != "_", MemberReferences.isIdentifier(name) else { return }
@@ -208,8 +234,9 @@ package struct MemberReceiverBindings: Sendable {
             scopeStart: scopeStart,
             scriptScope: scriptScope,
             scriptClassDeclaration: scriptClassDeclaration,
-            scriptCallables: scriptCallables,
-            pythonImport: pythonImport
+            scriptCallback: scriptCallback,
+            pythonImport: pythonImport,
+            pythonClassObject: pythonClassObject
         ))
     }
 

@@ -21,6 +21,7 @@ struct SideCallables {
     private(set) var byName: [MemberFamily: [String: [Callable]]] = [:]
     /// The functions declared directly inside each callable, by the enclosing entity's ID and then by name.
     private(set) var locals: [StableID: [String: [Callable]]] = [:]
+    private(set) var scriptFunctionsByOffset: [String: [Int: Callable]] = [:]
     private(set) var scriptLocalMethods: [ScriptLocalClassID: [String: [Callable]]] = [:]
     /// The callable that each callable is declared directly inside, by entity ID.
     private(set) var encloser: [StableID: StableID] = [:]
@@ -92,6 +93,9 @@ struct SideCallables {
                 isTest: SourcePathRole.isTest(entity.path),
                 parameters: CallParameters(of: entity, language: language)
             )
+            if MemberFamily(language) == .script, entity.kind == .function {
+                scriptFunctionsByOffset[entity.path, default: [:]][callable.declarationOffset] = callable
+            }
             add(
                 callable,
                 named: MemberReferences.identifier(entity.name),

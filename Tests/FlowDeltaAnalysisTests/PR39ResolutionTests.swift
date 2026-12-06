@@ -96,17 +96,20 @@ final class PR39ResolutionTests: XCTestCase {
             exports['again'] = kept;
             module.exports.changed = early;
             module.exports["changed"] = late;
+            module.exports.ambiguous = early;
+            if (flag) module.exports["ambiguous"] = late;
             """),
             ("use.js", .javascript, "", """
-            const { detached, changed, live, kept, again } = require('./factory');
-            function run() { detached(); changed(); live(); kept(); again(); }
+            const { detached, changed, live, kept, again, ambiguous } = require('./factory');
+            function run() { detached(); changed(); live(); kept(); again(); ambiguous(); }
             """)
         ]
         let report = try analyzeMembers(fixtures)
         XCTAssertEqual(callEdges(in: report, from: ["run"]), [
-            "run -> ?changed - added",
+            "run -> ?ambiguous - added",
             "run -> ?detached - added",
             "run -> kept direct added",
+            "run -> late direct added",
             "run -> live direct added"
         ])
     }

@@ -24,6 +24,10 @@ package struct MemberReader: Sendable {
     private let entities: [SourceEntity]
     private let typeNames: MemberTypeNames
     private let scriptClasses: [StableID: ScriptLocalClassID]
+    private let scriptFileNames: Set<String>
+    var importedScriptValues: [String: MemberScope] = [:]
+    var importedScriptTypes: [String: Set<MemberScope>] = [:]
+    let scriptTypeImports: [MemberModuleImport]
     /// The modules and packages the file imports, by the names its code uses for them.
     package let imports: Set<String>
     /// The import statements of a TypeScript, JavaScript or Python file, in source order.
@@ -55,6 +59,9 @@ package struct MemberReader: Sendable {
         self.scriptClasses = scriptClasses
         let facts = snapshot?.scriptFacts
         scriptFacts = facts
+        scriptFileNames = Set(entities.filter { entity in
+            entity.kind == .topLevelBinding || entity.kind == .function || entity.kind == .type
+        }.map(\.name)).union(facts?.importBindings.keys.map(\.self) ?? [])
         let statements = facts?.activeImports ?? snapshot.map {
             MemberImports.moduleImports(in: $0.text, language: $0.language)
         } ?? []
@@ -66,6 +73,7 @@ package struct MemberReader: Sendable {
         let namespaces = Set(statements.flatMap(\.namespaces))
         importNamespaces = namespaces
         moduleImports = statements
+        scriptTypeImports = facts?.typeLookupImports ?? statements
         qualifiedNames = namespaces.isEmpty
             ? [:]
             : snapshot.map { MemberImports.qualifiedNames(in: $0.text, by: namespaces) } ?? [:]
@@ -204,7 +212,7 @@ package struct MemberReader: Sendable {
         let expression = fieldIndex - 2
         let spelling = MemberReferences.identifier(tokens[expression].text)
         let staticAccess = switch owner {
-        case let .scriptType(_, isStatic), let .scriptLocalClass(_, isStatic):
+        case let .scriptType(_, isStatic), let .scriptLocalClass(_, isStatic), let .scriptImportedType(_, isStatic):
             isStatic
         case .type where context.family != .go, .owner where context.family != .go:
             if context.selfNames.contains(spelling) {
@@ -263,7 +271,12 @@ package struct MemberReader: Sendable {
             selfNames: selfNames(of: entity, language: language),
             ownerPath: MemberIndex.typePath(of: entity),
             bindings: MemberReceiverBindings(
-                entity: entity, language: language, typeNames: typeNames, goImports: language == .go ? imports : []
+                entity: entity,
+                language: language,
+                typeNames: typeNames,
+                goImports: language == .go ? imports : [],
+                entities: entities,
+                scriptFileNames: scriptFileNames
             ),
             path: entity.path,
             isStatic: MemberFamily(language) == .script ? entity.kind == .method && MemberDeclarations.isStatic(entity)
@@ -312,6 +325,7 @@ package struct MemberReader: Sendable {
         // The last token names the cast's type. The destructuring reads the cast value.
         return switch receiver {
         case let .scriptType(type, _): .scriptType(type, isStatic: false)
+        case let .scriptImportedType(scope, _): .scriptImportedType(scope, isStatic: false)
         case let .scriptLocalClass(type, _): .scriptLocalClass(type, isStatic: false)
         default: receiver
         }
@@ -387,6 +401,20 @@ package struct MemberReader: Sendable {
         // After a keyword, such as Swift's `case .swift:`, the dot starts an implicit member.
         guard tokens[tokenIndex].isNamed else { return context.family == .swift ? .implicit : .opaque }
         if tokenIndex > 0, [".", "?."].contains(tokens[tokenIndex - 1].text) {
+            if context.family == .python {
+                var first = tokenIndex
+                while first >= 2, tokens[first - 1].text == ".", tokens[first - 2].isNamed,
+                      MemberReferences.isIdentifier(tokens[first - 2].text)
+                {
+                    first -= 2
+                }
+                let root = tokens[first]
+                if let binding = context.bindings.binding(named: root.text, at: root.range.start.utf16Offset),
+                   binding.pythonImport != nil
+                {
+                    return pythonImportedReceiver(tokens[first ... tokenIndex].map(\.text).joined(), binding: binding)
+                }
+            }
             return qualifiedType(endingAt: tokenIndex, in: tokens, context: context).map {
                 context.family == .script ? .scriptType($0, isStatic: true) : .type($0)
             } ?? .opaque
@@ -399,6 +427,12 @@ package struct MemberReader: Sendable {
             if context.family == .python, binding.evidence == .variable, context.selfNames.contains(text) {
                 return context.selfReceiver(at: offset) ?? .opaque
             }
+            if context.family == .python, binding.pythonImport != nil {
+                return pythonImportedReceiver(text, binding: binding)
+            }
+            if let type = binding.pythonClassObject {
+                return .type(type)
+            }
             return binding.receiver(named: text, family: context.family)
         }
         if context.selfNames.contains(text) {
@@ -410,19 +444,30 @@ package struct MemberReader: Sendable {
         if context.family == .swift, let type = typeNames.aliases[text] {
             return .type(type)
         }
+        if context.family == .script, imports.contains(text) {
+            if let imported = importedScriptValues[text] {
+                return .scriptImportedType(imported, isStatic: true)
+            }
+            return .opaque
+        }
         if typeNames.declared[context.family]?.contains(text) == true {
             return context.family == .script ? .scriptType(text, isStatic: true) : .type(text)
-        }
-        if context.family == .script,
-           moduleImports.contains(where: { $0.names[text] != nil })
-        {
-            return .scriptType(text, isStatic: true)
         }
         if imports.contains(text) || MemberImports.globals(of: context.family).contains(text) {
             return .opaque
         }
         guard text.first?.isUppercase == true else { return .variable(text) }
         return context.family == .script ? .scriptType(text, isStatic: true) : .type(text)
+    }
+
+    private func pythonImportedReceiver(
+        _ name: String, binding: MemberReceiverBindings.Binding
+    ) -> MemberReceiver {
+        guard var imported = PythonReceiverFlow.constructor(name, binding: { _ in binding }).pythonImport else {
+            return .opaque
+        }
+        imported.classOnly = true
+        return .pythonImportedType(imported)
     }
 
     private func qualifiedType(endingAt index: Int, in tokens: [SyntaxNode], context: Context) -> String? {
@@ -447,6 +492,9 @@ package struct MemberReader: Sendable {
             let knownRoot = typeNames.declared[.swift]?.contains(root) == true || imports.contains(root)
                 || context.selfNames.contains(root) || MemberIndex.swiftModule(ofPath: context.path) == root
             return knownRoot && textNamesType(tokens[index], family: family) ? name : nil
+        }
+        if family == .script, let facts = scriptFacts {
+            guard let binding = facts.importBindings[root], binding.name == nil else { return nil }
         }
         guard first == 0 || tokens[first - 1].text != ".",
               importNamespaces.contains(where: { name.hasPrefix($0 + ".") })
@@ -505,7 +553,8 @@ extension MemberReader {
                local.pythonImport != nil || callee.first?.isUppercase == true
             {
                 let hint = PythonReceiverFlow.constructor(name) { _ in local }
-                return hint.pythonImport.map(MemberReceiver.pythonImportedType) ?? .opaque
+                return hint.pythonImport.map(MemberReceiver.pythonImportedType) ?? hint.type.map(MemberReceiver.type)
+                    ?? .opaque
             }
         }
         if family == .swift, let type = typeNames.aliases[callee] {

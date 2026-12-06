@@ -1,0 +1,115 @@
+package struct ScriptModuleFacts: Sendable {
+    enum Scope: Sendable {
+        case ambient, module, uncertain
+    }
+
+    package enum ImportKind: Hashable, Sendable {
+        case esModule, typeOnly, wholeRequire, destructuredRequire, requireProperty
+    }
+
+    package struct ImportBinding: Equatable, Sendable {
+        package let module: String
+        package let name: String?
+        package let kind: ImportKind
+    }
+
+    var scope: Scope = .ambient
+    package var imports: [(MemberModuleImport, ImportKind)] = []
+    package var importBindings: [String: ImportBinding] = [:]
+    private var typeImportBindings: [String: ImportBinding] = [:]
+    var explicitLocalExportNames: Set<String> = []
+    var reexports: [MemberModuleImport] = []
+    package var localExports: [String: String] = [:]
+    package var runtimeLocalExports: [String: String] = [:]
+    package var hasCommonJSWrites = false
+    package struct ExportTarget: Hashable, Sendable {
+        package let name: String
+        package var declarationOffset: Int?
+
+        package init(name: String, declarationOffset: Int? = nil) {
+            self.name = name
+            self.declarationOffset = declarationOffset
+        }
+    }
+
+    package var commonJSRoot: ExportTarget?
+    package var commonJSPropertyTargets: [String: ExportTarget] = [:]
+    package var commonJSExport: String? {
+        commonJSRoot?.name
+    }
+
+    package var commonJSProperties: [String: String] {
+        commonJSPropertyTargets.mapValues(\.name)
+    }
+
+    var globalRanges: [Range<Int>] = []
+
+    var activeImports: [MemberModuleImport] {
+        filteredImports(preferTypes: false)
+    }
+
+    var typeLookupImports: [MemberModuleImport] {
+        filteredImports(preferTypes: true)
+    }
+
+    private func filteredImports(preferTypes: Bool) -> [MemberModuleImport] {
+        imports.compactMap { statement, kind in
+            if statement.names.isEmpty, statement.namespaces.isEmpty {
+                return statement
+            }
+            func lookup(_ local: String) -> ImportBinding? {
+                if preferTypes {
+                    return typeBinding(local)
+                }
+                return kind == .typeOnly ? typeImportBindings[local] : importBindings[local]
+            }
+            var active = statement
+            active.names = statement.names.filter {
+                lookup($0.key) == ImportBinding(module: statement.module, name: $0.value, kind: kind)
+            }
+            active.namespaces = statement.namespaces.filter {
+                lookup($0) == ImportBinding(module: statement.module, name: nil, kind: kind)
+            }
+            return active.names.isEmpty && active.namespaces.isEmpty ? nil : active
+        }
+    }
+
+    private func typeBinding(_ local: String) -> ImportBinding? {
+        typeImportBindings[local] ?? importBindings[local]
+    }
+
+    mutating func recordImport(_ entry: (MemberModuleImport, ImportKind)) {
+        let (statement, kind) = entry
+        imports.append(entry)
+        var bindings = statement.names.mapValues { ImportBinding(module: statement.module, name: $0, kind: kind) }
+        for local in statement.namespaces {
+            bindings[local] = ImportBinding(module: statement.module, name: nil, kind: kind)
+        }
+        if kind == .typeOnly {
+            typeImportBindings.merge(bindings) { _, latest in latest }
+        } else {
+            importBindings.merge(bindings) { _, latest in latest }
+        }
+    }
+
+    var exportSurface: (reexports: [MemberModuleImport], localNames: Set<String>, localExports: [String: String]) {
+        var routes = reexports
+        var locals = localExports
+        for (exported, local) in localExports.sorted(by: { $0.key < $1.key }) {
+            guard let binding = typeBinding(local), binding.kind == .esModule || binding.kind == .typeOnly else {
+                continue
+            }
+            locals[exported] = nil
+            if let name = binding.name {
+                routes.append(MemberModuleImport(module: binding.module, names: [exported: name]))
+            } else {
+                routes.append(MemberModuleImport(module: binding.module, namespaces: [exported]))
+            }
+        }
+        return (routes, explicitLocalExportNames, locals)
+    }
+
+    var isModule: Bool {
+        scope == .module
+    }
+}

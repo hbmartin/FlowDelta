@@ -2,6 +2,7 @@
 package struct PythonReceiverImport: Hashable, Sendable {
     let module: String
     let typePath: [String]
+    package var classOnly = false
 }
 
 package enum PythonEvaluatedExpressions {
@@ -20,7 +21,7 @@ package enum PythonEvaluatedExpressions {
 }
 
 struct PythonReceiverFlow {
-    private struct Region {
+    struct Region {
         let scope: Range<Int>
         let through: Int
 
@@ -29,22 +30,32 @@ struct PythonReceiverFlow {
         }
     }
 
-    private struct LoopExits {
+    struct LoopExits {
         let scope: Range<Int>
+        let checkpoint: Int
         var breaks: [Bindings] = []
         var continues: [Bindings] = []
     }
 
     var bindings: [String: [MemberReceiverBindings.Binding]] = [:]
-    private var loops: [LoopExits] = []
+    var loops: [LoopExits] = []
+    private var journal: [(name: String, previous: State?)] = []
+    private var journalScopes: [Range<Int>] = []
+    private var classPath: [String] = []
 
-    init(entity: SourceEntity, annotations: [(String, ReceiverTypeHint)]) {
+    init(entity: SourceEntity, annotations: [(String, ReceiverTypeHint)], captured: Set<String> = []) {
         let body = entity.body
         let scope = body.range.utf16Range
         let region = Region(scope: scope, through: scope.upperBound)
-        var state: [String: State] = [:]
+        var state: Bindings = [:]
+        if entity.kind == .type {
+            classPath = MemberIndex.typePath(of: entity)
+        }
         if MemberDeclarations.isCallable(entity.kind) {
             let names = Self.lexicalNames(in: body)
+            for name in captured.subtracting(names.globals) {
+                state[name] = .unknown
+            }
             for name in names.locals {
                 state[name] = .unbound
             }
@@ -71,6 +82,9 @@ struct PythonReceiverFlow {
         guard let root = parts.first else { return ReceiverTypeHint() }
         guard let local = binding(root) else {
             return parts.last?.first?.isUppercase == true ? ReceiverTypeHint(type: type) : ReceiverTypeHint()
+        }
+        if let type = local.pythonClassObject, parts.count == 1 {
+            return ReceiverTypeHint(type: type)
         }
         guard let origin = local.pythonImport else { return ReceiverTypeHint() }
         let tail = Array(parts.dropFirst())
@@ -107,6 +121,7 @@ struct PythonReceiverFlow {
             let hint: ReceiverTypeHint
             let evidence: MemberReceiverBindings.Evidence
             let imported: MemberReceiverBindings.PythonImportBinding?
+            var classObject: String?
             switch value {
             case .unbound, .unknown, .variable:
                 hint = ReceiverTypeHint()
@@ -116,6 +131,11 @@ struct PythonReceiverFlow {
                 hint = type
                 evidence = .known
                 imported = nil
+            case let .classObject(name):
+                hint = ReceiverTypeHint()
+                evidence = .known
+                imported = nil
+                classObject = name
             case let .imported(origin):
                 hint = ReceiverTypeHint()
                 evidence = .known
@@ -128,21 +148,66 @@ struct PythonReceiverFlow {
                 in: start ..< region.through,
                 scriptScope: region.scope,
                 pythonImport: imported,
+                pythonClassObject: classObject,
                 into: &bindings
             )
         }
     }
 
-    private mutating func apply(
+    mutating func apply(
         _ updates: [String: State], from start: Int, in region: Region, to state: inout [String: State]
     ) {
-        state.merge(updates, uniquingKeysWith: { _, new in new })
-        record(updates, from: start, in: region)
+        var changed: Bindings = [:]
+        for (name, value) in updates where state[name] != value {
+            if journalScopes.last == region.scope {
+                journal.append((name, state[name]))
+            }
+            state[name] = value
+            changed[name] = value
+        }
+        record(changed, from: start, in: region)
+    }
+
+    /// A branch uses the current bindings and keeps only its writes when it exits.
+    mutating func checkpoint(in region: Region) -> Int {
+        journalScopes.append(region.scope)
+        return journal.count
+    }
+
+    func changes(since checkpoint: Int, in state: Bindings) -> Bindings {
+        var before: [String: State?] = [:]
+        for entry in journal[checkpoint...] where before[entry.name] == nil {
+            before[entry.name] = .some(entry.previous)
+        }
+        return before.reduce(into: [:]) { delta, entry in
+            if state[entry.key] != entry.value {
+                delta[entry.key] = state[entry.key]
+            }
+        }
+    }
+
+    mutating func restore(_ checkpoint: Int, state: inout Bindings) {
+        for entry in journal[checkpoint...].reversed() {
+            state[entry.name] = entry.previous
+        }
+        journal.removeSubrange(checkpoint...)
+        journalScopes.removeLast()
+    }
+
+    mutating func evaluate(
+        _ node: SyntaxNode, in region: Region, startingWith updates: Bindings = [:], state: inout Bindings
+    ) -> Bindings? {
+        let start = checkpoint(in: region)
+        apply(updates, from: node.range.start.utf16Offset, in: region, to: &state)
+        let continues = visit(node, in: region, state: &state)
+        let delta = continues ? changes(since: start, in: state) : nil
+        restore(start, state: &state)
+        return delta
     }
 
     /// False means this path leaves its current suite before the next statement.
     @discardableResult
-    private mutating func visit(_ node: SyntaxNode, in region: Region, state: inout Bindings) -> Bool {
+    mutating func visit(_ node: SyntaxNode, in region: Region, state: inout Bindings) -> Bool {
         let definition = PythonEvaluatedExpressions.declaration(in: node)
         switch definition.kind {
         case "function_definition", "lambda", "class_definition":
@@ -161,8 +226,10 @@ struct PythonReceiverFlow {
                 visit(child, in: region, state: &state)
             }
             return false
-        case "try_statement", "match_statement", "with_statement":
-            visitUncertain(node, in: region, state: &state)
+        case "match_statement":
+            return visitMatch(node, in: region, state: &state)
+        case "try_statement", "with_statement":
+            return visitProtectedSuite(node, in: region, state: &state)
         case "import_statement", "import_from_statement":
             apply(Self.imports(in: node, after: state), from: node.range.end.utf16Offset, in: region, to: &state)
         case let kind where Self.comprehensions.contains(kind):
@@ -176,13 +243,13 @@ struct PythonReceiverFlow {
     private mutating func recordLoopExit(breaking: Bool, in region: Region, state: Bindings) {
         guard let last = loops.indices.last, loops[last].scope == region.scope else { return }
         if breaking {
-            loops[last].breaks.append(state)
+            loops[last].breaks.append(changes(since: loops[last].checkpoint, in: state))
         } else {
-            loops[last].continues.append(state)
+            loops[last].continues.append(changes(since: loops[last].checkpoint, in: state))
         }
     }
 
-    private mutating func visitChildrenAndWrites(
+    mutating func visitChildrenAndWrites(
         of node: SyntaxNode,
         in region: Region,
         state: inout Bindings
@@ -195,9 +262,19 @@ struct PythonReceiverFlow {
         let names = Set(Self.targets(of: node))
         if !names.isEmpty {
             let hint = assignmentHint(of: node)
-            let value: State = hint == ReceiverTypeHint() ? .unknown : .type(hint)
+            let function = node.firstChild(fieldName: "right")?.firstChild(fieldName: "function")
+            let typeSpelling = function?.text.split(separator: ".").last?.first?.isUppercase == true
+            let canGuess = ["assignment", "as_pattern"].contains(node.kind)
+                && node.firstChild(fieldName: "type") == nil && !typeSpelling
+            let updates = Dictionary(uniqueKeysWithValues: names.map { name -> (String, State) in
+                if hint != ReceiverTypeHint() {
+                    return (name, .type(hint))
+                }
+                let fresh = state[name] == .unbound || state[name] == .variable
+                return (name, canGuess && fresh ? .variable : .unknown)
+            })
             apply(
-                Dictionary(uniqueKeysWithValues: names.map { ($0, value) }),
+                updates,
                 from: node.range.end.utf16Offset,
                 in: region,
                 to: &state
@@ -229,13 +306,14 @@ struct PythonReceiverFlow {
                 visit(right, in: region, state: &state)
             }
         } else {
-            var evaluated = state
-            visit(right, in: region.ending(at: node.range.end.utf16Offset), state: &evaluated)
-            merge([state, evaluated], at: node.range.end.utf16Offset, in: region, into: &state)
+            let rightRegion = region.ending(at: node.range.end.utf16Offset)
+            if let evaluated = evaluate(right, in: rightRegion, state: &state) {
+                merge([[:], evaluated], at: node.range.end.utf16Offset, in: region, into: &state)
+            }
         }
     }
 
-    private static func constantTruth(of node: SyntaxNode) -> Bool? {
+    static func constantTruth(of node: SyntaxNode) -> Bool? {
         switch node.kind {
         case "true":
             true
@@ -259,7 +337,7 @@ struct PythonReceiverFlow {
         }
     }
 
-    private func valueHint(_ node: SyntaxNode?) -> ReceiverTypeHint {
+    func valueHint(_ node: SyntaxNode?) -> ReceiverTypeHint {
         guard let node else { return ReceiverTypeHint() }
         if node.kind == "identifier" {
             return binding(node.text, at: node.range.start.utf16Offset)?.hint ?? ReceiverTypeHint()
@@ -292,6 +370,11 @@ struct PythonReceiverFlow {
             let nested = Region(scope: scope, through: scope.upperBound)
             let names = Self.lexicalNames(in: body)
             var values = Dictionary(uniqueKeysWithValues: names.locals.map { ($0, State.unbound) })
+            if classPath.isEmpty {
+                for name in state.keys where values[name] == nil && !names.globals.contains(name) {
+                    values[name] = .unknown
+                }
+            }
             for name in names.nonlocals {
                 values[name] = state[name] ?? .unknown
             }
@@ -308,129 +391,10 @@ struct PythonReceiverFlow {
             visit(body, in: nested, state: &values)
         }
         if let name = definition.firstChild(fieldName: "name")?.text {
-            apply([name: .unknown], from: node.range.end.utf16Offset, in: region, to: &state)
+            let value = definition.kind == "class_definition" && !classPath.isEmpty
+                ? State.classObject((classPath + [name]).joined(separator: ".")) : .unknown
+            apply([name: value], from: node.range.end.utf16Offset, in: region, to: &state)
         }
-    }
-
-    private mutating func visitIf(_ node: SyntaxNode, in region: Region, state: inout Bindings) -> Bool {
-        var branches: [Bindings] = []
-        var fallthroughState = state
-        var hasFallthrough = true
-        for clause in [node] + node.children.filter({ $0.fieldName == "alternative" }) where hasFallthrough {
-            let condition = clause.firstChild(fieldName: "condition")
-            if let condition {
-                visit(condition, in: region.ending(at: node.range.end.utf16Offset), state: &fallthroughState)
-            }
-            let truth = condition.flatMap(Self.constantTruth(of:))
-            if truth == false {
-                continue
-            }
-            hasFallthrough = condition != nil && truth != true
-            guard let body = clause.firstChild(fieldName: "consequence") ?? clause.firstChild(fieldName: "body")
-            else { continue }
-            var branch = fallthroughState
-            let branchRegion = region.ending(at: body.range.end.utf16Offset)
-            record(branch, from: body.range.start.utf16Offset, in: branchRegion)
-            if visit(body, in: branchRegion, state: &branch) {
-                branches.append(branch)
-            }
-        }
-        if hasFallthrough {
-            branches.append(fallthroughState)
-        }
-        merge(branches, at: node.range.end.utf16Offset, in: region, into: &state)
-        return !branches.isEmpty
-    }
-
-    private mutating func visitLoop(_ node: SyntaxNode, in region: Region, state: inout Bindings) -> Bool {
-        guard let body = node.firstChild(fieldName: "body") else { return true }
-        let source = node.firstChild(fieldName: "right")
-        let condition = node.firstChild(fieldName: "condition")
-        let truth = condition.flatMap(Self.constantTruth(of:))
-        if let source {
-            visit(source, in: region, state: &state)
-        }
-        var exhausted: [Bindings] = []
-        var breaks: [Bindings] = []
-        if let condition, truth == false {
-            visit(condition, in: region, state: &state)
-            exhausted.append(state)
-        } else {
-            let result = visitLoopBody(body, for: node, in: region, state: state)
-            breaks = result.exits.breaks
-            if truth != true {
-                exhausted = [result.entry] + result.exits.continues
-                if let backEdge = result.backEdge {
-                    exhausted.append(backEdge)
-                }
-            }
-        }
-        if let alternative = node.firstChild(fieldName: "alternative"), !exhausted.isEmpty {
-            var normal = state
-            let elseRegion = region.ending(at: alternative.range.end.utf16Offset)
-            merge(exhausted, at: alternative.range.start.utf16Offset, in: elseRegion, into: &normal)
-            record(normal, from: alternative.range.start.utf16Offset, in: elseRegion)
-            exhausted = visit(alternative, in: elseRegion, state: &normal) ? [normal] : []
-        }
-        let continuing = breaks + exhausted
-        merge(continuing, at: node.range.end.utf16Offset, in: region, into: &state)
-        return !continuing.isEmpty
-    }
-
-    private mutating func visitLoopBody(
-        _ body: SyntaxNode, for node: SyntaxNode, in region: Region, state: Bindings
-    ) -> (entry: Bindings, backEdge: Bindings?, exits: LoopExits) {
-        var loop = state
-        var entry = state
-        let writes = Self.lexicalNames(in: body).writes
-        for name in writes {
-            loop[name] = .unknown
-        }
-        if let source = node.firstChild(fieldName: "right"), let target = node.firstChild(fieldName: "left") {
-            let element = target.kind == "identifier" ? valueHint(source).iteration?.first.flatMap(\.self) : nil
-            for name in Self.pattern(target) {
-                loop[name] = element.map { .type(ReceiverTypeHint(type: $0)) }
-                    ?? (state[name] == .unbound && !writes.contains(name) ? .variable : .unknown)
-            }
-        } else if let condition = node.firstChild(fieldName: "condition") {
-            let conditionRegion = region.ending(at: node.range.end.utf16Offset)
-            record(loop, from: condition.range.start.utf16Offset, in: conditionRegion)
-            visit(condition, in: conditionRegion, state: &loop)
-            entry = loop
-        }
-        let bodyRegion = region.ending(at: body.range.end.utf16Offset)
-        record(loop, from: body.range.start.utf16Offset, in: bodyRegion)
-        loops.append(LoopExits(scope: region.scope))
-        let backEdge = visit(body, in: bodyRegion, state: &loop) ? loop : nil
-        return (entry, backEdge, loops.removeLast())
-    }
-
-    private mutating func visitUncertain(_ node: SyntaxNode, in region: Region, state: inout [String: State]) {
-        let writes = Self.lexicalNames(in: node).writes
-        let updates = Dictionary(uniqueKeysWithValues: writes.map { ($0, State.unknown) })
-        let loop = loops.indices.last.flatMap { loops[$0].scope == region.scope ? $0 : nil }
-        let oldBreaks = loop.map { loops[$0].breaks.count } ?? 0
-        let oldContinues = loop.map { loops[$0].continues.count } ?? 0
-        for child in node.children where child.isNamed {
-            var branch = state
-            let branchRegion = region.ending(at: child.range.end.utf16Offset)
-            apply(updates, from: child.range.start.utf16Offset, in: branchRegion, to: &branch)
-            visit(child, in: branchRegion, state: &branch)
-        }
-        if let loop, let finalizer = node.children.first(where: { $0.kind == "finally_clause" }) {
-            let finalizerWrites = Self.lexicalNames(in: finalizer).writes
-            for index in oldBreaks ..< loops[loop].breaks.count {
-                for name in finalizerWrites {
-                    loops[loop].breaks[index][name] = .unknown
-                }
-            }
-            for index in oldContinues ..< loops[loop].continues.count {
-                for name in finalizerWrites {
-                    loops[loop].continues[index][name] = .unknown
-                }
-            }
-        }
-        apply(updates, from: node.range.end.utf16Offset, in: region, to: &state)
     }
 
     private mutating func visitComprehension(_ node: SyntaxNode, in region: Region, state: inout [String: State]) {
@@ -465,17 +429,17 @@ struct PythonReceiverFlow {
         )
     }
 
-    private mutating func merge(
+    mutating func merge(
         _ branches: [[String: State]], at offset: Int, in region: Region, into state: inout [String: State]
     ) {
+        apply(joinedBranches(branches, in: state), from: offset, in: region, to: &state)
+    }
+
+    func joinedBranches(_ branches: [Bindings], in state: Bindings) -> Bindings {
         let names = Set(branches.flatMap(\.keys))
-        for name in names {
-            let values = Set(branches.map { $0[name] ?? state[name] ?? .unknown })
-            let value = Self.joined(values)
-            if state[name] != value {
-                apply([name: value], from: offset, in: region, to: &state)
-            }
-        }
+        return Dictionary(uniqueKeysWithValues: names.map { name in
+            (name, Self.joined(Set(branches.map { $0[name] ?? state[name] ?? .unknown })))
+        })
     }
 
     private static func joined(_ states: Set<State>) -> State {
@@ -494,17 +458,31 @@ struct PythonReceiverFlow {
     }
 }
 
-private extension PythonReceiverFlow {
+extension PythonReceiverFlow {
+    static func capturedNames(of entity: SourceEntity, in entities: [SourceEntity]) -> Set<String> {
+        entities.reduce(into: []) { names, outer in
+            guard MemberDeclarations.isCallable(outer.kind), outer.id != entity.id,
+                  outer.path == entity.path, outer.body.range.start <= entity.range.start,
+                  entity.range.end <= outer.body.range.end
+            else { return }
+            names.formUnion(lexicalNames(in: outer.body).locals)
+            names.formUnion(outer.parameterNames ?? [])
+        }
+    }
+}
+
+extension PythonReceiverFlow {
     enum State: Hashable {
         case unbound, unknown, variable
         case type(ReceiverTypeHint)
+        case classObject(String)
         case imported(MemberReceiverBindings.PythonImportBinding)
     }
 
     typealias Bindings = [String: State]
 
     static func lexicalNames(in body: SyntaxNode)
-        -> (locals: Set<String>, nonlocals: Set<String>, writes: Set<String>)
+        -> (locals: Set<String>, nonlocals: Set<String>, globals: Set<String>, writes: Set<String>)
     {
         var writes: Set<String> = []
         var globals: Set<String> = []
@@ -527,12 +505,34 @@ private extension PythonReceiverFlow {
                 nonlocals.formUnion(node.children.filter { $0.kind == "identifier" }.map(\.text))
             case "import_statement", "import_from_statement":
                 writes.formUnion(imports(in: definition).keys)
+            case "case_clause":
+                writes.formUnion(node.children.filter { $0.kind == "case_pattern" }.flatMap(matchCaptures))
+                pending.append(contentsOf: definition.children.filter(\.isNamed))
             default:
                 writes.formUnion(targets(of: definition))
                 pending.append(contentsOf: definition.children.filter(\.isNamed))
             }
         }
-        return (writes.subtracting(globals).subtracting(nonlocals), nonlocals, writes)
+        return (writes.subtracting(globals).subtracting(nonlocals), nonlocals, globals, writes)
+    }
+
+    static func matchCaptures(_ node: SyntaxNode) -> [String] {
+        switch node.kind {
+        case "dotted_name":
+            node.children.filter(\.isNamed).count == 1 && node.text != "_" ? [node.text] : []
+        case "case_pattern", "list_pattern", "tuple_pattern", "union_pattern", "as_pattern", "splat_pattern":
+            node.children.filter(\.isNamed).flatMap(matchCaptures)
+        case "class_pattern":
+            node.children.filter(\.isNamed).dropFirst().flatMap(matchCaptures)
+        case "dict_pattern":
+            node.children.filter { $0.fieldName == "value" || $0.kind == "splat_pattern" }.flatMap(matchCaptures)
+        case "keyword_pattern":
+            node.children.filter(\.isNamed).dropFirst().flatMap(matchCaptures)
+        case "identifier":
+            node.text == "_" ? [] : [node.text]
+        default:
+            []
+        }
     }
 
     static func targets(of node: SyntaxNode) -> [String] {
