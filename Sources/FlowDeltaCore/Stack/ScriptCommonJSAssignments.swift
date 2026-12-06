@@ -71,8 +71,13 @@ enum ScriptCommonJSAssignments {
         else { return nil }
         let guaranteed = direct && node.nodeType != "augmented_assignment_expression"
         let isDirectReference = guaranteed && right.nodeType == "identifier" && syntax.referenceEnds(after: right)
-        let alias = destination == .aliasBinding
-            ? aliasState(after: right, guaranteed: guaranteed, using: syntax) : nil
+        let alias: AliasState? = if destination != .aliasBinding {
+            nil
+        } else if node.nodeType == "augmented_assignment_expression" {
+            .uncertain
+        } else {
+            aliasState(after: right, guaranteed: guaranteed, using: syntax)
+        }
         return Write(
             destination: destination,
             local: isDirectReference ? syntax.name(right) : nil,
@@ -85,12 +90,12 @@ enum ScriptCommonJSAssignments {
     private static func aliasState(after value: Node, guaranteed: Bool, using syntax: ScriptModuleSyntax)
         -> AliasState?
     {
-        guard guaranteed else { return .uncertain }
         switch destination(of: value, using: syntax) {
-        case .module: return .attached
+        case .module: return guaranteed ? .attached : .uncertain
         case .aliasBinding: return nil
         default: break
         }
+        guard guaranteed else { return .uncertain }
         return detachedValues.contains(value.nodeType ?? "") ? .detached : .uncertain
     }
 

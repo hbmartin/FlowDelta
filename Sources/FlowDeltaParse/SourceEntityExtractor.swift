@@ -63,6 +63,9 @@ public struct SourceEntityExtractor: Sendable {
         let directBody = node.firstChild(fieldName: "body")
         let valueBody = node.firstChild(fieldName: "value")?.firstChild(fieldName: "body")
         let body = directBody ?? valueBody ?? node
+        let scriptMethod = MemberFamily(language) == .script && classification.kind == .method
+        let lexicalMethod = scriptMethod && insideCallable
+            && ["method_definition", "method_signature", "public_field_definition"].contains(node.kind)
         let entity = SourceEntity(
             id: StableID(
                 namespace: "entity",
@@ -82,7 +85,9 @@ public struct SourceEntityExtractor: Sendable {
                 body: body,
                 rules: LanguageProfile.profile(for: language).noise
             ),
-            containerPath: containers + (receiver.map { [Self.receiverTypeName($0)] } ?? [])
+            containerPath: containers + (receiver.map { [Self.receiverTypeName($0)] } ?? []),
+            scriptIsStatic: scriptMethod ? node.children.contains { !$0.isNamed && $0.kind == "static" } : nil,
+            scriptLocalMethod: lexicalMethod ? true : nil
         )
         var childContainers = containers
         if classification.container {

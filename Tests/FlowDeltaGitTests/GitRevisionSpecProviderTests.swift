@@ -62,6 +62,45 @@ final class GitRevisionSpecProviderTests: XCTestCase {
         }
     }
 
+    func testUnchangedBarrelTraversesAnImportedAliasAndRoundTripsItsExportMetadata() async throws {
+        let repository = try TemporaryGitRepository()
+        try repository.write("""
+        import { Actual as Imported } from './impl';
+        export { Imported as Public };
+        export * from './other';
+        """, to: "barrel.ts")
+        try repository.write("export { Actual } from './types';", to: "impl.ts")
+        try repository.write("export class Actual {}", to: "types.ts")
+        try repository.write("export class Public {}", to: "other.ts")
+        try repository.write("export const unused = 0;", to: "app.ts")
+        try repository.commit("base")
+        try repository.write("import { Public } from './barrel';", to: "app.ts")
+        try repository.commit("target")
+
+        let comparison = try await GitCLIRevisionProvider().comparison(
+            repositoryURL: repository.url,
+            spec: RevisionSpec(base: .commit("HEAD^"), target: .commit("HEAD"))
+        )
+        XCTAssertEqual(comparison.files.map(\.path), ["app.ts"])
+        let snapshot = try XCTUnwrap(comparison.files.first?.new)
+        let routes = try XCTUnwrap(snapshot.scriptModuleReexports)
+        XCTAssertEqual(routes["barrel.ts"]?.first(where: { $0.module == "./impl" })?.names, ["Public": "Actual"])
+        XCTAssertEqual(routes["impl.ts"]?.first?.module, "./types")
+        XCTAssertEqual(snapshot.scriptModuleExplicitExports?["barrel.ts"], ["Public"])
+        XCTAssertEqual(snapshot.scriptModuleLocalExports?["barrel.ts"], [:])
+
+        let decoded = try JSONDecoder().decode(SourceSnapshot.self, from: JSONEncoder().encode(snapshot))
+        XCTAssertEqual(decoded, snapshot)
+        let legacy = snapshot.with(
+            scriptModuleReexports: routes,
+            scriptModuleExplicitExports: ["barrel.ts": ["Public"]]
+        )
+        let legacyDecoded = try JSONDecoder().decode(SourceSnapshot.self, from: JSONEncoder().encode(legacy))
+        XCTAssertEqual(legacyDecoded, legacy)
+        XCTAssertNil(legacyDecoded.scriptModuleLocalExports)
+        XCTAssertNotEqual(legacyDecoded, snapshot)
+    }
+
     func testSupplementalScriptLookupFailureKeepsTheChangedSourceComparison() async throws {
         let repository = try TemporaryGitRepository()
         let path = "app.ts"

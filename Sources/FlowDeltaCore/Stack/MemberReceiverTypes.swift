@@ -2,6 +2,7 @@
 struct ReceiverTypeHint: Hashable, Sendable {
     var type: String?
     var iteration: [String?]?
+    var scriptClass: ScriptLocalClassID?
 
     static func read(_ tokens: [String], language: SourceLanguage) -> Self {
         switch language {

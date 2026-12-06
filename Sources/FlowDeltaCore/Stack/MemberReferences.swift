@@ -126,15 +126,18 @@ package enum MemberReferences {
         in revision: MemberRevision
     ) -> [MemberDefinition] {
         // A reader outside test paths never links to a test definer, and such a definer makes no name ambiguous.
-        let candidates = definitions.filter { definition in
+        let available = definitions.filter { definition in
             definition.family == use.family && definition.entity != use.entity
                 && (definition.change == .removed) == use.isGone && (use.isTest || !definition.isTest)
         }
-        guard !candidates.isEmpty else { return [] }
+        guard !available.isEmpty else { return [] }
+        let candidates = available.filter { $0.scriptLocalClass == nil }
         let index = revision.index
         var linked: [MemberDefinition] = []
         for receiver in use.receivers {
             switch receiver {
+            case let .scriptLocalClass(local, isStatic):
+                linked += available.filter { $0.scriptLocalClass == local && $0.isTypeLevel == isStatic }
             case let .owner(path):
                 linked += candidates.filter { definition in
                     definition.typePath == path

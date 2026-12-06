@@ -11,16 +11,19 @@ package struct MemberReceiverBindings: Sendable {
         let through: Int
         let scopeStart: Int?
         var scriptScope: Range<Int>?
+        var scriptClassDeclaration: ScriptLocalClassID?
 
         var type: String? {
             hint.type
         }
 
-        var hasAnnotation: Bool {
-            evidence == .annotated
-        }
-
         func receiver(named name: String) -> MemberReceiver {
+            if let localClass = hint.scriptClass {
+                return .scriptLocalClass(localClass, isStatic: false)
+            }
+            if let localClass = scriptClassDeclaration {
+                return .scriptLocalClass(localClass, isStatic: true)
+            }
             if let type {
                 return .type(type)
             }
@@ -163,6 +166,7 @@ package struct MemberReceiverBindings: Sendable {
         in range: Range<Int>,
         scopeStart: Int? = nil,
         scriptScope: Range<Int>? = nil,
+        scriptClassDeclaration: ScriptLocalClassID? = nil,
         into bindings: inout [String: [Binding]]
     ) {
         guard !range.isEmpty, name != "_", MemberReferences.isIdentifier(name) else { return }
@@ -172,7 +176,8 @@ package struct MemberReceiverBindings: Sendable {
             from: range.lowerBound,
             through: range.upperBound,
             scopeStart: scopeStart,
-            scriptScope: scriptScope
+            scriptScope: scriptScope,
+            scriptClassDeclaration: scriptClassDeclaration
         ))
     }
 

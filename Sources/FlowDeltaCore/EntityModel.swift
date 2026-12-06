@@ -34,6 +34,10 @@ public struct SourceEntity: Codable, Hashable, Sendable, Identifiable {
     /// method of `Outer.Inner` or `["Service"]` for a Go method with a `*Service` receiver. Nil in reports made
     /// before 0.4; `resolvedContainerPath` then reads the qualified name.
     public let containerPath: [String]?
+    /// True when a script method has its own static modifier. Absent in older reports.
+    package let scriptIsStatic: Bool?
+    /// True for script members declared inside a callable, whose qualified name can repeat in the same file.
+    package let scriptLocalMethod: Bool?
 
     public init(
         id: StableID,
@@ -48,6 +52,37 @@ public struct SourceEntity: Codable, Hashable, Sendable, Identifiable {
         declarationHeader: [String]? = nil,
         containerPath: [String]? = nil
     ) {
+        self.init(
+            id: id,
+            kind: kind,
+            name: name,
+            qualifiedName: qualifiedName,
+            path: path,
+            range: range,
+            body: body,
+            parameterNames: parameterNames,
+            resultNames: resultNames,
+            declarationHeader: declarationHeader,
+            containerPath: containerPath,
+            scriptIsStatic: nil
+        )
+    }
+
+    package init(
+        id: StableID,
+        kind: EntityKind,
+        name: String,
+        qualifiedName: String,
+        path: String,
+        range: SourceRange,
+        body: SyntaxNode,
+        parameterNames: [String]?,
+        resultNames: [String]?,
+        declarationHeader: [String]?,
+        containerPath: [String]?,
+        scriptIsStatic: Bool?,
+        scriptLocalMethod: Bool? = nil
+    ) {
         self.id = id
         self.kind = kind
         self.name = name
@@ -59,6 +94,8 @@ public struct SourceEntity: Codable, Hashable, Sendable, Identifiable {
         self.resultNames = resultNames
         self.declarationHeader = declarationHeader
         self.containerPath = containerPath
+        self.scriptIsStatic = scriptIsStatic
+        self.scriptLocalMethod = scriptLocalMethod
     }
 
     /// The container path, or for reports made before 0.4 the qualified name's dot-separated prefix before the

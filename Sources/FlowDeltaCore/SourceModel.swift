@@ -99,6 +99,8 @@ public struct SourceSnapshot: Codable, Hashable, Sendable {
     package let scriptModuleReexports: [String: [MemberModuleImport]]?
     /// Sorted explicit local export names from unchanged modules, including names that hide a star re-export.
     package let scriptModuleExplicitExports: [String: [String]]?
+    /// Public-to-local export names from unchanged modules. An empty map is known export metadata.
+    package let scriptModuleLocalExports: [String: [String: String]]?
     let scriptFactsCache: ScriptFactsCache?
 
     var scriptFacts: ScriptModuleFacts? {
@@ -131,7 +133,8 @@ public struct SourceSnapshot: Codable, Hashable, Sendable {
         text: String,
         goPackageImportPath: String?,
         scriptModuleReexports: [String: [MemberModuleImport]]?,
-        scriptModuleExplicitExports: [String: [String]]? = nil
+        scriptModuleExplicitExports: [String: [String]]? = nil,
+        scriptModuleLocalExports: [String: [String: String]]? = nil
     ) {
         self.init(
             path: path,
@@ -141,6 +144,7 @@ public struct SourceSnapshot: Codable, Hashable, Sendable {
             goPackageImportPath: goPackageImportPath,
             scriptModuleReexports: scriptModuleReexports,
             scriptModuleExplicitExports: scriptModuleExplicitExports,
+            scriptModuleLocalExports: scriptModuleLocalExports,
             scriptFactsCache: MemberFamily(language) == .script ? ScriptFactsCache() : nil
         )
     }
@@ -153,6 +157,7 @@ public struct SourceSnapshot: Codable, Hashable, Sendable {
         goPackageImportPath: String?,
         scriptModuleReexports: [String: [MemberModuleImport]]?,
         scriptModuleExplicitExports: [String: [String]]?,
+        scriptModuleLocalExports: [String: [String: String]]?,
         scriptFactsCache: ScriptFactsCache?
     ) {
         self.path = path
@@ -162,11 +167,14 @@ public struct SourceSnapshot: Codable, Hashable, Sendable {
         self.goPackageImportPath = goPackageImportPath
         self.scriptModuleReexports = scriptModuleReexports
         self.scriptModuleExplicitExports = scriptModuleExplicitExports
+        self.scriptModuleLocalExports = scriptModuleLocalExports
         self.scriptFactsCache = scriptFactsCache
     }
 
     package func with(
-        scriptModuleReexports: [String: [MemberModuleImport]], scriptModuleExplicitExports: [String: [String]]? = nil
+        scriptModuleReexports: [String: [MemberModuleImport]],
+        scriptModuleExplicitExports: [String: [String]]? = nil,
+        scriptModuleLocalExports: [String: [String: String]]? = nil
     ) -> Self {
         Self(
             path: path,
@@ -176,6 +184,7 @@ public struct SourceSnapshot: Codable, Hashable, Sendable {
             goPackageImportPath: goPackageImportPath,
             scriptModuleReexports: scriptModuleReexports,
             scriptModuleExplicitExports: scriptModuleExplicitExports,
+            scriptModuleLocalExports: scriptModuleLocalExports,
             scriptFactsCache: scriptFactsCache
         )
     }
@@ -186,7 +195,8 @@ public struct SourceSnapshot: Codable, Hashable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case path, revision, language, text, goPackageImportPath, scriptModuleReexports, scriptModuleExplicitExports
+        case path, revision, language, text, goPackageImportPath
+        case scriptModuleReexports, scriptModuleExplicitExports, scriptModuleLocalExports
     }
 
     public init(from decoder: any Decoder) throws {
@@ -204,6 +214,10 @@ public struct SourceSnapshot: Codable, Hashable, Sendable {
             scriptModuleExplicitExports: values.decodeIfPresent(
                 [String: [String]].self,
                 forKey: .scriptModuleExplicitExports
+            ),
+            scriptModuleLocalExports: values.decodeIfPresent(
+                [String: [String: String]].self,
+                forKey: .scriptModuleLocalExports
             )
         )
     }
@@ -212,6 +226,7 @@ public struct SourceSnapshot: Codable, Hashable, Sendable {
         lhs.path == rhs.path && lhs.revision == rhs.revision && lhs.language == rhs.language && lhs.text == rhs.text
             && lhs.goPackageImportPath == rhs.goPackageImportPath && lhs.scriptModuleReexports == rhs
             .scriptModuleReexports && lhs.scriptModuleExplicitExports == rhs.scriptModuleExplicitExports
+            && lhs.scriptModuleLocalExports == rhs.scriptModuleLocalExports
     }
 
     public func hash(into hasher: inout Hasher) {
@@ -222,6 +237,7 @@ public struct SourceSnapshot: Codable, Hashable, Sendable {
         hasher.combine(goPackageImportPath)
         hasher.combine(scriptModuleReexports)
         hasher.combine(scriptModuleExplicitExports)
+        hasher.combine(scriptModuleLocalExports)
     }
 }
 

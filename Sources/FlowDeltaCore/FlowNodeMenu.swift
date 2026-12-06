@@ -88,14 +88,16 @@ public enum FlowNodeMenu {
 public extension CallGraphNode {
     /// The stable ID of the call-graph node for an entity change, shared by the analyzer and the review view.
     static func stableID(for change: EntityChange) -> StableID {
-        StableID(
-            namespace: "call-node",
-            components: [
-                change.old?.path ?? "",
-                change.new?.path ?? "",
-                change.old?.qualifiedName ?? "",
-                change.new?.qualifiedName ?? ""
-            ]
-        )
+        var components = [
+            change.old?.path ?? "",
+            change.new?.path ?? "",
+            change.old?.qualifiedName ?? "",
+            change.new?.qualifiedName ?? ""
+        ]
+        if change.old?.scriptLocalMethod == true || change.new?.scriptLocalMethod == true {
+            components.append(change.old.map { String($0.range.start.utf16Offset) } ?? "")
+            components.append(change.new.map { String($0.range.start.utf16Offset) } ?? "")
+        }
+        return StableID(namespace: "call-node", components: components)
     }
 }

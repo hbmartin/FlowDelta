@@ -131,11 +131,12 @@ public final class IndexStoreCallGraphEnricher: CallGraphEnriching, @unchecked S
     public func enrich(_ graph: CallGraph, sourceFiles: [String]) throws -> CallGraph {
         lock.lock()
         defer { lock.unlock() }
-        let occurrences = sourceFiles.sorted().filter { FileManager.default.isReadableFile(atPath: $0) }
-            .flatMap { database.symbolOccurrences(inFilePath: $0) }
+        let readable = sourceFiles.sorted().filter { FileManager.default.isReadableFile(atPath: $0) }
+        let occurrences = readable.flatMap { database.symbolOccurrences(inFilePath: $0) }
         var resolver = IndexStoreSymbolResolver(
             graph: graph,
             sourcePathMapping: sourcePathMapping,
+            sourceFiles: readable,
             sourceDefinitions: occurrences.filter {
                 $0.roles.contains(.definition) || $0.roles.contains(.declaration)
             },

@@ -23,6 +23,7 @@ package struct MemberIndex: Sendable {
     private let entitiesByPath: [Side: [String: [SourceEntity]]]
     /// Each path's reader on each side, of its entities and of the snapshot whose path it is.
     private let readers: [Side: [String: MemberReader]]
+    let localScriptClasses: ScriptLocalClassIndex
 
     struct LocatedProperty: Hashable, Sendable {
         let scope: MemberScope
@@ -91,22 +92,8 @@ package struct MemberIndex: Sendable {
         }
     }
 
-    /// Indexes the files' snapshots and entity changes; it reads neither function deltas nor diagnostics, so a file
-    /// built with `functionDeltas: []` indexes the same.
+    /// Indexes snapshots and entity changes independently of function deltas and diagnostics.
     package init(files: [FileFlowDelta]) {
-        var baseNames = MemberTypeNames(snapshots: files.compactMap(\.comparison.old))
-        var targetNames = MemberTypeNames(snapshots: files.compactMap(\.comparison.new))
-        var declaredBase = Declarations()
-        var declaredTarget = Declarations()
-        for file in files {
-            Self.declare(file.entityChanges.compactMap(\.old), side: .base, into: &declaredBase, typeNames: &baseNames)
-            Self.declare(
-                file.entityChanges.compactMap(\.new),
-                side: .target,
-                into: &declaredTarget,
-                typeNames: &targetNames
-            )
-        }
         // A path's entities and snapshot go together, even when a file that comes first holds an entity moved out of
         // that path: an added file's change can hold the base side of an entity from the file it moved out of.
         var snapshots: [Side: [String: SourceSnapshot]] = [:]
@@ -126,6 +113,28 @@ package struct MemberIndex: Sendable {
                 }
             }
         }
+        let localClasses = ScriptLocalClassIndex(entities: entities, files: files)
+        var baseNames = MemberTypeNames(snapshots: files.compactMap(\.comparison.old))
+        var targetNames = MemberTypeNames(snapshots: files.compactMap(\.comparison.new))
+        var declaredBase = Declarations()
+        var declaredTarget = Declarations()
+        for file in files {
+            Self.declare(
+                file.entityChanges.compactMap(\.old),
+                side: .base,
+                localScriptClasses: localClasses.membership[.base] ?? [:],
+                into: &declaredBase,
+                typeNames: &baseNames
+            )
+            Self.declare(
+                file.entityChanges.compactMap(\.new),
+                side: .target,
+                localScriptClasses: localClasses.membership[.target] ?? [:],
+                into: &declaredTarget,
+                typeNames: &targetNames
+            )
+        }
+
         var pathReaders: [Side: [String: MemberReader]] = [:]
         for side in [Side.base, .target] {
             let owned = snapshots[side] ?? [:]
@@ -137,14 +146,21 @@ package struct MemberIndex: Sendable {
             let explicit = ordered.reduce(into: [String: [String]]()) { result, snapshot in
                 result.merge(snapshot.scriptModuleExplicitExports ?? [:], uniquingKeysWith: { first, _ in first })
             }
+            let localExports = ordered.reduce(into: [String: [String: String]]()) { result, snapshot in
+                result.merge(snapshot.scriptModuleLocalExports ?? [:], uniquingKeysWith: { first, _ in first })
+            }
             // A path that no snapshot has still reads its entities' bodies, but it imports nothing.
-            for path in Set(owned.keys).union(held.keys).union(supplemental.keys).union(explicit.keys) {
+            for path in Set(owned.keys).union(held.keys).union(supplemental.keys).union(explicit.keys)
+                .union(localExports.keys)
+            {
                 pathReaders[side, default: [:]][path] = MemberReader(
                     entities: held[path] ?? [],
                     snapshot: owned[path],
                     typeNames: side == .base ? baseNames : targetNames,
                     supplementalReexports: supplemental[path] ?? [],
-                    supplementalExplicitExports: explicit[path] ?? []
+                    supplementalExplicitExports: explicit[path] ?? [],
+                    supplementalLocalExports: localExports[path],
+                    scriptClasses: localClasses.membership[side] ?? [:]
                 )
             }
         }
@@ -153,6 +169,7 @@ package struct MemberIndex: Sendable {
         target = declaredTarget
         entitiesByPath = entities
         readers = pathReaders
+        localScriptClasses = localClasses
     }
 
     // MARK: Readers
@@ -528,12 +545,15 @@ package struct MemberIndex: Sendable {
     private static func declare(
         _ entities: [SourceEntity],
         side: Side,
+        localScriptClasses: [StableID: ScriptLocalClassID],
         into declared: inout Declarations,
         typeNames: inout MemberTypeNames
     ) {
         var isTestPath: [String: Bool] = [:]
         for entity in entities {
-            guard let language = SourceLanguage(path: entity.path) else { continue }
+            guard localScriptClasses[entity.id] == nil, let language = SourceLanguage(path: entity.path) else {
+                continue
+            }
             let family = MemberFamily(language)
             let isTest = isTestPath[entity.path] ?? SourcePathRole.isTest(entity.path)
             isTestPath[entity.path] = isTest

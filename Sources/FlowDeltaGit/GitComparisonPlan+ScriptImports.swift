@@ -2,7 +2,11 @@ import FlowDeltaCore
 import Foundation
 
 extension GitComparisonPlan {
-    typealias ScriptExportSurface = (reexports: [MemberModuleImport], localNames: Set<String>)
+    typealias ScriptExportSurface = (
+        reexports: [MemberModuleImport],
+        localNames: Set<String>,
+        localExports: [String: String]
+    )
 
     /// Reads export headers from unchanged modules reached by a changed script file.
     func supplementalScriptReexports(
@@ -50,10 +54,11 @@ extension GitComparisonPlan {
                 .flatMap { MemberImports.scriptCandidatePaths(for: $0.module, importedBy: path) }
         }
         guard !relevant.isEmpty else { return snapshot }
-        let local = relevant.filter { !$0.value.localNames.isEmpty }.mapValues { $0.localNames.sorted() }
+        let explicit = relevant.filter { !$0.value.localNames.isEmpty }
         return snapshot.with(
             scriptModuleReexports: relevant.filter { !$0.value.reexports.isEmpty }.mapValues(\.reexports),
-            scriptModuleExplicitExports: local.isEmpty ? nil : local
+            scriptModuleExplicitExports: explicit.isEmpty ? nil : explicit.mapValues { $0.localNames.sorted() },
+            scriptModuleLocalExports: explicit.isEmpty ? nil : explicit.mapValues(\.localExports)
         )
     }
 
