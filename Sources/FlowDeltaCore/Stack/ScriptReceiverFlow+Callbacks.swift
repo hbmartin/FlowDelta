@@ -24,51 +24,34 @@ extension ScriptReceiverFlow {
     }
 
     /// Writes that can change an existing lexical binding. Property mutation does not rebind its receiver.
-    struct Mutation {
+    struct Mutation: Hashable {
         let location: Location
         let hint: ReceiverTypeHint
         let callback: ScriptCallbackValue
         let site: StableID
-        let range: Range<Int>
     }
 
-    private func mutations(in roots: [SyntaxNode], reached: Set<StableID>? = nil)
+    private func loopWrites(in roots: [SyntaxNode], reached: Set<StableID>)
         -> (writes: [Mutation], unreachableCalls: Set<StableID>)
     {
-        var pending: [(SyntaxNode, Bool, Range<Int>?)] = roots.map { ($0, true, nil) }
-        var visitedClosures: Set<StableID> = []
+        var pending = roots
         var result: [Mutation] = []
         var unreachable: Set<StableID> = []
-        while let (node, inLoop, suspension) = pending.popLast() {
-            let range = node.range.utf16Range
-            guard !Self.callables.contains(node.kind), range.lowerBound < (suspension?.upperBound ?? Int.max),
-                  !skippedLogicalRights.contains(node.id) || inLoop && reached != nil
-            else { continue }
-            let active = (!inLoop || reached?.contains(node.id) != false)
-                && Self.runsBeforeSuspension(range, suspension: suspension)
-            pending.append(contentsOf: node.children.filter(\.isNamed).map { ($0, inLoop, suspension) })
-            if Self.isInvocation(node) {
-                if active {
-                    for closure in callbacks(in: node) where visitedClosures.insert(closure.id).inserted {
-                        if let body = closure.firstChild(fieldName: "body") {
-                            let execution = executor(in: node, closures: [closure])
-                            if execution?.generator != true {
-                                pending.append((body, false, execution?.suspension))
-                            }
-                        }
-                    }
-                } else {
-                    unreachable.insert(node.id)
-                }
-            }
-            if active {
+        while let node = pending.popLast() {
+            guard !Self.callables.contains(node.kind) else { continue }
+            pending.append(contentsOf: node.children.filter(\.isNamed))
+            if reached.contains(node.id) {
                 result.append(contentsOf: writes(at: node))
+            } else if Self.isInvocation(node) {
+                unreachable.insert(node.id)
             }
         }
         return (result, unreachable)
     }
 
-    private func writes(at node: SyntaxNode) -> [Mutation] {
+    func writes(
+        at node: SyntaxNode, overriding: (Location) -> ScriptCallbackValue? = { _ in nil }
+    ) -> [Mutation] {
         let (target, value) = Self.writtenValue(of: node)
         guard let target else { return [] }
         let hint = target.kind == "identifier" ? literal(value) : ReceiverTypeHint()
@@ -78,9 +61,9 @@ extension ScriptReceiverFlow {
                 Mutation(
                     location: Location(name: name, scope: scope),
                     hint: hint,
-                    callback: target.kind == "identifier" ? callbackValue(of: value) : ScriptCallbackValue(),
-                    site: node.id,
-                    range: node.range.utf16Range
+                    callback: target.kind == "identifier"
+                        ? callbackValue(of: value, overriding: overriding) : ScriptCallbackValue(),
+                    site: node.id
                 )
             }
         }
@@ -117,9 +100,9 @@ extension ScriptReceiverFlow {
         for (call, targets) in replay.calls {
             loopCallTargets[call, default: []].formUnion(targets)
         }
-        let effects = mutations(in: roots, reached: replay.reached)
+        let effects = loopWrites(in: roots, reached: replay.reached)
         unreachableLoopCalls.formUnion(effects.unreachableCalls)
-        let byLocation = Dictionary(grouping: effects.writes, by: \.location)
+        let byLocation = Dictionary(grouping: effects.writes + Array(replay.invocationMutations), by: \.location)
         let locations = Set(byLocation.keys).union(entry.keys)
         for location in locations where location.scope.contains(start) {
             guard let incoming = binding(location.name, at: start, in: location.scope) else { continue }
@@ -168,111 +151,32 @@ extension ScriptReceiverFlow {
         }
     }
 
-    func callbackWrites(_ closures: [SyntaxNode], at position: Int) -> [Mutation] {
-        closures.flatMap { closure -> [Mutation] in
-            guard let body = closure.firstChild(fieldName: "body") else { return [] }
-            let declaration = closure.range.start.utf16Offset
-            return mutations(in: [body]).writes.filter {
-                $0.location.scope.contains(declaration) && $0.location.scope.contains(position)
-            }
-        }
-    }
-
     func invocationWrites(
-        of node: SyntaxNode, closures: [SyntaxNode]
+        of node: SyntaxNode, closures: [SyntaxNode], overriding: [Location: ScriptCallbackValue] = [:]
     ) -> (writes: [Mutation], definite: Set<StableID>) {
+        guard !closures.isEmpty else { return ([], []) }
         let offset = node.range.start.utf16Offset
-        guard let executor = executor(in: node, closures: closures) else {
-            return (callbackWrites(closures, at: offset), [])
-        }
-        guard !executor.generator else { return ([], []) }
-        let writes = callbackWrites(closures, at: offset)
-        let immediate = writes.filter { Self.runsBeforeSuspension($0.range, suspension: executor.suspension) }
-        return (immediate, executor.definite)
+        let replay = ScriptInvocationEffects(flow: self, offset: offset)
+        return replay.effects(of: node, closures: closures, overriding: overriding)
     }
 
-    private func executor(in node: SyntaxNode, closures: [SyntaxNode])
-        -> (generator: Bool, suspension: Range<Int>?, definite: Set<StableID>)?
-    {
+    func promiseExecutor(in node: SyntaxNode, closures: [SyntaxNode]) -> SyntaxNode? {
         guard node.kind == "new_expression", let constructor = node.firstChild(fieldName: "constructor"),
               constructor.kind == "identifier", constructor.text == "Promise", !fileNames.contains("Promise"),
               binding("Promise", at: constructor.range.start.utf16Offset) == nil,
               closures.count == 1, let closure = closures.first,
-              let body = closure.firstChild(fieldName: "body"),
               Self.callbackOperands(in: node).first.flatMap(Self.callbackOperand)?.id == closure.id
         else { return nil }
-        if closure.kind.contains("generator") {
-            return (true, nil, [])
-        }
-        var suspension: Range<Int>?
-        var definite: Set<StableID> = []
-        var uninterrupted = true
-        let statements = body.kind == "statement_block" ? body.children.filter(\.isNamed) : [body]
-        for statement in statements where !statement.kind.hasSuffix("comment") {
-            let expression = statement.kind == "expression_statement"
-                ? statement.children.first(where: \.isNamed) ?? statement : statement
-            if let awaitNode = Self.unconditionalAwait(in: expression) {
-                suspension = awaitNode.range.utf16Range
-                break
-            }
-            if uninterrupted, expression.kind == "assignment_expression",
-               let left = expression.firstChild(fieldName: "left"), left.kind == "identifier",
-               let right = expression.firstChild(fieldName: "right"),
-               isImmediatelyWritable(left, from: node.range.start.utf16Offset), completesImmediately(right)
-            {
-                definite.insert(expression.id)
-            } else {
-                uninterrupted = false
-            }
-        }
-        return (false, suspension, definite)
+        return closure
     }
 
-    /// A write inside the operand of await runs before the enclosing await expression suspends.
-    private static func runsBeforeSuspension(_ range: Range<Int>, suspension: Range<Int>?) -> Bool {
-        guard let suspension else { return true }
-        return range.upperBound <= suspension.lowerBound
-            || range.lowerBound > suspension.lowerBound && range.upperBound <= suspension.upperBound
-    }
-
-    /// Walk operands evaluated on every straight-line path. A conditional or optional operand may never run.
-    private static func unconditionalAwait(in node: SyntaxNode) -> SyntaxNode? {
-        if node.kind == "await_expression" {
-            return node
-        }
-        let children: [SyntaxNode]
-        switch node.kind {
-        case "ternary_expression", "if_statement":
-            children = [node.firstChild(fieldName: "condition")].compactMap(\.self)
-        case "binary_expression" where ["&&", "||", "??"].contains(node.firstChild(fieldName: "operator")?.text ?? ""):
-            children = [node.firstChild(fieldName: "left")].compactMap(\.self)
-        case "augmented_assignment_expression" where logicalOperator(node) != nil:
-            children = [node.firstChild(fieldName: "left")].compactMap(\.self)
-        case "call_expression", "subscript_expression", "member_expression":
-            if node.children.contains(where: { $0.kind == "optional_chain" }) {
-                children = [node.firstChild(fieldName: "function") ?? node.firstChild(fieldName: "object")]
-                    .compactMap(\.self)
-            } else {
-                children = node.children.filter(\.isNamed)
-            }
-        case "assignment_expression", "augmented_assignment_expression", "binary_expression", "unary_expression",
-             "parenthesized_expression", "as_expression", "satisfies_expression", "array", "spread_element",
-             "sequence_expression", "variable_declarator", "lexical_declaration", "variable_declaration",
-             "return_statement", "throw_statement", "arguments", "new_expression":
-            children = node.children.filter(\.isNamed)
-        default:
-            return nil
-        }
-        return children.lazy.compactMap(unconditionalAwait).first
-    }
-
-    private func isImmediatelyWritable(_ target: SyntaxNode, from offset: Int) -> Bool {
+    func isImmediatelyWritable(_ target: SyntaxNode, from offset: Int) -> Bool {
         guard let scope = binding(target.text, at: target.range.start.utf16Offset)?.scriptScope else { return false }
         let location = Location(name: target.text, scope: scope)
         return !immutableLocations.contains(location) && (lexicalInitializations[location] ?? 0) <= offset
     }
 
-    private func completesImmediately(_ node: SyntaxNode) -> Bool {
+    func completesImmediately(_ node: SyntaxNode) -> Bool {
         guard let value = Self.callbackOperand(node) else { return false }
         if ["number", "string", "true", "false", "null", "arrow_function", "function_expression"].contains(value.kind) {
             return true

@@ -13,10 +13,13 @@ extension HeuristicConcernGrouper {
         members: [Member],
         behavioral: [Int]
     ) -> [(caller: Int, callee: Int)] {
-        let indexByCallNode = Dictionary(
-            behavioral.map { (CallGraphNode.stableID(for: members[$0].change), $0) },
-            uniquingKeysWith: { first, _ in first }
-        )
+        let identities = CallNodeIdentity(report)
+        let indexByCallNode = Dictionary(behavioral.compactMap { index -> (StableID, Int)? in
+            guard let entity = members[index].change.entityID, let node = identities.nodeByEntity[entity] else {
+                return nil
+            }
+            return (node, index)
+        }, uniquingKeysWith: { first, _ in first })
         return (report.callGraph?.edges ?? []).compactMap { edge in
             guard let caller = indexByCallNode[edge.caller], let callee = indexByCallNode[edge.callee],
                   caller != callee, joins(edge, callee: members[callee].change)

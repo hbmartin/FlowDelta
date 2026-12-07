@@ -549,3 +549,35 @@ final class FlowDeltaReviewViewTests: XCTestCase {
 private final class PlainReviewDelegate: FlowDeltaReviewViewDelegate {
     func flowDeltaReviewView(_: FlowDeltaReviewView, didChange _: FlowReviewState, cause _: FlowReviewChangeCause) {}
 }
+
+extension FlowDeltaReviewViewTests {
+    func testCallNodeMenuSelectsTheCollidingDeclarationFromASavedReport() throws {
+        let base = RevisionIdentity("base"), target = RevisionIdentity("target")
+        let entry = """
+        const run = require('./b');
+        function entry() { run(); }
+        """
+        let library = """
+        "use strict";
+        (() => {
+            function run() { return 1; }
+            { function run() { return 2; } module.exports = run; }
+        })();
+        """
+        let files = [("a.cjs", entry), ("b.cjs", library)].map { path, text in
+            FileComparison(
+                old: nil,
+                new: SourceSnapshot(path: path, revision: target, language: .javascript, text: text)
+            )
+        }
+        let report = try FlowDeltaAnalyzer().analyze(RevisionComparison(base: base, target: target, files: files))
+        let saved = try JSONDecoder().decode(RevisionFlowDeltaReport.self, from: JSONEncoder().encode(report))
+        let exported = try XCTUnwrap(saved.callGraph?.nodes.first { $0.name == "run()" && $0.range?.start.line == 3 })
+        let view = FlowDeltaReviewView(frame: CGRect(x: 0, y: 0, width: 1280, height: 820))
+        view.display(saved)
+        view.setPresentation(.calls)
+        let menu = try XCTUnwrap(view.contextMenu(forNodeWithStableID: exported.id.rawValue))
+        try perform("Review Function", in: menu)
+        XCTAssertEqual(view.currentFunction?.entityChange.new?.range.start.line, 3)
+    }
+}

@@ -67,7 +67,11 @@ public final class FlowDeltaReviewView: NSView, NSTableViewDataSource, NSTableVi
     var walkthroughSteps: [FlowWalkthroughStep] = []
     var walkthroughIndex: Int?
     var sliceArm: ReviewSliceArm?
-    var currentReport: RevisionFlowDeltaReport?
+    var currentReport: RevisionFlowDeltaReport? {
+        didSet { callNodeIdentities = currentReport.map(CallNodeIdentity.init) }
+    }
+
+    var callNodeIdentities: CallNodeIdentity?
     var currentFunction: FunctionFlowDelta? {
         didSet { forgetExpandedRegions(ifLeaving: oldValue) }
     }

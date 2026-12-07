@@ -21,7 +21,9 @@ struct ScriptReceiverFlow {
         case visit(SyntaxNode, Context)
         case declaration(SyntaxNode, Context)
         case assignment(SyntaxNode, Context)
-        case logicalStart(SyntaxNode, SyntaxNode)
+        case enterCallable
+        case leaveCallable
+        case logicalStart(SyntaxNode)
         case logicalEnd(SyntaxNode, SyntaxNode, Context)
         case loop(SyntaxNode, Context)
         case loopEntry(SyntaxNode, Context)
@@ -35,7 +37,6 @@ struct ScriptReceiverFlow {
     let simpleConstructors: [String: Int]
     var immutableLocations: Set<Location> = []
     var lexicalInitializations: [Location: Int] = [:]
-    var skippedLogicalRights: Set<StableID> = []
     var bindings: [String: [Binding]]
     var declaredHints: [Location: ReceiverTypeHint] = [:]
     var writes: [Range<Int>: [Location: Value]] = [:]
@@ -92,13 +93,18 @@ struct ScriptReceiverFlow {
             }
         }
         var logicalPaths: [Bool?] = []
+        var enclosingPaths: [[Bool?]] = []
         for event in events {
             switch event {
-            case let .logicalStart(node, right):
+            case .enterCallable:
+                enclosingPaths.append(logicalPaths)
+                logicalPaths = []
+                continue
+            case .leaveCallable:
+                logicalPaths = enclosingPaths.removeLast()
+                continue
+            case let .logicalStart(node):
                 let taken = logicalPaths.last == .some(false) ? false : logicalAssignmentTaken(node)
-                if taken == false {
-                    skippedLogicalRights.insert(right.id)
-                }
                 logicalPaths.append(taken)
                 continue
             case let .logicalEnd(node, right, context):
@@ -134,7 +140,7 @@ struct ScriptReceiverFlow {
         case let .call(node, context): applyCallbackEffects(of: node, in: context)
         case let .join(node, branches, hasFallthrough, offset, context):
             join(node, branches: branches, hasFallthrough: hasFallthrough, at: offset, context)
-        case .visit, .logicalStart, .logicalEnd:
+        case .visit, .logicalStart, .logicalEnd, .enterCallable, .leaveCallable:
             break
         }
     }
@@ -165,7 +171,7 @@ struct ScriptReceiverFlow {
         {
             pending.append(.logicalEnd(node, right, context))
             pending.append(.visit(right, context.inBranch(right.range.utf16Range)))
-            pending.append(.logicalStart(node, right))
+            pending.append(.logicalStart(node))
             pending.append(.visit(left, context))
             return
         }
@@ -269,7 +275,9 @@ struct ScriptReceiverFlow {
         }
         let range = body.range.utf16Range
         bindParameters(of: node, in: range)
+        pending.append(.leaveCallable)
         pending.append(.visit(body, Context(scope: range, callable: range, branch: nil)))
+        pending.append(.enterCallable)
         return true
     }
 
@@ -494,6 +502,21 @@ struct ScriptReceiverFlow {
         }
     }
 
+    private static let assignments: Set<String> = [
+        "assignment_expression",
+        "augmented_assignment_expression",
+        "update_expression"
+    ]
+    static let callables: Set<String> = [
+        "arrow_function", "function_declaration", "function_expression", "generator_function",
+        "generator_function_declaration", "method_definition"
+    ]
+    private static let scopes: Set<String> = [
+        "statement_block", "for_in_statement", "for_statement", "switch_body", "catch_clause"
+    ]
+}
+
+extension ScriptReceiverFlow {
     static func names(in pattern: SyntaxNode) -> [String] {
         var names: [String] = []
         var pending = [pattern]
@@ -517,19 +540,6 @@ struct ScriptReceiverFlow {
         }
         return names
     }
-
-    private static let assignments: Set<String> = [
-        "assignment_expression",
-        "augmented_assignment_expression",
-        "update_expression"
-    ]
-    static let callables: Set<String> = [
-        "arrow_function", "function_declaration", "function_expression", "generator_function",
-        "generator_function_declaration", "method_definition"
-    ]
-    private static let scopes: Set<String> = [
-        "statement_block", "for_in_statement", "for_statement", "switch_body", "catch_clause"
-    ]
 }
 
 extension MemberReceiverBindings {

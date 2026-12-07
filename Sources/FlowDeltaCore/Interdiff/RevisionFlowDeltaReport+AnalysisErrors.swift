@@ -94,7 +94,8 @@ package struct FailedAnalysisFiles: Sendable {
     package func forRegrouping(_ report: RevisionFlowDeltaReport) -> RevisionFlowDeltaReport {
         guard !paths.isEmpty else { return report }
         let excluded = report.entityChanges.filter(contains)
-        let excludedCalls = Set(excluded.map { CallGraphNode.stableID(for: $0) })
+        let identities = CallNodeIdentity(report)
+        let excludedCalls = Set(excluded.compactMap(identities.node(for:)))
         let graph = report.callGraph.map { graph in
             let nodes = graph.nodes.filter { node in
                 !excludedCalls.contains(node.id) && !(node.path.map(contains(path:)) ?? false)
