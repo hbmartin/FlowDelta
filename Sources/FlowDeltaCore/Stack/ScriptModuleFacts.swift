@@ -59,32 +59,52 @@ package struct ScriptModuleFacts: Sendable {
 
     var globalRanges: [Range<Int>] = []
     var ambientModules: [String: [Range<Int>]] = [:]
-    var typeParameterScopes: [String: [Range<Int>]] = [:]
+    private struct TypeParameterScope: Hashable {
+        let range: Range<Int>
+        let parent: Int?
+    }
+
+    private var typeParameterScopes: [String: [TypeParameterScope]] = [:]
 
     var hasAugmentations: Bool {
         isModule && !ambientModules.isEmpty
     }
 
     mutating func recordTypeParameter(_ name: String, in range: Range<Int>) {
-        // Visit in preorder, so an enclosing occurrence already covers a nested one.
-        if typeParameterScopes[name]?.last.map({ $0.contains(range.lowerBound) }) != true {
-            typeParameterScopes[name, default: []].append(range)
-        }
+        let parent = Self.enclosingTypeParameter(in: typeParameterScopes[name] ?? [], at: range.lowerBound)
+        typeParameterScopes[name, default: []].append(TypeParameterScope(range: range, parent: parent))
     }
 
-    func hasTypeParameter(_ name: String, at offset: Int) -> Bool {
-        guard let scopes = typeParameterScopes[name] else { return false }
+    private static func enclosingTypeParameter(in scopes: [TypeParameterScope], at offset: Int) -> Int? {
+        var index = scopes.indices.last
+        while let current = index, !scopes[current].range.contains(offset) {
+            index = scopes[current].parent
+        }
+        return index
+    }
+
+    func typeParameterScope(_ name: String, at offset: Int) -> Range<Int>? {
+        guard let scopes = typeParameterScopes[name] else { return nil }
         var low = 0
         var high = scopes.count
         while low < high {
             let middle = (low + high) / 2
-            if scopes[middle].upperBound <= offset {
+            if scopes[middle].range.lowerBound <= offset {
                 low = middle + 1
             } else {
                 high = middle
             }
         }
-        return low < scopes.count && scopes[low].contains(offset)
+        // The last scope to start may have ended. Only an ancestor can still contain the offset.
+        var index = low > 0 ? low - 1 : nil
+        while let current = index {
+            let scope = scopes[current]
+            if scope.range.contains(offset) {
+                return scope.range
+            }
+            index = scope.parent
+        }
+        return nil
     }
 
     func ambientModule(at offset: Int) -> String? {

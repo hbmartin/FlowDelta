@@ -171,7 +171,9 @@ extension MemberIndex {
                     && script.facts?.ambientModule(at: entity.range.start.utf16Offset) != nil)
             let unit = definesType ? Self.unit(of: entity.path, family: family) : nil
             declared.insert(type: typePath, unit: unit, family: family, isTest: isTest)
-            if definesType {
+            let mergesType = entity.kind == .type
+                && script.paths?.mergedPaths[typePath[0]]?.contains(entity.path) == true
+            if definesType || mergesType {
                 declared.insert(definition: scope)
             }
             guard !MemberDeclarations.isLocal(entity, in: entities) else { continue }

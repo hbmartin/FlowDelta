@@ -161,7 +161,9 @@ public final class IndexStoreCallGraphEnricher: CallGraphEnriching, @unchecked S
             guard let caller = resolver.match(callerRelation.symbol, readerPath: filePath) else { continue }
             let name = IndexStoreSymbolResolver.simpleName(occurrence.symbol.name)
             let readerPath = resolver.path(of: caller.id) ?? filePath
-            guard let callee = resolver.match(occurrence.symbol, readerPath: readerPath) else {
+            guard let callee = resolver.match(
+                occurrence.symbol, readerPath: readerPath, indexedReader: (occurrence.location.path, caller.id)
+            ) else {
                 uncertainCalls.insert(IndexedNamedCall(caller: caller.id, name: name))
                 continue
             }

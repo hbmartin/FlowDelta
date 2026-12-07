@@ -289,14 +289,24 @@ final class PR45ResolutionTests: XCTestCase {
             """)
         ])
         let helper = try changedEntityID("helper", in: report)
-        let duplicate = try XCTUnwrap(report.entityChanges.first {
-            $0.new?.name == "duplicated" && $0.new?.range.start.line == 3
-        }?.entityID)
         let graph = try XCTUnwrap(report.callGraph)
-        let caller = try XCTUnwrap(graph.nodes.first { $0.name == "duplicated()" && $0.range?.start.line == 3 })
+        let changes = try [2, 3].map { line in
+            try XCTUnwrap(report.entityChanges.first {
+                $0.new?.name == "duplicated" && $0.new?.range.start.line == line
+            })
+        }
+        let callers = try [2, 3].map { line in
+            try XCTUnwrap(graph.nodes.first { $0.name == "duplicated()" && $0.range?.start.line == line })
+        }
+        XCTAssertNotEqual(callers[0].id, callers[1].id)
+        let duplicate = try XCTUnwrap(changes[1].entityID)
         let replayed = try JSONDecoder().decode(RevisionFlowDeltaReport.self, from: JSONEncoder().encode(report))
         for version in [report, replayed] {
-            XCTAssertEqual(CallNodeIdentity(version).entityByNode[caller.id], duplicate)
+            let identities = CallNodeIdentity(version)
+            for (change, caller) in zip(changes, callers) {
+                XCTAssertEqual(identities.node(for: change), caller.id)
+                XCTAssertEqual(identities.entityByNode[caller.id], change.entityID)
+            }
             XCTAssertTrue(FlowStackPlanner.dependencies(in: version, index: StackEntityIndex(report: version))
                 .contains(FlowStackDependency(prerequisite: helper, dependent: duplicate, reason: .call)))
             XCTAssertTrue((version.concerns ?? []).flatMap(\.links).contains {

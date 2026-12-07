@@ -118,9 +118,11 @@ public struct CallGraphBuilder: Sendable {
     private static func callableNodes(
         in files: [FileFlowDelta]
     ) -> (nodes: [StableID: CallGraphNode], callers: [(change: EntityChange, node: StableID)])? {
+        guard !Task.isCancelled else { return nil }
         var nodes: [StableID: CallGraphNode] = [:]
-        guard let callers = CallNodeIdentity.assigned(in: files) else { return nil }
+        let callers = CallNodeIdentity.assigned(in: files)
         for (change, id) in callers {
+            guard !Task.isCancelled else { return nil }
             guard let entity = change.new ?? change.old else { continue }
             nodes[id] = CallGraphNode(
                 id: id,

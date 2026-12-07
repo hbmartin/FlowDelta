@@ -96,15 +96,18 @@ extension MemberIndex {
     package func pythonImportedScope(_ imported: PythonReceiverImport, from scope: MemberScope) -> MemberScope? {
         let tables = propertyTables(for: scope)
         let definitions = tables.definitionScopes[.python]?[imported.typePath] ?? []
-        var classes = definitions.filter {
+        let classes = definitions.filter {
             MemberImports.module(imported.module, importedBy: scope.path, is: $0.path, family: .python)
         }
         if let module = imported.nestedIn {
             let outer = imported.module.split(separator: ".").last.map(String.init) ?? ""
             let nested = tables.definitionScopes[.python]?[[outer] + imported.typePath] ?? []
-            classes.formUnion(nested.filter {
+            let matches = nested.filter {
                 MemberImports.module(module, importedBy: scope.path, is: $0.path, family: .python)
-            })
+            }
+            if !matches.isEmpty {
+                return matches.count == 1 ? matches.first : nil
+            }
         }
         if imported.classOnly {
             return classes.count == 1 ? classes.first : nil

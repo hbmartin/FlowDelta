@@ -322,12 +322,19 @@ enum ScriptCommonJSAssignments {
         let syntax = scopes.syntax
         guard let name = syntax.name(value) else { return nil }
         if !shadowed.contains(name) {
-            guard !scopes.mayRebindFunction(name, at: value, declaredIn: nil),
-                  !scopes.mayWriteRootBinding(name, before: value)
-            else { return nil }
             let declarations = scopes.declarations(in: scopes.root)[name] ?? []
             guard declarations.count <= 1 else { return nil }
             let declaration = declarations.first
+            let initializer = declarations.isEmpty ? scopes.rootCallableInitializer(name, before: value) : nil
+            if declarations.isEmpty, initializer == nil, scopes.hoisted(in: scopes.root).contains(name) {
+                return nil
+            }
+            guard !scopes.mayRebindFunction(name, at: value, declaredIn: nil),
+                  !scopes.mayWriteRootBinding(name, before: value, excluding: initializer)
+            else { return nil }
+            if let initializer {
+                return ExportTarget(name: name, declarationOffset: initializer.range.location)
+            }
             if let declaration, ["function_declaration", "generator_function_declaration"]
                 .contains(declaration.nodeType ?? "")
             {

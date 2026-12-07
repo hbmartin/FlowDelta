@@ -24,7 +24,10 @@ package extension MemberImports {
         path: String
     ) -> ScriptModuleFacts? {
         let declaration = isScriptDeclarationFile(path)
-        guard declaration || hasScriptModuleSyntax(in: text) else { return ScriptModuleFacts() }
+        let mayHaveTypeParameters = language == .typescript && text.contains("<")
+        guard declaration || mayHaveTypeParameters || hasScriptModuleSyntax(in: text) else {
+            return ScriptModuleFacts()
+        }
         guard let parser = scriptParser(language: language, path: path),
               let root = parser.parse(text)?.rootNode
         else { return nil }

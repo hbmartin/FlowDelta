@@ -152,12 +152,17 @@ extension ScriptReceiverFlow {
     }
 
     func invocationWrites(
-        of node: SyntaxNode, closures: [SyntaxNode], overriding: [Location: ScriptCallbackValue] = [:]
+        of node: SyntaxNode,
+        closures: [SyntaxNode],
+        direct: ScriptCallbackValue? = nil,
+        overriding: [Location: ScriptCallbackValue] = [:]
     ) -> (writes: [Mutation], definite: Set<StableID>) {
         guard !closures.isEmpty else { return ([], []) }
-        let offset = node.range.start.utf16Offset
-        let replay = ScriptInvocationEffects(flow: self, offset: offset)
-        return replay.effects(of: node, closures: closures, overriding: overriding)
+        var replay = ScriptInvocationEffects(flow: self, node: node)
+        let callee = direct ?? callbackValue(of: node.firstChild(fieldName: "function"))
+        return replay.effects(
+            of: node, closures: closures.sorted { $0.id < $1.id }, direct: callee, overriding: overriding
+        )
     }
 
     func promiseExecutor(in node: SyntaxNode, closures: [SyntaxNode]) -> SyntaxNode? {
@@ -170,10 +175,13 @@ extension ScriptReceiverFlow {
         return closure
     }
 
-    func isImmediatelyWritable(_ target: SyntaxNode, from offset: Int) -> Bool {
+    func isImmediatelyWritable(
+        _ target: SyntaxNode, from offset: Int, initialized: Set<Location>
+    ) -> Bool {
         guard let scope = binding(target.text, at: target.range.start.utf16Offset)?.scriptScope else { return false }
         let location = Location(name: target.text, scope: scope)
-        return !immutableLocations.contains(location) && (lexicalInitializations[location] ?? 0) <= offset
+        return !immutableLocations.contains(location)
+            && (initialized.contains(location) || (lexicalInitializations[location] ?? 0) <= offset)
     }
 
     func completesImmediately(_ node: SyntaxNode) -> Bool {
@@ -292,6 +300,13 @@ extension ScriptReceiverFlow {
             $0.formUnion(callbackValue(of: $1).targets)
         }
         return direct.union(loopCallTargets[call.id] ?? []).compactMap { callableNodes[$0] }
+    }
+
+    /// Evaluate the function or constructor before operands in its argument list.
+    static func invocationOperands(in call: SyntaxNode) -> [SyntaxNode] {
+        call.children.filter(\.isNamed).flatMap { child in
+            child.kind == "arguments" ? child.children.filter(\.isNamed) : [child]
+        }
     }
 
     static func callbackOperands(in call: SyntaxNode) -> [SyntaxNode] {

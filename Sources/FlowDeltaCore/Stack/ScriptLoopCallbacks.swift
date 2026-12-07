@@ -153,6 +153,9 @@ struct ScriptLoopCallbacks {
         if !branches.isEmpty {
             return replayBranches(of: node, branches: branches, state: &state)
         }
+        if ScriptReceiverFlow.isInvocation(node) {
+            return replayInvocation(node, state: &state)
+        }
         for child in node.children where child.isNamed {
             if !replay(child, state: &state) {
                 return false
@@ -162,27 +165,39 @@ struct ScriptLoopCallbacks {
         if let target {
             assign(target, value: value, operation: node, state: &state)
         }
-        if ScriptReceiverFlow.isInvocation(node) {
-            let possible = ScriptReceiverFlow.callbackOperands(in: node).reduce(into: Set<StableID>()) {
-                $0.formUnion(flow.callbackValue(of: $1, overriding: { state[$0] }).targets)
+        return node.kind != "return_statement" && node.kind != "throw_statement"
+    }
+
+    private mutating func replayInvocation(_ node: SyntaxNode, state: inout State) -> Bool {
+        let callee = node.firstChild(fieldName: "function")?.id
+        var direct = ScriptCallbackValue()
+        var possible: Set<StableID> = []
+        for operand in ScriptReceiverFlow.invocationOperands(in: node) {
+            guard replay(operand, state: &state) else { return false }
+            let value = flow.callbackValue(of: operand, overriding: { state[$0] })
+            if operand.id == callee {
+                direct = value
             }
-            calls[node.id, default: []].formUnion(possible)
-            let closures = possible.compactMap { flow.callableNodes[$0] }
-            let position = node.range.start.utf16Offset
-            let effects = flow.invocationWrites(of: node, closures: closures, overriding: state)
-            invocationMutations.formUnion(effects.writes)
-            let writes = Dictionary(grouping: effects.writes, by: \.location)
-            for (location, mutations) in writes {
-                if mutations.count == 1, let write = mutations.first, effects.definite.contains(write.site) {
-                    state[location] = write.callback
-                } else {
-                    let previous = state[location] ?? flow.binding(location.name, at: position, in: location.scope)?
-                        .scriptCallback ?? ScriptCallbackValue()
-                    state[location] = mutations.reduce(previous) { $0.joined(with: $1.callback) }
-                }
+            if operand.fieldName != "constructor" {
+                possible.formUnion(value.targets)
             }
         }
-        return node.kind != "return_statement" && node.kind != "throw_statement"
+        calls[node.id, default: []].formUnion(possible)
+        let closures = possible.compactMap { flow.callableNodes[$0] }
+        let position = node.range.start.utf16Offset
+        let effects = flow.invocationWrites(of: node, closures: closures, direct: direct, overriding: state)
+        invocationMutations.formUnion(effects.writes)
+        let writes = Dictionary(grouping: effects.writes, by: \.location)
+        for (location, mutations) in writes {
+            if mutations.count == 1, let write = mutations.first, effects.definite.contains(write.site) {
+                state[location] = write.callback
+            } else {
+                let previous = state[location] ?? flow.binding(location.name, at: position, in: location.scope)?
+                    .scriptCallback ?? ScriptCallbackValue()
+                state[location] = mutations.reduce(previous) { $0.joined(with: $1.callback) }
+            }
+        }
+        return true
     }
 
     private mutating func replayBranches(of node: SyntaxNode, branches: [SyntaxNode], state: inout State) -> Bool {

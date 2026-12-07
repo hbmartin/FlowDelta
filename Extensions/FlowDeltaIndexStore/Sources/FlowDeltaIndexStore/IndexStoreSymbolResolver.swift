@@ -57,7 +57,7 @@ struct IndexStoreSymbolResolver {
     private var roots: Set<String> = []
     private var graphCheckouts: Set<String> = []
     private var standaloneRoots: Set<String> = []
-    private var standaloneRolePaths: [String: String] = [:]
+    private var standaloneRoleRoot: String?
     private var witnessedPaths: [String: Set<String>] = [:]
     private var relativePaths: [String: String?] = [:]
     private var nodeOfUSR: [String: StableID] = [:]
@@ -103,7 +103,11 @@ struct IndexStoreSymbolResolver {
 
     /// The node of `symbol` as read from `readerPath`, whose test role decides which nodes its name can match: a path
     /// as `path(of:)` or `relativePath(ofIndexed:)` gives it. A reader whose path is unknown counts as production code.
-    mutating func match(_ symbol: Symbol, readerPath: String?) -> Match? {
+    mutating func match(
+        _ symbol: Symbol,
+        readerPath: String?,
+        indexedReader: (path: String, node: StableID)? = nil
+    ) -> Match? {
         if let id = located(symbol.usr) {
             return Match(id: id, resolution: .index)
         }
@@ -111,12 +115,23 @@ struct IndexStoreSymbolResolver {
         let canonical = Self.canonicalName(symbol.name)
         let readerIsTest = readerPath.map(SourcePathRole.isTest) ?? false
         let hasUnmatchedDefinition = usrsWithUnmatchedDefinition.contains(symbol.usr)
+        let testDefinitions = if !readerIsTest, let indexedReader,
+                                 internalByID[indexedReader.node]?.path.map({ !$0.hasPrefix("/") }) != true
+        {
+            corroboratedTestFiles(for: symbol.usr, reader: indexedReader.path)
+        } else {
+            Set<String>()
+        }
         if let id = only(
-            unlocatedByCanonicalName[canonical], readerIsTest: readerIsTest, needsUnlocatedNode: hasUnmatchedDefinition
+            unlocatedByCanonicalName[canonical],
+            readerIsTest: readerIsTest,
+            needsUnlocatedNode: hasUnmatchedDefinition,
+            corroboratedTestFiles: testDefinitions
         ) ?? only(
             unlocatedBySimpleName[Self.simpleName(symbol.name)],
             readerIsTest: readerIsTest,
-            needsUnlocatedNode: hasUnmatchedDefinition
+            needsUnlocatedNode: hasUnmatchedDefinition,
+            corroboratedTestFiles: testDefinitions
         ) {
             return Match(id: id, resolution: .name)
         }
@@ -165,13 +180,46 @@ struct IndexStoreSymbolResolver {
         if let cached = relativePaths[indexedPath] {
             return cached
         }
-        let pathsInFile = nodes(inFile: indexedPath).compactMap(\.path)
-        let resolvedLocal = Self.resolvedPath(localPath(for: indexedPath))
-        let relative = pathsInFile.first { !$0.hasPrefix("/") }
-            ?? checkoutRelativePath(resolvedLocal) ?? mappedRelativePath(indexedPath)
-            ?? Self.relative(resolvedLocal, below: roots) ?? standaloneRolePaths[resolvedLocal]
+        let local = Self.resolvedPath(localPath(for: indexedPath))
+        let relative = confirmedRolePath(of: indexedPath, local: local)
+            ?? standaloneRoleRoot.flatMap { Self.relative(local, below: [$0]) }
         relativePaths[indexedPath] = .some(relative)
         return relative
+    }
+
+    private mutating func confirmedRolePath(of indexed: String, local: String) -> String? {
+        nodes(inFile: indexed).compactMap(\.path).first { !$0.hasPrefix("/") }
+            ?? checkoutRelativePath(local) ?? mappedRelativePath(indexed)
+            ?? Self.relative(local, below: roots)
+    }
+
+    /// If normalization hid a test directory, a definition in that same directory can vouch for an exact candidate.
+    private mutating func corroboratedTestFiles(for usr: String, reader indexed: String) -> Set<String> {
+        guard standaloneRoleRoot != nil else { return [] }
+        let reader = Self.resolvedPath(localPath(for: indexed))
+        guard analyzedFiles.contains(reader), let test = Self.testDirectory(containing: reader),
+              confirmedRolePath(of: indexed, local: reader) == nil
+        else { return [] }
+        return Set(definitionOccurrences(usr).compactMap { occurrence in
+            guard occurrence.roles.contains(.definition), !occurrence.roles.contains(.implicit) else { return nil }
+            let path = Self.resolvedPath(localPath(for: occurrence.location.path))
+            return Self.testDirectory(containing: path) == test ? path : nil
+        })
+    }
+
+    private static func testDirectory(containing path: String) -> String? {
+        var directory = URL(fileURLWithPath: path).deletingLastPathComponent()
+        while directory.path != "/" {
+            if isTestDirectory(directory) {
+                return directory.path
+            }
+            directory.deleteLastPathComponent()
+        }
+        return nil
+    }
+
+    private static func isTestDirectory(_ directory: URL) -> Bool {
+        SourcePathRole.isTest(directory.lastPathComponent + "/Source.swift")
     }
 
     /// The name without its parameter clause and without the types or modules before its last `.`.
@@ -253,12 +301,14 @@ struct IndexStoreSymbolResolver {
     /// The only candidate the reader can see, or nil when it sees none or several. A candidate's test role is judged
     /// as the reader's is.
     private mutating func only(
-        _ candidates: [CallGraphNode]?, readerIsTest: Bool, needsUnlocatedNode: Bool
+        _ candidates: [CallGraphNode]?, readerIsTest: Bool, needsUnlocatedNode: Bool, corroboratedTestFiles: Set<String>
     ) -> StableID? {
         var match: StableID?
         for candidate in candidates ?? [] {
             guard !needsUnlocatedNode || candidate.path == nil || candidate.range == nil else { continue }
-            if !readerIsTest, let path = candidate.path, SourcePathRole.isTest(rolePath(path)) {
+            if !readerIsTest, let path = candidate.path, SourcePathRole.isTest(rolePath(path)),
+               !(path.hasPrefix("/") && corroboratedTestFiles.contains(Self.resolvedPath(localPath(for: path))))
+            {
                 continue
             }
             guard match == nil else { return nil }
@@ -340,9 +390,8 @@ struct IndexStoreSymbolResolver {
             }
         }
         if let root = Self.commonSourceDirectory(standalone) {
-            for path in standalone {
-                standaloneRolePaths[path] = Self.relative(path, below: [root])
-            }
+            let directory = URL(fileURLWithPath: root)
+            standaloneRoleRoot = Self.isTestDirectory(directory) ? directory.deletingLastPathComponent().path : root
         }
         var rootEvidence: [String: Set<String>] = [:]
         for definition in definitions where !definition.roles.contains(.implicit) {

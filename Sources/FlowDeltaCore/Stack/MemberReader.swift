@@ -42,6 +42,8 @@ package struct MemberReader: Sendable {
     let scriptLocalExports: [String: String]
     let scriptExplicitLocalExportNames: Set<String>
     private let legacyLocalExports: Set<String>
+    /// Git export metadata for a module whose declarations were not analyzed.
+    let hasSupplementalScriptExports: Bool
     package let scriptFacts: ScriptModuleFacts?
     let isAmbientScript: Bool
     let scriptGlobalTypes: Set<[String]>
@@ -63,6 +65,7 @@ package struct MemberReader: Sendable {
         self.pythonCaptures = pythonCaptures
         let facts = snapshot?.scriptFacts
         scriptFacts = facts
+        hasSupplementalScriptExports = snapshot == nil && entities.isEmpty && supplementalLocalExports != nil
         scriptFileNames = Set(entities.filter { entity in
             entity.kind == .topLevelBinding || entity.kind == .function || entity.kind == .type
         }.map(\.name)).union(facts?.importBindings.keys.map(\.self) ?? [])
@@ -353,13 +356,21 @@ package struct MemberReader: Sendable {
         else { return receiver }
         let hint = ReceiverTypeHint.read(MemberDeclarations.leaves(of: annotation).map(\.text), language: .typescript)
         if let type = hint.type, let root = type.split(separator: ".").first.map(String.init) {
-            if scriptFacts?.hasTypeParameter(root, at: annotation.range.start.utf16Offset) == true {
-                return .opaque
-            }
-            if let local = context.bindings.binding(named: root, at: annotation.range.start.utf16Offset)?
-                .scriptClassDeclaration, root == type
-            {
-                return .scriptLocalClass(local, isStatic: false)
+            if root == type {
+                let offset = annotation.range.start.utf16Offset
+                let parameter = scriptFacts?.typeParameterScope(root, at: offset)
+                let binding = context.bindings.binding(named: root, at: offset)
+                if let binding, let local = binding.scriptClassDeclaration,
+                   parameter == nil || binding.scriptScope.map({ scope in
+                       parameter?.contains(scope.lowerBound) == true
+                           && scope.upperBound <= (parameter?.upperBound ?? scope.upperBound)
+                   }) == true
+                {
+                    return .scriptLocalClass(local, isStatic: false)
+                }
+                if parameter != nil {
+                    return .opaque
+                }
             }
             if scriptTypeImports.contains(where: { $0.names[root] != nil || $0.namespaces.contains(root) }) {
                 return .scriptType(type, isStatic: false)

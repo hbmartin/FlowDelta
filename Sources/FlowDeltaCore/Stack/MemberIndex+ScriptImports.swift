@@ -66,14 +66,21 @@ extension MemberIndex {
             for (path, names) in pending {
                 for raw in names {
                     let specifier = String(raw[0].dropFirst().dropLast())
+                    var metadata: Set<ScriptTypeOrigin> = []
                     let found = scriptTypeOrigins(
                         starts: [(specifier, [raw[1]])],
                         from: path,
                         readers: entry,
                         paths: originalPaths,
-                        tables: original
+                        tables: original,
+                        recordMetadata: { origin in
+                            if SourcePathRole.isTest(path) || !SourcePathRole.isTest(origin.path) {
+                                metadata.insert(origin)
+                            }
+                        }
                     ).filter { SourcePathRole.isTest(path) || !$0.isTest }
-                    modules.mergeAugmentation(raw, in: path, into: found)
+                    let origins = Set(found.map { ScriptTypeOrigin(path: $0.path, typePath: $0.typePath) })
+                    modules.mergeAugmentation(raw, in: path, into: origins.union(metadata))
                 }
             }
             result[side] = modules
@@ -146,7 +153,8 @@ extension MemberIndex {
         from path: String,
         readers: [String: MemberReader],
         paths: ScriptModulePaths,
-        tables: MemberDeclarationTables
+        tables: MemberDeclarationTables,
+        recordMetadata: ((ScriptTypeOrigin) -> Void)? = nil
     ) -> Set<MemberScope> {
         struct Search: Hashable {
             let path: String
@@ -170,7 +178,15 @@ extension MemberIndex {
             let exports = reader.scriptExport(named: first, followedBy: rest)
             if let local = exports.local {
                 let typePath = paths.canonicalTypePath([local] + rest, in: candidate.path)
-                found.formUnion(tables.definitionScopes[.script]?[typePath]?.filter { $0.path == candidate.path } ?? [])
+                let definitions = tables.definitionScopes[.script]?[typePath] ?? []
+                let originals = definitions.filter { $0.path == candidate.path }
+                if !originals.isEmpty {
+                    found.formUnion(originals)
+                } else if let qualifier = typePath.first, paths.sourceFiles[qualifier] == candidate.path {
+                    found.formUnion(definitions)
+                } else if reader.hasSupplementalScriptExports, reader.scriptLocalExports[first] != nil, rest.isEmpty {
+                    recordMetadata?(ScriptTypeOrigin(path: candidate.path, typePath: typePath))
+                }
             }
             for reexport in exports.reexports {
                 pending += sources(reexport.module, from: candidate.path, names: reexport.names)
@@ -200,6 +216,11 @@ extension MemberIndex {
 
     // The units that declare the type on the scope's side: Swift modules' directories, TypeScript, JavaScript and
     // Python files, and Go package directories.
+}
+
+struct ScriptTypeOrigin: Hashable {
+    let path: String
+    let typePath: [String]
 }
 
 struct ScriptModulePaths: Sendable {
@@ -251,7 +272,7 @@ struct ScriptModulePaths: Sendable {
         return path
     }
 
-    mutating func mergeAugmentation(_ name: [String], in file: String, into originals: Set<MemberScope>) {
+    mutating func mergeAugmentation(_ name: [String], in file: String, into originals: Set<ScriptTypeOrigin>) {
         guard let original = originals.first, let root = original.typePath.first else { return }
         let canonical: [String]
         if root.hasPrefix("\""), originals.allSatisfy({ $0.typePath == original.typePath }) {
