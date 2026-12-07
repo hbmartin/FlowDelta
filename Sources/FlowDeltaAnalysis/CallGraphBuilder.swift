@@ -119,33 +119,16 @@ public struct CallGraphBuilder: Sendable {
         in files: [FileFlowDelta]
     ) -> (nodes: [StableID: CallGraphNode], callers: [(change: EntityChange, node: StableID)])? {
         var nodes: [StableID: CallGraphNode] = [:]
-        var callers: [(change: EntityChange, node: StableID)] = []
-        var collisions: [StableID: Int] = [:]
-        for file in files {
-            for change in file.entityChanges where isCallable(change.old?.kind ?? change.new?.kind) {
-                guard !Task.isCancelled else { return nil }
-                guard let entity = change.new ?? change.old else { continue }
-                let original = CallGraphNode.stableID(for: change)
-                let id: StableID
-                if nodes[original] != nil, SourceLanguage(path: entity.path).map(MemberFamily.init) == .script {
-                    // Blocks and ambient modules can contain distinct callables with identical source signatures.
-                    collisions[original, default: 0] += 1
-                    id = StableID(
-                        namespace: "script-call-node",
-                        components: [original.rawValue, String(collisions[original] ?? 0)]
-                    )
-                } else {
-                    id = original
-                }
-                nodes[id] = CallGraphNode(
-                    id: id,
-                    name: entity.qualifiedName,
-                    path: entity.path,
-                    range: entity.range,
-                    state: deltaState(for: change.kind)
-                )
-                callers.append((change, id))
-            }
+        guard let callers = CallNodeIdentity.assigned(in: files) else { return nil }
+        for (change, id) in callers {
+            guard let entity = change.new ?? change.old else { continue }
+            nodes[id] = CallGraphNode(
+                id: id,
+                name: entity.qualifiedName,
+                path: entity.path,
+                range: entity.range,
+                state: deltaState(for: change.kind)
+            )
         }
         return (nodes, callers)
     }
@@ -178,15 +161,6 @@ public struct CallGraphBuilder: Sendable {
         case .removed: .removed
         case .modified, .moved, .renamed: .modified
         case .unchanged: .retained
-        }
-    }
-
-    static func isCallable(_ kind: EntityKind?) -> Bool {
-        switch kind {
-        case .function, .method, .initializer, .deinitializer, .subscriptDeclaration, .operatorDeclaration:
-            true
-        case .type, .typeExtension, .topLevelBinding, nil:
-            false
         }
     }
 }

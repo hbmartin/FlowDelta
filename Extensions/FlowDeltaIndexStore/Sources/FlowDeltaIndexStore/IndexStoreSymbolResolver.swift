@@ -57,6 +57,7 @@ struct IndexStoreSymbolResolver {
     private var roots: Set<String> = []
     private var graphCheckouts: Set<String> = []
     private var standaloneRoots: Set<String> = []
+    private var standaloneRolePaths: [String: String] = [:]
     private var witnessedPaths: [String: Set<String>] = [:]
     private var relativePaths: [String: String?] = [:]
     private var nodeOfUSR: [String: StableID] = [:]
@@ -157,7 +158,7 @@ struct IndexStoreSymbolResolver {
     }
 
     /// The indexed file's relative graph path, then its path below its local checkout, an explicit source mapping,
-    /// or an inferred graph root. Nil means there is no relative path suitable for classifying the file.
+    /// an inferred graph root, or the common directory of the analyzed standalone sources.
     ///
     /// An indexed path is absolute, and the directories above the repository say nothing about its test role.
     mutating func relativePath(ofIndexed indexedPath: String) -> String? {
@@ -168,7 +169,7 @@ struct IndexStoreSymbolResolver {
         let resolvedLocal = Self.resolvedPath(localPath(for: indexedPath))
         let relative = pathsInFile.first { !$0.hasPrefix("/") }
             ?? checkoutRelativePath(resolvedLocal) ?? mappedRelativePath(indexedPath)
-            ?? Self.relative(resolvedLocal, below: roots)
+            ?? Self.relative(resolvedLocal, below: roots) ?? standaloneRolePaths[resolvedLocal]
         relativePaths[indexedPath] = .some(relative)
         return relative
     }
@@ -330,9 +331,17 @@ struct IndexStoreSymbolResolver {
     }
 
     private mutating func establishRoots(using definitions: [SymbolOccurrence]) {
+        var standalone: [String] = []
         for path in analyzedFiles {
             if let checkout = checkout(containing: path) {
                 checkouts.insert(checkout)
+            } else {
+                standalone.append(path)
+            }
+        }
+        if let root = Self.commonSourceDirectory(standalone) {
+            for path in standalone {
+                standaloneRolePaths[path] = Self.relative(path, below: [root])
             }
         }
         var rootEvidence: [String: Set<String>] = [:]
@@ -364,6 +373,16 @@ struct IndexStoreSymbolResolver {
             }
         }
         roots = Set(rootEvidence.compactMap { root, files in files.count > 1 ? root : nil })
+    }
+
+    private static func commonSourceDirectory(_ paths: [String]) -> String? {
+        guard let first = paths.first else { return nil }
+        var prefix = first.split(separator: "/").dropLast()
+        for path in paths.dropFirst() {
+            let directory = path.split(separator: "/").dropLast()
+            prefix = prefix.prefix(zip(prefix, directory).prefix(while: { $0.0 == $0.1 }).count)
+        }
+        return prefix.isEmpty ? nil : "/" + prefix.joined(separator: "/")
     }
 
     private mutating func corroborateStandaloneDefinition(_ occurrence: SymbolOccurrence) {

@@ -85,6 +85,11 @@ extension MemberIndex {
         guard let name = property.type.name, let type = resolve(type: name, in: property.scope) else { return nil }
         let definitions = tables.definitionScopes[property.scope.family]?[type] ?? []
         let matches = definitions.filter { canSee(type: type, in: $0.path, from: property.scope, named: name) }
+        if property.scope.family == .script, let root = type.first,
+           scriptModulePaths[property.scope.side]?.mergedPaths[root] != nil
+        {
+            return matches.min { $0.path < $1.path }.map(MemberReceiver.propertyType)
+        }
         return matches.count == 1 ? matches.first.map(MemberReceiver.propertyType) : nil
     }
 
@@ -100,7 +105,6 @@ extension MemberIndex {
             classes.formUnion(nested.filter {
                 MemberImports.module(module, importedBy: scope.path, is: $0.path, family: .python)
             })
-            return classes.count == 1 ? classes.first : nil
         }
         if imported.classOnly {
             return classes.count == 1 ? classes.first : nil
@@ -147,16 +151,29 @@ extension MemberIndex {
             return .localClass(id, isStatic: isStatic)
         }
         if case let .scriptImportedType(scope, isStatic) = receiver {
-            return .scriptImport(scope.typePath, scope.path, isStatic: isStatic)
+            let identity = scriptTypeIdentity(of: scope)
+            return .scriptImport(identity.type, identity.unit, isStatic: isStatic)
         }
         guard case let .propertyType(scope) = receiver else { return .receiver(receiver) }
         let unit: DeclarationUnit = switch scope.family {
         case .swift: Self.swiftUnit(ofPath: scope.path).map(DeclarationUnit.swiftModule) ?? .file(scope.path)
         case .go: typeNames(on: scope.side).goPackage(of: scope.path)
             .map(DeclarationUnit.goPackage) ?? .file(scope.path)
-        case .script, .python: .file(scope.path)
+        case .script: .file(scriptTypeIdentity(of: scope).unit)
+        case .python: .file(scope.path)
         }
-        return .property(scope.family, scope.typePath, unit)
+        let type = scope.family == .script ? scriptTypeIdentity(of: scope).type : scope.typePath
+        return .property(scope.family, type, unit)
+    }
+
+    private func scriptTypeIdentity(of scope: MemberScope) -> (type: [String], unit: String) {
+        guard let qualifier = scope.typePath.first, let paths = scriptModulePaths[scope.side],
+              paths.mergedPaths[qualifier] != nil
+        else { return (scope.typePath, scope.path) }
+        if let source = paths.sourceFiles[qualifier] {
+            return (Array(scope.typePath.dropFirst()), source)
+        }
+        return (scope.typePath, qualifier)
     }
 
     package func sameUnit(path: String, as declaration: MemberScope) -> Bool {
@@ -174,7 +191,14 @@ extension MemberIndex {
             return definitions == [declaration]
         case .go:
             return canSeeGoDeclaration(in: path, from: declaration)
-        case .script, .python:
+        case .script:
+            if let root = declaration.typePath.first,
+               let paths = scriptModulePaths[declaration.side]?.mergedPaths[root]
+            {
+                return paths.contains(path)
+            }
+            return path == declaration.path
+        case .python:
             return path == declaration.path
         }
     }

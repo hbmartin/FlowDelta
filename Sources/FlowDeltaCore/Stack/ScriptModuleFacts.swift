@@ -59,6 +59,33 @@ package struct ScriptModuleFacts: Sendable {
 
     var globalRanges: [Range<Int>] = []
     var ambientModules: [String: [Range<Int>]] = [:]
+    var typeParameterScopes: [String: [Range<Int>]] = [:]
+
+    var hasAugmentations: Bool {
+        isModule && !ambientModules.isEmpty
+    }
+
+    mutating func recordTypeParameter(_ name: String, in range: Range<Int>) {
+        // Visit in preorder, so an enclosing occurrence already covers a nested one.
+        if typeParameterScopes[name]?.last.map({ $0.contains(range.lowerBound) }) != true {
+            typeParameterScopes[name, default: []].append(range)
+        }
+    }
+
+    func hasTypeParameter(_ name: String, at offset: Int) -> Bool {
+        guard let scopes = typeParameterScopes[name] else { return false }
+        var low = 0
+        var high = scopes.count
+        while low < high {
+            let middle = (low + high) / 2
+            if scopes[middle].upperBound <= offset {
+                low = middle + 1
+            } else {
+                high = middle
+            }
+        }
+        return low < scopes.count && scopes[low].contains(offset)
+    }
 
     func ambientModule(at offset: Int) -> String? {
         ambientModules.first { $0.value.contains { $0.contains(offset) } }?.key

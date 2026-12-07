@@ -267,4 +267,54 @@ extension PythonReceiverFlow {
         }
         return continuingOutputs
     }
+
+    fileprivate struct TransferKey: Hashable {
+        let finalizer: StableID
+        let scope: Range<Int>
+        let through: Int
+        let input: Bindings
+    }
+
+    fileprivate enum Transfer {
+        case continuing(Bindings)
+        case terminated
+    }
+
+    /// An isolated replay can contain another finalizer. Share the cache across all those replays.
+    final class Transfers {
+        fileprivate var names: [StableID: Set<String>] = [:]
+        fileprivate var results: [TransferKey: Transfer] = [:]
+    }
+
+    /// Replay the finalizer on one incoming path without publishing path-specific bindings at its source offsets.
+    func finalizerTransfer(
+        _ node: SyntaxNode, in region: Region, startingWith updates: Bindings, state: Bindings
+    ) -> Bindings? {
+        let names: Set<String>
+        if let cached = transfers.names[node.id] {
+            names = cached
+        } else {
+            names = Self.identifiers(in: node)
+            transfers.names[node.id] = names
+        }
+        var input = names.reduce(into: Bindings()) { selected, name in
+            selected[name] = updates[name] ?? state[name]
+        }
+        let key = TransferKey(finalizer: node.id, scope: region.scope, through: region.through, input: input)
+        let transfer: Transfer
+        if let cached = transfers.results[key] {
+            transfer = cached
+        } else {
+            var isolated = isolatedForFinalizer()
+            isolated.record(input, from: node.range.start.utf16Offset, in: region)
+            transfer = isolated.evaluate(node, in: region, state: &input).map(Transfer.continuing) ?? .terminated
+            transfers.results[key] = transfer
+        }
+        switch transfer {
+        case let .continuing(writes):
+            return updates.merging(writes) { _, last in last }
+        case .terminated:
+            return nil
+        }
+    }
 }

@@ -1,13 +1,12 @@
 extension MemberIndex {
     static func indexScriptImports(
-        in pathReaders: inout [Side: [String: MemberReader]], tables: [Side: MemberDeclarationTables]
-    ) -> [Side: ScriptModulePaths] {
-        var modulePaths: [Side: ScriptModulePaths] = [:]
+        in pathReaders: inout [Side: [String: MemberReader]],
+        paths: [Side: ScriptModulePaths],
+        tables: [Side: MemberDeclarationTables]
+    ) {
         for side in [Side.base, .target] {
             let readers = pathReaders[side] ?? [:]
-            let paths = ScriptModulePaths(readers: readers)
-            modulePaths[side] = paths
-            guard let declarations = tables[side] else { continue }
+            guard let paths = paths[side], let declarations = tables[side] else { continue }
             for (path, var reader) in readers where SourceLanguage(path: path).map(MemberFamily.init) == .script {
                 for name in Set(reader.scriptTypeImports.flatMap(\.names.keys)) {
                     reader.importedScriptTypes[name] = Self.scriptTypeOrigins(
@@ -30,7 +29,56 @@ extension MemberIndex {
                 pathReaders[side]?[path] = reader
             }
         }
-        return modulePaths
+    }
+
+    /// Resolve augmentation names using the original modules and their export routes before indexing their members.
+    static func indexScriptAugmentations(
+        in readers: [Side: [String: MemberReader]],
+        entities: [Side: [String: [SourceEntity]]],
+        paths: [Side: ScriptModulePaths]
+    ) -> [Side: ScriptModulePaths] {
+        var result = paths
+        for (side, entry) in readers {
+            guard var modules = paths[side], entry.values.contains(where: { $0.scriptFacts?.hasAugmentations == true })
+            else { continue }
+            var original = MemberDeclarationTables()
+            var pending: [String: Set<[String]>] = [:]
+            for (path, declarations) in entities[side] ?? [:]
+                where SourceLanguage(path: path).map(MemberFamily.init) == .script
+            {
+                let facts = entry[path]?.scriptFacts
+                for entity in declarations where entity.kind == .type {
+                    let type = indexedTypePath(of: entity, facts: facts)
+                    if facts?.isModule == true,
+                       facts?.ambientModule(at: entity.range.start.utf16Offset) != nil
+                    {
+                        if type.count > 1 {
+                            pending[path, default: []].insert(Array(type.prefix(2)))
+                        }
+                    } else {
+                        original.definitionScopes[.script, default: [:]][type, default: []]
+                            .insert(MemberScope(of: entity, family: .script, side: side, typePath: type))
+                    }
+                }
+            }
+            // Search the unmodified module index so each resolution sees the same original declarations.
+            guard let originalPaths = paths[side] else { continue }
+            for (path, names) in pending {
+                for raw in names {
+                    let specifier = String(raw[0].dropFirst().dropLast())
+                    let found = scriptTypeOrigins(
+                        starts: [(specifier, [raw[1]])],
+                        from: path,
+                        readers: entry,
+                        paths: originalPaths,
+                        tables: original
+                    ).filter { SourcePathRole.isTest(path) || !$0.isTest }
+                    modules.mergeAugmentation(raw, in: path, into: found)
+                }
+            }
+            result[side] = modules
+        }
+        return result
     }
 
     func canSeeScriptType(_ typePath: [String], in path: String, from scope: MemberScope, named name: String?)
@@ -38,6 +86,15 @@ extension MemberIndex {
     {
         guard let exported = typePath.first else { return false }
         let isDeclaredModule = exported.hasPrefix("\"")
+        if let members = scriptModulePaths[scope.side]?.mergedPaths[exported] {
+            guard members.contains(path), scope.isTest || !SourcePathRole.isTest(path) else { return false }
+            if scope.typePath.first == exported || scriptModulePaths[scope.side]?.sourceFiles[exported] == scope.path {
+                return true
+            }
+            guard let entry = readers[scope.side]?[scope.path] else { return false }
+            let origins = scriptTypeOrigins(named: name, from: scope, reader: entry)
+            return origins.contains { $0.typePath == typePath }
+        }
         if path == scope.path, !isDeclaredModule || scope.typePath.first == exported {
             return true
         }
@@ -112,7 +169,7 @@ extension MemberIndex {
             let rest = Array(candidate.names.dropFirst())
             let exports = reader.scriptExport(named: first, followedBy: rest)
             if let local = exports.local {
-                let typePath = [local] + rest
+                let typePath = paths.canonicalTypePath([local] + rest, in: candidate.path)
                 found.formUnion(tables.definitionScopes[.script]?[typePath]?.filter { $0.path == candidate.path } ?? [])
             }
             for reexport in exports.reexports {
@@ -149,15 +206,23 @@ struct ScriptModulePaths: Sendable {
     let stems: [String: Set<String>]
     let suffixes: [String: Set<String>]
     let ambient: [String: Set<String>]
+    /// Physical declaration files for one merged module or augmented type, keyed by the type path qualifier.
+    private(set) var mergedPaths: [String: Set<String>]
+    private(set) var sourceFiles: [String: String] = [:]
+    private var canonicalPaths: [String: [[String]: [String]]] = [:]
 
     init(readers: [String: MemberReader]) {
         var ambient: [String: Set<String>] = [:]
         for (path, reader) in readers {
-            for module in reader.scriptFacts?.ambientModules.keys.map(\.self) ?? [] {
+            guard let facts = reader.scriptFacts, !facts.isModule else { continue }
+            for module in facts.ambientModules.keys {
                 ambient[module, default: []].insert(path)
             }
         }
         self.ambient = ambient
+        mergedPaths = Dictionary(uniqueKeysWithValues: ambient.map {
+            (MemberIndex.ambientModuleComponent($0.key), $0.value)
+        })
         let paths = readers.keys
         var stems: [String: Set<String>] = [:]
         var suffixes: [String: Set<String>] = [:]
@@ -174,6 +239,34 @@ struct ScriptModulePaths: Sendable {
         }
         self.stems = stems
         self.suffixes = suffixes
+    }
+
+    func canonicalTypePath(_ path: [String], in file: String) -> [String] {
+        if path.count > 1, let canonical = canonicalPaths[file]?[Array(path.prefix(2))] {
+            return canonical + path.dropFirst(2)
+        }
+        if let root = path.first, let canonical = canonicalPaths[file]?[[root]] {
+            return canonical + path.dropFirst()
+        }
+        return path
+    }
+
+    mutating func mergeAugmentation(_ name: [String], in file: String, into originals: Set<MemberScope>) {
+        guard let original = originals.first, let root = original.typePath.first else { return }
+        let canonical: [String]
+        if root.hasPrefix("\""), originals.allSatisfy({ $0.typePath == original.typePath }) {
+            canonical = original.typePath
+        } else {
+            guard originals.count == 1 else { return }
+            // The qualifier also distinguishes two same-named types augmented in one file.
+            let qualifier = StableID(namespace: "script-type-origin", components: [original.path, root]).rawValue
+            canonical = [qualifier] + original.typePath
+            canonicalPaths[original.path, default: [:]][original.typePath] = canonical
+            sourceFiles[qualifier] = original.path
+        }
+        guard let qualifier = canonical.first else { return }
+        canonicalPaths[file, default: [:]][name] = canonical
+        mergedPaths[qualifier, default: []].formUnion([original.path, file])
     }
 
     func sources(of module: String, from path: String) -> Set<String> {

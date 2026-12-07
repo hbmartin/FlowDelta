@@ -135,6 +135,9 @@ struct ScriptModuleSyntax {
         for node in namedChildren(of: root) {
             readModuleStatement(node, into: &facts)
         }
+        if language == .typescript {
+            readTypeParameterScopes(in: root, into: &facts)
+        }
         let commonJS = ScriptCommonJSAssignments.read(in: root, using: self, isModule: facts.isModule)
         facts.hasCommonJSWrites = commonJS.hasWrites
         facts.commonJSRoot = commonJS.root
@@ -142,6 +145,20 @@ struct ScriptModuleSyntax {
         facts.commonJSWrittenProperties = commonJS.written
         facts.commonJSSurfaceIsClosed = commonJS.closed
         return facts
+    }
+
+    private func readTypeParameterScopes(in root: Node, into facts: inout ScriptModuleFacts) {
+        var pending = [root]
+        while let node = pending.popLast() {
+            if let parameters = node.child(byFieldName: "type_parameters") {
+                for parameter in namedChildren(of: parameters) {
+                    if let name = name(parameter.child(byFieldName: "name")) {
+                        facts.recordTypeParameter(name, in: node.range.location ..< NSMaxRange(node.range))
+                    }
+                }
+            }
+            pending.append(contentsOf: namedChildren(of: node).reversed())
+        }
     }
 
     /// Recognize a broken file-scope import or export without treating strings, comments or dynamic imports as syntax.
@@ -507,7 +524,7 @@ struct ScriptModuleSyntax {
         }
     }
 
-    private func children(of node: Node) -> [Node] {
+    func children(of node: Node) -> [Node] {
         (0 ..< node.childCount).compactMap { node.child(at: $0) }
     }
 

@@ -31,82 +31,6 @@ package struct MemberIndex: Sendable {
         let type: MemberPropertyType
     }
 
-    /// What one side declares, by family: all of it, and what test paths do not declare.
-    private struct Declarations {
-        private var all = MemberDeclarationTables()
-        private var production = MemberDeclarationTables()
-
-        func tables(includingTests: Bool) -> MemberDeclarationTables {
-            includingTests ? all : production
-        }
-
-        mutating func insert(
-            local: ScriptLocalClassID,
-            property: String,
-            types: Set<MemberPropertyType>,
-            scope: MemberScope
-        ) {
-            guard !types.isEmpty else { return }
-            let located = types.map { LocatedProperty(scope: scope, type: $0) }
-            all.scriptLocalProperties[local, default: [:]][property, default: []].formUnion(located)
-            if !scope.isTest {
-                production.scriptLocalProperties[local, default: [:]][property, default: []].formUnion(located)
-            }
-        }
-
-        /// Records a type path, and the unit that declares it, if any.
-        mutating func insert(type path: [String], unit: String?, family: MemberFamily, isTest: Bool) {
-            guard let last = path.last else { return }
-            all.types[family, default: [:]][last, default: []].insert(path)
-            if let unit {
-                all.units[family, default: [:]][path, default: []].insert(unit)
-            }
-            if !isTest {
-                production.types[family, default: [:]][last, default: []].insert(path)
-                if let unit {
-                    production.units[family, default: [:]][path, default: []].insert(unit)
-                }
-            }
-        }
-
-        mutating func insert(
-            member: String,
-            of type: [String],
-            family: MemberFamily,
-            goPackage: GoPackage?,
-            isTest: Bool
-        ) {
-            all.members[family, default: [:]][member, default: []].insert(type)
-            if let goPackage {
-                all.goMembers[goPackage, default: [:]][member, default: []].insert(type)
-            }
-            if !isTest {
-                production.members[family, default: [:]][member, default: []].insert(type)
-                if let goPackage {
-                    production.goMembers[goPackage, default: [:]][member, default: []].insert(type)
-                }
-            }
-        }
-
-        mutating func insert(definition scope: MemberScope) {
-            all.definitionScopes[scope.family, default: [:]][scope.typePath, default: []].insert(scope)
-            if !scope.isTest {
-                production.definitionScopes[scope.family, default: [:]][scope.typePath, default: []].insert(scope)
-            }
-        }
-
-        mutating func insert(property name: String, types: Set<MemberPropertyType>, scope: MemberScope) {
-            guard !types.isEmpty else { return }
-            let located = types.map { LocatedProperty(scope: scope, type: $0) }
-            all.properties[scope.family, default: [:]][scope.typePath, default: [:]][name, default: []]
-                .formUnion(located)
-            if !scope.isTest {
-                production.properties[scope.family, default: [:]][scope.typePath, default: [:]][name, default: []]
-                    .formUnion(located)
-            }
-        }
-    }
-
     /// Indexes snapshots and entity changes independently of function deltas and diagnostics.
     package init(files: [FileFlowDelta]) {
         // A path's entities and snapshot go together, even when a file that comes first holds an entity moved out of
@@ -132,32 +56,10 @@ package struct MemberIndex: Sendable {
             files.filter { SourceLanguage(path: $0.key) == .python }.mapValues(PythonCaptureIndex.init)
         }
         let localClasses = ScriptLocalClassIndex(entities: entities, files: files)
-        var baseNames = MemberTypeNames(snapshots: files.compactMap(\.comparison.old))
-        var targetNames = MemberTypeNames(snapshots: files.compactMap(\.comparison.new))
-        var declaredBase = Declarations()
-        var declaredTarget = Declarations()
-        for group in (entities[.base] ?? [:]).values {
-            Self.declare(
-                group,
-                side: .base,
-                localScriptClasses: localClasses.membership[.base] ?? [:],
-                pythonCaptures: group.first.flatMap { captureIndices[.base]?[$0.path] },
-                scriptFacts: group.first.flatMap { snapshots[.base]?[$0.path]?.scriptFacts },
-                into: &declaredBase,
-                typeNames: &baseNames
-            )
-        }
-        for group in (entities[.target] ?? [:]).values {
-            Self.declare(
-                group,
-                side: .target,
-                localScriptClasses: localClasses.membership[.target] ?? [:],
-                pythonCaptures: group.first.flatMap { captureIndices[.target]?[$0.path] },
-                scriptFacts: group.first.flatMap { snapshots[.target]?[$0.path]?.scriptFacts },
-                into: &declaredTarget,
-                typeNames: &targetNames
-            )
-        }
+        var names: [Side: MemberTypeNames] = [
+            .base: MemberTypeNames(snapshots: files.compactMap(\.comparison.old)),
+            .target: MemberTypeNames(snapshots: files.compactMap(\.comparison.new))
+        ]
 
         var pathReaders: [Side: [String: MemberReader]] = [:]
         for side in [Side.base, .target] {
@@ -180,7 +82,7 @@ package struct MemberIndex: Sendable {
                 pathReaders[side, default: [:]][path] = MemberReader(
                     entities: held[path] ?? [],
                     snapshot: owned[path],
-                    typeNames: side == .base ? baseNames : targetNames,
+                    typeNames: names[side] ?? MemberTypeNames(snapshots: []),
                     supplementalReexports: supplemental[path] ?? [],
                     supplementalExplicitExports: explicit[path] ?? [],
                     supplementalLocalExports: localExports[path],
@@ -189,16 +91,31 @@ package struct MemberIndex: Sendable {
                 )
             }
         }
-        scriptModulePaths = Self.indexScriptImports(
-            in: &pathReaders,
-            tables: [
-                .base: declaredBase.tables(includingTests: true),
-                .target: declaredTarget.tables(includingTests: true)
-            ]
+        let modulePaths = pathReaders.mapValues(ScriptModulePaths.init)
+        let resolvedPaths = Self.indexScriptAugmentations(in: pathReaders, entities: entities, paths: modulePaths)
+        let declarations = Self.indexDeclarations(
+            entities,
+            readers: pathReaders,
+            scriptPaths: resolvedPaths,
+            localClasses: localClasses,
+            captures: captureIndices,
+            names: &names
         )
-        typeNames = [.base: baseNames, .target: targetNames]
-        base = declaredBase
-        target = declaredTarget
+        Self.indexScriptImports(
+            in: &pathReaders,
+            paths: resolvedPaths,
+            tables: declarations.mapValues { $0.tables(includingTests: true) }
+        )
+        for side in [Side.base, .target] {
+            guard let sideNames = names[side] else { continue }
+            for path in pathReaders[side]?.keys.map(\.self) ?? [] {
+                pathReaders[side]?[path]?.typeNames = sideNames
+            }
+        }
+        scriptModulePaths = resolvedPaths
+        typeNames = names
+        base = declarations[.base] ?? Declarations()
+        target = declarations[.target] ?? Declarations()
         entitiesByPath = entities
         readers = pathReaders
         localScriptClasses = localClasses
@@ -229,23 +146,29 @@ package struct MemberIndex: Sendable {
         guard let language = SourceLanguage(path: entity.path) else { return nil }
         let scope = scope(of: entity, family: MemberFamily(language), side: side)
         return reader(forPath: entity.path, side: side)?
-            .reads(of: entity, language: language) { owner, member, isStatic in
+            .reads(of: entity, language: language, ownerPath: scope.typePath) { owner, member, isStatic in
                 propertyReceiver(member, on: owner, isStatic: isStatic, from: scope)
             }
     }
 
     package func indexedTypePath(of entity: SourceEntity, side: Side) -> [String] {
-        Self.indexedTypePath(of: entity, facts: reader(forPath: entity.path, side: side)?.scriptFacts)
+        Self.indexedTypePath(
+            of: entity, facts: reader(forPath: entity.path, side: side)?.scriptFacts, paths: scriptModulePaths[side]
+        )
     }
 
     package func scope(of entity: SourceEntity, family: MemberFamily, side: Side) -> MemberScope {
         MemberScope(of: entity, family: family, side: side, typePath: indexedTypePath(of: entity, side: side))
     }
 
-    static func indexedTypePath(of entity: SourceEntity, facts: ScriptModuleFacts?) -> [String] {
+    static func indexedTypePath(
+        of entity: SourceEntity, facts: ScriptModuleFacts?, paths: ScriptModulePaths? = nil
+    ) -> [String] {
         let path = typePath(of: entity)
-        guard !path.isEmpty, let module = facts?.ambientModule(at: entity.range.start.utf16Offset) else { return path }
-        return [ambientModuleComponent(module)] + path
+        guard !path.isEmpty else { return path }
+        let raw = facts?.ambientModule(at: entity.range.start.utf16Offset).map { [ambientModuleComponent($0)] + path }
+            ?? path
+        return paths?.canonicalTypePath(raw, in: entity.path) ?? raw
     }
 
     static func ambientModuleComponent(_ module: String) -> String {
@@ -400,8 +323,11 @@ package struct MemberIndex: Sendable {
         let known = declarations(scope.side).tables(includingTests: scope.isTest).types[scope.family]?[last] ?? []
         for depth in stride(from: scope.typePath.count, through: 0, by: -1) {
             let path = Array(scope.typePath.prefix(depth)) + parts
-            if known.contains(path) {
-                return path
+            let canonical = scope.family == .script
+                ? scriptModulePaths[scope.side]?.canonicalTypePath(path, in: scope.path) ?? path
+                : path
+            if known.contains(canonical) {
+                return canonical
             }
         }
         let named = known.filter { $0.count >= parts.count && Array($0.suffix(parts.count)) == parts }
@@ -501,112 +427,8 @@ package struct MemberIndex: Sendable {
         declarations(scope.side).tables(includingTests: scope.isTest).units[scope.family]?[typePath] ?? []
     }
 
-    /// The unit that a type declared in the file belongs to, or nil for a Swift file outside the SwiftPM layout.
-    private static func unit(of path: String, family: MemberFamily) -> String? {
-        switch family {
-        case .swift: swiftUnit(ofPath: path)
-        case .go: directory(of: path)
-        case .script, .python: path
-        }
-    }
-
-    /// The directory of a Swift file's SwiftPM module, such as `Sources/App`, or nil for a path laid out otherwise.
-    static func swiftUnit(ofPath path: String) -> String? {
-        let parts = path.split(separator: "/")
-        guard let root = parts.firstIndex(where: { $0 == "Sources" || $0 == "Tests" }), root + 2 < parts.count
-        else { return nil }
-        return parts[...(root + 1)].joined(separator: "/")
-    }
-
-    private static func directory(of path: String) -> String {
-        path.lastIndex(of: "/").map { String(path[..<$0]) } ?? ""
-    }
-
     private func declarations(_ side: Side) -> Declarations {
         side == .base ? base : target
-    }
-
-    private static func declare(
-        _ entities: [SourceEntity],
-        side: Side,
-        localScriptClasses: [StableID: ScriptLocalClassID],
-        pythonCaptures: PythonCaptureIndex?,
-        scriptFacts: ScriptModuleFacts?,
-        into declared: inout Declarations,
-        typeNames: inout MemberTypeNames
-    ) {
-        let enclosed = pythonCaptures?.enclosed ?? []
-        var isTestPath: [String: Bool] = [:]
-        for entity in entities {
-            guard let language = SourceLanguage(path: entity.path) else { continue }
-            if let local = localScriptClasses[entity.id] {
-                let scope = MemberScope(of: entity, family: .script, side: side)
-                let members = MemberDeclarations.declarations(in: entity, language: language, entities: entities)
-                for (name, declaration) in members {
-                    declared.insert(local: local, property: name, types: declaration.receiverTypes, scope: scope)
-                }
-                continue
-            }
-            let family = MemberFamily(language)
-            let isTest = isTestPath[entity.path] ?? SourcePathRole.isTest(entity.path)
-            isTestPath[entity.path] = isTest
-            if language == .go, entity.kind == .topLevelBinding, !isTest {
-                typeNames.insert(goBinding: entity)
-            }
-            if let type = MemberDeclarations.ownType(of: entity) {
-                typeNames.insert(type, family: family)
-                if language == .go {
-                    typeNames.insertGoEmbeddings(of: entity)
-                }
-            }
-            if language == .go, entity.kind == .function {
-                typeNames.insertGoResults(of: entity, isTest: isTest)
-            }
-            let typePath = indexedTypePath(of: entity, facts: scriptFacts)
-            let scope = MemberScope(of: entity, family: family, side: side, typePath: typePath)
-            typeNames.recordResult(of: entity, language: language, scope: scope, enclosed: enclosed.contains(entity.id))
-            guard !typePath.isEmpty else { continue }
-            // Only a type's declaration, not an extension or a member, says which unit declares it.
-            let unit = entity.kind == .type ? Self.unit(of: entity.path, family: family) : nil
-            declared.insert(type: typePath, unit: unit, family: family, isTest: isTest)
-            if entity.kind == .type {
-                declared.insert(definition: scope)
-            }
-            guard !MemberDeclarations.isLocal(entity, in: entities) else { continue }
-            let members = MemberDeclarations.declarations(
-                in: entity,
-                language: language,
-                entities: entities,
-                pythonCaptured: pythonCaptures?.bindings(for: entity) ?? PythonCapturedBindings()
-            )
-            Self.recordMembers(members, of: entity, scope: scope, typeNames: typeNames, into: &declared)
-        }
-    }
-
-    private static func recordMembers(
-        _ members: [String: MemberDeclaration],
-        of entity: SourceEntity,
-        scope: MemberScope,
-        typeNames: MemberTypeNames,
-        into declared: inout Declarations
-    ) {
-        var names = Set(members.keys)
-        for (name, declaration) in members {
-            declared.insert(property: name, types: declaration.receiverTypes, scope: scope)
-        }
-        if let method = MemberDeclarations.methodName(of: entity) {
-            names.insert(method)
-        }
-        let goPackage = scope.family == .go ? typeNames.goPackage(of: entity.path) : nil
-        for name in names {
-            declared.insert(
-                member: name,
-                of: scope.typePath,
-                family: scope.family,
-                goPackage: goPackage,
-                isTest: scope.isTest
-            )
-        }
     }
 }
 

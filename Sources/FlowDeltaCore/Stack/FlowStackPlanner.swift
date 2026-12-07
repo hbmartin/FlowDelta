@@ -67,16 +67,11 @@ public enum FlowStackPlanner {
     /// The call, member and reference dependencies between changed entities, sorted by prerequisite, dependent and
     /// reason.
     static func dependencies(in report: RevisionFlowDeltaReport, index: StackEntityIndex) -> [FlowStackDependency] {
-        var entityOfCallNode: [StableID: StableID] = [:]
-        for id in index.order {
-            if let change = index.entries[id]?.change {
-                entityOfCallNode[CallGraphNode.stableID(for: change)] = id
-            }
-        }
+        let entityOfCallNode = CallNodeIdentity(report).entityByNode
         var found: Set<FlowStackDependency> = []
         for edge in report.callGraph?.edges ?? [] {
             guard let caller = entityOfCallNode[edge.caller], let callee = entityOfCallNode[edge.callee],
-                  caller != callee, let change = index.entries[callee]?.change
+                  caller != callee, index.entries[caller] != nil, let change = index.entries[callee]?.change
             else { continue }
             if edge.state != .removed {
                 if callerNeeds(change, resolution: edge.resolution) {

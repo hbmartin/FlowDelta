@@ -22,7 +22,7 @@ package struct MemberReads: Sendable {
 /// Reads the members that one side of a file's entities read, and what each read's receiver says about its type.
 package struct MemberReader: Sendable {
     private let entities: [SourceEntity]
-    private let typeNames: MemberTypeNames
+    var typeNames: MemberTypeNames
     private let scriptClasses: [StableID: ScriptLocalClassID]
     private let scriptFileNames: Set<String>
     private let simpleScriptConstructors: [String: Int]
@@ -157,6 +157,7 @@ package struct MemberReader: Sendable {
     func reads(
         of entity: SourceEntity,
         language: SourceLanguage,
+        ownerPath: [String]? = nil,
         resolveProperty: (MemberReceiver, String, Bool) -> MemberReceiver? = { _, _, _ in nil }
     ) -> MemberReads {
         let nested = nestedRanges(of: entity)
@@ -167,7 +168,7 @@ package struct MemberReader: Sendable {
         case .python, .script: MemberSyntax.writtenMembers(in: entity.body, language: language, outside: nested)
         case .swift, .go: Set<Int>()
         }
-        let context = readingContext(of: entity, language: language)
+        let context = readingContext(of: entity, language: language, ownerPath: ownerPath)
         var receivers: [String: [MemberReceiver]] = [:]
         var receiverAt: [Int: MemberReceiver] = [:]
         var keyPathMembers: Set<String> = []
@@ -286,12 +287,14 @@ package struct MemberReader: Sendable {
     }
 
     /// The context in which `receiver(at:in:context:)` classifies the entity's receivers.
-    package func readingContext(of entity: SourceEntity, language: SourceLanguage) -> Context {
+    package func readingContext(
+        of entity: SourceEntity, language: SourceLanguage, ownerPath: [String]? = nil
+    ) -> Context {
         Context(
             family: MemberFamily(language),
             selfType: MemberDeclarations.container(of: entity),
             selfNames: selfNames(of: entity, language: language),
-            ownerPath: MemberIndex.indexedTypePath(of: entity, facts: scriptFacts),
+            ownerPath: ownerPath ?? MemberIndex.indexedTypePath(of: entity, facts: scriptFacts),
             bindings: MemberReceiverBindings(
                 entity: entity,
                 language: language,
@@ -350,6 +353,9 @@ package struct MemberReader: Sendable {
         else { return receiver }
         let hint = ReceiverTypeHint.read(MemberDeclarations.leaves(of: annotation).map(\.text), language: .typescript)
         if let type = hint.type, let root = type.split(separator: ".").first.map(String.init) {
+            if scriptFacts?.hasTypeParameter(root, at: annotation.range.start.utf16Offset) == true {
+                return .opaque
+            }
             if let local = context.bindings.binding(named: root, at: annotation.range.start.utf16Offset)?
                 .scriptClassDeclaration, root == type
             {

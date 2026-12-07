@@ -188,7 +188,7 @@ package enum MemberReferences {
             return candidates.filter { $0.typePath == declaration.typePath && $0.path == declaration.path }
         case let .scriptImportedType(declaration, isStatic):
             return candidates.filter {
-                $0.typePath == declaration.typePath && $0.path == declaration.path
+                $0.typePath == declaration.typePath && index.sameUnit(path: $0.path, as: declaration)
                     && $0.scriptAccessLevels.contains(isStatic)
             }
         case let .scriptType(name, isStatic):

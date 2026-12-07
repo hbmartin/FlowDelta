@@ -38,6 +38,8 @@ struct PythonReceiverFlow {
         var continues: [Bindings] = []
     }
 
+    let transfers: Transfers
+
     var bindings: [String: [MemberReceiverBindings.Binding]] = [:]
     var loops: [LoopExits] = []
     private var journal: [(name: String, previous: State?)] = []
@@ -47,6 +49,7 @@ struct PythonReceiverFlow {
     private var enclosingWrites: [[String: [Int]]] = []
 
     init(entity: SourceEntity, annotations: [(String, ReceiverTypeHint)], captured: Bindings = [:]) {
+        transfers = Transfers()
         let body = entity.body
         let scope = body.range.utf16Range
         let region = Region(scope: scope, through: scope.upperBound)
@@ -126,7 +129,7 @@ struct PythonReceiverFlow {
         MemberReceiverBindings.lexicalBinding(in: bindings[name] ?? [], at: offset)
     }
 
-    private mutating func record(_ updates: [String: State], from start: Int, in region: Region) {
+    mutating func record(_ updates: [String: State], from start: Int, in region: Region) {
         guard start < region.through else { return }
         for (name, value) in updates {
             let hint: ReceiverTypeHint
@@ -377,22 +380,15 @@ struct PythonReceiverFlow {
         }
     }
 
-    private init(classPath: [String]) {
+    private init(classPath: [String], transfers: Transfers, enclosingWrites: [[String: [Int]]]) {
         self.classPath = classPath
+        self.transfers = transfers
+        self.enclosingWrites = enclosingWrites
     }
 
-    /// Replay the finalizer on one incoming path without publishing path-specific bindings at its source offsets.
-    func finalizerTransfer(
-        _ node: SyntaxNode, in region: Region, startingWith updates: Bindings, state: Bindings
-    ) -> Bindings? {
-        let names = Set(MemberDeclarations.leaves(of: node).filter { $0.kind == "identifier" }.map(\.text))
-        var input = names.reduce(into: Bindings()) { selected, name in
-            selected[name] = updates[name] ?? state[name]
-        }
-        var isolated = Self(classPath: classPath)
-        isolated.record(input, from: node.range.start.utf16Offset, in: region)
-        guard let result = isolated.evaluate(node, in: region, state: &input) else { return nil }
-        return updates.merging(result) { _, last in last }
+    /// Replay with separate receiver observations and the same lexical write sites.
+    func isolatedForFinalizer() -> Self {
+        Self(classPath: classPath, transfers: transfers, enclosingWrites: enclosingWrites)
     }
 
     func valueHint(_ node: SyntaxNode?) -> ReceiverTypeHint {

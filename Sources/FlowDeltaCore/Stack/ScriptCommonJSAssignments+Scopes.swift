@@ -24,6 +24,7 @@ extension ScriptCommonJSAssignments {
         private var annexFunctions: [ScopeKey: Set<String>] = [:]
         private var strictBodies: [ScopeKey: Bool] = [:]
         private lazy var references = identifierReferences()
+        private lazy var rootWrites = rootBindingWrites()
 
         init(root: Node, syntax: ScriptModuleSyntax, isModule: Bool) {
             self.root = root
@@ -103,7 +104,9 @@ extension ScriptCommonJSAssignments {
             var pending = syntax.namedChildren(of: body).map { ($0, false) }
             while let (child, nested) = pending.popLast() {
                 if nested, child.nodeType == "function_declaration",
-                   let name = syntax.name(child.child(byFieldName: "name"))
+                   !syntax.children(of: child).contains(where: { $0.nodeType == "async" }),
+                   let name = syntax.name(child.child(byFieldName: "name")),
+                   !hasInterveningBinding(name, for: child, in: body)
                 {
                     names.insert(name)
                 }
@@ -115,13 +118,85 @@ extension ScriptCommonJSAssignments {
             return names.contains(name)
         }
 
+        private func hasInterveningBinding(_ name: String, for declaration: Node, in body: Node) -> Bool {
+            let parent = declaration.parent
+            // A switch case's direct declarations belong to the switch body.
+            let inSwitch = parent?.nodeType == "switch_case" || parent?.nodeType == "switch_default"
+            var current = inSwitch ? parent?.parent?.parent : parent?.parent
+            let boundary = ScopeKey(body)
+            while let scope = current, ScopeKey(scope) != boundary {
+                if bindings(in: scope).contains(name) {
+                    return true
+                }
+                current = scope.parent
+            }
+            return false
+        }
+
+        func mayWriteRootBinding(_ name: String, before reference: Node) -> Bool {
+            // The position of a write inside a callable does not give its execution order.
+            let atFileScope = !isInsideCallable(reference)
+            return rootWrites[name]?.contains { write in
+                !atFileScope || write.inCallable || write.offset < reference.range.location
+            } == true
+        }
+
+        private func isInsideCallable(_ node: Node) -> Bool {
+            var parent = node.parent
+            while let current = parent {
+                if Self.isCallable(current) {
+                    return true
+                }
+                parent = current.parent
+            }
+            return false
+        }
+
+        private func rootBindingWrites() -> [String: [(offset: Int, inCallable: Bool)]] {
+            var pending = syntax.namedChildren(of: root)
+            var writes: [String: [(offset: Int, inCallable: Bool)]] = [:]
+            while let node = pending.popLast() {
+                pending.append(contentsOf: syntax.namedChildren(of: node))
+                guard let target = writtenTarget(in: node) else { continue }
+                for name in syntax.bindingNames(target) where writesRootBinding(name, at: target) {
+                    writes[name, default: []].append((node.range.location + node.range.length, isInsideCallable(node)))
+                }
+            }
+            return writes
+        }
+
+        private func writesRootBinding(_ name: String, at target: Node) -> Bool {
+            var parent = target.parent
+            while let current = parent, current.nodeType != "program" {
+                if bindings(in: current).contains(name) {
+                    return false
+                }
+                if Self.isCallable(current) {
+                    let parameters = current.child(byFieldName: "parameters").map(syntax.namedChildren(of:))
+                        ?? current.child(byFieldName: "parameter").map { [$0] } ?? []
+                    if parameters.flatMap(syntax.bindingNames).contains(name)
+                        || (current.nodeType?.hasSuffix("_expression") == true
+                            && syntax.name(current.child(byFieldName: "name")) == name)
+                        || current.child(byFieldName: "body").map({ hoisted(in: $0).contains(name) }) == true
+                    {
+                        return false
+                    }
+                }
+                parent = current.parent
+            }
+            return true
+        }
+
         private func isStrict(_ body: Node) -> Bool {
             let key = ScopeKey(body)
             if let cached = strictBodies[key] {
                 return cached
             }
             var strict = isModule
-            for statement in syntax.namedChildren(of: body) {
+            let statements = syntax.namedChildren(of: body)
+            let prologue = body.nodeType == "program" && statements.first?.nodeType == "hash_bang_line"
+                ? statements.dropFirst() : statements[...]
+            for statement in prologue {
                 guard statement.nodeType == "expression_statement",
                       let string = syntax.namedChildren(of: statement).first, string.nodeType == "string"
                 else { break }
@@ -257,14 +332,25 @@ extension ScriptCommonJSAssignments {
         var names: Set<String> = []
         var pending = syntax.namedChildren(of: scope)
         while let node = pending.popLast() {
-            if let target = node.child(byFieldName: "left") ?? node.child(byFieldName: "argument"),
-               ["assignment_expression", "augmented_assignment_expression", "update_expression", "for_in_statement"]
-               .contains(node.nodeType ?? "")
-            {
+            if let target = writtenTarget(in: node) {
                 names.formUnion(syntax.bindingNames(target))
             }
             pending.append(contentsOf: syntax.namedChildren(of: node))
         }
         return names
+    }
+
+    private static func writtenTarget(in node: Node) -> Node? {
+        switch node.nodeType {
+        case "assignment_expression", "augmented_assignment_expression", "for_in_statement":
+            node.child(byFieldName: "left")
+        case "update_expression":
+            node.child(byFieldName: "argument")
+        case "variable_declarator" where node.parent?.nodeType == "variable_declaration"
+            && node.child(byFieldName: "value") != nil:
+            node.child(byFieldName: "name")
+        default:
+            nil
+        }
     }
 }

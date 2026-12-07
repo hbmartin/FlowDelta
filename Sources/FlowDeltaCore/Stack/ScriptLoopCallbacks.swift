@@ -14,6 +14,7 @@ struct ScriptLoopCallbacks {
     let flow: ScriptReceiverFlow
     var calls: [StableID: Set<StableID>] = [:]
     var reached: Set<StableID> = []
+    var invocationMutations: Set<ScriptReceiverFlow.Mutation> = []
     var controls: [Control] = []
 
     mutating func replayLoop(
@@ -168,7 +169,8 @@ struct ScriptLoopCallbacks {
             calls[node.id, default: []].formUnion(possible)
             let closures = possible.compactMap { flow.callableNodes[$0] }
             let position = node.range.start.utf16Offset
-            let effects = flow.invocationWrites(of: node, closures: closures)
+            let effects = flow.invocationWrites(of: node, closures: closures, overriding: state)
+            invocationMutations.formUnion(effects.writes)
             let writes = Dictionary(grouping: effects.writes, by: \.location)
             for (location, mutations) in writes {
                 if mutations.count == 1, let write = mutations.first, effects.definite.contains(write.site) {

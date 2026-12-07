@@ -150,9 +150,8 @@ extension FlowDeltaReviewView {
 
     /// The triage row of the function a call node stands for.
     private func reviewRow(forCallNode id: StableID) -> Int? {
-        rows.firstIndex { row in
-            row.entity?.function.map { CallGraphNode.stableID(for: $0.entityChange) } == id
-        }
+        guard let entity = callNodeIdentities?.entityByNode[id] else { return nil }
+        return rows.firstIndex { $0.entity?.function?.entityChange.entityID == entity }
     }
 
     private func callLocation(of node: CallGraphNode) -> String? {

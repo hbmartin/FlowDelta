@@ -571,4 +571,26 @@ extension IndexStoreCallResolutionTests {
             CallGraphEdge(caller: caller.id, callee: helper.id, state: .retained, resolution: .name)
         ])
     }
+
+    func testStandaloneAbsoluteCandidatesUseTheAnalyzedSourceDirectory() throws {
+        for withTests in [false, true] {
+            var sources = ["Lib.swift": "func caller() { helper() }\nfunc helper() {}"]
+            if withTests {
+                sources["Tests/Support.swift"] = "func testAnchor() {}"
+            }
+            let fixture = try Fixture(files: sources, checkout: "test/specs/loose")
+            defer { fixture.remove() }
+            let path = fixture.sourceFiles[0]
+            let caller = CallGraphNode(id: id("caller"), name: "caller()", path: path, state: .retained)
+            let helper = CallGraphNode(id: id("helper"), name: "helper()", path: path, state: .retained)
+            let decoys = fixture.sourceFiles.dropFirst().map {
+                CallGraphNode(id: id("test"), name: "helper()", path: $0, state: .retained)
+            }
+            let graph = CallGraph(nodes: [caller, helper] + decoys, edges: [])
+            let enriched = try fixture.enricher.enrich(graph, sourceFiles: fixture.sourceFiles)
+            XCTAssertEqual(enriched.edges, [
+                CallGraphEdge(caller: caller.id, callee: helper.id, state: .retained, resolution: .name)
+            ])
+        }
+    }
 }
