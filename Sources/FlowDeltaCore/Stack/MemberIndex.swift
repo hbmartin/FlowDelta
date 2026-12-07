@@ -53,11 +53,8 @@ package struct MemberIndex: Sendable {
                 }
             }
         }
-        pythonPackages = snapshots.mapValues { paths in
-            paths.filter { path, snapshot in
-                snapshot.language == .python && path.split(separator: "/").last == "__init__.py"
-            }.compactMapValues(PythonPackageBindings.init(snapshot:))
-        }
+        let pythonNamespaces = PythonPackageBindings.byRevision(snapshots)
+        pythonPackages = pythonNamespaces.mapValues { $0.filter { $0.key.split(separator: "/").last == "__init__.py" } }
         let captureIndices = entities.mapValues { files in
             files.filter { SourceLanguage(path: $0.key) == .python }.mapValues(PythonCaptureIndex.init)
         }
@@ -85,6 +82,7 @@ package struct MemberIndex: Sendable {
             for path in Set(owned.keys).union(held.keys).union(supplemental.keys).union(explicit.keys)
                 .union(localExports.keys)
             {
+                let pythonImports = pythonNamespaces[side]?[path]?.receiverImports ?? [:]
                 pathReaders[side, default: [:]][path] = MemberReader(
                     entities: held[path] ?? [],
                     snapshot: owned[path],
@@ -93,7 +91,8 @@ package struct MemberIndex: Sendable {
                     supplementalExplicitExports: explicit[path] ?? [],
                     supplementalLocalExports: localExports[path],
                     scriptClasses: localClasses.membership[side] ?? [:],
-                    pythonCaptures: captureIndices[side]?[path]
+                    pythonCaptures: captureIndices[side]?[path],
+                    pythonNamespace: PythonReceiverNamespace(imports: pythonImports)
                 )
             }
         }

@@ -61,14 +61,15 @@ package struct MemberReceiverBindings: Sendable {
         entities: [SourceEntity] = [],
         scriptFileNames: Set<String> = [],
         simpleScriptConstructors: [String: Int] = [:],
-        pythonCaptured: PythonCapturedBindings = PythonCapturedBindings()
+        pythonCaptured: PythonCapturedBindings = PythonCapturedBindings(),
+        pythonNamespace: PythonReceiverNamespace = PythonReceiverNamespace()
     ) {
         let body = entity.body
         let start = body.range.start.utf16Offset
         let end = body.range.end.utf16Offset
         var result: [String: [Binding]] = [:]
         if language == .python {
-            byName = Self.pythonFlow(of: entity, captured: pythonCaptured.states).bindings
+            byName = Self.pythonFlow(of: entity, captured: pythonCaptured.states, namespace: pythonNamespace).bindings
             return
         }
         if MemberFamily(language) == .script {
@@ -101,14 +102,6 @@ package struct MemberReceiverBindings: Sendable {
             bindings: &result
         )
         byName = result
-    }
-
-    static func pythonFlow(of entity: SourceEntity, captured: PythonReceiverFlow.Bindings) -> PythonReceiverFlow {
-        PythonReceiverFlow(
-            entity: entity,
-            annotations: parameters(of: entity, language: .python),
-            captured: captured
-        )
     }
 
     static func scriptFlow(
@@ -538,6 +531,19 @@ package struct MemberReceiverBindings: Sendable {
 }
 
 extension MemberReceiverBindings {
+    static func pythonFlow(
+        of entity: SourceEntity,
+        captured: PythonReceiverFlow.Bindings,
+        namespace: PythonReceiverNamespace = PythonReceiverNamespace()
+    ) -> PythonReceiverFlow {
+        PythonReceiverFlow(
+            entity: entity,
+            annotations: parameters(of: entity, language: .python),
+            captured: captured,
+            namespace: namespace
+        )
+    }
+
     /// Simple parameter annotations as present in the saved declaration header.
     private static func parameters(of entity: SourceEntity, language: SourceLanguage) -> [(String, ReceiverTypeHint)] {
         guard MemberDeclarations.isCallable(entity.kind), language != .go,

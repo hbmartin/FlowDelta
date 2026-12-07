@@ -39,6 +39,7 @@ struct PythonReceiverFlow {
     }
 
     let transfers: Transfers
+    private let namespace: PythonReceiverNamespace
 
     var bindings: [String: [MemberReceiverBindings.Binding]] = [:]
     var loops: [LoopExits] = []
@@ -48,8 +49,14 @@ struct PythonReceiverFlow {
     /// The write sites of each enclosing function body being visited, innermost last.
     private var enclosingWrites: [[String: [Int]]] = []
 
-    init(entity: SourceEntity, annotations: [(String, ReceiverTypeHint)], captured: Bindings = [:]) {
+    init(
+        entity: SourceEntity,
+        annotations: [(String, ReceiverTypeHint)],
+        captured: Bindings = [:],
+        namespace: PythonReceiverNamespace = PythonReceiverNamespace()
+    ) {
         transfers = Transfers()
+        self.namespace = namespace
         let body = entity.body
         let scope = body.range.utf16Range
         let region = Region(scope: scope, through: scope.upperBound)
@@ -82,7 +89,9 @@ struct PythonReceiverFlow {
     }
 
     func constructor(_ type: String, at offset: Int) -> ReceiverTypeHint {
-        Self.constructor(type, binding: { binding($0, at: offset) })
+        Self.constructor(type) { name in
+            binding(name, at: offset) ?? (type.contains(".") ? namespace.binding(name) : nil)
+        }
     }
 
     static func constructor(
@@ -380,15 +389,21 @@ struct PythonReceiverFlow {
         }
     }
 
-    private init(classPath: [String], transfers: Transfers, enclosingWrites: [[String: [Int]]]) {
+    private init(
+        classPath: [String],
+        transfers: Transfers,
+        enclosingWrites: [[String: [Int]]],
+        namespace: PythonReceiverNamespace
+    ) {
         self.classPath = classPath
         self.transfers = transfers
+        self.namespace = namespace
         self.enclosingWrites = enclosingWrites
     }
 
     /// Replay with separate receiver observations and the same lexical write sites.
     func isolatedForFinalizer() -> Self {
-        Self(classPath: classPath, transfers: transfers, enclosingWrites: enclosingWrites)
+        Self(classPath: classPath, transfers: transfers, enclosingWrites: enclosingWrites, namespace: namespace)
     }
 
     func valueHint(_ node: SyntaxNode?) -> ReceiverTypeHint {

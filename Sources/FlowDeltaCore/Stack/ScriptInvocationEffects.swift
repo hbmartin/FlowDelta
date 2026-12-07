@@ -5,6 +5,7 @@ struct ScriptInvocationEffects {
 
     enum Mode: Hashable {
         case synchronousPrefix
+        case deferredPrefix
         case completion
     }
 
@@ -20,9 +21,29 @@ struct ScriptInvocationEffects {
         case normal
         case returned
         case thrown
-        case suspended
+        case suspended(Suspension)
+        case returnedPromise(Settlement)
         case blocked
         case jump(StableID, breaking: Bool)
+    }
+
+    struct Suspension: Hashable {
+        let offset: Int
+        let mayReject: Bool
+    }
+
+    struct DeferredScope: Hashable {
+        let range: Range<Int>
+        let values: [Location: ScriptCallbackValue]
+        let initialized: Set<Location>
+    }
+
+    indirect enum Settlement: Hashable {
+        case fulfilled
+        case rejected
+        case unknown
+        case continuation(Suspension, callable: StableID, active: Set<StableID>)
+        case scoped(DeferredScope, Settlement)
     }
 
     struct Path {
@@ -41,7 +62,7 @@ struct ScriptInvocationEffects {
 
     struct Context {
         let active: Set<StableID>
-        let mode: Mode
+        var mode: Mode
         var resultCall: StableID?
         var hasFinalizer = false
     }
@@ -134,20 +155,22 @@ struct ScriptInvocationEffects {
         var paths: [Path]
         if context.active.contains(closure.id) || context.active.count >= 16 {
             widen([body], state: &local)
-            paths = [Path(exit: .normal, state: local)]
+            paths = [Path(exit: .normal, state: local), Path(exit: .thrown, state: local)]
         } else {
             let callerControls = controls
             let callerStops = stops
             controls = []
             stops = []
             var nested = Context(active: context.active.union([closure.id]), mode: context.mode)
-            if body.kind != "statement_block", context.mode == .completion {
+            let expressionBody = body.kind != "statement_block" && context.mode != .synchronousPrefix
+            if expressionBody {
                 nested.resultCall = ScriptReceiverFlow.resultCall(in: body)?.id
             }
             let fallsThrough = visit(body, state: &local, context: nested)
             paths = stops
             if fallsThrough {
-                paths.append(Path(exit: .normal, state: local))
+                let exit: Exit = expressionBody && mayBeThenable(body, in: local) ? .returnedPromise(.unknown) : .normal
+                paths.append(Path(exit: exit, state: local))
             } else if paths.isEmpty {
                 paths.append(Path(exit: .blocked, state: local))
             }
@@ -160,11 +183,12 @@ struct ScriptInvocationEffects {
         }
         paths = merged(paths).map { path in
             var result = path.state
+            let exit = deferredExit(path.exit, state: result, range: range, closure: closure, context: context)
             result.values = result.values.filter { location, value in
                 !range.contains(location.scope.lowerBound) && incoming[location] != value
             }
             result.initialized = result.initialized.filter { !range.contains($0.scope.lowerBound) }
-            return Path(exit: path.exit, state: result)
+            return Path(exit: exit, state: result)
         }
         if !exhausted {
             transfers[key] = paths
@@ -191,7 +215,7 @@ struct ScriptInvocationEffects {
         return paths.filter { matches($0.exit) }
     }
 
-    private func applying(_ transfer: State, to initial: State) -> State {
+    func applying(_ transfer: State, to initial: State) -> State {
         var result = initial
         result.values.merge(transfer.values, uniquingKeysWith: { _, new in new })
         result.initialized.formUnion(transfer.initialized)
@@ -225,11 +249,9 @@ struct ScriptInvocationEffects {
         case "try_statement":
             return visitTry(node, state: &state, context: context)
         case "return_statement":
-            var returning = context
-            if context.mode == .completion, let value = node.children.first(where: Self.isOperand) {
-                returning.resultCall = ScriptReceiverFlow.resultCall(in: value)?.id
-            }
-            return visitChildren(node, state: &state, context: returning)
+            return visitReturn(node, state: &state, context: context)
+        case "await_expression":
+            return visitAwait(node, state: &state, context: context)
         case "labeled_statement":
             return visitLabel(node, state: &state, context: context)
         case "break_statement", "continue_statement":
@@ -258,22 +280,16 @@ struct ScriptInvocationEffects {
             }
         }
         record(node, into: &state)
-        return finish(node, state: &state, mode: context.mode)
+        return finish(node, state: &state)
     }
 
-    private mutating func finish(_ node: SyntaxNode, state: inout State, mode: Mode) -> Bool {
+    private mutating func finish(_ node: SyntaxNode, state: inout State) -> Bool {
         switch node.kind {
         case "throw_statement":
             stops.append(Path(exit: .thrown, state: state))
             return false
-        case "return_statement":
-            stops.append(Path(exit: .returned, state: state))
-            return false
-        case "await_expression" where mode == .synchronousPrefix:
-            stops.append(Path(exit: .suspended, state: state))
-            return false
         case "member_expression", "subscript_expression":
-            state.uninterrupted = false
+            recordPossibleThrow(in: &state)
         default:
             break
         }
@@ -308,7 +324,7 @@ struct ScriptInvocationEffects {
         let callee = node.firstChild(fieldName: "function")?.id
         let arguments = ScriptReceiverFlow.invocationArguments(in: node)
         let argumentIDs = Set(arguments.map(\.id))
-        var passed: [ScriptCallbackValue] = []
+        var passed = ScriptReceiverFlow.leadingArguments(in: node)
         var direct = ScriptCallbackValue()
         var targets: Set<StableID> = []
         for operand in ScriptReceiverFlow.invocationOperands(in: node) {
@@ -346,7 +362,7 @@ struct ScriptInvocationEffects {
         let prefix = Context(active: context.active, mode: .synchronousPrefix)
         if let executor = flow.promiseExecutor(in: node, closures: closures) {
             let outcomes = run(executor, parameters: [:], from: state, context: prefix)
-            return resume(outcomes.map { result($0, absorbsThrow: true) }, state: &state)
+            return resume(outcomes.map(executorResult), state: &state)
         }
         if flow.completesImmediately(node) {
             return true
@@ -355,43 +371,43 @@ struct ScriptInvocationEffects {
             ? closures.first(where: { direct.targets.contains($0.id) }) : nil
         let awaitsDirectly = flow.awaitedCalls.contains(node.id)
         let followsResult = context.resultCall == node.id
-        let awaited = context.mode == .completion && (awaitsDirectly || followsResult && !context.hasFinalizer)
+        let awaited = context.mode == .completion && awaitsDirectly
         let beforeCall = state
         if let closure = known {
             let parameters = flow.callbackParameters(for: closure, arguments: arguments)
-            let mode: Mode = awaited ? .completion : .synchronousPrefix
+            let mode = invocationMode(context, awaits: awaited, returnsResult: followsResult)
             let invocation = Context(active: context.active, mode: mode)
             var outcomes = run(closure, parameters: parameters ?? [:], from: state, context: invocation)
-            if followsResult && context.hasFinalizer && !awaitsDirectly,
-               let body = closure.firstChild(fieldName: "body")
-            {
-                // Deferred promise effects can occur after the wrapper's finalizer. Keep both orders possible.
-                var deferred = beforeCall
-                deferred.values.merge(parameters ?? [:]) { _, new in new }
-                widen([body], state: &deferred)
-                for index in outcomes.indices {
-                    outcomes[index].state = joined([outcomes[index].state, deferred])
-                }
-            }
-            let boundTargets = parameters == nil ? [] : Set((arguments ?? []).flatMap(\.targets))
+            let usesArguments = closures.count > 1 && flow.readsImplicitArguments(in: closure)
+            let boundTargets = parameters == nil || usesArguments ? [] : Set((arguments ?? []).flatMap(\.targets))
             let remaining = closures.filter { $0.id != closure.id && !boundTargets.contains($0.id) }
             if !remaining.isEmpty {
-                let possibilities = possibleStates(
-                    for: remaining, direct: direct.targets, awaited: awaited, from: beforeCall, context: context
+                let before = possibleStates(
+                    for: remaining, direct: [], awaited: false, from: beforeCall, context: context
                 )
                 for index in outcomes.indices {
-                    outcomes[index].state = joined([outcomes[index].state] + possibilities)
+                    let outcome = outcomes[index].state
+                    let after = possibleStates(
+                        for: remaining, direct: [], awaited: false, from: outcome, context: context
+                    )
+                    outcomes[index].state = joined([outcome] + before + after)
                 }
             }
-            return resume(outcomes.map { result($0, absorbsThrow: !awaited && Self.isAsync(closure)) }, state: &state)
-                && !exhausted
+            let paths = invocationPaths(
+                outcomes, isAsync: Self.isAsync(closure), awaits: awaited, returnsResult: followsResult
+            )
+            return resume(paths, state: &state) && !exhausted
         }
 
-        state.uninterrupted = false
         if !closures.isEmpty {
             state = joined(possibleStates(
                 for: closures, direct: direct.targets, awaited: awaited, from: beforeCall, context: context
             ))
+        }
+        recordPossibleThrow(in: &state)
+        if followsResult {
+            stops.append(Path(exit: .returnedPromise(.unknown), state: state))
+            return false
         }
         return !exhausted
     }
@@ -410,11 +426,9 @@ struct ScriptInvocationEffects {
         return paths
     }
 
-    private func result(_ path: Path, absorbsThrow: Bool) -> Path {
+    private func executorResult(_ path: Path) -> Path {
         switch path.exit {
-        case .returned, .suspended:
-            Path(exit: .normal, state: path.state)
-        case .thrown where absorbsThrow:
+        case .returned, .suspended, .returnedPromise, .thrown:
             Path(exit: .normal, state: path.state)
         default:
             path
@@ -425,7 +439,7 @@ struct ScriptInvocationEffects {
         closure.children.contains { $0.kind == "async" }
     }
 
-    func record(_ node: SyntaxNode, into state: inout State) {
+    mutating func record(_ node: SyntaxNode, into state: inout State) {
         if node.kind == "variable_declarator", let pattern = node.firstChild(fieldName: "name") {
             let position = pattern.range.start.utf16Offset
             for name in ScriptReceiverFlow.names(in: pattern) {
@@ -445,6 +459,9 @@ struct ScriptInvocationEffects {
         let writesAtomically = target?.kind == "identifier"
             && (node.kind == "variable_declarator"
                 || target.map { flow.isImmediatelyWritable($0, from: offset, initialized: state.initialized) } == true)
+        if !writesAtomically {
+            recordPossibleThrow(in: &state)
+        }
         for write in mutations {
             state.writes.insert(write)
             state.values[write.location] = write.callback
@@ -452,10 +469,9 @@ struct ScriptInvocationEffects {
                 state.definite.insert(write.site)
             }
         }
-        state.uninterrupted = state.uninterrupted && writesAtomically
     }
 
-    private mutating func widen(_ roots: [SyntaxNode], state: inout State) {
+    mutating func widen(_ roots: [SyntaxNode], state: inout State) {
         var widening = ScriptInvocationWidening(
             flow: flow, offset: offset, captureOffset: captureOffset, values: state.values
         )
