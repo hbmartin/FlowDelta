@@ -17,6 +17,26 @@ final class IndexStorePathRoleTests: XCTestCase {
         return fixture
     }
 
+    func testTestOnlyStandaloneCallerCanMatchAnUnanalyzedHelper() throws {
+        for (callerDir, helperDir) in [("Tests", "Tests"), ("Tests/Suite", "Tests/Support")] {
+            let fixture = try Fixture(files: [
+                "\(callerDir)/Caller.swift": "func caller() { helper() }",
+                "\(helperDir)/Helper.swift": "func helper() {}"
+            ])
+            defer { fixture.remove() }
+            let callerPath = try XCTUnwrap(fixture.sourceFiles.first { $0.hasSuffix("/Caller.swift") })
+            let helperPath = try XCTUnwrap(fixture.sourceFiles.first { $0.hasSuffix("/Helper.swift") })
+            let caller = CallGraphNode(id: id("subsetCaller"), name: "caller()", path: callerPath, state: .retained)
+            let helper = CallGraphNode(id: id("subsetHelper"), name: "helper()", path: helperPath, state: .retained)
+            let enriched = try fixture.enricher.enrich(
+                CallGraph(nodes: [caller, helper], edges: []), sourceFiles: [callerPath]
+            )
+            XCTAssertEqual(enriched.edges, [
+                CallGraphEdge(caller: caller.id, callee: helper.id, state: .retained, resolution: .name)
+            ])
+        }
+    }
+
     func testAbsoluteTestCallerOutsideACheckoutStillMatchesTestHelpersByName() throws {
         let fixture = try Fixture(
             files: ["Tests/CallerTests.swift": "func caller() { helper() }\nfunc helper() {}"],

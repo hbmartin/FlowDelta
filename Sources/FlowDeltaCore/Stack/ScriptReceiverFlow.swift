@@ -42,6 +42,7 @@ struct ScriptReceiverFlow {
     var writes: [Range<Int>: [Location: Value]] = [:]
     var callableNodes: [StableID: SyntaxNode] = [:]
     var loopCallTargets: [StableID: Set<StableID>] = [:]
+    var awaitedCalls: Set<StableID> = []
     var loopLabels: [StableID: Set<String>] = [:]
     var unreachableLoopCalls: Set<StableID> = []
     /// The body of the entity this flow is for, when the flow runs from an enclosing function's body: bindings of
@@ -174,6 +175,11 @@ struct ScriptReceiverFlow {
             pending.append(.logicalStart(node))
             pending.append(.visit(left, context))
             return
+        }
+        if node.kind == "await_expression", let operand = node.children.first(where: \.isNamed),
+           let call = Self.callbackOperand(operand), call.kind == "call_expression"
+        {
+            awaitedCalls.insert(call.id)
         }
         if Self.assignments.contains(node.kind) {
             pending.append(.assignment(node, context))

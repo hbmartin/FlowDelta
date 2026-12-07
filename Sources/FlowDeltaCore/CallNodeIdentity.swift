@@ -1,4 +1,4 @@
-/// Associates source entities with the nodes the call graph assigns, including colliding script signatures.
+/// Associates source entities with the nodes the call graph assigns, including colliding callable signatures.
 package struct CallNodeIdentity {
     package let nodeByEntity: [StableID: StableID]
     package let entityByNode: [StableID: StableID]
@@ -8,20 +8,23 @@ package struct CallNodeIdentity {
         nodeByChange[ChangeKey(change)]
     }
 
-    package static func assigned(in files: [FileFlowDelta]) -> [(change: EntityChange, node: StableID)]? {
+    package static func assigned(in files: [FileFlowDelta]) -> [(change: EntityChange, node: StableID)] {
         var result: [(EntityChange, StableID)] = []
         var occurrences: [StableID: Int] = [:]
         for file in files {
             for change in file.entityChanges where isCallable(change.old?.kind ?? change.new?.kind) {
-                guard !Task.isCancelled else { return nil }
                 guard let entity = change.new ?? change.old else { continue }
                 let original = CallGraphNode.stableID(for: change)
                 let ordinal = occurrences[original, default: 0]
                 occurrences[original] = ordinal + 1
-                let node = ordinal > 0 && SourceLanguage(path: entity.path).map(MemberFamily.init) == .script
-                    ? StableID(namespace: "script-call-node", components: [original.rawValue, String(ordinal)])
-                    : original
-                result.append((change, node))
+                if ordinal == 0 {
+                    result.append((change, original))
+                } else {
+                    let namespace = SourceLanguage(path: entity.path).map(MemberFamily.init) == .script
+                        ? "script-call-node" : "call-node-collision"
+                    let node = StableID(namespace: namespace, components: [original.rawValue, String(ordinal)])
+                    result.append((change, node))
+                }
             }
         }
         return result
@@ -59,7 +62,7 @@ package struct CallNodeIdentity {
             guard let path = node.path, let range = node.range else { return nil }
             return (Place(path: path, name: node.name, range: range), node.id)
         }, by: \.0)
-        let assignments = byID.isEmpty ? [] : Self.assigned(in: report.files) ?? []
+        let assignments = byID.isEmpty ? [] : Self.assigned(in: report.files)
         let counts = Dictionary(grouping: assignments, by: { CallGraphNode.stableID(for: $0.change) })
             .mapValues(\.count)
         var places: [(change: ChangeKey, entity: StableID, place: Place)] = []

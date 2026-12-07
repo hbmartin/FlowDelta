@@ -13,6 +13,15 @@ extension ScriptCommonJSAssignments {
         }
     }
 
+    private struct BindingWrite {
+        let site: Node
+        let inCallable: Bool
+
+        var end: Int {
+            site.range.location + site.range.length
+        }
+    }
+
     final class Scopes {
         let root: Node
         let syntax: ScriptModuleSyntax
@@ -24,7 +33,7 @@ extension ScriptCommonJSAssignments {
         private var annexFunctions: [ScopeKey: Set<String>] = [:]
         private var strictBodies: [ScopeKey: Bool] = [:]
         private lazy var references = identifierReferences()
-        private lazy var rootWrites = rootBindingWrites()
+        private lazy var rootWrites = bindingWrites(in: root)
 
         init(root: Node, syntax: ScriptModuleSyntax, isModule: Bool) {
             self.root = root
@@ -80,7 +89,7 @@ extension ScriptCommonJSAssignments {
             if let names = assigned[key] {
                 return names
             }
-            let names = writtenNames(in: scope, using: syntax)
+            let names = Set(bindingWrites(in: scope).keys)
             assigned[key] = names
             return names
         }
@@ -125,7 +134,10 @@ extension ScriptCommonJSAssignments {
             var current = inSwitch ? parent?.parent?.parent : parent?.parent
             let boundary = ScopeKey(body)
             while let scope = current, ScopeKey(scope) != boundary {
-                if bindings(in: scope).contains(name) {
+                // Annex B permits replacing the outer binding across a simple catch parameter.
+                let simpleCatch = scope.nodeType == "catch_clause"
+                    && scope.child(byFieldName: "parameter")?.nodeType == "identifier"
+                if !simpleCatch, bindings(in: scope).contains(name) {
                     return true
                 }
                 current = scope.parent
@@ -133,11 +145,25 @@ extension ScriptCommonJSAssignments {
             return false
         }
 
-        func mayWriteRootBinding(_ name: String, before reference: Node) -> Bool {
+        func rootCallableInitializer(_ name: String, before reference: Node) -> Node? {
+            let initializers = (rootWrites[name] ?? []).filter { write in
+                write.end <= reference.range.location && write.site.nodeType == "variable_declarator"
+                    && write.site.parent?.parent?.nodeType == "program"
+                    && write.site.child(byFieldName: "name")?.nodeType == "identifier"
+                    && ["arrow_function", "function_expression"].contains(
+                        write.site.child(byFieldName: "value")?.nodeType ?? ""
+                    )
+            }
+            return initializers.count == 1 ? initializers.first?.site : nil
+        }
+
+        func mayWriteRootBinding(_ name: String, before reference: Node, excluding initializer: Node?) -> Bool {
             // The position of a write inside a callable does not give its execution order.
             let atFileScope = !isInsideCallable(reference)
+            let initializerKey = initializer.map(ScopeKey.init)
             return rootWrites[name]?.contains { write in
-                !atFileScope || write.inCallable || write.offset < reference.range.location
+                ScopeKey(write.site) != initializerKey
+                    && (!atFileScope || write.inCallable || write.end <= reference.range.location)
             } == true
         }
 
@@ -152,39 +178,41 @@ extension ScriptCommonJSAssignments {
             return false
         }
 
-        private func rootBindingWrites() -> [String: [(offset: Int, inCallable: Bool)]] {
-            var pending = syntax.namedChildren(of: root)
-            var writes: [String: [(offset: Int, inCallable: Bool)]] = [:]
+        private func bindingWrites(in scope: Node) -> [String: [BindingWrite]] {
+            let scopeKey = ScopeKey(scope)
+            var pending = syntax.namedChildren(of: scope)
+            var writes: [String: [BindingWrite]] = [:]
             while let node = pending.popLast() {
                 pending.append(contentsOf: syntax.namedChildren(of: node))
                 guard let target = writtenTarget(in: node) else { continue }
-                for name in syntax.bindingNames(target) where writesRootBinding(name, at: target) {
-                    writes[name, default: []].append((node.range.location + node.range.length, isInsideCallable(node)))
+                for name in syntax.bindingNames(target) where bindingScope(name, at: target) == scopeKey {
+                    writes[name, default: []].append(BindingWrite(site: node, inCallable: isInsideCallable(node)))
                 }
             }
             return writes
         }
 
-        private func writesRootBinding(_ name: String, at target: Node) -> Bool {
+        private func bindingScope(_ name: String, at target: Node) -> ScopeKey {
             var parent = target.parent
             while let current = parent, current.nodeType != "program" {
                 if bindings(in: current).contains(name) {
-                    return false
+                    return ScopeKey(current)
                 }
-                if Self.isCallable(current) {
+                if ["class", "function_expression", "generator_function"].contains(current.nodeType ?? ""),
+                   syntax.name(current.child(byFieldName: "name")) == name
+                {
+                    return ScopeKey(current)
+                }
+                if Self.isCallable(current), let body = current.child(byFieldName: "body") {
                     let parameters = current.child(byFieldName: "parameters").map(syntax.namedChildren(of:))
                         ?? current.child(byFieldName: "parameter").map { [$0] } ?? []
-                    if parameters.flatMap(syntax.bindingNames).contains(name)
-                        || (current.nodeType?.hasSuffix("_expression") == true
-                            && syntax.name(current.child(byFieldName: "name")) == name)
-                        || current.child(byFieldName: "body").map({ hoisted(in: $0).contains(name) }) == true
-                    {
-                        return false
+                    if parameters.flatMap(syntax.bindingNames).contains(name) || hoisted(in: body).contains(name) {
+                        return ScopeKey(body)
                     }
                 }
                 parent = current.parent
             }
-            return true
+            return ScopeKey(root)
         }
 
         private func isStrict(_ body: Node) -> Bool {
@@ -326,18 +354,6 @@ extension ScriptCommonJSAssignments {
 
     private static func declaratorNames(in statement: Node, using syntax: ScriptModuleSyntax) -> [String] {
         syntax.namedChildren(of: statement).compactMap { $0.child(byFieldName: "name") }.flatMap(syntax.bindingNames)
-    }
-
-    private static func writtenNames(in scope: Node, using syntax: ScriptModuleSyntax) -> Set<String> {
-        var names: Set<String> = []
-        var pending = syntax.namedChildren(of: scope)
-        while let node = pending.popLast() {
-            if let target = writtenTarget(in: node) {
-                names.formUnion(syntax.bindingNames(target))
-            }
-            pending.append(contentsOf: syntax.namedChildren(of: node))
-        }
-        return names
     }
 
     private static func writtenTarget(in node: Node) -> Node? {

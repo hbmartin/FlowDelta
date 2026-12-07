@@ -15,7 +15,7 @@ extension HeuristicConcernGrouper {
     ) -> [(caller: Int, callee: Int)] {
         let identities = CallNodeIdentity(report)
         let indexByCallNode = Dictionary(behavioral.compactMap { index -> (StableID, Int)? in
-            guard let entity = members[index].change.entityID, let node = identities.nodeByEntity[entity] else {
+            guard let node = identities.node(for: members[index].change) else {
                 return nil
             }
             return (node, index)
