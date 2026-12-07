@@ -171,7 +171,7 @@ struct ScriptLoopCallbacks {
     private mutating func replayInvocation(_ node: SyntaxNode, state: inout State) -> Bool {
         let callee = node.firstChild(fieldName: "function")?.id
         let argumentIDs = Set(ScriptReceiverFlow.invocationArguments(in: node).map(\.id))
-        var arguments: [ScriptCallbackValue] = []
+        var arguments = ScriptReceiverFlow.leadingArguments(in: node)
         var direct = ScriptCallbackValue()
         var possible: Set<StableID> = []
         for operand in ScriptReceiverFlow.invocationOperands(in: node) {

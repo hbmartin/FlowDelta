@@ -158,7 +158,9 @@ private struct PythonNamespaceEvent {
                 for name in names {
                     events[name, default: []].append(Self(offset: boundAt, value: .opaque, conditional: nested))
                 }
-                pending.append(contentsOf: node.children.reversed().map { ($0, nested) })
+                pending.append(contentsOf: node.children.reversed().map {
+                    ($0, $0.kind == "finally_clause" ? conditional : nested)
+                })
             }
         }
         return events.mapValues { $0.sorted { $0.offset < $1.offset } }

@@ -210,7 +210,7 @@ final class PR48ResolutionTests: XCTestCase {
         }
     }
 
-    func testReturningAPromiseThroughAFinalizerPreservesPossibleDeferredWrites() throws {
+    func testReturningAPromiseThroughAFinalizerUsesTheFinalizerState() throws {
         let report = try script("""
         async function finalizingWrapper() {
             let item = new Slow();
@@ -222,7 +222,10 @@ final class PR48ResolutionTests: XCTestCase {
             item.charge();
         }
         """)
-        XCTAssertEqual(charges(report, callers: ["finalizingWrapper"]), ["finalizingWrapper -> ?charge - added"])
+        XCTAssertEqual(
+            charges(report, callers: ["finalizingWrapper"]),
+            ["finalizingWrapper -> Fast.charge receiver added"]
+        )
     }
 
     func testBareLetInitializationAndSparseArrayReplay() throws {

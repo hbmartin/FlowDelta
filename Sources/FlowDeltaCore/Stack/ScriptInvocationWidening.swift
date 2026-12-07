@@ -67,7 +67,7 @@ struct ScriptInvocationWidening {
         if ScriptReceiverFlow.isInvocation(node) {
             invocationInspections += 1
             let operands = ScriptReceiverFlow.invocationArguments(in: node)
-            let arguments = operands.map { operand in
+            let arguments = ScriptReceiverFlow.leadingArguments(in: node) + operands.map { operand in
                 flow.callbackValue(of: operand) { location in
                     reads.insert(location)
                     return capture(location)
@@ -87,7 +87,7 @@ struct ScriptInvocationWidening {
                 if direct.targets.contains(id), let bound = flow.callbackParameters(for: closure, arguments: pass) {
                     for location in bound.keys.sorted(by: { $0.name < $1.name }) {
                         if let value = bound[location] {
-                            grow(location, toInclude: value)
+                            grow(location, toInclude: value, initializesParameter: true)
                         }
                     }
                 }
@@ -118,14 +118,13 @@ struct ScriptInvocationWidening {
         }
     }
 
-    private mutating func grow(_ location: Location, toInclude incoming: ScriptCallbackValue) {
-        guard let old = capture(location) else {
-            if values.updateValue(incoming, forKey: location) == nil {
-                enqueueReaders(of: location)
-            }
-            return
-        }
-        let value = old.joined(with: incoming)
+    private mutating func grow(
+        _ location: Location, toInclude incoming: ScriptCallbackValue, initializesParameter: Bool = false
+    ) {
+        let old = capture(location)
+        // A possible write may leave the location untouched even when its prior value is unavailable.
+        let value = old?.joined(with: incoming)
+            ?? (initializesParameter ? incoming : ScriptCallbackValue().joined(with: incoming))
         if value != old {
             values[location] = value
             enqueueReaders(of: location)

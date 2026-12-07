@@ -163,7 +163,9 @@ extension ScriptReceiverFlow {
         let callee = direct ?? callbackValue(of: node.firstChild(fieldName: "function"))
         let operands = Self.invocationArguments(in: node)
         let passed = operands.contains { $0.kind == "spread_element" } ? nil
-            : arguments ?? operands.map { callbackValue(of: $0, overriding: { overriding[$0] }) }
+            : arguments ?? Self.leadingArguments(in: node) + operands.map {
+                callbackValue(of: $0, overriding: { overriding[$0] })
+            }
         return replay.effects(
             of: node,
             closures: closures.sorted { $0.id < $1.id },
@@ -203,7 +205,39 @@ extension ScriptReceiverFlow {
             let location = Location(name: pattern.text, scope: body.range.utf16Range)
             bindings[location] = index < arguments.count ? arguments[index] : ScriptCallbackValue(truth: .nullish)
         }
+        if !bindings.isEmpty {
+            for declaration in body.children where declaration.kind == "function_declaration"
+                || declaration.kind == "generator_function_declaration"
+            {
+                if let name = declaration.firstChild(fieldName: "name")?.text {
+                    let location = Location(name: name, scope: body.range.utf16Range)
+                    if bindings[location] != nil {
+                        bindings[location] = ScriptCallbackValue(targets: [declaration.id], truth: .truthy)
+                    }
+                }
+            }
+        }
         return bindings
+    }
+
+    func readsImplicitArguments(in closure: SyntaxNode) -> Bool {
+        guard closure.kind != "arrow_function", let body = closure.firstChild(fieldName: "body") else {
+            return false
+        }
+        var pending = [body]
+        while let node = pending.popLast() {
+            if Self.callables.contains(node.kind), node.kind != "arrow_function" {
+                continue
+            }
+            if node.kind == "identifier", node.text == "arguments" {
+                let position = node.range.start.utf16Offset
+                if binding(node.text, at: position)?.scriptScope?.lowerBound ?? -1 < body.range.start.utf16Offset {
+                    return true
+                }
+            }
+            pending.append(contentsOf: node.children.filter(\.isNamed))
+        }
+        return false
     }
 
     func isImmediatelyWritable(
@@ -336,12 +370,24 @@ extension ScriptReceiverFlow {
     /// Evaluate the function or constructor before operands in its argument list.
     static func invocationOperands(in call: SyntaxNode) -> [SyntaxNode] {
         call.children.filter { $0.isNamed && !$0.kind.hasSuffix("comment") }.flatMap { child in
-            child.kind == "arguments" ? invocationArguments(in: call) : [child]
+            child.fieldName == "arguments" ? invocationArguments(in: call) : [child]
         }
     }
 
     static func invocationArguments(in call: SyntaxNode) -> [SyntaxNode] {
-        call.firstChild(fieldName: "arguments")?.children.filter { $0.isNamed && !$0.kind.hasSuffix("comment") } ?? []
+        guard let arguments = call.firstChild(fieldName: "arguments") else { return [] }
+        if arguments.kind == "template_string" {
+            return arguments.children.filter { $0.kind == "template_substitution" }.flatMap {
+                $0.children.filter { $0.isNamed && !$0.kind.hasSuffix("comment") }
+            }
+        }
+        return arguments.children.filter { $0.isNamed && !$0.kind.hasSuffix("comment") }
+    }
+
+    /// The template object exists even for an empty literal and precedes all substitutions.
+    static func leadingArguments(in call: SyntaxNode) -> [ScriptCallbackValue] {
+        call.firstChild(fieldName: "arguments")?.kind == "template_string"
+            ? [ScriptCallbackValue(truth: .truthy)] : []
     }
 
     static func callbackOperands(in call: SyntaxNode) -> [SyntaxNode] {
@@ -350,11 +396,16 @@ extension ScriptReceiverFlow {
 
     /// Finds the call producing an awaited or returned value. Earlier sequence operands still execute.
     static func resultCall(in expression: SyntaxNode) -> SyntaxNode? {
+        let value = resultOperand(in: expression)
+        return value?.kind == "call_expression" ? value : nil
+    }
+
+    static func resultOperand(in expression: SyntaxNode) -> SyntaxNode? {
         var value = callbackOperand(expression)
         while let sequence = value, sequence.kind == "sequence_expression" {
             value = callbackOperand(sequence.children.last { $0.isNamed && !$0.kind.hasSuffix("comment") })
         }
-        return value?.kind == "call_expression" ? value : nil
+        return value
     }
 
     static func callbackOperand(_ value: SyntaxNode?) -> SyntaxNode? {

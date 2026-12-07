@@ -27,6 +27,7 @@ package struct MemberReader: Sendable {
     private let scriptFileNames: Set<String>
     private let simpleScriptConstructors: [String: Int]
     private let pythonCaptures: PythonCaptureIndex?
+    private let pythonNamespace: PythonReceiverNamespace
     var importedScriptValues: [String: MemberScope] = [:]
     var importedScriptTypes: [String: Set<MemberScope>] = [:]
     let scriptTypeImports: [MemberModuleImport]
@@ -57,12 +58,14 @@ package struct MemberReader: Sendable {
         supplementalExplicitExports: [String] = [],
         supplementalLocalExports: [String: String]? = nil,
         scriptClasses: [StableID: ScriptLocalClassID] = [:],
-        pythonCaptures: PythonCaptureIndex? = nil
+        pythonCaptures: PythonCaptureIndex? = nil,
+        pythonNamespace: PythonReceiverNamespace = PythonReceiverNamespace()
     ) {
         self.entities = entities
         self.typeNames = typeNames
         self.scriptClasses = scriptClasses
         self.pythonCaptures = pythonCaptures
+        self.pythonNamespace = pythonNamespace
         let facts = snapshot?.scriptFacts
         scriptFacts = facts
         hasSupplementalScriptExports = snapshot == nil && entities.isEmpty && supplementalLocalExports != nil
@@ -306,7 +309,8 @@ package struct MemberReader: Sendable {
                 entities: entities,
                 scriptFileNames: scriptFileNames,
                 simpleScriptConstructors: simpleScriptConstructors,
-                pythonCaptured: pythonCaptures?.bindings(for: entity) ?? PythonCapturedBindings()
+                pythonCaptured: pythonCaptures?.bindings(for: entity) ?? PythonCapturedBindings(),
+                pythonNamespace: pythonNamespace
             ),
             path: entity.path,
             isStatic: MemberFamily(language) == .script ? entity.kind == .method && MemberDeclarations.isStatic(entity)
@@ -456,8 +460,8 @@ package struct MemberReader: Sendable {
         if tokenIndex > 0, [".", "?."].contains(tokens[tokenIndex - 1].text) {
             if context.family == .python, let first = Self.dottedRoot(endingAt: tokenIndex, in: tokens) {
                 let root = tokens[first]
-                if let binding = context.bindings.binding(named: root.text, at: root.range.start.utf16Offset),
-                   binding.pythonImport != nil
+                if let binding = context.bindings.binding(named: root.text, at: root.range.start.utf16Offset)
+                    ?? pythonNamespace.binding(root.text), binding.pythonImport != nil
                 {
                     return pythonImportedReceiver(tokens[first ... tokenIndex].map(\.text).joined(), binding: binding)
                 }
@@ -592,10 +596,11 @@ extension MemberReader {
                 return .scriptType(name, isStatic: false)
             }
             let local = context.bindings.binding(named: root.text, at: root.range.start.utf16Offset)
-            if family == .python, rooted != nil, let local,
-               local.pythonImport != nil || callee.first?.isUppercase == true
+            if family == .python, rooted != nil,
+               let binding = local ?? pythonNamespace.binding(root.text),
+               binding.pythonImport != nil || callee.first?.isUppercase == true
             {
-                let hint = PythonReceiverFlow.constructor(name) { _ in local }
+                let hint = PythonReceiverFlow.constructor(name) { _ in binding }
                 return hint.pythonImport.map(MemberReceiver.pythonImportedType) ?? hint.type.map(MemberReceiver.type)
                     ?? .opaque
             }

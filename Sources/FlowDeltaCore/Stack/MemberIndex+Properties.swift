@@ -107,6 +107,7 @@ extension MemberIndex {
             }
             if !matches.isEmpty {
                 guard matches.count == 1, let nested = matches.first else { return nil }
+                guard nested.path.split(separator: "/").last == "__init__.py" else { return nested }
                 switch pythonPackages[scope.side]?[nested.path]?.binding(outer) {
                 case let .nestedClass(offset):
                     return nestedClass(imported, outer: outer, offset: offset, in: nested) ? nested : nil
