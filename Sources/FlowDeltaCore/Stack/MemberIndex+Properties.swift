@@ -106,7 +106,18 @@ extension MemberIndex {
                 MemberImports.module(module, importedBy: scope.path, is: $0.path, family: .python)
             }
             if !matches.isEmpty {
-                return matches.count == 1 ? matches.first : nil
+                guard matches.count == 1, let nested = matches.first else { return nil }
+                switch pythonPackages[scope.side]?[nested.path]?.binding(outer) {
+                case let .nestedClass(offset):
+                    return nestedClass(imported, outer: outer, offset: offset, in: nested) ? nested : nil
+                case .submodule:
+                    break
+                case .unknown:
+                    return nil
+                case nil:
+                    // Use declaration evidence alone when there is no competing module class.
+                    return classes.isEmpty ? nested : nil
+                }
             }
         }
         if imported.classOnly {
@@ -124,6 +135,19 @@ extension MemberIndex {
         }
         let local = visible.filter { $0.path == factory.scope.path }
         return local.count == 1 ? local.first : visible.count == 1 ? visible.first : nil
+    }
+
+    private func nestedClass(
+        _ imported: PythonReceiverImport, outer: String, offset: Int, in scope: MemberScope
+    ) -> Bool {
+        let entities = entities(atPath: scope.path, side: scope.side)
+        guard let owner = entities.first(where: {
+            $0.kind == .type && $0.name == outer && $0.range.start.utf16Offset == offset
+        }) else { return false }
+        return entities.contains {
+            $0.kind == .type && Self.typePath(of: $0) == [outer] + imported.typePath
+                && owner.body.range.utf16Range.contains($0.range.start.utf16Offset)
+        }
     }
 
     private func pythonFactories(namedBy imported: PythonReceiverImport, from scope: MemberScope)

@@ -176,8 +176,9 @@ struct ScriptReceiverFlow {
             pending.append(.visit(left, context))
             return
         }
-        if node.kind == "await_expression", let operand = node.children.first(where: \.isNamed),
-           let call = Self.callbackOperand(operand), call.kind == "call_expression"
+        if node.kind == "await_expression",
+           let operand = node.children.first(where: { $0.isNamed && !$0.kind.hasSuffix("comment") }),
+           let call = Self.resultCall(in: operand)
         {
             awaitedCalls.insert(call.id)
         }

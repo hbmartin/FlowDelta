@@ -206,7 +206,11 @@ extension ScriptCommonJSAssignments {
                 if Self.isCallable(current), let body = current.child(byFieldName: "body") {
                     let parameters = current.child(byFieldName: "parameters").map(syntax.namedChildren(of:))
                         ?? current.child(byFieldName: "parameter").map { [$0] } ?? []
-                    if parameters.flatMap(syntax.bindingNames).contains(name) || hoisted(in: body).contains(name) {
+                    let insideBody = body.range.location <= target.range.location
+                        && target.range.upperBound <= body.range.upperBound
+                    if parameters.flatMap(syntax.bindingNames).contains(name)
+                        || insideBody && hoisted(in: body).contains(name)
+                    {
                         return ScopeKey(body)
                     }
                 }

@@ -137,7 +137,13 @@ final class PR47ResolutionTests: XCTestCase {
         var flow = ScriptReceiverFlow(entity: entity, language: .javascript, annotations: [])
         flow.collect(in: entity.body)
         var replay = ScriptInvocationEffects(flow: flow, node: call, visitLimit: 1)
-        let effects = replay.effects(of: call, closures: flow.callbacks(in: call), direct: .init(), overriding: [:])
+        let effects = replay.effects(
+            of: call,
+            closures: flow.callbacks(in: call),
+            direct: .init(),
+            arguments: [],
+            overriding: [:]
+        )
         XCTAssertEqual(effects.writes.filter { $0.location.name == "item" }.map(\.hint.type), ["Fast"])
         XCTAssertTrue(effects.definite.isEmpty)
     }
@@ -291,11 +297,12 @@ final class PR47ResolutionTests: XCTestCase {
         ])
         let graph = try XCTUnwrap(report.callGraph)
         let nodes = Dictionary(uniqueKeysWithValues: graph.nodes.map { ($0.id, $0) })
-        let targets = graph.edges.compactMap { edge -> CallGraphNode? in
-            guard ["useDestructured()", "useStrict()"].contains(nodes[edge.caller]?.name ?? "") else { return nil }
-            return nodes[edge.callee]
+        for (name, path, line) in [("useDestructured()", "destructured.cjs", 0), ("useStrict()", "strict.cjs", 1)] {
+            let edge = try XCTUnwrap(graph.edges.first { nodes[$0.caller]?.name == name })
+            let target = try XCTUnwrap(nodes[edge.callee])
+            XCTAssertEqual(target.path, path)
+            XCTAssertEqual(target.range?.start.line, line)
         }
-        XCTAssertEqual(Set(targets.compactMap { $0.range?.start.line }), [0, 1])
     }
 
     func testNestedPythonClassWinsOverSameNamedSubmoduleFactory() throws {

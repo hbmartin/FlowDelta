@@ -77,15 +77,19 @@ public struct CallGraphBuilder: Sendable {
         }
     }
 
-    func build(files: [FileFlowDelta], pythonImports: RevisionPythonImports) -> CallGraph {
+    func build(
+        files: [FileFlowDelta], pythonImports: RevisionPythonImports, shouldStop: () -> Bool = { Task.isCancelled }
+    ) -> CallGraph {
         let empty = CallGraph(nodes: [], edges: [])
-        guard let callables = Self.callableNodes(in: files), !Task.isCancelled else { return empty }
+        guard let callables = Self.callableNodes(in: files, shouldStop: shouldStop), !shouldStop() else {
+            return empty
+        }
         var nodes = callables.nodes
         let resolver = CallResolver(files: files, callables: callables.callers, pythonImports: pythonImports)
         var base = ResolvedPairs()
         var target = ResolvedPairs()
         for (change, caller) in callables.callers {
-            guard !Task.isCancelled else { return empty }
+            guard !shouldStop() else { return empty }
             let callees = resolver.callees(of: change, node: caller)
             for callee in callees.base {
                 base.insert(caller: caller, callee: callee, nodes: &nodes)
@@ -116,13 +120,14 @@ public struct CallGraphBuilder: Sendable {
     /// The node of each callable change in the files, and the changes with their nodes in file order; nil when the
     /// task is cancelled first.
     private static func callableNodes(
-        in files: [FileFlowDelta]
+        in files: [FileFlowDelta], shouldStop: () -> Bool
     ) -> (nodes: [StableID: CallGraphNode], callers: [(change: EntityChange, node: StableID)])? {
-        guard !Task.isCancelled else { return nil }
+        guard !shouldStop(), let callers = CallNodeIdentity.assigned(in: files, shouldStop: shouldStop) else {
+            return nil
+        }
         var nodes: [StableID: CallGraphNode] = [:]
-        let callers = CallNodeIdentity.assigned(in: files)
         for (change, id) in callers {
-            guard !Task.isCancelled else { return nil }
+            guard !shouldStop() else { return nil }
             guard let entity = change.new ?? change.old else { continue }
             nodes[id] = CallGraphNode(
                 id: id,

@@ -95,6 +95,26 @@ final class IndexStorePathRoleTests: XCTestCase {
         XCTAssertEqual(enriched.edges.map(\.resolution), [.index])
     }
 
+    func testStandaloneDirectoryNameDoesNotMakeProductionCodeTestCode() throws {
+        for checkout in ["specs", "tests", "project"] {
+            let fixture = try Fixture(files: [
+                "App.swift": "func caller() { helper() }\nfunc helper() {}",
+                "Tests/Anchor.swift": "func helper(_ value: Int = 0) {}"
+            ], checkout: checkout)
+            defer { fixture.remove() }
+            let app = try XCTUnwrap(fixture.sourceFiles.first { $0.hasSuffix("/App.swift") })
+            let tests = try XCTUnwrap(fixture.sourceFiles.first { $0.hasSuffix("/Anchor.swift") })
+            let caller = Fixture.node(id("caller"), "caller()", path: app, lines: 0 ... 0, state: .retained)
+            let production = CallGraphNode(id: id("production"), name: "helper()", path: app, state: .retained)
+            let test = CallGraphNode(id: id("test"), name: "helper()", path: tests, state: .retained)
+            let enriched = try fixture.enricher.enrich(
+                CallGraph(nodes: [caller, production, test], edges: []), sourceFiles: fixture.sourceFiles
+            )
+            let expected = CallGraphEdge(caller: caller.id, callee: production.id, state: .retained, resolution: .name)
+            XCTAssertEqual(enriched.edges, [expected], checkout)
+        }
+    }
+
     func testCorroboratedFilesResolveCallsTheSameInEitherOrder() throws {
         for (first, second) in [("x", "y"), ("y", "x")] {
             let fixture = try fixture([

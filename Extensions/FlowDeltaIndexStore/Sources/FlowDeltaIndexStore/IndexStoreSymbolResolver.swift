@@ -389,10 +389,7 @@ struct IndexStoreSymbolResolver {
                 standalone.append(path)
             }
         }
-        if let root = Self.commonSourceDirectory(standalone) {
-            let directory = URL(fileURLWithPath: root)
-            standaloneRoleRoot = Self.isTestDirectory(directory) ? directory.deletingLastPathComponent().path : root
-        }
+        standaloneRoleRoot = Self.commonSourceDirectory(standalone)
         var rootEvidence: [String: Set<String>] = [:]
         for definition in definitions where !definition.roles.contains(.implicit) {
             let location = definition.location
