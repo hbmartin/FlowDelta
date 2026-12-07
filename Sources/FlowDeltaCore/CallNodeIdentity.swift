@@ -8,12 +8,17 @@ package struct CallNodeIdentity {
         nodeByChange[ChangeKey(change)]
     }
 
-    package static func assigned(in files: [FileFlowDelta]) -> [(change: EntityChange, node: StableID)] {
+    package static func assigned(
+        in files: [FileFlowDelta], shouldStop: () -> Bool = { false }
+    ) -> [(change: EntityChange, node: StableID)]? {
         var result: [(EntityChange, StableID)] = []
         var occurrences: [StableID: Int] = [:]
         for file in files {
-            for change in file.entityChanges where isCallable(change.old?.kind ?? change.new?.kind) {
-                guard let entity = change.new ?? change.old else { continue }
+            for change in file.entityChanges {
+                guard !shouldStop() else { return nil }
+                guard isCallable(change.old?.kind ?? change.new?.kind),
+                      let entity = change.new ?? change.old
+                else { continue }
                 let original = CallGraphNode.stableID(for: change)
                 let ordinal = occurrences[original, default: 0]
                 occurrences[original] = ordinal + 1
@@ -62,7 +67,7 @@ package struct CallNodeIdentity {
             guard let path = node.path, let range = node.range else { return nil }
             return (Place(path: path, name: node.name, range: range), node.id)
         }, by: \.0)
-        let assignments = byID.isEmpty ? [] : Self.assigned(in: report.files)
+        let assignments = byID.isEmpty ? [] : Self.assigned(in: report.files) ?? []
         let counts = Dictionary(grouping: assignments, by: { CallGraphNode.stableID(for: $0.change) })
             .mapValues(\.count)
         var places: [(change: ChangeKey, entity: StableID, place: Place)] = []

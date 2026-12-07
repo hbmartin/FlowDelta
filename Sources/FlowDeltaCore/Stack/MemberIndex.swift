@@ -25,6 +25,7 @@ package struct MemberIndex: Sendable {
     let readers: [Side: [String: MemberReader]]
     let localScriptClasses: ScriptLocalClassIndex
     let scriptModulePaths: [Side: ScriptModulePaths]
+    let pythonPackages: [Side: [String: PythonPackageBindings]]
 
     struct LocatedProperty: Hashable, Sendable {
         let scope: MemberScope
@@ -51,6 +52,11 @@ package struct MemberIndex: Sendable {
                     entities[.target, default: [:]][new.path, default: []].append(new)
                 }
             }
+        }
+        pythonPackages = snapshots.mapValues { paths in
+            paths.filter { path, snapshot in
+                snapshot.language == .python && path.split(separator: "/").last == "__init__.py"
+            }.compactMapValues(PythonPackageBindings.init(snapshot:))
         }
         let captureIndices = entities.mapValues { files in
             files.filter { SourceLanguage(path: $0.key) == .python }.mapValues(PythonCaptureIndex.init)

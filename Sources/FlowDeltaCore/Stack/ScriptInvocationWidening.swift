@@ -1,0 +1,140 @@
+/// Finds possible callback writes when precise replay cannot continue. Callback targets grow
+/// monotonically, so each operation runs once initially and again only when an input changes.
+struct ScriptInvocationWidening {
+    typealias Location = ScriptReceiverFlow.Location
+    typealias Mutation = ScriptReceiverFlow.Mutation
+
+    let flow: ScriptReceiverFlow
+    let offset: Int
+    let captureOffset: Int
+    private(set) var values: [Location: ScriptCallbackValue]
+    private(set) var writes: Set<Mutation> = []
+    private(set) var invocationInspections = 0
+    private var pending: [SyntaxNode] = []
+    private var visited: Set<StableID> = []
+    private var queue: [SyntaxNode] = []
+    private var scheduled: Set<StableID> = []
+    private var readers: [Location: [StableID: SyntaxNode]] = [:]
+    private var followed: Set<StableID> = []
+
+    init(flow: ScriptReceiverFlow, offset: Int, captureOffset: Int, values: [Location: ScriptCallbackValue]) {
+        self.flow = flow
+        self.offset = offset
+        self.captureOffset = captureOffset
+        self.values = values
+    }
+
+    mutating func visit(_ roots: [SyntaxNode]) {
+        pending = roots
+        var next = 0
+        while !pending.isEmpty || next < queue.count {
+            discoverOperations()
+            guard next < queue.count else { break }
+            let operation = queue[next]
+            next += 1
+            scheduled.remove(operation.id)
+            evaluate(operation)
+            if next == queue.count {
+                queue.removeAll(keepingCapacity: true)
+                next = 0
+            } else if next >= 1024, next >= queue.count / 2 {
+                queue.removeFirst(next)
+                next = 0
+            }
+        }
+    }
+
+    private mutating func discoverOperations() {
+        while let node = pending.popLast() {
+            guard !ScriptReceiverFlow.callables.contains(node.kind), visited.insert(node.id).inserted else {
+                continue
+            }
+            pending.append(contentsOf: node.children.reversed().filter(\.isNamed))
+            if ScriptReceiverFlow.writtenValue(of: node).0 != nil || ScriptReceiverFlow.isInvocation(node) {
+                enqueue(node)
+            }
+        }
+    }
+
+    private mutating func enqueue(_ node: SyntaxNode) {
+        if scheduled.insert(node.id).inserted {
+            queue.append(node)
+        }
+    }
+
+    private mutating func evaluate(_ node: SyntaxNode) {
+        var reads: Set<Location> = []
+        if ScriptReceiverFlow.isInvocation(node) {
+            invocationInspections += 1
+            let operands = ScriptReceiverFlow.invocationArguments(in: node)
+            let arguments = operands.map { operand in
+                flow.callbackValue(of: operand) { location in
+                    reads.insert(location)
+                    return capture(location)
+                }
+            }
+            let direct = flow.callbackValue(of: node.firstChild(fieldName: "function")) { location in
+                reads.insert(location)
+                return capture(location)
+            }
+            register(node, reading: reads)
+            let pass = operands.contains { $0.kind == "spread_element" } ? nil : arguments
+            let targets = arguments.reduce(direct.targets) { $0.union($1.targets) }
+            for id in targets.sorted() {
+                guard let closure = flow.callableNodes[id], !closure.kind.contains("generator"),
+                      let body = closure.firstChild(fieldName: "body")
+                else { continue }
+                if direct.targets.contains(id), let bound = flow.callbackParameters(for: closure, arguments: pass) {
+                    for location in bound.keys.sorted(by: { $0.name < $1.name }) {
+                        if let value = bound[location] {
+                            grow(location, toInclude: value)
+                        }
+                    }
+                }
+                if followed.insert(id).inserted {
+                    pending.append(body)
+                }
+            }
+        } else {
+            let mutations = flow.writes(at: node) { location in
+                reads.insert(location)
+                return capture(location)
+            }
+            register(node, reading: reads)
+            for write in mutations {
+                writes.insert(write)
+                grow(write.location, toInclude: write.callback)
+            }
+        }
+    }
+
+    private func capture(_ location: Location) -> ScriptCallbackValue? {
+        values[location] ?? flow.capturedCallback(at: location, from: offset, through: captureOffset)
+    }
+
+    private mutating func register(_ node: SyntaxNode, reading locations: Set<Location>) {
+        for location in locations {
+            readers[location, default: [:]][node.id] = node
+        }
+    }
+
+    private mutating func grow(_ location: Location, toInclude incoming: ScriptCallbackValue) {
+        guard let old = capture(location) else {
+            if values.updateValue(incoming, forKey: location) == nil {
+                enqueueReaders(of: location)
+            }
+            return
+        }
+        let value = old.joined(with: incoming)
+        if value != old {
+            values[location] = value
+            enqueueReaders(of: location)
+        }
+    }
+
+    private mutating func enqueueReaders(of location: Location) {
+        for node in (readers[location] ?? [:]).values.sorted(by: { $0.id < $1.id }) {
+            enqueue(node)
+        }
+    }
+}

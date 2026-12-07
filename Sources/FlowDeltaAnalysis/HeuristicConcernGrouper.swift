@@ -150,16 +150,17 @@ public struct HeuristicConcernGrouper: Sendable {
         return byRoot.values.sorted { $0[0] < $1[0] }.map { indices in
             let attached = containers[groups.find(indices[0]), default: []].sorted()
             let all = (indices + attached).sorted()
-            let ids = Set(all.map { members[$0].id })
+            var ids: Set<StableID> = []
+            let memberIDs = all.map { members[$0].id }.filter { ids.insert($0).inserted }
             let containerLinks = attached.compactMap { container in
                 containerAnchors[container].map {
                     FlowConcernLink(from: members[container].id, to: members[$0].id, reason: .container)
                 }
             }
             let first = members[all[0]]
-            let title = all.count == 1
+            let title = memberIDs.count == 1
                 ? "`\(first.name)`"
-                : "`\(first.name)` and \(all.count - 1) related change\(all.count == 2 ? "" : "s")"
+                : "`\(first.name)` and \(memberIDs.count - 1) related change\(memberIDs.count == 2 ? "" : "s")"
             return FlowConcern(
                 id: StableID(
                     namespace: "concern",
@@ -167,10 +168,34 @@ public struct HeuristicConcernGrouper: Sendable {
                 ),
                 kind: .behavioral,
                 title: title,
-                memberIDs: all.map { members[$0].id },
-                links: links.filter { ids.contains($0.from) && ids.contains($0.to) } + containerLinks
+                memberIDs: memberIDs,
+                links: Self
+                    .distinctLinks(links.filter { ids.contains($0.from) && ids.contains($0.to) } + containerLinks)
             )
         }
+    }
+
+    private struct LinkKey: Hashable {
+        let from: StableID
+        let to: StableID
+        let reason: FlowConcernLinkReason
+    }
+
+    private static func distinctLinks(_ links: [FlowConcernLink]) -> [FlowConcernLink] {
+        var position: [LinkKey: Int] = [:]
+        var result: [FlowConcernLink] = []
+        for link in links where link.from != link.to {
+            let key = LinkKey(from: link.from, to: link.to, reason: link.reason)
+            if let index = position[key] {
+                if result[index].isMemberReference == true, link.isMemberReference != true {
+                    result[index] = link
+                }
+            } else {
+                position[key] = result.count
+                result.append(link)
+            }
+        }
+        return result
     }
 
     private static func containerAnchors(in members: [Member], behavioral: [Int]) -> [Int: Int] {

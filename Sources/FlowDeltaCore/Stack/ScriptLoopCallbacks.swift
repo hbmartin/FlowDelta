@@ -170,6 +170,8 @@ struct ScriptLoopCallbacks {
 
     private mutating func replayInvocation(_ node: SyntaxNode, state: inout State) -> Bool {
         let callee = node.firstChild(fieldName: "function")?.id
+        let argumentIDs = Set(ScriptReceiverFlow.invocationArguments(in: node).map(\.id))
+        var arguments: [ScriptCallbackValue] = []
         var direct = ScriptCallbackValue()
         var possible: Set<StableID> = []
         for operand in ScriptReceiverFlow.invocationOperands(in: node) {
@@ -178,6 +180,9 @@ struct ScriptLoopCallbacks {
             if operand.id == callee {
                 direct = value
             }
+            if argumentIDs.contains(operand.id) {
+                arguments.append(value)
+            }
             if operand.fieldName != "constructor" {
                 possible.formUnion(value.targets)
             }
@@ -185,7 +190,9 @@ struct ScriptLoopCallbacks {
         calls[node.id, default: []].formUnion(possible)
         let closures = possible.compactMap { flow.callableNodes[$0] }
         let position = node.range.start.utf16Offset
-        let effects = flow.invocationWrites(of: node, closures: closures, direct: direct, overriding: state)
+        let effects = flow.invocationWrites(
+            of: node, closures: closures, direct: direct, arguments: arguments, overriding: state
+        )
         invocationMutations.formUnion(effects.writes)
         let writes = Dictionary(grouping: effects.writes, by: \.location)
         for (location, mutations) in writes {

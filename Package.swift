@@ -50,7 +50,8 @@ var targets: [Target] = [
         dependencies: [
             .product(name: "SwiftTreeSitter", package: "SwiftTreeSitter"),
             .product(name: "TreeSitterJavaScript", package: "tree-sitter-javascript"),
-            .product(name: "TreeSitterTypeScript", package: "tree-sitter-typescript")
+            .product(name: "TreeSitterTypeScript", package: "tree-sitter-typescript"),
+            .product(name: "TreeSitterPython", package: "tree-sitter-python")
         ]
     ),
     .target(

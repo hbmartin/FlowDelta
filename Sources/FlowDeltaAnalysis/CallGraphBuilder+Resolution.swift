@@ -287,13 +287,24 @@ struct CallResolver {
             }
             return pick(free, for: site, as: .direct)
         }
-        let module = Self.pythonModuleFiles(for: origin.specifier, from: caller.entity.path)
-        let free = caller.candidates(named: origin.name).filter { callable in
-            callable.isFree && module.files.contains { file in
-                callable.path == file || !module.isExact && callable.path.hasSuffix("/" + file)
+        return resolvePythonImportedFunction(origin.name, module: origin.specifier, site: site, for: caller)
+    }
+
+    private func resolvePythonImportedFunction(
+        _ name: String, module: String, site: CallSite, for caller: Caller
+    ) -> Resolved? {
+        let paths = Self.pythonModuleFiles(for: module, from: caller.entity.path)
+        let free = caller.candidates(named: name).filter { callable in
+            callable.isFree && paths.files.contains { path in
+                callable.path == path || !paths.isExact && callable.path.hasSuffix("/" + path)
             }
         }
-        return pick(free, for: site, as: .direct)
+        guard let path = free.first?.path, free.allSatisfy({ $0.path == path }) else { return nil }
+        guard let namespace = caller.callables.modulePythonImports[path], namespace.isAvailable else {
+            return pick(free, for: site, as: .direct)
+        }
+        guard case let .function(offset) = namespace.binding(named: name) else { return nil }
+        return pick(free.filter { $0.declarationOffset == offset }, for: site, as: .direct)
     }
 
     // MARK: Member calls
@@ -450,10 +461,7 @@ struct CallResolver {
         case .go:
             matches = { caller.callables.goPackagePaths[$0] == module }
         case .python:
-            let paths = Self.pythonModuleFiles(for: module, from: caller.entity.path)
-            matches = { path in
-                paths.files.contains { path == $0 || !paths.isExact && path.hasSuffix("/" + $0) }
-            }
+            return resolvePythonImportedFunction(site.name, module: module, site: site, for: caller)
         case .script:
             guard let modules = MemberImports.scriptModuleStems(for: module, importedBy: caller.entity.path)
             else { return nil }

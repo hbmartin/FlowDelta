@@ -155,13 +155,21 @@ extension ScriptReceiverFlow {
         of node: SyntaxNode,
         closures: [SyntaxNode],
         direct: ScriptCallbackValue? = nil,
+        arguments: [ScriptCallbackValue]? = nil,
         overriding: [Location: ScriptCallbackValue] = [:]
     ) -> (writes: [Mutation], definite: Set<StableID>) {
         guard !closures.isEmpty else { return ([], []) }
         var replay = ScriptInvocationEffects(flow: self, node: node)
         let callee = direct ?? callbackValue(of: node.firstChild(fieldName: "function"))
+        let operands = Self.invocationArguments(in: node)
+        let passed = operands.contains { $0.kind == "spread_element" } ? nil
+            : arguments ?? operands.map { callbackValue(of: $0, overriding: { overriding[$0] }) }
         return replay.effects(
-            of: node, closures: closures.sorted { $0.id < $1.id }, direct: callee, overriding: overriding
+            of: node,
+            closures: closures.sorted { $0.id < $1.id },
+            direct: callee,
+            arguments: passed,
+            overriding: overriding
         )
     }
 
@@ -173,6 +181,29 @@ extension ScriptReceiverFlow {
               Self.callbackOperands(in: node).first.flatMap(Self.callbackOperand)?.id == closure.id
         else { return nil }
         return closure
+    }
+
+    func capturedCallback(at location: Location, from start: Int, through end: Int) -> ScriptCallbackValue? {
+        guard location.scope.contains(start) else { return nil }
+        let position = location.scope.contains(end) ? end : start
+        return binding(location.name, at: position, in: location.scope)?.scriptCallback
+    }
+
+    func callbackParameters(
+        for closure: SyntaxNode, arguments: [ScriptCallbackValue]?
+    ) -> [Location: ScriptCallbackValue]? {
+        guard let arguments, let body = closure.firstChild(fieldName: "body") else { return nil }
+        let parameters = closure.firstChild(fieldName: "parameters")?.children
+            .filter { $0.isNamed && !$0.kind.hasSuffix("comment") }
+            ?? closure.firstChild(fieldName: "parameter").map { [$0] } ?? []
+        var bindings: [Location: ScriptCallbackValue] = [:]
+        for (index, parameter) in parameters.enumerated() {
+            let pattern = parameter.firstChild(fieldName: "pattern") ?? parameter
+            guard pattern.kind == "identifier", parameter.firstChild(fieldName: "value") == nil else { return nil }
+            let location = Location(name: pattern.text, scope: body.range.utf16Range)
+            bindings[location] = index < arguments.count ? arguments[index] : ScriptCallbackValue(truth: .nullish)
+        }
+        return bindings
     }
 
     func isImmediatelyWritable(
@@ -304,14 +335,26 @@ extension ScriptReceiverFlow {
 
     /// Evaluate the function or constructor before operands in its argument list.
     static func invocationOperands(in call: SyntaxNode) -> [SyntaxNode] {
-        call.children.filter(\.isNamed).flatMap { child in
-            child.kind == "arguments" ? child.children.filter(\.isNamed) : [child]
+        call.children.filter { $0.isNamed && !$0.kind.hasSuffix("comment") }.flatMap { child in
+            child.kind == "arguments" ? invocationArguments(in: call) : [child]
         }
     }
 
+    static func invocationArguments(in call: SyntaxNode) -> [SyntaxNode] {
+        call.firstChild(fieldName: "arguments")?.children.filter { $0.isNamed && !$0.kind.hasSuffix("comment") } ?? []
+    }
+
     static func callbackOperands(in call: SyntaxNode) -> [SyntaxNode] {
-        let arguments = call.firstChild(fieldName: "arguments")?.children.filter(\.isNamed) ?? []
-        return arguments + (call.firstChild(fieldName: "function").map { [$0] } ?? [])
+        invocationArguments(in: call) + (call.firstChild(fieldName: "function").map { [$0] } ?? [])
+    }
+
+    /// Finds the call producing an awaited or returned value. Earlier sequence operands still execute.
+    static func resultCall(in expression: SyntaxNode) -> SyntaxNode? {
+        var value = callbackOperand(expression)
+        while let sequence = value, sequence.kind == "sequence_expression" {
+            value = callbackOperand(sequence.children.last { $0.isNamed && !$0.kind.hasSuffix("comment") })
+        }
+        return value?.kind == "call_expression" ? value : nil
     }
 
     static func callbackOperand(_ value: SyntaxNode?) -> SyntaxNode? {
