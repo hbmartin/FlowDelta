@@ -65,14 +65,13 @@ extension ScriptInvocationEffects {
                 finalizer = .resuming(FinalizerFrame(body: body, site: site, active: context.active))
             case let .returnedPromise(pending) where Self.isPending(settlement):
                 finalizer = .returning(pending, adopting: context.isAsync)
-            case .returned where context.isAsync && Self.isPending(settlement),
-                 .thrown where context.isAsync && Self.isPending(settlement):
-                finalizer = .completing(replacement.exit == .returned ? .normal : .thrown)
+            case .returned where context.isAsync && Self.isPending(settlement):
+                finalizer = .returningValue
             case .returned where Self.isPending(settlement), .thrown where Self.isPending(settlement),
                  .jump where Self.isPending(settlement):
                 // A synchronous abrupt completion can leave a detached async task behind.
                 var result = replacement
-                widen(Self.continuationRoots(settlement, in: flow), state: &result.state)
+                widenContinuations([settlement], state: &result.state)
                 finalized.append(result)
                 continue
             default:

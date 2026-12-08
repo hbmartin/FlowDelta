@@ -471,7 +471,7 @@ package struct MemberReader: Sendable {
                 if let binding = local ?? context.pythonNamespace.binding(root.text, at: offset),
                    local == nil || binding.pythonImport != nil
                 {
-                    return pythonImportedReceiver(tokens[first ... tokenIndex].map(\.text).joined(), binding: binding)
+                    return pythonBoundReceiver(tokens[first ... tokenIndex].map(\.text).joined(), binding: binding)
                 }
             }
             return qualifiedType(endingAt: tokenIndex, in: tokens, context: context).map {
@@ -482,12 +482,14 @@ package struct MemberReader: Sendable {
     }
 
     private func namedReceiver(_ text: String, at offset: Int, context: Context) -> MemberReceiver {
-        if let binding = context.bindings.binding(named: text, at: offset) {
+        if let binding = context.bindings.binding(named: text, at: offset)
+            ?? context.pythonNamespace.nonImportBinding(text, at: offset)
+        {
             if context.family == .python, binding.evidence == .variable, context.selfNames.contains(text) {
                 return context.selfReceiver(at: offset) ?? .opaque
             }
-            if context.family == .python, binding.pythonImport != nil {
-                return pythonImportedReceiver(text, binding: binding)
+            if context.family == .python, binding.pythonImport != nil || binding.pythonModuleClass != nil {
+                return pythonBoundReceiver(text, binding: binding)
             }
             if let type = binding.pythonClassObject {
                 return .type(type)
@@ -504,10 +506,7 @@ package struct MemberReader: Sendable {
             return .type(type)
         }
         if context.family == .script, imports.contains(text) {
-            if let imported = importedScriptValues[text] {
-                return .scriptImportedType(imported, isStatic: true)
-            }
-            return .opaque
+            return importedScriptValues[text].map { .scriptImportedType($0, isStatic: true) } ?? .opaque
         }
         if typeNames.declared[context.family]?.contains(text) == true {
             return context.family == .script ? .scriptType(text, isStatic: true) : .type(text)
@@ -519,9 +518,7 @@ package struct MemberReader: Sendable {
         return context.family == .script ? .scriptType(text, isStatic: true) : .type(text)
     }
 
-    private func pythonImportedReceiver(
-        _ name: String, binding: MemberReceiverBindings.Binding
-    ) -> MemberReceiver {
+    private func pythonBoundReceiver(_ name: String, binding: MemberReceiverBindings.Binding) -> MemberReceiver {
         guard var imported = PythonReceiverFlow.constructor(name, binding: { _ in binding }).pythonImport else {
             return .opaque
         }
@@ -607,7 +604,7 @@ extension MemberReader {
             }
             if family == .python, rooted != nil,
                let binding = local ?? context.pythonNamespace.binding(root.text, at: offset),
-               binding.pythonImport != nil || callee.first?.isUppercase == true
+               binding.pythonImport != nil || binding.pythonModuleClass != nil || callee.first?.isUppercase == true
             {
                 let hint = PythonReceiverFlow.constructor(name) { _ in binding }
                 return hint.pythonImport.map(MemberReceiver.pythonImportedType) ?? hint.type.map(MemberReceiver.type)

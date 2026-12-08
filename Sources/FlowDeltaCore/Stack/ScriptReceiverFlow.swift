@@ -176,12 +176,7 @@ struct ScriptReceiverFlow {
             pending.append(.visit(left, context))
             return
         }
-        if node.kind == "await_expression",
-           let operand = node.children.first(where: { $0.isNamed && !$0.kind.hasSuffix("comment") }),
-           let call = Self.resultCall(in: operand)
-        {
-            awaitedCalls.insert(call.id)
-        }
+        collectAwaitedCall(in: node)
         if Self.assignments.contains(node.kind) {
             pending.append(.assignment(node, context))
         } else if Self.isInvocation(node) {
@@ -306,6 +301,9 @@ struct ScriptReceiverFlow {
             }
             if let value = declaration.firstChild(fieldName: "value") {
                 pending.append(.declaration(declaration, context.inScope(scope)))
+                if pattern.kind != "identifier" {
+                    schedulePatternCallables(in: pattern, context: context, pending: &pending)
+                }
                 pending.append(.visit(value, context))
             } else if !isVar || declaration.firstChild(fieldName: "type") != nil {
                 pending.append(.declaration(declaration, context.inScope(scope)))
@@ -524,6 +522,29 @@ struct ScriptReceiverFlow {
 }
 
 extension ScriptReceiverFlow {
+    /// Replay evaluates pattern expressions only after extracting the source value.
+    /// Gather callable and await metadata here without applying the pattern's conditional writes.
+    private mutating func schedulePatternCallables(
+        in pattern: SyntaxNode, context: Context, pending: inout [Step]
+    ) {
+        var nodes = [pattern]
+        while let node = nodes.popLast() {
+            if !scheduleCallable(node, in: context, pending: &pending) {
+                collectAwaitedCall(in: node)
+                nodes.append(contentsOf: node.children.filter(\.isNamed))
+            }
+        }
+    }
+
+    private mutating func collectAwaitedCall(in node: SyntaxNode) {
+        if node.kind == "await_expression",
+           let operand = node.children.first(where: { $0.isNamed && !$0.kind.hasSuffix("comment") }),
+           let call = Self.resultCall(in: operand)
+        {
+            awaitedCalls.insert(call.id)
+        }
+    }
+
     static func names(in pattern: SyntaxNode) -> [String] {
         var names: [String] = []
         var pending = [pattern]

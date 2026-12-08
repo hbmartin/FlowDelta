@@ -368,7 +368,8 @@ struct CallResolver {
         if let declaration = index.pythonImportedScope(imported, from: caller.scope) {
             return resolvePropertyType(declaration, site: site, for: caller)
         }
-        return imported.classOnly && canResolveModule ? resolveModule(operand, site: site, for: caller) : nil
+        return imported.classOnly && !imported.isLocalClass && canResolveModule
+            ? resolveModule(operand, site: site, for: caller) : nil
     }
 
     private func resolvePropertyType(

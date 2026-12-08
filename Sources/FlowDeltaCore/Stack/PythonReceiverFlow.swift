@@ -1,11 +1,4 @@
 /// The module and declaration named by a lexical Python import.
-package struct PythonReceiverImport: Hashable, Sendable {
-    let module: String
-    let typePath: [String]
-    package var classOnly = false
-    var nestedIn: String?
-}
-
 package enum PythonEvaluatedExpressions {
     package static func declaration(in node: SyntaxNode) -> SyntaxNode {
         node.kind == "decorated_definition" ? node.firstChild(fieldName: "definition") ?? node : node
@@ -90,48 +83,12 @@ struct PythonReceiverFlow {
 
     func constructor(_ type: String, at offset: Int) -> ReceiverTypeHint {
         Self.constructor(type) { name in
-            binding(name, at: offset) ?? (type.contains(".") ? namespace.binding(name, at: offset) : nil)
-        }
-    }
-
-    static func constructor(
-        _ type: String, binding: (String) -> MemberReceiverBindings.Binding?
-    ) -> ReceiverTypeHint {
-        let parts = type.split(separator: ".").map(String.init)
-        guard let root = parts.first else { return ReceiverTypeHint() }
-        guard let local = binding(root) else {
-            return parts.last?.first?.isUppercase == true ? ReceiverTypeHint(type: type) : ReceiverTypeHint()
-        }
-        if let type = local.pythonClassObject, parts.count == 1 {
-            return ReceiverTypeHint(type: type)
-        }
-        guard let origin = local.pythonImport else { return ReceiverTypeHint() }
-        let tail = Array(parts.dropFirst())
-        let imported: PythonReceiverImport
-        switch origin {
-        case let .symbol(module, member):
-            if tail.isEmpty {
-                imported = PythonReceiverImport(module: module, typePath: [member])
-            } else {
-                let separator = module.hasSuffix(".") ? "" : "."
-                imported = PythonReceiverImport(
-                    module: module + separator + member,
-                    typePath: tail,
-                    nestedIn: module
-                )
+            if let local = binding(name, at: offset) {
+                return local
             }
-        case let .namespace(module):
-            guard !tail.isEmpty else { return ReceiverTypeHint() }
-            imported = PythonReceiverImport(module: module, typePath: tail)
-        case let .package(modules):
-            let path = parts.joined(separator: ".")
-            guard !modules.contains(path),
-                  let module = modules.filter({ path.hasPrefix($0 + ".") }).max(by: { $0.count < $1.count })
-            else { return ReceiverTypeHint() }
-            let symbol = path.dropFirst(module.count + 1).split(separator: ".").map(String.init)
-            imported = PythonReceiverImport(module: module, typePath: symbol)
+            return type.contains(".") ? namespace.binding(name, at: offset)
+                : namespace.nonImportBinding(name, at: offset)
         }
-        return ReceiverTypeHint(pythonImport: imported)
     }
 
     func binding(_ name: String, at offset: Int) -> MemberReceiverBindings.Binding? {

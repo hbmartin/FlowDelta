@@ -90,6 +90,7 @@ struct ScriptInvocationEffects {
         var state: State
         var changedValues: Set<Location> = []
         var newWrites: Set<Mutation> = []
+        var newInitializations: Set<Location> = []
     }
 
     private var pendingThrows: ThrowSummary?
@@ -264,8 +265,12 @@ struct ScriptInvocationEffects {
         if let writes = pendingThrows?.newWrites {
             pendingThrows?.state.writes.formUnion(writes)
         }
+        if let initializations = pendingThrows?.newInitializations {
+            pendingThrows?.state.maybeInitialized.formUnion(initializations)
+        }
         pendingThrows?.changedValues.removeAll(keepingCapacity: true)
         pendingThrows?.newWrites.removeAll(keepingCapacity: true)
+        pendingThrows?.newInitializations.removeAll(keepingCapacity: true)
     }
 
     mutating func takeStops(from start: Int, where matches: (Exit) -> Bool = { _ in true }) -> [Path] {
@@ -332,13 +337,18 @@ extension ScriptInvocationEffects {
 
     private mutating func visitExpression(_ node: SyntaxNode, state: inout State, context: Context) -> Bool {
         switch node.kind {
-        case "identifier", "shorthand_property_identifier":
+        case "identifier", "shorthand_property_identifier", "undefined":
             return visitRead(node, state: &state, context: context)
-        case "assignment_expression":
-            if let target = node.firstChild(fieldName: "left"), let value = node.firstChild(fieldName: "right"),
-               target.kind == "array_pattern" || target.kind == "object_pattern"
-            {
-                return visitDestructuring(target: target, value: value, state: &state, context: context)
+        case "assignment_expression", "variable_declarator":
+            let (target, value) = ScriptReceiverFlow.writtenValue(of: node)
+            if let target, let value, target.kind == "array_pattern" || target.kind == "object_pattern" {
+                return visitDestructuring(
+                    target: target,
+                    value: value,
+                    declaring: node.kind == "variable_declarator",
+                    state: &state,
+                    context: context
+                )
             }
         default:
             break
@@ -449,15 +459,16 @@ extension ScriptInvocationEffects {
         state: inout State,
         context: Context
     ) -> Bool {
-        flushThrows()
-        let prefix = Context(active: context.active, mode: .synchronousPrefix)
         if let executor = flow.promiseExecutor(in: node, closures: closures) {
+            flushThrows()
+            let prefix = Context(active: context.active, mode: .synchronousPrefix)
             let outcomes = run(executor, parameters: [:], from: state, context: prefix)
             return resume(outcomes.map(executorResult), state: &state)
         }
         if flow.completesImmediately(node) {
             return true
         }
+        flushThrows()
         let known = direct.targets.count == 1 && direct.truth == .truthy
             ? closures.first(where: { direct.targets.contains($0.id) }) : nil
         let awaitsDirectly = flow.awaitedCalls.contains(node.id)
@@ -533,21 +544,20 @@ extension ScriptInvocationEffects {
     @discardableResult
     mutating func record(_ node: SyntaxNode, into state: inout State, context: Context) -> Bool {
         let declares = node.kind == "variable_declarator"
-        if declares, let pattern = node.firstChild(fieldName: "name") {
+        let (target, value) = ScriptReceiverFlow.writtenValue(of: node)
+        if declares, value == nil, let pattern = node.firstChild(fieldName: "name") {
             let position = pattern.range.start.utf16Offset
             for name in ScriptReceiverFlow.names(in: pattern) {
                 if let scope = flow.binding(name, at: position)?.scriptScope {
                     let location = Location(name: name, scope: scope)
                     if flow.lexicalInitializations[location] == node.range.end.utf16Offset {
-                        state.initialized.insert(location)
-                        state.maybeInitialized.insert(location)
+                        initialize(location, in: &state)
                     }
                 }
             }
         }
         let mutations = flow.writes(at: node) { capture($0, in: state) }
         guard !mutations.isEmpty else { return true }
-        let (target, _) = ScriptReceiverFlow.writtenValue(of: node)
         if target?.kind == "identifier", let write = mutations.first {
             return writeBinding(write, declaring: declares, state: &state, context: context)
         }
@@ -558,6 +568,13 @@ extension ScriptInvocationEffects {
             applyWrite(write, definite: declares, to: &state)
         }
         return true
+    }
+
+    mutating func initialize(_ location: Location, in state: inout State) {
+        state.initialized.insert(location)
+        if state.maybeInitialized.insert(location).inserted {
+            pendingThrows?.newInitializations.insert(location)
+        }
     }
 
     mutating func applyWrite(_ write: Mutation, definite: Bool, to state: inout State) {

@@ -25,6 +25,7 @@ package struct MemberReceiverBindings: Sendable {
 
         var pythonImport: PythonImportBinding?
         var pythonClassObject: String?
+        var pythonModuleClass: PythonModuleClass?
 
         var type: String? {
             hint.type
