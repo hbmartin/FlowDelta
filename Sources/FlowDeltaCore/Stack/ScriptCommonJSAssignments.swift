@@ -10,8 +10,6 @@ enum ScriptCommonJSAssignments {
         let destination: Destination
         let local: ExportTarget?
         let objectProperties: [String: Property]
-        /// A certain replacement of `module.exports` with an object literal whose every property was read.
-        let objectLiteral: Bool
         let guaranteed: Bool
         let aliasAfterWrite: AliasState?
 
@@ -24,14 +22,14 @@ enum ScriptCommonJSAssignments {
     }
 
     private struct Property {
-        var targets: [ExportTarget?]
+        var targets: Set<ExportTarget?>
         var mayBeAccessor = false
 
         mutating func write(_ target: ExportTarget?, guaranteed: Bool) {
             if guaranteed {
                 targets = [mayBeAccessor ? nil : target]
             } else {
-                targets.append(target)
+                targets.insert(mayBeAccessor ? nil : target)
             }
         }
     }
@@ -53,9 +51,8 @@ enum ScriptCommonJSAssignments {
         var hasWrites = false
         /// Every property a write may have set, known value or not.
         var written: Set<String> = []
-        /// Whether the properties written are all there is: the last replacement of `module.exports` is a certain
-        /// object literal.
-        var closed = false
+        /// A replacement may hide file declarations that would otherwise be eligible for fallback.
+        var replaced = false
     }
 
     static func read(in root: Node, using syntax: ScriptModuleSyntax, isModule: Bool) -> Surface {
@@ -230,7 +227,7 @@ enum ScriptCommonJSAssignments {
     private static func propertyExports(from writes: [Write]) -> Surface {
         var alias = AliasState.attached
         var hasWrites = false
-        var closed = false
+        var replaced = false
         var properties: [String: Property] = [:]
         for write in writes {
             switch write.destination {
@@ -238,13 +235,17 @@ enum ScriptCommonJSAssignments {
                 hasWrites = true
                 properties = write.objectProperties
                 alias = .detached
-                closed = write.objectLiteral
+                replaced = true
             case .module:
                 hasWrites = true
-                closed = false
-                properties = properties.mapValues { Property(targets: [nil], mayBeAccessor: $0.mayBeAccessor) }
-                for (name, property) in write.objectProperties where property.mayBeAccessor {
-                    properties[name, default: Property(targets: [nil])].mayBeAccessor = true
+                replaced = true
+                let existing = properties
+                for name in Set(existing.keys).union(write.objectProperties.keys) {
+                    let old = existing[name] ?? Property(targets: [nil])
+                    let new = write.objectProperties[name] ?? Property(targets: [nil])
+                    properties[name] = Property(
+                        targets: old.targets.union(new.targets), mayBeAccessor: old.mayBeAccessor || new.mayBeAccessor
+                    )
                 }
                 if alias != .detached {
                     alias = .uncertain
@@ -265,10 +266,13 @@ enum ScriptCommonJSAssignments {
             }
         }
         return Surface(
-            properties: properties.compactMapValues { $0.targets.count == 1 ? $0.targets[0] : nil },
+            properties: properties.compactMapValues { property in
+                guard property.targets.count == 1, let target = property.targets.first else { return nil }
+                return target
+            },
             hasWrites: hasWrites,
             written: Set(properties.keys),
-            closed: closed
+            replaced: replaced
         )
     }
 
@@ -283,17 +287,15 @@ enum ScriptCommonJSAssignments {
             let right = node.child(byFieldName: declarator ? "value" : "right"),
             let destination = destination(of: left, using: syntax)
         else { return nil }
-        let guaranteed = direct && node.nodeType != "augmented_assignment_expression"
+        let factoryObject = destination == .module && !direct
+            ? commonJSFactoryObject(for: right, assignment: node, using: syntax) : nil
+        let guaranteed = (direct || factoryObject != nil) && node.nodeType != "augmented_assignment_expression"
         let local = guaranteed && right.nodeType == "identifier" && syntax.referenceEnds(after: right)
             ? fileReference(right, shadowed: shadowed, scopes: scopes) : nil
         let properties: [String: Property]
-        var objectLiteral = false
         if destination == .module {
-            let object = right.nodeType == "identifier" ? scopes.stableObject(for: right) : right
+            let object = factoryObject ?? (right.nodeType == "identifier" ? scopes.stableObject(for: right) : right)
             properties = object.map { objectProperties(of: $0, shadowed: shadowed, scopes: scopes) } ?? [:]
-            if guaranteed, let object, object.nodeType == "object", !object.hasError {
-                objectLiteral = !properties.isEmpty || syntax.namedChildren(of: object).isEmpty
-            }
         } else {
             properties = [:]
         }
@@ -308,7 +310,6 @@ enum ScriptCommonJSAssignments {
             destination: destination,
             local: local,
             objectProperties: properties,
-            objectLiteral: objectLiteral,
             guaranteed: guaranteed,
             aliasAfterWrite: alias
         )
@@ -370,6 +371,66 @@ enum ScriptCommonJSAssignments {
         return nil
     }
 
+    /// A guarded UMD factory can supply an object surface when its sole return is an object literal.
+    private static func commonJSFactoryObject(for value: Node, assignment: Node, using syntax: ScriptModuleSyntax)
+        -> Node?
+    {
+        guard value.nodeType == "call_expression", let name = syntax.name(value.child(byFieldName: "function")),
+              let arguments = value.child(byFieldName: "arguments"), syntax.namedChildren(of: arguments).isEmpty
+        else { return nil }
+        var child = assignment
+        var guardSeen = false
+        while let parent = child.parent {
+            switch parent.nodeType {
+            case "if_statement" where !guardSeen:
+                guard child == parent.child(byFieldName: "consequence"),
+                      let condition = parent.child(byFieldName: "condition"),
+                      isCommonJSGuard(condition, using: syntax)
+                else { return nil }
+                guardSeen = true
+            case "function_expression", "arrow_function":
+                guard guardSeen, let parameters = parent.child(byFieldName: "parameters"),
+                      let index = syntax.namedChildren(of: parameters).firstIndex(where: { syntax.name($0) == name }),
+                      let call = parent.parent?.parent, immediatelyInvokedFunction(in: call, using: syntax) == parent,
+                      let arguments = call.child(byFieldName: "arguments")
+                else { return nil }
+                let actuals = syntax.namedChildren(of: arguments)
+                guard actuals.indices.contains(index), let body = actuals[index].child(byFieldName: "body"),
+                      body.nodeType == "statement_block", let last = syntax.namedChildren(of: body).last,
+                      last.nodeType == "return_statement",
+                      let object = syntax.namedChildren(of: last).first, object.nodeType == "object",
+                      !syntax.namedChildren(of: body).dropLast().contains(where: { hasEarlyExit($0, using: syntax) })
+                else { return nil }
+                return object
+            case "statement_block", "expression_statement":
+                break
+            default:
+                return nil
+            }
+            child = parent
+        }
+        return nil
+    }
+
+    private static func isCommonJSGuard(_ node: Node, using syntax: ScriptModuleSyntax) -> Bool {
+        if node.nodeType == "parenthesized_expression", let inner = syntax.namedChildren(of: node).first {
+            return isCommonJSGuard(inner, using: syntax)
+        }
+        guard node.nodeType == "binary_expression", let operation = node.child(byFieldName: "operator"),
+              ["==", "==="].contains(operation.nodeType ?? ""), let left = node.child(byFieldName: "left"),
+              let right = node.child(byFieldName: "right")
+        else { return false }
+        for (subject, literal) in [(left, right), (right, left)] {
+            if literal.nodeType == "string", syntax.name(literal) == "object", subject.nodeType == "unary_expression",
+               subject.child(byFieldName: "operator")?.nodeType == "typeof",
+               syntax.name(subject.child(byFieldName: "argument")) == "exports"
+            {
+                return true
+            }
+        }
+        return false
+    }
+
     private static func objectProperties(
         of value: Node, shadowed: Set<String>, scopes: Scopes
     ) -> [String: Property] {
@@ -382,7 +443,18 @@ enum ScriptCommonJSAssignments {
                 continue
             }
             let key = child.child(byFieldName: "key") ?? child.child(byFieldName: "name")
-            guard let name = syntax.name(key) else { return [:] }
+            let computed = key?.nodeType == "computed_property_name"
+            let literal = key.flatMap { syntax.namedChildren(of: $0).first }
+            let name = computed ? (literal?.nodeType == "string" ? syntax.name(literal) : nil) : syntax.name(key)
+            guard let name else {
+                for key in properties.keys {
+                    properties[key]?.targets = [nil]
+                }
+                continue
+            }
+            if name == "__proto__", !computed, child.nodeType == "pair" {
+                continue
+            }
             let value = child.child(byFieldName: "value")
             let local = value.flatMap {
                 $0.nodeType == "identifier" ? fileReference($0, shadowed: shadowed, scopes: scopes) : nil

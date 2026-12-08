@@ -153,11 +153,11 @@ final class PR44FollowupResolutionTests: XCTestCase {
         ])
         let graph = try XCTUnwrap(report.callGraph)
         let byID = Dictionary(uniqueKeysWithValues: graph.nodes.map { ($0.id, $0) })
-        let paths = Dictionary(uniqueKeysWithValues: graph.edges.compactMap { edge -> (String, String)? in
-            guard let caller = byID[edge.caller]?.name, let path = byID[edge.callee]?.path else { return nil }
-            return (caller, path)
-        })
-        XCTAssertEqual(paths["a()"], "umd.js")
-        XCTAssertEqual(paths["c()"], "closed.js")
+        let resolved = graph.edges.compactMap { edge -> String? in
+            guard let caller = byID[edge.caller]?.name, ["a()", "b()", "c()"].contains(caller),
+                  let path = byID[edge.callee]?.path else { return nil }
+            return "\(caller) -> \(path)"
+        }
+        XCTAssertEqual(resolved.sorted(), ["a() -> umd.js", "c() -> closed.js"])
     }
 }

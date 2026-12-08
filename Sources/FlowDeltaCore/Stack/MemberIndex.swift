@@ -26,6 +26,7 @@ package struct MemberIndex: Sendable {
     let localScriptClasses: ScriptLocalClassIndex
     let scriptModulePaths: [Side: ScriptModulePaths]
     let pythonNamespaces: [Side: [String: PythonPackageBindings]]
+    let pythonModuleCandidates: [Side: [String: Set<String>]]
 
     struct LocatedProperty: Hashable, Sendable {
         let scope: MemberScope
@@ -53,10 +54,9 @@ package struct MemberIndex: Sendable {
                 }
             }
         }
-        pythonNamespaces = PythonPackageBindings.byRevision(snapshots)
-        let captureIndices = entities.mapValues { files in
-            files.filter { SourceLanguage(path: $0.key) == .python }.mapValues(PythonCaptureIndex.init)
-        }
+        let pythonNamespaces = PythonPackageBindings.byRevision(snapshots)
+        self.pythonNamespaces = pythonNamespaces
+        let captureIndices = Self.pythonCaptures(in: entities, namespaces: pythonNamespaces)
         let localClasses = ScriptLocalClassIndex(entities: entities, files: files)
         var names: [Side: MemberTypeNames] = [
             .base: MemberTypeNames(snapshots: files.compactMap(\.comparison.old)),
@@ -95,6 +95,7 @@ package struct MemberIndex: Sendable {
                 )
             }
         }
+        pythonModuleCandidates = Self.indexPythonModulePaths(in: pathReaders)
         let modulePaths = pathReaders.mapValues(ScriptModulePaths.init)
         let resolvedPaths = Self.indexScriptAugmentations(in: pathReaders, entities: entities, paths: modulePaths)
         let declarations = Self.indexDeclarations(
@@ -138,6 +139,37 @@ package struct MemberIndex: Sendable {
     }
 
     /// The entities at the path on the side, in file order, whichever analyzed files' changes hold them.
+    private static func pythonCaptures(
+        in entities: [Side: [String: [SourceEntity]]], namespaces: [Side: [String: PythonPackageBindings]]
+    ) -> [Side: [String: PythonCaptureIndex]] {
+        entities.reduce(into: [Side: [String: PythonCaptureIndex]]()) { result, entry in
+            let (side, files) = entry
+            for (path, declarations) in files where SourceLanguage(path: path) == .python {
+                let namespace = namespaces[side]?[path]?.receiverNamespace ?? PythonReceiverNamespace()
+                result[side, default: [:]][path] = PythonCaptureIndex(declarations, namespace: namespace)
+            }
+        }
+    }
+
+    private static func indexPythonModulePaths(in pathReaders: [Side: [String: MemberReader]])
+        -> [Side: [String: Set<String>]]
+    {
+        pathReaders.mapValues { paths in
+            paths.keys.reduce(into: [String: Set<String>]()) { result, path in
+                guard path.hasSuffix(".py") else { return }
+                let parts = path.split(separator: "/")
+                let name = if path.hasSuffix("/__init__.py") {
+                    parts.dropLast().last.map(String.init)
+                } else {
+                    parts.last.map { String($0.dropLast(3)) }
+                }
+                if let name {
+                    result[name, default: []].insert(path)
+                }
+            }
+        }
+    }
+
     func entities(atPath path: String, side: Side) -> [SourceEntity] {
         entitiesByPath[side]?[path] ?? []
     }
@@ -286,6 +318,15 @@ package struct MemberIndex: Sendable {
 
     // MARK: Types
 
+    package func isSwiftProtocolRequirement(_ entity: SourceEntity, side: Side) -> Bool {
+        guard entity.kind == .method, !entity.resolvedContainerPath.isEmpty else { return false }
+        return entities(atPath: entity.path, side: side).contains { owner in
+            owner.kind == .type && owner.declarationHeader?.contains("protocol") == true
+                && Self.typePath(of: owner) == Self.typePath(of: entity)
+                && owner.body.range.utf16Range.contains(entity.range.start.utf16Offset)
+        }
+    }
+
     /// The full path of the type an entity is or is declared in, outermost name first, with dotted names such as an
     /// `extension Outer.Inner`'s split into their parts; empty for an entity in no type. It is the same for a type,
     /// its extensions and their members: `["Outer", "Inner"]`.
@@ -326,6 +367,11 @@ package struct MemberIndex: Sendable {
         guard let last = parts.last else { return nil }
         let known = declarations(scope.side).tables(includingTests: scope.isTest).types[scope.family]?[last] ?? []
         for depth in stride(from: scope.typePath.count, through: 0, by: -1) {
+            if depth == 0, scope.family == .script,
+               let sibling = scriptModulePaths[scope.side]?.siblingTypePath(parts, in: scope), known.contains(sibling)
+            {
+                return sibling
+            }
             let path = Array(scope.typePath.prefix(depth)) + parts
             let canonical = scope.family == .script
                 ? scriptModulePaths[scope.side]?.canonicalTypePath(path, in: scope.path) ?? path
@@ -462,6 +508,14 @@ package struct MemberScope: Hashable, Sendable {
     package let side: MemberIndex.Side
     /// Whether the reader is in a test path (`SourcePathRole.isTest`), so that it sees test declarations too.
     package let isTest: Bool
+
+    package init(path: String, family: MemberFamily, side: MemberIndex.Side, typePath: [String] = []) {
+        self.path = path
+        self.typePath = typePath
+        self.family = family
+        self.side = side
+        isTest = SourcePathRole.isTest(path)
+    }
 
     package init(of entity: SourceEntity, family: MemberFamily, side: MemberIndex.Side, typePath: [String]? = nil) {
         path = entity.path

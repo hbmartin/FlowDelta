@@ -114,12 +114,13 @@ final class PR47ResolutionTests: XCTestCase {
         }
         """)])
         let results = charges(in: report, from: ["forOf", "empty", "skipsIncrement", "runsIncrement", "loopCarried"])
-        XCTAssertTrue(results.contains("forOf -> ?charge - added"))
-        XCTAssertTrue(results.contains("empty -> Slow.charge receiver added"))
-        XCTAssertTrue(results.contains("skipsIncrement -> ?charge - added"))
-        XCTAssertTrue(results.contains("loopCarried -> ?charge - added"))
-        XCTAssertTrue(results.contains("runsIncrement -> Fast.charge receiver added")
-            || results.contains("runsIncrement -> ?charge - added"))
+        XCTAssertEqual(results, [
+            "empty -> Slow.charge receiver added",
+            "forOf -> ?charge - added",
+            "loopCarried -> ?charge - added",
+            "runsIncrement -> Fast.charge receiver added",
+            "skipsIncrement -> ?charge - added"
+        ])
     }
 
     func testReplayBudgetRetainsTransitiveWritesWithoutMarkingThemDefinite() throws {

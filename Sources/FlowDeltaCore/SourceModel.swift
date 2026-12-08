@@ -88,6 +88,24 @@ public struct RevisionIdentity: Codable, Hashable, Sendable {
     }
 }
 
+/// Source-derived data shared by copies of a snapshot, including an unsuccessful read.
+final class SnapshotFactsCache<Facts: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: Facts??
+
+    @discardableResult
+    func facts(compute: () -> Facts?) -> Facts? {
+        lock.lock()
+        defer { lock.unlock() }
+        if let stored {
+            return stored
+        }
+        let result = compute()
+        stored = .some(result)
+        return result
+    }
+}
+
 public struct SourceSnapshot: Codable, Hashable, Sendable {
     public let path: String
     public let revision: RevisionIdentity
@@ -101,12 +119,18 @@ public struct SourceSnapshot: Codable, Hashable, Sendable {
     package let scriptModuleExplicitExports: [String: [String]]?
     /// Public-to-local export names from unchanged modules. An empty map is known export metadata.
     package let scriptModuleLocalExports: [String: [String: String]]?
-    let scriptFactsCache: ScriptFactsCache?
+    let scriptFactsCache: SnapshotFactsCache<ScriptModuleFacts>?
+    let pythonFactsCache: SnapshotFactsCache<PythonPackageBindings>?
 
     var scriptFacts: ScriptModuleFacts? {
         scriptFactsCache?.facts {
             MemberImports.scriptModuleFacts(in: text, language: language, path: path)
+                ?? ScriptModuleFacts(scope: .uncertain)
         }
+    }
+
+    var pythonFacts: PythonPackageBindings? {
+        pythonFactsCache?.facts { PythonPackageBindings(snapshot: self) }
     }
 
     public init(path: String, revision: RevisionIdentity, language: SourceLanguage, text: String) {
@@ -145,7 +169,8 @@ public struct SourceSnapshot: Codable, Hashable, Sendable {
             scriptModuleReexports: scriptModuleReexports,
             scriptModuleExplicitExports: scriptModuleExplicitExports,
             scriptModuleLocalExports: scriptModuleLocalExports,
-            scriptFactsCache: MemberFamily(language) == .script ? ScriptFactsCache() : nil
+            scriptFactsCache: MemberFamily(language) == .script ? SnapshotFactsCache() : nil,
+            pythonFactsCache: language == .python ? SnapshotFactsCache() : nil
         )
     }
 
@@ -158,7 +183,8 @@ public struct SourceSnapshot: Codable, Hashable, Sendable {
         scriptModuleReexports: [String: [MemberModuleImport]]?,
         scriptModuleExplicitExports: [String: [String]]?,
         scriptModuleLocalExports: [String: [String: String]]?,
-        scriptFactsCache: ScriptFactsCache?
+        scriptFactsCache: SnapshotFactsCache<ScriptModuleFacts>?,
+        pythonFactsCache: SnapshotFactsCache<PythonPackageBindings>?
     ) {
         self.path = path
         self.revision = revision
@@ -169,6 +195,7 @@ public struct SourceSnapshot: Codable, Hashable, Sendable {
         self.scriptModuleExplicitExports = scriptModuleExplicitExports
         self.scriptModuleLocalExports = scriptModuleLocalExports
         self.scriptFactsCache = scriptFactsCache
+        self.pythonFactsCache = pythonFactsCache
     }
 
     package func with(
@@ -185,7 +212,8 @@ public struct SourceSnapshot: Codable, Hashable, Sendable {
             scriptModuleReexports: scriptModuleReexports,
             scriptModuleExplicitExports: scriptModuleExplicitExports,
             scriptModuleLocalExports: scriptModuleLocalExports,
-            scriptFactsCache: scriptFactsCache
+            scriptFactsCache: scriptFactsCache,
+            pythonFactsCache: pythonFactsCache
         )
     }
 

@@ -1,12 +1,14 @@
+/// The source identity of a lexical Python class declaration.
 struct PythonModuleClass: Hashable, Sendable {
     let path: String
     let offset: Int
 }
 
 package struct PythonReceiverImport: Hashable, Sendable {
-    enum Origin: Hashable, Sendable {
+    indirect enum Origin: Hashable, Sendable {
         case module(String, nestedIn: String?)
         case localClass(PythonModuleClass)
+        case alternatives(Set<PythonReceiverImport>)
     }
 
     let origin: Origin
@@ -30,6 +32,11 @@ package struct PythonReceiverImport: Hashable, Sendable {
         self.typePath = typePath
         classOnly = true
     }
+
+    init(alternatives: Set<PythonReceiverImport>) {
+        origin = .alternatives(alternatives)
+        typePath = []
+    }
 }
 
 extension PythonReceiverFlow {
@@ -51,6 +58,8 @@ extension PythonReceiverFlow {
         let tail = Array(parts.dropFirst())
         let imported: PythonReceiverImport
         switch origin {
+        case let .alternatives(origins):
+            return constructorAlternatives(type, binding: local, origins: origins)
         case let .symbol(module, member):
             if tail.isEmpty {
                 imported = PythonReceiverImport(module: module, typePath: [member])
@@ -74,5 +83,19 @@ extension PythonReceiverFlow {
             imported = PythonReceiverImport(module: module, typePath: symbol)
         }
         return ReceiverTypeHint(pythonImport: imported)
+    }
+
+    private static func constructorAlternatives(
+        _ type: String,
+        binding: MemberReceiverBindings.Binding,
+        origins: Set<MemberReceiverBindings.PythonImportBinding>
+    ) -> ReceiverTypeHint {
+        let candidates = origins.compactMap { alternative in
+            var binding = binding
+            binding.pythonImport = alternative
+            return constructor(type) { _ in binding }.pythonImport
+        }
+        guard candidates.count == origins.count else { return ReceiverTypeHint() }
+        return ReceiverTypeHint(pythonImport: PythonReceiverImport(alternatives: Set(candidates)))
     }
 }

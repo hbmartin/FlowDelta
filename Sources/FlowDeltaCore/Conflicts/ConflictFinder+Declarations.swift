@@ -250,7 +250,7 @@ extension ConflictFinder {
         in side: ConflictSide
     ) -> FlowConflictConfidence {
         var confidence = FlowConflictConfidence.low
-        let node = caller.entityChange.entityID.flatMap { side.callNodeByEntity[$0] }
+        let node = side.callNodeIdentities.node(for: caller.entityChange)
         for id in node.flatMap({ side.calleesByCaller[$0] }) ?? [] {
             guard let node = side.callGraphNodes[id] else { continue }
             if !node.external, node.name == callee.qualifiedName, node.path == callee.path {

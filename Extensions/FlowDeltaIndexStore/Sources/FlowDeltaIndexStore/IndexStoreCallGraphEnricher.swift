@@ -147,17 +147,17 @@ public final class IndexStoreCallGraphEnricher: CallGraphEnriching, @unchecked S
                     + database.occurrences(ofUSR: usr, roles: .declaration)
             }
         )
-        let callOccurrences = occurrences.filter { $0.roles.contains(.call) }
-        resolver.corroborateDefinitions(of: callOccurrences.flatMap { occurrence in
-            [occurrence.symbol.usr] + occurrence.relations.map(\.symbol.usr)
-        })
+        let callOccurrences = occurrences.compactMap { occurrence -> (SymbolOccurrence, SymbolRelation)? in
+            guard occurrence.roles.contains(.call), let caller = occurrence.relations.first(where: {
+                $0.roles.contains(.calledBy) || $0.roles.contains(.containedBy)
+            }) else { return nil }
+            return (occurrence, caller)
+        }
+        resolver.corroborateDefinitions(of: callOccurrences.flatMap { [$0.0.symbol.usr, $0.1.symbol.usr] })
         var calls: [IndexedCall] = []
         var uncertainCalls: Set<IndexedNamedCall> = []
-        for occurrence in callOccurrences {
-            guard let callerRelation = occurrence.relations.first(where: {
-                $0.roles.contains(.calledBy) || $0.roles.contains(.containedBy)
-            }) else { continue }
-            let filePath = resolver.relativePath(ofIndexed: occurrence.location.path)
+        for (occurrence, callerRelation) in callOccurrences {
+            let filePath = resolver.path(ofIndexed: occurrence.location.path)
             guard let caller = resolver.match(callerRelation.symbol, readerPath: filePath) else { continue }
             let name = IndexStoreSymbolResolver.simpleName(occurrence.symbol.name)
             let readerPath = resolver.path(of: caller.id) ?? filePath

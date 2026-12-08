@@ -18,7 +18,11 @@ final class IndexStorePathRoleTests: XCTestCase {
     }
 
     func testTestOnlyStandaloneCallerCanMatchAnUnanalyzedHelper() throws {
-        for (callerDir, helperDir) in [("Tests", "Tests"), ("Tests/Suite", "Tests/Support")] {
+        for (callerDir, helperDir) in [
+            ("Tests", "Tests"),
+            ("Tests/Suite", "Tests/Support"),
+            ("Tests", "IntegrationTests")
+        ] {
             let fixture = try Fixture(files: [
                 "\(callerDir)/Caller.swift": "func caller() { helper() }",
                 "\(helperDir)/Helper.swift": "func helper() {}"

@@ -1,4 +1,18 @@
 extension ScriptInvocationEffects {
+    mutating func patternEffects(_ target: SyntaxNode, source: SyntaxNode, declaring: Bool)
+        -> (writes: [Mutation], definite: Set<StableID>)
+    {
+        var state = State(values: [:])
+        let context = Context(active: [], mode: .completion)
+        let continues = visitDestructuring(
+            target: target, value: source, declaring: declaring, state: &state, context: context, evaluating: false
+        )
+        if exhausted {
+            widen([target], state: &state)
+        }
+        return (Array(state.writes), continues && !exhausted ? state.definite : [])
+    }
+
     private enum Initialization {
         case initialized, maybeInitialized, uninitialized
     }
@@ -21,7 +35,9 @@ extension ScriptInvocationEffects {
         if !enteredByReplay, declaration <= offset {
             return .initialized
         }
-        return state.maybeInitialized.contains(location) ? .maybeInitialized : .uninitialized
+        let mayRunAfterInitialization = context.deferredScope.map { !$0.contains(location.scope.lowerBound) } == true
+        return state.maybeInitialized
+            .contains(location) || mayRunAfterInitialization ? .maybeInitialized : .uninitialized
     }
 
     mutating func visitRead(_ node: SyntaxNode, state: inout State, context: Context) -> Bool {
@@ -64,7 +80,7 @@ extension ScriptInvocationEffects {
 
     static func isBindingTarget(_ child: SyntaxNode, of parent: SyntaxNode) -> Bool {
         switch parent.kind {
-        case "variable_declarator", "class_declaration", "abstract_class_declaration":
+        case "variable_declarator", "class", "class_expression", "class_declaration", "abstract_class_declaration":
             child.fieldName == "name"
         case "catch_clause":
             child.fieldName == "parameter"
@@ -126,10 +142,38 @@ extension ScriptInvocationEffects {
     }
 
     mutating func visitDestructuring(
-        target: SyntaxNode, value: SyntaxNode, declaring: Bool, state: inout State, context: Context
+        target: SyntaxNode,
+        value: SyntaxNode,
+        declaring: Bool,
+        state: inout State,
+        context: Context,
+        evaluating: Bool = true
     ) -> Bool {
-        guard let source = evaluatePatternValue(value, state: &state, context: context) else { return false }
+        guard let source = evaluatePatternValue(value, state: &state, context: context, evaluating: evaluating)
+        else { return false }
         return assignPattern(target, value: source, declaring: declaring, state: &state, context: context)
+    }
+
+    mutating func visitIterationPattern(
+        _ target: SyntaxNode, in loop: SyntaxNode, state: inout State, context: Context
+    ) -> Bool {
+        let declaring = loop.firstChild(fieldName: "kind") != nil
+        guard loop.firstChild(fieldName: "operator")?.text == "of",
+              let collection = loop.firstChild(fieldName: "right"),
+              let source = evaluatePatternValue(collection, state: &state, context: context, evaluating: false),
+              let elements = source.elements, !elements.isEmpty
+        else { return assignPattern(target, value: .unknown, declaring: declaring, state: &state, context: context) }
+        var continuing: [State] = []
+        for element in elements {
+            var next = state
+            if assignPattern(target, value: element, declaring: declaring, state: &next, context: context) {
+                continuing.append(next)
+            }
+            flushThrows()
+        }
+        guard !continuing.isEmpty else { return false }
+        state = joined(continuing)
+        return true
     }
 
     private mutating func assignPattern(
@@ -242,7 +286,15 @@ extension ScriptInvocationEffects {
         if let keyNode, keyNode.kind == "computed_property_name", !visit(keyNode, state: &state, context: context) {
             return false
         }
-        let key = keyNode.flatMap(Self.simplePropertyName)
+        let key = keyNode.flatMap { node in
+            if node.kind == "computed_property_name",
+               let expression = node.children.first(where: Self.isOperand),
+               let result = ScriptReceiverFlow.resultOperand(in: expression), result.kind == "string"
+            {
+                return Self.simplePropertyName(result)
+            }
+            return Self.simplePropertyName(node)
+        }
         if source.fields == nil || key == nil {
             recordPossibleThrow(in: &state)
         }
@@ -255,19 +307,19 @@ extension ScriptInvocationEffects {
     }
 
     private mutating func evaluatePatternValue(
-        _ node: SyntaxNode, state: inout State, context: Context
+        _ node: SyntaxNode, state: inout State, context: Context, evaluating: Bool = true
     ) -> PatternValue? {
         guard let value = ScriptReceiverFlow.callbackOperand(node) else { return .unknown }
         if value.kind == "sequence_expression" {
-            return evaluateSequence(value, state: &state, context: context)
+            return evaluateSequence(value, state: &state, context: context, evaluating: evaluating)
         }
         if value.kind == "array", !value.children.contains(where: { $0.kind == "spread_element" }) {
-            return evaluateArray(value, state: &state, context: context)
+            return evaluateArray(value, state: &state, context: context, evaluating: evaluating)
         }
         if let fields = Self.ownDataProperties(value) {
-            return evaluateObject(fields, state: &state, context: context)
+            return evaluateObject(fields, state: &state, context: context, evaluating: evaluating)
         }
-        guard visit(value, state: &state, context: context) else { return nil }
+        guard !evaluating || visit(value, state: &state, context: context) else { return nil }
         let callback = flow.callbackValue(of: value) { capture($0, in: state) }
         let presence = patternPresence(of: value, truth: callback.truth)
         if presence == .undefined {
@@ -277,24 +329,25 @@ extension ScriptInvocationEffects {
     }
 
     private mutating func evaluateSequence(
-        _ sequence: SyntaxNode, state: inout State, context: Context
+        _ sequence: SyntaxNode, state: inout State, context: Context, evaluating: Bool
     ) -> PatternValue? {
         guard consumeVisit() else { return nil }
         let operands = sequence.children.filter(Self.isOperand)
-        for prefix in operands.dropLast() where !visit(prefix, state: &state, context: context) {
+        for prefix in operands.dropLast() where evaluating && !visit(prefix, state: &state, context: context) {
             return nil
         }
         guard let last = operands.last else { return .unknown }
-        return evaluatePatternValue(last, state: &state, context: context)
+        return evaluatePatternValue(last, state: &state, context: context, evaluating: evaluating)
     }
 
     private mutating func evaluateObject(
-        _ fields: [(String, SyntaxNode)], state: inout State, context: Context
+        _ fields: [(String, SyntaxNode)], state: inout State, context: Context, evaluating: Bool
     ) -> PatternValue? {
         guard consumeVisit() else { return nil }
         var members: [String: PatternValue] = [:]
         for (name, expression) in fields {
-            guard let field = evaluatePatternValue(expression, state: &state, context: context) else { return nil }
+            guard let field = evaluatePatternValue(expression, state: &state, context: context, evaluating: evaluating)
+            else { return nil }
             members[name] = field
         }
         return PatternValue(
@@ -306,20 +359,24 @@ extension ScriptInvocationEffects {
         switch value.kind {
         case "unary_expression" where value.firstChild(fieldName: "operator")?.kind == "void":
             .undefined
-        case _ where value.text == "undefined" && !flow.fileNames.contains("undefined")
-            && lexicalLocation(of: value) == nil:
-            .undefined
+        case "identifier", "undefined":
+            value.text == "undefined" && !flow.fileNames.contains("undefined") && lexicalLocation(of: value) == nil
+                ? .undefined : certainty(of: truth)
         case "null":
             .null
         case "number", "string", "template_string", "true", "false", "regex", "array", "object":
             .defined
         default:
-            truth == .truthy || truth == .falsy ? .defined : .unknown
+            certainty(of: truth)
         }
     }
 
+    private func certainty(of truth: ScriptCallbackValue.Truth) -> PatternPresence {
+        truth == .truthy || truth == .falsy ? .defined : .unknown
+    }
+
     private mutating func evaluateArray(
-        _ array: SyntaxNode, state: inout State, context: Context
+        _ array: SyntaxNode, state: inout State, context: Context, evaluating: Bool
     ) -> PatternValue? {
         guard consumeVisit() else { return nil }
         var elements: [PatternValue] = []
@@ -329,7 +386,13 @@ extension ScriptInvocationEffects {
                 elements.append(element ?? .undefined)
                 element = nil
             } else if Self.isOperand(child) {
-                guard let evaluated = evaluatePatternValue(child, state: &state, context: context) else { return nil }
+                guard let evaluated = evaluatePatternValue(
+                    child,
+                    state: &state,
+                    context: context,
+                    evaluating: evaluating
+                )
+                else { return nil }
                 element = evaluated
             }
         }
@@ -367,6 +430,8 @@ extension ScriptInvocationEffects {
         case "identifier", "property_identifier", "shorthand_property_identifier",
              "shorthand_property_identifier_pattern":
             node.text
+        case "string" where node.text.count >= 2 && !node.text.contains("\\"):
+            String(node.text.dropFirst().dropLast())
         default:
             nil
         }

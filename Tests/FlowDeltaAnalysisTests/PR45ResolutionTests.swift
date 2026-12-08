@@ -305,7 +305,7 @@ final class PR45ResolutionTests: XCTestCase {
             let identities = CallNodeIdentity(version)
             for (change, caller) in zip(changes, callers) {
                 XCTAssertEqual(identities.node(for: change), caller.id)
-                XCTAssertEqual(identities.entityByNode[caller.id], change.entityID)
+                XCTAssertEqual(identities.change(for: caller.id), change)
             }
             XCTAssertTrue(FlowStackPlanner.dependencies(in: version, index: StackEntityIndex(report: version))
                 .contains(FlowStackDependency(prerequisite: helper, dependent: duplicate, reason: .call)))

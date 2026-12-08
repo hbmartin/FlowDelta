@@ -15,7 +15,9 @@ struct ReceiverTypeHint: Hashable, Sendable {
         case .typescript, .javascript:
             script(tokens)
         case .swift:
-            Self(type: MemberReceiverBindings.typeName(tokens))
+            Self(type: MemberReceiverBindings.typeName(Array(tokens.drop {
+                $0 == ":" || $0 == "inout" || $0 == "any" || $0 == "some"
+            })))
         }
     }
 

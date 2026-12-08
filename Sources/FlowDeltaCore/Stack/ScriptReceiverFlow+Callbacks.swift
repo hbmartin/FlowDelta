@@ -128,21 +128,40 @@ extension ScriptReceiverFlow {
         }
     }
 
-    mutating func applyCallbackEffects(of node: SyntaxNode, in context: Context) {
-        let call = node.range.utf16Range
+    mutating func applyCallbackEffects(of node: SyntaxNode, in context: Context, canSuspend: Bool) {
         let closures = callbacks(in: node)
         let effects = invocationWrites(of: node, closures: closures)
-        let byLocation = Dictionary(grouping: effects.writes, by: \.location)
-        let definite = effects.definite
+        publishCallbackWrites(effects.writes, definite: effects.definite, after: node, in: context)
+        if !effects.detached.isEmpty {
+            detachedAtAwait[context.callable, default: []].formUnion(effects.detached)
+        }
+        if canSuspend, !awaitedCalls.contains(node.id) {
+            var replay = ScriptInvocationEffects(flow: self, node: node)
+            deferredWrites[context.callable, default: []].formUnion(replay.deferredWrites(from: closures))
+        }
+    }
+
+    mutating func publishCallbackWrites(
+        _ effects: [Mutation], definite: Set<StableID>, after node: SyntaxNode, in context: Context
+    ) {
+        let call = node.range.utf16Range
+        let byLocation = Dictionary(grouping: effects, by: \.location)
         for (location, writes) in byLocation {
             guard let incoming = binding(location.name, at: call.lowerBound, in: location.scope) else { continue }
             let exact = writes.count == 1 && definite.contains(writes[0].site)
-            let hint = assignedHint(exact ? writes[0].hint : ReceiverTypeHint(), to: location)
+            let hint = if exact {
+                writes[0].hint
+            } else if writes.allSatisfy({ $0.hint == incoming.hint }) {
+                incoming.hint
+            } else {
+                ReceiverTypeHint()
+            }
+            let effective = assignedHint(hint, to: location)
             let callback = exact ? writes[0].callback
                 : writes.reduce(incoming.scriptCallback) { $0.joined(with: $1.callback) }
             apply(
                 location.name,
-                hint: hint,
+                hint: effective,
                 callback: callback,
                 from: call.upperBound,
                 scope: location.scope,
@@ -157,8 +176,8 @@ extension ScriptReceiverFlow {
         direct: ScriptCallbackValue? = nil,
         arguments: [ScriptCallbackValue]? = nil,
         overriding: [Location: ScriptCallbackValue] = [:]
-    ) -> (writes: [Mutation], definite: Set<StableID>) {
-        guard !closures.isEmpty else { return ([], []) }
+    ) -> (writes: [Mutation], definite: Set<StableID>, detached: Set<Mutation>) {
+        guard !closures.isEmpty else { return ([], [], []) }
         var replay = ScriptInvocationEffects(flow: self, node: node)
         let callee = direct ?? callbackValue(of: node.firstChild(fieldName: "function"))
         let operands = Self.invocationArguments(in: node)
@@ -173,6 +192,36 @@ extension ScriptReceiverFlow {
             arguments: passed,
             overriding: overriding
         )
+    }
+
+    func joinedPromiseCalls(in expression: SyntaxNode) -> [SyntaxNode] {
+        guard let call = Self.resultOperand(in: expression), call.kind == "call_expression",
+              let function = call.firstChild(fieldName: "function"), function.kind == "member_expression",
+              function.firstChild(fieldName: "property")?.text == "all",
+              let promise = function.firstChild(fieldName: "object"), isBuiltinPromise(promise),
+              let arguments = call.firstChild(fieldName: "arguments"),
+              let array = arguments.children.first(where: ScriptInvocationEffects.isOperand), array.kind == "array"
+        else { return [] }
+        let operands = array.children.filter(ScriptInvocationEffects.isOperand)
+        // One directly adopted result has no sibling operand whose evaluation could observe the wrong order.
+        guard operands.count == 1, let child = operands.first,
+              let target = Self.resultOperand(in: child), target.kind == "call_expression"
+        else { return [] }
+        return [target]
+    }
+
+    func isPermanentlyPending(_ expression: SyntaxNode) -> Bool {
+        guard let value = Self.resultOperand(in: expression), value.kind == "new_expression",
+              let constructor = value.firstChild(fieldName: "constructor"), isBuiltinPromise(constructor),
+              let executor = Self.invocationArguments(in: value).first.flatMap(Self.callbackOperand),
+              let body = executor.firstChild(fieldName: "body"), body.kind == "statement_block"
+        else { return false }
+        return !body.children.contains(where: ScriptInvocationEffects.isOperand)
+    }
+
+    private func isBuiltinPromise(_ node: SyntaxNode) -> Bool {
+        node.kind == "identifier" && node.text == "Promise" && !fileNames.contains("Promise")
+            && binding("Promise", at: node.range.start.utf16Offset) == nil
     }
 
     func promiseExecutor(in node: SyntaxNode, closures: [SyntaxNode]) -> SyntaxNode? {
@@ -229,7 +278,7 @@ extension ScriptReceiverFlow {
             if Self.callables.contains(node.kind), node.kind != "arrow_function" {
                 continue
             }
-            if node.kind == "identifier", node.text == "arguments" {
+            if ["identifier", "shorthand_property_identifier"].contains(node.kind), node.text == "arguments" {
                 let position = node.range.start.utf16Offset
                 if binding(node.text, at: position)?.scriptScope?.lowerBound ?? -1 < body.range.start.utf16Offset {
                     return true
@@ -238,6 +287,42 @@ extension ScriptReceiverFlow {
             pending.append(contentsOf: node.children.filter(\.isNamed))
         }
         return false
+    }
+
+    func callbackFormals(in closure: SyntaxNode) -> [SyntaxNode] {
+        closure.firstChild(fieldName: "parameters")?.children.filter(ScriptInvocationEffects.isOperand)
+            ?? closure.firstChild(fieldName: "parameter").map { [$0] } ?? []
+    }
+
+    func callbackParametersMayEscape(in closure: SyntaxNode) -> Bool {
+        if closure.kind.contains("generator") || readsImplicitArguments(in: closure) {
+            return true
+        }
+        guard let body = closure.firstChild(fieldName: "body") else { return true }
+        let formals = Set(callbackFormals(in: closure).flatMap {
+            Self.names(in: $0.firstChild(fieldName: "pattern") ?? $0)
+        })
+        var pending = [body]
+        while let node = pending.popLast() {
+            if Self.callables.contains(node.kind) {
+                continue
+            }
+            let escaping: SyntaxNode? = switch node.kind {
+            case "return_statement":
+                node.children.first(where: \.isNamed)
+            case "assignment_expression" where node.firstChild(fieldName: "left")?.kind != "identifier":
+                node.firstChild(fieldName: "right")
+            default:
+                nil
+            }
+            if let value = Self.callbackOperand(escaping),
+               value.kind == "identifier", formals.contains(value.text)
+            {
+                return true
+            }
+            pending.append(contentsOf: node.children.filter(\.isNamed))
+        }
+        return body.kind == "identifier" && formals.contains(body.text)
     }
 
     func completesImmediately(_ node: SyntaxNode) -> Bool {
@@ -391,6 +476,26 @@ extension ScriptReceiverFlow {
         return value?.kind == "call_expression" ? value : nil
     }
 
+    static func resultCalls(in expression: SyntaxNode) -> [SyntaxNode] {
+        var pending = [expression]
+        var calls: [SyntaxNode] = []
+        while let operand = pending.popLast(), let value = resultOperand(in: operand) {
+            switch value.kind {
+            case "call_expression":
+                calls.append(value)
+            case "ternary_expression":
+                pending += [value.firstChild(fieldName: "consequence"), value.firstChild(fieldName: "alternative")]
+                    .compactMap(\.self)
+            case "binary_expression" where ["&&", "||", "??"].contains(value.firstChild(fieldName: "operator")?.kind):
+                pending += [value.firstChild(fieldName: "left"), value.firstChild(fieldName: "right")]
+                    .compactMap(\.self)
+            default:
+                break
+            }
+        }
+        return calls
+    }
+
     static func resultOperand(in expression: SyntaxNode) -> SyntaxNode? {
         var value = callbackOperand(expression)
         while let sequence = value, sequence.kind == "sequence_expression" {
@@ -401,8 +506,9 @@ extension ScriptReceiverFlow {
 
     static func callbackOperand(_ value: SyntaxNode?) -> SyntaxNode? {
         guard var value else { return nil }
-        while ["parenthesized_expression", "as_expression", "satisfies_expression"].contains(value.kind),
-              let operand = value.children.first(where: { $0.isNamed && !$0.kind.hasSuffix("comment") })
+        while ["parenthesized_expression", "as_expression", "satisfies_expression", "non_null_expression"]
+            .contains(value.kind),
+            let operand = value.children.first(where: { $0.isNamed && !$0.kind.hasSuffix("comment") })
         {
             value = operand
         }
@@ -412,7 +518,23 @@ extension ScriptReceiverFlow {
     func callbackValue(of value: SyntaxNode?, overriding: (Location) -> ScriptCallbackValue? = { _ in nil })
         -> ScriptCallbackValue
     {
-        guard let value = Self.callbackOperand(value) else { return ScriptCallbackValue() }
+        guard let expression = value, let value = Self.resultOperand(in: expression) else {
+            return ScriptCallbackValue()
+        }
+        if value.kind == "ternary_expression" {
+            var pending = [value]
+            var result: ScriptCallbackValue?
+            while let operand = pending.popLast(), let leaf = Self.resultOperand(in: operand) {
+                if leaf.kind == "ternary_expression" {
+                    pending += [leaf.firstChild(fieldName: "consequence"), leaf.firstChild(fieldName: "alternative")]
+                        .compactMap(\.self)
+                } else {
+                    let choice = callbackValue(of: leaf, overriding: overriding)
+                    result = result?.joined(with: choice) ?? choice
+                }
+            }
+            return result ?? ScriptCallbackValue()
+        }
         if Self.callables.contains(value.kind) {
             return ScriptCallbackValue(targets: [value.id], truth: .truthy)
         }

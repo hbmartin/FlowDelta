@@ -122,11 +122,31 @@ public struct HeuristicConcernGrouper: Sendable {
         }
 
         let containerAnchors = Self.containerAnchors(in: members, behavioral: behavioral)
+        Self.coalesceSharedMembers(members, behavioral: behavioral, containers: containerAnchors, groups: &groups)
         var concerns = behavioralConcerns(
             members: members, groups: &groups, links: links, behavioral: behavioral, containerAnchors: containerAnchors
         )
-        concerns += fixedConcerns(members: members, containerAnchors: containerAnchors)
+        concerns += fixedConcerns(
+            members: members, containerAnchors: containerAnchors, claimed: Set(concerns.flatMap(\.memberIDs))
+        )
         return concerns
+    }
+
+    private static func coalesceSharedMembers(
+        _ members: [Member], behavioral: [Int], containers: [Int: Int], groups: inout UnionFind
+    ) {
+        var anchorByID: [StableID: Int] = [:]
+        for index in behavioral {
+            if let anchor = anchorByID.updateValue(index, forKey: members[index].id) {
+                _ = groups.union(anchor, index)
+            }
+        }
+        for index in containers.keys.sorted() {
+            guard let anchor = containers[index], members[anchor].kind == .behavioral else { continue }
+            if let earlier = anchorByID.updateValue(anchor, forKey: members[index].id) {
+                _ = groups.union(earlier, anchor)
+            }
+        }
     }
 
     // MARK: Groups
@@ -212,7 +232,9 @@ public struct HeuristicConcernGrouper: Sendable {
         return anchors
     }
 
-    private func fixedConcerns(members: [Member], containerAnchors: [Int: Int]) -> [FlowConcern] {
+    private func fixedConcerns(
+        members: [Member], containerAnchors: [Int: Int], claimed: Set<StableID>
+    ) -> [FlowConcern] {
         var refactoring: [Int] = []
         var cosmetic: [Int] = []
         for index in members.indices {
@@ -236,16 +258,18 @@ public struct HeuristicConcernGrouper: Sendable {
                 continue
             }
         }
+        var held = claimed
         return [
             (FlowConcernKind.refactoring, "Renames, moves and rewrites", refactoring),
             (.cosmetic, "Formatting and cosmetic changes", cosmetic)
         ].compactMap { kind, title, indices in
-            guard !indices.isEmpty else { return nil }
+            let ids = indices.sorted().map { members[$0].id }.filter { held.insert($0).inserted }
+            guard !ids.isEmpty else { return nil }
             return FlowConcern(
                 id: StableID(namespace: "concern", components: [kind.rawValue]),
                 kind: kind,
                 title: title,
-                memberIDs: indices.sorted().map { members[$0].id },
+                memberIDs: ids,
                 links: []
             )
         }

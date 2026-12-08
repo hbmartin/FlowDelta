@@ -11,6 +11,7 @@ struct Callable {
     let isFree: Bool
     let isStatic: Bool
     let isTest: Bool
+    let isSwiftProtocolRequirement: Bool
     /// What the callable's declaration says about the arguments it takes, in Swift and Go.
     let parameters: CallParameters?
 }
@@ -91,6 +92,7 @@ struct SideCallables {
                 isFree: entity.kind == .function && entity.resolvedContainerPath.isEmpty,
                 isStatic: MemberReader.isStatic(entity),
                 isTest: SourcePathRole.isTest(entity.path),
+                isSwiftProtocolRequirement: language == .swift && index.isSwiftProtocolRequirement(entity, side: side),
                 parameters: CallParameters(of: entity, language: language)
             )
             if MemberFamily(language) == .script, entity.kind == .function {

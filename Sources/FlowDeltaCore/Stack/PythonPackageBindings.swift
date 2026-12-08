@@ -22,6 +22,7 @@ struct PythonPackageBindings: Sendable {
     private var loaded: Set<String> = []
     private var maybeLoaded: Set<String> = []
     private var hasWildcardImport = false
+    private var globalWrites: [String: Set<String>] = [:]
     private let path: String
     private let isPackage: Bool
 
@@ -29,34 +30,38 @@ struct PythonPackageBindings: Sendable {
         _ snapshots: [MemberIndex.Side: [String: SourceSnapshot]]
     ) -> [MemberIndex.Side: [String: Self]] {
         let baseSnapshots = snapshots[.base] ?? [:]
-        let base = baseSnapshots.compactMapValues(Self.init(snapshot:))
+        let base = baseSnapshots.compactMapValues(\.pythonFacts)
         let target = (snapshots[.target] ?? [:]).reduce(into: [String: Self]()) { facts, entry in
             let old = baseSnapshots[entry.key]
             facts[entry.key] = if entry.value.language == old?.language, entry.value.text == old?.text {
                 base[entry.key]
             } else {
-                Self(snapshot: entry.value)
+                entry.value.pythonFacts
             }
         }
         return [.base: base, .target: target]
     }
 
-    init?(snapshot: SourceSnapshot) {
+    init?(snapshot: SourceSnapshot, parsedRoot: Node? = nil) {
         let isInitializer = snapshot.path.split(separator: "/").last == "__init__.py"
         guard snapshot.language == .python,
               isInitializer || snapshot.text.contains("class") || snapshot.text.contains("import")
         else { return nil }
-        let parser = Parser()
-        guard (try? parser.setLanguage(Language(language: tree_sitter_python()))) != nil,
-              let root = parser.parse(snapshot.text)?.rootNode, !root.hasError
-        else { return nil }
+        let root = parsedRoot ?? Self.parse(snapshot.text)
+        guard let root, !root.hasError else { return nil }
         path = snapshot.path
         isPackage = isInitializer
         read(root, text: snapshot.text)
     }
 
+    private static func parse(_ text: String) -> Node? {
+        let parser = Parser()
+        guard (try? parser.setLanguage(Language(language: tree_sitter_python()))) != nil else { return nil }
+        return parser.parse(text)?.rootNode
+    }
+
     var receiverNamespace: PythonReceiverNamespace {
-        PythonReceiverNamespace(events: receiverEvents)
+        PythonReceiverNamespace(events: receiverEvents, globalWrites: globalWrites)
     }
 
     func binding(_ name: String) -> Binding? {
@@ -83,9 +88,12 @@ struct PythonPackageBindings: Sendable {
         case "class_definition", "function_definition", "lambda":
             if publishesNames {
                 let evaluated = children(node).filter { $0.nodeType == "decorator" }
-                    + children(declaration).filter { ["parameters", "argument_list"].contains($0.nodeType ?? "") }
+                    + children(declaration).filter {
+                        ["parameters", "lambda_parameters", "argument_list"].contains($0.nodeType ?? "")
+                    }
                 readEvaluatedBindings(evaluated, text: text, conditional: conditional)
                 if let name = spelling(declaration.child(byFieldName: "name"), in: text) {
+                    recordGlobalWrites(of: declaration, named: name, text: text)
                     let value: Binding = declaration.nodeType == "class_definition"
                         ? .nestedClass(offset: declaration.range.location) : .unknown
                     pending.append(.publish(name, value, conditional: conditional, offset: NSMaxRange(node.range)))
@@ -129,6 +137,34 @@ struct PythonPackageBindings: Sendable {
                 )
             })
         }
+    }
+
+    private mutating func recordGlobalWrites(of declaration: Node, named name: String, text: String) {
+        guard declaration.nodeType == "function_definition", let body = declaration.child(byFieldName: "body") else {
+            return
+        }
+        globalWrites[name, default: []].formUnion(writtenGlobals(in: body, text: text))
+    }
+
+    private func writtenGlobals(in body: Node, text: String) -> Set<String> {
+        var globals: Set<String> = []
+        var writes: Set<String> = []
+        var pending = [body]
+        while let node = pending.popLast() {
+            let declaration = node.child(byFieldName: "definition") ?? node
+            if ["function_definition", "class_definition", "lambda"].contains(declaration.nodeType ?? "") {
+                if let name = spelling(declaration.child(byFieldName: "name"), in: text) {
+                    writes.insert(name)
+                }
+                continue
+            }
+            if node.nodeType == "global_statement" {
+                globals.formUnion(children(node).compactMap { spelling($0, in: text) })
+            }
+            writes.formUnion(targets(in: node).flatMap { names(in: $0, text: text) })
+            pending.append(contentsOf: children(node))
+        }
+        return globals.intersection(writes)
     }
 
     private mutating func readEvaluatedBindings(_ roots: [Node], text: String, conditional: Bool) {
@@ -181,10 +217,10 @@ struct PythonPackageBindings: Sendable {
                 }
             } else if publishesNames, let source {
                 let local = alias ?? imported
+                let previous = receiverValues[local]
                 set(local, to: .unknown, conditional: conditional, at: offset)
-                let value: PythonReceiverNamespace.Value = conditional
-                    ? .unknown : .imported(.symbol(module: source, member: imported))
-                updateReceiver(local, to: value, at: offset)
+                let origin = MemberReceiverBindings.PythonImportBinding.symbol(module: source, member: imported)
+                updateReceiver(local, to: importedValue(origin, conditional: conditional, after: previous), at: offset)
             }
         }
     }
@@ -202,17 +238,27 @@ struct PythonPackageBindings: Sendable {
         let binding: Binding = child?.name == local && child?.isDirect == true ? .submodule : .unknown
         let previous = receiverValues[local]
         set(local, to: binding, conditional: conditional, at: offset)
-        if conditional {
-            updateReceiver(local, to: .unknown, at: offset)
-        } else if alias != nil {
-            updateReceiver(local, to: .imported(.namespace(module)), at: offset)
+        let origin: MemberReceiverBindings.PythonImportBinding
+        if alias != nil {
+            origin = .namespace(module)
         } else {
             var prefixes = Set((1 ... parts.count).map { parts.prefix($0).joined(separator: ".") })
-            if case let .imported(.package(loaded)) = previous {
+            if !conditional, case let .imported(.package(loaded)) = previous {
                 prefixes.formUnion(loaded)
             }
-            updateReceiver(local, to: .imported(.package(prefixes)), at: offset)
+            origin = .package(prefixes)
         }
+        updateReceiver(local, to: importedValue(origin, conditional: conditional, after: previous), at: offset)
+    }
+
+    private func importedValue(
+        _ origin: MemberReceiverBindings.PythonImportBinding,
+        conditional: Bool,
+        after previous: PythonReceiverNamespace.Value?
+    ) -> PythonReceiverNamespace.Value {
+        guard conditional, let previous else { return .imported(origin) }
+        guard case let .imported(other) = previous else { return .unknown }
+        return .imported(origin.joining(other))
     }
 
     private func directChild(of module: String) -> (name: String, isDirect: Bool)? {
@@ -340,14 +386,21 @@ package struct PythonReceiverNamespace: Sendable {
     }
 
     private let events: [String: [Event]]
+    private let globalWrites: [String: Set<String>]
     private var eager = false
 
     package init() {
         events = [:]
+        globalWrites = [:]
     }
 
-    init(events: [String: [Event]]) {
+    init(events: [String: [Event]], globalWrites: [String: Set<String>]) {
         self.events = events.mapValues { $0.sorted { $0.offset < $1.offset } }
+        self.globalWrites = globalWrites
+    }
+
+    func possibleGlobalWrites(of function: String) -> Set<String> {
+        globalWrites[function] ?? []
     }
 
     func inExecutionOrder(_ eager: Bool) -> Self {

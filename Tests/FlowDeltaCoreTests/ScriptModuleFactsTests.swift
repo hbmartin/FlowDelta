@@ -14,9 +14,11 @@ final class ScriptModuleFactsTests: XCTestCase {
         var computations = 0
         cache.facts {
             computations += 1
-            return snapshot.text.contains("import")
-                ? ScriptModuleFacts(imports: [(MemberModuleImport(module: "./barrel"), .esModule)])
-                : ScriptModuleFacts()
+            var facts = ScriptModuleFacts()
+            if snapshot.text.contains("import") {
+                facts.recordImport((MemberModuleImport(module: "./barrel"), .esModule))
+            }
+            return facts
         }
         let attached = snapshot.with(scriptModuleReexports: ["barrel.ts": [MemberModuleImport(module: "./other")]])
         XCTAssertTrue(attached.scriptFactsCache === cache)

@@ -31,7 +31,7 @@ import FlowDeltaCore
 /// node. Otherwise, in Swift, the callable `N` of the caller's innermost type that has one, as `.receiver`, and then
 /// a free function `N` in the caller's module or a module its file imports, as `.direct`; in Python a free function
 /// `N` in the same file or, when the file imports `N` with `from m import N`, in the file or package `__init__.py`
-/// that `m` names (`pythonModuleFiles(for:from:)`), else the external node; in TypeScript and JavaScript a free
+/// that `m` names, else the external node; in TypeScript and JavaScript a free
 /// function `N` in the same file or, when the file imports `N` by a relative specifier, in the file that specifier
 /// names; in Go a free function `N` in the same Go package, with test declarations visible only from test files.
 ///
@@ -234,7 +234,9 @@ struct CallResolver {
         }
         guard let modules = MemberImports.scriptModuleStems(for: binding.module, importedBy: caller.entity.path)
         else { return nil }
-        let targets = modules.flatMap { caller.callables.scriptModulesByStem[$0] ?? [:] }
+        let targets = binding.kind == .esModule || binding.kind == .typeOnly
+            ? modules.flatMap { Array(caller.callables.scriptModulesByStem[$0] ?? [:]) }
+            : requireModules(binding.module, stems: modules, for: caller)
         let free = targets.flatMap { path, facts -> [Callable] in
             let target: ScriptModuleFacts.ExportTarget? = switch binding.kind {
             case .wholeRequire:
@@ -259,6 +261,27 @@ struct CallResolver {
         return pick(free, for: site, as: .direct)
     }
 
+    private func requireModules(_ module: String, stems: [String], for caller: Caller)
+        -> [(key: String, value: ScriptModuleFacts)]
+    {
+        let explicitExtension = MemberImports.scriptStem(of: module) != module
+        let extensionSuffix = explicitExtension ? String(module.dropFirst(MemberImports.scriptStem(of: module).count)) :
+            ""
+        for stem in stems {
+            let modules = (caller.callables.scriptModulesByStem[stem] ?? [:]).filter {
+                !explicitExtension || $0.key.hasSuffix(extensionSuffix)
+            }
+            if !modules.isEmpty {
+                let commonJS = modules.filter(\.value.hasCommonJSWrites)
+                return Array(commonJS.isEmpty ? modules : commonJS)
+            }
+            if explicitExtension {
+                break
+            }
+        }
+        return []
+    }
+
     private func scriptExportCandidates(
         _ target: ScriptModuleFacts.ExportTarget, in path: String, for caller: Caller
     ) -> [Callable] {
@@ -277,7 +300,10 @@ struct CallResolver {
         guard let imports = caller.imports(binding: site.name, at: site) else { return nil }
         guard let origin = imports.origins[site.name] else {
             guard !imports.binds(site.name) else { return nil }
-            let binding = caller.callables.modulePythonImports[caller.entity.path]?.binding(named: site.name)
+            let binding = caller.callables.modulePythonImports[caller.entity.path]?.binding(
+                named: site.name,
+                local: true
+            )
             let free = caller.candidates(named: site.name).filter { callee in
                 guard callee.isFree, callee.path == caller.entity.path else { return false }
                 if case let .function(offset) = binding {
@@ -293,18 +319,30 @@ struct CallResolver {
     private func resolvePythonImportedFunction(
         _ name: String, module: String, site: CallSite, for caller: Caller
     ) -> Resolved? {
-        let paths = Self.pythonModuleFiles(for: module, from: caller.entity.path)
-        let free = caller.candidates(named: name).filter { callable in
-            callable.isFree && paths.files.contains { path in
-                callable.path == path || !paths.isExact && callable.path.hasSuffix("/" + path)
+        var origin = caller.scope
+        var module = module
+        var symbol = name
+        var visited: Set<MemberScope> = []
+        while true {
+            let paths = index.pythonModulePaths(module, from: origin)
+            guard paths.count == 1, let path = paths.first else { return nil }
+            let definition = MemberScope(path: path, family: .python, side: caller.scope.side, typePath: [symbol])
+            guard visited.insert(definition).inserted else { return nil }
+            let free = caller.candidates(named: symbol).filter { $0.isFree && $0.path == path }
+            guard let namespace = caller.callables.modulePythonImports[path], namespace.isAvailable else {
+                return pick(free, for: site, as: .direct)
+            }
+            switch namespace.binding(named: symbol) {
+            case let .function(offset):
+                return pick(free.filter { $0.declarationOffset == offset }, for: site, as: .direct)
+            case let .imported(resolved?, _):
+                origin = definition
+                module = resolved.specifier
+                symbol = resolved.name
+            default:
+                return nil
             }
         }
-        guard let path = free.first?.path, free.allSatisfy({ $0.path == path }) else { return nil }
-        guard let namespace = caller.callables.modulePythonImports[path], namespace.isAvailable else {
-            return pick(free, for: site, as: .direct)
-        }
-        guard case let .function(offset) = namespace.binding(named: name) else { return nil }
-        return pick(free.filter { $0.declarationOffset == offset }, for: site, as: .direct)
     }
 
     // MARK: Member calls
@@ -366,7 +404,26 @@ struct CallResolver {
         _ imported: PythonReceiverImport, site: CallSite, operand: String?, canResolveModule: Bool, for caller: Caller
     ) -> Resolved? {
         if let declaration = index.pythonImportedScope(imported, from: caller.scope) {
-            return resolvePropertyType(declaration, site: site, for: caller)
+            if declaration.path == caller.entity.path,
+               let range = index.pythonLocalClassBody(imported, side: caller.scope.side)
+            {
+                let localMethods = (caller.callables.locals[caller.entity.id]?[site.name] ?? []).filter {
+                    $0.path == declaration.path && $0.containerPath == declaration.typePath
+                        && range.contains($0.declarationOffset)
+                }
+                if !localMethods.isEmpty {
+                    return pick(localMethods, for: site, as: .receiver)
+                }
+            }
+            if let found = resolvePropertyType(declaration, site: site, for: caller) {
+                return found
+            }
+            if let owner = index.pythonInheritedOwner(of: site.name, declaration: declaration, from: caller.scope),
+               owner != declaration
+            {
+                return resolvePropertyType(owner, site: site, for: caller)
+            }
+            return nil
         }
         return imported.classOnly && !imported.isLocalClass && canResolveModule
             ? resolveModule(operand, site: site, for: caller) : nil
@@ -467,8 +524,8 @@ struct CallResolver {
             guard let modules = MemberImports.scriptModuleStems(for: module, importedBy: caller.entity.path)
             else { return nil }
             if imports.scriptBindings[operand]?.kind == .wholeRequire {
-                let targets = modules.flatMap { caller.callables.scriptModulesByStem[$0] ?? [:] }
-                if targets.contains(where: \.value.hasCommonJSWrites) {
+                let targets = requireModules(module, stems: modules, for: caller)
+                if !targets.isEmpty {
                     let candidates = targets.flatMap { path, facts in
                         facts.commonJSMember(site.name).map {
                             scriptExportCandidates($0, in: path, for: caller)
@@ -491,135 +548,24 @@ struct CallResolver {
 
     /// The only callable among the matches that can take the call's arguments; nil when none or several can.
     private func pick(_ matches: [Callable], for site: CallSite, as resolution: CallResolution) -> Resolved? {
-        let nodes = Set(matches.filter { $0.parameters?.admit(site) ?? true }.map(\.node))
-        guard nodes.count == 1, let only = nodes.first else { return nil }
-        return (only, resolution)
+        let admitted = matches.filter { $0.parameters?.admit(site) ?? true }
+        let nodes = Set(admitted.map(\.node))
+        if nodes.count == 1, let only = nodes.first {
+            return (only, resolution)
+        }
+        if resolution == .receiver {
+            let requirements = admitted.filter(\.isSwiftProtocolRequirement)
+            if requirements.count == 1, let requirement = requirements.first,
+               admitted.allSatisfy({ $0.containerPath == requirement.containerPath })
+            {
+                return (requirement.node, resolution)
+            }
+        }
+        return nil
     }
 
     /// The directory of a path, or the empty string at the top level.
     static func directory(of path: String) -> Substring {
         path.lastIndex(of: "/").map { path[..<$0] } ?? ""
-    }
-}
-
-// MARK: Callables
-
-/// What one side of a callable's body says about its calls.
-private struct CallerBody {
-    let sites: [CallSite]
-    let scope: MemberScope
-    var family: MemberFamily {
-        scope.family
-    }
-
-    let isTest: Bool
-    /// The names the entity binds, when it makes a bare call.
-    let bound: Set<String>
-    /// The entity's member reads, when it makes a member call.
-    let reads: MemberReads?
-    /// The names the entity's file imports, by `MemberIndex.imports(ofPath:side:)`.
-    let imports: Set<String>
-    let goBindings: MemberReceiverBindings?
-}
-
-/// One side of a callable whose calls are being resolved, with that side's callables and what its body says.
-private struct Caller {
-    let entity: SourceEntity
-    /// The callable's node in the call graph.
-    let node: StableID
-    let callables: SideCallables
-    let body: CallerBody
-    /// Where the callable is on its side, which decides the types it can name.
-    let scope: MemberScope
-
-    init(entity: SourceEntity, node: StableID, callables: SideCallables, body: CallerBody) {
-        self.entity = entity
-        self.node = node
-        self.callables = callables
-        self.body = body
-        scope = body.scope
-    }
-
-    var family: MemberFamily {
-        body.family
-    }
-
-    var isTest: Bool {
-        body.isTest
-    }
-
-    func binds(_ name: String, at site: CallSite) -> Bool {
-        if let binding = pythonClassBinding(named: name, at: site) {
-            return binding.imports(for: name) == nil
-        }
-        return body.goBindings?.contains(name, at: site.offset) ?? body.bound.contains(name)
-    }
-
-    func pythonClassBinding(named name: String, at site: CallSite) -> PythonNamespaceBinding? {
-        guard site.pythonComprehensionTargets == nil,
-              let scope = callables.pythonClassScopes[entity.id]?.last(where: { $0.range.contains(site.offset) })
-        else { return nil }
-        if let binding = scope.binding(named: name, at: site.offset) {
-            return binding
-        }
-        if let dot = name.firstIndex(of: "."), scope.binding(named: String(name[..<dot]), at: site.offset) != nil {
-            return .opaque
-        }
-        return nil
-    }
-
-    var imports: Set<String> {
-        body.imports
-    }
-
-    /// What the caller's file's imports say on the caller's side.
-    var fileImports: CallImports {
-        callables.imports[entity.path] ?? CallImports()
-    }
-
-    /// An import in the caller's lexical scope shadows the file binding, even before its statement executes.
-    func imports(binding name: String, at site: CallSite) -> CallImports? {
-        guard family == .python else { return fileImports }
-        if let binding = pythonClassBinding(named: name, at: site) {
-            return binding.imports(for: name)
-        }
-        var scope: StableID? = entity.id
-        while let current = scope {
-            let imports = callables.pythonImports[current]?.filter { $0.imports.binds(name) } ?? []
-            if !imports.isEmpty {
-                return imports.last { $0.offset <= site.offset }?.imports
-            }
-            scope = callables.encloser[current]
-        }
-        if callables.modulePythonImports[entity.path]?.binding(named: name) == .opaque {
-            return nil
-        }
-        return fileImports
-    }
-
-    /// The side's callables of the caller's family with the name, other than those declared inside callables, and
-    /// without those in test paths unless the caller is in one.
-    func candidates(named name: String) -> [Callable] {
-        let all = callables.byName[family]?[name] ?? []
-        return isTest ? all : all.filter { !$0.isTest }
-    }
-
-    /// The functions with the name declared directly inside the caller or, failing that, inside the nearest
-    /// callable around it that declares one.
-    func localFunctions(named name: String) -> [Callable] {
-        var scope: StableID? = entity.id
-        while let current = scope {
-            if let found = callables.locals[current]?[name] {
-                let classScopes = callables.pythonClassScopes[current] ?? []
-                let visible = found.filter { candidate in
-                    !classScopes.contains { $0.range.contains(candidate.declarationOffset) }
-                }
-                if !visible.isEmpty {
-                    return visible
-                }
-            }
-            scope = callables.encloser[current]
-        }
-        return []
     }
 }

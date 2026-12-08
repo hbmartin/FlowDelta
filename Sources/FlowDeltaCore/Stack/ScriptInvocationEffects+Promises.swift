@@ -1,4 +1,28 @@
 extension ScriptInvocationEffects {
+    func executorResult(_ path: Path) -> Path {
+        switch path.exit {
+        case .returned, .suspended, .returnedPromise, .thrown:
+            Path(exit: .normal, state: path.state)
+        default:
+            path
+        }
+    }
+
+    mutating func deferredWrites(from closures: [SyntaxNode]) -> Set<Mutation> {
+        let roots = closures.filter(Self.isAsync).compactMap { closure -> [SyntaxNode]? in
+            guard let body = closure.firstChild(fieldName: "body"),
+                  let suspension = body.firstDescendant(kind: "await_expression"),
+                  let operand = suspension.children.first(where: Self.isOperand),
+                  !flow.isPermanentlyPending(operand)
+            else { return nil }
+            return Self.possibleSuffix(of: body, after: suspension.range.start.utf16Offset)
+        }
+        guard !roots.isEmpty else { return [] }
+        var state = State(values: [:])
+        widen(roots.flatMap(\.self), state: &state)
+        return state.writes
+    }
+
     func mayBeThenable(_ expression: SyntaxNode, in state: State) -> Bool {
         guard let value = ScriptReceiverFlow.resultOperand(in: expression) else { return true }
         switch value.kind {
@@ -14,7 +38,7 @@ extension ScriptInvocationEffects {
         var returning = context
         let value = node.children.first(where: Self.isOperand)
         if context.mode != .synchronousPrefix, let value {
-            returning.resultCall = ScriptReceiverFlow.resultCall(in: value)?.id
+            returning.resultCalls = Set(ScriptReceiverFlow.resultCalls(in: value).map(\.id))
         }
         if let value, !visit(value, state: &state, context: returning) {
             return false
@@ -29,13 +53,30 @@ extension ScriptInvocationEffects {
     }
 
     mutating func visitAwait(_ node: SyntaxNode, state: inout State, context: Context) -> Bool {
+        if context.resumingAt == node.range.start.utf16Offset {
+            return true
+        }
         guard let operand = node.children.first(where: Self.isOperand) else { return true }
+        let earlier = state.detached
         guard visit(operand, state: &state, context: context) else { return false }
         let mayReject = mayBeThenable(operand, in: state)
         if context.mode != .completion {
             let site = Suspension(offset: node.range.start.utf16Offset, mayReject: mayReject)
             stop(Path(exit: .suspended(site), state: state))
             return false
+        }
+        for write in earlier {
+            let prior = capture(write.location, in: state) ?? ScriptCallbackValue()
+            applyWrite(
+                Mutation(
+                    location: write.location,
+                    hint: write.hint,
+                    callback: prior.joined(with: write.callback),
+                    site: write.site
+                ),
+                definite: false,
+                to: &state
+            )
         }
         // Known direct calls have already delivered their outcomes. Unknown invocations include a thrown path.
         if mayReject, ScriptReceiverFlow.resultCall(in: operand) == nil {
@@ -179,14 +220,24 @@ extension ScriptInvocationEffects {
     /// require conservative effects from that position because their evaluation frame is unavailable.
     static func statements(after offset: Int, in body: SyntaxNode) -> ArraySlice<SyntaxNode>? {
         let statements = body.children.filter(isOperand)
-        guard let index = statements.firstIndex(where: { statement in
-            guard statement.kind == "expression_statement",
-                  let expression = statement.children.first(where: isOperand)
-            else { return false }
-            return expression.kind == "await_expression" && expression.range.start.utf16Offset == offset
-                && expression.children.first(where: isOperand).flatMap(ScriptReceiverFlow.resultCall) == nil
-        }) else { return nil }
-        return statements.dropFirst(index + 1)
+        for (index, statement) in statements.enumerated() {
+            if statement.kind == "expression_statement",
+               let expression = statement.children.first(where: isOperand),
+               expression.kind == "await_expression", expression.range.start.utf16Offset == offset,
+               expression.children.first(where: isOperand).flatMap(ScriptReceiverFlow.resultCall) == nil
+            {
+                return statements.dropFirst(index + 1)
+            }
+            if ["lexical_declaration", "variable_declaration"].contains(statement.kind) {
+                let declarations = statement.children.filter { $0.kind == "variable_declarator" }
+                if declarations.count == 1, let initializer = declarations.first?.firstChild(fieldName: "value"),
+                   initializer.kind == "await_expression", initializer.range.start.utf16Offset == offset
+                {
+                    return statements.dropFirst(index)
+                }
+            }
+        }
+        return nil
     }
 
     static func possibleSuffix(of body: SyntaxNode, after offset: Int) -> [SyntaxNode] {
@@ -209,7 +260,9 @@ extension ScriptInvocationEffects {
     ) -> [Path] {
         var output = state
         let checkpoint = stopCheckpoint()
-        let fallsThrough = statements.allSatisfy { visit($0, state: &output, context: context) }
+        var resumed = context
+        resumed.resumingAt = site.offset
+        let fallsThrough = statements.allSatisfy { visit($0, state: &output, context: resumed) }
         var paths = takeStops(from: checkpoint)
         if fallsThrough {
             paths.append(Path(exit: .normal, state: output))

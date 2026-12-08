@@ -39,9 +39,12 @@ package extension MemberImports {
     }
 
     /// Populate a snapshot's facts from the tree its caller has already parsed.
-    static func recordScriptModuleFacts(for snapshot: SourceSnapshot, from root: Node) {
+    static func recordModuleFacts(for snapshot: SourceSnapshot, from root: Node) {
         snapshot.scriptFactsCache?.facts {
             ScriptModuleSyntax(text: snapshot.text, language: snapshot.language, path: snapshot.path).facts(from: root)
+        }
+        snapshot.pythonFactsCache?.facts {
+            PythonPackageBindings(snapshot: snapshot, parsedRoot: root)
         }
     }
 
@@ -84,16 +87,24 @@ package extension MemberImports {
     static func scriptModuleSuffix(for module: String) -> String? {
         let stem = scriptStem(of: module)
         if stem.hasPrefix("@/") || stem.hasPrefix("~/") {
-            let suffix = String(stem.dropFirst(2))
-            return suffix.isEmpty ? nil : suffix
+            return nil
         }
         return stem.contains("/") ? stem : nil
     }
 
     static func scriptModuleStems(for module: String, importedBy path: String) -> [String]? {
-        guard module == "." || module == ".." || module.hasPrefix("./") || module.hasPrefix("../") else { return nil }
         let stem = scriptStem(of: module)
         var components = directory(of: path).split(separator: "/")
+        if stem.hasPrefix("@/") || stem.hasPrefix("~/") {
+            let tail = stem.dropFirst(2).split(separator: "/")
+            guard !tail.isEmpty, !tail.contains("."), !tail.contains("..") else { return [] }
+            if let source = components.lastIndex(of: "src") {
+                components = Array(components.prefix(through: source))
+            }
+            let local = (components + tail).joined(separator: "/")
+            return [local, local + "/index"]
+        }
+        guard module == "." || module == ".." || module.hasPrefix("./") || module.hasPrefix("../") else { return nil }
         for part in stem.split(separator: "/") where part != "." {
             if part == ".." {
                 guard !components.isEmpty else { return [] }
@@ -104,24 +115,6 @@ package extension MemberImports {
         }
         let path = components.joined(separator: "/")
         return path.isEmpty ? ["index"] : [path, path + "/index"]
-    }
-}
-
-/// Module facts belong to a source snapshot, including unsuccessful or empty reads.
-final class ScriptFactsCache: @unchecked Sendable {
-    private let lock = NSLock()
-    private var cached: ScriptModuleFacts?
-
-    @discardableResult
-    func facts(compute: () -> ScriptModuleFacts?) -> ScriptModuleFacts {
-        lock.lock()
-        defer { lock.unlock() }
-        if let cached {
-            return cached
-        }
-        let result = compute() ?? ScriptModuleFacts(scope: .uncertain)
-        cached = result
-        return result
     }
 }
 
@@ -146,7 +139,7 @@ struct ScriptModuleSyntax {
         facts.commonJSRoot = commonJS.root
         facts.commonJSPropertyTargets = commonJS.properties
         facts.commonJSWrittenProperties = commonJS.written
-        facts.commonJSSurfaceIsClosed = commonJS.closed
+        facts.commonJSHasReplacement = commonJS.replaced
         return facts
     }
 

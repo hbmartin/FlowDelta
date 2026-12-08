@@ -497,8 +497,11 @@ final class CallGraphPrecisionTests: XCTestCase {
             graph.nodes.first { $0.id == edge.callee && !$0.external }?.path
         })
         XCTAssertEqual(paths, ["app/pkg/core.py", "app/pkg/__init__.py", "app/util.py", "tools/helpers.py"])
+        let topLevel = try analyzeMembers([added("__init__.py", .python, "def boot(): pass")])
+        let index = MemberIndex(files: topLevel.files)
+        let scope = MemberScope(path: "run.py", family: .python, side: .target)
         XCTAssertEqual(
-            CallResolver.pythonModuleFiles(for: "..", from: "run.py").files,
+            index.pythonModulePaths("..", from: scope),
             ["__init__.py"],
             "a relative module above the top level stays at the top level"
         )

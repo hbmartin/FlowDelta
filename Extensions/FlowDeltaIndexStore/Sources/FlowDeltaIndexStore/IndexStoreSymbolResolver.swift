@@ -13,9 +13,8 @@ import IndexStoreDB
 ///   the analyzed source leave the existing edges in place.
 /// - Otherwise the only internal node with the symbol's full name, or failing that its simple name, is found by
 ///   `.name`. Names match only internal nodes that no definition in the source files located, since a located node
-///   is already known by its own symbol. A reader outside test paths never matches a node in a test path
-///   (`SourcePathRole`); a reader in a test path matches any node. Both are judged by their paths below the
-///   repository, a mapping or a graph root, or by their own path when none of those holds it.
+///   is already known by its own symbol. Test-only candidates require a test reader or an exact definition
+///   corroborating a standalone test helper. Absolute paths are classified relative to a supported source root.
 /// - Any other symbol is an external node, found by `.index`: an existing one with the same full name, or a new one
 ///   for its USR.
 struct IndexStoreSymbolResolver {
@@ -100,7 +99,9 @@ struct IndexStoreSymbolResolver {
         unlocatedByCanonicalName = Dictionary(grouping: unlocated) { Self.canonicalName($0.name) }
         unlocatedBySimpleName = Dictionary(grouping: unlocated) { Self.simpleName($0.name) }
     }
+}
 
+extension IndexStoreSymbolResolver {
     /// The node of `symbol` as read from `readerPath`, whose test role decides which nodes its name can match: a path
     /// as `path(of:)` or `relativePath(ofIndexed:)` gives it. A reader whose path is unknown counts as production code.
     mutating func match(
@@ -126,12 +127,14 @@ struct IndexStoreSymbolResolver {
             unlocatedByCanonicalName[canonical],
             readerIsTest: readerIsTest,
             needsUnlocatedNode: hasUnmatchedDefinition,
-            corroboratedTestFiles: testDefinitions
+            corroboratedTestFiles: testDefinitions,
+            indexedReaderPath: indexedReader?.path
         ) ?? only(
             unlocatedBySimpleName[Self.simpleName(symbol.name)],
             readerIsTest: readerIsTest,
             needsUnlocatedNode: hasUnmatchedDefinition,
-            corroboratedTestFiles: testDefinitions
+            corroboratedTestFiles: testDefinitions,
+            indexedReaderPath: indexedReader?.path
         ) {
             return Match(id: id, resolution: .name)
         }
@@ -144,11 +147,13 @@ struct IndexStoreSymbolResolver {
         return rolePath(path)
     }
 
-    /// The path whose test role a graph path has: a relative one as is, and an absolute one below its checkout,
-    /// mapping or graph root, or as is when none of those holds it, since nothing then tells which of its directories
-    /// lie above the repository.
-    private mutating func rolePath(_ path: String) -> String {
-        path.hasPrefix("/") ? relativePath(ofIndexed: path) ?? path : path
+    mutating func path(ofIndexed path: String) -> String? {
+        rolePath(path)
+    }
+
+    /// Absolute paths with no supported normalization have an unknown role.
+    private mutating func rolePath(_ path: String) -> String? {
+        path.hasPrefix("/") ? relativePath(ofIndexed: path) : path
     }
 
     /// Lets the definitions of these symbols vouch for the graph paths of files outside the analyzed ones before any
@@ -200,10 +205,13 @@ struct IndexStoreSymbolResolver {
         guard analyzedFiles.contains(reader), let test = Self.testDirectory(containing: reader),
               confirmedRolePath(of: indexed, local: reader) == nil
         else { return [] }
-        return Set(definitionOccurrences(usr).compactMap { occurrence in
+        return Set(definitionOccurrences(usr).compactMap { occurrence -> String? in
             guard occurrence.roles.contains(.definition), !occurrence.roles.contains(.implicit) else { return nil }
             let path = Self.resolvedPath(localPath(for: occurrence.location.path))
-            return Self.testDirectory(containing: path) == test ? path : nil
+            guard let other = Self.testDirectory(containing: path) else { return nil }
+            let sameParent = (other as NSString).deletingLastPathComponent == (test as NSString)
+                .deletingLastPathComponent
+            return other == test || sameParent ? path : nil
         })
     }
 
@@ -301,12 +309,17 @@ struct IndexStoreSymbolResolver {
     /// The only candidate the reader can see, or nil when it sees none or several. A candidate's test role is judged
     /// as the reader's is.
     private mutating func only(
-        _ candidates: [CallGraphNode]?, readerIsTest: Bool, needsUnlocatedNode: Bool, corroboratedTestFiles: Set<String>
+        _ candidates: [CallGraphNode]?,
+        readerIsTest: Bool,
+        needsUnlocatedNode: Bool,
+        corroboratedTestFiles: Set<String>,
+        indexedReaderPath: String?
     ) -> StableID? {
         var match: StableID?
         for candidate in candidates ?? [] {
             guard !needsUnlocatedNode || candidate.path == nil || candidate.range == nil else { continue }
-            if !readerIsTest, let path = candidate.path, SourcePathRole.isTest(rolePath(path)),
+            if !readerIsTest, let path = candidate.path,
+               isTestCandidate(path, reader: indexedReaderPath),
                !(path.hasPrefix("/") && corroboratedTestFiles.contains(Self.resolvedPath(localPath(for: path))))
             {
                 continue
@@ -315,6 +328,18 @@ struct IndexStoreSymbolResolver {
             match = candidate.id
         }
         return match
+    }
+
+    private mutating func isTestCandidate(_ path: String, reader: String?) -> Bool {
+        if let role = rolePath(path) {
+            return SourcePathRole.isTest(role)
+        }
+        guard let reader else { return false }
+        let local = Self.resolvedPath(localPath(for: path))
+        let source = Self.resolvedPath(localPath(for: reader))
+        guard let common = Self.commonSourceDirectory([local, source]),
+              let relative = Self.relative(local, below: [common]) else { return false }
+        return SourcePathRole.isTest(relative)
     }
 
     private mutating func external(_ symbol: Symbol, canonical: String) -> StableID {

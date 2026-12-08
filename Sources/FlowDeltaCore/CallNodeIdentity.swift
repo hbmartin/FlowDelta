@@ -1,11 +1,14 @@
 /// Associates source entities with the nodes the call graph assigns, including colliding callable signatures.
 package struct CallNodeIdentity {
-    package let nodeByEntity: [StableID: StableID]
-    package let entityByNode: [StableID: StableID]
+    private let changeByNode: [StableID: EntityChange]
     private let nodeByChange: [ChangeKey: StableID]
 
     package func node(for change: EntityChange) -> StableID? {
         nodeByChange[ChangeKey(change)]
+    }
+
+    package func change(for node: StableID) -> EntityChange? {
+        changeByNode[node]
     }
 
     package static func assigned(
@@ -70,14 +73,14 @@ package struct CallNodeIdentity {
         let assignments = byID.isEmpty ? [] : Self.assigned(in: report.files) ?? []
         let counts = Dictionary(grouping: assignments, by: { CallGraphNode.stableID(for: $0.change) })
             .mapValues(\.count)
-        var places: [(change: ChangeKey, entity: StableID, place: Place)] = []
+        var places: [(key: ChangeKey, change: EntityChange, place: Place)] = []
         var preferred: [ChangeKey: StableID] = [:]
         for (change, assigned) in assignments {
             guard let entity = change.new ?? change.old else { continue }
             let key = ChangeKey(change)
             let place = Place(path: entity.path, name: entity.qualifiedName, range: entity.range)
             let original = CallGraphNode.stableID(for: change)
-            places.append((key, entity.id, place))
+            places.append((key, change, place))
             if let expected = byID[assigned], expected.path == place.path,
                expected.name == place.name, expected.range == place.range
             {
@@ -93,22 +96,17 @@ package struct CallNodeIdentity {
         // Earlier or filtered reports may have assigned different ordinals. Reserve exact matches
         // before using a location to recover an unassigned node.
         let reserved = Set(preferred.values)
-        var found: [StableID: StableID] = [:]
-        var reverse: [StableID: StableID] = [:]
+        var reverse: [StableID: EntityChange] = [:]
         var changes: [ChangeKey: StableID] = [:]
         for item in places {
             let matches = byPlace[item.place]?.map(\.1).filter { !reserved.contains($0) } ?? []
-            guard let node = preferred[item.change] ?? (matches.count == 1 ? matches.first : nil),
+            guard let node = preferred[item.key] ?? (matches.count == 1 ? matches.first : nil),
                   reverse[node] == nil
             else { continue }
-            if found[item.entity] == nil {
-                found[item.entity] = node
-            }
-            reverse[node] = item.entity
-            changes[item.change] = node
+            reverse[node] = item.change
+            changes[item.key] = node
         }
         nodeByChange = changes
-        nodeByEntity = found
-        entityByNode = reverse
+        changeByNode = reverse
     }
 }

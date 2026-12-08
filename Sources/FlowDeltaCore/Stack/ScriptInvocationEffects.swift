@@ -15,6 +15,7 @@ struct ScriptInvocationEffects {
         var maybeInitialized: Set<Location> = []
         var writes: Set<Mutation> = []
         var definite: Set<StableID> = []
+        var detached: Set<Mutation> = []
         var uninterrupted = true
     }
 
@@ -62,12 +63,15 @@ struct ScriptInvocationEffects {
         let initialized: Set<Location>
         let maybeInitialized: Set<Location>
         let parameters: [Location: ScriptCallbackValue]
+        let deferredScope: Range<Int>?
     }
 
     struct Context {
         let active: Set<StableID>
         var mode: Mode
-        var resultCall: StableID?
+        var resultCalls: Set<StableID> = []
+        var deferredScope: Range<Int>?
+        var resumingAt: Int?
         var hasFinalizer = false
         var isAsync = false
     }
@@ -110,7 +114,7 @@ struct ScriptInvocationEffects {
         direct: ScriptCallbackValue,
         arguments: [ScriptCallbackValue]?,
         overriding: [Location: ScriptCallbackValue]
-    ) -> (writes: [Mutation], definite: Set<StableID>) {
+    ) -> (writes: [Mutation], definite: Set<StableID>, detached: Set<Mutation>) {
         let initial = State(values: overriding)
         var result = initial
         let awaited = flow.awaitedCalls.contains(node.id)
@@ -137,7 +141,8 @@ struct ScriptInvocationEffects {
             )
         }
         let published = result.writes.filter { $0.location.scope.contains(offset) }
-        return (Array(published), exhausted || !continues || (executor == nil && !awaited) ? [] : result.definite)
+        let definite = exhausted || !continues || (executor == nil && !awaited) ? [] : result.definite
+        return (Array(published), definite, result.detached.filter { $0.location.scope.contains(offset) })
     }
 
     func capture(_ location: Location, in state: State) -> ScriptCallbackValue? {
@@ -160,7 +165,8 @@ struct ScriptInvocationEffects {
             values: incoming,
             initialized: initialized,
             maybeInitialized: maybeInitialized,
-            parameters: parameters
+            parameters: parameters,
+            deferredScope: context.deferredScope
         )
         if let cached = transfers[key] {
             return cached.map { Path(exit: $0.exit, state: applying($0.state, to: state)) }
@@ -184,9 +190,10 @@ struct ScriptInvocationEffects {
             var nested = Context(
                 active: context.active.union([closure.id]), mode: context.mode, isAsync: Self.isAsync(closure)
             )
+            nested.deferredScope = context.deferredScope
             let expressionBody = body.kind != "statement_block" && context.mode != .synchronousPrefix
             if expressionBody {
-                nested.resultCall = ScriptReceiverFlow.resultCall(in: body)?.id
+                nested.resultCalls = Set(ScriptReceiverFlow.resultCalls(in: body).map(\.id))
             }
             let fallsThrough = visit(body, state: &local, context: nested)
             flushThrows()
@@ -287,6 +294,7 @@ struct ScriptInvocationEffects {
         result.initialized.formUnion(transfer.initialized)
         result.maybeInitialized.formUnion(transfer.maybeInitialized)
         result.writes.formUnion(transfer.writes)
+        result.detached.formUnion(transfer.detached)
         if result.uninterrupted {
             result.definite.formUnion(transfer.definite)
         }
@@ -337,6 +345,8 @@ extension ScriptInvocationEffects {
 
     private mutating func visitExpression(_ node: SyntaxNode, state: inout State, context: Context) -> Bool {
         switch node.kind {
+        case "type_annotation", "type_query", "type_arguments", "type_parameters":
+            return true
         case "identifier", "shorthand_property_identifier", "undefined":
             return visitRead(node, state: &state, context: context)
         case "assignment_expression", "variable_declarator":
@@ -369,6 +379,11 @@ extension ScriptInvocationEffects {
 
     private mutating func visitChildren(_ node: SyntaxNode, state: inout State, context: Context) -> Bool {
         for child in node.children where Self.isOperand(child) {
+            if ["field_definition", "public_field_definition"].contains(node.kind),
+               child.fieldName == "value", !node.children.contains(where: { $0.kind == "static" })
+            {
+                continue
+            }
             if Self.isBindingTarget(child, of: node) {
                 if !visitPatternExpressions(child, state: &state, context: context) {
                     return false
@@ -472,16 +487,19 @@ extension ScriptInvocationEffects {
         let known = direct.targets.count == 1 && direct.truth == .truthy
             ? closures.first(where: { direct.targets.contains($0.id) }) : nil
         let awaitsDirectly = flow.awaitedCalls.contains(node.id)
-        let followsResult = context.resultCall == node.id
+        let followsResult = context.resultCalls.contains(node.id)
         let awaited = context.mode == .completion && awaitsDirectly
         let beforeCall = state
         if let closure = known {
             let parameters = flow.callbackParameters(for: closure, arguments: arguments)
             let mode = invocationMode(context, awaits: awaited, returnsResult: followsResult)
-            let invocation = Context(active: context.active, mode: mode)
+            var invocation = Context(active: context.active, mode: mode)
+            invocation.deferredScope = context.deferredScope
             var outcomes = run(closure, parameters: parameters ?? [:], from: state, context: invocation)
-            let usesArguments = closures.count > 1 && flow.readsImplicitArguments(in: closure)
-            let boundTargets = parameters == nil || usesArguments ? [] : Set((arguments ?? []).flatMap(\.targets))
+            let mayEscape = closures.count > 1 && flow.callbackParametersMayEscape(in: closure)
+            let formalCount = flow.callbackFormals(in: closure).count
+            let boundTargets = mayEscape || parameters == nil
+                ? [] : Set((arguments ?? []).prefix(formalCount).flatMap(\.targets))
             let remaining = closures.filter { $0.id != closure.id && !boundTargets.contains($0.id) }
             if !remaining.isEmpty {
                 let before = possibleStates(
@@ -502,9 +520,14 @@ extension ScriptInvocationEffects {
         }
 
         if !closures.isEmpty {
+            let completeDirect = awaited || followsResult && context.mode == .completion && !context.hasFinalizer
             state = joined(possibleStates(
-                for: closures, direct: direct.targets, awaited: awaited, from: beforeCall, context: context
+                for: closures, direct: direct.targets, awaited: completeDirect, from: beforeCall, context: context
             ))
+            if followsResult, !completeDirect {
+                let pending = closures.filter { direct.targets.contains($0.id) && Self.isAsync($0) }
+                widen(pending.compactMap { $0.firstChild(fieldName: "body") }, state: &state)
+            }
         }
         recordPossibleThrow(in: &state)
         if followsResult {
@@ -522,22 +545,15 @@ extension ScriptInvocationEffects {
         var paths = [possible]
         for closure in closures {
             let completes = awaited && direct.contains(closure.id)
-            let replay = Context(active: context.active, mode: completes ? .completion : .synchronousPrefix)
+            var replay = Context(active: context.active, mode: completes ? .completion : .synchronousPrefix)
+            replay.deferredScope = direct.contains(closure.id) ? context.deferredScope
+                : closure.firstChild(fieldName: "body")?.range.utf16Range
             paths += run(closure, parameters: [:], from: possible, context: replay).map(\.state)
         }
         return paths
     }
 
-    private func executorResult(_ path: Path) -> Path {
-        switch path.exit {
-        case .returned, .suspended, .returnedPromise, .thrown:
-            Path(exit: .normal, state: path.state)
-        default:
-            path
-        }
-    }
-
-    private static func isAsync(_ closure: SyntaxNode) -> Bool {
+    static func isAsync(_ closure: SyntaxNode) -> Bool {
         closure.children.contains { $0.kind == "async" }
     }
 
@@ -557,6 +573,9 @@ extension ScriptInvocationEffects {
             }
         }
         let mutations = flow.writes(at: node) { capture($0, in: state) }
+        if let target, ["member_expression", "subscript_expression"].contains(target.kind) {
+            recordPossibleThrow(in: &state)
+        }
         guard !mutations.isEmpty else { return true }
         if target?.kind == "identifier", let write = mutations.first {
             return writeBinding(write, declaring: declares, state: &state, context: context)
@@ -616,6 +635,7 @@ extension ScriptInvocationEffects {
             result.initialized.formIntersection(path.initialized)
             result.maybeInitialized.formUnion(path.maybeInitialized)
             result.writes.formUnion(path.writes)
+            result.detached.formUnion(path.detached)
             result.definite.formIntersection(path.definite)
             result.uninterrupted = result.uninterrupted && path.uninterrupted
         }
