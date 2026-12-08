@@ -234,7 +234,9 @@ struct CallResolver {
         }
         guard let modules = MemberImports.scriptModuleStems(for: binding.module, importedBy: caller.entity.path)
         else { return nil }
-        let targets = modules.flatMap { caller.callables.scriptModulesByStem[$0] ?? [:] }
+        let targets = binding.kind == .esModule || binding.kind == .typeOnly
+            ? modules.flatMap { Array(caller.callables.scriptModulesByStem[$0] ?? [:]) }
+            : requireModules(binding.module, stems: modules, for: caller)
         let free = targets.flatMap { path, facts -> [Callable] in
             let target: ScriptModuleFacts.ExportTarget? = switch binding.kind {
             case .wholeRequire:
@@ -257,6 +259,27 @@ struct CallResolver {
             return target.map { scriptExportCandidates($0, in: path, for: caller) } ?? []
         }
         return pick(free, for: site, as: .direct)
+    }
+
+    private func requireModules(_ module: String, stems: [String], for caller: Caller)
+        -> [(key: String, value: ScriptModuleFacts)]
+    {
+        let explicitExtension = MemberImports.scriptStem(of: module) != module
+        let extensionSuffix = explicitExtension ? String(module.dropFirst(MemberImports.scriptStem(of: module).count)) :
+            ""
+        for stem in stems {
+            let modules = (caller.callables.scriptModulesByStem[stem] ?? [:]).filter {
+                !explicitExtension || $0.key.hasSuffix(extensionSuffix)
+            }
+            if !modules.isEmpty {
+                let commonJS = modules.filter(\.value.hasCommonJSWrites)
+                return Array(commonJS.isEmpty ? modules : commonJS)
+            }
+            if explicitExtension {
+                break
+            }
+        }
+        return []
     }
 
     private func scriptExportCandidates(
@@ -467,8 +490,8 @@ struct CallResolver {
             guard let modules = MemberImports.scriptModuleStems(for: module, importedBy: caller.entity.path)
             else { return nil }
             if imports.scriptBindings[operand]?.kind == .wholeRequire {
-                let targets = modules.flatMap { caller.callables.scriptModulesByStem[$0] ?? [:] }
-                if targets.contains(where: \.value.hasCommonJSWrites) {
+                let targets = requireModules(module, stems: modules, for: caller)
+                if !targets.isEmpty {
                     let candidates = targets.flatMap { path, facts in
                         facts.commonJSMember(site.name).map {
                             scriptExportCandidates($0, in: path, for: caller)

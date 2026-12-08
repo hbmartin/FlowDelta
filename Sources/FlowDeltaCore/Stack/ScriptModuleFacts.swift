@@ -36,9 +36,8 @@ package struct ScriptModuleFacts: Sendable {
     package var commonJSPropertyTargets: [String: ExportTarget] = [:]
     /// Every property a CommonJS write may have set, whether or not its value is known.
     package var commonJSWrittenProperties: Set<String> = []
-    /// Whether the written properties are the whole CommonJS surface: `module.exports` was last replaced, for certain,
-    /// by an object literal.
-    package var commonJSSurfaceIsClosed = false
+    /// Whether a replacement can hide declarations elsewhere in the file.
+    package var commonJSHasReplacement = false
     package var commonJSExport: String? {
         commonJSRoot?.name
     }
@@ -50,7 +49,7 @@ package struct ScriptModuleFacts: Sendable {
             return target
         }
         guard hasCommonJSWrites else { return ExportTarget(name: name) }
-        return commonJSSurfaceIsClosed || commonJSWrittenProperties.contains(name) ? nil : ExportTarget(name: name)
+        return commonJSHasReplacement || commonJSWrittenProperties.contains(name) ? nil : ExportTarget(name: name)
     }
 
     package var commonJSProperties: [String: String] {

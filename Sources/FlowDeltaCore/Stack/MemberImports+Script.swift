@@ -146,7 +146,7 @@ struct ScriptModuleSyntax {
         facts.commonJSRoot = commonJS.root
         facts.commonJSPropertyTargets = commonJS.properties
         facts.commonJSWrittenProperties = commonJS.written
-        facts.commonJSSurfaceIsClosed = commonJS.closed
+        facts.commonJSHasReplacement = commonJS.replaced
         return facts
     }
 
