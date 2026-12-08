@@ -4,10 +4,24 @@ package struct MemberReceiverBindings: Sendable {
         case annotated, known, variable, weak
     }
 
-    enum PythonImportBinding: Hashable, Sendable {
+    indirect enum PythonImportBinding: Hashable, Sendable {
         case symbol(module: String, member: String)
         case namespace(String)
         case package(Set<String>)
+        case alternatives(Set<Self>)
+
+        func joining(_ other: Self) -> Self {
+            if self == other {
+                return self
+            }
+            func candidates(_ value: Self) -> Set<Self> {
+                if case let .alternatives(values) = value {
+                    return values
+                }
+                return [value]
+            }
+            return .alternatives(candidates(self).union(candidates(other)))
+        }
     }
 
     struct Binding: Sendable {
@@ -26,6 +40,7 @@ package struct MemberReceiverBindings: Sendable {
         var pythonImport: PythonImportBinding?
         var pythonClassObject: String?
         var pythonModuleClass: PythonModuleClass?
+        var pythonCallResult: ReceiverTypeHint?
 
         var type: String? {
             hint.type
@@ -104,7 +119,9 @@ package struct MemberReceiverBindings: Sendable {
         )
         byName = result
     }
+}
 
+extension MemberReceiverBindings {
     static func scriptFlow(
         of entity: SourceEntity,
         language: SourceLanguage,
@@ -239,6 +256,8 @@ package struct MemberReceiverBindings: Sendable {
         scriptCallback: ScriptCallbackValue = ScriptCallbackValue(),
         pythonImport: PythonImportBinding? = nil,
         pythonClassObject: String? = nil,
+        pythonModuleClass: PythonModuleClass? = nil,
+        pythonCallResult: ReceiverTypeHint? = nil,
         into bindings: inout [String: [Binding]]
     ) {
         guard !range.isEmpty, name != "_", MemberReferences.isIdentifier(name) else { return }
@@ -252,7 +271,9 @@ package struct MemberReceiverBindings: Sendable {
             scriptClassDeclaration: scriptClassDeclaration,
             scriptCallback: scriptCallback,
             pythonImport: pythonImport,
-            pythonClassObject: pythonClassObject
+            pythonClassObject: pythonClassObject,
+            pythonModuleClass: pythonModuleClass,
+            pythonCallResult: pythonCallResult
         ))
     }
 

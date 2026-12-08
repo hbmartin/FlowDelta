@@ -20,7 +20,7 @@ package struct PythonCaptureIndex: Sendable {
     private var captures: [StableID: PythonCapturedBindings] = [:]
     let enclosed: Set<StableID>
 
-    init(_ entities: [SourceEntity]) {
+    init(_ entities: [SourceEntity], namespace: PythonReceiverNamespace = PythonReceiverNamespace()) {
         var parents: [SourceEntity] = []
         var childCaptures: [StableID: Set<String>] = [:]
         var flows: [StableID: PythonReceiverFlow] = [:]
@@ -50,7 +50,7 @@ package struct PythonCaptureIndex: Sendable {
                 if !read.isEmpty {
                     if flows[parent.id] == nil {
                         flows[parent.id] = MemberReceiverBindings.pythonFlow(
-                            of: parent, captured: captures[parent.id]?.states ?? [:]
+                            of: parent, captured: captures[parent.id]?.states ?? [:], namespace: namespace
                         )
                         writeSites[parent.id] = PythonReceiverFlow.writeSites(
                             in: parent.body, parameters: Set(parent.parameterNames ?? [])

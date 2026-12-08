@@ -124,6 +124,10 @@ extension PythonReceiverFlow.State {
     init(_ binding: MemberReceiverBindings.Binding) {
         if let imported = binding.pythonImport {
             self = .imported(imported)
+        } else if let declaration = binding.pythonModuleClass {
+            self = .localClass(declaration)
+        } else if let result = binding.pythonCallResult {
+            self = .callResult(result)
         } else if let classObject = binding.pythonClassObject {
             self = .classObject(classObject)
         } else if binding.hint != ReceiverTypeHint() {

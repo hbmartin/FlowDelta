@@ -71,7 +71,7 @@ public struct SourceSyntaxParser: Sendable {
             depthLimit: AnalysisLimits.maximumSyntaxDepth
         )
         let normalized = try conversion.convert(root)
-        MemberImports.recordScriptModuleFacts(for: snapshot, from: root)
+        MemberImports.recordModuleFacts(for: snapshot, from: root)
         let nodeCount = conversion.nodeCount
         let errorCount = conversion.errorCount
         Self.logger.debug(

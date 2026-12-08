@@ -176,9 +176,11 @@ extension PythonReceiverFlow {
             let before = (loops.last?.breaks.count ?? 0, loops.last?.continues.count ?? 0)
             let aliases = Self.exceptionAliases(in: handler)
             let cleared = Dictionary(uniqueKeysWithValues: aliases.map { ($0, State.unknown) })
-            if let result = evaluate(handler, in: section, startingWith: exceptional, state: &state) {
-                outputs.append(result.merging(cleared) { _, last in last })
+            let result = evaluateHandler(handler, in: section, startingWith: exceptional, state: &state)
+            if let normal = result.normal {
+                outputs.append(normal.merging(cleared) { _, last in last })
             }
+            unwinding += result.abrupt.map { $0.merging(cleared) { _, last in last } }
             if !aliases.isEmpty {
                 if let index = loops.indices.last, loops[index].scope == region.scope {
                     for exit in before.0 ..< loops[index].breaks.count {

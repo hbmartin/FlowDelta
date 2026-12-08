@@ -94,9 +94,25 @@ extension MemberIndex {
     }
 
     package func pythonImportedScope(_ imported: PythonReceiverImport, from scope: MemberScope) -> MemberScope? {
+        var visited: Set<MemberScope> = []
+        return pythonImportedScope(imported, from: scope, visited: &visited)
+    }
+
+    private func pythonImportedScope(
+        _ imported: PythonReceiverImport, from scope: MemberScope, visited: inout Set<MemberScope>
+    ) -> MemberScope? {
         let tables = propertyTables(for: scope)
         let definitions = tables.definitionScopes[.python]?[imported.typePath] ?? []
         switch imported.origin {
+        case let .alternatives(candidates):
+            let resolved = candidates.compactMap { candidate -> MemberScope? in
+                var branch = visited
+                var query = candidate
+                query.classOnly = imported.classOnly
+                return pythonImportedScope(query, from: scope, visited: &branch)
+            }
+            guard resolved.count == candidates.count, Set(resolved).count == 1 else { return nil }
+            return resolved.first
         case let .localClass(declaration):
             guard let definition = definitions.first(where: { $0.path == declaration.path }),
                   ownsPythonClass(imported.typePath, offset: declaration.offset, in: definition)
@@ -104,7 +120,7 @@ extension MemberIndex {
             return definition
         case let .module(module, nestedIn):
             return pythonModuleScope(
-                imported, module: module, nestedIn: nestedIn, definitions: definitions, from: scope
+                imported, module: module, nestedIn: nestedIn, definitions: definitions, from: scope, visited: &visited
             )
         }
     }
@@ -114,18 +130,17 @@ extension MemberIndex {
         module: String,
         nestedIn: String?,
         definitions: Set<MemberScope>,
-        from scope: MemberScope
+        from scope: MemberScope,
+        visited: inout Set<MemberScope>
     ) -> MemberScope? {
-        let classes = definitions.filter {
-            MemberImports.module(module, importedBy: scope.path, is: $0.path, family: .python)
-        }
+        let files = pythonModulePaths(module, from: scope)
+        let classes = definitions.filter { files.contains($0.path) }
         if let nestedIn {
             let outer = module.split(separator: ".").last.map(String.init) ?? ""
             let typePath = [outer] + imported.typePath
             let nested = propertyTables(for: scope).definitionScopes[.python]?[typePath] ?? []
-            let matches = nested.filter {
-                MemberImports.module(nestedIn, importedBy: scope.path, is: $0.path, family: .python)
-            }
+            let enclosing = pythonModulePaths(nestedIn, from: scope)
+            let matches = nested.filter { enclosing.contains($0.path) }
             if !matches.isEmpty {
                 guard matches.count == 1, let nested = matches.first else { return nil }
                 switch pythonNamespaces[scope.side]?[nested.path]?.binding(outer) {
@@ -137,25 +152,122 @@ extension MemberIndex {
                     return nil
                 case nil:
                     // Use declaration evidence alone when there is no competing module class.
-                    return nested.path.split(separator: "/").last == "__init__.py" && classes.isEmpty ? nested : nil
+                    return classes.isEmpty ? nested : nil
                 }
+            } else if files.isEmpty, !imported.classOnly, imported.typePath.count == 1,
+                      let symbol = imported.typePath.first, enclosing.count == 1, let path = enclosing.first
+            {
+                return pythonClassMethodResult(symbol, owner: outer, path: path, from: scope)
             }
+        }
+        if let (reexport, reading) = pythonReexport(imported, in: files, side: scope.side),
+           visited.insert(reading).inserted
+        {
+            return pythonImportedScope(reexport, from: reading, visited: &visited)
         }
         if imported.classOnly {
             return classes.count == 1 ? classes.first : nil
         }
-        let factories = pythonFactories(in: module, typePath: imported.typePath, from: scope)
+        let factories = pythonFactories(in: files, typePath: imported.typePath, from: scope)
         if classes.count == 1, factories.isEmpty {
             return classes.first
         }
-        guard classes.isEmpty, factories.count == 1, let factory = factories.first, let name = factory.result,
-              let result = resolve(type: name, in: factory.scope)
-        else { return nil }
-        let visible = (propertyTables(for: scope).definitionScopes[.python]?[result] ?? []).filter {
-            canSee(type: result, in: $0.path, from: factory.scope, named: name)
+        guard classes.isEmpty, factories.count == 1, let factory = factories.first, let name = factory.result else {
+            return nil
         }
-        let local = visible.filter { $0.path == factory.scope.path }
+        return pythonResult(name, declaredIn: factory.scope, from: scope)
+    }
+
+    private func pythonReexport(_ imported: PythonReceiverImport, in files: Set<String>, side: Side)
+        -> (PythonReceiverImport, MemberScope)?
+    {
+        guard files.count == 1, let path = files.first, let name = imported.typePath.first,
+              case let .symbol(origin, symbol) = pythonNamespaces[side]?[path]?.receiverNamespace
+              .binding(name, at: 0)?.pythonImport
+        else { return nil }
+        let reading = MemberScope(path: path, family: .python, side: side, typePath: imported.typePath)
+        var reexport = PythonReceiverImport(module: origin, typePath: [symbol] + imported.typePath.dropFirst())
+        reexport.classOnly = imported.classOnly
+        return (reexport, reading)
+    }
+
+    private func pythonClassMethodResult(_ symbol: String, owner: String, path: String, from scope: MemberScope)
+        -> MemberScope?
+    {
+        let methods = entities(atPath: path, side: scope.side).filter {
+            $0.kind == .method && $0.name == symbol && Self.typePath(of: $0) == [owner]
+                && ($0.parameterNames?.first == "cls" || $0.declarationHeader?.contains("staticmethod") == true)
+        }
+        guard methods.count == 1, let method = methods.first,
+              let result = MemberDeclarations.resultType(of: method, language: .python) else { return nil }
+        let declaration = MemberScope(of: method, family: .python, side: scope.side)
+        return pythonResult(result, declaredIn: declaration, from: scope)
+    }
+
+    package func pythonModulePaths(_ module: String, from scope: MemberScope) -> Set<String> {
+        let last = module.split(separator: ".").last.map(String.init)
+            ?? scope.path.split(separator: "/").dropLast(module.count).last.map(String.init) ?? ""
+        let matches = (pythonModuleCandidates[scope.side]?[last] ?? []).filter {
+            (scope.isTest || !SourcePathRole.isTest($0))
+                && MemberImports.module(module, importedBy: scope.path, is: $0, family: .python)
+        }
+        return matches.filter { path in
+            !path.hasSuffix(".py") || path.hasSuffix("/__init__.py")
+                || !matches.contains(String(path.dropLast(3)) + "/__init__.py")
+        }
+    }
+
+    private func pythonResult(_ name: String, declaredIn origin: MemberScope, from scope: MemberScope) -> MemberScope? {
+        guard let result = resolve(type: name, in: origin) else { return nil }
+        let visible = (propertyTables(for: scope).definitionScopes[.python]?[result] ?? []).filter {
+            canSee(type: result, in: $0.path, from: origin, named: name)
+        }
+        let local = visible.filter { $0.path == origin.path }
         return local.count == 1 ? local.first : visible.count == 1 ? visible.first : nil
+    }
+
+    package func pythonInheritedOwner(
+        of member: String, declaration: MemberScope, from scope: MemberScope
+    ) -> MemberScope? {
+        let tables = propertyTables(for: scope)
+        var current = declaration
+        var seen: Set<MemberScope> = []
+        while seen.insert(current).inserted {
+            if tables.members[.python]?[member]?.contains(current.typePath) == true,
+               entities(atPath: current.path, side: scope.side).contains(where: {
+                   Self.typePath(of: $0) == current.typePath && $0.name == member && $0.kind == .method
+               })
+            {
+                return current
+            }
+            let types = entities(atPath: current.path, side: scope.side).filter {
+                $0.kind == .type && Self.typePath(of: $0) == current.typePath
+            }
+            guard types.count == 1, let type = types.first, let header = type.declarationHeader,
+                  let opening = header.firstIndex(of: "("), header.indices.contains(opening + 2),
+                  header[opening + 2] == ")"
+            else { return nil }
+            let base = header[opening + 1]
+            let namespace = pythonNamespaces[scope.side]?[current.path]?.receiverNamespace.inExecutionOrder(true)
+            let hint = PythonReceiverFlow.constructor(base) {
+                namespace?.binding($0, at: type.range.start.utf16Offset)
+            }
+            if let imported = hint.pythonImport, let resolved = pythonImportedScope(imported, from: current) {
+                current = resolved
+            } else if let name = hint.type, let resolved = pythonResult(name, declaredIn: current, from: scope) {
+                current = resolved
+            } else {
+                return nil
+            }
+        }
+        return nil
+    }
+
+    package func pythonLocalClassBody(_ imported: PythonReceiverImport, side: Side) -> Range<Int>? {
+        guard case let .localClass(declaration) = imported.origin else { return nil }
+        return entities(atPath: declaration.path, side: side).first {
+            $0.kind == .type && $0.range.start.utf16Offset == declaration.offset
+        }?.body.range.utf16Range
     }
 
     private func ownsPythonClass(_ typePath: [String], offset: Int, in scope: MemberScope) -> Bool {
@@ -169,13 +281,13 @@ extension MemberIndex {
         }
     }
 
-    private func pythonFactories(in module: String, typePath: [String], from scope: MemberScope)
+    private func pythonFactories(in files: Set<String>, typePath: [String], from scope: MemberScope)
         -> Set<MemberTypeNames.PythonCallable>
     {
         guard typePath.count == 1, let symbol = typePath.first else { return [] }
         return (typeNames(on: scope.side).pythonCallables[symbol] ?? []).filter {
             (scope.isTest || !$0.scope.isTest)
-                && MemberImports.module(module, importedBy: scope.path, is: $0.scope.path, family: .python)
+                && files.contains($0.scope.path)
         }
     }
 

@@ -160,23 +160,3 @@ struct ScopedPythonImport {
         return imports
     }
 }
-
-extension CallResolver {
-    /// The files a Python module names from a file, and whether they are exact paths. A relative module names its
-    /// file or package from the file's package, each dot past the first going up a level: `..core` from
-    /// `app/pkg/sub/run.py` names `app/pkg/core.py` or `app/pkg/core/__init__.py`, and `..` names
-    /// `app/pkg/__init__.py`. An absolute module such as `app.util` names any file whose path ends in `app/util.py`
-    /// or `app/util/__init__.py`.
-    static func pythonModuleFiles(for module: String, from path: String) -> (files: [String], isExact: Bool) {
-        let dots = module.prefix { $0 == "." }.count
-        let parts = module.dropFirst(dots).split(separator: ".")
-        var base: [Substring] = []
-        if dots > 0 {
-            base = directory(of: path).split(separator: "/")
-            base.removeLast(min(dots - 1, base.count))
-        }
-        let package = (base + parts + ["__init__.py"]).joined(separator: "/")
-        let files = parts.isEmpty ? [package] : [(base + parts).joined(separator: "/") + ".py", package]
-        return (files, dots > 0)
-    }
-}

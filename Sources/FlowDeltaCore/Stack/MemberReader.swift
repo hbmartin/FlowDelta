@@ -21,7 +21,7 @@ package struct MemberReads: Sendable {
 
 /// Reads the members that one side of a file's entities read, and what each read's receiver says about its type.
 package struct MemberReader: Sendable {
-    private let entities: [SourceEntity]
+    let entities: [SourceEntity]
     var typeNames: MemberTypeNames
     private let scriptClasses: [StableID: ScriptLocalClassID]
     private let scriptFileNames: Set<String>
@@ -561,87 +561,5 @@ package struct MemberReader: Sendable {
     private func textNamesType(_ token: SyntaxNode, family: MemberFamily) -> Bool {
         let name = MemberReferences.identifier(token.text)
         return typeNames.declared[family]?.contains(name) == true || name.first?.isUppercase == true
-    }
-}
-
-extension MemberReader {
-    /// The type of the call that ends at `close`: a constructor such as `Canvas()` or `new Canvas()`, or a callable
-    /// whose every declaration in the analyzed files returns the same type name.
-    ///
-    /// It scans back to the matching `(`, so the work is the call's length.
-    private func callResult(endingAt close: Int, in tokens: [SyntaxNode], context: Context) -> MemberReceiver {
-        var depth = 0
-        var index = close
-        while index >= 0 {
-            if tokens[index].text == ")", !tokens[index].isNamed {
-                depth += 1
-            } else if Self.opensParenthesis(tokens[index]) {
-                depth -= 1
-                if depth == 0 {
-                    break
-                }
-            }
-            index -= 1
-        }
-        guard index > 0, tokens[index - 1].isNamed else { return .opaque }
-        let family = context.family
-        let token = tokens[index - 1]
-        let callee = token.text
-        if family == .script || family == .python {
-            let rooted = Self.dottedRoot(endingAt: index - 1, in: tokens)
-            let start = rooted ?? Self.dottedStart(endingAt: index - 1, in: tokens)
-            let root = tokens[start]
-            let name = tokens[start ..< index].map(\.text).joined()
-            let offset = root.range.start.utf16Offset
-            let local = context.bindings.binding(named: root.text, at: offset)
-            if family == .script, start > 0, tokens[start - 1].kind == "new" {
-                if let binding = local {
-                    return start == index - 1
-                        ? binding.scriptClassDeclaration.map { .scriptLocalClass($0, isStatic: false) } ?? .opaque
-                        : .opaque
-                }
-                return .scriptType(name, isStatic: false)
-            }
-            if family == .python, rooted != nil,
-               let binding = local ?? context.pythonNamespace.binding(root.text, at: offset),
-               binding.pythonImport != nil || binding.pythonModuleClass != nil || callee.first?.isUppercase == true
-            {
-                let hint = PythonReceiverFlow.constructor(name) { _ in binding }
-                return hint.pythonImport.map(MemberReceiver.pythonImportedType) ?? hint.type.map(MemberReceiver.type)
-                    ?? .opaque
-            }
-        }
-        if family == .swift, let type = typeNames.aliases[callee] {
-            return .type(type)
-        }
-        if typeNames.declared[family]?.contains(callee) == true || family != .go && callee.first?.isUppercase == true {
-            return family == .script ? .scriptType(callee, isStatic: false) : .type(callee)
-        }
-        return typeNames.result(of: callee, family: family).map {
-            family == .script ? .scriptType($0, isStatic: false) : .type($0)
-        } ?? .opaque
-    }
-
-    private static func dottedStart(endingAt index: Int, in tokens: [SyntaxNode]) -> Int {
-        var first = index
-        while first >= 2, tokens[first - 1].text == ".", tokens[first - 2].isNamed,
-              MemberReferences.isIdentifier(tokens[first - 2].text)
-        {
-            first -= 2
-        }
-        return first
-    }
-
-    /// The first token of the dotted name that ends at `index`, or nil when that name is an attribute of an earlier
-    /// result, as `Panel` is in `factory().Panel`, which no binding in scope can name.
-    static func dottedRoot(endingAt index: Int, in tokens: [SyntaxNode]) -> Int? {
-        let first = dottedStart(endingAt: index, in: tokens)
-        return first == 0 || tokens[first - 1].text != "." ? first : nil
-    }
-
-    /// Whether the token opens what a plain `)` closes: `(`, or a Swift string interpolation's `\(` or `\#(`. A `(`
-    /// inside a string literal is part of a named token, so it opens nothing.
-    private static func opensParenthesis(_ token: SyntaxNode) -> Bool {
-        token.isNamed ? token.kind == "raw_str_interpolation_start" : token.text == "(" || token.text == "\\("
     }
 }

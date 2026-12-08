@@ -39,9 +39,12 @@ package extension MemberImports {
     }
 
     /// Populate a snapshot's facts from the tree its caller has already parsed.
-    static func recordScriptModuleFacts(for snapshot: SourceSnapshot, from root: Node) {
+    static func recordModuleFacts(for snapshot: SourceSnapshot, from root: Node) {
         snapshot.scriptFactsCache?.facts {
             ScriptModuleSyntax(text: snapshot.text, language: snapshot.language, path: snapshot.path).facts(from: root)
+        }
+        snapshot.pythonFactsCache?.facts {
+            PythonPackageBindings(snapshot: snapshot, parsedRoot: root)
         }
     }
 
@@ -104,24 +107,6 @@ package extension MemberImports {
         }
         let path = components.joined(separator: "/")
         return path.isEmpty ? ["index"] : [path, path + "/index"]
-    }
-}
-
-/// Module facts belong to a source snapshot, including unsuccessful or empty reads.
-final class ScriptFactsCache: @unchecked Sendable {
-    private let lock = NSLock()
-    private var cached: ScriptModuleFacts?
-
-    @discardableResult
-    func facts(compute: () -> ScriptModuleFacts?) -> ScriptModuleFacts {
-        lock.lock()
-        defer { lock.unlock() }
-        if let cached {
-            return cached
-        }
-        let result = compute() ?? ScriptModuleFacts(scope: .uncertain)
-        cached = result
-        return result
     }
 }
 

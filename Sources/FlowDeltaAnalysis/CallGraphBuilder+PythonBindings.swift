@@ -17,12 +17,14 @@ enum PythonNamespaceBinding: Hashable, Sendable {
 /// unconditional declaration replaces the previous binding.
 struct PythonModuleImports: Sendable {
     private let bindings: [String: PythonNamespaceBinding]
+    private let localBindings: [String: PythonNamespaceBinding]
     let isAvailable: Bool
     private(set) var imports = CallImports()
 
     init(root: SyntaxNode) {
         isAvailable = true
         let suite = PythonNamespaceEvent.inSuite(root, collectComprehensionBindings: true)
+        localBindings = suite.mapValues { PythonNamespaceEvent.binding(in: $0) ?? .opaque }
         bindings = suite.mapValues { events in
             let binding = PythonNamespaceEvent.binding(in: events)
             if case .function = binding {
@@ -39,13 +41,14 @@ struct PythonModuleImports: Sendable {
 
     private init() {
         bindings = [:]
+        localBindings = [:]
         isAvailable = false
     }
 
     static let unavailable = Self()
 
-    func binding(named name: String) -> PythonNamespaceBinding? {
-        isAvailable ? bindings[name] : .opaque
+    func binding(named name: String, local: Bool = false) -> PythonNamespaceBinding? {
+        isAvailable ? (local ? localBindings[name] : bindings[name]) : .opaque
     }
 }
 
