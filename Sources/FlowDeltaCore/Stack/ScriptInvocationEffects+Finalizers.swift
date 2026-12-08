@@ -18,7 +18,7 @@ extension ScriptInvocationEffects {
     enum Finalizer: Hashable {
         case resuming(FinalizerFrame)
         case returning(Settlement, adopting: Bool)
-        case completing(Exit)
+        case returningValue
     }
 
     private enum PromiseRole: Hashable {
@@ -38,9 +38,14 @@ extension ScriptInvocationEffects {
         private var pending: [Job] = []
         private var finished: [PromiseRole: Exit] = [:]
         private var waitingOn: (PromiseRole, adopting: Bool)?
+        private var selected: PromiseRole?
+        private var callerExit: Exit?
 
-        // Once scheduled, the caller's result is known even if an unrelated job has an opaque suffix.
-        var callerExit: Exit?
+        /// A selected promise can settle before the adoption job has scheduled delivery.
+        var knownCallerExit: Exit? {
+            callerExit ?? selected.flatMap { finished[$0] }
+        }
+
         var remaining: [Job] {
             ready + pending
         }
@@ -51,14 +56,15 @@ extension ScriptInvocationEffects {
             case let .resuming(frame):
                 append(.finalizer(frame))
             case let .returning(replacement, adopting):
+                selected = .replacement
                 start(replacement, as: .replacement)
                 if adopting {
                     append(.adopt(.replacement))
                 } else {
                     wait(for: .replacement, adopting: false)
                 }
-            case let .completing(exit):
-                publish(exit, adopting: false)
+            case .returningValue:
+                publish(.normal, adopting: false)
             }
         }
 
@@ -113,10 +119,12 @@ extension ScriptInvocationEffects {
         mutating func accept(_ exit: Exit, from frame: FinalizerFrame) -> Bool {
             switch exit {
             case .normal:
+                selected = .original
                 append(.adopt(.original))
             case .returned, .thrown:
                 publish(exit == .returned ? .normal : .thrown, adopting: false)
             case let .returnedPromise(replacement):
+                selected = .replacement
                 start(replacement, as: .replacement)
                 append(.adopt(.replacement))
             case let .suspended(site):
@@ -222,32 +230,48 @@ extension ScriptInvocationEffects {
     private mutating func uncertainFinalization(_ current: Job, queue: FinalizationQueue, state: State) -> [Path] {
         var widened = state
         let jobs = [current] + queue.remaining
-        let scopes = jobs.flatMap { job -> [DeferredScope] in
+        let promises = jobs.compactMap { job -> Settlement? in
             if case let .promise(_, promise) = job {
-                return Self.continuationScopes(promise)
+                return promise
+            }
+            return nil
+        }
+        let finalizerRoots = jobs.flatMap { job -> [SyntaxNode] in
+            if case let .finalizer(frame) = job {
+                return Self.possibleSuffix(of: frame.body, after: frame.site.offset)
             }
             return []
         }
-        for scope in scopes {
-            widened.values.merge(scope.values) { $0.joined(with: $1) }
-        }
-        let roots = jobs.flatMap { job -> [SyntaxNode] in
-            switch job {
-            case let .promise(_, pending): Self.continuationRoots(pending, in: flow)
-            case let .finalizer(frame): Self.possibleSuffix(of: frame.body, after: frame.site.offset)
-            default: []
-            }
-        }
-        widen(roots, state: &widened)
-        for scope in scopes {
-            for location in scope.values.keys where state.values[location] == nil {
-                widened.values.removeValue(forKey: location)
-            }
-        }
-        if let exit = queue.callerExit {
+        widenContinuations(promises, including: finalizerRoots, state: &widened)
+        if let exit = queue.knownCallerExit {
             return [Path(exit: exit, state: widened)]
         }
         return [Path(exit: .normal, state: widened), Path(exit: .thrown, state: widened)]
+    }
+
+    mutating func widenContinuations(
+        _ promises: [Settlement], including otherRoots: [SyntaxNode] = [], state: inout State
+    ) {
+        let scopes = promises.flatMap(Self.continuationScopes)
+        var widened = state
+        for scope in scopes {
+            widened.values.merge(scope.values) { $0.joined(with: $1) }
+            widened.initialized.formUnion(scope.initialized)
+            widened.maybeInitialized.formUnion(scope.maybeInitialized)
+        }
+        let roots = promises.flatMap { Self.continuationRoots($0, in: flow) } + otherRoots
+        widen(roots, state: &widened)
+        let values = widened.values.filter { location, _ in
+            state.values[location] != nil || !scopes.contains { $0.range.contains(location.scope.lowerBound) }
+        }
+        let writes = widened.writes.subtracting(state.writes).filter { write in
+            !scopes.contains { $0.range.contains(write.location.scope.lowerBound) }
+        }
+        if values != state.values || !writes.isEmpty {
+            state.uninterrupted = false
+            state.values = values
+            state.writes.formUnion(writes)
+        }
     }
 
     private static func continuationScopes(_ pending: Settlement) -> [DeferredScope] {
@@ -277,7 +301,7 @@ extension ScriptInvocationEffects {
             switch finalizer {
             case let .resuming(frame): return roots + possibleSuffix(of: frame.body, after: frame.site.offset)
             case let .returning(replacement, _): return roots + continuationRoots(replacement, in: flow)
-            case .completing: return roots
+            case .returningValue: return roots
             }
         case .fulfilled, .rejected, .unknown:
             return []

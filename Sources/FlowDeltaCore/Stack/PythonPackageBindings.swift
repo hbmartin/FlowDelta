@@ -17,8 +17,8 @@ struct PythonPackageBindings: Sendable {
     }
 
     private var bindings: [String: Binding] = [:]
-    private var receiverImports: [String: MemberReceiverBindings.PythonImportBinding] = [:]
-    private var importEvents: [String: [PythonReceiverNamespace.Event]] = [:]
+    private var receiverValues: [String: PythonReceiverNamespace.Value] = [:]
+    private var receiverEvents: [String: [PythonReceiverNamespace.Event]] = [:]
     private var loaded: Set<String> = []
     private var maybeLoaded: Set<String> = []
     private var hasWildcardImport = false
@@ -56,7 +56,7 @@ struct PythonPackageBindings: Sendable {
     }
 
     var receiverNamespace: PythonReceiverNamespace {
-        PythonReceiverNamespace(events: importEvents)
+        PythonReceiverNamespace(events: receiverEvents)
     }
 
     func binding(_ name: String) -> Binding? {
@@ -160,8 +160,8 @@ struct PythonPackageBindings: Sendable {
         if publishesNames, children(node).contains(where: { $0.nodeType == "wildcard_import" }) {
             hasWildcardImport = true
             bindings = bindings.mapValues { _ in .unknown }
-            for name in Array(receiverImports.keys) {
-                updateImport(name, to: nil, at: offset)
+            for name in Array(receiverValues.keys) {
+                updateReceiver(name, to: .unknown, at: offset)
             }
         }
         for index in 0 ..< node.childCount where node.fieldNameForChild(at: index) == "name" {
@@ -182,7 +182,9 @@ struct PythonPackageBindings: Sendable {
             } else if publishesNames, let source {
                 let local = alias ?? imported
                 set(local, to: .unknown, conditional: conditional, at: offset)
-                updateImport(local, to: conditional ? nil : .symbol(module: source, member: imported), at: offset)
+                let value: PythonReceiverNamespace.Value = conditional
+                    ? .unknown : .imported(.symbol(module: source, member: imported))
+                updateReceiver(local, to: value, at: offset)
             }
         }
     }
@@ -198,18 +200,18 @@ struct PythonPackageBindings: Sendable {
         guard publishesNames, let root = parts.first else { return }
         let local = alias ?? String(root)
         let binding: Binding = child?.name == local && child?.isDirect == true ? .submodule : .unknown
-        let previous = receiverImports[local]
+        let previous = receiverValues[local]
         set(local, to: binding, conditional: conditional, at: offset)
         if conditional {
-            updateImport(local, to: nil, at: offset)
+            updateReceiver(local, to: .unknown, at: offset)
         } else if alias != nil {
-            updateImport(local, to: .namespace(module), at: offset)
+            updateReceiver(local, to: .imported(.namespace(module)), at: offset)
         } else {
             var prefixes = Set((1 ... parts.count).map { parts.prefix($0).joined(separator: ".") })
-            if case let .package(loaded) = previous {
+            if case let .imported(.package(loaded)) = previous {
                 prefixes.formUnion(loaded)
             }
-            updateImport(local, to: .package(prefixes), at: offset)
+            updateReceiver(local, to: .imported(.package(prefixes)), at: offset)
         }
     }
 
@@ -238,21 +240,28 @@ struct PythonPackageBindings: Sendable {
     }
 
     private mutating func set(_ name: String, to value: Binding, conditional: Bool, at offset: Int) {
-        bindings[name] = conditional && binding(name) != value ? .unknown : value
-        if receiverImports[name] != nil {
-            updateImport(name, to: nil, at: offset)
+        let binding = conditional && binding(name) != value ? Binding.unknown : value
+        bindings[name] = binding
+        guard receiverValues[name] != nil else { return }
+        if !conditional, case let .nestedClass(declaration) = binding {
+            updateReceiver(name, to: .localClass(PythonModuleClass(path: path, offset: declaration)), at: offset)
+        } else {
+            updateReceiver(name, to: .unknown, at: offset)
         }
     }
 
-    private mutating func updateImport(
-        _ name: String, to origin: MemberReceiverBindings.PythonImportBinding?, at offset: Int
+    private mutating func updateReceiver(
+        _ name: String, to value: PythonReceiverNamespace.Value, at offset: Int
     ) {
-        receiverImports[name] = origin
-        let event = PythonReceiverNamespace.Event(offset: offset, origin: origin)
-        if importEvents[name]?.last?.offset == offset {
-            importEvents[name]?.removeLast()
+        if receiverValues[name] == value {
+            return
         }
-        importEvents[name, default: []].append(event)
+        receiverValues[name] = value
+        let event = PythonReceiverNamespace.Event(offset: offset, value: value)
+        if receiverEvents[name]?.last?.offset == offset {
+            receiverEvents[name]?.removeLast()
+        }
+        receiverEvents[name, default: []].append(event)
     }
 
     private func matchCaptures(in pattern: Node, text: String) -> [String] {
@@ -319,9 +328,15 @@ struct PythonPackageBindings: Sendable {
 
 /// Module imports are consulted after lexical lookup so parameters and locals can still shadow them.
 package struct PythonReceiverNamespace: Sendable {
+    enum Value: Equatable, Sendable {
+        case imported(MemberReceiverBindings.PythonImportBinding)
+        case localClass(PythonModuleClass)
+        case unknown
+    }
+
     struct Event: Sendable {
         let offset: Int
-        let origin: MemberReceiverBindings.PythonImportBinding?
+        let value: Value
     }
 
     private let events: [String: [Event]]
@@ -339,6 +354,11 @@ package struct PythonReceiverNamespace: Sendable {
         var result = self
         result.eager = eager
         return result
+    }
+
+    func nonImportBinding(_ name: String, at offset: Int) -> MemberReceiverBindings.Binding? {
+        let binding = binding(name, at: offset)
+        return binding?.pythonImport == nil ? binding : nil
     }
 
     func binding(_ name: String, at offset: Int) -> MemberReceiverBindings.Binding? {
@@ -360,13 +380,14 @@ package struct PythonReceiverNamespace: Sendable {
         } else {
             event = final
         }
-        return MemberReceiverBindings.Binding(
-            hint: ReceiverTypeHint(),
-            evidence: .known,
-            from: event.offset,
-            through: Int.max,
-            scopeStart: nil,
-            pythonImport: event.origin
+        var binding = MemberReceiverBindings.Binding(
+            hint: ReceiverTypeHint(), evidence: .known, from: event.offset, through: Int.max, scopeStart: nil
         )
+        switch event.value {
+        case let .imported(origin): binding.pythonImport = origin
+        case let .localClass(declaration): binding.pythonModuleClass = declaration
+        case .unknown: break
+        }
+        return binding
     }
 }
