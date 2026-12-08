@@ -357,6 +357,7 @@ extension ScriptInvocationEffects {
             return true
         }
         let knownNonemptyArray = visitsHoles && collection?.kind == "array"
+            && collection?.children.contains(where: Self.isOperand) == true
             && collection?.children.contains(where: { $0.kind == "spread_element" }) == false
         let condition = node.firstChild(fieldName: "condition").flatMap { $0.kind == "empty_statement" ? nil : $0 }
         let increment = node.firstChild(fieldName: "increment")
