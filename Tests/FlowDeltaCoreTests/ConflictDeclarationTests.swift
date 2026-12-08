@@ -219,6 +219,21 @@ final class ConflictDeclarationTests: XCTestCase {
 
     // MARK: Removed types
 
+    func testBothBranchesRemovingAFunctionProduceOneFinding() throws {
+        let result = try FlowConflictPreview.make(
+            left: Fixture.report("left", functions: [Fixture.removal(shippingTotal, branch: "left")]),
+            right: Fixture.report("right", functions: [Fixture.removal(shippingTotal, branch: "right")])
+        )
+
+        XCTAssertEqual(result.findings.map(\.kind), [.sameStatement])
+        let finding = try XCTUnwrap(result.findings.first)
+        XCTAssertEqual(finding.confidence, .medium)
+        XCTAssertEqual(finding.functionID, shippingTotal.entity.id)
+        XCTAssertEqual(finding.left.state, .removed)
+        XCTAssertEqual(finding.right.state, .removed)
+        XCTAssertEqual(finding.left, finding.right)
+    }
+
     func testRemovingATypeAddsNothingToTheFindingsOfItsRemovedMembers() throws {
         let type = Fixture.entity(
             "Cart",
