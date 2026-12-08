@@ -30,14 +30,14 @@ struct ConflictSide {
     /// The callees each call-graph caller still calls, by caller node ID, sorted.
     let calleesByCaller: [StableID: [StableID]]
     let callGraphNodes: [StableID: CallGraphNode]
-    let callNodeByEntity: [StableID: StableID]
+    let callNodeIdentities: CallNodeIdentity
     /// The base text of each file the report compares, by base path.
     let baseTexts: [String: String]
 
     init(_ branch: ConflictBranch, report: RevisionFlowDeltaReport) {
         self.branch = branch
         self.report = report
-        callNodeByEntity = CallNodeIdentity(report).nodeByEntity
+        callNodeIdentities = CallNodeIdentity(report)
         functions = report.functionDeltas.sorted { $0.id < $1.id }
         var changes: [StableID: ConflictFunctionChanges] = [:]
         var functionsByBaseEntity: [StableID: FunctionFlowDelta] = [:]

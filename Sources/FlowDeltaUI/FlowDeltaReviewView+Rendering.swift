@@ -241,7 +241,7 @@ extension FlowDeltaReviewView {
             displayPlaceholder("No call graph available")
             return
         }
-        let node = function.entityChange.entityID.flatMap { callNodeIdentities?.nodeByEntity[$0] }
+        let node = callNodeIdentities?.node(for: function.entityChange)
         let roots = node.map { Set([$0]) } ?? Set(callGraph.nodes.compactMap {
             $0.path == function.path && $0.name == function.displayName ? $0.id : nil
         })
