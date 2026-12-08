@@ -412,6 +412,7 @@ struct CallResolver {
         _ imported: PythonReceiverImport, site: CallSite, operand: String?, canResolveModule: Bool, for caller: Caller
     ) -> Resolved? {
         if let declaration = index.pythonImportedScope(imported, from: caller.scope) {
+            guard !index.pythonClassShadows(site.name, in: declaration) else { return nil }
             if declaration.path == caller.entity.path,
                let range = index.pythonLocalClassBody(imported, side: caller.scope.side)
             {

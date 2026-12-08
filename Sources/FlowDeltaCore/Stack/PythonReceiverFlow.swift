@@ -32,23 +32,44 @@ struct PythonReceiverFlow {
     }
 
     let transfers: Transfers
-    private let namespace: PythonReceiverNamespace
+    let namespace: PythonReceiverNamespace
     private let path: String
 
     var bindings: [String: [MemberReceiverBindings.Binding]] = [:]
     var loops: [LoopExits] = []
-    private struct HandlerExits {
-        let checkpoint: Int
-        let scope: Range<Int>
-        var abrupt: [Bindings] = []
+    enum ExitKind: Hashable {
+        case returning
+        case raising(String?)
     }
 
-    private var handlers: [HandlerExits] = []
+    struct AbruptExit {
+        let kind: ExitKind
+        let delta: Bindings
+
+        func after(_ input: Bindings) -> Self {
+            Self(kind: kind, delta: input.merging(delta) { _, newer in newer })
+        }
+    }
+
+    struct SuiteOutcome {
+        var normal: Bindings?
+        var abrupt: [AbruptExit]
+    }
+
+    private struct ExitCollector {
+        let checkpoint: Int
+        let scope: Range<Int>
+        var exits: [AbruptExit] = []
+    }
+
+    private var exitCollectors: [ExitCollector] = []
+    var handledExceptions: [String?] = []
     private var journal: [(name: String, previous: State?)] = []
     private var journalScopes: [Range<Int>] = []
     private var classPath: [String] = []
     /// The write sites of each enclosing function body being visited, innermost last.
     private var enclosingWrites: [[String: [Int]]] = []
+    var globalNames: [Set<String>] = []
 
     init(
         entity: SourceEntity,
@@ -68,6 +89,7 @@ struct PythonReceiverFlow {
         }
         if MemberDeclarations.isCallable(entity.kind) {
             let names = Self.lexicalNames(in: body)
+            globalNames.append(names.globals)
             for (name, value) in captured where !names.globals.contains(name) {
                 state[name] = value
             }
@@ -90,17 +112,30 @@ struct PythonReceiverFlow {
         visit(body, in: region, state: &state)
     }
 
-    func constructor(_ type: String, at offset: Int) -> ReceiverTypeHint {
-        if !type.contains("."), let result = binding(type, at: offset)?.pythonCallResult {
-            return result
+    func constructor(_ type: String, at offset: Int, awaited: Bool = false) -> ReceiverTypeHint {
+        if !type.contains("."), let lexical = binding(type, at: offset),
+           let callable = lexical.pythonCallableEffects
+        {
+            return callable.kind.exposesResult(awaited: awaited) ? lexical.pythonCallResult ?? ReceiverTypeHint()
+                : ReceiverTypeHint()
         }
-        return Self.constructor(type) { name in
+        if !type.contains("."), binding(type, at: offset) == nil,
+           let callable = namespace.callable(named: type, at: offset), callable.kind != .synchronous || awaited
+        {
+            return callable.kind.exposesResult(awaited: awaited) ? callable.annotatedResult ?? ReceiverTypeHint()
+                : ReceiverTypeHint()
+        }
+        let hint = Self.constructor(type) { name in
             if let local = binding(name, at: offset) {
                 return local
             }
-            return type.contains(".") ? namespace.binding(name, at: offset)
+            return awaited || type.contains(".") ? namespace.binding(name, at: offset)
                 : namespace.nonImportBinding(name, at: offset)
         }
+        guard awaited else { return hint }
+        guard var imported = hint.pythonImport else { return ReceiverTypeHint() }
+        imported.awaited = true
+        return ReceiverTypeHint(pythonImport: imported)
     }
 
     func binding(_ name: String, at offset: Int) -> MemberReceiverBindings.Binding? {
@@ -116,6 +151,8 @@ struct PythonReceiverFlow {
             var classObject: String?
             var localClass: PythonModuleClass?
             var callResult: ReceiverTypeHint?
+            var callable: PythonCallableEffects?
+            var deferred: PythonDeferredCall?
             switch value {
             case .unbound, .unknown, .variable:
                 hint = ReceiverTypeHint()
@@ -135,11 +172,17 @@ struct PythonReceiverFlow {
                 evidence = .known
                 imported = nil
                 localClass = declaration
-            case let .callResult(result):
+            case let .callable(effects, result):
                 hint = ReceiverTypeHint()
                 evidence = .known
                 imported = nil
+                callable = effects
                 callResult = result
+            case let .deferred(value):
+                hint = ReceiverTypeHint()
+                evidence = .known
+                imported = nil
+                deferred = value
             case let .imported(origin):
                 hint = ReceiverTypeHint()
                 evidence = .known
@@ -155,6 +198,8 @@ struct PythonReceiverFlow {
                 pythonClassObject: classObject,
                 pythonModuleClass: localClass,
                 pythonCallResult: callResult,
+                pythonCallableEffects: callable,
+                pythonDeferredCall: deferred,
                 into: &bindings
             )
         }
@@ -219,17 +264,23 @@ struct PythonReceiverFlow {
         return delta
     }
 
-    mutating func evaluateHandler(
-        _ node: SyntaxNode, in region: Region, startingWith updates: Bindings, state: inout Bindings
-    ) -> (normal: Bindings?, abrupt: [Bindings]) {
+    mutating func evaluateAbrupt(
+        _ node: SyntaxNode, in region: Region, startingWith updates: Bindings = [:], state: inout Bindings
+    ) -> SuiteOutcome {
         let start = checkpoint(in: region)
-        handlers.append(HandlerExits(checkpoint: start, scope: region.scope))
+        exitCollectors.append(ExitCollector(checkpoint: start, scope: region.scope))
         apply(updates, from: node.range.start.utf16Offset, in: region, to: &state)
         let continues = visit(node, in: region, state: &state)
         let normal = continues ? changes(since: start, in: state) : nil
-        let abrupt = handlers.removeLast().abrupt
+        let exits = exitCollectors.removeLast().exits
         restore(start, state: &state)
-        return (normal, abrupt)
+        let byKind = Dictionary(grouping: exits, by: \.kind)
+        var reported: Set<ExitKind> = []
+        let abrupt = exits.compactMap { exit -> AbruptExit? in
+            guard reported.insert(exit.kind).inserted, let sameKind = byKind[exit.kind] else { return nil }
+            return AbruptExit(kind: exit.kind, delta: joinedBranches(sameKind.map(\.delta), in: state))
+        }
+        return SuiteOutcome(normal: normal, abrupt: abrupt)
     }
 
     /// False means this path leaves its current suite before the next statement.
@@ -243,22 +294,21 @@ struct PythonReceiverFlow {
             return visitIf(node, in: region, state: &state)
         case "boolean_operator":
             visitBoolean(node, in: region, state: &state)
+        case "await":
+            return visitAwait(node, in: region, state: &state)
         case "for_statement", "while_statement":
             return visitLoop(node, in: region, state: &state)
         case "break_statement", "continue_statement":
             recordLoopExit(breaking: node.kind == "break_statement", in: region, state: state)
             return false
         case "return_statement", "raise_statement":
-            for child in node.children where child.isNamed {
-                visit(child, in: region, state: &state)
-            }
-            recordHandlerExit(in: region, state: state)
-            return false
+            return visitAbruptStatement(node, in: region, state: &state)
         case "match_statement":
             return visitMatch(node, in: region, state: &state)
         case "try_statement", "with_statement":
             return visitProtectedSuite(node, in: region, state: &state)
         case "import_statement", "import_from_statement":
+            forward([AbruptExit(kind: .raising(nil), delta: [:])], in: region, state: state)
             apply(Self.imports(in: node, after: state), from: node.range.end.utf16Offset, in: region, to: &state)
         case let kind where Self.comprehensions.contains(kind):
             visitComprehension(node, in: region, state: &state)
@@ -268,10 +318,11 @@ struct PythonReceiverFlow {
         return true
     }
 
-    private mutating func recordHandlerExit(in region: Region, state: Bindings) {
-        guard let handler = handlers.last, handler.scope == region.scope else { return }
-        let delta = changes(since: handler.checkpoint, in: state)
-        handlers[handlers.index(before: handlers.endIndex)].abrupt.append(delta)
+    mutating func forward(_ exits: [AbruptExit], in region: Region, state: Bindings) {
+        guard !exits.isEmpty, let collector = exitCollectors.last, collector.scope == region.scope else { return }
+        let prefix = changes(since: collector.checkpoint, in: state)
+        exitCollectors[exitCollectors.index(before: exitCollectors.endIndex)].exits
+            .append(contentsOf: exits.map { $0.after(prefix) })
     }
 
     private mutating func recordLoopExit(breaking: Bool, in region: Region, state: Bindings) {
@@ -292,26 +343,41 @@ struct PythonReceiverFlow {
             return visitHandler(node, in: region, state: &state)
         }
         for child in node.children where child.isNamed {
+            if node.kind == "assignment", child.fieldName == "left", child.kind == "identifier" {
+                continue
+            }
             if !visit(child, in: region, state: &state) {
                 return false
             }
         }
-        if node.kind == "call", let function = node.firstChild(fieldName: "function"),
-           function.kind == "identifier", state[function.text] == nil
+        if node.kind == "call" {
+            applyCallEffects(of: node, in: region, state: &state)
+        }
+        if Self.interruptibleExpressions.contains(node.kind)
+            || node.kind == "identifier" && state[node.text] == .unbound
         {
-            let writes = namespace.possibleGlobalWrites(of: function.text)
-            let changes = Dictionary(uniqueKeysWithValues: writes.filter { state[$0] == nil }
-                .map { ($0, State.unknown) })
-            apply(changes, from: node.range.end.utf16Offset, in: region, to: &state)
+            forward([AbruptExit(kind: .raising(nil), delta: [:])], in: region, state: state)
         }
         let names = Set(Self.targets(of: node))
+        if names.isEmpty, node.kind == "assignment",
+           let target = node.firstChild(fieldName: "left"), ["attribute", "subscript"].contains(target.kind),
+           let value = node.firstChild(fieldName: "right"), let deferred = deferredCall(of: value, in: state)
+        {
+            invalidateGlobals(deferred.effects.writes, at: node, in: region, state: &state)
+        }
         if !names.isEmpty {
             let hint = assignmentHint(of: node)
+            let deferred = node.firstChild(fieldName: "right").flatMap { deferredCall(of: $0, in: state) }
             let function = node.firstChild(fieldName: "right")?.firstChild(fieldName: "function")
             let typeSpelling = function?.text.split(separator: ".").last?.first?.isUppercase == true
             let canGuess = ["assignment", "as_pattern"].contains(node.kind)
                 && node.firstChild(fieldName: "type") == nil && !typeSpelling
             let updates = Dictionary(uniqueKeysWithValues: names.map { name -> (String, State) in
+                if let deferred, node.firstChild(fieldName: "left")?.kind == "identifier",
+                   node.firstChild(fieldName: "type") == nil
+                {
+                    return (name, .deferred(deferred))
+                }
                 if hint != ReceiverTypeHint() {
                     return (name, .type(hint))
                 }
@@ -328,14 +394,10 @@ struct PythonReceiverFlow {
         return true
     }
 
-    private mutating func invalidateGlobals(at node: SyntaxNode, in region: Region, state: inout Bindings) {
-        let supplied = node.firstChild(fieldName: "arguments")?.children.filter(\.isNamed) ?? []
-        let possibleWriters = supplied + [node.firstChild(fieldName: "function")].compactMap(\.self)
-        let writes = Set(possibleWriters.filter { $0.kind == "identifier" && state[$0.text] == nil }
-            .flatMap { namespace.possibleGlobalWrites(of: $0.text) })
-        let changes = Dictionary(uniqueKeysWithValues: writes.filter { state[$0] == nil }.map { ($0, State.unknown) })
-        apply(changes, from: node.range.end.utf16Offset, in: region, to: &state)
-    }
+    private static let interruptibleExpressions: Set<String> = [
+        "call", "attribute", "subscript", "binary_operator", "comparison_operator", "unary_operator",
+        "assert_statement"
+    ]
 
     private mutating func visitHandler(_ node: SyntaxNode, in region: Region, state: inout Bindings) -> Bool {
         let aliases = Self.exceptionAliases(in: node)
@@ -414,13 +476,17 @@ struct PythonReceiverFlow {
         path: String,
         transfers: Transfers,
         enclosingWrites: [[String: [Int]]],
-        namespace: PythonReceiverNamespace
+        namespace: PythonReceiverNamespace,
+        globalNames: [Set<String>],
+        handledExceptions: [String?]
     ) {
         self.classPath = classPath
         self.path = path
         self.transfers = transfers
         self.namespace = namespace
         self.enclosingWrites = enclosingWrites
+        self.globalNames = globalNames
+        self.handledExceptions = handledExceptions
     }
 
     /// Replay with separate receiver observations and the same lexical write sites.
@@ -430,27 +496,10 @@ struct PythonReceiverFlow {
             path: path,
             transfers: transfers,
             enclosingWrites: enclosingWrites,
-            namespace: namespace
+            namespace: namespace,
+            globalNames: globalNames,
+            handledExceptions: handledExceptions
         )
-    }
-
-    func valueHint(_ node: SyntaxNode?) -> ReceiverTypeHint {
-        guard let node else { return ReceiverTypeHint() }
-        if node.kind == "identifier" {
-            return binding(node.text, at: node.range.start.utf16Offset)?.hint ?? ReceiverTypeHint()
-        }
-        if node.kind == "call", let function = node.firstChild(fieldName: "function"),
-           let type = MemberReceiverBindings.typeName(MemberDeclarations.leaves(of: function).map(\.text))
-        {
-            return constructor(type, at: function.range.start.utf16Offset)
-        }
-        return MemberReceiverBindings.inferredLiteral(node, language: .python) { root in
-            binding(root.text, at: root.range.start.utf16Offset) != nil
-        }
-    }
-
-    private static func annotationHint(_ annotation: SyntaxNode) -> ReceiverTypeHint {
-        ReceiverTypeHint.read(MemberDeclarations.leaves(of: annotation).map(\.text), language: .python)
     }
 }
 
@@ -496,7 +545,9 @@ extension PythonReceiverFlow {
             }
             record(values, from: scope.lowerBound, in: nested)
             enclosingWrites.append(Self.writeSites(in: body, parameters: parameterNames))
+            globalNames.append(names.globals)
             visit(body, in: nested, state: &values)
+            globalNames.removeLast()
             enclosingWrites.removeLast()
         }
         recordDefinitionBinding(node, definition: definition, in: region, state: &state)
@@ -512,10 +563,14 @@ extension PythonReceiverFlow {
                 } else {
                     .classObject((classPath + [name]).joined(separator: "."))
                 }
-            } else if node.kind == "function_definition",
-                      let annotation = definition.firstChild(fieldName: "return_type")
-            {
-                .callResult(Self.annotationHint(annotation))
+            } else if node.kind == "function_definition" {
+                .callable(
+                    namespace.callable(at: definition.range.start.utf16Offset) ?? PythonCallableEffects(
+                        kind: definition.children.contains { $0.kind == "async" } ? .coroutine : .synchronous,
+                        writes: []
+                    ),
+                    result: definition.firstChild(fieldName: "return_type").map(Self.annotationHint)
+                )
             } else {
                 .unknown
             }

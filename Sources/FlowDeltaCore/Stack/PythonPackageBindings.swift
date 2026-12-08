@@ -7,6 +7,7 @@ import TreeSitterPython
 struct PythonPackageBindings: Sendable {
     enum Binding: Equatable, Sendable {
         case nestedClass(offset: Int)
+        case callable(offset: Int)
         case submodule
         case unknown
     }
@@ -22,7 +23,7 @@ struct PythonPackageBindings: Sendable {
     private var loaded: Set<String> = []
     private var maybeLoaded: Set<String> = []
     private var hasWildcardImport = false
-    private var globalWrites: [String: Set<String>] = [:]
+    var definitions = PythonDefinitionFacts()
     private let path: String
     private let isPackage: Bool
 
@@ -46,11 +47,13 @@ struct PythonPackageBindings: Sendable {
         let isInitializer = snapshot.path.split(separator: "/").last == "__init__.py"
         guard snapshot.language == .python,
               isInitializer || snapshot.text.contains("class") || snapshot.text.contains("import")
+              || snapshot.text.contains("def")
         else { return nil }
         let root = parsedRoot ?? Self.parse(snapshot.text)
         guard let root, !root.hasError else { return nil }
         path = snapshot.path
         isPackage = isInitializer
+        readDefinitions(in: root, text: snapshot.text)
         read(root, text: snapshot.text)
     }
 
@@ -61,7 +64,7 @@ struct PythonPackageBindings: Sendable {
     }
 
     var receiverNamespace: PythonReceiverNamespace {
-        PythonReceiverNamespace(events: receiverEvents, globalWrites: globalWrites)
+        PythonReceiverNamespace(events: receiverEvents, callables: definitions.callables.mapValues(\.effects))
     }
 
     func binding(_ name: String) -> Binding? {
@@ -86,24 +89,14 @@ struct PythonPackageBindings: Sendable {
         let declaration = node.child(byFieldName: "definition") ?? node
         switch declaration.nodeType {
         case "class_definition", "function_definition", "lambda":
-            if publishesNames {
-                let evaluated = children(node).filter { $0.nodeType == "decorator" }
-                    + children(declaration).filter {
-                        ["parameters", "lambda_parameters", "argument_list"].contains($0.nodeType ?? "")
-                    }
-                readEvaluatedBindings(evaluated, text: text, conditional: conditional)
-                if let name = spelling(declaration.child(byFieldName: "name"), in: text) {
-                    recordGlobalWrites(of: declaration, named: name, text: text)
-                    let value: Binding = declaration.nodeType == "class_definition"
-                        ? .nestedClass(offset: declaration.range.location) : .unknown
-                    pending.append(.publish(name, value, conditional: conditional, offset: NSMaxRange(node.range)))
-                }
-            }
-            if isPackage, declaration.nodeType == "class_definition",
-               let body = declaration.child(byFieldName: "body")
-            {
-                pending.append(.visit(body, conditional: conditional, publishesNames: false))
-            }
+            readDefinition(
+                node,
+                declaration: declaration,
+                text: text,
+                conditional: conditional,
+                publishesNames: publishesNames,
+                pending: &pending
+            )
         case "import_statement", "import_from_statement":
             readImport(node, text: text, conditional: conditional, publishesNames: publishesNames)
         default:
@@ -139,32 +132,36 @@ struct PythonPackageBindings: Sendable {
         }
     }
 
-    private mutating func recordGlobalWrites(of declaration: Node, named name: String, text: String) {
-        guard declaration.nodeType == "function_definition", let body = declaration.child(byFieldName: "body") else {
-            return
-        }
-        globalWrites[name, default: []].formUnion(writtenGlobals(in: body, text: text))
-    }
-
-    private func writtenGlobals(in body: Node, text: String) -> Set<String> {
-        var globals: Set<String> = []
-        var writes: Set<String> = []
-        var pending = [body]
-        while let node = pending.popLast() {
-            let declaration = node.child(byFieldName: "definition") ?? node
-            if ["function_definition", "class_definition", "lambda"].contains(declaration.nodeType ?? "") {
-                if let name = spelling(declaration.child(byFieldName: "name"), in: text) {
-                    writes.insert(name)
+    private mutating func readDefinition(
+        _ node: Node,
+        declaration: Node,
+        text: String,
+        conditional: Bool,
+        publishesNames: Bool,
+        pending: inout [Step]
+    ) {
+        if publishesNames {
+            let evaluated = children(node).filter { $0.nodeType == "decorator" }
+                + children(declaration).filter {
+                    ["parameters", "lambda_parameters", "argument_list"].contains($0.nodeType ?? "")
                 }
-                continue
+            readEvaluatedBindings(evaluated, text: text, conditional: conditional)
+            if let name = spelling(declaration.child(byFieldName: "name"), in: text) {
+                let value: Binding = if declaration.nodeType == "class_definition" {
+                    .nestedClass(offset: declaration.range.location)
+                } else if declaration.nodeType == "function_definition" {
+                    .callable(offset: declaration.range.location)
+                } else {
+                    .unknown
+                }
+                pending.append(.publish(name, value, conditional: conditional, offset: NSMaxRange(node.range)))
             }
-            if node.nodeType == "global_statement" {
-                globals.formUnion(children(node).compactMap { spelling($0, in: text) })
-            }
-            writes.formUnion(targets(in: node).flatMap { names(in: $0, text: text) })
-            pending.append(contentsOf: children(node))
         }
-        return globals.intersection(writes)
+        if isPackage, declaration.nodeType == "class_definition",
+           let body = declaration.child(byFieldName: "body")
+        {
+            pending.append(.visit(body, conditional: conditional, publishesNames: false))
+        }
     }
 
     private mutating func readEvaluatedBindings(_ roots: [Node], text: String, conditional: Bool) {
@@ -217,7 +214,7 @@ struct PythonPackageBindings: Sendable {
                 }
             } else if publishesNames, let source {
                 let local = alias ?? imported
-                let previous = receiverValues[local]
+                let previous = receiverValues[local] ?? (binding(local) == nil ? nil : .unknown)
                 set(local, to: .unknown, conditional: conditional, at: offset)
                 let origin = MemberReceiverBindings.PythonImportBinding.symbol(module: source, member: imported)
                 updateReceiver(local, to: importedValue(origin, conditional: conditional, after: previous), at: offset)
@@ -235,9 +232,9 @@ struct PythonPackageBindings: Sendable {
         let parts = module.split(separator: ".")
         guard publishesNames, let root = parts.first else { return }
         let local = alias ?? String(root)
-        let binding: Binding = child?.name == local && child?.isDirect == true ? .submodule : .unknown
-        let previous = receiverValues[local]
-        set(local, to: binding, conditional: conditional, at: offset)
+        let importedBinding: Binding = child?.name == local && child?.isDirect == true ? .submodule : .unknown
+        let previous = receiverValues[local] ?? (binding(local) == nil ? nil : .unknown)
+        set(local, to: importedBinding, conditional: conditional, at: offset)
         let origin: MemberReceiverBindings.PythonImportBinding
         if alias != nil {
             origin = .namespace(module)
@@ -288,11 +285,14 @@ struct PythonPackageBindings: Sendable {
     private mutating func set(_ name: String, to value: Binding, conditional: Bool, at offset: Int) {
         let binding = conditional && binding(name) != value ? Binding.unknown : value
         bindings[name] = binding
-        guard receiverValues[name] != nil else { return }
-        if !conditional, case let .nestedClass(declaration) = binding {
-            updateReceiver(name, to: .localClass(PythonModuleClass(path: path, offset: declaration)), at: offset)
-        } else {
-            updateReceiver(name, to: .unknown, at: offset)
+        if !conditional, case let .callable(declaration) = binding {
+            updateReceiver(name, to: .callable(declaration), at: offset)
+        } else if receiverValues[name] != nil {
+            if !conditional, case let .nestedClass(declaration) = binding {
+                updateReceiver(name, to: .localClass(PythonModuleClass(path: path, offset: declaration)), at: offset)
+            } else {
+                updateReceiver(name, to: .unknown, at: offset)
+            }
         }
     }
 
@@ -326,7 +326,7 @@ struct PythonPackageBindings: Sendable {
         )
     }
 
-    private func targets(in node: Node) -> [Node] {
+    func targets(in node: Node) -> [Node] {
         switch node.nodeType {
         case "assignment" where node.child(byFieldName: "right") == nil: []
         case "assignment", "augmented_assignment", "for_statement":
@@ -339,7 +339,7 @@ struct PythonPackageBindings: Sendable {
         }
     }
 
-    private func names(in node: Node, text: String) -> [String] {
+    func names(in node: Node, text: String) -> [String] {
         var result: [String] = []
         var pending = [node]
         while let current = pending.popLast() {
@@ -352,11 +352,11 @@ struct PythonPackageBindings: Sendable {
         return result
     }
 
-    private func children(_ node: Node) -> [Node] {
+    func children(_ node: Node) -> [Node] {
         (0 ..< node.namedChildCount).compactMap { node.namedChild(at: $0) }.filter { $0.nodeType != "comment" }
     }
 
-    private func spelling(_ node: Node?, in text: String) -> String? {
+    func spelling(_ node: Node?, in text: String) -> String? {
         guard let node, let range = Range(node.range, in: text) else { return nil }
         return String(text[range])
     }
@@ -377,6 +377,7 @@ package struct PythonReceiverNamespace: Sendable {
     enum Value: Equatable, Sendable {
         case imported(MemberReceiverBindings.PythonImportBinding)
         case localClass(PythonModuleClass)
+        case callable(Int)
         case unknown
     }
 
@@ -386,21 +387,26 @@ package struct PythonReceiverNamespace: Sendable {
     }
 
     private let events: [String: [Event]]
-    private let globalWrites: [String: Set<String>]
+    private let callables: [Int: PythonCallableEffects]
     private var eager = false
 
     package init() {
         events = [:]
-        globalWrites = [:]
+        callables = [:]
     }
 
-    init(events: [String: [Event]], globalWrites: [String: Set<String>]) {
+    init(events: [String: [Event]], callables: [Int: PythonCallableEffects]) {
         self.events = events.mapValues { $0.sorted { $0.offset < $1.offset } }
-        self.globalWrites = globalWrites
+        self.callables = callables
     }
 
-    func possibleGlobalWrites(of function: String) -> Set<String> {
-        globalWrites[function] ?? []
+    func callable(at offset: Int) -> PythonCallableEffects? {
+        callables[offset]
+    }
+
+    func callable(named name: String, at offset: Int) -> PythonCallableEffects? {
+        guard case let .callable(declaration) = event(name, at: offset)?.value else { return nil }
+        return callables[declaration]
     }
 
     func inExecutionOrder(_ eager: Bool) -> Self {
@@ -414,7 +420,7 @@ package struct PythonReceiverNamespace: Sendable {
         return binding?.pythonImport == nil ? binding : nil
     }
 
-    func binding(_ name: String, at offset: Int) -> MemberReceiverBindings.Binding? {
+    private func event(_ name: String, at offset: Int) -> Event? {
         guard let history = events[name], let final = history.last else { return nil }
         let event: Event
         if eager {
@@ -433,12 +439,22 @@ package struct PythonReceiverNamespace: Sendable {
         } else {
             event = final
         }
+        return event
+    }
+
+    func containsBinding(_ name: String, at offset: Int) -> Bool {
+        event(name, at: offset) != nil
+    }
+
+    func binding(_ name: String, at offset: Int) -> MemberReceiverBindings.Binding? {
+        guard let event = event(name, at: offset) else { return nil }
         var binding = MemberReceiverBindings.Binding(
             hint: ReceiverTypeHint(), evidence: .known, from: event.offset, through: Int.max, scopeStart: nil
         )
         switch event.value {
         case let .imported(origin): binding.pythonImport = origin
         case let .localClass(declaration): binding.pythonModuleClass = declaration
+        case .callable: return nil
         case .unknown: break
         }
         return binding

@@ -158,13 +158,11 @@ package struct MemberIndex: Sendable {
             paths.keys.reduce(into: [String: Set<String>]()) { result, path in
                 guard path.hasSuffix(".py") else { return }
                 let parts = path.split(separator: "/")
-                let name = if path.hasSuffix("/__init__.py") {
-                    parts.dropLast().last.map(String.init)
-                } else {
-                    parts.last.map { String($0.dropLast(3)) }
-                }
-                if let name {
-                    result[name, default: []].insert(path)
+                if let name = parts.last {
+                    result[String(name.dropLast(3)), default: []].insert(path)
+                    if name == "__init__.py", let package = parts.dropLast().last {
+                        result[String(package), default: []].insert(path)
+                    }
                 }
             }
         }
