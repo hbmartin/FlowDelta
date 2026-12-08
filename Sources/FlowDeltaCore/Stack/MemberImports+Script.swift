@@ -87,16 +87,24 @@ package extension MemberImports {
     static func scriptModuleSuffix(for module: String) -> String? {
         let stem = scriptStem(of: module)
         if stem.hasPrefix("@/") || stem.hasPrefix("~/") {
-            let suffix = String(stem.dropFirst(2))
-            return suffix.isEmpty ? nil : suffix
+            return nil
         }
         return stem.contains("/") ? stem : nil
     }
 
     static func scriptModuleStems(for module: String, importedBy path: String) -> [String]? {
-        guard module == "." || module == ".." || module.hasPrefix("./") || module.hasPrefix("../") else { return nil }
         let stem = scriptStem(of: module)
         var components = directory(of: path).split(separator: "/")
+        if stem.hasPrefix("@/") || stem.hasPrefix("~/") {
+            let tail = stem.dropFirst(2).split(separator: "/")
+            guard !tail.isEmpty, !tail.contains("."), !tail.contains("..") else { return [] }
+            if let source = components.lastIndex(of: "src") {
+                components = Array(components.prefix(through: source))
+            }
+            let local = (components + tail).joined(separator: "/")
+            return [local, local + "/index"]
+        }
+        guard module == "." || module == ".." || module.hasPrefix("./") || module.hasPrefix("../") else { return nil }
         for part in stem.split(separator: "/") where part != "." {
             if part == ".." {
                 guard !components.isEmpty else { return [] }

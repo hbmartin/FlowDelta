@@ -80,7 +80,14 @@ extension MemberIndex {
                         }
                     ).filter { SourcePathRole.isTest(path) || !$0.isTest }
                     let origins = Set(found.map { ScriptTypeOrigin(path: $0.path, typePath: $0.typePath) })
-                    modules.mergeAugmentation(raw, in: path, into: origins.union(metadata))
+                    let originals = origins.union(metadata)
+                    if originals.isEmpty, MemberImports.scriptModuleStems(for: specifier, importedBy: path) == nil,
+                       originalPaths.sources(of: specifier, from: path).isEmpty
+                    {
+                        modules.recordExternalAugmentation(specifier, in: path)
+                    } else {
+                        modules.mergeAugmentation(raw, in: path, into: originals)
+                    }
                 }
             }
             result[side] = modules
@@ -95,7 +102,9 @@ extension MemberIndex {
         let isDeclaredModule = exported.hasPrefix("\"")
         if let members = scriptModulePaths[scope.side]?.mergedPaths[exported] {
             guard members.contains(path), scope.isTest || !SourcePathRole.isTest(path) else { return false }
-            if scope.typePath.first == exported || scriptModulePaths[scope.side]?.sourceFiles[exported] == scope.path {
+            if scope.typePath.first == exported || scriptModulePaths[scope.side]?.sourceFiles[exported] == scope.path
+                || scriptModulePaths[scope.side]?.canNameAugmentedSibling(typePath, from: scope) == true
+            {
                 return true
             }
             guard let entry = readers[scope.side]?[scope.path] else { return false }
@@ -226,7 +235,7 @@ struct ScriptTypeOrigin: Hashable {
 struct ScriptModulePaths: Sendable {
     let stems: [String: Set<String>]
     let suffixes: [String: Set<String>]
-    let ambient: [String: Set<String>]
+    private(set) var ambient: [String: Set<String>]
     /// Physical declaration files for one merged module or augmented type, keyed by the type path qualifier.
     private(set) var mergedPaths: [String: Set<String>]
     private(set) var sourceFiles: [String: String] = [:]
@@ -270,6 +279,33 @@ struct ScriptModulePaths: Sendable {
             return canonical + path.dropFirst()
         }
         return path
+    }
+
+    mutating func recordExternalAugmentation(_ module: String, in path: String) {
+        ambient[module, default: []].insert(path)
+        mergedPaths[MemberIndex.ambientModuleComponent(module), default: []].insert(path)
+    }
+
+    func siblingTypePath(_ name: [String], in scope: MemberScope) -> [String]? {
+        guard let module = augmentationModule(of: scope) else { return nil }
+        return canonicalTypePath([module] + name, in: scope.path)
+    }
+
+    func canNameAugmentedSibling(_ type: [String], from scope: MemberScope) -> Bool {
+        guard let module = augmentationModule(of: scope) else { return false }
+        return (canonicalPaths[scope.path] ?? [:]).contains { raw, canonical in
+            raw.first == module && type.starts(with: canonical)
+        }
+    }
+
+    private func augmentationModule(of scope: MemberScope) -> String? {
+        let qualifiers = Set((canonicalPaths[scope.path] ?? [:]).compactMap { raw, canonical -> String? in
+            guard let module = raw.first, module.hasPrefix("\""), scope.typePath.starts(with: canonical) else {
+                return nil
+            }
+            return module
+        })
+        return qualifiers.count == 1 ? qualifiers.first : nil
     }
 
     mutating func mergeAugmentation(_ name: [String], in file: String, into originals: Set<ScriptTypeOrigin>) {

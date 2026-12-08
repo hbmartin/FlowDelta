@@ -358,6 +358,11 @@ package struct MemberIndex: Sendable {
         guard let last = parts.last else { return nil }
         let known = declarations(scope.side).tables(includingTests: scope.isTest).types[scope.family]?[last] ?? []
         for depth in stride(from: scope.typePath.count, through: 0, by: -1) {
+            if depth == 0, scope.family == .script,
+               let sibling = scriptModulePaths[scope.side]?.siblingTypePath(parts, in: scope), known.contains(sibling)
+            {
+                return sibling
+            }
             let path = Array(scope.typePath.prefix(depth)) + parts
             let canonical = scope.family == .script
                 ? scriptModulePaths[scope.side]?.canonicalTypePath(path, in: scope.path) ?? path
