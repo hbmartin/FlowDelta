@@ -240,15 +240,6 @@ extension ScriptReceiverFlow {
         return false
     }
 
-    func isImmediatelyWritable(
-        _ target: SyntaxNode, from offset: Int, initialized: Set<Location>
-    ) -> Bool {
-        guard let scope = binding(target.text, at: target.range.start.utf16Offset)?.scriptScope else { return false }
-        let location = Location(name: target.text, scope: scope)
-        return !immutableLocations.contains(location)
-            && (initialized.contains(location) || (lexicalInitializations[location] ?? 0) <= offset)
-    }
-
     func completesImmediately(_ node: SyntaxNode) -> Bool {
         guard let value = Self.callbackOperand(node) else { return false }
         if ["number", "string", "true", "false", "null", "arrow_function", "function_expression"].contains(value.kind) {

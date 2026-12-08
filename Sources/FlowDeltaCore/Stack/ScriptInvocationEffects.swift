@@ -12,6 +12,7 @@ struct ScriptInvocationEffects {
     struct State {
         var values: [Location: ScriptCallbackValue]
         var initialized: Set<Location> = []
+        var maybeInitialized: Set<Location> = []
         var writes: Set<Mutation> = []
         var definite: Set<StableID> = []
         var uninterrupted = true
@@ -36,6 +37,7 @@ struct ScriptInvocationEffects {
         let range: Range<Int>
         let values: [Location: ScriptCallbackValue]
         let initialized: Set<Location>
+        let maybeInitialized: Set<Location>
     }
 
     indirect enum Settlement: Hashable {
@@ -44,6 +46,7 @@ struct ScriptInvocationEffects {
         case unknown
         case continuation(Suspension, callable: StableID, active: Set<StableID>)
         case scoped(DeferredScope, Settlement)
+        case finalizing(Settlement, Finalizer)
     }
 
     struct Path {
@@ -57,6 +60,7 @@ struct ScriptInvocationEffects {
         let active: Set<StableID>
         let values: [Location: ScriptCallbackValue]
         let initialized: Set<Location>
+        let maybeInitialized: Set<Location>
         let parameters: [Location: ScriptCallbackValue]
     }
 
@@ -65,6 +69,7 @@ struct ScriptInvocationEffects {
         var mode: Mode
         var resultCall: StableID?
         var hasFinalizer = false
+        var isAsync = false
     }
 
     struct Control {
@@ -81,7 +86,14 @@ struct ScriptInvocationEffects {
     var exhausted = false
     private(set) var wideningInvocationInspections = 0
     private var transfers: [Key: [Path]] = [:]
-    var stops: [Path] = []
+    private struct ThrowSummary {
+        var state: State
+        var changedValues: Set<Location> = []
+        var newWrites: Set<Mutation> = []
+    }
+
+    private var pendingThrows: ThrowSummary?
+    private var stops: [Path] = []
     var controls: [Control] = []
 
     init(flow: ScriptReceiverFlow, node: SyntaxNode, visitLimit: Int = 50000) {
@@ -139,34 +151,44 @@ struct ScriptInvocationEffects {
         let range = body.range.utf16Range
         let incoming = state.values.filter { !range.contains($0.key.scope.lowerBound) }
         let initialized = state.initialized.filter { !range.contains($0.scope.lowerBound) }
+        let maybeInitialized = state.maybeInitialized.filter { !range.contains($0.scope.lowerBound) }
         let key = Key(
             callable: closure.id,
             mode: context.mode,
             active: context.active,
             values: incoming,
             initialized: initialized,
+            maybeInitialized: maybeInitialized,
             parameters: parameters
         )
         if let cached = transfers[key] {
             return cached.map { Path(exit: $0.exit, state: applying($0.state, to: state)) }
         }
 
-        var local = State(values: incoming.merging(parameters) { _, value in value }, initialized: initialized)
+        var local = State(
+            values: incoming.merging(parameters) { _, value in value },
+            initialized: initialized,
+            maybeInitialized: maybeInitialized
+        )
         var paths: [Path]
         if context.active.contains(closure.id) || context.active.count >= 16 {
             widen([body], state: &local)
             paths = [Path(exit: .normal, state: local), Path(exit: .thrown, state: local)]
         } else {
+            flushThrows()
             let callerControls = controls
             let callerStops = stops
             controls = []
             stops = []
-            var nested = Context(active: context.active.union([closure.id]), mode: context.mode)
+            var nested = Context(
+                active: context.active.union([closure.id]), mode: context.mode, isAsync: Self.isAsync(closure)
+            )
             let expressionBody = body.kind != "statement_block" && context.mode != .synchronousPrefix
             if expressionBody {
                 nested.resultCall = ScriptReceiverFlow.resultCall(in: body)?.id
             }
             let fallsThrough = visit(body, state: &local, context: nested)
+            flushThrows()
             paths = stops
             if fallsThrough {
                 let exit: Exit = expressionBody && mayBeThenable(body, in: local) ? .returnedPromise(.unknown) : .normal
@@ -188,6 +210,7 @@ struct ScriptInvocationEffects {
                 !range.contains(location.scope.lowerBound) && incoming[location] != value
             }
             result.initialized = result.initialized.filter { !range.contains($0.scope.lowerBound) }
+            result.maybeInitialized = result.maybeInitialized.filter { !range.contains($0.scope.lowerBound) }
             return Path(exit: exit, state: result)
         }
         if !exhausted {
@@ -208,7 +231,45 @@ struct ScriptInvocationEffects {
         return order.map { Path(exit: $0, state: joined(groups[$0] ?? [])) }
     }
 
+    mutating func flushThrows() {
+        if let pendingThrows {
+            stops.append(Path(exit: .thrown, state: pendingThrows.state))
+            self.pendingThrows = nil
+        }
+    }
+
+    mutating func stopCheckpoint() -> Int {
+        flushThrows()
+        return stops.count
+    }
+
+    mutating func stop(_ path: Path) {
+        flushThrows()
+        stops.append(path)
+    }
+
+    mutating func recordPossibleThrow(in state: inout State) {
+        state.uninterrupted = false
+        if pendingThrows == nil {
+            pendingThrows = ThrowSummary(state: state)
+            return
+        }
+        // A straight-line span only inserts writes and initializations. Its first throw supplies the
+        // intersection of definite facts. Subsequent throws only need the values and writes since the last one.
+        for location in pendingThrows?.changedValues ?? [] {
+            let incoming = capture(location, in: state) ?? ScriptCallbackValue()
+            let outgoing = pendingThrows.flatMap { capture(location, in: $0.state) }
+            pendingThrows?.state.values[location] = (outgoing ?? ScriptCallbackValue()).joined(with: incoming)
+        }
+        if let writes = pendingThrows?.newWrites {
+            pendingThrows?.state.writes.formUnion(writes)
+        }
+        pendingThrows?.changedValues.removeAll(keepingCapacity: true)
+        pendingThrows?.newWrites.removeAll(keepingCapacity: true)
+    }
+
     mutating func takeStops(from start: Int, where matches: (Exit) -> Bool = { _ in true }) -> [Path] {
+        flushThrows()
         let paths = Array(stops[start...])
         stops.removeLast(stops.count - start)
         stops.append(contentsOf: paths.filter { !matches($0.exit) })
@@ -219,6 +280,7 @@ struct ScriptInvocationEffects {
         var result = initial
         result.values.merge(transfer.values, uniquingKeysWith: { _, new in new })
         result.initialized.formUnion(transfer.initialized)
+        result.maybeInitialized.formUnion(transfer.maybeInitialized)
         result.writes.formUnion(transfer.writes)
         if result.uninterrupted {
             result.definite.formUnion(transfer.definite)
@@ -226,14 +288,21 @@ struct ScriptInvocationEffects {
         result.uninterrupted = result.uninterrupted && transfer.uninterrupted
         return result
     }
+}
 
-    @discardableResult
-    mutating func visit(_ node: SyntaxNode, state: inout State, context: Context) -> Bool {
+extension ScriptInvocationEffects {
+    mutating func consumeVisit() -> Bool {
         guard visitsLeft > 0 else {
             exhausted = true
             return false
         }
         visitsLeft -= 1
+        return true
+    }
+
+    @discardableResult
+    mutating func visit(_ node: SyntaxNode, state: inout State, context: Context) -> Bool {
+        guard consumeVisit() else { return false }
         if ScriptReceiverFlow.callables.contains(node.kind) || node.kind.hasSuffix("comment") {
             return true
         }
@@ -257,6 +326,21 @@ struct ScriptInvocationEffects {
         case "break_statement", "continue_statement":
             return visitJump(node, state: state)
         default:
+            return visitExpression(node, state: &state, context: context)
+        }
+    }
+
+    private mutating func visitExpression(_ node: SyntaxNode, state: inout State, context: Context) -> Bool {
+        switch node.kind {
+        case "identifier", "shorthand_property_identifier":
+            return visitRead(node, state: &state, context: context)
+        case "assignment_expression":
+            if let target = node.firstChild(fieldName: "left"), let value = node.firstChild(fieldName: "right"),
+               target.kind == "array_pattern" || target.kind == "object_pattern"
+            {
+                return visitDestructuring(target: target, value: value, state: &state, context: context)
+            }
+        default:
             break
         }
         let branches = ScriptReceiverFlow.branches(of: node)
@@ -275,21 +359,26 @@ struct ScriptInvocationEffects {
 
     private mutating func visitChildren(_ node: SyntaxNode, state: inout State, context: Context) -> Bool {
         for child in node.children where Self.isOperand(child) {
-            if !visit(child, state: &state, context: context) {
+            if Self.isBindingTarget(child, of: node) {
+                if !visitPatternExpressions(child, state: &state, context: context) {
+                    return false
+                }
+            } else if !visit(child, state: &state, context: context) {
                 return false
             }
         }
-        record(node, into: &state)
-        return finish(node, state: &state)
+        return record(node, into: &state, context: context) && finish(node, state: &state)
     }
 
     private mutating func finish(_ node: SyntaxNode, state: inout State) -> Bool {
         switch node.kind {
         case "throw_statement":
-            stops.append(Path(exit: .thrown, state: state))
+            stop(Path(exit: .thrown, state: state))
             return false
         case "member_expression", "subscript_expression":
-            recordPossibleThrow(in: &state)
+            if !Self.isPlainLiteralRead(node) {
+                recordPossibleThrow(in: &state)
+            }
         default:
             break
         }
@@ -306,14 +395,15 @@ struct ScriptInvocationEffects {
         }
         if taken == true {
             guard visit(right, state: &state, context: context) else { return false }
-            record(node, into: &state)
-            return true
+            return record(node, into: &state, context: context)
         }
+        flushThrows()
         var assigned = state
-        if visit(right, state: &assigned, context: context) {
-            record(node, into: &assigned)
+        if visit(right, state: &assigned, context: context), record(node, into: &assigned, context: context) {
+            flushThrows()
             state = joined([state, assigned])
         } else {
+            flushThrows()
             state.uninterrupted = false
             state.writes.formUnion(assigned.writes)
         }
@@ -359,6 +449,7 @@ struct ScriptInvocationEffects {
         state: inout State,
         context: Context
     ) -> Bool {
+        flushThrows()
         let prefix = Context(active: context.active, mode: .synchronousPrefix)
         if let executor = flow.promiseExecutor(in: node, closures: closures) {
             let outcomes = run(executor, parameters: [:], from: state, context: prefix)
@@ -406,7 +497,7 @@ struct ScriptInvocationEffects {
         }
         recordPossibleThrow(in: &state)
         if followsResult {
-            stops.append(Path(exit: .returnedPromise(.unknown), state: state))
+            stop(Path(exit: .returnedPromise(.unknown), state: state))
             return false
         }
         return !exhausted
@@ -439,39 +530,51 @@ struct ScriptInvocationEffects {
         closure.children.contains { $0.kind == "async" }
     }
 
-    mutating func record(_ node: SyntaxNode, into state: inout State) {
-        if node.kind == "variable_declarator", let pattern = node.firstChild(fieldName: "name") {
+    @discardableResult
+    mutating func record(_ node: SyntaxNode, into state: inout State, context: Context) -> Bool {
+        let declares = node.kind == "variable_declarator"
+        if declares, let pattern = node.firstChild(fieldName: "name") {
             let position = pattern.range.start.utf16Offset
             for name in ScriptReceiverFlow.names(in: pattern) {
                 if let scope = flow.binding(name, at: position)?.scriptScope {
                     let location = Location(name: name, scope: scope)
                     if flow.lexicalInitializations[location] == node.range.end.utf16Offset {
                         state.initialized.insert(location)
+                        state.maybeInitialized.insert(location)
                     }
                 }
             }
         }
         let mutations = flow.writes(at: node) { capture($0, in: state) }
-        if mutations.isEmpty {
-            return
-        }
+        guard !mutations.isEmpty else { return true }
         let (target, _) = ScriptReceiverFlow.writtenValue(of: node)
-        let writesAtomically = target?.kind == "identifier"
-            && (node.kind == "variable_declarator"
-                || target.map { flow.isImmediatelyWritable($0, from: offset, initialized: state.initialized) } == true)
-        if !writesAtomically {
+        if target?.kind == "identifier", let write = mutations.first {
+            return writeBinding(write, declaring: declares, state: &state, context: context)
+        }
+        if !declares {
             recordPossibleThrow(in: &state)
         }
         for write in mutations {
-            state.writes.insert(write)
-            state.values[write.location] = write.callback
-            if state.uninterrupted, writesAtomically {
-                state.definite.insert(write.site)
-            }
+            applyWrite(write, definite: declares, to: &state)
+        }
+        return true
+    }
+
+    mutating func applyWrite(_ write: Mutation, definite: Bool, to state: inout State) {
+        let isNew = state.writes.insert(write).inserted
+        if state.values.updateValue(write.callback, forKey: write.location) != write.callback {
+            pendingThrows?.changedValues.insert(write.location)
+        }
+        if isNew {
+            pendingThrows?.newWrites.insert(write)
+        }
+        if state.uninterrupted, definite {
+            state.definite.insert(write.site)
         }
     }
 
     mutating func widen(_ roots: [SyntaxNode], state: inout State) {
+        flushThrows()
         var widening = ScriptInvocationWidening(
             flow: flow, offset: offset, captureOffset: captureOffset, values: state.values
         )
@@ -494,6 +597,7 @@ struct ScriptInvocationEffects {
             }
             result.values = values
             result.initialized.formIntersection(path.initialized)
+            result.maybeInitialized.formUnion(path.maybeInitialized)
             result.writes.formUnion(path.writes)
             result.definite.formIntersection(path.definite)
             result.uninterrupted = result.uninterrupted && path.uninterrupted

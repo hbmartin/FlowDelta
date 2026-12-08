@@ -256,8 +256,7 @@ package struct MemberReader: Sendable {
         return resolveProperty(owner, MemberReferences.identifier(tokens[fieldIndex].text), staticAccess) ?? direct
     }
 
-    /// The tokens that an entity's reads come from: its body's leaves in source order, without comments and, for a
-    /// type, without the entities declared inside it.
+    /// An entity's body tokens in source order, excluding comments and declarations nested in a type.
     package func tokens(of entity: SourceEntity) -> [SyntaxNode] {
         MemberDeclarations.leaves(of: entity.body, outside: nestedRanges(of: entity))
     }
@@ -272,6 +271,7 @@ package struct MemberReader: Sendable {
         package let selfNames: Set<String>
         let ownerPath: [String]
         let bindings: MemberReceiverBindings
+        let pythonNamespace: PythonReceiverNamespace
         let path: String
         let isStatic: Bool
         let scriptClass: ScriptLocalClassID?
@@ -292,11 +292,16 @@ package struct MemberReader: Sendable {
         }
     }
 
+    func pythonNamespace(for entity: SourceEntity) -> PythonReceiverNamespace {
+        pythonNamespace.inExecutionOrder(entity.kind == .type && pythonCaptures?.enclosed.contains(entity.id) != true)
+    }
+
     /// The context in which `receiver(at:in:context:)` classifies the entity's receivers.
     package func readingContext(
         of entity: SourceEntity, language: SourceLanguage, ownerPath: [String]? = nil
     ) -> Context {
-        Context(
+        let namespace = pythonNamespace(for: entity)
+        return Context(
             family: MemberFamily(language),
             selfType: MemberDeclarations.container(of: entity),
             selfNames: selfNames(of: entity, language: language),
@@ -310,8 +315,9 @@ package struct MemberReader: Sendable {
                 scriptFileNames: scriptFileNames,
                 simpleScriptConstructors: simpleScriptConstructors,
                 pythonCaptured: pythonCaptures?.bindings(for: entity) ?? PythonCapturedBindings(),
-                pythonNamespace: pythonNamespace
+                pythonNamespace: namespace
             ),
+            pythonNamespace: namespace,
             path: entity.path,
             isStatic: MemberFamily(language) == .script ? entity.kind == .method && MemberDeclarations.isStatic(entity)
                 : entity.declarationHeader?.prefix { $0 != "(" }.contains {
@@ -460,8 +466,10 @@ package struct MemberReader: Sendable {
         if tokenIndex > 0, [".", "?."].contains(tokens[tokenIndex - 1].text) {
             if context.family == .python, let first = Self.dottedRoot(endingAt: tokenIndex, in: tokens) {
                 let root = tokens[first]
-                if let binding = context.bindings.binding(named: root.text, at: root.range.start.utf16Offset)
-                    ?? pythonNamespace.binding(root.text), binding.pythonImport != nil
+                let offset = root.range.start.utf16Offset
+                let local = context.bindings.binding(named: root.text, at: offset)
+                if let binding = local ?? context.pythonNamespace.binding(root.text, at: offset),
+                   local == nil || binding.pythonImport != nil
                 {
                     return pythonImportedReceiver(tokens[first ... tokenIndex].map(\.text).joined(), binding: binding)
                 }
@@ -587,17 +595,18 @@ extension MemberReader {
             let start = rooted ?? Self.dottedStart(endingAt: index - 1, in: tokens)
             let root = tokens[start]
             let name = tokens[start ..< index].map(\.text).joined()
+            let offset = root.range.start.utf16Offset
+            let local = context.bindings.binding(named: root.text, at: offset)
             if family == .script, start > 0, tokens[start - 1].kind == "new" {
-                if let binding = context.bindings.binding(named: root.text, at: root.range.start.utf16Offset) {
+                if let binding = local {
                     return start == index - 1
                         ? binding.scriptClassDeclaration.map { .scriptLocalClass($0, isStatic: false) } ?? .opaque
                         : .opaque
                 }
                 return .scriptType(name, isStatic: false)
             }
-            let local = context.bindings.binding(named: root.text, at: root.range.start.utf16Offset)
             if family == .python, rooted != nil,
-               let binding = local ?? pythonNamespace.binding(root.text),
+               let binding = local ?? context.pythonNamespace.binding(root.text, at: offset),
                binding.pythonImport != nil || callee.first?.isUppercase == true
             {
                 let hint = PythonReceiverFlow.constructor(name) { _ in binding }
@@ -616,7 +625,6 @@ extension MemberReader {
         } ?? .opaque
     }
 
-    /// The first token of the dotted name `a.b.c` that ends at `index`.
     private static func dottedStart(endingAt index: Int, in tokens: [SyntaxNode]) -> Int {
         var first = index
         while first >= 2, tokens[first - 1].text == ".", tokens[first - 2].isNamed,

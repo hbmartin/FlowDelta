@@ -114,7 +114,7 @@ extension MemberIndex {
                     side: side,
                     localScriptClasses: localClasses.membership[side] ?? [:],
                     pythonCaptures: captures[side]?[path],
-                    script: (readers[side]?[path]?.scriptFacts, scriptPaths[side]),
+                    file: (readers[side]?[path], scriptPaths[side]),
                     into: &declared,
                     typeNames: &sideNames
                 )
@@ -130,7 +130,7 @@ extension MemberIndex {
         side: Side,
         localScriptClasses: [StableID: ScriptLocalClassID],
         pythonCaptures: PythonCaptureIndex?,
-        script: (facts: ScriptModuleFacts?, paths: ScriptModulePaths?),
+        file: (reader: MemberReader?, scriptPaths: ScriptModulePaths?),
         into declared: inout Declarations,
         typeNames: inout MemberTypeNames
     ) {
@@ -161,18 +161,18 @@ extension MemberIndex {
             if language == .go, entity.kind == .function {
                 typeNames.insertGoResults(of: entity, isTest: isTest)
             }
-            let typePath = indexedTypePath(of: entity, facts: script.facts, paths: script.paths)
+            let typePath = indexedTypePath(of: entity, facts: file.reader?.scriptFacts, paths: file.scriptPaths)
             let scope = MemberScope(of: entity, family: family, side: side, typePath: typePath)
             typeNames.recordResult(of: entity, language: language, scope: scope, enclosed: enclosed.contains(entity.id))
             guard !typePath.isEmpty else { continue }
             // Only a type's declaration, not an extension or a member, says which unit declares it.
             let definesType = entity.kind == .type
-                && !(script.facts?.isModule == true
-                    && script.facts?.ambientModule(at: entity.range.start.utf16Offset) != nil)
+                && !(file.reader?.scriptFacts?.isModule == true
+                    && file.reader?.scriptFacts?.ambientModule(at: entity.range.start.utf16Offset) != nil)
             let unit = definesType ? Self.unit(of: entity.path, family: family) : nil
             declared.insert(type: typePath, unit: unit, family: family, isTest: isTest)
             let mergesType = entity.kind == .type
-                && script.paths?.mergedPaths[typePath[0]]?.contains(entity.path) == true
+                && file.scriptPaths?.mergedPaths[typePath[0]]?.contains(entity.path) == true
             if definesType || mergesType {
                 declared.insert(definition: scope)
             }
@@ -181,7 +181,8 @@ extension MemberIndex {
                 in: entity,
                 language: language,
                 entities: entities,
-                pythonCaptured: pythonCaptures?.bindings(for: entity) ?? PythonCapturedBindings()
+                pythonCaptured: pythonCaptures?.bindings(for: entity) ?? PythonCapturedBindings(),
+                pythonNamespace: file.reader?.pythonNamespace(for: entity) ?? PythonReceiverNamespace()
             )
             Self.recordMembers(members, of: entity, scope: scope, typeNames: typeNames, into: &declared)
         }

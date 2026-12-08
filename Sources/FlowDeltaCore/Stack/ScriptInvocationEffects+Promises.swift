@@ -2,16 +2,12 @@ extension ScriptInvocationEffects {
     func mayBeThenable(_ expression: SyntaxNode, in state: State) -> Bool {
         guard let value = ScriptReceiverFlow.resultOperand(in: expression) else { return true }
         switch value.kind {
+        case "unary_expression" where value.firstChild(fieldName: "operator")?.kind == "void": return false
         case "number", "string", "template_string", "true", "false", "null", "await_expression": return false
         default:
             let truth = flow.callbackValue(of: value) { capture($0, in: state) }.truth
             return truth != .nullish && truth != .falsy
         }
-    }
-
-    mutating func recordPossibleThrow(in state: inout State) {
-        state.uninterrupted = false
-        stops.append(Path(exit: .thrown, state: state))
     }
 
     mutating func visitReturn(_ node: SyntaxNode, state: inout State, context: Context) -> Bool {
@@ -28,7 +24,7 @@ extension ScriptInvocationEffects {
         } else {
             .returned
         }
-        stops.append(Path(exit: exit, state: state))
+        stop(Path(exit: exit, state: state))
         return false
     }
 
@@ -38,7 +34,7 @@ extension ScriptInvocationEffects {
         let mayReject = mayBeThenable(operand, in: state)
         if context.mode != .completion {
             let site = Suspension(offset: node.range.start.utf16Offset, mayReject: mayReject)
-            stops.append(Path(exit: .suspended(site), state: state))
+            stop(Path(exit: .suspended(site), state: state))
             return false
         }
         // Known direct calls have already delivered their outcomes. Unknown invocations include a thrown path.
@@ -74,7 +70,8 @@ extension ScriptInvocationEffects {
                 case .thrown:
                     return isAsync ? Path(exit: .returnedPromise(.rejected), state: path.state) : path
                 case .normal, .returned:
-                    return Path(exit: .returned, state: path.state)
+                    let exit: Exit = isAsync ? .returnedPromise(.fulfilled) : .returned
+                    return Path(exit: exit, state: path.state)
                 case .suspended:
                     return Path(exit: .returnedPromise(.unknown), state: path.state)
                 }
@@ -102,19 +99,42 @@ extension ScriptInvocationEffects {
         default:
             return exit
         }
-        let local = state.values.filter { range.contains($0.key.scope.lowerBound) }
+        return .returnedPromise(preservingScope(range, in: settlement, from: state))
+    }
+
+    func preservingScope(_ range: Range<Int>, in settlement: Settlement, from state: State) -> Settlement {
+        guard Self.isPending(settlement) else { return settlement }
+        let values = state.values.filter { range.contains($0.key.scope.lowerBound) }
         let initialized = state.initialized.filter { range.contains($0.scope.lowerBound) }
-        if local.isEmpty, initialized.isEmpty {
-            return .returnedPromise(settlement)
+        let maybeInitialized = state.maybeInitialized.filter { range.contains($0.scope.lowerBound) }
+        if values.isEmpty, initialized.isEmpty, maybeInitialized.isEmpty {
+            return settlement
         }
-        return .returnedPromise(.scoped(
-            DeferredScope(range: range, values: local, initialized: initialized), settlement
-        ))
+        return .scoped(
+            DeferredScope(range: range, values: values, initialized: initialized, maybeInitialized: maybeInitialized),
+            settlement
+        )
+    }
+
+    func restoring(_ scope: DeferredScope, to state: State) -> State {
+        var local = state
+        local.values.merge(scope.values, uniquingKeysWith: { current, _ in current })
+        local.initialized.formUnion(scope.initialized)
+        local.maybeInitialized.formUnion(scope.maybeInitialized)
+        return local
+    }
+
+    func removingScope(_ range: Range<Int>, from state: State) -> State {
+        var result = state
+        result.values = result.values.filter { !range.contains($0.key.scope.lowerBound) }
+        result.initialized = result.initialized.filter { !range.contains($0.scope.lowerBound) }
+        result.maybeInitialized = result.maybeInitialized.filter { !range.contains($0.scope.lowerBound) }
+        return result
     }
 
     static func isPending(_ settlement: Settlement) -> Bool {
         switch settlement {
-        case .continuation, .unknown:
+        case .continuation, .unknown, .finalizing:
             true
         case let .scoped(_, pending):
             isPending(pending)
@@ -132,21 +152,17 @@ extension ScriptInvocationEffects {
         case .unknown:
             return [Path(exit: .normal, state: state), Path(exit: .thrown, state: state)]
         case let .scoped(scope, pending):
-            var local = state
-            local.values.merge(scope.values, uniquingKeysWith: { current, _ in current })
-            local.initialized.formUnion(scope.initialized)
-            return settle(pending, from: local).map { path in
-                var result = path.state
-                result.values = result.values.filter { !scope.range.contains($0.key.scope.lowerBound) }
-                result.initialized = result.initialized.filter { !scope.range.contains($0.scope.lowerBound) }
-                return Path(exit: path.exit, state: result)
+            return settle(pending, from: restoring(scope, to: state)).map {
+                Path(exit: $0.exit, state: removingScope(scope.range, from: $0.state))
             }
+        case let .finalizing(original, finalizer):
+            return settleFinalization(original, finalizer: finalizer, from: state)
         case let .continuation(site, callable, active):
             guard let body = flow.callableNodes[callable]?.firstChild(fieldName: "body") else {
                 return settle(.unknown, from: state)
             }
             if let suffix = Self.statements(after: site.offset, in: body) {
-                let context = Context(active: active, mode: .completion)
+                let context = Context(active: active, mode: .completion, isAsync: true)
                 let callerControls = controls
                 controls = []
                 let outcomes = resumeAfterAwait(site, statements: suffix, from: state, context: context)
@@ -192,7 +208,7 @@ extension ScriptInvocationEffects {
         _ site: Suspension, statements: ArraySlice<SyntaxNode>, from state: State, context: Context
     ) -> [Path] {
         var output = state
-        let checkpoint = stops.count
+        let checkpoint = stopCheckpoint()
         let fallsThrough = statements.allSatisfy { visit($0, state: &output, context: context) }
         var paths = takeStops(from: checkpoint)
         if fallsThrough {

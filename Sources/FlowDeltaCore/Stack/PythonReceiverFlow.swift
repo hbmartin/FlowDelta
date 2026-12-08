@@ -90,7 +90,7 @@ struct PythonReceiverFlow {
 
     func constructor(_ type: String, at offset: Int) -> ReceiverTypeHint {
         Self.constructor(type) { name in
-            binding(name, at: offset) ?? (type.contains(".") ? namespace.binding(name) : nil)
+            binding(name, at: offset) ?? (type.contains(".") ? namespace.binding(name, at: offset) : nil)
         }
     }
 
@@ -548,22 +548,32 @@ extension PythonReceiverFlow {
     typealias Bindings = [String: State]
 
     static func matchCaptures(_ node: SyntaxNode) -> [String] {
-        switch node.kind {
+        matchCaptures(node, kind: { $0.kind }, text: { $0.text }, children: {
+            $0.children.filter(\.isNamed).map { ($0, $0.fieldName) }
+        })
+    }
+
+    static func matchCaptures<Node>(
+        _ node: Node, kind: (Node) -> String, text: (Node) -> String, children: (Node) -> [(Node, String?)]
+    ) -> [String] {
+        let named = children(node)
+        let captures: [(Node, String?)]
+        switch kind(node) {
         case "dotted_name":
-            node.children.filter(\.isNamed).count == 1 && node.text != "_" ? [node.text] : []
-        case "case_pattern", "list_pattern", "tuple_pattern", "union_pattern", "as_pattern", "splat_pattern":
-            node.children.filter(\.isNamed).flatMap(matchCaptures)
-        case "class_pattern":
-            node.children.filter(\.isNamed).dropFirst().flatMap(matchCaptures)
+            return named.count == 1 && text(node) != "_" ? [text(node)] : []
+        case "case_pattern", "list_pattern", "tuple_pattern", "union_pattern", "as_pattern", "as_pattern_target",
+             "splat_pattern":
+            captures = named
+        case "class_pattern", "keyword_pattern":
+            captures = Array(named.dropFirst())
         case "dict_pattern":
-            node.children.filter { $0.fieldName == "value" || $0.kind == "splat_pattern" }.flatMap(matchCaptures)
-        case "keyword_pattern":
-            node.children.filter(\.isNamed).dropFirst().flatMap(matchCaptures)
+            captures = named.filter { kind($0.0) == "splat_pattern" || $0.1 == "value" }
         case "identifier":
-            node.text == "_" ? [] : [node.text]
+            return text(node) == "_" ? [] : [text(node)]
         default:
-            []
+            return []
         }
+        return captures.flatMap { matchCaptures($0.0, kind: kind, text: text, children: children) }
     }
 
     static func targets(of node: SyntaxNode) -> [String] {

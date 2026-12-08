@@ -25,7 +25,7 @@ package struct MemberIndex: Sendable {
     let readers: [Side: [String: MemberReader]]
     let localScriptClasses: ScriptLocalClassIndex
     let scriptModulePaths: [Side: ScriptModulePaths]
-    let pythonPackages: [Side: [String: PythonPackageBindings]]
+    let pythonNamespaces: [Side: [String: PythonPackageBindings]]
 
     struct LocatedProperty: Hashable, Sendable {
         let scope: MemberScope
@@ -53,8 +53,7 @@ package struct MemberIndex: Sendable {
                 }
             }
         }
-        let pythonNamespaces = PythonPackageBindings.byRevision(snapshots)
-        pythonPackages = pythonNamespaces.mapValues { $0.filter { $0.key.split(separator: "/").last == "__init__.py" } }
+        pythonNamespaces = PythonPackageBindings.byRevision(snapshots)
         let captureIndices = entities.mapValues { files in
             files.filter { SourceLanguage(path: $0.key) == .python }.mapValues(PythonCaptureIndex.init)
         }
@@ -82,7 +81,7 @@ package struct MemberIndex: Sendable {
             for path in Set(owned.keys).union(held.keys).union(supplemental.keys).union(explicit.keys)
                 .union(localExports.keys)
             {
-                let pythonImports = pythonNamespaces[side]?[path]?.receiverImports ?? [:]
+                let namespace = pythonNamespaces[side]?[path]?.receiverNamespace
                 pathReaders[side, default: [:]][path] = MemberReader(
                     entities: held[path] ?? [],
                     snapshot: owned[path],
@@ -92,7 +91,7 @@ package struct MemberIndex: Sendable {
                     supplementalLocalExports: localExports[path],
                     scriptClasses: localClasses.membership[side] ?? [:],
                     pythonCaptures: captureIndices[side]?[path],
-                    pythonNamespace: PythonReceiverNamespace(imports: pythonImports)
+                    pythonNamespace: namespace ?? PythonReceiverNamespace()
                 )
             }
         }

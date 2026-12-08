@@ -107,8 +107,7 @@ extension MemberIndex {
             }
             if !matches.isEmpty {
                 guard matches.count == 1, let nested = matches.first else { return nil }
-                guard nested.path.split(separator: "/").last == "__init__.py" else { return nested }
-                switch pythonPackages[scope.side]?[nested.path]?.binding(outer) {
+                switch pythonNamespaces[scope.side]?[nested.path]?.binding(outer) {
                 case let .nestedClass(offset):
                     return nestedClass(imported, outer: outer, offset: offset, in: nested) ? nested : nil
                 case .submodule:
@@ -117,7 +116,7 @@ extension MemberIndex {
                     return nil
                 case nil:
                     // Use declaration evidence alone when there is no competing module class.
-                    return classes.isEmpty ? nested : nil
+                    return nested.path.split(separator: "/").last == "__init__.py" && classes.isEmpty ? nested : nil
                 }
             }
         }

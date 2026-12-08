@@ -1,0 +1,286 @@
+extension ScriptInvocationEffects {
+    struct FinalizerFrame: Hashable {
+        let body: SyntaxNode
+        let site: Suspension
+        let active: Set<StableID>
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.body.id == rhs.body.id && lhs.site == rhs.site && lhs.active == rhs.active
+        }
+
+        func hash(into hasher: inout Hasher) {
+            hasher.combine(body.id)
+            hasher.combine(site)
+            hasher.combine(active)
+        }
+    }
+
+    enum Finalizer: Hashable {
+        case resuming(FinalizerFrame)
+        case returning(Settlement, adopting: Bool)
+        case completing(Exit)
+    }
+
+    private enum PromiseRole: Hashable {
+        case original, replacement
+    }
+
+    private enum Job {
+        case promise(PromiseRole, Settlement)
+        case finalizer(FinalizerFrame)
+        case adopt(PromiseRole)
+        case deliver(Exit)
+        case caller(Exit)
+    }
+
+    private struct FinalizationQueue {
+        private var ready: [Job] = []
+        private var pending: [Job] = []
+        private var finished: [PromiseRole: Exit] = [:]
+        private var waitingOn: (PromiseRole, adopting: Bool)?
+
+        // Once scheduled, the caller's result is known even if an unrelated job has an opaque suffix.
+        var callerExit: Exit?
+        var remaining: [Job] {
+            ready + pending
+        }
+
+        init(original: Settlement, finalizer: Finalizer) {
+            start(original, as: .original)
+            switch finalizer {
+            case let .resuming(frame):
+                append(.finalizer(frame))
+            case let .returning(replacement, adopting):
+                start(replacement, as: .replacement)
+                if adopting {
+                    append(.adopt(.replacement))
+                } else {
+                    wait(for: .replacement, adopting: false)
+                }
+            case let .completing(exit):
+                publish(exit, adopting: false)
+            }
+        }
+
+        mutating func append(_ job: Job) {
+            pending.append(job)
+        }
+
+        mutating func next() -> Job? {
+            if ready.isEmpty {
+                ready = pending.reversed()
+                pending.removeAll(keepingCapacity: true)
+            }
+            return ready.popLast()
+        }
+
+        mutating func start(_ promise: Settlement, as role: PromiseRole) {
+            switch promise {
+            case .fulfilled: finish(role, with: .normal)
+            case .rejected: finish(role, with: .thrown)
+            default: append(.promise(role, promise))
+            }
+        }
+
+        mutating func wait(for role: PromiseRole, adopting: Bool) {
+            waitingOn = (role, adopting)
+            if let exit = finished[role] {
+                publish(exit, adopting: adopting)
+            }
+        }
+
+        mutating func finish(_ role: PromiseRole, with exit: Exit) {
+            finished[role] = exit
+            if let (waiting, adopting) = waitingOn, waiting == role {
+                publish(exit, adopting: adopting)
+            }
+        }
+
+        mutating func accept(_ exit: Exit, from role: PromiseRole) -> Bool {
+            switch exit {
+            case .normal, .thrown:
+                finish(role, with: exit)
+            case let .returnedPromise(next):
+                start(next, as: role)
+            case .blocked:
+                break
+            default:
+                return false
+            }
+            return true
+        }
+
+        mutating func accept(_ exit: Exit, from frame: FinalizerFrame) -> Bool {
+            switch exit {
+            case .normal:
+                append(.adopt(.original))
+            case .returned, .thrown:
+                publish(exit == .returned ? .normal : .thrown, adopting: false)
+            case let .returnedPromise(replacement):
+                start(replacement, as: .replacement)
+                append(.adopt(.replacement))
+            case let .suspended(site):
+                append(.finalizer(FinalizerFrame(body: frame.body, site: site, active: frame.active)))
+            case .blocked:
+                break
+            default:
+                return false
+            }
+            return true
+        }
+
+        mutating func publish(_ exit: Exit, adopting: Bool) {
+            callerExit = exit
+            append(adopting ? .deliver(exit) : .caller(exit))
+        }
+    }
+
+    /// A returned promise and an awaited or replacing finalizer can have runnable jobs at the same time.
+    /// Share captured writes between jobs and keep each suspended callable's lexical frame with its continuation.
+    mutating func settleFinalization(_ original: Settlement, finalizer: Finalizer, from state: State) -> [Path] {
+        var queue = FinalizationQueue(original: original, finalizer: finalizer)
+
+        var current = state
+        while let job = queue.next() {
+            guard consumeVisit() else { return uncertainFinalization(job, queue: queue, state: current) }
+            switch job {
+            case let .caller(exit):
+                return [Path(exit: exit, state: current)]
+            case let .deliver(exit):
+                queue.append(.caller(exit))
+            case let .adopt(role):
+                queue.wait(for: role, adopting: true)
+            case let .promise(role, promise):
+                guard let path = advance(promise, from: current) else {
+                    return uncertainFinalization(job, queue: queue, state: current)
+                }
+                current = path.state
+                guard queue.accept(path.exit, from: role) else {
+                    return uncertainFinalization(job, queue: queue, state: current)
+                }
+            case let .finalizer(frame):
+                guard let path = advance(frame, from: current) else {
+                    return uncertainFinalization(job, queue: queue, state: current)
+                }
+                current = path.state
+                guard queue.accept(path.exit, from: frame) else {
+                    return uncertainFinalization(job, queue: queue, state: current)
+                }
+            }
+        }
+        return [Path(exit: .blocked, state: current)]
+    }
+
+    private mutating func advance(_ frame: FinalizerFrame, from state: State) -> Path? {
+        guard !frame.site.mayReject, let suffix = Self.statements(after: frame.site.offset, in: frame.body)
+        else { return nil }
+        let context = Context(active: frame.active, mode: .deferredPrefix, isAsync: true)
+        let outcomes = resumeAfterAwait(frame.site, statements: suffix, from: state, context: context)
+        return outcomes.count == 1 ? outcomes.first : nil
+    }
+
+    private mutating func advance(_ promise: Settlement, from state: State) -> Path? {
+        switch promise {
+        case .fulfilled:
+            return Path(exit: .normal, state: state)
+        case .rejected:
+            return Path(exit: .thrown, state: state)
+        case .unknown, .finalizing:
+            return nil
+        case let .scoped(scope, inner):
+            guard var path = advance(inner, from: restoring(scope, to: state)) else { return nil }
+            if case let .returnedPromise(next) = path.exit {
+                path = Path(
+                    exit: .returnedPromise(preservingScope(scope.range, in: next, from: path.state)),
+                    state: path.state
+                )
+            }
+            path.state = removingScope(scope.range, from: path.state)
+            return path
+        case let .continuation(site, callable, active):
+            guard !site.mayReject, let closure = flow.callableNodes[callable],
+                  let body = closure.firstChild(fieldName: "body"),
+                  let suffix = Self.statements(after: site.offset, in: body)
+            else { return nil }
+            let context = Context(active: active, mode: .deferredPrefix, isAsync: true)
+            let parentControls = controls
+            controls = []
+            let outcomes = resumeAfterAwait(site, statements: suffix, from: state, context: context)
+            controls = parentControls
+            guard outcomes.count == 1, let path = outcomes.first else { return nil }
+            if case .returnedPromise = path.exit {
+                // An additional adoption can enqueue work inside another promise's frame.
+                return nil
+            }
+            let range = body.range.utf16Range
+            let exit = path.exit == .returned ? .normal :
+                deferredExit(path.exit, state: path.state, range: range, closure: closure, context: context)
+            return Path(exit: exit, state: removingScope(range, from: path.state))
+        }
+    }
+
+    private mutating func uncertainFinalization(_ current: Job, queue: FinalizationQueue, state: State) -> [Path] {
+        var widened = state
+        let jobs = [current] + queue.remaining
+        let scopes = jobs.flatMap { job -> [DeferredScope] in
+            if case let .promise(_, promise) = job {
+                return Self.continuationScopes(promise)
+            }
+            return []
+        }
+        for scope in scopes {
+            widened.values.merge(scope.values) { $0.joined(with: $1) }
+        }
+        let roots = jobs.flatMap { job -> [SyntaxNode] in
+            switch job {
+            case let .promise(_, pending): Self.continuationRoots(pending, in: flow)
+            case let .finalizer(frame): Self.possibleSuffix(of: frame.body, after: frame.site.offset)
+            default: []
+            }
+        }
+        widen(roots, state: &widened)
+        for scope in scopes {
+            for location in scope.values.keys where state.values[location] == nil {
+                widened.values.removeValue(forKey: location)
+            }
+        }
+        if let exit = queue.callerExit {
+            return [Path(exit: exit, state: widened)]
+        }
+        return [Path(exit: .normal, state: widened), Path(exit: .thrown, state: widened)]
+    }
+
+    private static func continuationScopes(_ pending: Settlement) -> [DeferredScope] {
+        switch pending {
+        case let .scoped(scope, inner):
+            return [scope] + continuationScopes(inner)
+        case let .finalizing(original, finalizer):
+            let originalScopes = continuationScopes(original)
+            if case let .returning(replacement, _) = finalizer {
+                return originalScopes + continuationScopes(replacement)
+            }
+            return originalScopes
+        case .continuation, .fulfilled, .rejected, .unknown:
+            return []
+        }
+    }
+
+    static func continuationRoots(_ pending: Settlement, in flow: ScriptReceiverFlow) -> [SyntaxNode] {
+        switch pending {
+        case let .scoped(_, inner):
+            return continuationRoots(inner, in: flow)
+        case let .continuation(site, callable, _):
+            guard let body = flow.callableNodes[callable]?.firstChild(fieldName: "body") else { return [] }
+            return possibleSuffix(of: body, after: site.offset)
+        case let .finalizing(original, finalizer):
+            let roots = continuationRoots(original, in: flow)
+            switch finalizer {
+            case let .resuming(frame): return roots + possibleSuffix(of: frame.body, after: frame.site.offset)
+            case let .returning(replacement, _): return roots + continuationRoots(replacement, in: flow)
+            case .completing: return roots
+            }
+        case .fulfilled, .rejected, .unknown:
+            return []
+        }
+    }
+}
