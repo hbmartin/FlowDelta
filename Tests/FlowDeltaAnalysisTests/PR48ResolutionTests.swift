@@ -257,8 +257,9 @@ final class PR48ResolutionTests: XCTestCase {
         }
         """, language: .typescript)
         XCTAssertEqual(charges(report, callers: ["beforeDeclaration", "empty", "immutable", "initialized", "sparse"]), [
-            "beforeDeclaration -> ?charge - added", "empty -> Slow.charge receiver added",
-            "immutable -> ?charge - added", "initialized -> Fast.charge receiver added", "sparse -> ?charge - added"
+            "beforeDeclaration -> Slow.charge receiver added", "empty -> Slow.charge receiver added",
+            "immutable -> Slow.charge receiver added", "initialized -> Fast.charge receiver added",
+            "sparse -> ?charge - added"
         ])
     }
 

@@ -2,7 +2,7 @@ import Foundation
 import SwiftTreeSitter
 import TreeSitterPython
 
-/// Imports visible to receivers after a module loads, and package attributes installed by its initializer.
+/// Module bindings, including the package attributes installed by its initializer.
 /// Only the first load of a package child implicitly writes the package attribute.
 struct PythonPackageBindings: Sendable {
     enum Binding: Equatable, Sendable {
@@ -13,11 +13,12 @@ struct PythonPackageBindings: Sendable {
 
     private enum Step {
         case visit(Node, conditional: Bool, publishesNames: Bool)
-        case publish(String, Binding, conditional: Bool)
+        case publish(String, Binding, conditional: Bool, offset: Int)
     }
 
     private var bindings: [String: Binding] = [:]
-    private(set) var receiverImports: [String: MemberReceiverBindings.PythonImportBinding] = [:]
+    private var receiverImports: [String: MemberReceiverBindings.PythonImportBinding] = [:]
+    private var importEvents: [String: [PythonReceiverNamespace.Event]] = [:]
     private var loaded: Set<String> = []
     private var maybeLoaded: Set<String> = []
     private var hasWildcardImport = false
@@ -42,7 +43,9 @@ struct PythonPackageBindings: Sendable {
 
     init?(snapshot: SourceSnapshot) {
         let isInitializer = snapshot.path.split(separator: "/").last == "__init__.py"
-        guard snapshot.language == .python, isInitializer || snapshot.text.contains("import") else { return nil }
+        guard snapshot.language == .python,
+              isInitializer || snapshot.text.contains("class") || snapshot.text.contains("import")
+        else { return nil }
         let parser = Parser()
         guard (try? parser.setLanguage(Language(language: tree_sitter_python()))) != nil,
               let root = parser.parse(snapshot.text)?.rootNode, !root.hasError
@@ -50,6 +53,10 @@ struct PythonPackageBindings: Sendable {
         path = snapshot.path
         isPackage = isInitializer
         read(root, text: snapshot.text)
+    }
+
+    var receiverNamespace: PythonReceiverNamespace {
+        PythonReceiverNamespace(events: importEvents)
     }
 
     func binding(_ name: String) -> Binding? {
@@ -60,8 +67,8 @@ struct PythonPackageBindings: Sendable {
         var pending = children(root).reversed().map { Step.visit($0, conditional: false, publishesNames: true) }
         while let step = pending.popLast() {
             switch step {
-            case let .publish(name, value, conditional):
-                set(name, to: value, conditional: conditional)
+            case let .publish(name, value, conditional, offset):
+                set(name, to: value, conditional: conditional, at: offset)
             case let .visit(node, conditional, publishesNames):
                 read(node, text: text, conditional: conditional, publishesNames: publishesNames, pending: &pending)
             }
@@ -81,7 +88,7 @@ struct PythonPackageBindings: Sendable {
                 if let name = spelling(declaration.child(byFieldName: "name"), in: text) {
                     let value: Binding = declaration.nodeType == "class_definition"
                         ? .nestedClass(offset: declaration.range.location) : .unknown
-                    pending.append(.publish(name, value, conditional: conditional))
+                    pending.append(.publish(name, value, conditional: conditional, offset: NSMaxRange(node.range)))
                 }
             }
             if isPackage, declaration.nodeType == "class_definition",
@@ -93,14 +100,28 @@ struct PythonPackageBindings: Sendable {
             readImport(node, text: text, conditional: conditional, publishesNames: publishesNames)
         default:
             let nested = conditional || Self.conditional.contains(node.nodeType ?? "")
+            let children = children(node)
             if publishesNames {
-                for target in targets(in: node) {
-                    for name in names(in: target, text: text) {
-                        set(name, to: .unknown, conditional: nested)
+                let writes = targets(in: node).flatMap { names(in: $0, text: text) }
+                if node.nodeType == "for_statement" {
+                    let offset = node.child(byFieldName: "body").map(\.range.location) ?? NSMaxRange(node.range)
+                    for name in writes {
+                        set(name, to: .unknown, conditional: nested, at: offset)
+                    }
+                } else {
+                    pending.append(contentsOf: writes.map {
+                        .publish($0, .unknown, conditional: nested, offset: NSMaxRange(node.range))
+                    })
+                }
+                if node.nodeType == "case_clause" {
+                    for pattern in children where pattern.nodeType == "case_pattern" {
+                        for name in matchCaptures(in: pattern, text: text) {
+                            set(name, to: .unknown, conditional: nested, at: NSMaxRange(pattern.range))
+                        }
                     }
                 }
             }
-            pending.append(contentsOf: children(node).reversed().map {
+            pending.append(contentsOf: children.reversed().map {
                 .visit(
                     $0,
                     conditional: $0.nodeType == "finally_clause" ? conditional : nested,
@@ -114,7 +135,7 @@ struct PythonPackageBindings: Sendable {
         var pending = roots
         while let node = pending.popLast() {
             if node.nodeType == "named_expression", let name = spelling(node.child(byFieldName: "name"), in: text) {
-                set(name, to: .unknown, conditional: conditional)
+                set(name, to: .unknown, conditional: conditional, at: NSMaxRange(node.range))
             }
             if node.nodeType == "lambda" {
                 if let parameters = node.child(byFieldName: "parameters") {
@@ -129,16 +150,19 @@ struct PythonPackageBindings: Sendable {
     private mutating func readImport(
         _ node: Node, text: String, conditional: Bool, publishesNames: Bool
     ) {
+        let offset = NSMaxRange(node.range)
         let source = spelling(node.child(byFieldName: "module_name"), in: text)
         let fromSelf = isPackage
             && source.map { MemberImports.module($0, importedBy: path, is: path, family: .python) } == true
         if let source, let child = directChild(of: source) {
-            load(child.name, conditional: conditional)
+            load(child.name, conditional: conditional, at: offset)
         }
         if publishesNames, children(node).contains(where: { $0.nodeType == "wildcard_import" }) {
             hasWildcardImport = true
             bindings = bindings.mapValues { _ in .unknown }
-            receiverImports.removeAll()
+            for name in Array(receiverImports.keys) {
+                updateImport(name, to: nil, at: offset)
+            }
         }
         for index in 0 ..< node.childCount where node.fieldNameForChild(at: index) == "name" {
             guard let item = node.child(at: index),
@@ -146,47 +170,46 @@ struct PythonPackageBindings: Sendable {
             else { continue }
             let alias = spelling(item.child(byFieldName: "alias"), in: text)
             if source == nil {
-                readModule(imported, alias: alias, conditional: conditional, publishesNames: publishesNames)
+                readModule(imported, alias: alias, conditional: conditional, publishesNames: publishesNames, at: offset)
             } else if fromSelf {
                 // 'from . import child' can read an attribute already installed by the initializer.
                 if binding(imported) == nil {
-                    load(imported, conditional: conditional)
+                    load(imported, conditional: conditional, at: offset)
                 }
                 if publishesNames, let alias, alias != imported {
-                    set(alias, to: .unknown, conditional: conditional)
+                    set(alias, to: .unknown, conditional: conditional, at: offset)
                 }
             } else if publishesNames, let source {
                 let local = alias ?? imported
-                set(local, to: .unknown, conditional: conditional)
-                if !conditional {
-                    receiverImports[local] = .symbol(module: source, member: imported)
-                }
+                set(local, to: .unknown, conditional: conditional, at: offset)
+                updateImport(local, to: conditional ? nil : .symbol(module: source, member: imported), at: offset)
             }
         }
     }
 
     private mutating func readModule(
-        _ module: String, alias: String?, conditional: Bool, publishesNames: Bool
+        _ module: String, alias: String?, conditional: Bool, publishesNames: Bool, at offset: Int
     ) {
         let child = directChild(of: module)
         if let child {
-            load(child.name, conditional: conditional)
+            load(child.name, conditional: conditional, at: offset)
         }
         let parts = module.split(separator: ".")
         guard publishesNames, let root = parts.first else { return }
         let local = alias ?? String(root)
         let binding: Binding = child?.name == local && child?.isDirect == true ? .submodule : .unknown
         let previous = receiverImports[local]
-        set(local, to: binding, conditional: conditional)
-        guard !conditional else { return }
-        if alias != nil {
-            receiverImports[local] = .namespace(module)
+        set(local, to: binding, conditional: conditional, at: offset)
+        if conditional {
+            updateImport(local, to: nil, at: offset)
+        } else if alias != nil {
+            updateImport(local, to: .namespace(module), at: offset)
         } else {
             var prefixes = Set((1 ... parts.count).map { parts.prefix($0).joined(separator: ".") })
             if case let .package(loaded) = previous {
                 prefixes.formUnion(loaded)
             }
-            receiverImports[local] = .package(prefixes)
+            updateImport(local, to: .package(prefixes), at: offset)
         }
     }
 
@@ -203,10 +226,10 @@ struct PythonPackageBindings: Sendable {
         return nil
     }
 
-    private mutating func load(_ name: String, conditional: Bool) {
+    private mutating func load(_ name: String, conditional: Bool, at offset: Int) {
         guard !loaded.contains(name) else { return }
         let value: Binding = maybeLoaded.contains(name) && binding(name) != .submodule ? .unknown : .submodule
-        set(name, to: value, conditional: conditional)
+        set(name, to: value, conditional: conditional, at: offset)
         if conditional {
             maybeLoaded.insert(name)
         } else {
@@ -214,9 +237,38 @@ struct PythonPackageBindings: Sendable {
         }
     }
 
-    private mutating func set(_ name: String, to value: Binding, conditional: Bool) {
+    private mutating func set(_ name: String, to value: Binding, conditional: Bool, at offset: Int) {
         bindings[name] = conditional && binding(name) != value ? .unknown : value
-        receiverImports.removeValue(forKey: name)
+        if receiverImports[name] != nil {
+            updateImport(name, to: nil, at: offset)
+        }
+    }
+
+    private mutating func updateImport(
+        _ name: String, to origin: MemberReceiverBindings.PythonImportBinding?, at offset: Int
+    ) {
+        receiverImports[name] = origin
+        let event = PythonReceiverNamespace.Event(offset: offset, origin: origin)
+        if importEvents[name]?.last?.offset == offset {
+            importEvents[name]?.removeLast()
+        }
+        importEvents[name, default: []].append(event)
+    }
+
+    private func matchCaptures(in pattern: Node, text: String) -> [String] {
+        PythonReceiverFlow.matchCaptures(
+            pattern,
+            kind: { $0.nodeType ?? "" },
+            text: { spelling($0, in: text) ?? "" },
+            children: { node in
+                (0 ..< node.childCount).compactMap { index in
+                    guard let child = node.child(at: index), child.isNamed, child.nodeType != "comment" else {
+                        return nil
+                    }
+                    return (child, node.fieldNameForChild(at: index))
+                }
+            }
+        )
     }
 
     private func targets(in node: Node) -> [Node] {
@@ -267,26 +319,54 @@ struct PythonPackageBindings: Sendable {
 
 /// Module imports are consulted after lexical lookup so parameters and locals can still shadow them.
 package struct PythonReceiverNamespace: Sendable {
-    private let imports: [String: MemberReceiverBindings.PythonImportBinding]
+    struct Event: Sendable {
+        let offset: Int
+        let origin: MemberReceiverBindings.PythonImportBinding?
+    }
+
+    private let events: [String: [Event]]
+    private var eager = false
 
     package init() {
-        imports = [:]
+        events = [:]
     }
 
-    init(imports: [String: MemberReceiverBindings.PythonImportBinding]) {
-        self.imports = imports
+    init(events: [String: [Event]]) {
+        self.events = events.mapValues { $0.sorted { $0.offset < $1.offset } }
     }
 
-    func binding(_ name: String) -> MemberReceiverBindings.Binding? {
-        imports[name].map { origin in
-            MemberReceiverBindings.Binding(
-                hint: ReceiverTypeHint(),
-                evidence: .known,
-                from: 0,
-                through: Int.max,
-                scopeStart: nil,
-                pythonImport: origin
-            )
+    func inExecutionOrder(_ eager: Bool) -> Self {
+        var result = self
+        result.eager = eager
+        return result
+    }
+
+    func binding(_ name: String, at offset: Int) -> MemberReceiverBindings.Binding? {
+        guard let history = events[name], let final = history.last else { return nil }
+        let event: Event
+        if eager {
+            var low = 0
+            var high = history.count
+            while low < high {
+                let middle = low + (high - low) / 2
+                if history[middle].offset <= offset {
+                    low = middle + 1
+                } else {
+                    high = middle
+                }
+            }
+            guard low > 0 else { return nil }
+            event = history[low - 1]
+        } else {
+            event = final
         }
+        return MemberReceiverBindings.Binding(
+            hint: ReceiverTypeHint(),
+            evidence: .known,
+            from: event.offset,
+            through: Int.max,
+            scopeStart: nil,
+            pythonImport: event.origin
+        )
     }
 }

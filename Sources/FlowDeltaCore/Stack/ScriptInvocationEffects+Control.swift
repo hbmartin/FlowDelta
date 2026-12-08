@@ -5,7 +5,7 @@ extension ScriptInvocationEffects {
         var protected = context
         protected.hasFinalizer = context.hasFinalizer || finalizer != nil
 
-        let checkpoint = stops.count
+        let checkpoint = stopCheckpoint()
         let fallsThrough = visit(body, state: &state, context: protected)
         var paths = takeStops(from: checkpoint)
         if fallsThrough {
@@ -52,80 +52,40 @@ extension ScriptInvocationEffects {
         }
 
         var prefix = context
-        let canInterleave = context.mode == .completion && Self.isPending(settlement)
-        if canInterleave {
+        if context.mode != .synchronousPrefix {
             prefix.mode = .deferredPrefix
         }
         let fallsThrough = visit(node, state: &path.state, context: prefix)
+        let body = node.children.first { $0.kind == "statement_block" } ?? node
         var finalized = fallsThrough ? [path] : []
         for replacement in takeStops(from: checkpoint) {
-            if case let .suspended(site) = replacement.exit, canInterleave {
-                finalized += finishSuspendedFinalizer(
-                    node, site: site, settlement: settlement, state: replacement.state, context: context
-                )
-            } else {
-                finalized.append(replacingReturn(with: replacement, original: settlement))
+            let finalizer: Finalizer
+            switch replacement.exit {
+            case let .suspended(site) where context.mode != .synchronousPrefix:
+                finalizer = .resuming(FinalizerFrame(body: body, site: site, active: context.active))
+            case let .returnedPromise(pending) where Self.isPending(settlement):
+                finalizer = .returning(pending, adopting: context.isAsync)
+            case .returned where context.isAsync && Self.isPending(settlement),
+                 .thrown where context.isAsync && Self.isPending(settlement):
+                finalizer = .completing(replacement.exit == .returned ? .normal : .thrown)
+            case .returned where Self.isPending(settlement), .thrown where Self.isPending(settlement),
+                 .jump where Self.isPending(settlement):
+                // A synchronous abrupt completion can leave a detached async task behind.
+                var result = replacement
+                widen(Self.continuationRoots(settlement, in: flow), state: &result.state)
+                finalized.append(result)
+                continue
+            default:
+                finalized.append(replacement)
+                continue
             }
+            finalized.append(Path(exit: .returnedPromise(.finalizing(settlement, finalizer)), state: replacement.state))
         }
         return finalized
     }
 
-    private mutating func replacingReturn(with path: Path, original: Settlement) -> Path {
-        switch path.exit {
-        case .suspended, .blocked:
-            return path
-        default:
-            // Replacing the return does not cancel work the adopted promise has already started.
-            let deferred = settle(original, from: path.state).map(\.state)
-            return Path(exit: path.exit, state: joined([path.state] + deferred))
-        }
-    }
-
-    private mutating func finishSuspendedFinalizer(
-        _ node: SyntaxNode, site: Suspension, settlement: Settlement, state: State, context: Context
-    ) -> [Path] {
-        let body = node.children.first { $0.kind == "statement_block" } ?? node
-        let settled = settle(settlement, from: state)
-        guard let statements = Self.statements(after: site.offset, in: body) else {
-            // The original promise and the remainder of a complex finalizer can execute in either order.
-            let suffix = Self.possibleSuffix(of: body, after: site.offset)
-            var before = state
-            widen(suffix, state: &before)
-            var after = joined([state] + settled.map(\.state))
-            widen(suffix, state: &after)
-            return [
-                Path(exit: .returnedPromise(settlement), state: before),
-                Path(exit: .returned, state: after),
-                Path(exit: .thrown, state: after)
-            ]
-                + settled.map { Path(exit: adoptedExit(after: $0), state: after) }
-        }
-
-        // At an await in the finalizer, already started work can also settle before execution resumes.
-        var finalized: [Path] = []
-        for resumed in resumeAfterAwait(site, statements: statements, from: state, context: context) {
-            finalized.append(resumed.exit == .normal
-                ? Path(exit: .returnedPromise(settlement), state: resumed.state)
-                : replacingReturn(with: resumed, original: settlement))
-        }
-        for outcome in settled {
-            let completion = adoptedExit(after: outcome)
-            let resumed = resumeAfterAwait(site, statements: statements, from: outcome.state, context: context)
-            finalized += resumed.map { $0.exit == .normal ? Path(exit: completion, state: $0.state) : $0 }
-        }
-        return merged(finalized)
-    }
-
-    private func adoptedExit(after outcome: Path) -> Exit {
-        switch outcome.exit {
-        case .thrown: .returnedPromise(.rejected)
-        case .normal: .returnedPromise(.fulfilled)
-        default: outcome.exit
-        }
-    }
-
-    /// Keeps possible writes even on a path that cannot continue past this boundary.
     mutating func resume(_ paths: [Path], including writes: Set<Mutation> = [], state: inout State) -> Bool {
+        flushThrows()
         let continuing = paths.filter { $0.exit == .normal }.map(\.state)
         if !continuing.isEmpty {
             state = joined(continuing)
@@ -136,7 +96,7 @@ extension ScriptInvocationEffects {
                 state.uninterrupted = false
             }
             state.writes.formUnion(path.state.writes)
-            stops.append(path)
+            stop(path)
         }
         return !continuing.isEmpty
     }
@@ -154,7 +114,7 @@ extension ScriptInvocationEffects {
             return !evaluate || visit(right, state: &state, context: context)
         }
         let isSwitch = node.kind == "switch_statement"
-        let checkpoint = stops.count
+        let checkpoint = stopCheckpoint()
         if isSwitch {
             controls.append(Control(id: node.id, isSwitch: true))
         }
@@ -168,6 +128,7 @@ extension ScriptInvocationEffects {
             } else {
                 interrupted = true
             }
+            flushThrows()
             outputs.append(output)
         }
         if isSwitch {
@@ -225,6 +186,7 @@ extension ScriptInvocationEffects {
             condition?.range.start.utf16Offset ?? Int.max,
             target?.range.start.utf16Offset ?? Int.max
         )
+        flushThrows()
         var entry = state
         var recurrent: State?
         var exit: State?
@@ -232,11 +194,13 @@ extension ScriptInvocationEffects {
             var iteration = entry
             if !isRepeat {
                 if let condition, !visit(condition, state: &iteration, context: context) {
+                    flushThrows()
                     state = exit ?? iteration
                     state.writes.formUnion(iteration.writes)
                     state.uninterrupted = false
                     return exit != nil && !exhausted
                 }
+                flushThrows()
                 let truth = loopTruth(condition, collection: collection, state: iteration)
                 if truth != .truthy {
                     exit = joined([exit, iteration].compactMap(\.self))
@@ -272,11 +236,15 @@ extension ScriptInvocationEffects {
             for index in backEdges.indices {
                 backEdges[index].values = backEdges[index].values.filter { $0.key.scope.contains(start) }
                 backEdges[index].initialized = backEdges[index].initialized.filter { $0.scope.contains(start) }
+                backEdges[index].maybeInitialized = backEdges[index].maybeInitialized
+                    .filter { $0.scope.contains(start) }
             }
             // Back edges have all run the body. The first entry can reach the exit only through
             // the first condition check; blending it into later checks loses guaranteed first-iteration effects.
             let next = joined((recurrent.map { [$0] } ?? []) + backEdges)
-            if next.values == entry.values, next.initialized == entry.initialized {
+            if next.values == entry.values, next.initialized == entry.initialized,
+               next.maybeInitialized == entry.maybeInitialized
+            {
                 return finishLoop(at: next, exit: exit, state: &state)
             }
             recurrent = next
@@ -289,7 +257,7 @@ extension ScriptInvocationEffects {
         state.writes.formUnion(fixed.writes)
         state.definite.formIntersection(fixed.definite)
         if exit == nil {
-            stops.append(Path(exit: .blocked, state: state))
+            stop(Path(exit: .blocked, state: state))
         }
         return exit != nil
     }
@@ -303,10 +271,10 @@ extension ScriptInvocationEffects {
         context: Context
     ) -> (breaks: [State], backEdges: [State]) {
         if let target {
-            guard visit(target, state: &state, context: context) else { return ([], []) }
-            record(node, into: &state)
+            guard visitPatternExpressions(target, state: &state, context: context),
+                  record(node, into: &state, context: context) else { return ([], []) }
         }
-        let checkpoint = stops.count
+        let checkpoint = stopCheckpoint()
         controls.append(Control(id: node.id, isLoop: true, labels: labels))
         let fallsThrough = visit(body, state: &state, context: context)
         controls.removeLast()
@@ -320,6 +288,7 @@ extension ScriptInvocationEffects {
     ) -> [State] {
         var result: [State] = []
         for var path in paths {
+            defer { flushThrows() }
             if let increment, !visit(increment, state: &path, context: context) {
                 continue
             }
@@ -356,7 +325,7 @@ extension ScriptInvocationEffects {
             }
             return control.isLoop || breaking && control.isSwitch
         }) {
-            stops.append(Path(exit: .jump(destination.id, breaking: breaking), state: state))
+            stop(Path(exit: .jump(destination.id, breaking: breaking), state: state))
         }
         return false
     }
@@ -367,7 +336,7 @@ extension ScriptInvocationEffects {
         if ScriptLoopCallbacks.loops.contains(body.kind) {
             return visitLoop(body, labels: labels, state: &state, context: context)
         }
-        let checkpoint = stops.count
+        let checkpoint = stopCheckpoint()
         controls.append(Control(id: node.id, labels: labels))
         let fallsThrough = visit(body, state: &state, context: context)
         controls.removeLast()
