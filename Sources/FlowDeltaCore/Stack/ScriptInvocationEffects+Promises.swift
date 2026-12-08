@@ -38,18 +38,40 @@ extension ScriptInvocationEffects {
         var returning = context
         let value = node.children.first(where: Self.isOperand)
         if context.mode != .synchronousPrefix, let value {
-            returning.resultCalls = Set(ScriptReceiverFlow.resultCalls(in: value).map(\.id))
+            returning.returning = Set(ScriptReceiverFlow.resultNodes(in: value).map(\.id))
         }
         if let value, !visit(value, state: &state, context: returning) {
             return false
         }
-        let exit: Exit = if let value, context.mode != .synchronousPrefix, mayBeThenable(value, in: state) {
-            .returnedPromise(.unknown)
-        } else {
-            .returned
-        }
-        stop(Path(exit: exit, state: state))
+        stop(Path(exit: returnExit(for: value, in: state, mode: context.mode), state: state))
         return false
+    }
+
+    func returnExit(for value: SyntaxNode?, in state: State, mode: Mode) -> Exit {
+        guard let value else { return .returned(.nullish) }
+        if mode != .synchronousPrefix, mayBeThenable(value, in: state) {
+            return .returnedPromise(.unknown)
+        }
+        return .returned(flow.callbackValue(of: value) { capture($0, in: state) }.truth)
+    }
+
+    func capturedResult(of path: Path, at id: StableID, isAsync: Bool) -> Path {
+        let result: OperandResult
+        switch path.exit {
+        case let .returnedPromise(settlement):
+            result = isAsync || settlement != .unknown ? .promise(settlement) : .unknown
+        case let .returned(truth):
+            result = isAsync ? .promise(.fulfilled) : .value(truth)
+        case .normal:
+            result = isAsync ? .promise(.fulfilled) : .value(.nullish)
+        case .thrown where isAsync:
+            result = .promise(.rejected)
+        default:
+            return path
+        }
+        var state = path.state
+        state.results[id] = [result]
+        return Path(exit: .normal, state: state)
     }
 
     mutating func visitAwait(_ node: SyntaxNode, state: inout State, context: Context) -> Bool {
@@ -58,7 +80,11 @@ extension ScriptInvocationEffects {
         }
         guard let operand = node.children.first(where: Self.isOperand) else { return true }
         let earlier = state.detached
-        guard visit(operand, state: &state, context: context) else { return false }
+        var awaiting = context
+        if context.mode == .completion {
+            awaiting.awaiting = Set(ScriptReceiverFlow.resultNodes(in: operand).map(\.id))
+        }
+        guard visit(operand, state: &state, context: awaiting) else { return false }
         let mayReject = mayBeThenable(operand, in: state)
         if context.mode != .completion {
             let site = Suspension(offset: node.range.start.utf16Offset, mayReject: mayReject)
@@ -100,7 +126,10 @@ extension ScriptInvocationEffects {
                 if case let .returnedPromise(settlement) = path.exit {
                     return settle(settlement, from: path.state)
                 }
-                return [path.exit == .returned ? Path(exit: .normal, state: path.state) : path]
+                if case .returned = path.exit {
+                    return [Path(exit: .normal, state: path.state)]
+                }
+                return [path]
             }
         }
         return outcomes.map { path in
@@ -111,7 +140,8 @@ extension ScriptInvocationEffects {
                 case .thrown:
                     return isAsync ? Path(exit: .returnedPromise(.rejected), state: path.state) : path
                 case .normal, .returned:
-                    let exit: Exit = isAsync ? .returnedPromise(.fulfilled) : .returned
+                    let exit: Exit = isAsync ? .returnedPromise(.fulfilled)
+                        : path.exit == .normal ? .returned(.nullish) : path.exit
                     return Path(exit: exit, state: path.state)
                 case .suspended:
                     return Path(exit: .returnedPromise(.unknown), state: path.state)

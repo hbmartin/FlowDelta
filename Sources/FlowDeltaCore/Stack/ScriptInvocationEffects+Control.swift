@@ -174,6 +174,13 @@ extension ScriptInvocationEffects {
     mutating func visitBranches(
         _ branches: [SyntaxNode], of node: SyntaxNode, state: inout State, context: Context
     ) -> Bool {
+        if node.kind == "binary_expression", let left = node.firstChild(fieldName: "left"),
+           let right = branches.first,
+           context.returning.contains(node.id) || context.awaiting.contains(node.id)
+           || context.capturing.contains(node.id)
+        {
+            return visitLogicalValue(node, left: left, right: right, state: &state, context: context)
+        }
         let branchIDs = Set(branches.map(\.id))
         for child in node.children where Self.isOperand(child) && !branchIDs.contains(child.id) {
             if !visit(child, state: &state, context: context) {
@@ -194,6 +201,10 @@ extension ScriptInvocationEffects {
         for branch in branches {
             var output = state
             if visit(branch, state: &output, context: context) {
+                if node.kind == "ternary_expression", context.capturing.contains(node.id) {
+                    let results = operandResults(of: branch, in: &output)
+                    output.results[node.id] = results
+                }
                 continuing.append(output)
             } else {
                 interrupted = true
@@ -218,12 +229,110 @@ extension ScriptInvocationEffects {
         return !continuing.isEmpty
     }
 
+    private mutating func visitLogicalValue(
+        _ node: SyntaxNode, left: SyntaxNode, right: SyntaxNode, state: inout State, context: Context
+    ) -> Bool {
+        let leftNodes = Set(ScriptReceiverFlow.resultNodes(in: left).map(\.id))
+        var collecting = context
+        collecting.capturing.formUnion(leftNodes)
+        collecting.returning.subtract(leftNodes)
+        collecting.awaiting.subtract(leftNodes)
+        guard visit(left, state: &state, context: collecting) else { return false }
+
+        let results = operandResults(of: left, in: &state)
+        let operation = node.firstChild(fieldName: "operator")?.text
+        let paths = results.map { result in
+            (result, Self.takesRight(operation, when: result.truth))
+        }
+        var continuation: [State] = []
+        var writes: Set<Mutation> = []
+        let stopping = paths.filter { $0.1 != true }.map(\.0)
+        if !stopping.isEmpty {
+            var short = state
+            if publishLogical(stopping, at: node, state: &short, context: context) {
+                continuation.append(short)
+            }
+            writes.formUnion(short.writes)
+        }
+
+        let evaluating = paths.filter { $0.1 != false }
+        if !evaluating.isEmpty {
+            var next = state
+            let pending = evaluating.compactMap { result, _ -> Settlement? in
+                if case let .promise(promise) = result {
+                    return promise
+                }
+                return nil
+            }
+            if !pending.isEmpty {
+                var deferred = next
+                let detached = widenContinuations(pending, state: &deferred)
+                next.detached.formUnion(detached)
+            }
+            if visit(right, state: &next, context: context) {
+                if context.capturing.contains(node.id) {
+                    let rightResults = operandResults(of: right, in: &next)
+                    next.results[node.id] = rightResults
+                }
+                if !stopping.isEmpty {
+                    next.uninterrupted = false
+                }
+                continuation.append(next)
+            }
+            writes.formUnion(next.writes)
+        }
+        if !continuation.isEmpty {
+            state = joined(continuation)
+        }
+        state.writes.formUnion(writes)
+        return !continuation.isEmpty
+    }
+
+    private func operandResults(of node: SyntaxNode, in state: inout State) -> [OperandResult] {
+        if let result = ScriptReceiverFlow.resultOperand(in: node),
+           let captured = state.results.removeValue(forKey: result.id)
+        {
+            return captured
+        }
+        let truth = flow.callbackValue(of: node) { capture($0, in: state) }.truth
+        return mayBeThenable(node, in: state) ? [.unknown] : [.value(truth)]
+    }
+
+    private mutating func publishLogical(
+        _ results: [OperandResult], at node: SyntaxNode, state: inout State, context: Context
+    ) -> Bool {
+        if context.capturing.contains(node.id) {
+            state.results[node.id] = results
+            return true
+        }
+        let paths = results.flatMap { result -> [Path] in
+            if context.returning.contains(node.id) {
+                let exit: Exit = switch result {
+                case let .value(truth): .returned(truth)
+                case let .promise(settlement): .returnedPromise(settlement)
+                case .unknown: .returnedPromise(.unknown)
+                }
+                return [Path(exit: exit, state: state)]
+            }
+            switch result {
+            case .value: return [Path(exit: .normal, state: state)]
+            case let .promise(settlement): return settle(settlement, from: state)
+            case .unknown: return settle(.unknown, from: state)
+            }
+        }
+        return resume(paths, state: &state)
+    }
+
     private func shortCircuitRight(of node: SyntaxNode, state: State) -> Bool? {
         guard let operation = node.firstChild(fieldName: "operator"), let left = node.firstChild(fieldName: "left")
         else { return nil }
         let truth = flow.callbackValue(of: left) { capture($0, in: state) }.truth
+        return Self.takesRight(operation.text, when: truth)
+    }
+
+    private static func takesRight(_ operation: String?, when truth: ScriptCallbackValue.Truth) -> Bool? {
         guard truth != .unknown else { return nil }
-        return switch operation.text {
+        return switch operation {
         case "&&": truth == .truthy
         case "||": truth != .truthy
         case "??": truth == .nullish
@@ -247,6 +356,8 @@ extension ScriptInvocationEffects {
         {
             return true
         }
+        let knownNonemptyArray = visitsHoles && collection?.kind == "array"
+            && collection?.children.contains(where: { $0.kind == "spread_element" }) == false
         let condition = node.firstChild(fieldName: "condition").flatMap { $0.kind == "empty_statement" ? nil : $0 }
         let increment = node.firstChild(fieldName: "increment")
         let target = node.kind == "for_in_statement" ? node.firstChild(fieldName: "left") : nil
@@ -271,7 +382,8 @@ extension ScriptInvocationEffects {
                     return exit != nil && !exhausted
                 }
                 flushThrows()
-                let truth = loopTruth(condition, collection: collection, state: iteration)
+                let truth = knownNonemptyArray && recurrent == nil ? .truthy
+                    : loopTruth(condition, collection: collection, state: iteration)
                 if truth != .truthy {
                     exit = joined([exit, iteration].compactMap(\.self))
                 }
@@ -315,7 +427,7 @@ extension ScriptInvocationEffects {
             if next.values == entry.values, next.initialized == entry.initialized,
                next.maybeInitialized == entry.maybeInitialized
             {
-                return finishLoop(at: next, exit: exit, state: &state)
+                return finishLoop(at: next, exit: exit ?? (knownNonemptyArray ? next : nil), state: &state)
             }
             recurrent = next
             entry = next
@@ -344,7 +456,8 @@ extension ScriptInvocationEffects {
             let bound: Bool = if ["array_pattern", "object_pattern"].contains(target.kind) {
                 visitIterationPattern(target, in: node, state: &state, context: context)
             } else {
-                record(node, into: &state, context: context)
+                visitPatternExpressions(target, state: &state, context: context)
+                    && record(node, into: &state, context: context)
             }
             if !bound {
                 return ([], [])

@@ -9,19 +9,9 @@ struct ScriptInvocationEffects {
         case completion
     }
 
-    struct State {
-        var values: [Location: ScriptCallbackValue]
-        var initialized: Set<Location> = []
-        var maybeInitialized: Set<Location> = []
-        var writes: Set<Mutation> = []
-        var definite: Set<StableID> = []
-        var detached: Set<Mutation> = []
-        var uninterrupted = true
-    }
-
     enum Exit: Hashable {
         case normal
-        case returned
+        case returned(ScriptCallbackValue.Truth)
         case thrown
         case suspended(Suspension)
         case returnedPromise(Settlement)
@@ -69,7 +59,9 @@ struct ScriptInvocationEffects {
     struct Context {
         let active: Set<StableID>
         var mode: Mode
-        var resultCalls: Set<StableID> = []
+        var returning: Set<StableID> = []
+        var awaiting: Set<StableID> = []
+        var capturing: Set<StableID> = []
         var deferredScope: Range<Int>?
         var resumingAt: Int?
         var hasFinalizer = false
@@ -193,13 +185,14 @@ struct ScriptInvocationEffects {
             nested.deferredScope = context.deferredScope
             let expressionBody = body.kind != "statement_block" && context.mode != .synchronousPrefix
             if expressionBody {
-                nested.resultCalls = Set(ScriptReceiverFlow.resultCalls(in: body).map(\.id))
+                nested.returning = Set(ScriptReceiverFlow.resultNodes(in: body).map(\.id))
             }
             let fallsThrough = visit(body, state: &local, context: nested)
             flushThrows()
             paths = stops
             if fallsThrough {
-                let exit: Exit = expressionBody && mayBeThenable(body, in: local) ? .returnedPromise(.unknown) : .normal
+                let exit = body.kind == "statement_block" ? .normal
+                    : returnExit(for: body, in: local, mode: context.mode)
                 paths.append(Path(exit: exit, state: local))
             } else if paths.isEmpty {
                 paths.append(Path(exit: .blocked, state: local))
@@ -486,13 +479,15 @@ extension ScriptInvocationEffects {
         flushThrows()
         let known = direct.targets.count == 1 && direct.truth == .truthy
             ? closures.first(where: { direct.targets.contains($0.id) }) : nil
-        let awaitsDirectly = flow.awaitedCalls.contains(node.id)
-        let followsResult = context.resultCalls.contains(node.id)
-        let awaited = context.mode == .completion && awaitsDirectly
+        let captureResult = context.capturing.contains(node.id)
+        let awaitsDirectly = context.awaiting.contains(node.id) || flow.awaitedCalls.contains(node.id)
+        let followsResult = context.returning.contains(node.id)
+        let awaited = context.mode == .completion && awaitsDirectly && !captureResult
         let beforeCall = state
         if let closure = known {
             let parameters = flow.callbackParameters(for: closure, arguments: arguments)
-            let mode = invocationMode(context, awaits: awaited, returnsResult: followsResult)
+            let mode = captureResult ? .deferredPrefix
+                : invocationMode(context, awaits: awaited, returnsResult: followsResult)
             var invocation = Context(active: context.active, mode: mode)
             invocation.deferredScope = context.deferredScope
             var outcomes = run(closure, parameters: parameters ?? [:], from: state, context: invocation)
@@ -513,9 +508,12 @@ extension ScriptInvocationEffects {
                     outcomes[index].state = joined([outcome] + before + after)
                 }
             }
-            let paths = invocationPaths(
-                outcomes, isAsync: Self.isAsync(closure), awaits: awaited, returnsResult: followsResult
-            )
+            let async = Self.isAsync(closure)
+            let paths = if captureResult {
+                outcomes.map { capturedResult(of: $0, at: node.id, isAsync: async) }
+            } else {
+                invocationPaths(outcomes, isAsync: async, awaits: awaited, returnsResult: followsResult)
+            }
             return resume(paths, state: &state) && !exhausted
         }
 
@@ -530,6 +528,10 @@ extension ScriptInvocationEffects {
             }
         }
         recordPossibleThrow(in: &state)
+        if captureResult {
+            state.results[node.id] = [.unknown]
+            state.detached.formUnion(deferredWrites(from: closures.filter { direct.targets.contains($0.id) }))
+        }
         if followsResult {
             stop(Path(exit: .returnedPromise(.unknown), state: state))
             return false
@@ -619,26 +621,5 @@ extension ScriptInvocationEffects {
         state.values = widening.values
         state.writes.formUnion(widening.writes)
         wideningInvocationInspections += widening.invocationInspections
-    }
-
-    func joined(_ paths: [State]) -> State {
-        guard var result = paths.first else { return State(values: [:]) }
-        for path in paths.dropFirst() {
-            let locations = Set(result.values.keys).union(path.values.keys)
-            var values: [Location: ScriptCallbackValue] = [:]
-            for location in locations {
-                let left = capture(location, in: result) ?? ScriptCallbackValue()
-                let right = capture(location, in: path) ?? ScriptCallbackValue()
-                values[location] = left.joined(with: right)
-            }
-            result.values = values
-            result.initialized.formIntersection(path.initialized)
-            result.maybeInitialized.formUnion(path.maybeInitialized)
-            result.writes.formUnion(path.writes)
-            result.detached.formUnion(path.detached)
-            result.definite.formIntersection(path.definite)
-            result.uninterrupted = result.uninterrupted && path.uninterrupted
-        }
-        return result
     }
 }

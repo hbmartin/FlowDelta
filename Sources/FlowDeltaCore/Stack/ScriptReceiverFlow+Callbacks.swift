@@ -477,23 +477,30 @@ extension ScriptReceiverFlow {
     }
 
     static func resultCalls(in expression: SyntaxNode) -> [SyntaxNode] {
+        resultNodes(in: expression).filter { $0.kind == "call_expression" }
+    }
+
+    static func resultNodes(in expression: SyntaxNode) -> [SyntaxNode] {
         var pending = [expression]
-        var calls: [SyntaxNode] = []
+        var results: [SyntaxNode] = []
         while let operand = pending.popLast(), let value = resultOperand(in: operand) {
             switch value.kind {
             case "call_expression":
-                calls.append(value)
+                results.append(value)
             case "ternary_expression":
+                results.append(value)
                 pending += [value.firstChild(fieldName: "consequence"), value.firstChild(fieldName: "alternative")]
                     .compactMap(\.self)
             case "binary_expression" where ["&&", "||", "??"].contains(value.firstChild(fieldName: "operator")?.kind):
-                pending += [value.firstChild(fieldName: "left"), value.firstChild(fieldName: "right")]
-                    .compactMap(\.self)
+                results.append(value)
+                if let right = value.firstChild(fieldName: "right") {
+                    pending.append(right)
+                }
             default:
                 break
             }
         }
-        return calls
+        return results
     }
 
     static func resultOperand(in expression: SyntaxNode) -> SyntaxNode? {
