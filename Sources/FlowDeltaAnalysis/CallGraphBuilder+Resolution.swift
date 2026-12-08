@@ -548,9 +548,20 @@ struct CallResolver {
 
     /// The only callable among the matches that can take the call's arguments; nil when none or several can.
     private func pick(_ matches: [Callable], for site: CallSite, as resolution: CallResolution) -> Resolved? {
-        let nodes = Set(matches.filter { $0.parameters?.admit(site) ?? true }.map(\.node))
-        guard nodes.count == 1, let only = nodes.first else { return nil }
-        return (only, resolution)
+        let admitted = matches.filter { $0.parameters?.admit(site) ?? true }
+        let nodes = Set(admitted.map(\.node))
+        if nodes.count == 1, let only = nodes.first {
+            return (only, resolution)
+        }
+        if resolution == .receiver {
+            let requirements = admitted.filter(\.isSwiftProtocolRequirement)
+            if requirements.count == 1, let requirement = requirements.first,
+               admitted.allSatisfy({ $0.containerPath == requirement.containerPath })
+            {
+                return (requirement.node, resolution)
+            }
+        }
+        return nil
     }
 
     /// The directory of a path, or the empty string at the top level.

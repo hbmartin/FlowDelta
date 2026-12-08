@@ -318,6 +318,15 @@ package struct MemberIndex: Sendable {
 
     // MARK: Types
 
+    package func isSwiftProtocolRequirement(_ entity: SourceEntity, side: Side) -> Bool {
+        guard entity.kind == .method, !entity.resolvedContainerPath.isEmpty else { return false }
+        return entities(atPath: entity.path, side: side).contains { owner in
+            owner.kind == .type && owner.declarationHeader?.contains("protocol") == true
+                && Self.typePath(of: owner) == Self.typePath(of: entity)
+                && owner.body.range.utf16Range.contains(entity.range.start.utf16Offset)
+        }
+    }
+
     /// The full path of the type an entity is or is declared in, outermost name first, with dotted names such as an
     /// `extension Outer.Inner`'s split into their parts; empty for an entity in no type. It is the same for a type,
     /// its extensions and their members: `["Outer", "Inner"]`.
