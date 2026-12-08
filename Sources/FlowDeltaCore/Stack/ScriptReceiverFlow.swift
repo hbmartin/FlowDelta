@@ -28,6 +28,8 @@ struct ScriptReceiverFlow {
         case loop(SyntaxNode, Context)
         case loopEntry(SyntaxNode, Context)
         case call(SyntaxNode, Context)
+        case enterAwait(SyntaxNode)
+        case leaveAwait(SyntaxNode, Context)
         case join(SyntaxNode, [Range<Int>], hasFallthrough: Bool, at: Int?, Context)
     }
 
@@ -43,6 +45,9 @@ struct ScriptReceiverFlow {
     var callableNodes: [StableID: SyntaxNode] = [:]
     var loopCallTargets: [StableID: Set<StableID>] = [:]
     var awaitedCalls: Set<StableID> = []
+    var deferredWrites: [Range<Int>: Set<Mutation>] = [:]
+    var detachedAtAwait: [Range<Int>: Set<Mutation>] = [:]
+    private var scopesWithAwait: Set<Range<Int>> = []
     var loopLabels: [StableID: Set<String>] = [:]
     var unreachableLoopCalls: Set<StableID> = []
     /// The body of the entity this flow is for, when the flow runs from an enclosing function's body: bindings of
@@ -81,7 +86,9 @@ struct ScriptReceiverFlow {
             )
         }
     }
+}
 
+extension ScriptReceiverFlow {
     mutating func collect(in body: SyntaxNode) {
         let range = body.range.utf16Range
         var pending = [Step.visit(body, Context(scope: range, callable: range, branch: nil))]
@@ -138,7 +145,18 @@ struct ScriptReceiverFlow {
         case let .assignment(node, context): assign(node, in: context)
         case let .loop(node, context): enterLoop(node, in: context)
         case let .loopEntry(node, context): prepareLoop(node, in: context)
-        case let .call(node, context): applyCallbackEffects(of: node, in: context)
+        case let .call(node, context): applyCallbackEffects(
+                of: node,
+                in: context,
+                canSuspend: scopesWithAwait.contains(context.callable)
+            )
+        case let .enterAwait(node):
+            awaitedCalls.formUnion(joinedPromiseCalls(in: node).map(\.id))
+        case let .leaveAwait(node, context):
+            publishCallbackWrites(Array(deferredWrites[context.callable] ?? []), definite: [], after: node, in: context)
+            if let detached = detachedAtAwait.removeValue(forKey: context.callable) {
+                deferredWrites[context.callable, default: []].formUnion(detached)
+            }
         case let .join(node, branches, hasFallthrough, offset, context):
             join(node, branches: branches, hasFallthrough: hasFallthrough, at: offset, context)
         case .visit, .logicalStart, .logicalEnd, .enterCallable, .leaveCallable:
@@ -177,6 +195,15 @@ struct ScriptReceiverFlow {
             return
         }
         collectAwaitedCall(in: node)
+        if node.kind == "await_expression",
+           let operand = node.children.first(where: ScriptInvocationEffects.isOperand)
+        {
+            scopesWithAwait.insert(context.callable)
+            pending.append(.leaveAwait(node, context))
+            pending.append(.visit(operand, context))
+            pending.append(.enterAwait(operand))
+            return
+        }
         if Self.assignments.contains(node.kind) {
             pending.append(.assignment(node, context))
         } else if Self.isInvocation(node) {
@@ -376,6 +403,12 @@ struct ScriptReceiverFlow {
     private mutating func declare(_ node: SyntaxNode, in context: Context) {
         guard let pattern = node.firstChild(fieldName: "name") else { return }
         let value = node.firstChild(fieldName: "value")
+        if let value, ["array_pattern", "object_pattern"].contains(pattern.kind) {
+            var replay = ScriptInvocationEffects(flow: self, node: node)
+            let effects = replay.patternEffects(pattern, source: value, declaring: true)
+            publishCallbackWrites(effects.writes, definite: effects.definite, after: node, in: context)
+            return
+        }
         let annotation = node.firstChild(fieldName: "type")
         let stated = annotation.map(annotatedHint)
         let erased = stated?.type == "any"
@@ -538,10 +571,9 @@ extension ScriptReceiverFlow {
 
     private mutating func collectAwaitedCall(in node: SyntaxNode) {
         if node.kind == "await_expression",
-           let operand = node.children.first(where: { $0.isNamed && !$0.kind.hasSuffix("comment") }),
-           let call = Self.resultCall(in: operand)
+           let operand = node.children.first(where: { $0.isNamed && !$0.kind.hasSuffix("comment") })
         {
-            awaitedCalls.insert(call.id)
+            awaitedCalls.formUnion(Self.resultCalls(in: operand).map(\.id))
         }
     }
 

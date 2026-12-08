@@ -51,8 +51,15 @@ extension ScriptInvocationEffects {
             return takeStops(from: checkpoint) + (fallsThrough ? [path] : [])
         }
 
+        if case let .finalizing(original, .resuming(frame)) = settlement {
+            path = Path(
+                exit: .returnedPromise(.finalizing(original, .resuming(frame.appending(node)))),
+                state: path.state
+            )
+            return [path]
+        }
         var prefix = context
-        if context.mode != .synchronousPrefix {
+        if context.mode != .synchronousPrefix, Self.isPending(settlement) {
             prefix.mode = .deferredPrefix
         }
         let fallsThrough = visit(node, state: &path.state, context: prefix)
@@ -62,6 +69,17 @@ extension ScriptInvocationEffects {
             let finalizer: Finalizer
             switch replacement.exit {
             case let .suspended(site) where context.mode != .synchronousPrefix:
+                if let exits = resumeFinalizerTransfers(
+                    body,
+                    site: site,
+                    pending: settlement,
+                    originalExit: path.exit,
+                    state: replacement.state,
+                    context: context
+                ) {
+                    finalized += exits
+                    continue
+                }
                 finalizer = .resuming(FinalizerFrame(body: body, site: site, active: context.active))
             case let .returnedPromise(pending) where Self.isPending(settlement):
                 finalizer = .returning(pending, adopting: context.isAsync)
@@ -81,6 +99,59 @@ extension ScriptInvocationEffects {
             finalized.append(Path(exit: .returnedPromise(.finalizing(settlement, finalizer)), state: replacement.state))
         }
         return finalized
+    }
+
+    private mutating func resumeFinalizerTransfers(
+        _ body: SyntaxNode,
+        site: Suspension,
+        pending: Settlement,
+        originalExit: Exit,
+        state: State,
+        context: Context
+    ) -> [Path]? {
+        guard !controls.isEmpty else { return nil }
+        let roots = Self.possibleSuffix(of: body, after: site.offset)
+        let transfers = possibleEnclosingTransfers(in: roots, after: site.offset)
+        guard !transfers.isEmpty else { return nil }
+        var resumed = state
+        if let suffix = Self.statements(after: site.offset, in: body) {
+            widenContinuations([pending], state: &resumed)
+            return resumeAfterAwait(site, statements: suffix, from: resumed, context: context).map { path in
+                path.exit == .normal ? Path(exit: originalExit, state: path.state) : path
+            }
+        }
+        // This suspension has no replayable suffix. Keep each possible enclosing jump alongside
+        // the continuing promise and exceptional paths, with the affected bindings widened.
+        widenContinuations([pending], including: roots, state: &resumed)
+        let checkpoint = stopCheckpoint()
+        for transfer in transfers {
+            _ = visitJump(transfer, state: resumed)
+        }
+        return takeStops(from: checkpoint) + [
+            Path(exit: originalExit, state: resumed), Path(exit: .thrown, state: resumed)
+        ]
+    }
+
+    private func possibleEnclosingTransfers(in roots: [SyntaxNode], after offset: Int) -> [SyntaxNode] {
+        var pending = roots.map { (node: $0, hasLoop: false, hasSwitch: false) }
+        var result: [SyntaxNode] = []
+        while let (node, hasLoop, hasSwitch) = pending.popLast() {
+            guard !ScriptReceiverFlow.callables.contains(node.kind) else { continue }
+            let breaking = node.kind == "break_statement"
+            if breaking || node.kind == "continue_statement", node.range.start.utf16Offset >= offset {
+                if let label = node.firstChild(fieldName: "label")?.text {
+                    if controls.contains(where: { $0.labels.contains(label) && (breaking || $0.isLoop) }) {
+                        result.append(node)
+                    }
+                } else if !hasLoop, !breaking || !hasSwitch {
+                    result.append(node)
+                }
+            }
+            let loop = hasLoop || ScriptLoopCallbacks.loops.contains(node.kind)
+            let switchBody = hasSwitch || node.kind == "switch_statement"
+            pending += node.children.filter(Self.isOperand).map { ($0, loop, switchBody) }
+        }
+        return result
     }
 
     mutating func resume(_ paths: [Path], including writes: Set<Mutation> = [], state: inout State) -> Bool {
@@ -270,8 +341,14 @@ extension ScriptInvocationEffects {
         context: Context
     ) -> (breaks: [State], backEdges: [State]) {
         if let target {
-            guard visitPatternExpressions(target, state: &state, context: context),
-                  record(node, into: &state, context: context) else { return ([], []) }
+            let bound: Bool = if ["array_pattern", "object_pattern"].contains(target.kind) {
+                visitIterationPattern(target, in: node, state: &state, context: context)
+            } else {
+                record(node, into: &state, context: context)
+            }
+            if !bound {
+                return ([], [])
+            }
         }
         let checkpoint = stopCheckpoint()
         controls.append(Control(id: node.id, isLoop: true, labels: labels))

@@ -4,14 +4,26 @@ extension ScriptInvocationEffects {
         let site: Suspension
         let active: Set<StableID>
 
+        var enclosing: [SyntaxNode] = []
+        var priorExit: Exit = .normal
+
+        func appending(_ node: SyntaxNode) -> Self {
+            var frame = self
+            frame.enclosing.append(node)
+            return frame
+        }
+
         static func == (lhs: Self, rhs: Self) -> Bool {
             lhs.body.id == rhs.body.id && lhs.site == rhs.site && lhs.active == rhs.active
+                && lhs.enclosing.map(\.id) == rhs.enclosing.map(\.id) && lhs.priorExit == rhs.priorExit
         }
 
         func hash(into hasher: inout Hasher) {
             hasher.combine(body.id)
             hasher.combine(site)
             hasher.combine(active)
+            hasher.combine(enclosing.map(\.id))
+            hasher.combine(priorExit)
         }
     }
 
@@ -128,7 +140,13 @@ extension ScriptInvocationEffects {
                 start(replacement, as: .replacement)
                 append(.adopt(.replacement))
             case let .suspended(site):
-                append(.finalizer(FinalizerFrame(body: frame.body, site: site, active: frame.active)))
+                append(.finalizer(FinalizerFrame(
+                    body: frame.body,
+                    site: site,
+                    active: frame.active,
+                    enclosing: frame.enclosing,
+                    priorExit: frame.priorExit
+                )))
             case .blocked:
                 break
             default:
@@ -153,6 +171,12 @@ extension ScriptInvocationEffects {
             guard consumeVisit() else { return uncertainFinalization(job, queue: queue, state: current) }
             switch job {
             case let .caller(exit):
+                let pending = queuedPromises(in: queue.remaining)
+                if !pending.isEmpty {
+                    var widened = current
+                    widenContinuations(pending, state: &widened)
+                    current.detached.formUnion(widened.writes.subtracting(current.writes))
+                }
                 return [Path(exit: exit, state: current)]
             case let .deliver(exit):
                 queue.append(.caller(exit))
@@ -167,11 +191,11 @@ extension ScriptInvocationEffects {
                     return uncertainFinalization(job, queue: queue, state: current)
                 }
             case let .finalizer(frame):
-                guard let path = advance(frame, from: current) else {
+                guard let (path, resumed) = advance(frame, from: current) else {
                     return uncertainFinalization(job, queue: queue, state: current)
                 }
                 current = path.state
-                guard queue.accept(path.exit, from: frame) else {
+                guard queue.accept(path.exit, from: resumed) else {
                     return uncertainFinalization(job, queue: queue, state: current)
                 }
             }
@@ -179,12 +203,45 @@ extension ScriptInvocationEffects {
         return [Path(exit: .blocked, state: current)]
     }
 
-    private mutating func advance(_ frame: FinalizerFrame, from state: State) -> Path? {
+    private mutating func advance(_ frame: FinalizerFrame, from state: State) -> (Path, FinalizerFrame)? {
         guard !frame.site.mayReject, let suffix = Self.statements(after: frame.site.offset, in: frame.body)
         else { return nil }
         let context = Context(active: frame.active, mode: .deferredPrefix, isAsync: true)
         let outcomes = resumeAfterAwait(frame.site, statements: suffix, from: state, context: context)
-        return outcomes.count == 1 ? outcomes.first : nil
+        guard outcomes.count == 1, var path = outcomes.first else { return nil }
+        if case .suspended = path.exit {
+            return (path, frame)
+        }
+        if path.exit == .blocked {
+            return (path, frame)
+        }
+        if path.exit == .normal {
+            path = Path(exit: frame.priorExit, state: path.state)
+        }
+        for (index, finalizer) in frame.enclosing.enumerated() {
+            let checkpoint = stopCheckpoint()
+            let fallsThrough = visit(finalizer, state: &path.state, context: context)
+            let stops = takeStops(from: checkpoint)
+            if fallsThrough, stops.isEmpty {
+                continue
+            }
+            guard !fallsThrough, stops.count == 1, let next = stops.first else { return nil }
+            if case let .suspended(site) = next.exit {
+                let body = finalizer.children.first { $0.kind == "statement_block" } ?? finalizer
+                return (next, FinalizerFrame(
+                    body: body,
+                    site: site,
+                    active: frame.active,
+                    enclosing: Array(frame.enclosing.dropFirst(index + 1)),
+                    priorExit: path.exit
+                ))
+            }
+            path = next
+            if path.exit == .blocked {
+                break
+            }
+        }
+        return (path, frame)
     }
 
     private mutating func advance(_ promise: Settlement, from state: State) -> Path? {
@@ -230,15 +287,10 @@ extension ScriptInvocationEffects {
     private mutating func uncertainFinalization(_ current: Job, queue: FinalizationQueue, state: State) -> [Path] {
         var widened = state
         let jobs = [current] + queue.remaining
-        let promises = jobs.compactMap { job -> Settlement? in
-            if case let .promise(_, promise) = job {
-                return promise
-            }
-            return nil
-        }
+        let promises = queuedPromises(in: jobs)
         let finalizerRoots = jobs.flatMap { job -> [SyntaxNode] in
             if case let .finalizer(frame) = job {
-                return Self.possibleSuffix(of: frame.body, after: frame.site.offset)
+                return Self.possibleSuffix(of: frame.body, after: frame.site.offset) + frame.enclosing
             }
             return []
         }
@@ -249,6 +301,15 @@ extension ScriptInvocationEffects {
         return [Path(exit: .normal, state: widened), Path(exit: .thrown, state: widened)]
     }
 
+    private func queuedPromises(in jobs: [Job]) -> [Settlement] {
+        jobs.compactMap { job in
+            if case let .promise(_, promise) = job {
+                return promise
+            }
+            return nil
+        }
+    }
+
     mutating func widenContinuations(
         _ promises: [Settlement], including otherRoots: [SyntaxNode] = [], state: inout State
     ) {
@@ -256,8 +317,6 @@ extension ScriptInvocationEffects {
         var widened = state
         for scope in scopes {
             widened.values.merge(scope.values) { $0.joined(with: $1) }
-            widened.initialized.formUnion(scope.initialized)
-            widened.maybeInitialized.formUnion(scope.maybeInitialized)
         }
         let roots = promises.flatMap { Self.continuationRoots($0, in: flow) } + otherRoots
         widen(roots, state: &widened)
@@ -299,7 +358,8 @@ extension ScriptInvocationEffects {
         case let .finalizing(original, finalizer):
             let roots = continuationRoots(original, in: flow)
             switch finalizer {
-            case let .resuming(frame): return roots + possibleSuffix(of: frame.body, after: frame.site.offset)
+            case let .resuming(frame):
+                return roots + possibleSuffix(of: frame.body, after: frame.site.offset) + frame.enclosing
             case let .returning(replacement, _): return roots + continuationRoots(replacement, in: flow)
             case .returningValue: return roots
             }
