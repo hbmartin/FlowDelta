@@ -205,8 +205,14 @@ extension MemberIndex {
     }
 
     package func pythonModulePaths(_ module: String, from scope: MemberScope) -> Set<String> {
-        let last = module.split(separator: ".").last.map(String.init)
-            ?? scope.path.split(separator: "/").dropLast(module.count).last.map(String.init) ?? ""
+        guard let last = module.split(separator: ".").last.map(String.init) else {
+            guard !module.isEmpty else { return [] }
+            let parts = scope.path.split(separator: "/")
+            let parent = parts.dropLast(min(module.count, parts.count))
+            let initializer = (Array(parent) + ["__init__.py"]).joined(separator: "/")
+            return readers[scope.side]?[initializer] != nil && (scope.isTest || !SourcePathRole.isTest(initializer))
+                ? [initializer] : []
+        }
         let matches = (pythonModuleCandidates[scope.side]?[last] ?? []).filter {
             (scope.isTest || !SourcePathRole.isTest($0))
                 && MemberImports.module(module, importedBy: scope.path, is: $0, family: .python)
