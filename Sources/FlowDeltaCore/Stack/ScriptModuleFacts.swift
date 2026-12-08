@@ -13,7 +13,8 @@ package struct ScriptModuleFacts: Sendable {
         package let kind: ImportKind
     }
 
-    var scope: Scope = .ambient
+    var scope: Scope
+
     package var imports: [(MemberModuleImport, ImportKind)] = []
     package var importBindings: [String: ImportBinding] = [:]
     private var typeImportBindings: [String: ImportBinding] = [:]
@@ -64,6 +65,10 @@ package struct ScriptModuleFacts: Sendable {
     }
 
     private var typeParameterScopes: [String: [TypeParameterScope]] = [:]
+
+    init(scope: Scope = .ambient) {
+        self.scope = scope
+    }
 
     var hasAugmentations: Bool {
         isModule && !ambientModules.isEmpty
