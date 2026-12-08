@@ -49,7 +49,9 @@ package struct ScriptModuleFacts: Sendable {
         if let target = commonJSPropertyTargets[name] {
             return target
         }
-        guard hasCommonJSWrites else { return ExportTarget(name: name) }
+        guard hasCommonJSWrites else {
+            return (isModule ? runtimeLocalExports[name] : name).map { ExportTarget(name: $0) }
+        }
         return commonJSHasReplacement || commonJSWrittenProperties.contains(name) ? nil : ExportTarget(name: name)
     }
 

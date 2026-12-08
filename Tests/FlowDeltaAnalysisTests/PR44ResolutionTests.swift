@@ -284,12 +284,12 @@ final class PR44ResolutionTests: XCTestCase {
             })();
             """),
             ("caller.cjs", .javascript, "", """
-            const stable = require('./stable');
-            const { helper: selected } = require('./stable');
-            const mutation = require('./mutation');
-            const accessor = require('./accessor');
-            const sloppy = require('./annex');
-            const strict = require('./strict');
+            const stable = require('./stable.cjs');
+            const { helper: selected } = require('./stable.cjs');
+            const mutation = require('./mutation.cjs');
+            const accessor = require('./accessor.cjs');
+            const sloppy = require('./annex.cjs');
+            const strict = require('./strict.cjs');
             function source() { stable.helper(); }
             function destructured() { selected(); }
             function uncertain() { mutation.fn(); }

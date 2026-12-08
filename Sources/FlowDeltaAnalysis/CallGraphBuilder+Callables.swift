@@ -12,6 +12,7 @@ struct Callable {
     let isStatic: Bool
     let isTest: Bool
     let isSwiftProtocolRequirement: Bool
+    let swiftRequirementSignature: SwiftRequirementSignature?
     /// What the callable's declaration says about the arguments it takes, in Swift and Go.
     let parameters: CallParameters?
 }
@@ -84,6 +85,10 @@ struct SideCallables {
                     pythonClassScopes[entity.id] = PythonClassScope.inBody(entity.body)
                 }
             }
+            let requirement = language == .swift && index.isSwiftProtocolRequirement(entity, side: side)
+            let swiftSignature = language == .swift
+                && (requirement || index.isUnconstrainedSwiftExtensionMember(entity, side: side))
+                ? SwiftRequirementSignature(entity) : nil
             let callable = Callable(
                 node: node,
                 path: entity.path,
@@ -92,7 +97,8 @@ struct SideCallables {
                 isFree: entity.kind == .function && entity.resolvedContainerPath.isEmpty,
                 isStatic: MemberReader.isStatic(entity),
                 isTest: SourcePathRole.isTest(entity.path),
-                isSwiftProtocolRequirement: language == .swift && index.isSwiftProtocolRequirement(entity, side: side),
+                isSwiftProtocolRequirement: requirement,
+                swiftRequirementSignature: swiftSignature,
                 parameters: CallParameters(of: entity, language: language)
             )
             if MemberFamily(language) == .script, entity.kind == .function {

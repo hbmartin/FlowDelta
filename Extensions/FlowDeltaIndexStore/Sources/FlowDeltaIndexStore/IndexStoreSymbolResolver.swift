@@ -334,6 +334,9 @@ extension IndexStoreSymbolResolver {
         if let role = rolePath(path) {
             return SourcePathRole.isTest(role)
         }
+        if let name = path.split(separator: "/").last, SourcePathRole.isTest(String(name)) {
+            return true
+        }
         guard let reader else { return false }
         let local = Self.resolvedPath(localPath(for: path))
         let source = Self.resolvedPath(localPath(for: reader))

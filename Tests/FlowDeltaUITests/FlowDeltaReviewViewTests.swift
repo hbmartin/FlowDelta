@@ -554,7 +554,7 @@ extension FlowDeltaReviewViewTests {
     func testCallNodeMenuSelectsTheCollidingDeclarationFromASavedReport() throws {
         let base = RevisionIdentity("base"), target = RevisionIdentity("target")
         let entry = """
-        const run = require('./b');
+        const run = require('./b.cjs');
         function entry() { run(); }
         """
         let library = """
