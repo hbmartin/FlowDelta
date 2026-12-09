@@ -231,4 +231,37 @@ final class PR55ScriptAndSwiftTests: XCTestCase {
             ["run -> ?hit"]
         )
     }
+
+    func testSwiftWitnessCanonicalizesTypeAfterOwnershipModifier() throws {
+        let report = try analyzeMembers([
+            ("use.swift", .swift, "", #"""
+            protocol P { func hit<T>(_ value: inout T) -> Int }
+            extension P { func hit<U>(_ value: inout U) -> Int { 20 } }
+            struct Implementation: P {}
+            func run(_ p: any P) -> Int {
+                var value = 1
+                return p.hit(&value)
+            }
+            """#)
+        ])
+        XCTAssertEqual(
+            try pr53Edges(report, callers: ["run"], members: ["hit"]),
+            ["run -> P.hit @ use.swift"]
+        )
+    }
+
+    func testUnresolvedAliasTargetStillShadowsBuiltinVoid() throws {
+        let report = try analyzeMembers([
+            ("use.swift", .swift, "", #"""
+            typealias Void=[Int]
+            protocol P { func hit() }
+            extension P { func hit() -> Void { [] } }
+            func run(_ p: any P) -> [Int] { p.hit() }
+            """#)
+        ])
+        XCTAssertEqual(
+            try pr53Edges(report, callers: ["run"], members: ["hit"]),
+            ["run -> ?hit"]
+        )
+    }
 }

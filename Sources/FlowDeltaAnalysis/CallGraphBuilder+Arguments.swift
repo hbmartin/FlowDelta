@@ -173,9 +173,9 @@ struct SwiftRequirementSignature: Equatable {
         parameters = clause.compactMap { parameter in
             guard let colon = parameter.firstIndex(of: ":") else { return nil }
             let tail = parameter[parameter.index(after: colon)...]
-            let type = tail[..<(tail.firstIndex(of: "=") ?? tail.endIndex)].filter { !$0.isWhitespace }
-            let canonical = Self.canonicalType(type, binders: binders)
-            return type.isEmpty ? nil : CallGraphBuilder.label(of: parameter) + ":" + canonical
+            let type = tail[..<(tail.firstIndex(of: "=") ?? tail.endIndex)]
+            guard !type.allSatisfy(\.isWhitespace) else { return nil }
+            return CallGraphBuilder.label(of: parameter) + ":" + Self.canonicalType(type, binders: binders)
         }
         guard parameters.count == clause.count else { return nil }
         generics = Self.canonicalTokens(genericTokens[...], binders: binders)
@@ -206,8 +206,7 @@ struct SwiftRequirementSignature: Equatable {
         return names
     }
 
-    private static func canonicalType(_ type: String, binders: [String: String]) -> String {
-        guard !binders.isEmpty else { return type }
+    private static func canonicalType(_ type: Substring, binders: [String: String]) -> String {
         var tokens: [String] = []
         var identifier = ""
         for character in type {
@@ -220,7 +219,7 @@ struct SwiftRequirementSignature: Equatable {
                 }
                 if character == ">", tokens.last == "-" {
                     tokens[tokens.count - 1] = "->"
-                } else {
+                } else if !character.isWhitespace {
                     tokens.append(String(character))
                 }
             }
@@ -228,7 +227,7 @@ struct SwiftRequirementSignature: Equatable {
         if !identifier.isEmpty {
             tokens.append(identifier)
         }
-        return canonicalTokens(tokens[...], binders: binders).joined()
+        return canonicalTokens(tokens[...], binders: binders).joined(separator: " ")
     }
 
     private static func canonicalTokens(_ tokens: ArraySlice<String>, binders: [String: String]) -> [String] {

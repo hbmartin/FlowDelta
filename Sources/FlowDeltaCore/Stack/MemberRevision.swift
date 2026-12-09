@@ -80,10 +80,14 @@ package struct MemberTypeNames: Equatable, Sendable {
             case .swift:
                 for alias in MemberImports.aliases(in: snapshot.text) {
                     swiftAliasNames.insert(alias.name)
-                    if aliases[alias.name, default: alias.target] != alias.target {
+                    if let target = alias.target {
+                        if aliases[alias.name, default: target] != target {
+                            ambiguous.insert(alias.name)
+                        }
+                        aliases[alias.name] = target
+                    } else {
                         ambiguous.insert(alias.name)
                     }
-                    aliases[alias.name] = alias.target
                 }
             case .go:
                 if let name = MemberImports.goPackageName(in: snapshot.text) {

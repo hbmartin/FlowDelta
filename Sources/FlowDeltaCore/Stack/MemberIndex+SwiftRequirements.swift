@@ -15,7 +15,9 @@ extension MemberIndex {
         var visited: Set<StableID> = []
         while let current = pending.popLast() {
             guard visited.insert(current.id).inserted else { continue }
-            if current.body.children.contains(where: Self.declaresAssociatedVoid) {
+            if current.body.children.contains(where: {
+                $0.kind == "associatedtype_declaration" && $0.firstChild(fieldName: "name")?.text == "Void"
+            }) {
                 return false
             }
             let declaring = scope(of: current, family: .swift, side: side)
@@ -30,14 +32,6 @@ extension MemberIndex {
             }
         }
         return true
-    }
-
-    private static func declaresAssociatedVoid(_ node: SyntaxNode) -> Bool {
-        if node.kind == "associatedtype_declaration" {
-            return node.firstChild(fieldName: "name")?.text == "Void"
-        }
-        // Conditional protocol members can be active in another build configuration.
-        return node.kind == "conditional_compilation_block" && node.children.contains(where: declaresAssociatedVoid)
     }
 
     private static func inheritedProtocols(of entity: SourceEntity) -> [[String]] {
