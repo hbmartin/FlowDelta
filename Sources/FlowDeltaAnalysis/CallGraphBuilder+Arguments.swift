@@ -198,7 +198,7 @@ struct SwiftRequirementSignature: Equatable {
                 if token == "," {
                     beginsParameter = true
                 } else if beginsParameter, token != "each" {
-                    names[token] = "$" + String(names.count)
+                    names[identifierSpelling(token)] = "$" + String(names.count)
                     beginsParameter = false
                 }
             }
@@ -248,8 +248,13 @@ struct SwiftRequirementSignature: Equatable {
             if qualified || tupleLabel {
                 return token
             }
-            return binders[token] ?? token
+            return binders[identifierSpelling(token)] ?? token
         }
+    }
+
+    private static func identifierSpelling(_ token: String) -> String {
+        guard token.first == "`", token.last == "`", token.count > 2 else { return token }
+        return String(token.dropFirst().dropLast())
     }
 
     private static func canonicalResult(_ tokens: [String], builtinVoid: Bool) -> [String] {

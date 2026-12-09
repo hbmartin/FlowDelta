@@ -6,14 +6,19 @@ struct ScriptCallbackValue: Hashable, Sendable {
 
     var targets: Set<StableID> = []
     var truth: Truth = .unknown
+    var iterator: ScriptIteratorFact?
 
     func joined(with other: Self) -> Self {
-        Self(targets: targets.union(other.targets), truth: truth == other.truth ? truth : .unknown)
+        Self(
+            targets: targets.union(other.targets),
+            truth: truth == other.truth ? truth : .unknown,
+            iterator: ScriptIteratorFact.joined(iterator, other.iterator)
+        )
     }
 }
 
 extension ScriptReceiverFlow {
-    struct Location: Hashable {
+    struct Location: Hashable, Sendable {
         let name: String
         let scope: Range<Int>
     }
@@ -129,11 +134,18 @@ extension ScriptReceiverFlow {
     }
 
     mutating func applyCallbackEffects(of node: SyntaxNode, in context: Context, canSuspend: Bool) {
+        guard !unreachableLoopCalls.contains(node.id) else { return }
         let closures = callbacks(in: node)
         let effects = invocationWrites(of: node, closures: closures)
         publishCallbackWrites(effects.writes, definite: effects.definite, after: node, in: context)
         if !effects.detached.isEmpty {
-            detachedAtAwait[context.callable, default: []].formUnion(effects.detached)
+            if hasAsyncIterators, let receiver = Self.iteratorReceiver(in: node),
+               case .references = callbackValue(of: receiver).iterator
+            {
+                deferredWrites[context.callable, default: []].formUnion(effects.detached)
+            } else {
+                detachedAtAwait[context.callable, default: []].formUnion(effects.detached)
+            }
         }
         if canSuspend, !awaitedCalls.contains(node.id) {
             var replay = ScriptInvocationEffects(flow: self, node: node)
@@ -147,18 +159,25 @@ extension ScriptReceiverFlow {
         let call = node.range.utf16Range
         let byLocation = Dictionary(grouping: effects, by: \.location)
         for (location, writes) in byLocation {
-            guard let incoming = binding(location.name, at: call.lowerBound, in: location.scope) else { continue }
+            let incoming = binding(location.name, at: call.lowerBound, in: location.scope)
+            guard incoming != nil || Self.isIteratorLocation(location) else { continue }
+            let initialHint = incoming?.hint ?? ReceiverTypeHint()
             let exact = writes.count == 1 && definite.contains(writes[0].site)
             let hint = if exact {
                 writes[0].hint
-            } else if writes.allSatisfy({ $0.hint == incoming.hint }) {
-                incoming.hint
+            } else if writes.allSatisfy({ $0.hint == initialHint }) {
+                initialHint
             } else {
                 ReceiverTypeHint()
             }
             let effective = assignedHint(hint, to: location)
             let callback = exact ? writes[0].callback
-                : writes.reduce(incoming.scriptCallback) { $0.joined(with: $1.callback) }
+                : writes.reduce(incoming?.scriptCallback ?? .init()) { $0.joined(with: $1.callback) }
+            if Self.isIteratorResult(location) {
+                // A surrounding expression reads its operands even when their branch ends at the call.
+                iteratorResults[location] = callback
+                continue
+            }
             apply(
                 location.name,
                 hint: effective,
@@ -175,9 +194,16 @@ extension ScriptReceiverFlow {
         closures: [SyntaxNode],
         direct: ScriptCallbackValue? = nil,
         arguments: [ScriptCallbackValue]? = nil,
+        generatorArguments: [ScriptInvocationEffects.PatternValue]? = nil,
+        iterator: ScriptCallbackValue? = nil,
         overriding: [Location: ScriptCallbackValue] = [:]
     ) -> (writes: [Mutation], definite: Set<StableID>, detached: Set<Mutation>) {
-        guard !closures.isEmpty else { return ([], [], []) }
+        let receiverValue = if hasAsyncIterators, let receiver = Self.iteratorReceiver(in: node) {
+            iterator ?? callbackValue(of: receiver, overriding: { overriding[$0] })
+        } else {
+            ScriptCallbackValue?.none
+        }
+        guard !closures.isEmpty || receiverValue?.iterator != nil else { return ([], [], []) }
         var replay = ScriptInvocationEffects(flow: self, node: node)
         let callee = direct ?? callbackValue(of: node.firstChild(fieldName: "function"))
         let operands = Self.invocationArguments(in: node)
@@ -190,8 +216,14 @@ extension ScriptReceiverFlow {
             closures: closures.sorted { $0.id < $1.id },
             direct: callee,
             arguments: passed,
+            generatorArguments: passed == nil ? nil : generatorArguments,
+            iterator: receiverValue,
             overriding: overriding
         )
+    }
+
+    func isGeneratorTarget(_ callback: ScriptCallbackValue) -> Bool {
+        callback.targets.contains { callableNodes[$0].map(ScriptInvocationEffects.isGenerator) == true }
     }
 
     func joinedPromiseCalls(in expression: SyntaxNode) -> [SyntaxNode] {
@@ -364,8 +396,9 @@ extension ScriptReceiverFlow {
             .range.end.utf16Offset ?? node.range.start.utf16Offset
         let end = offset ?? node.range.end.utf16Offset
         for location in locations where end < location.scope.upperBound {
-            guard let incoming = binding(location.name, at: start, in: location.scope) else { continue }
-            let initial = Value(hint: incoming.hint, callback: incoming.scriptCallback)
+            let incoming = binding(location.name, at: start, in: location.scope)
+            guard incoming != nil || Self.isIteratorLocation(location) else { continue }
+            let initial = Value(hint: incoming?.hint ?? .init(), callback: incoming?.scriptCallback ?? .init())
             var values = changes.map { $0[location] ?? initial }
             if hasFallthrough {
                 values.append(initial)
@@ -546,6 +579,9 @@ extension ScriptReceiverFlow {
             return ScriptCallbackValue(targets: [value.id], truth: .truthy)
         }
         switch value.kind {
+        case "call_expression" where hasAsyncIterators:
+            let location = iteratorResultLocation(value.id)
+            return overriding(location) ?? iteratorResults[location] ?? .init()
         case "identifier", "undefined":
             if let binding = binding(value.text, at: value.range.start.utf16Offset), let scope = binding.scriptScope {
                 return overriding(Location(name: value.text, scope: scope)) ?? binding.scriptCallback

@@ -367,6 +367,15 @@ struct PythonReceiverFlow {
         {
             forward([AbruptExit(kind: .raising(nil), delta: [:])], in: region, state: state)
         }
+        if node.kind == "list_splat", let source = node.children.first(where: \.isNamed) {
+            consumeIterator(source, kind: .generator, at: node, in: region, state: &state)
+        }
+        if node.kind == "assignment", let target = node.firstChild(fieldName: "left"),
+           ["pattern_list", "tuple_pattern", "list_pattern"].contains(target.kind),
+           let source = node.firstChild(fieldName: "right")
+        {
+            consumeIterator(source, kind: .generator, at: node, in: region, state: &state)
+        }
         let names = Set(Self.targets(of: node))
         if names.isEmpty, node.kind == "assignment",
            let target = node.firstChild(fieldName: "left"), ["attribute", "subscript"].contains(target.kind),

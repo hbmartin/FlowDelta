@@ -22,6 +22,7 @@ extension ScriptInvocationEffects {
         var detached: Set<Mutation> = []
         var results: [StableID: [OperandResult]] = [:]
         var uninterrupted = true
+        var iteratorFrame: ScriptIteratorFact.Frame?
     }
 
     func joined(_ paths: [State]) -> State {
