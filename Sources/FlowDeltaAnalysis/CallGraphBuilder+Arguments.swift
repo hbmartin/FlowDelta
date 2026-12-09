@@ -168,16 +168,72 @@ struct SwiftRequirementSignature: Equatable {
             close += 1
         }
         guard close < header.count else { return nil }
+        let genericTokens = Array(header[(function + 1) ..< open])
+        let binders = Self.genericBinders(in: genericTokens)
         parameters = clause.compactMap { parameter in
             guard let colon = parameter.firstIndex(of: ":") else { return nil }
             let tail = parameter[parameter.index(after: colon)...]
             let type = tail[..<(tail.firstIndex(of: "=") ?? tail.endIndex)].filter { !$0.isWhitespace }
-            return type.isEmpty ? nil : CallGraphBuilder.label(of: parameter) + ":" + type
+            let canonical = Self.canonicalType(type, binders: binders)
+            return type.isEmpty ? nil : CallGraphBuilder.label(of: parameter) + ":" + canonical
         }
         guard parameters.count == clause.count else { return nil }
-        generics = Array(header[(function + 1) ..< open])
-        resultAndEffects = Array(header.dropFirst(close + 1))
+        generics = genericTokens.map { binders[$0] ?? $0 }
+        let suffix = header.dropFirst(close + 1).map { binders[$0] ?? $0 }
+        resultAndEffects = Self.canonicalResult(suffix)
         isStatic = header[..<function].contains("static") || header[..<function].contains("class")
+    }
+
+    private static func genericBinders(in tokens: [String]) -> [String: String] {
+        guard tokens.first == "<" else { return [:] }
+        var depth = 0
+        var beginsParameter = true
+        var names: [String: String] = [:]
+        for token in tokens {
+            if token == "<" {
+                depth += 1
+            } else if token == ">" {
+                depth -= 1
+            } else if depth == 1 {
+                if token == "," {
+                    beginsParameter = true
+                } else if beginsParameter, token != "each" {
+                    names[token] = "$" + String(names.count)
+                    beginsParameter = false
+                }
+            }
+        }
+        return names
+    }
+
+    private static func canonicalType(_ type: String, binders: [String: String]) -> String {
+        guard !binders.isEmpty else { return type }
+        var result = ""
+        var identifier = ""
+        func flushIdentifier() {
+            result += result.hasSuffix(".") ? identifier : binders[identifier] ?? identifier
+            identifier.removeAll(keepingCapacity: true)
+        }
+        for character in type {
+            if character.isLetter || character.isNumber || character == "_" {
+                identifier.append(character)
+            } else {
+                flushIdentifier()
+                result.append(character)
+            }
+        }
+        flushIdentifier()
+        return result
+    }
+
+    private static func canonicalResult(_ tokens: [String]) -> [String] {
+        guard let arrow = tokens.firstIndex(of: "->") else { return tokens }
+        let end = tokens[arrow...].firstIndex(of: "where") ?? tokens.endIndex
+        let result = Array(tokens[(arrow + 1) ..< end])
+        if result == ["Void"] || result == ["Swift", ".", "Void"] || result == ["(", ")"] {
+            return Array(tokens[..<arrow]) + Array(tokens[end...])
+        }
+        return tokens
     }
 
     private static func header(of entity: SourceEntity) -> [String] {

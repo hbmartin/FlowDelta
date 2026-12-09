@@ -87,7 +87,7 @@ struct SideCallables {
             }
             let requirement = language == .swift && index.isSwiftProtocolRequirement(entity, side: side)
             let swiftSignature = language == .swift
-                && (requirement || index.isUnconstrainedSwiftExtensionMember(entity, side: side))
+                && (requirement || index.isSwiftExtensionMember(entity, side: side))
                 ? SwiftRequirementSignature(entity) : nil
             let callable = Callable(
                 node: node,
