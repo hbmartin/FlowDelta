@@ -56,6 +56,7 @@ package struct MemberTypeNames: Equatable, Sendable {
     package private(set) var declared: [MemberFamily: Set<String>] = [:]
     /// Each Swift alias's target's last name component, by the alias's name.
     package private(set) var aliases: [String: String] = [:]
+    private(set) var swiftAliasNames: Set<String> = []
     /// The result types each callable name declares, by family.
     private var results: [MemberFamily: [String: Set<String>]] = [:]
     struct PythonCallable: Hashable, Sendable {
@@ -78,10 +79,15 @@ package struct MemberTypeNames: Equatable, Sendable {
             switch snapshot.language {
             case .swift:
                 for alias in MemberImports.aliases(in: snapshot.text) {
-                    if aliases[alias.name, default: alias.target] != alias.target {
+                    swiftAliasNames.insert(alias.name)
+                    if let target = alias.target {
+                        if aliases[alias.name, default: target] != target {
+                            ambiguous.insert(alias.name)
+                        }
+                        aliases[alias.name] = target
+                    } else {
                         ambiguous.insert(alias.name)
                     }
-                    aliases[alias.name] = alias.target
                 }
             case .go:
                 if let name = MemberImports.goPackageName(in: snapshot.text) {

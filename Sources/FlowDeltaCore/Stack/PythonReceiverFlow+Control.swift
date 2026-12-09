@@ -35,10 +35,10 @@ extension PythonReceiverFlow {
         let truth = condition.flatMap(Self.constantTruth(of:))
         if let source {
             visit(source, in: region, state: &state)
-            if let effects = deferredCall(of: source, in: state)?.effects,
-               effects.kind == .generator || effects.kind == .asyncGenerator
-            {
-                invalidateGlobals(effects.writes, at: source, in: region, state: &state)
+            let kind: PythonExecutionKind = node.children.contains { $0.kind == "async" }
+                ? .asyncGenerator : .generator
+            if let writes = deferredCall(of: source, in: state)?.writes[kind] {
+                invalidateGlobals(writes, at: source, in: region, state: &state)
             }
         }
         var exhausted: [Bindings] = []
@@ -244,10 +244,15 @@ extension PythonReceiverFlow {
         var entered: [WithEntry] = []
         var continues = true
         for item in items {
-            guard enterManager(item, in: region, state: &state) else {
+            guard let value = item.firstChild(fieldName: "value") else { continue }
+            let alias = value.firstChild(fieldName: "alias")
+            let operand = alias == nil ? value : value.children.first { $0.isNamed && $0.id != alias?.id } ?? value
+            guard visit(operand, in: region, state: &state) else {
                 continues = false
                 break
             }
+            // A failed entry bypasses this manager's exit. Target assignment is protected after entry.
+            forward([AbruptExit(kind: .raising(nil), delta: [:])], in: region, state: state)
             let counts = loop.map { (loops[$0].breaks.count, loops[$0].continues.count) } ?? (0, 0)
             var loopValues: Bindings = [:]
             if let loop {
@@ -255,6 +260,10 @@ extension PythonReceiverFlow {
                 loopValues = values(at: checkpoint, names: Set(changes(since: checkpoint, in: state).keys))
             }
             entered.append(WithEntry(checkpoint: beginAbrupt(in: region), loopCounts: counts, loopValues: loopValues))
+            if let alias, !assignManagerTarget(alias, in: region, state: &state) {
+                continues = false
+                break
+            }
         }
         if continues {
             continues = visit(body, in: region.ending(at: end), state: &state)
@@ -266,25 +275,23 @@ extension PythonReceiverFlow {
         return continues
     }
 
-    private mutating func enterManager(_ item: SyntaxNode, in region: Region, state: inout Bindings) -> Bool {
-        guard let value = item.firstChild(fieldName: "value") else { return true }
-        let alias = value.firstChild(fieldName: "alias")
-        let operand = alias == nil ? value : value.children.first { $0.isNamed && $0.id != alias?.id } ?? value
-        guard visit(operand, in: region, state: &state) else { return false }
-        // A failed entry bypasses this manager's exit.
-        forward([AbruptExit(kind: .raising(nil), delta: [:])], in: region, state: state)
-        if let alias {
-            let targets = Set(Self.pattern(alias))
-            let updates = targets.map { name in
-                let prior = state[name]
-                return (name, prior == .unbound || prior == .variable ? State.variable : State.unknown)
+    private mutating func assignManagerTarget(_ target: SyntaxNode, in region: Region, state: inout Bindings) -> Bool {
+        switch target.kind {
+        case "identifier":
+            let prior = state[target.text]
+            let value: State = prior == .unbound || prior == .variable ? .variable : .unknown
+            apply([target.text: value], from: target.range.end.utf16Offset, in: region, to: &state)
+        case "attribute", "subscript":
+            return visit(target, in: region, state: &state)
+        default:
+            if ["list", "list_pattern", "tuple", "tuple_pattern", "pattern_list"].contains(target.kind) {
+                forward([AbruptExit(kind: .raising(nil), delta: [:])], in: region, state: state)
             }
-            apply(
-                Dictionary(uniqueKeysWithValues: updates),
-                from: item.range.end.utf16Offset,
-                in: region,
-                to: &state
-            )
+            for child in target.children where child.isNamed {
+                if !assignManagerTarget(child, in: region, state: &state) {
+                    return false
+                }
+            }
         }
         return true
     }

@@ -80,10 +80,6 @@ final class PR54PythonExitsTests: XCTestCase {
                 def hit(self): return 'A'
             class B:
                 def hit(self): return 'B'
-            current = None
-            def swap(*args):
-                global current
-                current = B()
 
 
             class Enter:
@@ -97,10 +93,9 @@ final class PR54PythonExitsTests: XCTestCase {
                 alternative = B()
                 try:
                     with manager:
-                        pass
+                        value = alternative
                 except ValueError:
-                    value = alternative
-                return value.hit()
+                    return value.hit()
             """#)
         ])
         XCTAssertEqual(

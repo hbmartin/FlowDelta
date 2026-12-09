@@ -303,7 +303,12 @@ struct PythonPackageBindings: Sendable {
         }
         if candidates != prior {
             possibleCallables[name] = candidates
-            let writes = Set(candidates.flatMap { definitions.callables[$0]?.effects.writes ?? [] })
+            var writes: [PythonExecutionKind: Set<String>] = [:]
+            for declaration in candidates {
+                if let effects = definitions.callables[declaration]?.effects {
+                    writes[effects.kind, default: []].formUnion(effects.writes)
+                }
+            }
             writeEvents[name, default: []].append(.init(offset: offset, writes: writes))
         }
         let binding = conditional && binding(name) != value ? Binding.unknown : value
@@ -411,7 +416,7 @@ package struct PythonReceiverNamespace: Sendable {
 
     struct WriteEvent: Sendable {
         let offset: Int
-        let writes: Set<String>
+        let writes: [PythonExecutionKind: Set<String>]
     }
 
     private let events: [String: [Event]]
@@ -446,8 +451,8 @@ package struct PythonReceiverNamespace: Sendable {
         classes[offset]
     }
 
-    func possibleGlobalWrites(of name: String, at offset: Int) -> Set<String> {
-        writeEvents[name]?.last { !eager || $0.offset <= offset }?.writes ?? []
+    func possibleGlobalWrites(of name: String, at offset: Int) -> [PythonExecutionKind: Set<String>] {
+        writeEvents[name]?.last { !eager || $0.offset <= offset }?.writes ?? [:]
     }
 
     func callable(at offset: Int) -> PythonCallableEffects? {

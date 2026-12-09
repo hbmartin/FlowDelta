@@ -179,7 +179,8 @@ struct PythonReceiverFlow {
                 callable = effects
                 callResult = result
             case let .deferred(value):
-                hint = value.annotation ?? (value.effects == nil ? value.result : nil) ?? ReceiverTypeHint()
+                hint = value.annotation ?? (value.exposesResult(awaited: false) ? value.result : nil)
+                    ?? ReceiverTypeHint()
                 evidence = .known
                 imported = nil
                 deferred = value
@@ -369,9 +370,9 @@ struct PythonReceiverFlow {
         let names = Set(Self.targets(of: node))
         if names.isEmpty, node.kind == "assignment",
            let target = node.firstChild(fieldName: "left"), ["attribute", "subscript"].contains(target.kind),
-           let value = node.firstChild(fieldName: "right"), let effects = deferredCall(of: value, in: state)?.effects
+           let value = node.firstChild(fieldName: "right"), let pending = deferredCall(of: value, in: state)
         {
-            invalidateGlobals(effects.writes, at: node, in: region, state: &state)
+            invalidateGlobals(pending.allWrites, at: node, in: region, state: &state)
         }
         if !names.isEmpty {
             let hint = assignmentHint(of: node)
@@ -603,6 +604,9 @@ extension PythonReceiverFlow {
     static func joined(_ states: Set<State>) -> State {
         if states.count == 1, let value = states.first {
             return value
+        }
+        if let deferred = joinDeferredCalls(states) {
+            return .deferred(deferred)
         }
         let packages = states.compactMap { state -> Set<String>? in
             if case let .imported(.package(paths)) = state {

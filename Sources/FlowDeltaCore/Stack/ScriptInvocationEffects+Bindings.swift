@@ -124,11 +124,11 @@ extension ScriptInvocationEffects {
         }
     }
 
-    private enum PatternPresence {
+    enum PatternPresence: Hashable, Sendable {
         case unknown, undefined, null, defined
     }
 
-    private struct PatternValue {
+    struct PatternValue: Hashable, Sendable {
         let callback: ScriptCallbackValue
         let hint: ReceiverTypeHint
         var presence: PatternPresence = .unknown
@@ -139,6 +139,34 @@ extension ScriptInvocationEffects {
         static let undefined = Self(
             callback: ScriptCallbackValue(truth: .nullish), hint: ReceiverTypeHint(), presence: .undefined
         )
+    }
+
+    mutating func initializeGeneratorParameters(
+        of closure: SyntaxNode, arguments: [PatternValue]?, state: inout State, context: Context
+    ) -> Bool {
+        for (index, formal) in flow.callbackFormals(in: closure).enumerated() {
+            let target = formal.firstChild(fieldName: "pattern") ?? formal
+            let value: PatternValue = if target.kind == "rest_pattern" {
+                PatternValue(
+                    callback: .init(truth: .truthy),
+                    hint: ReceiverTypeHint(),
+                    presence: .defined,
+                    elements: arguments.map { Array($0.dropFirst(index)) }
+                )
+            } else {
+                arguments.map { $0.indices.contains(index) ? $0[index] : .undefined } ?? .unknown
+            }
+            if let initializer = formal.firstChild(fieldName: "value"), target.id != formal.id {
+                if !assignDefault(
+                    target, initializer: initializer, value: value, declaring: true, state: &state, context: context
+                ) {
+                    return false
+                }
+            } else if !assignPattern(target, value: value, declaring: true, state: &state, context: context) {
+                return false
+            }
+        }
+        return true
     }
 
     mutating func visitDestructuring(
@@ -198,7 +226,16 @@ extension ScriptInvocationEffects {
                 assignObjectMember($0, from: value, declaring: declaring, state: &state, context: context)
             }
         case "assignment_pattern", "object_assignment_pattern":
-            return assignDefault(target, value: value, declaring: declaring, state: &state, context: context)
+            guard let left = target.firstChild(fieldName: "left"), let right = target.firstChild(fieldName: "right")
+            else { return true }
+            return assignDefault(
+                left,
+                initializer: right,
+                value: value,
+                declaring: declaring,
+                state: &state,
+                context: context
+            )
         case "rest_pattern":
             guard let binding = target.children.first(where: Self.isOperand) else { return true }
             return assignPattern(binding, value: .unknown, declaring: declaring, state: &state, context: context)
@@ -247,10 +284,13 @@ extension ScriptInvocationEffects {
     }
 
     private mutating func assignDefault(
-        _ target: SyntaxNode, value: PatternValue, declaring: Bool, state: inout State, context: Context
+        _ left: SyntaxNode,
+        initializer right: SyntaxNode,
+        value: PatternValue,
+        declaring: Bool,
+        state: inout State,
+        context: Context
     ) -> Bool {
-        guard let left = target.firstChild(fieldName: "left"), let right = target.firstChild(fieldName: "right")
-        else { return true }
         if value.presence == .undefined {
             guard let fallback = evaluatePatternValue(right, state: &state, context: context) else { return false }
             return assignPattern(left, value: fallback, declaring: declaring, state: &state, context: context)
@@ -306,7 +346,7 @@ extension ScriptInvocationEffects {
         } ?? true
     }
 
-    private mutating func evaluatePatternValue(
+    mutating func evaluatePatternValue(
         _ node: SyntaxNode, state: inout State, context: Context, evaluating: Bool = true
     ) -> PatternValue? {
         guard let value = ScriptReceiverFlow.callbackOperand(node) else { return .unknown }
@@ -352,6 +392,13 @@ extension ScriptInvocationEffects {
         }
         return PatternValue(
             callback: .init(truth: .truthy), hint: ReceiverTypeHint(), presence: .defined, fields: members
+        )
+    }
+
+    func argumentValue(_ operand: SyntaxNode, callback: ScriptCallbackValue) -> PatternValue {
+        let value = ScriptReceiverFlow.resultOperand(in: operand) ?? operand
+        return PatternValue(
+            callback: callback, hint: flow.literal(value), presence: patternPresence(of: value, truth: callback.truth)
         )
     }
 

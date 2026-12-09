@@ -173,9 +173,9 @@ struct SwiftRequirementSignature: Equatable {
         parameters = clause.compactMap { parameter in
             guard let colon = parameter.firstIndex(of: ":") else { return nil }
             let tail = parameter[parameter.index(after: colon)...]
-            let type = tail[..<(tail.firstIndex(of: "=") ?? tail.endIndex)].filter { !$0.isWhitespace }
-            let canonical = Self.canonicalType(type, binders: binders)
-            return type.isEmpty ? nil : CallGraphBuilder.label(of: parameter) + ":" + canonical
+            let type = tail[..<(tail.firstIndex(of: "=") ?? tail.endIndex)]
+            guard !type.allSatisfy(\.isWhitespace) else { return nil }
+            return CallGraphBuilder.label(of: parameter) + ":" + Self.canonicalType(type, binders: binders)
         }
         guard parameters.count == clause.count else { return nil }
         generics = Self.canonicalTokens(genericTokens[...], binders: binders)
@@ -206,30 +206,46 @@ struct SwiftRequirementSignature: Equatable {
         return names
     }
 
-    private static func canonicalType(_ type: String, binders: [String: String]) -> String {
-        guard !binders.isEmpty else { return type }
-        var result = ""
+    private static func canonicalType(_ type: Substring, binders: [String: String]) -> String {
+        var tokens: [String] = []
         var identifier = ""
-        func flushIdentifier() {
-            result += result.hasSuffix(".") ? identifier : binders[identifier] ?? identifier
-            identifier.removeAll(keepingCapacity: true)
-        }
         for character in type {
-            if character.isLetter || character.isNumber || character == "_" {
+            if character.isLetter || character.isNumber || character == "_" || character == "`" {
                 identifier.append(character)
             } else {
-                flushIdentifier()
-                result.append(character)
+                if !identifier.isEmpty {
+                    tokens.append(identifier)
+                    identifier.removeAll(keepingCapacity: true)
+                }
+                if character == ">", tokens.last == "-" {
+                    tokens[tokens.count - 1] = "->"
+                } else if !character.isWhitespace {
+                    tokens.append(String(character))
+                }
             }
         }
-        flushIdentifier()
-        return result
+        if !identifier.isEmpty {
+            tokens.append(identifier)
+        }
+        return canonicalTokens(tokens[...], binders: binders).joined(separator: " ")
     }
 
     private static func canonicalTokens(_ tokens: ArraySlice<String>, binders: [String: String]) -> [String] {
-        tokens.indices.map { index in
+        guard !binders.isEmpty else { return Array(tokens) }
+        var scopes: [String] = []
+        return tokens.indices.map { index in
             let token = tokens[index]
-            if index > tokens.startIndex, tokens[index - 1] == "." {
+            switch token {
+            case "(", "[", "<":
+                scopes.append(token)
+            case ")" where scopes.last == "(", "]" where scopes.last == "[", ">" where scopes.last == "<":
+                scopes.removeLast()
+            default:
+                break
+            }
+            let qualified = index > tokens.startIndex && tokens[index - 1] == "."
+            let tupleLabel = scopes.last == "(" && index + 1 < tokens.endIndex && tokens[index + 1] == ":"
+            if qualified || tupleLabel {
                 return token
             }
             return binders[token] ?? token

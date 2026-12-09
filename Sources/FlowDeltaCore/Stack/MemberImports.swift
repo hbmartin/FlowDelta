@@ -46,17 +46,19 @@ package enum MemberImports {
 
     /// The Swift type aliases a file declares, such as `typealias Review = GraphAccessibilityReview`, as each alias's
     /// name and its target's last name component.
-    static func aliases(in text: String) -> [(name: String, target: String)] {
+    static func aliases(in text: String) -> [(name: String, target: String?)] {
         lines(of: text, containingAnyOf: ["typealias"]).compactMap { line in
-            let words = line.split(whereSeparator: { $0 == " " || $0 == "\t" })
-            guard let index = words.firstIndex(of: "typealias"), index + 3 < words.count, words[index + 2] == "="
-            else { return nil }
-            let target = words[index + 3].prefix { $0 != "<" && $0 != "?" && $0 != "!" }
-            let parts = target.split(separator: ".")
-            guard !parts.isEmpty, parts.allSatisfy({ MemberReferences.isIdentifier(String($0)) }),
-                  MemberReferences.isIdentifier(String(words[index + 1]))
-            else { return nil }
-            return (String(words[index + 1]), String(target))
+            let words = line.split(whereSeparator: \.isWhitespace)
+            guard let keyword = words.firstIndex(of: "typealias"), keyword + 1 < words.count else { return nil }
+            let declaration = line[words[keyword + 1].startIndex...].split(separator: "=", maxSplits: 1)
+            guard let heading = declaration.first?.split(whereSeparator: \.isWhitespace).first else { return nil }
+            let name = MemberReferences.identifier(String(heading.prefix { $0 != "<" }))
+            guard MemberReferences.isIdentifier(name) else { return nil }
+            let target = declaration.dropFirst().first?.split(whereSeparator: \.isWhitespace).first?
+                .prefix { $0 != "<" && $0 != "?" && $0 != "!" }
+            let parts = target?.split(separator: ".") ?? []
+            let named = !parts.isEmpty && parts.allSatisfy { MemberReferences.isIdentifier(String($0)) }
+            return (name, named ? target.map(String.init) : nil)
         }
     }
 

@@ -9,14 +9,15 @@ extension ScriptInvocationEffects {
     }
 
     mutating func deferredWrites(from closures: [SyntaxNode]) -> Set<Mutation> {
-        let roots = closures.filter(Self.isAsync).compactMap { closure -> [SyntaxNode]? in
-            guard let body = closure.firstChild(fieldName: "body"),
-                  let suspension = body.firstDescendant(kind: "await_expression"),
-                  let operand = suspension.children.first(where: Self.isOperand),
-                  !flow.isPermanentlyPending(operand)
-            else { return nil }
-            return Self.possibleSuffix(of: body, after: suspension.range.start.utf16Offset)
-        }
+        let roots = closures.filter { Self.isAsync($0) && !Self.isGenerator($0) }
+            .compactMap { closure -> [SyntaxNode]? in
+                guard let body = closure.firstChild(fieldName: "body"),
+                      let suspension = body.firstDescendant(kind: "await_expression"),
+                      let operand = suspension.children.first(where: Self.isOperand),
+                      !flow.isPermanentlyPending(operand)
+                else { return nil }
+                return Self.possibleSuffix(of: body, after: suspension.range.start.utf16Offset)
+            }
         guard !roots.isEmpty else { return [] }
         var state = State(values: [:])
         widen(roots.flatMap(\.self), state: &state)
