@@ -79,7 +79,6 @@ extension ScriptInvocationEffects {
             return true
         }
         guard let operand = node.children.first(where: Self.isOperand) else { return true }
-        let earlier = state.detached
         var awaiting = context
         if context.mode == .completion {
             awaiting.awaiting = Set(ScriptReceiverFlow.resultNodes(in: operand).map(\.id))
@@ -91,7 +90,18 @@ extension ScriptInvocationEffects {
             stop(Path(exit: .suspended(site), state: state))
             return false
         }
-        for write in earlier {
+        // The operand runs synchronously before the suspension lets detached work advance.
+        applyDetachedWrites(to: &state)
+        // Known direct calls have already delivered their outcomes. Unknown invocations include a thrown path.
+        if mayReject, ScriptReceiverFlow.resultCall(in: operand) == nil {
+            recordPossibleThrow(in: &state)
+        }
+        return true
+    }
+
+    private mutating func applyDetachedWrites(to state: inout State) {
+        let detached = state.detached
+        for write in detached {
             let prior = capture(write.location, in: state) ?? ScriptCallbackValue()
             applyWrite(
                 Mutation(
@@ -104,11 +114,6 @@ extension ScriptInvocationEffects {
                 to: &state
             )
         }
-        // Known direct calls have already delivered their outcomes. Unknown invocations include a thrown path.
-        if mayReject, ScriptReceiverFlow.resultCall(in: operand) == nil {
-            recordPossibleThrow(in: &state)
-        }
-        return true
     }
 
     func invocationMode(_ context: Context, awaits: Bool, returnsResult: Bool) -> Mode {
@@ -122,15 +127,7 @@ extension ScriptInvocationEffects {
         _ outcomes: [Path], isAsync: Bool, awaits: Bool, returnsResult: Bool
     ) -> [Path] {
         if awaits {
-            return outcomes.flatMap { path in
-                if case let .returnedPromise(settlement) = path.exit {
-                    return settle(settlement, from: path.state)
-                }
-                if case .returned = path.exit {
-                    return [Path(exit: .normal, state: path.state)]
-                }
-                return [path]
-            }
+            return outcomes.flatMap { awaitedPaths($0, isAsync: isAsync) }
         }
         return outcomes.map { path in
             if returnsResult {
@@ -156,6 +153,27 @@ extension ScriptInvocationEffects {
                 return path
             }
         }
+    }
+
+    private mutating func awaitedPaths(_ path: Path, isAsync: Bool) -> [Path] {
+        if case let .returnedPromise(settlement) = path.exit {
+            return settle(settlement, from: path.state).map { resumed in
+                var resumed = resumed
+                if resumed.exit == .thrown {
+                    applyDetachedWrites(to: &resumed.state)
+                }
+                return resumed
+            }
+        }
+        if path.exit == .thrown, isAsync {
+            var path = path
+            applyDetachedWrites(to: &path.state)
+            return [path]
+        }
+        if case .returned = path.exit {
+            return [Path(exit: .normal, state: path.state)]
+        }
+        return [path]
     }
 
     func deferredExit(
@@ -288,7 +306,9 @@ extension ScriptInvocationEffects {
     mutating func resumeAfterAwait(
         _ site: Suspension, statements: ArraySlice<SyntaxNode>, from state: State, context: Context
     ) -> [Path] {
-        var output = state
+        var entry = state
+        applyDetachedWrites(to: &entry)
+        var output = entry
         let checkpoint = stopCheckpoint()
         var resumed = context
         resumed.resumingAt = site.offset
@@ -298,7 +318,7 @@ extension ScriptInvocationEffects {
             paths.append(Path(exit: .normal, state: output))
         }
         if site.mayReject {
-            paths.append(Path(exit: .thrown, state: state))
+            paths.append(Path(exit: .thrown, state: entry))
         }
         return paths
     }

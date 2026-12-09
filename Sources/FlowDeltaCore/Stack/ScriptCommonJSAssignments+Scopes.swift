@@ -106,7 +106,7 @@ extension ScriptCommonJSAssignments {
                     if let name = syntax.name(scope.child(byFieldName: "name")) {
                         shadowed.insert(name)
                     }
-                    if let body = scope.child(byFieldName: "body") {
+                    if let body = scope.child(byFieldName: "body"), Self.contains(body, node) {
                         shadowed.formUnion(hoisted(in: body))
                     }
                 }
@@ -234,25 +234,28 @@ extension ScriptCommonJSAssignments {
                 if bindings(in: current).contains(name) {
                     return ScopeKey(current)
                 }
-                if ["class", "function_expression", "generator_function"].contains(current.nodeType ?? ""),
-                   syntax.name(current.child(byFieldName: "name")) == name
-                {
-                    return ScopeKey(current)
-                }
                 if Self.isCallable(current), let body = current.child(byFieldName: "body") {
                     let parameters = current.child(byFieldName: "parameters").map(syntax.namedChildren(of:))
                         ?? current.child(byFieldName: "parameter").map { [$0] } ?? []
-                    let insideBody = body.range.location <= target.range.location
-                        && target.range.upperBound <= body.range.upperBound
+                    let insideBody = Self.contains(body, target)
                     if parameters.flatMap(syntax.bindingNames).contains(name)
                         || insideBody && hoisted(in: body).contains(name)
                     {
                         return ScopeKey(body)
                     }
                 }
+                if ["class", "function_expression", "generator_function"].contains(current.nodeType ?? ""),
+                   syntax.name(current.child(byFieldName: "name")) == name
+                {
+                    return ScopeKey(current)
+                }
                 parent = current.parent
             }
             return ScopeKey(root)
+        }
+
+        static func contains(_ scope: Node, _ node: Node) -> Bool {
+            scope.range.location <= node.range.location && node.range.upperBound <= scope.range.upperBound
         }
 
         private func isStrict(_ body: Node) -> Bool {

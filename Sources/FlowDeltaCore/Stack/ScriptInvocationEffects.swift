@@ -144,8 +144,12 @@ struct ScriptInvocationEffects {
     private mutating func run(
         _ closure: SyntaxNode, parameters: [Location: ScriptCallbackValue], from state: State, context: Context
     ) -> [Path] {
-        guard !exhausted, !closure.kind.contains("generator"),
-              let body = closure.firstChild(fieldName: "body") else { return [Path(exit: .normal, state: state)] }
+        if closure.kind.contains("generator") {
+            return [Path(exit: .returned(.truthy), state: state)]
+        }
+        guard !exhausted, let body = closure.firstChild(fieldName: "body") else {
+            return [Path(exit: .normal, state: state)]
+        }
         let range = body.range.utf16Range
         let incoming = state.values.filter { !range.contains($0.key.scope.lowerBound) }
         let initialized = state.initialized.filter { !range.contains($0.scope.lowerBound) }
@@ -508,7 +512,7 @@ extension ScriptInvocationEffects {
                     outcomes[index].state = joined([outcome] + before + after)
                 }
             }
-            let async = Self.isAsync(closure)
+            let async = Self.isAsync(closure) && !closure.kind.contains("generator")
             let paths = if captureResult {
                 outcomes.map { capturedResult(of: $0, at: node.id, isAsync: async) }
             } else {
