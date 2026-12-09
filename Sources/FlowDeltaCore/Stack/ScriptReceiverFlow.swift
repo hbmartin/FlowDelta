@@ -362,6 +362,9 @@ extension ScriptReceiverFlow {
     private mutating func bindParameters(of node: SyntaxNode, in scope: Range<Int>) {
         let parameters = node.firstChild(fieldName: "parameters")?.children.filter(\.isNamed)
             ?? node.firstChild(fieldName: "parameter").map { [$0] } ?? []
+        let generator = ScriptInvocationEffects.isGenerator(node)
+        let visible = generator ? (parameters.first?.range.start.utf16Offset ?? scope.lowerBound) ..< scope.upperBound
+            : scope
         for parameter in parameters {
             let pattern = parameter.firstChild(fieldName: "pattern") ?? parameter
             let annotation = parameter.firstChild(fieldName: "type")
@@ -375,11 +378,14 @@ extension ScriptReceiverFlow {
                 if typed, hint != ReceiverTypeHint() {
                     declaredHints[Location(name: name, scope: scope)] = hint
                 }
+                if generator {
+                    lexicalInitializations[Location(name: name, scope: scope)] = parameter.range.end.utf16Offset
+                }
                 MemberReceiverBindings.addBinding(
                     name,
                     hint: typed ? hint : ReceiverTypeHint(),
                     evidence: evidence,
-                    in: scope,
+                    in: visible,
                     scriptScope: scope,
                     into: &bindings
                 )

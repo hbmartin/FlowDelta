@@ -9,8 +9,8 @@ extension PythonReceiverFlow {
     private mutating func visitAwait(_ node: SyntaxNode, in region: Region, state: inout Bindings) -> Bool {
         guard let operand = node.children.first(where: \.isNamed) else { return true }
         guard visit(operand, in: region, state: &state) else { return false }
-        if let effects = deferredCall(of: operand, in: state)?.effects, effects.kind == .coroutine {
-            invalidateGlobals(effects.writes, at: node, in: region, state: &state)
+        if let writes = deferredCall(of: operand, in: state)?.writes[.coroutine] {
+            invalidateGlobals(writes, at: node, in: region, state: &state)
         }
         forward([AbruptExit(kind: .raising(nil), delta: [:])], in: region, state: state)
         return true
@@ -86,6 +86,37 @@ extension PythonReceiverFlow {
         return binding(name, at: offset)?.pythonCallableEffects ?? namespace.callable(named: name, at: offset)
     }
 
+    static func joinDeferredCalls(_ states: Set<State>) -> PythonDeferredCall? {
+        let calls = states.compactMap { state -> PythonDeferredCall? in
+            if case let .deferred(call) = state {
+                return call
+            }
+            return nil
+        }
+        guard let first = calls.first else { return nil }
+        var writes: [PythonExecutionKind: Set<String>] = [:]
+        for call in calls {
+            for (kind, possible) in call.writes {
+                writes[kind, default: []].formUnion(possible)
+            }
+        }
+        let annotations = Set(states.map { state -> ReceiverTypeHint? in
+            switch state {
+            case let .deferred(call): call.annotation
+            case let .type(hint): hint
+            default: nil
+            }
+        })
+        let sameResult = calls.count == states.count && calls.allSatisfy {
+            $0.result == first.result && Set($0.writes.keys) == Set(first.writes.keys)
+        }
+        return PythonDeferredCall(
+            writes: writes,
+            result: sameResult ? first.result : nil,
+            annotation: annotations.count == 1 ? annotations.first.flatMap(\.self) : nil
+        )
+    }
+
     func deferredCall(of node: SyntaxNode, in state: Bindings) -> PythonDeferredCall? {
         if node.kind == "parenthesized_expression", let operand = node.children.first(where: \.isNamed) {
             return deferredCall(of: operand, in: state)
@@ -94,6 +125,18 @@ extension PythonReceiverFlow {
             return call
         }
         return deferredResults[node.id]
+    }
+
+    private static func callArguments(_ node: SyntaxNode) -> [SyntaxNode] {
+        guard let arguments = node.firstChild(fieldName: "arguments") else { return [] }
+        if arguments.kind == "generator_expression" {
+            return [arguments]
+        }
+        let supplied = arguments.children.filter(\.isNamed)
+        func isKeyword(_ argument: SyntaxNode) -> Bool {
+            argument.kind == "keyword_argument" || argument.kind == "dictionary_splat"
+        }
+        return supplied.filter { !isKeyword($0) } + supplied.filter(isKeyword)
     }
 
     private mutating func visitCall(_ node: SyntaxNode, in region: Region, state: inout Bindings) -> Bool {
@@ -106,17 +149,45 @@ extension PythonReceiverFlow {
         let imported = effects == nil ? importedCallResult(function, at: offset) : nil
         let result = named ? binding(function.text, at: offset)?.pythonCallResult : nil
         let fallback = named && state[function.text] == nil
-            ? namespace.possibleGlobalWrites(of: function.text, at: offset) : []
-        var writes = effects?.writes ?? fallback
-        let supplied = node.firstChild(fieldName: "arguments")?.children.filter(\.isNamed) ?? []
+            ? namespace.possibleGlobalWrites(of: function.text, at: offset) : [:]
+        var writes = effects.map { [$0.kind: $0.writes] } ?? fallback
+        guard let argumentWrites = evaluateArguments(Self.callArguments(node), for: effects, in: region, state: &state)
+        else { return false }
+        if writes.isEmpty {
+            invalidateGlobals(argumentWrites, at: node, in: region, state: &state)
+        } else {
+            if !argumentWrites.isEmpty {
+                for kind in writes.keys {
+                    writes[kind, default: []].formUnion(argumentWrites)
+                }
+            }
+            if let immediate = writes.removeValue(forKey: .synchronous) {
+                invalidateGlobals(immediate, at: node, in: region, state: &state)
+            }
+        }
+        if !writes.isEmpty {
+            deferredResults[node.id] = PythonDeferredCall(
+                writes: writes, result: effects.flatMap { result ?? $0.annotatedResult }
+            )
+        } else if let imported {
+            deferredResults[node.id] = PythonDeferredCall(writes: [:], result: imported)
+        }
+        forward([AbruptExit(kind: .raising(nil), delta: [:])], in: region, state: state)
+        return true
+    }
+
+    private mutating func evaluateArguments(
+        _ arguments: [SyntaxNode], for effects: PythonCallableEffects?, in region: Region, state: inout Bindings
+    ) -> Set<String>? {
+        var argumentWrites: Set<String> = []
         let positional = effects?.parameters
             .filter { $0.kind == .positionalOnly || $0.kind == .positionalOrKeyword } ?? []
         let varargs = effects?.parameters.first { $0.kind == .variadicPositional }
         let kwargs = effects?.parameters.first { $0.kind == .variadicKeyword }
         var index = 0
         var uncertainPosition = false
-        for argument in supplied {
-            guard visit(argument, in: region, state: &state) else { return false }
+        for argument in arguments {
+            guard visit(argument, in: region, state: &state) else { return nil }
             let label = argument.kind == "keyword_argument" ? argument.firstChild(fieldName: "name")?.text : nil
             let selected: PythonParameter?
             if let label {
@@ -139,24 +210,12 @@ extension PythonReceiverFlow {
                 at: value.range.start.utf16Offset,
                 in: state
             ) {
-                writes.formUnion(callback.writes)
-            } else if let pending = deferredCall(of: value, in: state)?.effects {
-                writes.formUnion(pending.writes)
+                argumentWrites.formUnion(callback.writes)
+            } else if let pending = deferredCall(of: value, in: state) {
+                argumentWrites.formUnion(pending.allWrites)
             }
         }
-        if var selected = effects, selected.kind != .synchronous {
-            selected.writes = writes
-            deferredResults[node.id] = PythonDeferredCall(
-                effects: selected, result: result ?? selected.annotatedResult
-            )
-        } else {
-            invalidateGlobals(writes, at: node, in: region, state: &state)
-            if let imported {
-                deferredResults[node.id] = PythonDeferredCall(effects: nil, result: imported)
-            }
-        }
-        forward([AbruptExit(kind: .raising(nil), delta: [:])], in: region, state: state)
-        return true
+        return argumentWrites
     }
 
     private func importedCallResult(_ function: SyntaxNode, at offset: Int) -> ReceiverTypeHint? {
@@ -192,18 +251,19 @@ extension PythonReceiverFlow {
 
     mutating func visitComprehension(_ node: SyntaxNode, in region: Region, state: inout [String: State]) {
         guard let body = node.firstChild(fieldName: "body") else { return }
+        let clauses = node.children.filter { $0.id != body.id && $0.isNamed }
+        let firstIterable = clauses.first { $0.kind == "for_in_clause" }?.firstChild(fieldName: "right")
+        // Even generator creation evaluates its outermost iterable in the enclosing frame.
+        if let firstIterable, !visit(firstIterable, in: region, state: &state) {
+            return
+        }
         let bounds = node.range.utf16Range
         let inner = Region(scope: bounds, through: bounds.upperBound)
         var values: [String: State] = [:]
-        var firstIterable = true
         comprehensionWrites.append((inner.scope, []))
-        for clause in node.children where clause.id != body.id && clause.isNamed {
+        for clause in clauses {
             if let target = clause.firstChild(fieldName: "left"), let source = clause.firstChild(fieldName: "right") {
-                if firstIterable {
-                    // Even generator creation evaluates its outermost iterable.
-                    visit(source, in: region, state: &state)
-                    firstIterable = false
-                } else {
+                if source.id != firstIterable?.id {
                     visit(source, in: inner, state: &values)
                 }
                 let element = target.kind == "identifier" ? valueHint(source).iteration?.first.flatMap(\.self) : nil
@@ -265,7 +325,7 @@ extension PythonReceiverFlow {
     }
 
     private static func result(of call: PythonDeferredCall, awaited: Bool) -> ReceiverTypeHint {
-        if let effects = call.effects, !effects.kind.exposesResult(awaited: awaited) {
+        if !call.exposesResult(awaited: awaited) {
             return ReceiverTypeHint()
         }
         let result = call.result ?? ReceiverTypeHint()

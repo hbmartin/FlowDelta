@@ -23,6 +23,7 @@ package struct MemberIndex: Sendable {
     private let entitiesByPath: [Side: [String: [SourceEntity]]]
     /// Each path's reader on each side, of its entities and of the snapshot whose path it is.
     let readers: [Side: [String: MemberReader]]
+    let swiftProtocols: [Side: [String: [SourceEntity]]]
     let localScriptClasses: ScriptLocalClassIndex
     let scriptModulePaths: [Side: ScriptModulePaths]
     let pythonNamespaces: [Side: [String: PythonPackageBindings]]
@@ -122,6 +123,9 @@ package struct MemberIndex: Sendable {
         base = declarations[.base] ?? Declarations()
         target = declarations[.target] ?? Declarations()
         entitiesByPath = entities
+        swiftProtocols = entities.mapValues { paths in
+            Dictionary(grouping: paths.values.joined().filter { $0.body.kind == "protocol_body" }, by: \.name)
+        }
         readers = pathReaders
         localScriptClasses = localClasses
     }

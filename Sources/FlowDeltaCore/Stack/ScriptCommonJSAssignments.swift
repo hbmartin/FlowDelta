@@ -391,7 +391,6 @@ enum ScriptCommonJSAssignments {
             case "function_expression", "arrow_function":
                 guard guardSeen, let parameters = parent.child(byFieldName: "parameters"),
                       let wrapperBody = parent.child(byFieldName: "body"),
-                      scopes.hasOriginalParameter(name, at: callee, in: wrapperBody),
                       let call = parent.parent?.parent, immediatelyInvokedFunction(in: call, using: syntax) == parent,
                       let arguments = call.child(byFieldName: "arguments")
                 else { return nil }
@@ -399,15 +398,22 @@ enum ScriptCommonJSAssignments {
                 let matches = formals.indices.filter { syntax.name(formals[$0]) == name }
                 guard matches.count == 1, let index = matches.first else { return nil }
                 let actuals = syntax.namedChildren(of: arguments)
-                guard actuals.indices.contains(index),
-                      !actuals[...index].contains(where: { $0.nodeType == "spread_element" }),
-                      ["function_expression", "arrow_function"].contains(actuals[index].nodeType ?? ""),
-                      !syntax.children(of: actuals[index]).contains(where: { $0.nodeType == "async" }),
-                      let body = actuals[index].child(byFieldName: "body"),
-                      body.nodeType == "statement_block", let last = syntax.namedChildren(of: body).last,
-                      last.nodeType == "return_statement",
-                      let object = syntax.namedChildren(of: last).first, object.nodeType == "object",
-                      !syntax.namedChildren(of: body).dropLast().contains(where: { hasEarlyExit($0, using: syntax) })
+                guard scopes.hasOriginalParameter(
+                    name,
+                    at: callee,
+                    in: wrapperBody,
+                    formals: formals,
+                    actuals: actuals
+                ),
+                    actuals.indices.contains(index),
+                    !actuals[...index].contains(where: { $0.nodeType == "spread_element" }),
+                    ["function_expression", "arrow_function"].contains(actuals[index].nodeType ?? ""),
+                    !syntax.children(of: actuals[index]).contains(where: { $0.nodeType == "async" }),
+                    let body = actuals[index].child(byFieldName: "body"),
+                    body.nodeType == "statement_block", let last = syntax.namedChildren(of: body).last,
+                    last.nodeType == "return_statement",
+                    let object = syntax.namedChildren(of: last).first, object.nodeType == "object",
+                    !syntax.namedChildren(of: body).dropLast().contains(where: { hasEarlyExit($0, using: syntax) })
                 else { return nil }
                 return object
             case "statement_block", "expression_statement":

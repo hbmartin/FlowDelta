@@ -31,9 +31,17 @@ struct PythonCallableEffects: Hashable, Sendable {
 }
 
 struct PythonDeferredCall: Hashable {
-    let effects: PythonCallableEffects?
+    let writes: [PythonExecutionKind: Set<String>]
     let result: ReceiverTypeHint?
     var annotation: ReceiverTypeHint?
+
+    var allWrites: Set<String> {
+        writes.values.reduce(into: []) { $0.formUnion($1) }
+    }
+
+    func exposesResult(awaited: Bool) -> Bool {
+        writes.keys.allSatisfy { $0.exposesResult(awaited: awaited) }
+    }
 }
 
 struct PythonDefinitionFacts: Sendable {
@@ -193,6 +201,17 @@ extension PythonPackageBindings {
         return (globals, writes, reads, yields)
     }
 
+    private func isPropertyAccessor(_ node: Node, text: String) -> Bool {
+        children(node).contains { decorator in
+            guard decorator.nodeType == "decorator", let expression = children(decorator).first else { return false }
+            if spelling(expression, in: text) == "property" {
+                return true
+            }
+            let accessor = spelling(expression.child(byFieldName: "attribute"), in: text)
+            return accessor == "getter" || accessor == "setter" || accessor == "deleter"
+        }
+    }
+
     private func classBindings(in body: Node, text: String) -> [String: PythonDefinitionFacts.Member] {
         typealias Member = PythonDefinitionFacts.Member
         var events: [(offset: Int, name: String, member: Member, conditional: Bool)] = []
@@ -204,7 +223,7 @@ extension PythonPackageBindings {
             case "function_definition", "class_definition":
                 if let name = spelling(declaration.child(byFieldName: "name"), in: text) {
                     let member: Member = declaration.nodeType == "function_definition"
-                        ? .method(declaration.range.location) : .other
+                        && !isPropertyAccessor(node, text: text) ? .method(declaration.range.location) : .other
                     events.append((end, name, member, conditional))
                 }
             case "lambda":

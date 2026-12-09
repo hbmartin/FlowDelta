@@ -77,8 +77,6 @@ struct SideCallables {
                 open.append(entity)
             }
         }
-        let types = index.typeNames(on: side)
-        let builtinVoid = types.aliases["Void"] == nil && types.declared[.swift]?.contains("Void") != true
         for (entity, node) in entries {
             guard let language = SourceLanguage(path: entity.path) else { continue }
             if language == .python {
@@ -90,7 +88,11 @@ struct SideCallables {
             let requirement = language == .swift && index.isSwiftProtocolRequirement(entity, side: side)
             let swiftSignature = language == .swift
                 && (requirement || index.isSwiftExtensionMember(entity, side: side))
-                ? SwiftRequirementSignature(entity, builtinVoid: builtinVoid) : nil
+                ? SwiftRequirementSignature(
+                    entity,
+                    builtinVoid: index.hasUnshadowedSwiftVoid(for: entity, side: side)
+                ) :
+                nil
             let callable = Callable(
                 node: node,
                 path: entity.path,

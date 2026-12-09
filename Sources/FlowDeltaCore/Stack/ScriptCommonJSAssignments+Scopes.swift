@@ -115,15 +115,56 @@ extension ScriptCommonJSAssignments {
             return shadowed
         }
 
-        func hasOriginalParameter(_ name: String, at reference: Node, in body: Node) -> Bool {
+        func hasOriginalParameter(
+            _ name: String, at reference: Node, in body: Node, formals: [Node], actuals: [Node]
+        ) -> Bool {
             guard bindingScope(name, at: reference) == ScopeKey(body),
                   declarations(in: body)[name] == nil,
-                  !mayRebindFunction(name, at: reference, declaredIn: body)
+                  !mayRebindFunction(name, at: reference, declaredIn: body),
+                  !defaultsMayRebind(name, in: body, formals: formals, actuals: actuals)
             else { return false }
             // A nested callable's spelling comes before or after its actual invocation independently.
             return bindingWrites(in: body)[name]?.contains {
                 $0.end <= reference.range.location || containingCallable(of: $0.site) != body.parent
             } != true
+        }
+
+        private func defaultsMayRebind(_ name: String, in body: Node, formals: [Node], actuals: [Node]) -> Bool {
+            let spread = actuals.firstIndex { $0.nodeType == "spread_element" } ?? actuals.count
+            let scope = ScopeKey(body)
+            for (index, formal) in formals.enumerated() {
+                let supplied = index < spread ? actuals[index] : nil
+                let initialized = supplied.map(isDefinedArgument) == true
+                var pending = syntax.namedChildren(of: formal)
+                while let part = pending.popLast() {
+                    if part == formal.child(byFieldName: "right") || part == formal.child(byFieldName: "value"),
+                       initialized
+                    {
+                        continue
+                    }
+                    if let target = writtenTarget(in: part), syntax.bindingNames(target).contains(name),
+                       bindingScope(name, at: target) == scope
+                    {
+                        return true
+                    }
+                    pending.append(contentsOf: syntax.namedChildren(of: part))
+                }
+            }
+            return false
+        }
+
+        private func isDefinedArgument(_ node: Node) -> Bool {
+            var value = node
+            while value.nodeType == "parenthesized_expression", let operand = syntax.namedChildren(of: value).first {
+                value = operand
+            }
+            switch value.nodeType {
+            case "null", "number", "string", "true", "false", "regex", "template_string", "object", "array",
+                 "function_expression", "arrow_function", "generator_function", "class", "new_expression":
+                return true
+            default:
+                return false
+            }
         }
 
         func mayRebindFunction(_ name: String, at node: Node, declaredIn scope: Node?) -> Bool {
