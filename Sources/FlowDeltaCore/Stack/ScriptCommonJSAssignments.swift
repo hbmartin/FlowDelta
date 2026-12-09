@@ -361,7 +361,7 @@ enum ScriptCommonJSAssignments {
                 if parameters.flatMap(syntax.bindingNames).contains(name)
                     || syntax.name(scope.child(byFieldName: "name")) == name
                     || scope.child(byFieldName: "body")
-                    .map({ scopes.hoisted(in: $0).contains(name) }) == true
+                    .map({ Scopes.contains($0, value) && scopes.hoisted(in: $0).contains(name) }) == true
                 {
                     return nil
                 }

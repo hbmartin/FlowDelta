@@ -325,10 +325,10 @@ package struct MemberIndex: Sendable {
         }
     }
 
-    package func isUnconstrainedSwiftExtensionMember(_ entity: SourceEntity, side: Side) -> Bool {
+    package func isSwiftExtensionMember(_ entity: SourceEntity, side: Side) -> Bool {
         guard entity.kind == .method, !entity.resolvedContainerPath.isEmpty else { return false }
         return entities(atPath: entity.path, side: side).contains { owner in
-            owner.kind == .typeExtension && owner.declarationHeader?.contains("where") == false
+            owner.kind == .typeExtension
                 && Self.typePath(of: owner) == Self.typePath(of: entity)
                 && owner.body.range.utf16Range.contains(entity.range.start.utf16Offset)
         }

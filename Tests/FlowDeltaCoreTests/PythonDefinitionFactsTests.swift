@@ -50,7 +50,7 @@ final class PythonDefinitionFactsTests: XCTestCase {
 
         let regular = try XCTUnwrap(facts.definitions.callables[offset(of: "def ordinary")]).effects
         XCTAssertEqual(regular.kind, .synchronous)
-        XCTAssertEqual(regular.parameters, ["callback"])
+        XCTAssertEqual(regular.parameters.map(\.name), ["callback"])
         XCTAssertEqual(regular.usedParameters, ["callback"])
         XCTAssertEqual(regular.writes, ["active", "resource"])
 

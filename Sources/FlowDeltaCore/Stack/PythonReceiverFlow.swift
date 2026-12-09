@@ -56,12 +56,6 @@ struct PythonReceiverFlow {
         var abrupt: [AbruptExit]
     }
 
-    private struct ExitCollector {
-        let checkpoint: Int
-        let scope: Range<Int>
-        var exits: [AbruptExit] = []
-    }
-
     private var exitCollectors: [ExitCollector] = []
     var handledExceptions: [String?] = []
     private var journal: [(name: String, previous: State?)] = []
@@ -70,6 +64,12 @@ struct PythonReceiverFlow {
     /// The write sites of each enclosing function body being visited, innermost last.
     private var enclosingWrites: [[String: [Int]]] = []
     var globalNames: [Set<String>] = []
+    var deferredResults: [StableID: PythonDeferredCall] = [:]
+    var comprehensionWrites: [(scope: Range<Int>, writes: Set<String>)] = []
+
+    func isLexicallyOwned(_ name: String) -> Bool {
+        enclosingWrites.last?[name] != nil
+    }
 
     init(
         entity: SourceEntity,
@@ -179,7 +179,7 @@ struct PythonReceiverFlow {
                 callable = effects
                 callResult = result
             case let .deferred(value):
-                hint = ReceiverTypeHint()
+                hint = value.annotation ?? (value.effects == nil ? value.result : nil) ?? ReceiverTypeHint()
                 evidence = .known
                 imported = nil
                 deferred = value
@@ -212,6 +212,7 @@ struct PythonReceiverFlow {
         for (name, value) in updates where state[name] != value {
             if journalScopes.last == region.scope {
                 journal.append((name, state[name]))
+                recordExitMutation(name, previous: state[name], scope: region.scope)
             }
             state[name] = value
             changed[name] = value
@@ -246,11 +247,18 @@ struct PythonReceiverFlow {
     }
 
     mutating func restore(_ checkpoint: Int, state: inout Bindings) {
+        let scope = journalScopes.removeLast()
         for entry in journal[checkpoint...].reversed() {
+            recordExitMutation(entry.name, previous: state[entry.name], scope: scope)
             state[entry.name] = entry.previous
         }
         journal.removeSubrange(checkpoint...)
-        journalScopes.removeLast()
+    }
+
+    private func recordExitMutation(_ name: String, previous: State?, scope: Range<Int>) {
+        for collector in exitCollectors where collector.scope == scope {
+            collector.record(name, previous: previous)
+        }
     }
 
     mutating func evaluate(
@@ -267,20 +275,23 @@ struct PythonReceiverFlow {
     mutating func evaluateAbrupt(
         _ node: SyntaxNode, in region: Region, startingWith updates: Bindings = [:], state: inout Bindings
     ) -> SuiteOutcome {
-        let start = checkpoint(in: region)
-        exitCollectors.append(ExitCollector(checkpoint: start, scope: region.scope))
+        let start = beginAbrupt(in: region)
         apply(updates, from: node.range.start.utf16Offset, in: region, to: &state)
         let continues = visit(node, in: region, state: &state)
+        return finishAbrupt(start, continues: continues, state: &state)
+    }
+
+    mutating func beginAbrupt(in region: Region) -> Int {
+        let start = checkpoint(in: region)
+        exitCollectors.append(ExitCollector(scope: region.scope))
+        return start
+    }
+
+    mutating func finishAbrupt(_ start: Int, continues: Bool, state: inout Bindings) -> SuiteOutcome {
         let normal = continues ? changes(since: start, in: state) : nil
         let exits = exitCollectors.removeLast().exits
         restore(start, state: &state)
-        let byKind = Dictionary(grouping: exits, by: \.kind)
-        var reported: Set<ExitKind> = []
-        let abrupt = exits.compactMap { exit -> AbruptExit? in
-            guard reported.insert(exit.kind).inserted, let sameKind = byKind[exit.kind] else { return nil }
-            return AbruptExit(kind: exit.kind, delta: joinedBranches(sameKind.map(\.delta), in: state))
-        }
-        return SuiteOutcome(normal: normal, abrupt: abrupt)
+        return SuiteOutcome(normal: normal, abrupt: exits)
     }
 
     /// False means this path leaves its current suite before the next statement.
@@ -294,8 +305,8 @@ struct PythonReceiverFlow {
             return visitIf(node, in: region, state: &state)
         case "boolean_operator":
             visitBoolean(node, in: region, state: &state)
-        case "await":
-            return visitAwait(node, in: region, state: &state)
+        case "await", "call":
+            return visitInvocation(node, in: region, state: &state)
         case "for_statement", "while_statement":
             return visitLoop(node, in: region, state: &state)
         case "break_statement", "continue_statement":
@@ -319,10 +330,10 @@ struct PythonReceiverFlow {
     }
 
     mutating func forward(_ exits: [AbruptExit], in region: Region, state: Bindings) {
-        guard !exits.isEmpty, let collector = exitCollectors.last, collector.scope == region.scope else { return }
-        let prefix = changes(since: collector.checkpoint, in: state)
-        exitCollectors[exitCollectors.index(before: exitCollectors.endIndex)].exits
-            .append(contentsOf: exits.map { $0.after(prefix) })
+        guard let collector = exitCollectors.last, collector.scope == region.scope else { return }
+        for exit in exits {
+            collector.append(exit, in: state)
+        }
     }
 
     private mutating func recordLoopExit(breaking: Bool, in region: Region, state: Bindings) {
@@ -350,9 +361,6 @@ struct PythonReceiverFlow {
                 return false
             }
         }
-        if node.kind == "call" {
-            applyCallEffects(of: node, in: region, state: &state)
-        }
         if Self.interruptibleExpressions.contains(node.kind)
             || node.kind == "identifier" && state[node.text] == .unbound
         {
@@ -361,9 +369,9 @@ struct PythonReceiverFlow {
         let names = Set(Self.targets(of: node))
         if names.isEmpty, node.kind == "assignment",
            let target = node.firstChild(fieldName: "left"), ["attribute", "subscript"].contains(target.kind),
-           let value = node.firstChild(fieldName: "right"), let deferred = deferredCall(of: value, in: state)
+           let value = node.firstChild(fieldName: "right"), let effects = deferredCall(of: value, in: state)?.effects
         {
-            invalidateGlobals(deferred.effects.writes, at: node, in: region, state: &state)
+            invalidateGlobals(effects.writes, at: node, in: region, state: &state)
         }
         if !names.isEmpty {
             let hint = assignmentHint(of: node)
@@ -373,9 +381,10 @@ struct PythonReceiverFlow {
             let canGuess = ["assignment", "as_pattern"].contains(node.kind)
                 && node.firstChild(fieldName: "type") == nil && !typeSpelling
             let updates = Dictionary(uniqueKeysWithValues: names.map { name -> (String, State) in
-                if let deferred, node.firstChild(fieldName: "left")?.kind == "identifier",
-                   node.firstChild(fieldName: "type") == nil
-                {
+                if var deferred, node.firstChild(fieldName: "left")?.kind == "identifier" {
+                    if let annotation = node.firstChild(fieldName: "type") {
+                        deferred.annotation = Self.annotationHint(annotation)
+                    }
                     return (name, .deferred(deferred))
                 }
                 if hint != ReceiverTypeHint() {
@@ -395,7 +404,7 @@ struct PythonReceiverFlow {
     }
 
     private static let interruptibleExpressions: Set<String> = [
-        "call", "attribute", "subscript", "binary_operator", "comparison_operator", "unary_operator",
+        "attribute", "subscript", "binary_operator", "comparison_operator", "unary_operator",
         "assert_statement"
     ]
 
@@ -578,38 +587,6 @@ extension PythonReceiverFlow {
         }
     }
 
-    private mutating func visitComprehension(_ node: SyntaxNode, in region: Region, state: inout [String: State]) {
-        guard let body = node.firstChild(fieldName: "body") else { return }
-        let bounds = node.range.utf16Range
-        let inner = Region(scope: bounds, through: bounds.upperBound)
-        var values: [String: State] = [:]
-        for clause in node.children where clause.id != body.id && clause.isNamed {
-            if let target = clause.firstChild(fieldName: "left"), let source = clause.firstChild(fieldName: "right") {
-                visit(source, in: inner, state: &values)
-                let element = target.kind == "identifier" ? valueHint(source).iteration?.first.flatMap(\.self) : nil
-                let updates = Dictionary(uniqueKeysWithValues: Set(Self.pattern(target)).map { name in
-                    (
-                        name,
-                        element.map { State.type(ReceiverTypeHint(type: $0)) }
-                            ?? (binding(name, at: source.range.start.utf16Offset) == nil ? .variable : .unknown)
-                    )
-                })
-                apply(updates, from: source.range.end.utf16Offset, in: inner, to: &values)
-                record(updates, from: body.range.start.utf16Offset, in: inner.ending(at: body.range.end.utf16Offset))
-            } else {
-                visit(clause, in: inner, state: &values)
-            }
-        }
-        visit(body, in: inner.ending(at: body.range.end.utf16Offset), state: &values)
-        let writes = Self.lexicalNames(in: node).writes
-        apply(
-            Dictionary(uniqueKeysWithValues: writes.map { ($0, State.unknown) }),
-            from: bounds.upperBound,
-            in: region,
-            to: &state
-        )
-    }
-
     mutating func merge(
         _ branches: [[String: State]], at offset: Int, in region: Region, into state: inout [String: State]
     ) {
@@ -623,7 +600,7 @@ extension PythonReceiverFlow {
         })
     }
 
-    private static func joined(_ states: Set<State>) -> State {
+    static func joined(_ states: Set<State>) -> State {
         if states.count == 1, let value = states.first {
             return value
         }

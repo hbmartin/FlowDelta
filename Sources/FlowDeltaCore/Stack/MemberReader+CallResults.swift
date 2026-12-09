@@ -99,6 +99,9 @@ extension MemberReader {
         default:
             return nil
         }
+        if context.pythonNamespace.classFacts(at: declaration.offset)?.shadows(name) == true {
+            return .opaque
+        }
         return localPythonMethodResult(name, on: declaration, type: type, context: context).map(MemberReceiver.type)
     }
 
@@ -111,6 +114,8 @@ extension MemberReader {
         let methods = entities.filter {
             $0.kind == .method && $0.name == name && MemberIndex.typePath(of: $0) == type
                 && owner.body.range.utf16Range.contains($0.range.start.utf16Offset)
+                && context.pythonNamespace.classFacts(at: declaration.offset)?
+                .admitsMethod(name, at: $0.range.start.utf16Offset) != false
         }
         guard methods.count == 1, let method = methods.first,
               context.pythonNamespace.callable(at: method.range.start.utf16Offset)?.kind

@@ -164,6 +164,9 @@ package enum MemberImports {
             let stems = [file] + (file.hasSuffix("/__init__") ? [String(file.dropLast("/__init__".count))] : [])
             let dots = module.prefix { $0 == "." }.count
             let name = module.dropFirst(dots).replacingOccurrences(of: ".", with: "/")
+            if dots == 0, name == "__init__" {
+                return file == name
+            }
             guard dots > 0 else { return stems.contains { $0 == name || $0.hasSuffix("/" + name) } }
             // One dot is the importer's own package.
             var parent = directory(of: importer)

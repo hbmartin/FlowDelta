@@ -419,6 +419,7 @@ struct CallResolver {
                 let localMethods = (caller.callables.locals[caller.entity.id]?[site.name] ?? []).filter {
                     $0.path == declaration.path && $0.containerPath == declaration.typePath
                         && range.contains($0.declarationOffset)
+                        && index.pythonMethodIsEffective(site.name, at: $0.declarationOffset, in: declaration)
                 }
                 if !localMethods.isEmpty {
                     return pick(localMethods, for: site, as: .receiver)
@@ -447,6 +448,8 @@ struct CallResolver {
         let members = caller.candidates(named: site.name).filter {
             $0.containerPath == owner && index.sameUnit(path: $0.path, as: declaration)
                 && (declaration.family != .script || $0.isStatic == isStatic)
+                && (declaration.family != .python
+                    || index.pythonMethodIsEffective(site.name, at: $0.declarationOffset, in: declaration))
         }
         return pick(members, for: site, as: .receiver)
     }
@@ -477,6 +480,7 @@ struct CallResolver {
         let members = caller.candidates(named: site.name).filter { callable in
             callable.containerPath == path && (isStatic == nil || isStatic == callable.isStatic)
                 && index.canSee(type: path, in: callable.path, from: caller.scope, named: name)
+                && pythonMethodIsEffective(callable, named: site.name, for: caller)
         }
         return pick(members, for: site, as: .receiver)
     }
@@ -500,12 +504,21 @@ struct CallResolver {
         let members = caller.candidates(named: site.name).filter { callable in
             callable.containerPath == only && (caller.family != .script || !callable.isStatic)
                 && index.canSee(type: only, in: callable.path, from: caller.scope)
+                && pythonMethodIsEffective(callable, named: site.name, for: caller)
         }
         // A method calling its own name through a variable calls another type's method.
         guard let resolved = pick(members, for: site, as: .name), resolved.node != caller.node,
               !isCommon || members.allSatisfy({ $0.parameters?.names(site) == true })
         else { return nil }
         return resolved
+    }
+
+    private func pythonMethodIsEffective(_ callable: Callable, named name: String, for caller: Caller) -> Bool {
+        guard caller.family == .python else { return true }
+        let declaration = MemberScope(
+            path: callable.path, family: .python, side: caller.scope.side, typePath: callable.containerPath
+        )
+        return index.pythonMethodIsEffective(name, at: callable.declarationOffset, in: declaration)
     }
 
     private func resolveGoMemberHint(_ site: CallSite, for caller: Caller) -> Resolved? {
