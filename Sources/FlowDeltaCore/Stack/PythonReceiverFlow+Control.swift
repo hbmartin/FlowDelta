@@ -284,6 +284,9 @@ extension PythonReceiverFlow {
         case "attribute", "subscript":
             return visit(target, in: region, state: &state)
         default:
+            if ["list", "list_pattern", "tuple", "tuple_pattern", "pattern_list"].contains(target.kind) {
+                forward([AbruptExit(kind: .raising(nil), delta: [:])], in: region, state: state)
+            }
             for child in target.children where child.isNamed {
                 if !assignManagerTarget(child, in: region, state: &state) {
                     return false

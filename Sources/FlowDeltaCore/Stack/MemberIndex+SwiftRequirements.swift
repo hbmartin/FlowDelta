@@ -16,7 +16,8 @@ extension MemberIndex {
         while let current = pending.popLast() {
             guard visited.insert(current.id).inserted else { continue }
             if current.body.children.contains(where: {
-                $0.kind == "associatedtype_declaration" && $0.firstChild(fieldName: "name")?.text == "Void"
+                $0.kind == "associatedtype_declaration"
+                    && $0.firstChild(fieldName: "name").map { MemberReferences.identifier($0.text) } == "Void"
             }) {
                 return false
             }

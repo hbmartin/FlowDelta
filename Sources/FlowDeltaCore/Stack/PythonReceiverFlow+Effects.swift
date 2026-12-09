@@ -22,9 +22,12 @@ extension PythonReceiverFlow {
         var exception = raised ? builtinException(value) : nil
         for child in node.children where child.isNamed {
             if let type = exception, child.id == value?.id, child.kind == "call" {
-                if let arguments = child.firstChild(fieldName: "arguments") {
-                    guard visit(arguments, in: region, state: &state) else { return false }
-                    exception = Self.constructedException(type, arguments: arguments.children.filter(\.isNamed))
+                if child.firstChild(fieldName: "arguments") != nil {
+                    let arguments = Self.callArguments(child)
+                    for argument in arguments {
+                        guard visit(argument, in: region, state: &state) else { return false }
+                    }
+                    exception = Self.constructedException(type, arguments: arguments)
                 } else {
                     exception = nil
                 }

@@ -48,11 +48,11 @@ package enum MemberImports {
     /// name and its target's last name component.
     static func aliases(in text: String) -> [(name: String, target: String?)] {
         lines(of: text, containingAnyOf: ["typealias"]).compactMap { line in
-            let declaration = line.split(separator: "=", maxSplits: 1)
-            guard let heading = declaration.first else { return nil }
-            let words = heading.split(whereSeparator: \.isWhitespace)
+            let words = line.split(whereSeparator: \.isWhitespace)
             guard let keyword = words.firstIndex(of: "typealias"), keyword + 1 < words.count else { return nil }
-            let name = String(words[keyword + 1].prefix { $0 != "<" })
+            let declaration = line[words[keyword + 1].startIndex...].split(separator: "=", maxSplits: 1)
+            guard let heading = declaration.first?.split(whereSeparator: \.isWhitespace).first else { return nil }
+            let name = MemberReferences.identifier(String(heading.prefix { $0 != "<" }))
             guard MemberReferences.isIdentifier(name) else { return nil }
             let target = declaration.dropFirst().first?.split(whereSeparator: \.isWhitespace).first?
                 .prefix { $0 != "<" && $0 != "?" && $0 != "!" }

@@ -337,11 +337,63 @@ final class PR55PythonTests: XCTestCase {
                 with Manager() as slots[0]:
                     value = alternative
                 return value.hit()
+            def unpack():
+                value = A()
+                alternative = B()
+                with Manager() as (first, second):
+                    value = alternative
+                return value.hit()
             """#)
         ])
         XCTAssertEqual(
-            try pr53Edges(report, callers: ["run"], members: ["hit"]),
-            ["run -> ?hit"]
+            try pr53Edges(report, callers: ["run", "unpack"], members: ["hit"]),
+            ["run -> ?hit", "unpack -> ?hit"]
+        )
+    }
+
+    func testGeneratorWritesReachIterationAfterCreation() throws {
+        let report = try analyzeMembers([
+            ("use.py", .python, "", #"""
+            class A:
+                def before(self): pass
+                def after(self): pass
+            class B:
+                def before(self): pass
+                def after(self): pass
+            item = A()
+            if choose():
+                def change():
+                    global item
+                    item = B()
+                    yield 1
+            else:
+                def change():
+                    yield 2
+            async def change_async():
+                global item
+                item = B()
+                yield 1
+            def run():
+                global item
+                item = A()
+                pending = change()
+                item.before()
+                for value in pending:
+                    pass
+                item.after()
+            async def run_async():
+                global item
+                item = A()
+                pending = change_async()
+                item.before()
+                async for value in pending:
+                    pass
+                item.after()
+            """#)
+        ])
+        XCTAssertEqual(
+            try pr53Edges(report, callers: ["run", "run_async"], members: ["after", "before"]),
+            ["run -> ?after", "run -> A.before @ use.py", "run_async -> ?after", "run_async -> A.before @ use.py"]
         )
     }
 }
