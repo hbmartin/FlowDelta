@@ -114,7 +114,7 @@ final class PR54ScriptAndSwiftTests: XCTestCase {
 
             async function run() {
                 let item = new Slow();
-                function* gen() { item = new Slow(); }
+                async function* gen() { item = new Slow(); }
                 function wrap() { return gen() && (item = new Fast()); }
                 await wrap();
                 return item.charge();
@@ -125,6 +125,53 @@ final class PR54ScriptAndSwiftTests: XCTestCase {
         XCTAssertEqual(
             try pr53Edges(report, callers: ["run"], members: ["charge"]),
             ["run -> Fast.charge @ use.js"]
+        )
+    }
+
+    func testSwiftWitnessKeepsACustomVoidDistinctFromBuiltinVoid() throws {
+        let report = try analyzeMembers([
+            ("use.swift", .swift, "", """
+            struct Void {}
+            protocol P { func hit() }
+            extension P { func hit() -> Void { Void() } }
+            func run(_ p: any P) { p.hit() }
+            """)
+        ])
+        XCTAssertEqual(try pr53Edges(report, callers: ["run"], members: ["hit"]), ["run -> ?hit"])
+    }
+
+    func testAwaitKeepsSynchronousThrowAndPromiseRejectionDistinct() throws {
+        let report = try analyzeMembers([
+            ("use.js", .javascript, "", #"""
+            class Slow { charge() { return 'Slow'; } }
+            class Fast { charge() { return 'Fast'; } }
+            async function syncThrow() {
+                let item = new Slow();
+                async function wrap() {
+                    let ready = false;
+                    async function set() { await 0; ready = true; }
+                    function reject() { throw 0; }
+                    try { await (set() && reject()); } catch { ready && (item = new Fast()); }
+                }
+                await wrap();
+                return item.charge();
+            }
+            async function asyncReject() {
+                let item = new Slow();
+                async function wrap() {
+                    let ready = false;
+                    async function set() { await 0; ready = true; }
+                    async function reject() { throw 0; }
+                    try { await (set() && reject()); } catch { ready && (item = new Fast()); }
+                }
+                await wrap();
+                return item.charge();
+            }
+            """#)
+        ])
+        XCTAssertEqual(
+            try pr53Edges(report, callers: ["asyncReject", "syncThrow"], members: ["charge"]),
+            ["asyncReject -> ?charge", "syncThrow -> Slow.charge @ use.js"]
         )
     }
 }

@@ -178,9 +178,11 @@ final class PR54PythonEffectsTests: XCTestCase {
             """#),
             ("use.py", .python, "", #"""
             from lib import create
+            from typing import Coroutine
             async def run():
-                pending = create()
-                item = await pending
+                pending: Coroutine = create()
+                alias = pending
+                item = await alias
                 return item.charge()
             async def control():
                 item = await create()

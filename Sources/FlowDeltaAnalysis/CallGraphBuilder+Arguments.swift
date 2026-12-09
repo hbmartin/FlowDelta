@@ -147,7 +147,7 @@ struct SwiftRequirementSignature: Equatable {
     let resultAndEffects: [String]
     let isStatic: Bool
 
-    init?(_ entity: SourceEntity) {
+    init?(_ entity: SourceEntity, builtinVoid: Bool) {
         let header = Self.header(of: entity)
         guard let open = CallGraphBuilder.parameterClauseStart(in: header),
               let function = header[..<open].lastIndex(of: "func"),
@@ -178,9 +178,9 @@ struct SwiftRequirementSignature: Equatable {
             return type.isEmpty ? nil : CallGraphBuilder.label(of: parameter) + ":" + canonical
         }
         guard parameters.count == clause.count else { return nil }
-        generics = genericTokens.map { binders[$0] ?? $0 }
-        let suffix = header.dropFirst(close + 1).map { binders[$0] ?? $0 }
-        resultAndEffects = Self.canonicalResult(suffix)
+        generics = Self.canonicalTokens(genericTokens[...], binders: binders)
+        let suffix = Self.canonicalTokens(header.dropFirst(close + 1), binders: binders)
+        resultAndEffects = Self.canonicalResult(suffix, builtinVoid: builtinVoid)
         isStatic = header[..<function].contains("static") || header[..<function].contains("class")
     }
 
@@ -226,11 +226,21 @@ struct SwiftRequirementSignature: Equatable {
         return result
     }
 
-    private static func canonicalResult(_ tokens: [String]) -> [String] {
+    private static func canonicalTokens(_ tokens: ArraySlice<String>, binders: [String: String]) -> [String] {
+        tokens.indices.map { index in
+            let token = tokens[index]
+            if index > tokens.startIndex, tokens[index - 1] == "." {
+                return token
+            }
+            return binders[token] ?? token
+        }
+    }
+
+    private static func canonicalResult(_ tokens: [String], builtinVoid: Bool) -> [String] {
         guard let arrow = tokens.firstIndex(of: "->") else { return tokens }
         let end = tokens[arrow...].firstIndex(of: "where") ?? tokens.endIndex
         let result = Array(tokens[(arrow + 1) ..< end])
-        if result == ["Void"] || result == ["Swift", ".", "Void"] || result == ["(", ")"] {
+        if builtinVoid && result == ["Void"] || result == ["Swift", ".", "Void"] || result == ["(", ")"] {
             return Array(tokens[..<arrow]) + Array(tokens[end...])
         }
         return tokens
