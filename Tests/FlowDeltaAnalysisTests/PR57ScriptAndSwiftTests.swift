@@ -133,6 +133,47 @@ final class PR57ScriptAndSwiftTests: XCTestCase {
         XCTAssertTrue(replay.exhausted)
     }
 
+    func testExhaustedUnawaitedAdvanceStillWidensItsSynchronousPrefix() throws {
+        let source = SourceSnapshot(path: "use.js", revision: .init("r"), language: .javascript, text: """
+        async function run() {
+            let item = new Slow();
+            function mark() { item = new Fast(); }
+            async function* gen(f = mark) {
+                f();
+                await 0;
+                item = new Later();
+                yield 1;
+                item = new Another();
+            }
+            const it = gen();
+            void it.next();
+        }
+        """)
+        let parsed = try SourceAnalyzer().parse(source, limits: .default)
+        let entity = try XCTUnwrap(parsed.entities.first { $0.name == "run" })
+        let call = try XCTUnwrap(entity.body.descendants
+            .first { $0.kind == "call_expression" && $0.text == "it.next()" })
+        let receiver = try XCTUnwrap(ScriptReceiverFlow.iteratorReceiver(in: call))
+        var flow = ScriptReceiverFlow(entity: entity, language: .javascript, annotations: [])
+        flow.collect(in: entity.body)
+        var replay = ScriptInvocationEffects(flow: flow, node: call, visitLimit: 1, atEntry: true)
+        let effects = replay.effects(
+            of: call,
+            closures: [],
+            direct: .init(),
+            arguments: [],
+            iterator: flow.callbackValue(of: receiver),
+            overriding: [:]
+        )
+        XCTAssertTrue(replay.exhausted)
+        XCTAssertEqual(effects.writes.filter { $0.location.name == "item" }.map(\.hint.type), ["Fast"])
+        let progress = try XCTUnwrap(effects.writes.first { ScriptReceiverFlow.isIteratorProgress($0.location) })
+        guard case let .progress(.pending(pending)) = progress.callback.iterator else {
+            return XCTFail("Expected an outstanding advance")
+        }
+        XCTAssertEqual(pending.deferred.filter { $0.location.name == "item" }.map(\.hint.type), ["Later"])
+    }
+
     func testAsyncGeneratorYieldAdoptsTheOperand() throws {
         let report = try analyzeMembers([
             ("use.js", .javascript, "", #"""

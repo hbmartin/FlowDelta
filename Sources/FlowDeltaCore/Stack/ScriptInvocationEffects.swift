@@ -144,22 +144,20 @@ struct ScriptInvocationEffects {
                 result.values.merge(parameters) { _, new in new }
             }
             widen(closures.flatMap(flow.replayRoots), state: &result)
-            if awaited {
-                widenIterators(iterator, state: &result)
-            }
+            widenIterators(iterator, at: node.id, awaited: awaited, state: &result)
         }
         var published = result.writes.filter {
             $0.location.scope.contains(offset) && !ScriptReceiverFlow.isIteratorLocation($0.location)
         }
         var definite = exhausted || !continues || (executor == nil && !awaited) ? [] : result.definite
         let exceptions = takeStops(from: checkpoint) { $0 == .thrown }
-        if !exhausted, flow.hasAsyncIterators {
-            let outcomes = (continues ? [result] : []) + exceptions.map(\.state)
+        if flow.hasAsyncIterators {
+            let outcomes = exhausted ? [result] : (continues ? [result] : []) + exceptions.map(\.state)
             for (location, value) in iteratorUpdates(in: joined(outcomes)) {
                 published.insert(Mutation(location: location, hint: .init(), callback: value, site: node.id))
                 definite.insert(node.id)
             }
-            if continues {
+            if !exhausted, continues {
                 let results = Set(result.writes.map(\.location).filter(ScriptReceiverFlow.isIteratorResult))
                 for location in results {
                     if let value = result.values[location] {

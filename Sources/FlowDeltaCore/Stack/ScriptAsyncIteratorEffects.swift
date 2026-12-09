@@ -540,20 +540,82 @@ extension ScriptInvocationEffects {
         return paths
     }
 
-    mutating func widenIterators(_ receiver: ScriptCallbackValue?, state: inout State) {
-        guard case let .references(iterators, _) = receiver?.iterator else { return }
-        var paths = [state]
+    mutating func widenIterators(
+        _ receiver: ScriptCallbackValue?, at site: StableID, awaited: Bool, state: inout State
+    ) {
+        guard case let .references(iterators, definite) = receiver?.iterator else { return }
+        var paths = !awaited && definite && iterators.count == 1 ? [] : [state]
         for iterator in iterators.sorted(by: { ($0.callable, $0.creation) < ($1.callable, $1.creation) }) {
             let location = flow.iteratorLocation(iterator)
             let progress = iteratorProgress(at: location, state: state)
             guard progress != .complete, let body = flow.callableNodes[iterator.callable]?.firstChild(fieldName: "body")
             else { continue }
             var widened = restoringIterator(progress.frame, to: state)
-            widen([body], state: &widened)
-            widened.writes.formUnion(progress.deferred)
+            if awaited {
+                widen([body], state: &widened)
+                widened.writes.formUnion(progress.deferred)
+            } else {
+                let replay = IteratorReplay(body: body, location: location, site: site, canReplayPrefix: false)
+                widenIteratorPrefix(replay, progress: progress, state: &widened)
+            }
             paths.append(removingScope(body.range.utf16Range, from: widened))
         }
-        state = joined(paths)
+        if !paths.isEmpty {
+            state = joined(paths)
+        }
+    }
+
+    private mutating func widenIteratorPrefix(
+        _ replay: IteratorReplay, progress: ScriptIteratorFact.Progress, state: inout State
+    ) {
+        if case var .pending(pending) = progress {
+            pending.queued = min(pending.queued + 1, replay.body.children.count + 1)
+            pending.deferred = lookAhead(pending, sequence: nil, replay: replay, from: state)
+            recordIterator(.progress(.pending(pending)), at: replay.location, site: replay.site, state: &state)
+            return
+        }
+        let statements = replay.body.children.filter(Self.isOperand).dropFirst(progress.frame?.statement ?? 0)
+        guard let boundary = statements.firstIndex(where: { Self.iteratorBoundary(in: $0) != nil }),
+              let pause = Self.iteratorBoundary(in: statements[boundary])
+        else {
+            widen(Array(statements), state: &state)
+            recordIterator(
+                .progress(.uncertain(progress.frame, progress.deferred)),
+                at: replay.location,
+                site: replay.site,
+                state: &state
+            )
+            return
+        }
+        // The suspension operand still runs synchronously. Only later statements are deferred.
+        widen(Array(statements[..<boundary]) + pause.children.filter(Self.isOperand), state: &state)
+        var deferred = progress.deferred
+        if pause.kind == "await_expression" {
+            let suffix = statements.suffix(from: boundary + 1)
+            let end = suffix.firstIndex { Self.iteratorBoundary(in: $0)?.kind == "yield_expression" }
+            var later = State(values: state.values)
+            widen(Array(suffix[..<(end.map { $0 + 1 } ?? suffix.endIndex)]), state: &later)
+            deferred.formUnion(later.writes)
+        }
+        let external = deferred.filter { !replay.scope.contains($0.location.scope.lowerBound) }
+        let pending = ScriptIteratorFact.Pending(
+            frame: .init(statement: boundary, scope: replay.scope, state: state), site: nil, deferred: external
+        )
+        recordIterator(.progress(.pending(pending)), at: replay.location, site: replay.site, state: &state)
+    }
+
+    private static func iteratorBoundary(in statement: SyntaxNode) -> SyntaxNode? {
+        let expression: SyntaxNode?
+        if statement.kind == "expression_statement" {
+            expression = statement.children.first(where: isOperand)
+        } else {
+            let declarations = statement.children.filter { $0.kind == "variable_declarator" }
+            expression = declarations.count == 1 ? declarations.first?.firstChild(fieldName: "value") : nil
+        }
+        guard let node = ScriptReceiverFlow.callbackOperand(expression),
+              node.kind == "await_expression" || node.kind == "yield_expression"
+        else { return nil }
+        return node
     }
 
     private func restoringIterator(_ frame: ScriptIteratorFact.Frame?, to state: State) -> State {
