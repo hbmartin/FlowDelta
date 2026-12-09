@@ -109,6 +109,7 @@ extension MemberIndex {
                 var branch = visited
                 var query = candidate
                 query.classOnly = imported.classOnly
+                query.awaited = imported.awaited
                 return pythonImportedScope(query, from: scope, visited: &branch)
             }
             guard resolved.count == candidates.count, Set(resolved).count == 1 else { return nil }
@@ -148,16 +149,28 @@ extension MemberIndex {
                     return ownsPythonClass(typePath, offset: offset, in: nested) ? nested : nil
                 case .submodule:
                     break
-                case .unknown:
+                case .unknown, .callable:
                     return nil
                 case nil:
                     // Use declaration evidence alone when there is no competing module class.
                     return classes.isEmpty ? nested : nil
                 }
-            } else if files.isEmpty, !imported.classOnly, imported.typePath.count == 1,
-                      let symbol = imported.typePath.first, enclosing.count == 1, let path = enclosing.first
-            {
-                return pythonClassMethodResult(symbol, owner: outer, path: path, from: scope)
+            } else {
+                var enclosingType = PythonReceiverImport(module: nestedIn, typePath: typePath)
+                enclosingType.classOnly = imported.classOnly
+                enclosingType.awaited = imported.awaited
+                if let (reexport, reading) = pythonReexport(enclosingType, in: enclosing, side: scope.side),
+                   visited.insert(reading).inserted
+                {
+                    return pythonImportedScope(reexport, from: reading, visited: &visited)
+                }
+                if files.isEmpty, !imported.classOnly, let symbol = imported.typePath.first,
+                   imported.typePath.count == 1, enclosing.count == 1, let path = enclosing.first
+                {
+                    return pythonClassMethodResult(
+                        symbol, owner: outer, path: path, from: scope, awaited: imported.awaited
+                    )
+                }
             }
         }
         if let (reexport, reading) = pythonReexport(imported, in: files, side: scope.side),
@@ -165,16 +178,26 @@ extension MemberIndex {
         {
             return pythonImportedScope(reexport, from: reading, visited: &visited)
         }
+        return pythonClassOrFactory(imported, definitions: classes, in: files, from: scope)
+    }
+
+    private func pythonClassOrFactory(
+        _ imported: PythonReceiverImport,
+        definitions classes: Set<MemberScope>,
+        in files: Set<String>,
+        from scope: MemberScope
+    ) -> MemberScope? {
         if imported.classOnly {
             return classes.count == 1 ? classes.first : nil
         }
         let factories = pythonFactories(in: files, typePath: imported.typePath, from: scope)
-        if classes.count == 1, factories.isEmpty {
+        if classes.count == 1, factories.isEmpty, !imported.awaited {
             return classes.first
         }
-        guard classes.isEmpty, factories.count == 1, let factory = factories.first, let name = factory.result else {
-            return nil
-        }
+        guard classes.isEmpty, factories.count == 1, let factory = factories.first, let name = factory.result,
+              pythonExecutionKind(at: factory.declarationOffset, path: factory.scope.path, side: scope.side)
+              .exposesResult(awaited: imported.awaited)
+        else { return nil }
         return pythonResult(name, declaredIn: factory.scope, from: scope)
     }
 
@@ -188,20 +211,36 @@ extension MemberIndex {
         let reading = MemberScope(path: path, family: .python, side: side, typePath: imported.typePath)
         var reexport = PythonReceiverImport(module: origin, typePath: [symbol] + imported.typePath.dropFirst())
         reexport.classOnly = imported.classOnly
+        reexport.awaited = imported.awaited
         return (reexport, reading)
     }
 
-    private func pythonClassMethodResult(_ symbol: String, owner: String, path: String, from scope: MemberScope)
-        -> MemberScope?
-    {
-        let methods = entities(atPath: path, side: scope.side).filter {
-            $0.kind == .method && $0.name == symbol && Self.typePath(of: $0) == [owner]
-                && ($0.parameterNames?.first == "cls" || $0.declarationHeader?.contains("staticmethod") == true)
+    private func pythonClassMethodResult(
+        _ symbol: String, owner: String, path: String, from scope: MemberScope, awaited: Bool
+    ) -> MemberScope? {
+        guard let facts = pythonNamespaces[scope.side]?[path] else { return nil }
+        let entities = entities(atPath: path, side: scope.side)
+        let classes = entities.filter { $0.kind == .type && Self.typePath(of: $0) == [owner] }
+        guard classes.count == 1, let type = classes.first else { return nil }
+        let classBindings = facts.definitions.classes[type.range.start.utf16Offset]?.shadowingMembers ?? []
+        let methods = entities.filter {
+            guard $0.kind == .method, $0.name == symbol, Self.typePath(of: $0) == [owner],
+                  type.body.range.utf16Range.contains($0.range.start.utf16Offset),
+                  let callable = facts.definitions.callables[$0.range.start.utf16Offset],
+                  let decorator = callable.decorator, ["classmethod", "staticmethod"].contains(decorator),
+                  !classBindings.contains(decorator), facts.binding(decorator) == nil,
+                  callable.effects.kind.exposesResult(awaited: awaited)
+            else { return false }
+            return true
         }
         guard methods.count == 1, let method = methods.first,
               let result = MemberDeclarations.resultType(of: method, language: .python) else { return nil }
         let declaration = MemberScope(of: method, family: .python, side: scope.side)
         return pythonResult(result, declaredIn: declaration, from: scope)
+    }
+
+    private func pythonExecutionKind(at offset: Int, path: String, side: Side) -> PythonExecutionKind {
+        pythonNamespaces[side]?[path]?.definitions.callables[offset]?.effects.kind ?? .synchronous
     }
 
     package func pythonModulePaths(_ module: String, from scope: MemberScope) -> Set<String> {
@@ -239,6 +278,14 @@ extension MemberIndex {
         var current = declaration
         var seen: Set<MemberScope> = []
         while seen.insert(current).inserted {
+            let types = entities(atPath: current.path, side: scope.side).filter {
+                $0.kind == .type && Self.typePath(of: $0) == current.typePath
+            }
+            guard types.count == 1, let type = types.first,
+                  let definitions = pythonNamespaces[scope.side]?[current.path]?.definitions,
+                  let facts = definitions.classes[type.range.start.utf16Offset],
+                  !facts.shadowingMembers.contains(member)
+            else { return nil }
             if tables.members[.python]?[member]?.contains(current.typePath) == true,
                entities(atPath: current.path, side: scope.side).contains(where: {
                    Self.typePath(of: $0) == current.typePath && $0.name == member && $0.kind == .method
@@ -246,14 +293,7 @@ extension MemberIndex {
             {
                 return current
             }
-            let types = entities(atPath: current.path, side: scope.side).filter {
-                $0.kind == .type && Self.typePath(of: $0) == current.typePath
-            }
-            guard types.count == 1, let type = types.first, let header = type.declarationHeader,
-                  let opening = header.firstIndex(of: "("), header.indices.contains(opening + 2),
-                  header[opening + 2] == ")"
-            else { return nil }
-            let base = header[opening + 1]
+            guard let base = facts.base else { return nil }
             let namespace = pythonNamespaces[scope.side]?[current.path]?.receiverNamespace.inExecutionOrder(true)
             let hint = PythonReceiverFlow.constructor(base) {
                 namespace?.binding($0, at: type.range.start.utf16Offset)
@@ -267,6 +307,14 @@ extension MemberIndex {
             }
         }
         return nil
+    }
+
+    package func pythonClassShadows(_ member: String, in scope: MemberScope) -> Bool {
+        guard let definitions = pythonNamespaces[scope.side]?[scope.path]?.definitions else { return false }
+        return entities(atPath: scope.path, side: scope.side).contains {
+            $0.kind == .type && Self.typePath(of: $0) == scope.typePath
+                && definitions.classes[$0.range.start.utf16Offset]?.shadowingMembers.contains(member) == true
+        }
     }
 
     package func pythonLocalClassBody(_ imported: PythonReceiverImport, side: Side) -> Range<Int>? {

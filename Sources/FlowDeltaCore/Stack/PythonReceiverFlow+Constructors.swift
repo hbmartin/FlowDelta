@@ -14,6 +14,7 @@ package struct PythonReceiverImport: Hashable, Sendable {
     let origin: Origin
     let typePath: [String]
     package var classOnly = false
+    var awaited = false
 
     package var isLocalClass: Bool {
         if case .localClass = origin {

@@ -35,6 +35,11 @@ extension PythonReceiverFlow {
         let truth = condition.flatMap(Self.constantTruth(of:))
         if let source {
             visit(source, in: region, state: &state)
+            if let pending = deferredCall(of: source, in: state),
+               pending.effects.kind == .generator || pending.effects.kind == .asyncGenerator
+            {
+                invalidateGlobals(pending.effects.writes, at: source, in: region, state: &state)
+            }
         }
         var exhausted: [Bindings] = []
         var breaks: [Bindings] = []
@@ -158,53 +163,107 @@ extension PythonReceiverFlow {
         let oldBreaks = loop?.breaks.count ?? 0
         let oldContinues = loop?.continues.count ?? 0
         let bodyRegion = region.ending(at: body.range.end.utf16Offset)
-        var normal = evaluate(body, in: bodyRegion, state: &state)
-        let possibleWrites = Self.lexicalNames(in: body).writes
-        let exceptional = Dictionary(uniqueKeysWithValues: possibleWrites.map { ($0, State.unknown) })
+        let outcome = evaluateAbrupt(body, in: bodyRegion, state: &state)
+        var exits = outcome.abrupt.filter { $0.kind == .returning }
+        var raised = outcome.abrupt.filter { $0.kind != .returning }
+        var normal = outcome.normal
         if node.kind == "with_statement" {
-            merge([normal ?? [:], exceptional], at: node.range.end.utf16Offset, in: region, into: &state)
-            return true
+            // A context manager may suppress the body's exception.
+            forward(outcome.abrupt, in: region, state: state)
+            let outputs = (normal.map { [$0] } ?? []) + raised.map(\.delta)
+            merge(outputs, at: node.range.end.utf16Offset, in: region, into: &state)
+            return !outputs.isEmpty
         }
+
         if let entry = normal, let alternative = node.children.first(where: { $0.kind == "else_clause" }) {
             let section = region.ending(at: alternative.range.end.utf16Offset)
-            normal = evaluate(alternative, in: section, startingWith: entry, state: &state)
+            let result = evaluateAbrupt(alternative, in: section, startingWith: entry, state: &state)
+            normal = result.normal
+            exits += result.abrupt
         }
         var outputs = normal.map { [$0] } ?? []
-        var unwinding = [exceptional]
         for handler in node.children where handler.kind == "except_clause" || handler.kind == "except_group_clause" {
+            let matching = raised.filter { matchesException($0.kind, handler: handler) != false }
+            raised.removeAll { matchesException($0.kind, handler: handler) == true }
+            guard !matching.isEmpty else { continue }
+            let input = joinedBranches(matching.map(\.delta), in: state)
+            let types = Set(matching.compactMap { exit -> String? in
+                if case let .raising(type) = exit.kind {
+                    return type
+                }
+                return nil
+            })
+            let exact = types.count == 1 && matching.allSatisfy { $0.kind != .raising(nil) } ? types.first : nil
+            let loopCounts = (loops.last?.breaks.count ?? 0, loops.last?.continues.count ?? 0)
             let section = region.ending(at: handler.range.end.utf16Offset)
-            let before = (loops.last?.breaks.count ?? 0, loops.last?.continues.count ?? 0)
+            handledExceptions.append(exact)
+            let result = evaluateAbrupt(handler, in: section, startingWith: input, state: &state)
+            handledExceptions.removeLast()
+
             let aliases = Self.exceptionAliases(in: handler)
             let cleared = Dictionary(uniqueKeysWithValues: aliases.map { ($0, State.unknown) })
-            let result = evaluateHandler(handler, in: section, startingWith: exceptional, state: &state)
             if let normal = result.normal {
-                outputs.append(normal.merging(cleared) { _, last in last })
+                outputs.append(normal.merging(cleared) { _, newer in newer })
             }
-            unwinding += result.abrupt.map { $0.merging(cleared) { _, last in last } }
-            if !aliases.isEmpty {
-                if let index = loops.indices.last, loops[index].scope == region.scope {
-                    for exit in before.0 ..< loops[index].breaks.count {
-                        loops[index].breaks[exit].merge(cleared) { _, last in last }
-                    }
-                    for exit in before.1 ..< loops[index].continues.count {
-                        loops[index].continues[exit].merge(cleared) { _, last in last }
-                    }
+            exits += result.abrupt.map { exit in
+                AbruptExit(kind: exit.kind, delta: exit.delta.merging(cleared) { _, newer in newer })
+            }
+            if !cleared.isEmpty, let index = loops.indices.last, loops[index].scope == region.scope {
+                for exit in loopCounts.0 ..< loops[index].breaks.count {
+                    loops[index].breaks[exit].merge(cleared) { _, newer in newer }
                 }
-                unwinding.append(exceptional.merging(cleared) { _, last in last })
+                for exit in loopCounts.1 ..< loops[index].continues.count {
+                    loops[index].continues[exit].merge(cleared) { _, newer in newer }
+                }
             }
         }
+        exits += raised
         if let finalizer = node.children.first(where: { $0.kind == "finally_clause" }) {
-            outputs = visitFinally(
+            let result = visitFinally(
                 finalizer,
                 in: region,
                 continuing: outputs,
-                unwinding: unwinding,
+                unwinding: exits,
                 earlierExits: (oldBreaks, oldContinues),
                 state: &state
             )
+            outputs = result.continuing
+            exits = result.abrupt
         }
+        forward(exits, in: region, state: state)
         merge(outputs, at: node.range.end.utf16Offset, in: region, into: &state)
         return !outputs.isEmpty
+    }
+
+    private func matchesException(_ exit: ExitKind, handler: SyntaxNode) -> Bool? {
+        guard case let .raising(raised) = exit else { return false }
+        guard handler.kind == "except_clause" else { return nil }
+        guard let type = handler.firstChild(fieldName: "value") else { return true }
+        return matchesException(raised, expression: type)
+    }
+
+    private func matchesException(_ raised: String?, expression: SyntaxNode) -> Bool? {
+        switch expression.kind {
+        case "tuple", "parenthesized_expression":
+            let answers = expression.children.filter(\.isNamed).map { matchesException(raised, expression: $0) }
+            if answers.contains(true) {
+                return true
+            }
+            return answers.contains(nil) ? nil : false
+        case "as_pattern":
+            guard let type = expression.children.first(where: \.isNamed) else { return nil }
+            return matchesException(raised, expression: type)
+        default:
+            guard let target = builtinException(expression) else { return nil }
+            guard var current = raised else { return target == "BaseException" ? true : nil }
+            while !current.isEmpty {
+                if current == target {
+                    return true
+                }
+                current = Self.builtinExceptionParents[current] ?? ""
+            }
+            return false
+        }
     }
 
     static func exceptionAliases(in handler: SyntaxNode) -> Set<String> {
@@ -217,10 +276,10 @@ extension PythonReceiverFlow {
         _ finalizer: SyntaxNode,
         in region: Region,
         continuing: [Bindings],
-        unwinding: [Bindings],
+        unwinding: [AbruptExit],
         earlierExits: (breaks: Int, continues: Int),
         state: inout Bindings
-    ) -> [Bindings] {
+    ) -> (continuing: [Bindings], abrupt: [AbruptExit]) {
         let section = region.ending(at: finalizer.range.end.utf16Offset)
         let activeLoop = loops.indices.last.flatMap { loops[$0].scope == region.scope ? $0 : nil }
         let priorBreaks = activeLoop.map { Array(loops[$0].breaks.dropFirst(earlierExits.breaks)) } ?? []
@@ -232,28 +291,22 @@ extension PythonReceiverFlow {
         func atTry(_ exit: Bindings) -> Bindings {
             priorValues.merging(exit) { _, last in last }
         }
-        let inputs = continuing + unwinding + priorBreaks.map(atTry) + priorContinues.map(atTry)
+        let inputs = continuing + unwinding.map(\.delta) + priorBreaks.map(atTry) + priorContinues.map(atTry)
         let entry = joinedBranches(inputs, in: state)
-        _ = evaluate(finalizer, in: section, startingWith: entry, state: &state)
+        _ = evaluateAbrupt(finalizer, in: section, startingWith: entry, state: &state)
         let current = state
-        var transfers: [Bindings: Bindings] = [:]
-        var terminated: Set<Bindings> = []
+        var abrupt: [AbruptExit] = []
         func transfer(_ input: Bindings) -> Bindings? {
-            if terminated.contains(input) {
-                return nil
-            }
-            if let cached = transfers[input] {
-                return cached
-            }
             let result = finalizerTransfer(finalizer, in: section, startingWith: input, state: current)
-            if let result {
-                transfers[input] = result
-            } else {
-                terminated.insert(input)
-            }
-            return result
+            abrupt += result.abrupt
+            return result.normal
         }
         let continuingOutputs = continuing.compactMap(transfer)
+        for exit in unwinding {
+            if let normal = transfer(exit.delta) {
+                abrupt.append(AbruptExit(kind: exit.kind, delta: normal))
+            }
+        }
         if let index = activeLoop {
             let endBreaks = earlierExits.breaks + priorBreaks.count
             let endContinues = earlierExits.continues + priorContinues.count
@@ -267,7 +320,7 @@ extension PythonReceiverFlow {
                 earlierExits.continues ..< endContinues, with: continues.map(fromLoop)
             )
         }
-        return continuingOutputs
+        return (continuingOutputs, abrupt)
     }
 
     fileprivate struct TransferKey: Hashable {
@@ -275,23 +328,19 @@ extension PythonReceiverFlow {
         let scope: Range<Int>
         let through: Int
         let input: Bindings
-    }
-
-    fileprivate enum Transfer {
-        case continuing(Bindings)
-        case terminated
+        let handledException: String?
     }
 
     /// An isolated replay can contain another finalizer. Share the cache across all those replays.
     final class Transfers {
         fileprivate var names: [StableID: Set<String>] = [:]
-        fileprivate var results: [TransferKey: Transfer] = [:]
+        fileprivate var results: [TransferKey: SuiteOutcome] = [:]
     }
 
     /// Replay the finalizer on one incoming path without publishing path-specific bindings at its source offsets.
     func finalizerTransfer(
         _ node: SyntaxNode, in region: Region, startingWith updates: Bindings, state: Bindings
-    ) -> Bindings? {
+    ) -> SuiteOutcome {
         let names: Set<String>
         if let cached = transfers.names[node.id] {
             names = cached
@@ -302,21 +351,25 @@ extension PythonReceiverFlow {
         var input = names.reduce(into: Bindings()) { selected, name in
             selected[name] = updates[name] ?? state[name]
         }
-        let key = TransferKey(finalizer: node.id, scope: region.scope, through: region.through, input: input)
-        let transfer: Transfer
+        let key = TransferKey(
+            finalizer: node.id,
+            scope: region.scope,
+            through: region.through,
+            input: input,
+            handledException: handledExceptions.last.flatMap(\.self)
+        )
+        let transfer: SuiteOutcome
         if let cached = transfers.results[key] {
             transfer = cached
         } else {
             var isolated = isolatedForFinalizer()
             isolated.record(input, from: node.range.start.utf16Offset, in: region)
-            transfer = isolated.evaluate(node, in: region, state: &input).map(Transfer.continuing) ?? .terminated
+            transfer = isolated.evaluateAbrupt(node, in: region, state: &input)
             transfers.results[key] = transfer
         }
-        switch transfer {
-        case let .continuing(writes):
-            return updates.merging(writes) { _, last in last }
-        case .terminated:
-            return nil
-        }
+        return SuiteOutcome(
+            normal: transfer.normal.map { updates.merging($0) { _, newer in newer } },
+            abrupt: transfer.abrupt.map { $0.after(updates) }
+        )
     }
 }

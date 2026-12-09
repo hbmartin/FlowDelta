@@ -26,10 +26,10 @@ extension MemberReader {
                 }
                 return .scriptType(name, isStatic: false)
             }
-            if family == .python, start == index - 1, let result = local?.pythonCallResult {
-                return result.pythonImport.map(MemberReceiver.pythonImportedType) ?? result.type
-                    .map(MemberReceiver.type)
-                    ?? .opaque
+            if family == .python, rooted == index - 1, let local, let result = local.pythonCallResult {
+                guard !local.pythonCallAwaits else { return .opaque }
+                return result.pythonImport.map(MemberReceiver.pythonImportedType)
+                    ?? result.type.map(MemberReceiver.type) ?? .opaque
             }
             if family == .python, followLocalMethod, rooted == nil,
                let result = localPythonMethodReceiver(callee, preceding: index, in: tokens, context: context)
@@ -43,6 +43,11 @@ extension MemberReader {
                 let hint = PythonReceiverFlow.constructor(name) { _ in binding }
                 return hint.pythonImport.map(MemberReceiver.pythonImportedType) ?? hint.type.map(MemberReceiver.type)
                     ?? .opaque
+            }
+            if family == .python, rooted == nil || context.pythonNamespace.callable(named: callee, at: offset)
+                .map({ $0.kind != .synchronous }) == true
+            {
+                return .opaque
             }
         }
         if family == .swift, let type = typeNames.aliases[callee] {
@@ -75,17 +80,31 @@ extension MemberReader {
     private func localPythonMethodReceiver(
         _ name: String, preceding index: Int, in tokens: [SyntaxNode], context: Context
     ) -> MemberReceiver? {
-        guard index > 3, tokens[index - 2].text == ".", tokens[index - 3].text == ")",
-              case let .pythonImportedType(receiver) = callResult(
-                  endingAt: index - 3, in: tokens, context: context, followLocalMethod: false
-              ),
-              case let .localClass(declaration) = receiver.origin, declaration.path == context.path,
-              let result = localPythonMethodResult(name, on: declaration, type: receiver.typePath)
-        else { return nil }
-        return .type(result)
+        guard index > 3, tokens[index - 2].text == ".", tokens[index - 3].text == ")" else { return nil }
+        let receiver = callResult(endingAt: index - 3, in: tokens, context: context, followLocalMethod: false)
+        let declaration: PythonModuleClass
+        let type: [String]
+        switch receiver {
+        case let .pythonImportedType(imported):
+            guard case let .localClass(local) = imported.origin, local.path == context.path else { return nil }
+            declaration = local
+            type = imported.typePath
+        case let .type(name):
+            type = name.split(separator: ".").map(String.init)
+            let matches = entities.filter { $0.kind == .type && $0.path == context.path
+                && MemberIndex.typePath(of: $0) == type
+            }
+            guard matches.count == 1, let owner = matches.first else { return nil }
+            declaration = PythonModuleClass(path: context.path, offset: owner.range.start.utf16Offset)
+        default:
+            return nil
+        }
+        return localPythonMethodResult(name, on: declaration, type: type, context: context).map(MemberReceiver.type)
     }
 
-    private func localPythonMethodResult(_ name: String, on declaration: PythonModuleClass, type: [String]) -> String? {
+    private func localPythonMethodResult(
+        _ name: String, on declaration: PythonModuleClass, type: [String], context: Context
+    ) -> String? {
         guard let owner = entities.first(where: {
             $0.kind == .type && $0.path == declaration.path && $0.range.start.utf16Offset == declaration.offset
         }) else { return nil }
@@ -93,7 +112,10 @@ extension MemberReader {
             $0.kind == .method && $0.name == name && MemberIndex.typePath(of: $0) == type
                 && owner.body.range.utf16Range.contains($0.range.start.utf16Offset)
         }
-        guard methods.count == 1, let method = methods.first else { return nil }
+        guard methods.count == 1, let method = methods.first,
+              context.pythonNamespace.callable(at: method.range.start.utf16Offset)?.kind
+              .exposesResult(awaited: false) != false
+        else { return nil }
         return MemberDeclarations.resultType(of: method, language: .python)
     }
 

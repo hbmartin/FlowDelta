@@ -234,15 +234,15 @@ final class PR47ResolutionTests: XCTestCase {
             (function () { function run() {} function reset() { run = null; } reset(); module.exports = run; })();
             """),
             ("uses.cjs", .javascript, "", """
-            const whole = require('./whole');
-            const named = require('./named');
-            const {run} = require('./named');
-            const changed = require('./changed');
-            const late = require('./late');
-            const shadowClass = require('./shadowClass');
-            const gen = require('./generator');
-            const nested = require('./nested');
-            const captured = require('./captured');
+            const whole = require('./whole.cjs');
+            const named = require('./named.cjs');
+            const {run} = require('./named.cjs');
+            const changed = require('./changed.cjs');
+            const late = require('./late.cjs');
+            const shadowClass = require('./shadowClass.cjs');
+            const gen = require('./generator.cjs');
+            const nested = require('./nested.cjs');
+            const captured = require('./captured.cjs');
             function aWhole() { whole(); }
             function aNamed() { named.run(); }
             function aDestructured() { run(); }
@@ -285,9 +285,9 @@ final class PR47ResolutionTests: XCTestCase {
             module.exports = { run };
             """),
             ("uses.cjs", .javascript, "", """
-            const sloppy = require('./sloppy');
-            const destructured = require('./destructured');
-            const strict = require('./strict');
+            const sloppy = require('./sloppy.cjs');
+            const destructured = require('./destructured.cjs');
+            const strict = require('./strict.cjs');
             function useSloppy() { sloppy.run(); }
             function useDestructured() { destructured.run(); }
             function useStrict() { strict.run(); }

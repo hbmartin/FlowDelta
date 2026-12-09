@@ -133,8 +133,10 @@ extension ScriptInvocationEffects {
             case .normal:
                 selected = .original
                 append(.adopt(.original))
-            case .returned, .thrown:
-                publish(exit == .returned ? .normal : .thrown, adopting: false)
+            case .returned:
+                publish(.normal, adopting: false)
+            case .thrown:
+                publish(.thrown, adopting: false)
             case let .returnedPromise(replacement):
                 selected = .replacement
                 start(replacement, as: .replacement)
@@ -173,9 +175,9 @@ extension ScriptInvocationEffects {
             case let .caller(exit):
                 let pending = queuedPromises(in: queue.remaining)
                 if !pending.isEmpty {
-                    var widened = current
-                    widenContinuations(pending, state: &widened)
-                    current.detached.formUnion(widened.writes.subtracting(current.writes))
+                    var deferred = current
+                    let writes = widenContinuations(pending, state: &deferred)
+                    current.detached.formUnion(writes)
                 }
                 return [Path(exit: exit, state: current)]
             case let .deliver(exit):
@@ -278,8 +280,11 @@ extension ScriptInvocationEffects {
                 return nil
             }
             let range = body.range.utf16Range
-            let exit = path.exit == .returned ? .normal :
+            let exit = if case .returned = path.exit {
+                Exit.normal
+            } else {
                 deferredExit(path.exit, state: path.state, range: range, closure: closure, context: context)
+            }
             return Path(exit: exit, state: removingScope(range, from: path.state))
         }
     }
@@ -310,11 +315,13 @@ extension ScriptInvocationEffects {
         }
     }
 
+    @discardableResult
     mutating func widenContinuations(
         _ promises: [Settlement], including otherRoots: [SyntaxNode] = [], state: inout State
-    ) {
+    ) -> Set<Mutation> {
         let scopes = promises.flatMap(Self.continuationScopes)
         var widened = state
+        widened.writes.removeAll()
         for scope in scopes {
             widened.values.merge(scope.values) { $0.joined(with: $1) }
         }
@@ -323,7 +330,7 @@ extension ScriptInvocationEffects {
         let values = widened.values.filter { location, _ in
             state.values[location] != nil || !scopes.contains { $0.range.contains(location.scope.lowerBound) }
         }
-        let writes = widened.writes.subtracting(state.writes).filter { write in
+        let writes = widened.writes.filter { write in
             !scopes.contains { $0.range.contains(write.location.scope.lowerBound) }
         }
         if values != state.values || !writes.isEmpty {
@@ -331,6 +338,7 @@ extension ScriptInvocationEffects {
             state.values = values
             state.writes.formUnion(writes)
         }
+        return writes
     }
 
     private static func continuationScopes(_ pending: Settlement) -> [DeferredScope] {

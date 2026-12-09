@@ -24,49 +24,6 @@ package struct MemberReceiverBindings: Sendable {
         }
     }
 
-    struct Binding: Sendable {
-        let hint: ReceiverTypeHint
-        let evidence: Evidence
-        let from: Int
-        let through: Int
-        let scopeStart: Int?
-        var scriptScope: Range<Int>?
-        var scriptClassDeclaration: ScriptLocalClassID?
-        var scriptCallback = ScriptCallbackValue()
-        var scriptCallables: Set<StableID> {
-            scriptCallback.targets
-        }
-
-        var pythonImport: PythonImportBinding?
-        var pythonClassObject: String?
-        var pythonModuleClass: PythonModuleClass?
-        var pythonCallResult: ReceiverTypeHint?
-
-        var type: String? {
-            hint.type
-        }
-
-        func receiver(named name: String, family: MemberFamily) -> MemberReceiver {
-            if let imported = hint.pythonImport {
-                return .pythonImportedType(imported)
-            }
-            if let localClass = hint.scriptClass {
-                return .scriptLocalClass(localClass, isStatic: false)
-            }
-            if let localClass = scriptClassDeclaration {
-                return .scriptLocalClass(localClass, isStatic: true)
-            }
-            if let type {
-                return family == .script ? .scriptType(type, isStatic: false) : .type(type)
-            }
-            switch evidence {
-            case .annotated, .known: return .opaque
-            case .variable: return .variable(name)
-            case .weak: return .weakLocal
-            }
-        }
-    }
-
     private let byName: [String: [Binding]]
 
     package init(
@@ -258,6 +215,8 @@ extension MemberReceiverBindings {
         pythonClassObject: String? = nil,
         pythonModuleClass: PythonModuleClass? = nil,
         pythonCallResult: ReceiverTypeHint? = nil,
+        pythonCallableEffects: PythonCallableEffects? = nil,
+        pythonDeferredCall: PythonDeferredCall? = nil,
         into bindings: inout [String: [Binding]]
     ) {
         guard !range.isEmpty, name != "_", MemberReferences.isIdentifier(name) else { return }
@@ -273,7 +232,9 @@ extension MemberReceiverBindings {
             pythonImport: pythonImport,
             pythonClassObject: pythonClassObject,
             pythonModuleClass: pythonModuleClass,
-            pythonCallResult: pythonCallResult
+            pythonCallResult: pythonCallResult,
+            pythonCallableEffects: pythonCallableEffects,
+            pythonDeferredCall: pythonDeferredCall
         ))
     }
 

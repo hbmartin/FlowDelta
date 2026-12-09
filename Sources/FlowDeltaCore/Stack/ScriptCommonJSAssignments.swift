@@ -287,15 +287,15 @@ enum ScriptCommonJSAssignments {
             let right = node.child(byFieldName: declarator ? "value" : "right"),
             let destination = destination(of: left, using: syntax)
         else { return nil }
-        let factoryObject = destination == .module && !direct
-            ? commonJSFactoryObject(for: right, assignment: node, using: syntax) : nil
+        let factoryObject = destination == .module && !direct && !shadowed.contains("exports")
+            ? commonJSFactoryObject(for: right, assignment: node, scopes: scopes) : nil
         let guaranteed = (direct || factoryObject != nil) && node.nodeType != "augmented_assignment_expression"
         let local = guaranteed && right.nodeType == "identifier" && syntax.referenceEnds(after: right)
             ? fileReference(right, shadowed: shadowed, scopes: scopes) : nil
         let properties: [String: Property]
         if destination == .module {
             let object = factoryObject ?? (right.nodeType == "identifier" ? scopes.stableObject(for: right) : right)
-            properties = object.map { objectProperties(of: $0, shadowed: shadowed, scopes: scopes) } ?? [:]
+            properties = object.map { objectProperties(of: $0, scopes: scopes) } ?? [:]
         } else {
             properties = [:]
         }
@@ -372,10 +372,10 @@ enum ScriptCommonJSAssignments {
     }
 
     /// A guarded UMD factory can supply an object surface when its sole return is an object literal.
-    private static func commonJSFactoryObject(for value: Node, assignment: Node, using syntax: ScriptModuleSyntax)
-        -> Node?
-    {
-        guard value.nodeType == "call_expression", let name = syntax.name(value.child(byFieldName: "function")),
+    private static func commonJSFactoryObject(for value: Node, assignment: Node, scopes: Scopes) -> Node? {
+        let syntax = scopes.syntax
+        guard value.nodeType == "call_expression", let callee = value.child(byFieldName: "function"),
+              let name = syntax.name(callee),
               let arguments = value.child(byFieldName: "arguments"), syntax.namedChildren(of: arguments).isEmpty
         else { return nil }
         var child = assignment
@@ -390,12 +390,20 @@ enum ScriptCommonJSAssignments {
                 guardSeen = true
             case "function_expression", "arrow_function":
                 guard guardSeen, let parameters = parent.child(byFieldName: "parameters"),
-                      let index = syntax.namedChildren(of: parameters).firstIndex(where: { syntax.name($0) == name }),
+                      let wrapperBody = parent.child(byFieldName: "body"),
+                      scopes.hasOriginalParameter(name, at: callee, in: wrapperBody),
                       let call = parent.parent?.parent, immediatelyInvokedFunction(in: call, using: syntax) == parent,
                       let arguments = call.child(byFieldName: "arguments")
                 else { return nil }
+                let formals = syntax.namedChildren(of: parameters)
+                let matches = formals.indices.filter { syntax.name(formals[$0]) == name }
+                guard matches.count == 1, let index = matches.first else { return nil }
                 let actuals = syntax.namedChildren(of: arguments)
-                guard actuals.indices.contains(index), let body = actuals[index].child(byFieldName: "body"),
+                guard actuals.indices.contains(index),
+                      !actuals[...index].contains(where: { $0.nodeType == "spread_element" }),
+                      ["function_expression", "arrow_function"].contains(actuals[index].nodeType ?? ""),
+                      !syntax.children(of: actuals[index]).contains(where: { $0.nodeType == "async" }),
+                      let body = actuals[index].child(byFieldName: "body"),
                       body.nodeType == "statement_block", let last = syntax.namedChildren(of: body).last,
                       last.nodeType == "return_statement",
                       let object = syntax.namedChildren(of: last).first, object.nodeType == "object",
@@ -431,15 +439,18 @@ enum ScriptCommonJSAssignments {
         return false
     }
 
-    private static func objectProperties(
-        of value: Node, shadowed: Set<String>, scopes: Scopes
-    ) -> [String: Property] {
+    private static func objectProperties(of value: Node, scopes: Scopes) -> [String: Property] {
         let syntax = scopes.syntax
         guard value.nodeType == "object", !value.hasError else { return [:] }
-        var properties: [String: Property] = [:]
+        let shadowed = scopes.lexicalShadows(at: value)
+        var generation = 0
+        var properties: [String: (property: Property, generation: Int)] = [:]
         for child in syntax.namedChildren(of: value) {
             if child.nodeType == "shorthand_property_identifier", let name = syntax.name(child) {
-                properties[name] = Property(targets: [fileReference(child, shadowed: shadowed, scopes: scopes)])
+                properties[name] = (
+                    Property(targets: [fileReference(child, shadowed: shadowed, scopes: scopes)]),
+                    generation
+                )
                 continue
             }
             let key = child.child(byFieldName: "key") ?? child.child(byFieldName: "name")
@@ -447,9 +458,7 @@ enum ScriptCommonJSAssignments {
             let literal = key.flatMap { syntax.namedChildren(of: $0).first }
             let name = computed ? (literal?.nodeType == "string" ? syntax.name(literal) : nil) : syntax.name(key)
             guard let name else {
-                for key in properties.keys {
-                    properties[key]?.targets = [nil]
-                }
+                generation += 1
                 continue
             }
             if name == "__proto__", !computed, child.nodeType == "pair" {
@@ -461,9 +470,14 @@ enum ScriptCommonJSAssignments {
             }
             let accessor = child.nodeType == "method_definition"
                 && (0 ..< child.childCount).contains { ["get", "set"].contains(child.child(at: $0)?.nodeType ?? "") }
-            properties[name] = Property(targets: [local], mayBeAccessor: accessor)
+            properties[name] = (Property(targets: [local], mayBeAccessor: accessor), generation)
         }
-        return properties
+        return properties.mapValues { entry in
+            guard entry.generation == generation else {
+                return Property(targets: [nil], mayBeAccessor: entry.property.mayBeAccessor)
+            }
+            return entry.property
+        }
     }
 
     private static func aliasState(

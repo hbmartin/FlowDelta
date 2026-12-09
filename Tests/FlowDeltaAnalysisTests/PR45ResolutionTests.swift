@@ -251,12 +251,12 @@ final class PR45ResolutionTests: XCTestCase {
             module.exports = api;
             """),
             ("use.cjs", .javascript, "", """
-            const asynchronous = require('./async');
-            const shielded = require('./shielded');
-            const sloppy = require('./sloppy');
-            const strict = require('./strict');
-            const writes = require('./writes');
-            const reassigned = require('./reassigned');
+            const asynchronous = require('./async.cjs');
+            const shielded = require('./shielded.cjs');
+            const sloppy = require('./sloppy.cjs');
+            const strict = require('./strict.cjs');
+            const writes = require('./writes.cjs');
+            const reassigned = require('./reassigned.cjs');
             function usesAsync() { asynchronous.run(); }
             function usesShielded() { shielded.run(); }
             function usesSloppy() { sloppy.run(); }
@@ -283,7 +283,7 @@ final class PR45ResolutionTests: XCTestCase {
             ("helper.cjs", .javascript, "", "function helper() {} module.exports = helper;"),
             ("use.cjs", .javascript, "", """
             "use strict";
-            const helper = require('./helper');
+            const helper = require('./helper.cjs');
             if (first) { function duplicated() {} }
             if (second) { function duplicated() { helper(); } }
             """)

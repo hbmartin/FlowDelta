@@ -1,5 +1,5 @@
 import FlowDeltaCore
-import FlowDeltaMatch
+@testable import FlowDeltaMatch
 import FlowDeltaParse
 import XCTest
 
@@ -51,6 +51,17 @@ final class MatcherTests: XCTestCase {
         XCTAssertTrue(extensions.allSatisfy { $0.new.range.start.line == $0.old.range.start.line + 1 })
         XCTAssertEqual(triage.changes.filter { $0.kind == .added }.map { $0.new?.kind }, [.typeExtension, .method])
         XCTAssertEqual(EntityMatcher().triage(old: old, new: new), triage)
+    }
+
+    func testLargeAmbiguousAssignmentSkipsForbiddenPairsInSourceOrder() {
+        let size = EntityMatcher.Run.assignmentLimit + 2
+        var weights = Array(repeating: [Double?](repeating: 0.5, count: size), count: size)
+        weights[1][1] = nil
+
+        let pairs = EntityMatcher.Run.assign(weights)
+
+        XCTAssertEqual(pairs.map(\.row), Array(0 ..< size))
+        XCTAssertEqual(pairs.map(\.column), [0, 2, 1] + Array(3 ..< size))
     }
 
     func testFuzzyTokensKeepAMutualBestMatchOverAHigherTotal() {

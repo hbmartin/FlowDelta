@@ -264,19 +264,27 @@ struct CallResolver {
     private func requireModules(_ module: String, stems: [String], for caller: Caller)
         -> [(key: String, value: ScriptModuleFacts)]
     {
-        let explicitExtension = MemberImports.scriptStem(of: module) != module
-        let extensionSuffix = explicitExtension ? String(module.dropFirst(MemberImports.scriptStem(of: module).count)) :
-            ""
+        let index = caller.callables.scriptModulesByStem
+        let extensionless = MemberImports.scriptStem(of: module)
+        if extensionless != module {
+            guard let stem = stems.first else { return [] }
+            let suffix = String(module.dropFirst(extensionless.count))
+            guard !MemberImports.isScriptDeclarationFile(module), let facts = index[stem]?[stem + suffix] else {
+                return []
+            }
+            return [(stem + suffix, facts)]
+        }
         for stem in stems {
-            let modules = (caller.callables.scriptModulesByStem[stem] ?? [:]).filter {
-                !explicitExtension || $0.key.hasSuffix(extensionSuffix)
+            if let facts = index[stem]?[stem + ".js"] {
+                return [(stem + ".js", facts)]
             }
-            if !modules.isEmpty {
-                let commonJS = modules.filter(\.value.hasCommonJSWrites)
-                return Array(commonJS.isEmpty ? modules : commonJS)
+        }
+        for stem in stems {
+            let sources = [".ts", ".tsx", ".jsx"].compactMap { suffix -> (String, ScriptModuleFacts)? in
+                index[stem]?[stem + suffix].map { (stem + suffix, $0) }
             }
-            if explicitExtension {
-                break
+            if !sources.isEmpty {
+                return sources.count == 1 ? sources : []
             }
         }
         return []
@@ -404,6 +412,7 @@ struct CallResolver {
         _ imported: PythonReceiverImport, site: CallSite, operand: String?, canResolveModule: Bool, for caller: Caller
     ) -> Resolved? {
         if let declaration = index.pythonImportedScope(imported, from: caller.scope) {
+            guard !index.pythonClassShadows(site.name, in: declaration) else { return nil }
             if declaration.path == caller.entity.path,
                let range = index.pythonLocalClassBody(imported, side: caller.scope.side)
             {
@@ -525,14 +534,12 @@ struct CallResolver {
             else { return nil }
             if imports.scriptBindings[operand]?.kind == .wholeRequire {
                 let targets = requireModules(module, stems: modules, for: caller)
-                if !targets.isEmpty {
-                    let candidates = targets.flatMap { path, facts in
-                        facts.commonJSMember(site.name).map {
-                            scriptExportCandidates($0, in: path, for: caller)
-                        } ?? []
-                    }
-                    return pick(candidates, for: site, as: .direct)
+                let candidates = targets.flatMap { path, facts in
+                    facts.commonJSMember(site.name).map {
+                        scriptExportCandidates($0, in: path, for: caller)
+                    } ?? []
                 }
+                return pick(candidates, for: site, as: .direct)
             }
             matches = { modules.contains(MemberImports.scriptStem(of: $0)) }
         case .swift:
@@ -556,7 +563,11 @@ struct CallResolver {
         if resolution == .receiver {
             let requirements = admitted.filter(\.isSwiftProtocolRequirement)
             if requirements.count == 1, let requirement = requirements.first,
-               admitted.allSatisfy({ $0.containerPath == requirement.containerPath })
+               let signature = requirement.swiftRequirementSignature,
+               admitted.allSatisfy({
+                   $0.containerPath == requirement.containerPath && $0.swiftRequirementSignature == signature
+                       && MemberIndex.swiftModule(ofPath: $0.path) == MemberIndex.swiftModule(ofPath: requirement.path)
+               })
             {
                 return (requirement.node, resolution)
             }

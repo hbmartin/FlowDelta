@@ -158,13 +158,11 @@ package struct MemberIndex: Sendable {
             paths.keys.reduce(into: [String: Set<String>]()) { result, path in
                 guard path.hasSuffix(".py") else { return }
                 let parts = path.split(separator: "/")
-                let name = if path.hasSuffix("/__init__.py") {
-                    parts.dropLast().last.map(String.init)
-                } else {
-                    parts.last.map { String($0.dropLast(3)) }
-                }
-                if let name {
-                    result[name, default: []].insert(path)
+                if let name = parts.last {
+                    result[String(name.dropLast(3)), default: []].insert(path)
+                    if name == "__init__.py", let package = parts.dropLast().last {
+                        result[String(package), default: []].insert(path)
+                    }
                 }
             }
         }
@@ -322,6 +320,15 @@ package struct MemberIndex: Sendable {
         guard entity.kind == .method, !entity.resolvedContainerPath.isEmpty else { return false }
         return entities(atPath: entity.path, side: side).contains { owner in
             owner.kind == .type && owner.declarationHeader?.contains("protocol") == true
+                && Self.typePath(of: owner) == Self.typePath(of: entity)
+                && owner.body.range.utf16Range.contains(entity.range.start.utf16Offset)
+        }
+    }
+
+    package func isUnconstrainedSwiftExtensionMember(_ entity: SourceEntity, side: Side) -> Bool {
+        guard entity.kind == .method, !entity.resolvedContainerPath.isEmpty else { return false }
+        return entities(atPath: entity.path, side: side).contains { owner in
+            owner.kind == .typeExtension && owner.declarationHeader?.contains("where") == false
                 && Self.typePath(of: owner) == Self.typePath(of: entity)
                 && owner.body.range.utf16Range.contains(entity.range.start.utf16Offset)
         }

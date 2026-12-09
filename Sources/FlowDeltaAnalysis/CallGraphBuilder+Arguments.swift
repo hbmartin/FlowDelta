@@ -140,6 +140,60 @@ enum CallParameters: Sendable {
     }
 }
 
+/// Declaration evidence for treating an extension method as a default implementation.
+struct SwiftRequirementSignature: Equatable {
+    let parameters: [String]
+    let generics: [String]
+    let resultAndEffects: [String]
+    let isStatic: Bool
+
+    init?(_ entity: SourceEntity) {
+        let header = Self.header(of: entity)
+        guard let open = CallGraphBuilder.parameterClauseStart(in: header),
+              let function = header[..<open].lastIndex(of: "func"),
+              let clause = CallGraphBuilder.parameterClause(ofQualifiedName: entity.qualifiedName)
+        else { return nil }
+        var depth = 1
+        var close = open + 1
+        while close < header.count {
+            if header[close] == "(" {
+                depth += 1
+            }
+            if header[close] == ")" {
+                depth -= 1
+            }
+            if depth == 0 {
+                break
+            }
+            close += 1
+        }
+        guard close < header.count else { return nil }
+        parameters = clause.compactMap { parameter in
+            guard let colon = parameter.firstIndex(of: ":") else { return nil }
+            let tail = parameter[parameter.index(after: colon)...]
+            let type = tail[..<(tail.firstIndex(of: "=") ?? tail.endIndex)].filter { !$0.isWhitespace }
+            return type.isEmpty ? nil : CallGraphBuilder.label(of: parameter) + ":" + type
+        }
+        guard parameters.count == clause.count else { return nil }
+        generics = Array(header[(function + 1) ..< open])
+        resultAndEffects = Array(header.dropFirst(close + 1))
+        isStatic = header[..<function].contains("static") || header[..<function].contains("class")
+    }
+
+    private static func header(of entity: SourceEntity) -> [String] {
+        if let header = entity.declarationHeader, !header.isEmpty {
+            return header
+        }
+        // A requirement has no implementation body. Its declaration is stored as the body.
+        let name = entity.body.firstChild(fieldName: "name")?.id
+        func tokens(_ node: SyntaxNode) -> [String] {
+            guard node.id != name, !node.kind.contains("comment") else { return [] }
+            return node.children.isEmpty ? [node.text] : node.children.flatMap(tokens)
+        }
+        return tokens(entity.body)
+    }
+}
+
 extension CallGraphBuilder {
     /// The parameter labels of a Swift callable's qualified name, such as `["_", "with"]` for
     /// `Frame.outer(_ value: Int,with handler: () -> Void)`: each parameter's first word, which is its label or
@@ -238,7 +292,7 @@ extension CallGraphBuilder {
 
     /// The index of the `(` that opens a Swift header's parameter clause: the first one outside the attributes
     /// before it, such as `@available(macOS 10, *)`.
-    private static func parameterClauseStart(in tokens: [String]) -> Int? {
+    fileprivate static func parameterClauseStart(in tokens: [String]) -> Int? {
         var index = 0
         while index < tokens.count {
             if tokens[index] == "(" {

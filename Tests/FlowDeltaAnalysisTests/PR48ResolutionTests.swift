@@ -394,8 +394,8 @@ final class PR48ResolutionTests: XCTestCase {
             })();
             """),
             ("use.cjs", .javascript, "", """
-            const changed = require('./default');
-            const safe = require('./body');
+            const changed = require('./default.cjs');
+            const safe = require('./body.cjs');
             function modified() { changed(); }
             function untouched() { safe(); }
             """)

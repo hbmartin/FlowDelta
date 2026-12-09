@@ -4,7 +4,8 @@ extension PythonReceiverFlow {
         case type(ReceiverTypeHint)
         case classObject(String)
         case localClass(PythonModuleClass)
-        case callResult(ReceiverTypeHint)
+        case callable(PythonCallableEffects, result: ReceiverTypeHint?)
+        case deferred(PythonDeferredCall)
         case imported(MemberReceiverBindings.PythonImportBinding)
     }
 

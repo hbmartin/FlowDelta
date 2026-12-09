@@ -94,6 +94,38 @@ extension ScriptCommonJSAssignments {
             return names
         }
 
+        func lexicalShadows(at node: Node) -> Set<String> {
+            var shadowed: Set<String> = []
+            var parent = node.parent
+            while let scope = parent, scope.nodeType != "program" {
+                shadowed.formUnion(bindings(in: scope))
+                if Self.isCallable(scope) {
+                    let parameters = scope.child(byFieldName: "parameters").map(syntax.namedChildren(of:))
+                        ?? scope.child(byFieldName: "parameter").map { [$0] } ?? []
+                    shadowed.formUnion(parameters.flatMap(syntax.bindingNames))
+                    if let name = syntax.name(scope.child(byFieldName: "name")) {
+                        shadowed.insert(name)
+                    }
+                    if let body = scope.child(byFieldName: "body") {
+                        shadowed.formUnion(hoisted(in: body))
+                    }
+                }
+                parent = scope.parent
+            }
+            return shadowed
+        }
+
+        func hasOriginalParameter(_ name: String, at reference: Node, in body: Node) -> Bool {
+            guard bindingScope(name, at: reference) == ScopeKey(body),
+                  declarations(in: body)[name] == nil,
+                  !mayRebindFunction(name, at: reference, declaredIn: body)
+            else { return false }
+            // A nested callable's spelling comes before or after its actual invocation independently.
+            return bindingWrites(in: body)[name]?.contains {
+                $0.end <= reference.range.location || containingCallable(of: $0.site) != body.parent
+            } != true
+        }
+
         func mayRebindFunction(_ name: String, at node: Node, declaredIn scope: Node?) -> Bool {
             var parent = node.parent
             var body = root
@@ -168,14 +200,18 @@ extension ScriptCommonJSAssignments {
         }
 
         private func isInsideCallable(_ node: Node) -> Bool {
+            containingCallable(of: node) != nil
+        }
+
+        private func containingCallable(of node: Node) -> Node? {
             var parent = node.parent
             while let current = parent {
                 if Self.isCallable(current) {
-                    return true
+                    return current
                 }
                 parent = current.parent
             }
-            return false
+            return nil
         }
 
         private func bindingWrites(in scope: Node) -> [String: [BindingWrite]] {
