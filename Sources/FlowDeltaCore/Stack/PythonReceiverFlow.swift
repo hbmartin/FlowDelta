@@ -56,10 +56,58 @@ struct PythonReceiverFlow {
         var abrupt: [AbruptExit]
     }
 
-    private struct ExitCollector {
-        let checkpoint: Int
+    private final class ExitJoin {
+        var cursor = 0
+        var overlayNames: Set<String> = []
+        var delta: Bindings = [:]
+    }
+
+    private final class ExitCollector {
         let scope: Range<Int>
-        var exits: [AbruptExit] = []
+        private var journal: [String] = []
+        private var entryValues: [String: State?] = [:]
+        private var byKind: [ExitKind: ExitJoin] = [:]
+        private var order: [ExitKind] = []
+
+        init(scope: Range<Int>) {
+            self.scope = scope
+        }
+
+        func record(_ name: String, previous: State?) {
+            if entryValues[name] == nil {
+                entryValues[name] = .some(previous)
+            }
+            journal.append(name)
+        }
+
+        func append(_ exit: AbruptExit, in state: Bindings) {
+            let previous = byKind[exit.kind]
+            let joined = previous ?? ExitJoin()
+            if previous == nil {
+                order.append(exit.kind)
+                byKind[exit.kind] = joined
+            }
+            var names = Set(journal[joined.cursor...])
+            names.formUnion(joined.overlayNames)
+            names.formUnion(exit.delta.keys)
+            for name in names {
+                let current = exit.delta[name] ?? state[name]
+                let baseline = entryValues[name] ?? state[name]
+                if let value = joined.delta[name] {
+                    joined.delta[name] = PythonReceiverFlow.joined([value, current ?? .unknown])
+                } else if current != baseline {
+                    let value = current ?? .unknown
+                    joined.delta[name] = previous == nil
+                        ? value : PythonReceiverFlow.joined([baseline ?? .unknown, value])
+                }
+            }
+            joined.cursor = journal.count
+            joined.overlayNames = Set(exit.delta.keys)
+        }
+
+        var exits: [AbruptExit] {
+            order.compactMap { kind in byKind[kind].map { AbruptExit(kind: kind, delta: $0.delta) } }
+        }
     }
 
     private var exitCollectors: [ExitCollector] = []
@@ -212,6 +260,7 @@ struct PythonReceiverFlow {
         for (name, value) in updates where state[name] != value {
             if journalScopes.last == region.scope {
                 journal.append((name, state[name]))
+                recordExitMutation(name, previous: state[name], scope: region.scope)
             }
             state[name] = value
             changed[name] = value
@@ -246,11 +295,18 @@ struct PythonReceiverFlow {
     }
 
     mutating func restore(_ checkpoint: Int, state: inout Bindings) {
+        let scope = journalScopes.removeLast()
         for entry in journal[checkpoint...].reversed() {
+            recordExitMutation(entry.name, previous: state[entry.name], scope: scope)
             state[entry.name] = entry.previous
         }
         journal.removeSubrange(checkpoint...)
-        journalScopes.removeLast()
+    }
+
+    private func recordExitMutation(_ name: String, previous: State?, scope: Range<Int>) {
+        for collector in exitCollectors where collector.scope == scope {
+            collector.record(name, previous: previous)
+        }
     }
 
     mutating func evaluate(
@@ -268,19 +324,13 @@ struct PythonReceiverFlow {
         _ node: SyntaxNode, in region: Region, startingWith updates: Bindings = [:], state: inout Bindings
     ) -> SuiteOutcome {
         let start = checkpoint(in: region)
-        exitCollectors.append(ExitCollector(checkpoint: start, scope: region.scope))
+        exitCollectors.append(ExitCollector(scope: region.scope))
         apply(updates, from: node.range.start.utf16Offset, in: region, to: &state)
         let continues = visit(node, in: region, state: &state)
         let normal = continues ? changes(since: start, in: state) : nil
         let exits = exitCollectors.removeLast().exits
         restore(start, state: &state)
-        let byKind = Dictionary(grouping: exits, by: \.kind)
-        var reported: Set<ExitKind> = []
-        let abrupt = exits.compactMap { exit -> AbruptExit? in
-            guard reported.insert(exit.kind).inserted, let sameKind = byKind[exit.kind] else { return nil }
-            return AbruptExit(kind: exit.kind, delta: joinedBranches(sameKind.map(\.delta), in: state))
-        }
-        return SuiteOutcome(normal: normal, abrupt: abrupt)
+        return SuiteOutcome(normal: normal, abrupt: exits)
     }
 
     /// False means this path leaves its current suite before the next statement.
@@ -319,10 +369,10 @@ struct PythonReceiverFlow {
     }
 
     mutating func forward(_ exits: [AbruptExit], in region: Region, state: Bindings) {
-        guard !exits.isEmpty, let collector = exitCollectors.last, collector.scope == region.scope else { return }
-        let prefix = changes(since: collector.checkpoint, in: state)
-        exitCollectors[exitCollectors.index(before: exitCollectors.endIndex)].exits
-            .append(contentsOf: exits.map { $0.after(prefix) })
+        guard let collector = exitCollectors.last, collector.scope == region.scope else { return }
+        for exit in exits {
+            collector.append(exit, in: state)
+        }
     }
 
     private mutating func recordLoopExit(breaking: Bool, in region: Region, state: Bindings) {
