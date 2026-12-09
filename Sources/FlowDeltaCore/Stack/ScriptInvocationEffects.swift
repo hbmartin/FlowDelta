@@ -368,7 +368,13 @@ struct ScriptInvocationEffects {
 
     func applying(_ transfer: State, to initial: State) -> State {
         var result = initial
-        result.values.merge(transfer.values, uniquingKeysWith: { _, new in new })
+        if flow.hasAsyncIterators {
+            for (location, value) in transfer.values {
+                updateCallback(value, at: location, in: &result)
+            }
+        } else {
+            result.values.merge(transfer.values, uniquingKeysWith: { _, new in new })
+        }
         result.receiverHints.merge(transfer.receiverHints, uniquingKeysWith: { _, new in new })
         result.initialized.formUnion(transfer.initialized)
         result.maybeInitialized.formUnion(transfer.maybeInitialized)
@@ -391,6 +397,10 @@ extension ScriptInvocationEffects {
         }
         visitsLeft -= 1
         return true
+    }
+
+    mutating func recordWideningInvocations(_ count: Int) {
+        wideningInvocationInspections += count
     }
 
     mutating func recordIteratorPreview(inspected count: Int) {
@@ -570,7 +580,7 @@ extension ScriptInvocationEffects {
 
     mutating func applyWrite(_ write: Mutation, definite: Bool, to state: inout State) {
         let isNew = state.writes.insert(write).inserted
-        if state.values.updateValue(write.callback, forKey: write.location) != write.callback {
+        if updateCallback(write.callback, at: write.location, in: &state) {
             pendingThrows?.changedValues.insert(write.location)
         }
         if isNew {
@@ -590,13 +600,20 @@ extension ScriptInvocationEffects {
 
     @discardableResult
     mutating func widen(
-        _ roots: [SyntaxNode], state: inout State, operationsOnly: Bool = false, synchronousOnly: Bool = false
-    ) -> Set<Location> {
+        _ roots: [SyntaxNode],
+        state: inout State,
+        operationsOnly: Bool = false,
+        synchronousOnly: Bool = false,
+        adopting: Set<StableID> = [],
+        transformCapture: ((Location, ScriptCallbackValue?) -> ScriptCallbackValue?)? = nil
+    ) -> (reads: Set<Location>, adopted: Set<Mutation>) {
         flushThrows()
         var widening = ScriptInvocationWidening(
             flow: flow, offset: offset, captureOffset: captureOffset, values: state.values
         )
         widening.synchronousOnly = synchronousOnly
+        widening.transformCapture = transformCapture
+        widening.adoptedSites = adopting
         widening.visit(roots, operationsOnly: operationsOnly)
         state.uninterrupted = false
         if widening.iteratorScopes.isEmpty {
@@ -618,6 +635,7 @@ extension ScriptInvocationEffects {
             }
         }
         wideningInvocationInspections += widening.invocationInspections
-        return widening.readLocations
+        state.detached.formUnion(widenAsyncSuffixes(widening.detachedOperations, using: widening))
+        return (widening.readLocations, widenAsyncSuffixes(widening.adoptedOperations, using: widening))
     }
 }

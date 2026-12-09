@@ -323,7 +323,10 @@ extension ScriptInvocationEffects {
     }
 
     mutating func widenContinuationEffects(
-        _ promises: [Settlement], including otherRoots: [SyntaxNode], state: inout State
+        _ promises: [Settlement],
+        including otherRoots: [SyntaxNode],
+        state: inout State,
+        transformCapture: ((Location, ScriptCallbackValue?) -> ScriptCallbackValue?)? = nil
     ) -> (writes: Set<Mutation>, reads: Set<Location>) {
         let scopes = promises.flatMap(Self.continuationScopes)
         var widened = state
@@ -332,7 +335,7 @@ extension ScriptInvocationEffects {
             widened.values.merge(scope.values) { $0.joined(with: $1) }
         }
         let roots = promises.flatMap { Self.continuationRoots($0, in: flow) } + otherRoots
-        let reads = widen(roots, state: &widened)
+        let reads = widen(roots, state: &widened, transformCapture: transformCapture).reads
         let values = widened.values.filter { location, _ in
             state.values[location] != nil || !scopes.contains { $0.range.contains(location.scope.lowerBound) }
         }

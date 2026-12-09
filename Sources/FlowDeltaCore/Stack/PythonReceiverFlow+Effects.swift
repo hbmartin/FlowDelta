@@ -156,8 +156,12 @@ extension PythonReceiverFlow {
         let fallback = named && local == nil
             ? namespace.possibleGlobalWrites(of: function.text, at: offset) : [:]
         var writes = effects.map { [$0.kind: $0.writes] } ?? fallback
-        guard let argumentWrites = evaluateArguments(Self.callArguments(node), for: effects, in: region, state: &state)
-        else { return false }
+        let arguments = Self.callArguments(node)
+        let builtinIterable = local == nil && effects == nil
+            ? builtinIterableArgument(of: function, in: arguments) : nil
+        guard let argumentWrites = evaluateArguments(
+            arguments, for: effects, builtinIterable: builtinIterable, in: region, state: &state
+        ) else { return false }
         if writes.isEmpty {
             invalidateGlobals(argumentWrites, at: node, in: region, state: &state)
         } else {
@@ -181,10 +185,29 @@ extension PythonReceiverFlow {
         return true
     }
 
+    private static let synchronousIterableBuiltins: Set<String> = [
+        "all", "any", "frozenset", "list", "set", "sorted", "sum", "tuple"
+    ]
+
+    private func builtinIterableArgument(of function: SyntaxNode, in arguments: [SyntaxNode]) -> StableID? {
+        let offset = function.range.start.utf16Offset
+        guard function.kind == "identifier", Self.synchronousIterableBuiltins.contains(function.text),
+              !isLexicallyOwned(function.text), binding(function.text, at: offset) == nil,
+              !namespace.containsBinding(function.text, at: offset),
+              let first = arguments.first, !["keyword_argument", "list_splat", "dictionary_splat"].contains(first.kind)
+        else { return nil }
+        return first.id
+    }
+
     private mutating func evaluateArguments(
-        _ arguments: [SyntaxNode], for effects: PythonCallableEffects?, in region: Region, state: inout Bindings
+        _ arguments: [SyntaxNode],
+        for effects: PythonCallableEffects?,
+        builtinIterable: StableID?,
+        in region: Region,
+        state: inout Bindings
     ) -> Set<String>? {
         var argumentWrites: Set<String> = []
+        var consumed: [(SyntaxNode, PythonDeferredCall)] = []
         let positional = effects?.parameters
             .filter { $0.kind == .positionalOnly || $0.kind == .positionalOrKeyword } ?? []
         let varargs = effects?.parameters.first { $0.kind == .variadicPositional }
@@ -221,10 +244,21 @@ extension PythonReceiverFlow {
                     for (kind, writes) in pending.writes where kind != .generator && kind != .asyncGenerator {
                         argumentWrites.formUnion(writes)
                     }
+                } else if selected != nil || argument.id == builtinIterable {
+                    consumed.append((value, pending))
                 } else {
-                    argumentWrites.formUnion(deferredWrites(pending, at: value, in: region, state: state))
+                    argumentWrites.formUnion(deferredWrites(
+                        pending,
+                        at: value,
+                        in: region,
+                        state: state,
+                        escaping: true
+                    ))
                 }
             }
+        }
+        for (value, pending) in consumed {
+            argumentWrites.formUnion(deferredWrites(pending, at: value, in: region, state: state))
         }
         return argumentWrites
     }

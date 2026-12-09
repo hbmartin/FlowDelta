@@ -6,17 +6,30 @@ struct ScriptIteratorPrefix {
         static let deferred = Self(rawValue: 2)
     }
 
+    private struct Jump: Hashable {
+        let destination: StableID
+        let breaking: Bool
+    }
+
     private struct Transfer {
         var next: Phase
         var throwsFrom: Phase = []
         var returnsFrom: Phase = []
-        var jumpsFrom: Phase = []
+        var jumps: [Jump: Phase] = [:]
+
+        mutating func takeJump(to destination: StableID, breaking: Bool) -> Phase {
+            jumps.removeValue(forKey: Jump(destination: destination, breaking: breaking)) ?? []
+        }
 
         mutating func include(_ other: Self) {
             next.formUnion(other.next)
+            includeAbrupt(other)
+        }
+
+        mutating func includeAbrupt(_ other: Self) {
             throwsFrom.formUnion(other.throwsFrom)
             returnsFrom.formUnion(other.returnsFrom)
-            jumpsFrom.formUnion(other.jumpsFrom)
+            jumps.merge(other.jumps) { $0.union($1) }
         }
     }
 
@@ -26,12 +39,14 @@ struct ScriptIteratorPrefix {
     }
 
     private let flow: ScriptReceiverFlow
+    private var controls: [ScriptInvocationEffects.Control] = []
     private var transfers: [Entry: Transfer] = [:]
     private var immediateSites: Set<StableID> = []
     private var deferredSites: Set<StableID> = []
     private(set) var immediate: [SyntaxNode] = []
     private(set) var deferred: [SyntaxNode] = []
     private(set) var suspends = false
+    private(set) var adoptedSites: Set<StableID> = []
 
     init(flow: ScriptReceiverFlow, statements: ArraySlice<SyntaxNode>) {
         self.flow = flow
@@ -70,6 +85,8 @@ struct ScriptIteratorPrefix {
             return protected(node, from: phase)
         case "switch_statement":
             return switched(node, from: phase)
+        case "labeled_statement":
+            return labeled(node, from: phase)
         case "binary_expression", "augmented_assignment_expression":
             if let left = node.firstChild(fieldName: "left"), let right = node.firstChild(fieldName: "right"),
                let operatorKind = node.firstChild(fieldName: "operator")?.kind,
@@ -114,13 +131,22 @@ struct ScriptIteratorPrefix {
             recordAdoption(of: node.children.first(where: ScriptInvocationEffects.isOperand))
             result.next = []
         case "return_statement":
+            recordAdoption(of: node.children.first(where: ScriptInvocationEffects.isOperand))
             result.returnsFrom.formUnion(executing)
             result.next = []
         case "throw_statement":
             result.throwsFrom.formUnion(executing)
             result.next = []
         case "break_statement", "continue_statement":
-            result.jumpsFrom.formUnion(executing)
+            let breaking = node.kind == "break_statement"
+            let label = node.firstChild(fieldName: "label")?.text
+            if let destination = ScriptInvocationEffects.jumpDestination(
+                in: controls,
+                label: label,
+                breaking: breaking
+            ) {
+                result.jumps[Jump(destination: destination, breaking: breaking), default: []].formUnion(executing)
+            }
             result.next = []
         case "member_expression", "subscript_expression":
             result.throwsFrom.formUnion(executing)
@@ -132,9 +158,32 @@ struct ScriptIteratorPrefix {
     }
 
     private mutating func recordAdoption(of operand: SyntaxNode?) {
-        if let operand {
-            for result in ScriptReceiverFlow.resultNodes(in: operand) where ScriptReceiverFlow.isInvocation(result) {
-                appendOperation(result, from: .deferred)
+        guard let operand, let result = ScriptReceiverFlow.resultOperand(in: operand) else { return }
+        if ScriptReceiverFlow.isInvocation(result) {
+            if immediateSites.contains(result.id) {
+                adoptedSites.insert(result.id)
+            }
+            return
+        }
+        if result.kind == "ternary_expression" {
+            let truth = Self.literalTruth(result.firstChild(fieldName: "condition"))
+            if truth != false {
+                recordAdoption(of: result.firstChild(fieldName: "consequence"))
+            }
+            if truth != true {
+                recordAdoption(of: result.firstChild(fieldName: "alternative"))
+            }
+        } else if result.kind == "binary_expression",
+                  let operation = result.firstChild(fieldName: "operator")?.kind,
+                  ["&&", "||", "??"].contains(operation)
+        {
+            let left = result.firstChild(fieldName: "left")
+            let take = Self.takesRight(of: operation, left: left)
+            if take != true, operation != "&&" {
+                recordAdoption(of: left)
+            }
+            if take != false {
+                recordAdoption(of: result.firstChild(fieldName: "right"))
             }
         }
     }
@@ -171,11 +220,7 @@ struct ScriptIteratorPrefix {
         _ node: SyntaxNode, left: SyntaxNode, right: SyntaxNode, operatorKind: String, from phase: Phase
     ) -> Transfer {
         var result = visit(left, from: phase)
-        let take = if operatorKind.hasPrefix("??") {
-            Self.literalNullish(left)
-        } else {
-            Self.literalTruth(left).map { $0 == operatorKind.hasPrefix("&&") }
-        }
+        let take = Self.takesRight(of: operatorKind, left: left)
         let ready = result.next
         if take == true {
             result.next = []
@@ -199,15 +244,19 @@ struct ScriptIteratorPrefix {
         var output = visit(finalizer, from: result.next)
         let throwing = visit(finalizer, from: result.throwsFrom)
         let returning = visit(finalizer, from: result.returnsFrom)
-        let jumping = visit(finalizer, from: result.jumpsFrom)
         let continues = output.next
-        for transfer in [throwing, returning, jumping] {
-            output.include(transfer)
-        }
-        output.next = continues
+        output.include(throwing)
+        output.include(returning)
         output.throwsFrom.formUnion(throwing.next)
         output.returnsFrom.formUnion(returning.next)
-        output.jumpsFrom.formUnion(jumping.next)
+        for (jump, phase) in result.jumps.sorted(by: {
+            ($0.key.destination, $0.key.breaking ? 0 : 1) < ($1.key.destination, $1.key.breaking ? 0 : 1)
+        }) {
+            let jumping = visit(finalizer, from: phase)
+            output.include(jumping)
+            output.jumps[jump, default: []].formUnion(jumping.next)
+        }
+        output.next = continues
         return output
     }
 
@@ -215,67 +264,138 @@ struct ScriptIteratorPrefix {
         let selector = node.firstChild(fieldName: "value")
         var result = selector.map { visit($0, from: phase) } ?? Transfer(next: phase)
         guard let body = node.firstChild(fieldName: "body") else { return result }
+        let arms = body.children.filter { $0.kind == "switch_case" || $0.kind == "switch_default" }
+        var selected: [StableID: Phase] = [:]
         var unmatched = result.next
-        var fallthroughPhase: Phase = []
-        var hasDefault = false
         result.next = []
-        for arm in body.children where arm.kind == "switch_case" || arm.kind == "switch_default" {
-            let value = arm.firstChild(fieldName: "value")
-            if let value {
-                let tested = visit(value, from: unmatched)
-                unmatched = tested.next
-                result.throwsFrom.formUnion(tested.throwsFrom)
-            } else {
-                hasDefault = true
+        for arm in arms {
+            guard let value = arm.firstChild(fieldName: "value") else { continue }
+            let tested = visit(value, from: unmatched)
+            let matches = Self.literalMatch(selector, value)
+            if matches != false {
+                selected[arm.id] = tested.next
             }
-            let statements = arm.children.filter { ScriptInvocationEffects.isOperand($0) && $0.id != value?.id }
-            let selected = visit(statements, from: unmatched.union(fallthroughPhase))
-            fallthroughPhase = selected.next
-            result.next.formUnion(selected.jumpsFrom)
-            result.throwsFrom.formUnion(selected.throwsFrom)
-            result.returnsFrom.formUnion(selected.returnsFrom)
+            unmatched = matches == true ? [] : tested.next
+            result.includeAbrupt(tested)
         }
-        result.next.formUnion(fallthroughPhase)
-        if !hasDefault {
-            result.next.formUnion(unmatched)
+        if let fallback = arms.first(where: { $0.kind == "switch_default" }) {
+            selected[fallback.id] = unmatched
+        } else {
+            result.next = unmatched
+        }
+        var fallingThrough: Phase = []
+        controls.append(.init(id: node.id, isSwitch: true))
+        for arm in arms {
+            let value = arm.firstChild(fieldName: "value")
+            let statements = arm.children.filter { ScriptInvocationEffects.isOperand($0) && $0.id != value?.id }
+            var outcome = visit(statements, from: fallingThrough.union(selected[arm.id] ?? []))
+            fallingThrough = outcome.next
+            result.next.formUnion(outcome.takeJump(to: node.id, breaking: true))
+            result.includeAbrupt(outcome)
+        }
+        controls.removeLast()
+        result.next.formUnion(fallingThrough)
+        return result
+    }
+
+    private mutating func labeled(_ node: SyntaxNode, from phase: Phase) -> Transfer {
+        let (body, labels, _) = ScriptLoopCallbacks.labeledBody(of: node)
+        guard body.id != node.id else { return Transfer(next: phase) }
+        if ScriptLoopCallbacks.loops.contains(body.kind) {
+            return loop(body, from: phase, labels: labels)
+        }
+        controls.append(.init(id: node.id, labels: labels))
+        var result = visit(body, from: phase)
+        controls.removeLast()
+        let breaks = result.takeJump(to: node.id, breaking: true)
+        result.next.formUnion(breaks)
+        return result
+    }
+
+    private mutating func loop(_ node: SyntaxNode, from phase: Phase, labels: Set<String> = []) -> Transfer {
+        guard let body = node.firstChild(fieldName: "body") else { return Transfer(next: phase) }
+        let collection = node.kind == "for_in_statement" ? node.firstChild(fieldName: "right") : nil
+        let setup = node.firstChild(fieldName: "initializer") ?? collection
+        let condition = node.firstChild(fieldName: "condition").flatMap { $0.kind == "empty_statement" ? nil : $0 }
+        let increment = node.firstChild(fieldName: "increment")
+        let target = collection == nil ? nil : node.firstChild(fieldName: "left")
+        let repeatFirst = node.kind == "do_statement"
+        let truth = condition == nil && collection == nil ? true : Self.literalTruth(condition)
+        var result = setup.map { visit($0, from: phase) } ?? Transfer(next: phase)
+        var entry = result.next
+        result.next = []
+        var seen: Phase = []
+        while !entry.subtracting(seen).isEmpty {
+            let fresh = entry.subtracting(seen)
+            seen.formUnion(fresh)
+            let tested = repeatFirst ? Transfer(next: fresh) : test(condition, from: fresh)
+            result.includeAbrupt(tested)
+            if !repeatFirst {
+                if truth != true {
+                    result.next.formUnion(tested.next)
+                }
+                if truth == false {
+                    break
+                }
+            }
+            let bound = test(target, from: tested.next)
+            if target != nil {
+                appendOperation(node, from: bound.next)
+            }
+            controls.append(.init(id: node.id, isLoop: true, labels: labels))
+            var outcome = visit(body, from: bound.next)
+            controls.removeLast()
+            outcome.includeAbrupt(bound)
+            let back = outcome.takeJump(to: node.id, breaking: false)
+            result.next.formUnion(outcome.takeJump(to: node.id, breaking: true))
+            result.includeAbrupt(outcome)
+            let checked = test(repeatFirst ? condition : increment, from: outcome.next.union(back))
+            result.includeAbrupt(checked)
+            if repeatFirst, truth != true {
+                result.next.formUnion(checked.next)
+            }
+            entry = repeatFirst && truth == false ? [] : checked.next
         }
         return result
     }
 
-    private mutating func loop(_ node: SyntaxNode, from phase: Phase) -> Transfer {
-        guard let body = node.firstChild(fieldName: "body") else { return Transfer(next: phase) }
-        let parts = node.children.filter(ScriptInvocationEffects.isOperand)
-        if node.kind == "do_statement" {
-            let first = visit(parts, from: phase)
-            var result = first
-            result.include(visit(parts, from: first.next))
-            result.next.formUnion(result.jumpsFrom)
-            return result
+    private mutating func test(_ node: SyntaxNode?, from phase: Phase) -> Transfer {
+        node.map { visit($0, from: phase) } ?? Transfer(next: phase)
+    }
+
+    private static func takesRight(of operation: String, left: SyntaxNode?) -> Bool? {
+        if operation.hasPrefix("??") {
+            return literalNullish(left)
         }
-        let increment = node.firstChild(fieldName: "increment")
-        let entry = parts.filter { $0.id != body.id && $0.id != increment?.id }
-        let prefix = visit(entry, from: phase)
-        if Self.literalTruth(node.firstChild(fieldName: "condition")) == false {
-            return prefix
+        return literalTruth(left).map { $0 == operation.hasPrefix("&&") }
+    }
+
+    private static func literalMatch(_ selector: SyntaxNode?, _ candidate: SyntaxNode) -> Bool? {
+        guard let left = ScriptReceiverFlow.callbackOperand(selector),
+              let right = ScriptReceiverFlow.callbackOperand(candidate)
+        else { return nil }
+        let literals = ["true", "false", "null", "number", "string"]
+        guard literals.contains(left.kind), literals.contains(right.kind) else { return nil }
+        if left.kind != right.kind {
+            return false
         }
-        let iteration = [body] + (increment.map { [$0] } ?? [])
-        let first = visit(iteration, from: prefix.next)
-        var result = prefix
-        result.include(first)
-        result.include(visit(entry + iteration, from: first.next.union(first.jumpsFrom)))
-        result.next.formUnion(result.jumpsFrom)
-        return result
+        if left.kind == "number" || left.kind == "string" {
+            return left.text == right.text ? true : nil
+        }
+        return true
     }
 
     private static func literalTruth(_ node: SyntaxNode?) -> Bool? {
-        switch ScriptReceiverFlow.callbackOperand(node)?.kind {
-        case "true": true
-        case "false", "null": false
-        default: nil
+        guard let value = ScriptReceiverFlow.callbackOperand(node) else { return nil }
+        switch value.kind {
+        case "true": return true
+        case "false", "null": return false
+        case "await_expression": return literalTruth(value.children.first(where: ScriptInvocationEffects.isOperand))
+        default: return nil
         }
     }
 
-    private static func literalNullish(_ node: SyntaxNode) -> Bool? {
+    private static func literalNullish(_ node: SyntaxNode?) -> Bool? {
         switch ScriptReceiverFlow.callbackOperand(node)?.kind {
         case "null": true
         case "true", "false", "number", "string": false
