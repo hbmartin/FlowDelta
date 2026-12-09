@@ -18,6 +18,10 @@ struct PythonPackageBindings: Sendable {
     }
 
     private var bindings: [String: Binding] = [:]
+    private var firstBindings: [String: Int] = [:]
+    private var firstWildcard: Int?
+    private var possibleCallables: [String: Set<Int>] = [:]
+    private var writeEvents: [String: [PythonReceiverNamespace.WriteEvent]] = [:]
     private var receiverValues: [String: PythonReceiverNamespace.Value] = [:]
     private var receiverEvents: [String: [PythonReceiverNamespace.Event]] = [:]
     private var loaded: Set<String> = []
@@ -64,7 +68,14 @@ struct PythonPackageBindings: Sendable {
     }
 
     var receiverNamespace: PythonReceiverNamespace {
-        PythonReceiverNamespace(events: receiverEvents, callables: definitions.callables.mapValues(\.effects))
+        PythonReceiverNamespace(
+            events: receiverEvents,
+            callables: definitions.callables.mapValues(\.effects),
+            classes: definitions.classes,
+            firstBindings: firstBindings,
+            firstWildcard: firstWildcard,
+            writeEvents: writeEvents
+        )
     }
 
     func binding(_ name: String) -> Binding? {
@@ -192,6 +203,7 @@ struct PythonPackageBindings: Sendable {
         }
         if publishesNames, children(node).contains(where: { $0.nodeType == "wildcard_import" }) {
             hasWildcardImport = true
+            firstWildcard = firstWildcard ?? offset
             bindings = bindings.mapValues { _ in .unknown }
             for name in Array(receiverValues.keys) {
                 updateReceiver(name, to: .unknown, at: offset)
@@ -283,6 +295,17 @@ struct PythonPackageBindings: Sendable {
     }
 
     private mutating func set(_ name: String, to value: Binding, conditional: Bool, at offset: Int) {
+        firstBindings[name] = min(firstBindings[name] ?? offset, offset)
+        let prior = possibleCallables[name] ?? []
+        var candidates = conditional ? prior : []
+        if case let .callable(declaration) = value {
+            candidates.insert(declaration)
+        }
+        if candidates != prior {
+            possibleCallables[name] = candidates
+            let writes = Set(candidates.flatMap { definitions.callables[$0]?.effects.writes ?? [] })
+            writeEvents[name, default: []].append(.init(offset: offset, writes: writes))
+        }
         let binding = conditional && binding(name) != value ? Binding.unknown : value
         bindings[name] = binding
         if !conditional, case let .callable(declaration) = binding {
@@ -310,7 +333,7 @@ struct PythonPackageBindings: Sendable {
         receiverEvents[name, default: []].append(event)
     }
 
-    private func matchCaptures(in pattern: Node, text: String) -> [String] {
+    func matchCaptures(in pattern: Node, text: String) -> [String] {
         PythonReceiverFlow.matchCaptures(
             pattern,
             kind: { $0.nodeType ?? "" },
@@ -361,7 +384,7 @@ struct PythonPackageBindings: Sendable {
         return String(text[range])
     }
 
-    private static let conditional: Set<String> = [
+    static let conditional: Set<String> = [
         "if_statement", "for_statement", "while_statement", "try_statement", "with_statement", "match_statement",
         "conditional_expression", "boolean_operator", "list_comprehension", "dictionary_comprehension",
         "set_comprehension", "generator_expression"
@@ -386,18 +409,45 @@ package struct PythonReceiverNamespace: Sendable {
         let value: Value
     }
 
+    struct WriteEvent: Sendable {
+        let offset: Int
+        let writes: Set<String>
+    }
+
     private let events: [String: [Event]]
     private let callables: [Int: PythonCallableEffects]
+    private let classes: [Int: PythonDefinitionFacts.Class]
+    private let firstBindings: [String: Int]
+    private let firstWildcard: Int?
+    private let writeEvents: [String: [WriteEvent]]
     private var eager = false
 
     package init() {
-        events = [:]
-        callables = [:]
+        self.init(events: [:], callables: [:], classes: [:], firstBindings: [:], firstWildcard: nil, writeEvents: [:])
     }
 
-    init(events: [String: [Event]], callables: [Int: PythonCallableEffects]) {
+    init(
+        events: [String: [Event]],
+        callables: [Int: PythonCallableEffects],
+        classes: [Int: PythonDefinitionFacts.Class],
+        firstBindings: [String: Int],
+        firstWildcard: Int?,
+        writeEvents: [String: [WriteEvent]]
+    ) {
         self.events = events.mapValues { $0.sorted { $0.offset < $1.offset } }
         self.callables = callables
+        self.classes = classes
+        self.firstBindings = firstBindings
+        self.firstWildcard = firstWildcard
+        self.writeEvents = writeEvents.mapValues { $0.sorted { $0.offset < $1.offset } }
+    }
+
+    func classFacts(at offset: Int) -> PythonDefinitionFacts.Class? {
+        classes[offset]
+    }
+
+    func possibleGlobalWrites(of name: String, at offset: Int) -> Set<String> {
+        writeEvents[name]?.last { !eager || $0.offset <= offset }?.writes ?? []
     }
 
     func callable(at offset: Int) -> PythonCallableEffects? {
@@ -443,7 +493,8 @@ package struct PythonReceiverNamespace: Sendable {
     }
 
     func containsBinding(_ name: String, at offset: Int) -> Bool {
-        event(name, at: offset) != nil
+        let first = min(firstBindings[name] ?? Int.max, firstWildcard ?? Int.max)
+        return first != Int.max && (!eager || first <= offset)
     }
 
     func binding(_ name: String, at offset: Int) -> MemberReceiverBindings.Binding? {

@@ -222,13 +222,14 @@ extension MemberIndex {
         let entities = entities(atPath: path, side: scope.side)
         let classes = entities.filter { $0.kind == .type && Self.typePath(of: $0) == [owner] }
         guard classes.count == 1, let type = classes.first else { return nil }
-        let classBindings = facts.definitions.classes[type.range.start.utf16Offset]?.shadowingMembers ?? []
+        let classFacts = facts.definitions.classes[type.range.start.utf16Offset]
         let methods = entities.filter {
             guard $0.kind == .method, $0.name == symbol, Self.typePath(of: $0) == [owner],
                   type.body.range.utf16Range.contains($0.range.start.utf16Offset),
                   let callable = facts.definitions.callables[$0.range.start.utf16Offset],
                   let decorator = callable.decorator, ["classmethod", "staticmethod"].contains(decorator),
-                  !classBindings.contains(decorator), facts.binding(decorator) == nil,
+                  classFacts?.members[decorator] == nil, facts.binding(decorator) == nil,
+                  classFacts?.admitsMethod(symbol, at: $0.range.start.utf16Offset) != false,
                   callable.effects.kind.exposesResult(awaited: awaited)
             else { return false }
             return true
@@ -257,8 +258,7 @@ extension MemberIndex {
                 && MemberImports.module(module, importedBy: scope.path, is: $0, family: .python)
         }
         return matches.filter { path in
-            !path.hasSuffix(".py") || path.hasSuffix("/__init__.py")
-                || !matches.contains(String(path.dropLast(3)) + "/__init__.py")
+            !path.hasSuffix(".py") || !matches.contains(String(path.dropLast(3)) + "/__init__.py")
         }
     }
 
@@ -284,11 +284,12 @@ extension MemberIndex {
             guard types.count == 1, let type = types.first,
                   let definitions = pythonNamespaces[scope.side]?[current.path]?.definitions,
                   let facts = definitions.classes[type.range.start.utf16Offset],
-                  !facts.shadowingMembers.contains(member)
+                  !facts.shadows(member)
             else { return nil }
             if tables.members[.python]?[member]?.contains(current.typePath) == true,
                entities(atPath: current.path, side: scope.side).contains(where: {
                    Self.typePath(of: $0) == current.typePath && $0.name == member && $0.kind == .method
+                       && facts.admitsMethod(member, at: $0.range.start.utf16Offset)
                })
             {
                 return current
@@ -313,8 +314,18 @@ extension MemberIndex {
         guard let definitions = pythonNamespaces[scope.side]?[scope.path]?.definitions else { return false }
         return entities(atPath: scope.path, side: scope.side).contains {
             $0.kind == .type && Self.typePath(of: $0) == scope.typePath
-                && definitions.classes[$0.range.start.utf16Offset]?.shadowingMembers.contains(member) == true
+                && definitions.classes[$0.range.start.utf16Offset]?.shadows(member) == true
         }
+    }
+
+    package func pythonMethodIsEffective(_ name: String, at offset: Int, in scope: MemberScope) -> Bool {
+        guard let definitions = pythonNamespaces[scope.side]?[scope.path]?.definitions else { return true }
+        let owner = entities(atPath: scope.path, side: scope.side).first {
+            $0.kind == .type && Self.typePath(of: $0) == scope.typePath
+                && $0.body.range.utf16Range.contains(offset)
+        }
+        guard let owner else { return true }
+        return definitions.classes[owner.range.start.utf16Offset]?.admitsMethod(name, at: offset) != false
     }
 
     package func pythonLocalClassBody(_ imported: PythonReceiverImport, side: Side) -> Range<Int>? {

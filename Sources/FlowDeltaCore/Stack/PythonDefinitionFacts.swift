@@ -13,17 +13,27 @@ enum PythonExecutionKind: Hashable, Sendable {
     }
 }
 
+struct PythonParameter: Hashable, Sendable {
+    enum Kind: Hashable, Sendable {
+        case positionalOnly, positionalOrKeyword, variadicPositional, keywordOnly, variadicKeyword
+    }
+
+    let name: String
+    let kind: Kind
+}
+
 struct PythonCallableEffects: Hashable, Sendable {
     let kind: PythonExecutionKind
     var writes: Set<String>
     var annotatedResult: ReceiverTypeHint?
-    var parameters: [String] = []
+    var parameters: [PythonParameter] = []
     var usedParameters: Set<String> = []
 }
 
 struct PythonDeferredCall: Hashable {
-    let effects: PythonCallableEffects
+    let effects: PythonCallableEffects?
     let result: ReceiverTypeHint?
+    var annotation: ReceiverTypeHint?
 }
 
 struct PythonDefinitionFacts: Sendable {
@@ -32,9 +42,34 @@ struct PythonDefinitionFacts: Sendable {
         let decorator: String?
     }
 
+    enum Member: Equatable, Sendable {
+        case method(Int)
+        case other
+        case ambiguous
+    }
+
     struct Class: Sendable {
         let base: String?
-        let shadowingMembers: Set<String>
+        let members: [String: Member]
+
+        var shadowingMembers: Set<String> {
+            Set(members.keys.filter(shadows))
+        }
+
+        func shadows(_ name: String) -> Bool {
+            switch members[name] {
+            case .other, .ambiguous: true
+            case .method, nil: false
+            }
+        }
+
+        func admitsMethod(_ name: String, at offset: Int) -> Bool {
+            switch members[name] {
+            case let .method(declaration): declaration == offset
+            case .other, .ambiguous: false
+            case nil: true
+            }
+        }
     }
 
     var callables: [Int: Callable] = [:]
@@ -50,13 +85,7 @@ extension PythonPackageBindings {
             switch node.nodeType {
             case "function_definition" where body != nil:
                 guard let body else { continue }
-                let parameters: [String] = node.child(byFieldName: "parameters").map { parameterList in
-                    children(parameterList).compactMap { parameter in
-                        let name = parameter.child(byFieldName: "name")
-                            ?? (parameter.nodeType == "identifier" ? parameter : children(parameter).first)
-                        return spelling(name, in: text).flatMap { MemberReferences.isIdentifier($0) ? $0 : nil }
-                    }
-                } ?? []
+                let parameters = callableParameters(node.child(byFieldName: "parameters"), text: text)
                 let isAsync = (0 ..< node.childCount).contains { node.child(at: $0)?.nodeType == "async" }
                 let uses = callableBody(body, text: text)
                 let kind: PythonExecutionKind = if uses.yields {
@@ -76,7 +105,7 @@ extension PythonPackageBindings {
                         ReceiverTypeHint.read(typeTokens(in: $0, text: text), language: .python)
                     },
                     parameters: parameters,
-                    usedParameters: Set(parameters).intersection(uses.reads)
+                    usedParameters: Set(parameters.map(\.name)).intersection(uses.reads)
                 )
                 definitions.callables[node.range.location] = .init(effects: effects, decorator: decorator)
             case "class_definition" where body != nil:
@@ -84,7 +113,7 @@ extension PythonPackageBindings {
                 let parameters = node.child(byFieldName: "superclasses").map(children) ?? []
                 let base = parameters.count == 1 ? qualifiedBase(parameters[0], text: text) : nil
                 definitions.classes[node.range.location] = .init(
-                    base: base, shadowingMembers: classBindings(in: body, text: text)
+                    base: base, members: classBindings(in: body, text: text)
                 )
             default:
                 nodes.append(contentsOf: children(node))
@@ -93,6 +122,35 @@ extension PythonPackageBindings {
             if let body {
                 nodes.append(contentsOf: children(body))
             }
+        }
+    }
+
+    private func callableParameters(_ list: Node?, text: String) -> [PythonParameter] {
+        guard let list else { return [] }
+        let nodes = children(list)
+        let positionalOnly = nodes.firstIndex { $0.nodeType == "positional_separator" } ?? 0
+        var keywordOnly = false
+        return nodes.enumerated().compactMap { index, parameter in
+            if parameter.nodeType == "keyword_separator" {
+                keywordOnly = true
+                return nil
+            }
+            let named = parameter.child(byFieldName: "name")
+                ?? (parameter.nodeType == "typed_parameter" ? children(parameter).first : parameter)
+            guard let named else { return nil }
+            let kind: PythonParameter.Kind
+            switch named.nodeType {
+            case "list_splat_pattern":
+                kind = .variadicPositional
+                keywordOnly = true
+            case "dictionary_splat_pattern":
+                kind = .variadicKeyword
+            default:
+                kind = keywordOnly ? .keywordOnly : index < positionalOnly ? .positionalOnly : .positionalOrKeyword
+            }
+            let target = kind == .variadicPositional || kind == .variadicKeyword ? children(named).first : named
+            guard let name = spelling(target, in: text), MemberReferences.isIdentifier(name) else { return nil }
+            return PythonParameter(name: name, kind: kind)
         }
     }
 
@@ -109,6 +167,13 @@ extension PythonPackageBindings {
             if ["function_definition", "class_definition", "lambda"].contains(declaration.nodeType ?? "") {
                 if let name = spelling(declaration.child(byFieldName: "name"), in: text) {
                     writes.insert(name)
+                }
+                pending += children(node).filter { $0.nodeType == "decorator" }
+                if let parameters = declaration.child(byFieldName: "parameters") {
+                    pending += children(parameters).compactMap { $0.child(byFieldName: "value") }
+                }
+                if let bases = declaration.child(byFieldName: "superclasses") {
+                    pending.append(bases)
                 }
                 continue
             }
@@ -128,22 +193,46 @@ extension PythonPackageBindings {
         return (globals, writes, reads, yields)
     }
 
-    private func classBindings(in body: Node, text: String) -> Set<String> {
-        var bindings: Set<String> = []
-        var pending = [body]
-        while let node = pending.popLast() {
+    private func classBindings(in body: Node, text: String) -> [String: PythonDefinitionFacts.Member] {
+        typealias Member = PythonDefinitionFacts.Member
+        var events: [(offset: Int, name: String, member: Member, conditional: Bool)] = []
+        var pending = [(body, false)]
+        while let (node, conditional) = pending.popLast() {
             let declaration = node.child(byFieldName: "definition") ?? node
+            let end = NSMaxRange(node.range)
             switch declaration.nodeType {
-            case "function_definition", "lambda":
-                continue
-            case "class_definition":
+            case "function_definition", "class_definition":
                 if let name = spelling(declaration.child(byFieldName: "name"), in: text) {
-                    bindings.insert(name)
+                    let member: Member = declaration.nodeType == "function_definition"
+                        ? .method(declaration.range.location) : .other
+                    events.append((end, name, member, conditional))
                 }
+            case "lambda":
+                continue
             default:
-                bindings.formUnion(targets(in: node).flatMap { names(in: $0, text: text) })
-                bindings.formUnion(importedNames(of: node, text: text))
-                pending.append(contentsOf: children(node))
+                let branching = conditional || Self.conditional.contains(node.nodeType ?? "")
+                let writes = targets(in: node).flatMap { names(in: $0, text: text) }
+                    + importedNames(of: node, text: text)
+                events += writes.map { (end, $0, .other, branching) }
+                let children = children(node)
+                if node.nodeType == "case_clause" {
+                    for pattern in children where pattern.nodeType == "case_pattern" {
+                        events += matchCaptures(in: pattern, text: text).map {
+                            (NSMaxRange(pattern.range), $0, .other, true)
+                        }
+                    }
+                }
+                pending += children.map {
+                    ($0, $0.nodeType == "finally_clause" ? conditional : branching)
+                }
+            }
+        }
+        var bindings: [String: Member] = [:]
+        for event in events.sorted(by: { $0.offset < $1.offset }) {
+            if !event.conditional || bindings[event.name] == event.member {
+                bindings[event.name] = event.member
+            } else {
+                bindings[event.name] = .ambiguous
             }
         }
         return bindings
