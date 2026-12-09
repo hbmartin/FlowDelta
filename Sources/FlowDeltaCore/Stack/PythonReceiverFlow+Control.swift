@@ -37,9 +37,7 @@ extension PythonReceiverFlow {
             visit(source, in: region, state: &state)
             let kind: PythonExecutionKind = node.children.contains { $0.kind == "async" }
                 ? .asyncGenerator : .generator
-            if let writes = deferredCall(of: source, in: state)?.writes[kind] {
-                invalidateGlobals(writes, at: source, in: region, state: &state)
-            }
+            consumeIterator(source, kind: kind, at: source, in: region, state: &state)
         }
         var exhausted: [Bindings] = []
         var breaks: [Bindings] = []

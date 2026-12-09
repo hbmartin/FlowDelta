@@ -28,6 +28,7 @@ struct PythonCallableEffects: Hashable, Sendable {
     var annotatedResult: ReceiverTypeHint?
     var parameters: [PythonParameter] = []
     var usedParameters: Set<String> = []
+    var iteratorParameters: Set<String> = []
 }
 
 struct PythonDeferredCall: Hashable {
@@ -95,7 +96,7 @@ extension PythonPackageBindings {
                 guard let body else { continue }
                 let parameters = callableParameters(node.child(byFieldName: "parameters"), text: text)
                 let isAsync = (0 ..< node.childCount).contains { node.child(at: $0)?.nodeType == "async" }
-                let uses = callableBody(body, text: text)
+                let uses = callableBody(body, parameters: Set(parameters.map(\.name)), text: text)
                 let kind: PythonExecutionKind = if uses.yields {
                     isAsync ? .asyncGenerator : .generator
                 } else {
@@ -113,7 +114,8 @@ extension PythonPackageBindings {
                         ReceiverTypeHint.read(typeTokens(in: $0, text: text), language: .python)
                     },
                     parameters: parameters,
-                    usedParameters: Set(parameters.map(\.name)).intersection(uses.reads)
+                    usedParameters: uses.reads,
+                    iteratorParameters: uses.iteratorReads
                 )
                 definitions.callables[node.range.location] = .init(effects: effects, decorator: decorator)
             case "class_definition" where body != nil:
@@ -162,19 +164,22 @@ extension PythonPackageBindings {
         }
     }
 
-    private func callableBody(_ body: Node, text: String)
-        -> (globals: Set<String>, writes: Set<String>, reads: Set<String>, yields: Bool)
-    {
+    private struct CallableBody {
         var globals: Set<String> = []
         var writes: Set<String> = []
         var reads: Set<String> = []
+        var iteratorReads: Set<String> = []
         var yields = false
+    }
+
+    private func callableBody(_ body: Node, parameters: Set<String>, text: String) -> CallableBody {
+        var summary = CallableBody()
         var pending = [body]
         while let node = pending.popLast() {
             let declaration = node.child(byFieldName: "definition") ?? node
             if ["function_definition", "class_definition", "lambda"].contains(declaration.nodeType ?? "") {
                 if let name = spelling(declaration.child(byFieldName: "name"), in: text) {
-                    writes.insert(name)
+                    summary.writes.insert(name)
                 }
                 pending += children(node).filter { $0.nodeType == "decorator" }
                 if let parameters = declaration.child(byFieldName: "parameters") {
@@ -186,19 +191,30 @@ extension PythonPackageBindings {
                 continue
             }
             if node.nodeType == "global_statement" {
-                globals.formUnion(children(node).compactMap { spelling($0, in: text) })
+                summary.globals.formUnion(children(node).compactMap { spelling($0, in: text) })
             }
-            if node.nodeType == "identifier", let name = spelling(node, in: text) {
-                reads.insert(name)
+            if !parameters.isEmpty, node.nodeType == "identifier", let name = spelling(node, in: text),
+               parameters.contains(name)
+            {
+                summary.reads.insert(name)
+                if let parent = node.parent, parent.nodeType == "comparison_operator",
+                   (0 ..< parent.childCount).allSatisfy({ index in
+                       guard let child = parent.child(at: index) else { return true }
+                       return child.isNamed || child.nodeType == "is" || child.nodeType == "is not"
+                   })
+                {
+                    continue
+                }
+                summary.iteratorReads.insert(name)
             }
             if node.nodeType == "yield" {
-                yields = true
+                summary.yields = true
             }
-            writes.formUnion(targets(in: node).flatMap { names(in: $0, text: text) })
-            writes.formUnion(importedNames(of: node, text: text))
+            summary.writes.formUnion(targets(in: node).flatMap { names(in: $0, text: text) })
+            summary.writes.formUnion(importedNames(of: node, text: text))
             pending.append(contentsOf: children(node))
         }
-        return (globals, writes, reads, yields)
+        return summary
     }
 
     private func isPropertyAccessor(_ node: Node, text: String) -> Bool {

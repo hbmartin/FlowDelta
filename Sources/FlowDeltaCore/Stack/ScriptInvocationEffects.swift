@@ -106,6 +106,8 @@ struct ScriptInvocationEffects {
         closures: [SyntaxNode],
         direct: ScriptCallbackValue,
         arguments: [ScriptCallbackValue]?,
+        generatorArguments snapshots: [PatternValue]? = nil,
+        iterator: ScriptCallbackValue? = nil,
         overriding: [Location: ScriptCallbackValue]
     ) -> (writes: [Mutation], definite: Set<StableID>, detached: Set<Mutation>) {
         let initial = State(values: overriding)
@@ -113,20 +115,17 @@ struct ScriptInvocationEffects {
         let awaited = flow.awaitedCalls.contains(node.id)
         let executor = flow.promiseExecutor(in: node, closures: closures)
         let context = Context(active: [], mode: awaited ? .completion : .synchronousPrefix)
-        let generatorArguments = if closures
-            .contains(where: { direct.targets.contains($0.id) && Self.isGenerator($0) }),
-            let arguments
-        {
-            suppliedGeneratorArguments(to: node, callbacks: arguments, state: &result, context: context)
+        let actuals = if arguments != nil, flow.isGeneratorTarget(direct) {
+            snapshots ?? sourceArgumentSnapshots(for: node)
         } else {
             [PatternValue]?.none
         }
-        let continues = invoke(
+        let continues = advanceIterator(iterator, at: node, state: &result, context: context) ?? invoke(
             node,
             closures: closures,
             direct: direct,
             arguments: arguments,
-            generatorArguments: generatorArguments,
+            generatorArguments: actuals,
             state: &result,
             context: context
         )
@@ -138,13 +137,22 @@ struct ScriptInvocationEffects {
             {
                 result.values.merge(parameters) { _, new in new }
             }
-            widen(
-                closures.flatMap { replayRoots(of: $0) },
-                state: &result
-            )
+            let roots = closures.flatMap(flow.replayRoots) + flow.iteratorBodies(for: iterator)
+            widen(roots, state: &result)
         }
-        let published = result.writes.filter { $0.location.scope.contains(offset) }
-        let definite = exhausted || !continues || (executor == nil && !awaited) ? [] : result.definite
+        var published = result.writes.filter {
+            $0.location.scope.contains(offset) && !ScriptReceiverFlow.isIteratorLocation($0.location)
+        }
+        var definite = exhausted || !continues || (executor == nil && !awaited) ? [] : result.definite
+        if continues, !exhausted {
+            let iteratorUpdates = Set(result.writes.map(\.location).filter(ScriptReceiverFlow.isIteratorLocation))
+            for location in iteratorUpdates {
+                if let value = result.values[location] {
+                    published.insert(Mutation(location: location, hint: .init(), callback: value, site: node.id))
+                    definite.insert(node.id)
+                }
+            }
+        }
         return (Array(published), definite, result.detached.filter { $0.location.scope.contains(offset) })
     }
 
@@ -189,7 +197,7 @@ struct ScriptInvocationEffects {
         )
         var paths: [Path]
         if context.active.contains(closure.id) || context.active.count >= 16 {
-            widen(replayRoots(of: closure), state: &local)
+            widen(flow.replayRoots(of: closure), state: &local)
             let success: Exit = generator ? .returned(.truthy) : .normal
             paths = [Path(exit: success, state: local), Path(exit: .thrown, state: local)]
         } else {
@@ -237,20 +245,33 @@ struct ScriptInvocationEffects {
             stops = callerStops
             controls = callerControls
         }
-        paths = merged(paths).map { path in
-            var result = path.state
-            let exit = deferredExit(path.exit, state: result, range: range, closure: closure, context: context)
-            result.values = result.values.filter { location, value in
-                !range.contains(location.scope.lowerBound) && incoming[location] != value
-            }
-            result.initialized = result.initialized.filter { !range.contains($0.scope.lowerBound) }
-            result.maybeInitialized = result.maybeInitialized.filter { !range.contains($0.scope.lowerBound) }
-            return Path(exit: exit, state: result)
+        paths = merged(paths).map {
+            transfer(of: $0, scope: range, incoming: incoming, closure: closure, context: context)
         }
         if !exhausted {
             transfers[key] = paths
         }
         return paths.map { Path(exit: $0.exit, state: applying($0.state, to: state)) }
+    }
+
+    private func transfer(
+        of path: Path,
+        scope range: Range<Int>,
+        incoming: [Location: ScriptCallbackValue],
+        closure: SyntaxNode,
+        context: Context
+    ) -> Path {
+        var result = path.state
+        let exit = deferredExit(path.exit, state: result, range: range, closure: closure, context: context)
+        if Self.isGenerator(closure), Self.isAsync(closure), case .returned = exit {
+            result.iteratorFrame = ScriptIteratorFact.Frame(statement: 0, scope: range, state: result)
+        }
+        result.values = result.values.filter { location, value in
+            !range.contains(location.scope.lowerBound) && incoming[location] != value
+        }
+        result.initialized = result.initialized.filter { !range.contains($0.scope.lowerBound) }
+        result.maybeInitialized = result.maybeInitialized.filter { !range.contains($0.scope.lowerBound) }
+        return Path(exit: exit, state: result)
     }
 
     func merged(_ paths: [Path]) -> [Path] {
@@ -325,6 +346,7 @@ struct ScriptInvocationEffects {
             result.definite.formUnion(transfer.definite)
         }
         result.uninterrupted = result.uninterrupted && transfer.uninterrupted
+        result.iteratorFrame = transfer.iteratorFrame
         return result
     }
 }
@@ -459,11 +481,6 @@ extension ScriptInvocationEffects {
             state.writes.formUnion(assigned.writes)
         }
         return true
-    }
-
-    private func replayRoots(of closure: SyntaxNode) -> [SyntaxNode] {
-        Self.isGenerator(closure) ? flow.callbackFormals(in: closure)
-            : closure.firstChild(fieldName: "body").map { [$0] } ?? []
     }
 
     static func isGenerator(_ closure: SyntaxNode) -> Bool {

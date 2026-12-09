@@ -35,10 +35,14 @@ struct ScriptReceiverFlow {
 
     let language: SourceLanguage
     let path: String
+    let analysisScope: Range<Int>
     let fileNames: Set<String>
     let simpleConstructors: [String: Int]
     var immutableLocations: Set<Location> = []
     var lexicalInitializations: [Location: Int] = [:]
+    var generatorFormalLocations: Set<Location> = []
+    var hasAsyncIterators = false
+    var iteratorResults: [Location: ScriptCallbackValue] = [:]
     var bindings: [String: [Binding]]
     var declaredHints: [Location: ReceiverTypeHint] = [:]
     var writes: [Range<Int>: [Location: Value]] = [:]
@@ -65,6 +69,7 @@ struct ScriptReceiverFlow {
         self.focus = focus
         self.language = language
         path = entity.path
+        analysisScope = entity.body.range.utf16Range
         self.fileNames = fileNames
         self.simpleConstructors = simpleConstructors
         bindings = [:]
@@ -307,6 +312,13 @@ extension ScriptReceiverFlow {
         pending.append(.leaveCallable)
         pending.append(.visit(body, Context(scope: range, callable: range, branch: nil)))
         pending.append(.enterCallable)
+        if ScriptInvocationEffects.isGenerator(node) {
+            hasAsyncIterators = hasAsyncIterators || ScriptInvocationEffects.isAsync(node)
+            let context = Context(scope: range, callable: range, branch: nil)
+            for formal in callbackFormals(in: node) {
+                schedulePatternCallables(in: formal, context: context, pending: &pending)
+            }
+        }
         return true
     }
 
@@ -379,7 +391,9 @@ extension ScriptReceiverFlow {
                     declaredHints[Location(name: name, scope: scope)] = hint
                 }
                 if generator {
-                    lexicalInitializations[Location(name: name, scope: scope)] = parameter.range.end.utf16Offset
+                    let location = Location(name: name, scope: scope)
+                    lexicalInitializations[location] = parameter.range.end.utf16Offset
+                    generatorFormalLocations.insert(location)
                 }
                 MemberReceiverBindings.addBinding(
                     name,

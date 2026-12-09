@@ -219,7 +219,10 @@ extension MemberReceiverBindings {
         pythonDeferredCall: PythonDeferredCall? = nil,
         into bindings: inout [String: [Binding]]
     ) {
-        guard !range.isEmpty, name != "_", MemberReferences.isIdentifier(name) else { return }
+        guard !range.isEmpty, name != "_",
+              MemberReferences.isIdentifier(name) || scriptScope != nil && ScriptReceiverFlow
+              .isIteratorBindingName(name)
+        else { return }
         bindings[name, default: []].append(Binding(
             hint: hint,
             evidence: evidence,

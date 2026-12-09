@@ -77,13 +77,20 @@ struct ScriptInvocationWidening {
                 reads.insert(location)
                 return capture(location)
             }
+            if flow.hasAsyncIterators, let receiver = ScriptReceiverFlow.iteratorReceiver(in: node) {
+                let iterator = flow.callbackValue(of: receiver) { location in
+                    reads.insert(location)
+                    return capture(location)
+                }
+                for body in flow.iteratorBodies(for: iterator) where followed.insert(body.id).inserted {
+                    pending.append(body)
+                }
+            }
             register(node, reading: reads)
             let pass = operands.contains { $0.kind == "spread_element" } ? nil : arguments
             let targets = arguments.reduce(direct.targets) { $0.union($1.targets) }
             for id in targets.sorted() {
-                guard let closure = flow.callableNodes[id], !closure.kind.contains("generator"),
-                      let body = closure.firstChild(fieldName: "body")
-                else { continue }
+                guard let closure = flow.callableNodes[id] else { continue }
                 if direct.targets.contains(id), let bound = flow.callbackParameters(for: closure, arguments: pass) {
                     for location in bound.keys.sorted(by: { $0.name < $1.name }) {
                         if let value = bound[location] {
@@ -92,7 +99,7 @@ struct ScriptInvocationWidening {
                     }
                 }
                 if followed.insert(id).inserted {
-                    pending.append(body)
+                    pending.append(contentsOf: flow.replayRoots(of: closure))
                 }
             }
         } else {
@@ -135,5 +142,12 @@ struct ScriptInvocationWidening {
         for node in (readers[location] ?? [:]).values.sorted(by: { $0.id < $1.id }) {
             enqueue(node)
         }
+    }
+}
+
+extension ScriptReceiverFlow {
+    func replayRoots(of closure: SyntaxNode) -> [SyntaxNode] {
+        ScriptInvocationEffects.isGenerator(closure) ? callbackFormals(in: closure)
+            : closure.firstChild(fieldName: "body").map { [$0] } ?? []
     }
 }

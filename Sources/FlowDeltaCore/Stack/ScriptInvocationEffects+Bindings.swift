@@ -32,6 +32,9 @@ extension ScriptInvocationEffects {
             flow.callableNodes[callable]?.firstChild(fieldName: "body")?.range.utf16Range
                 .contains(location.scope.lowerBound) == true
         }
+        if flow.generatorFormalLocations.contains(location), enteredByReplay {
+            return state.maybeInitialized.contains(location) ? .maybeInitialized : .uninitialized
+        }
         if !enteredByReplay, declaration <= offset {
             return .initialized
         }
@@ -162,8 +165,14 @@ extension ScriptInvocationEffects {
                 ) {
                     return false
                 }
-            } else if !assignPattern(target, value: value, declaring: true, state: &state, context: context) {
-                return false
+            } else {
+                // Rest formals receive the array assembled from the remaining actual arguments.
+                let binding = target.kind == "rest_pattern" ? target.children.first(where: Self.isOperand) : target
+                if let binding,
+                   !assignPattern(binding, value: value, declaring: true, state: &state, context: context)
+                {
+                    return false
+                }
             }
         }
         return true
@@ -347,29 +356,33 @@ extension ScriptInvocationEffects {
     }
 
     mutating func evaluatePatternValue(
-        _ node: SyntaxNode, state: inout State, context: Context, evaluating: Bool = true
+        _ node: SyntaxNode,
+        state: inout State,
+        context: Context,
+        evaluating: Bool = true,
+        observed: (SyntaxNode) -> ScriptCallbackValue? = { _ in nil }
     ) -> PatternValue? {
         guard let value = ScriptReceiverFlow.callbackOperand(node) else { return .unknown }
         if value.kind == "sequence_expression" {
-            return evaluateSequence(value, state: &state, context: context, evaluating: evaluating)
+            return evaluateSequence(value, state: &state, context: context, evaluating: evaluating, observed: observed)
         }
         if value.kind == "array", !value.children.contains(where: { $0.kind == "spread_element" }) {
-            return evaluateArray(value, state: &state, context: context, evaluating: evaluating)
+            return evaluateArray(value, state: &state, context: context, evaluating: evaluating, observed: observed)
         }
         if let fields = Self.ownDataProperties(value) {
-            return evaluateObject(fields, state: &state, context: context, evaluating: evaluating)
+            return evaluateObject(fields, state: &state, context: context, evaluating: evaluating, observed: observed)
         }
         guard !evaluating || visit(value, state: &state, context: context) else { return nil }
-        let callback = flow.callbackValue(of: value) { capture($0, in: state) }
-        let presence = patternPresence(of: value, truth: callback.truth)
-        if presence == .undefined {
-            return .undefined
-        }
-        return PatternValue(callback: callback, hint: flow.literal(value), presence: presence)
+        let callback = observed(value) ?? flow.callbackValue(of: value) { capture($0, in: state) }
+        return argumentValue(value, callback: callback)
     }
 
     private mutating func evaluateSequence(
-        _ sequence: SyntaxNode, state: inout State, context: Context, evaluating: Bool
+        _ sequence: SyntaxNode,
+        state: inout State,
+        context: Context,
+        evaluating: Bool,
+        observed: (SyntaxNode) -> ScriptCallbackValue?
     ) -> PatternValue? {
         guard consumeVisit() else { return nil }
         let operands = sequence.children.filter(Self.isOperand)
@@ -377,16 +390,26 @@ extension ScriptInvocationEffects {
             return nil
         }
         guard let last = operands.last else { return .unknown }
-        return evaluatePatternValue(last, state: &state, context: context, evaluating: evaluating)
+        return evaluatePatternValue(last, state: &state, context: context, evaluating: evaluating, observed: observed)
     }
 
     private mutating func evaluateObject(
-        _ fields: [(String, SyntaxNode)], state: inout State, context: Context, evaluating: Bool
+        _ fields: [(String, SyntaxNode)],
+        state: inout State,
+        context: Context,
+        evaluating: Bool,
+        observed: (SyntaxNode) -> ScriptCallbackValue?
     ) -> PatternValue? {
         guard consumeVisit() else { return nil }
         var members: [String: PatternValue] = [:]
         for (name, expression) in fields {
-            guard let field = evaluatePatternValue(expression, state: &state, context: context, evaluating: evaluating)
+            guard let field = evaluatePatternValue(
+                expression,
+                state: &state,
+                context: context,
+                evaluating: evaluating,
+                observed: observed
+            )
             else { return nil }
             members[name] = field
         }
@@ -395,11 +418,11 @@ extension ScriptInvocationEffects {
         )
     }
 
-    func argumentValue(_ operand: SyntaxNode, callback: ScriptCallbackValue) -> PatternValue {
+    private func argumentValue(_ operand: SyntaxNode, callback: ScriptCallbackValue) -> PatternValue {
         let value = ScriptReceiverFlow.resultOperand(in: operand) ?? operand
-        return PatternValue(
-            callback: callback, hint: flow.literal(value), presence: patternPresence(of: value, truth: callback.truth)
-        )
+        let presence = patternPresence(of: value, truth: callback.truth)
+        return presence == .undefined ? .undefined
+            : PatternValue(callback: callback, hint: flow.literal(value), presence: presence)
     }
 
     private func patternPresence(of value: SyntaxNode, truth: ScriptCallbackValue.Truth) -> PatternPresence {
@@ -423,7 +446,11 @@ extension ScriptInvocationEffects {
     }
 
     private mutating func evaluateArray(
-        _ array: SyntaxNode, state: inout State, context: Context, evaluating: Bool
+        _ array: SyntaxNode,
+        state: inout State,
+        context: Context,
+        evaluating: Bool,
+        observed: (SyntaxNode) -> ScriptCallbackValue?
     ) -> PatternValue? {
         guard consumeVisit() else { return nil }
         var elements: [PatternValue] = []
@@ -437,7 +464,8 @@ extension ScriptInvocationEffects {
                     child,
                     state: &state,
                     context: context,
-                    evaluating: evaluating
+                    evaluating: evaluating,
+                    observed: observed
                 )
                 else { return nil }
                 element = evaluated
@@ -449,6 +477,26 @@ extension ScriptInvocationEffects {
         return PatternValue(
             callback: .init(truth: .truthy), hint: ReceiverTypeHint(), presence: .defined, elements: elements
         )
+    }
+
+    /// Leaves whose values form the snapshot, excluding sequence operands that only have effects.
+    static func patternValueLeaves(of node: SyntaxNode) -> Set<StableID> {
+        var pending = [node]
+        var leaves: Set<StableID> = []
+        while let expression = pending.popLast(), let value = ScriptReceiverFlow.callbackOperand(expression) {
+            if value.kind == "sequence_expression" {
+                if let result = value.children.last(where: Self.isOperand) {
+                    pending.append(result)
+                }
+            } else if value.kind == "array", !value.children.contains(where: { $0.kind == "spread_element" }) {
+                pending.append(contentsOf: value.children.filter(Self.isOperand))
+            } else if let fields = ownDataProperties(value) {
+                pending.append(contentsOf: fields.map(\.1))
+            } else {
+                leaves.insert(value.id)
+            }
+        }
+        return leaves
     }
 
     static func isPlainLiteralRead(_ node: SyntaxNode) -> Bool {

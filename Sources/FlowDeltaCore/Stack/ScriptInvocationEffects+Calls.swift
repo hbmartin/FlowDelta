@@ -9,12 +9,22 @@ extension ScriptInvocationEffects {
         }
         let spread = arguments.contains { $0.kind == "spread_element" }
         var direct = ScriptCallbackValue()
+        let receiver = flow.hasAsyncIterators ? ScriptReceiverFlow.iteratorReceiver(in: node) : nil
+        var iterator: ScriptCallbackValue?
         var targets: Set<StableID> = []
         for operand in ScriptReceiverFlow.invocationOperands(in: node) {
+            if operand.id == callee, let receiver {
+                guard visit(receiver, state: &state, context: context) else { return false }
+                let value = flow.callbackValue(of: receiver) { capture($0, in: state) }
+                iterator = value
+                if case .references(_, definite: true) = value.iterator {
+                    continue
+                }
+                recordPossibleThrow(in: &state)
+                continue
+            }
             let value: ScriptCallbackValue
-            if !spread, argumentIDs.contains(operand.id),
-               direct.targets.contains(where: { flow.callableNodes[$0].map(Self.isGenerator) == true })
-            {
+            if !spread, argumentIDs.contains(operand.id), flow.isGeneratorTarget(direct) {
                 guard let argument = evaluatePatternValue(operand, state: &state, context: context)
                 else { return false }
                 generatorArguments.append(argument)
@@ -32,6 +42,9 @@ extension ScriptInvocationEffects {
             if operand.fieldName != "constructor" {
                 targets.formUnion(value.targets)
             }
+        }
+        if let advanced = advanceIterator(iterator, at: node, state: &state, context: context) {
+            return advanced
         }
         let closures = targets.sorted().compactMap { flow.callableNodes[$0] }
         return invoke(
@@ -55,10 +68,7 @@ extension ScriptInvocationEffects {
         context: Context
     ) -> Bool {
         if let executor = flow.promiseExecutor(in: node, closures: closures) {
-            flushThrows()
-            let prefix = Context(active: context.active, mode: .synchronousPrefix)
-            let outcomes = run(executor, parameters: [:], from: state, context: prefix)
-            return resume(outcomes.map(executorResult), state: &state)
+            return invokePromiseExecutor(executor, state: &state, context: context)
         }
         if flow.completesImmediately(node) {
             return true
@@ -84,6 +94,7 @@ extension ScriptInvocationEffects {
                 context: invocation,
                 generatorArguments: Self.isGenerator(closure) ? generatorArguments : nil
             )
+            recordIterators(createdBy: closure, at: node, in: &outcomes)
             let mayEscape = closures.count > 1 && flow.callbackParametersMayEscape(in: closure)
             let formalCount = flow.callbackFormals(in: closure).count
             let boundTargets = mayEscape || parameters == nil
@@ -118,7 +129,8 @@ extension ScriptInvocationEffects {
                 awaited: completeDirect,
                 from: beforeCall,
                 context: context,
-                generatorArguments: generatorArguments
+                generatorArguments: generatorArguments,
+                at: node
             ))
             if followsResult, !completeDirect {
                 let pending = closures
@@ -138,13 +150,30 @@ extension ScriptInvocationEffects {
         return !exhausted
     }
 
+    private mutating func invokePromiseExecutor(
+        _ executor: SyntaxNode, state: inout State, context: Context
+    ) -> Bool {
+        flushThrows()
+        let prefix = Context(active: context.active, mode: .synchronousPrefix)
+        let resolver = PatternValue(callback: .init(truth: .truthy), hint: .init(), presence: .defined)
+        let outcomes = run(
+            executor,
+            parameters: [:],
+            from: state,
+            context: prefix,
+            generatorArguments: Self.isGenerator(executor) ? [resolver, resolver] : nil
+        )
+        return resume(outcomes.map(executorResult), state: &state)
+    }
+
     private mutating func possibleStates(
         for closures: [SyntaxNode],
         direct: Set<StableID>,
         awaited: Bool,
         from state: State,
         context: Context,
-        generatorArguments: [PatternValue]? = nil
+        generatorArguments: [PatternValue]? = nil,
+        at node: SyntaxNode? = nil
     ) -> [State] {
         var possible = state
         possible.uninterrupted = false
@@ -155,26 +184,33 @@ extension ScriptInvocationEffects {
             replay.deferredScope = direct.contains(closure.id) ? context.deferredScope
                 : closure.firstChild(fieldName: "body")?.range.utf16Range
             let actuals = direct.contains(closure.id) && Self.isGenerator(closure) ? generatorArguments : nil
-            paths += run(closure, parameters: [:], from: possible, context: replay, generatorArguments: actuals)
-                .map(\.state)
+            var outcomes = run(closure, parameters: [:], from: possible, context: replay, generatorArguments: actuals)
+            if direct.contains(closure.id), let node {
+                recordIterators(createdBy: closure, at: node, in: &outcomes)
+            }
+            paths += outcomes.map(\.state)
         }
         return paths
     }
 
-    mutating func suppliedGeneratorArguments(
-        to node: SyntaxNode, callbacks: [ScriptCallbackValue], state: inout State, context: Context
-    ) -> [PatternValue] {
-        let leading = ScriptReceiverFlow.leadingArguments(in: node)
-        let synthetic = leading.map { PatternValue(callback: $0, hint: ReceiverTypeHint(), presence: .defined) }
-        return synthetic + zip(ScriptReceiverFlow.invocationArguments(in: node), callbacks.dropFirst(leading.count))
-            .map { operand, callback in
-                var value = evaluatePatternValue(operand, state: &state, context: context, evaluating: false)
-                    ?? argumentValue(operand, callback: callback)
-                // The loop caller can supply a callback captured before later arguments changed its binding.
-                if value.callback != callback, value.presence != .undefined {
-                    value = argumentValue(operand, callback: callback)
-                }
-                return value
-            }
+    mutating func sourceArgumentSnapshots(for node: SyntaxNode) -> [PatternValue] {
+        // The primary walk has already recorded each binding at its source position. Reading
+        // those bindings keeps a later operand from changing a previously constructed value.
+        let source = flow
+        return ScriptReceiverFlow.leadingArguments(in: node).map {
+            PatternValue(callback: $0, hint: .init(), presence: .defined)
+        } + ScriptReceiverFlow.invocationArguments(in: node).map { operand in
+            argumentSnapshot(of: operand) { source.callbackValue(of: $0) }
+        }
+    }
+
+    mutating func argumentSnapshot(
+        of operand: SyntaxNode,
+        observing value: (SyntaxNode) -> ScriptCallbackValue
+    ) -> PatternValue {
+        var state = State(values: [:])
+        let context = Context(active: [], mode: .completion)
+        return evaluatePatternValue(operand, state: &state, context: context, evaluating: false, observed: value)
+            ?? .unknown
     }
 }

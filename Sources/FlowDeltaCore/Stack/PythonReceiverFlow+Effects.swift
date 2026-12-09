@@ -215,7 +215,13 @@ extension PythonReceiverFlow {
             ) {
                 argumentWrites.formUnion(callback.writes)
             } else if let pending = deferredCall(of: value, in: state) {
-                argumentWrites.formUnion(pending.allWrites)
+                if let selected, effects?.iteratorParameters.contains(selected.name) == false {
+                    for (kind, writes) in pending.writes where kind != .generator && kind != .asyncGenerator {
+                        argumentWrites.formUnion(writes)
+                    }
+                } else {
+                    argumentWrites.formUnion(pending.allWrites)
+                }
             }
         }
         return argumentWrites
@@ -252,7 +258,39 @@ extension PythonReceiverFlow {
         )
     }
 
+    mutating func consumeIterator(
+        _ source: SyntaxNode, kind: PythonExecutionKind, at node: SyntaxNode, in region: Region, state: inout Bindings
+    ) {
+        if let writes = deferredCall(of: source, in: state)?.writes[kind] {
+            invalidateGlobals(writes, at: node, in: region, state: &state)
+        }
+    }
+
+    private static func generatorKind(of body: SyntaxNode, clauses: [SyntaxNode], firstIterable: SyntaxNode?)
+        -> PythonExecutionKind
+    {
+        var pending = [body] + clauses
+        while let part = pending.popLast() {
+            if part.id == firstIterable?.id || part.kind == "generator_expression" {
+                continue
+            }
+            if part.kind == "await" || part.kind == "for_in_clause" && part.children.contains(where: {
+                $0.kind == "async"
+            }) {
+                return .asyncGenerator
+            }
+            let declaration = PythonEvaluatedExpressions.declaration(in: part)
+            if ["lambda", "function_definition", "class_definition"].contains(declaration.kind) {
+                pending.append(contentsOf: PythonEvaluatedExpressions.beforeBody(of: part))
+            } else {
+                pending.append(contentsOf: part.children.filter(\.isNamed))
+            }
+        }
+        return .generator
+    }
+
     mutating func visitComprehension(_ node: SyntaxNode, in region: Region, state: inout [String: State]) {
+        deferredResults[node.id] = nil
         guard let body = node.firstChild(fieldName: "body") else { return }
         let clauses = node.children.filter { $0.id != body.id && $0.isNamed }
         let firstIterable = clauses.first { $0.kind == "for_in_clause" }?.firstChild(fieldName: "right")
@@ -268,6 +306,11 @@ extension PythonReceiverFlow {
             if let target = clause.firstChild(fieldName: "left"), let source = clause.firstChild(fieldName: "right") {
                 if source.id != firstIterable?.id {
                     visit(source, in: inner, state: &values)
+                }
+                if let writes = deferredCall(of: source, in: source.id == firstIterable?.id ? state : values)?
+                    .writes[clause.children.contains(where: { $0.kind == "async" }) ? .asyncGenerator : .generator]
+                {
+                    invalidateGlobals(writes, at: source, in: inner, state: &values)
                 }
                 let element = target.kind == "identifier" ? valueHint(source).iteration?.first.flatMap(\.self) : nil
                 let updates = Dictionary(uniqueKeysWithValues: Set(Self.pattern(target)).map { name in
@@ -285,7 +328,13 @@ extension PythonReceiverFlow {
         }
         visit(body, in: inner.ending(at: body.range.end.utf16Offset), state: &values)
         let effects = comprehensionWrites.removeLast().writes
-        guard node.kind != "generator_expression" else { return }
+        if node.kind == "generator_expression" {
+            if !effects.isEmpty {
+                let kind = Self.generatorKind(of: body, clauses: clauses, firstIterable: firstIterable)
+                deferredResults[node.id] = PythonDeferredCall(writes: [kind: effects], result: nil)
+            }
+            return
+        }
         invalidateGlobals(effects, at: node, in: region, state: &state)
         let writes = Self.lexicalNames(in: node).writes
         apply(

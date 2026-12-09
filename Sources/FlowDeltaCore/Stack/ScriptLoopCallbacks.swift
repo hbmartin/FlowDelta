@@ -16,6 +16,12 @@ struct ScriptLoopCallbacks {
     var reached: Set<StableID> = []
     var invocationMutations: Set<ScriptReceiverFlow.Mutation> = []
     var controls: [Control] = []
+    private var observedLeaves: Set<StableID> = []
+    private var observedValues: [StableID: ScriptCallbackValue] = [:]
+
+    init(flow: ScriptReceiverFlow) {
+        self.flow = flow
+    }
 
     mutating func replayLoop(
         _ node: SyntaxNode, incoming: State, labels: Set<String> = []
@@ -60,6 +66,11 @@ struct ScriptLoopCallbacks {
     @discardableResult
     private mutating func replay(_ node: SyntaxNode, state: inout State) -> Bool {
         reached.insert(node.id)
+        defer {
+            if observedLeaves.contains(node.id) {
+                observedValues[node.id] = flow.callbackValue(of: node) { state[$0] }
+            }
+        }
         guard !ScriptReceiverFlow.callables.contains(node.kind) else { return true }
         switch node.kind {
         case let kind where Self.loops.contains(kind):
@@ -170,15 +181,32 @@ struct ScriptLoopCallbacks {
 
     private mutating func replayInvocation(_ node: SyntaxNode, state: inout State) -> Bool {
         let callee = node.firstChild(fieldName: "function")?.id
-        let argumentIDs = Set(ScriptReceiverFlow.invocationArguments(in: node).map(\.id))
+        let operands = ScriptReceiverFlow.invocationArguments(in: node)
+        let argumentIDs = Set(operands.map(\.id))
+        let spread = operands.contains { $0.kind == "spread_element" }
         var arguments = ScriptReceiverFlow.leadingArguments(in: node)
+        var snapshots = arguments.map {
+            ScriptInvocationEffects.PatternValue(callback: $0, hint: .init(), presence: .defined)
+        }
         var direct = ScriptCallbackValue()
+        let receiver = flow.hasAsyncIterators ? ScriptReceiverFlow.iteratorReceiver(in: node) : nil
+        var iterator: ScriptCallbackValue?
         var possible: Set<StableID> = []
         for operand in ScriptReceiverFlow.invocationOperands(in: node) {
-            guard replay(operand, state: &state) else { return false }
-            let value = flow.callbackValue(of: operand, overriding: { state[$0] })
+            let value: ScriptCallbackValue
+            if !spread, argumentIDs.contains(operand.id), flow.isGeneratorTarget(direct) {
+                guard let snapshot = replayArgument(operand, state: &state) else { return false }
+                snapshots.append(snapshot)
+                value = snapshot.callback
+            } else {
+                guard replay(operand, state: &state) else { return false }
+                value = flow.callbackValue(of: operand) { state[$0] }
+            }
             if operand.id == callee {
                 direct = value
+                if let receiver {
+                    iterator = flow.callbackValue(of: receiver) { state[$0] }
+                }
             }
             if argumentIDs.contains(operand.id) {
                 arguments.append(value)
@@ -191,7 +219,13 @@ struct ScriptLoopCallbacks {
         let closures = possible.compactMap { flow.callableNodes[$0] }
         let position = node.range.start.utf16Offset
         let effects = flow.invocationWrites(
-            of: node, closures: closures, direct: direct, arguments: arguments, overriding: state
+            of: node,
+            closures: closures,
+            direct: direct,
+            arguments: arguments,
+            generatorArguments: snapshots,
+            iterator: iterator,
+            overriding: state
         )
         invocationMutations.formUnion(effects.writes)
         let writes = Dictionary(grouping: effects.writes, by: \.location)
@@ -205,6 +239,24 @@ struct ScriptLoopCallbacks {
             }
         }
         return true
+    }
+
+    private mutating func replayArgument(
+        _ operand: SyntaxNode, state: inout State
+    ) -> ScriptInvocationEffects.PatternValue? {
+        let leaves = ScriptInvocationEffects.patternValueLeaves(of: operand)
+        let previous = observedLeaves
+        observedLeaves.formUnion(leaves)
+        defer {
+            observedLeaves = previous
+            for id in leaves.subtracting(previous) {
+                observedValues.removeValue(forKey: id)
+            }
+        }
+        guard replay(operand, state: &state) else { return nil }
+        let values = observedValues
+        var effects = ScriptInvocationEffects(flow: flow, node: operand)
+        return effects.argumentSnapshot(of: operand) { values[$0.id] ?? .init() }
     }
 
     private mutating func replayBranches(of node: SyntaxNode, branches: [SyntaxNode], state: inout State) -> Bool {
