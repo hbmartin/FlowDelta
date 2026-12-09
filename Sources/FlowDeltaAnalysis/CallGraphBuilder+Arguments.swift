@@ -179,9 +179,35 @@ struct SwiftRequirementSignature: Equatable {
         }
         guard parameters.count == clause.count else { return nil }
         generics = Self.canonicalTokens(genericTokens[...], binders: binders)
-        let suffix = Self.canonicalTokens(header.dropFirst(close + 1), binders: binders)
-        resultAndEffects = Self.canonicalResult(suffix, builtinVoid: builtinVoid)
+        let suffix = header.dropFirst(close + 1)
+        let constraints = Self.topLevelToken("where", in: suffix)
+        let effectsAndResult = suffix[..<constraints]
+        let resultArrow = Self.topLevelToken("->", in: effectsAndResult)
+        // The unescaped clause introducer and leading function effects are syntax. Typed
+        // throws still contains type references inside its parentheses.
+        let effects = Self.canonicalTokens(effectsAndResult[..<resultArrow], binders: binders, inEffects: true)
+        let result = Self.canonicalTokens(effectsAndResult[resultArrow...], binders: binders)
+        let whereClause = suffix[constraints...]
+        let requirements = Array(whereClause.prefix(1))
+            + Self.canonicalTokens(whereClause.dropFirst(), binders: binders)
+        resultAndEffects = Self.canonicalResult(effects + result + requirements, builtinVoid: builtinVoid)
         isStatic = header[..<function].contains("static") || header[..<function].contains("class")
+    }
+
+    private static func topLevelToken(_ token: String, in tokens: ArraySlice<String>) -> Int {
+        var depth = 0
+        for index in tokens.indices {
+            let current = tokens[index]
+            if depth == 0, current == token {
+                return index
+            }
+            switch current {
+            case "(", "[", "<": depth += 1
+            case ")", "]", ">": depth -= 1
+            default: break
+            }
+        }
+        return tokens.endIndex
     }
 
     private static func genericBinders(in tokens: [String]) -> [String: String] {
@@ -230,7 +256,9 @@ struct SwiftRequirementSignature: Equatable {
         return canonicalTokens(tokens[...], binders: binders).joined(separator: " ")
     }
 
-    private static func canonicalTokens(_ tokens: ArraySlice<String>, binders: [String: String]) -> [String] {
+    private static func canonicalTokens(
+        _ tokens: ArraySlice<String>, binders: [String: String], inEffects: Bool = false
+    ) -> [String] {
         guard !binders.isEmpty else { return Array(tokens) }
         var scopes: [String] = []
         return tokens.indices.map { index in
@@ -245,7 +273,7 @@ struct SwiftRequirementSignature: Equatable {
             }
             let qualified = index > tokens.startIndex && tokens[index - 1] == "."
             let tupleLabel = scopes.last == "(" && index + 1 < tokens.endIndex && tokens[index + 1] == ":"
-            if qualified || tupleLabel {
+            if qualified || tupleLabel || inEffects && scopes.isEmpty {
                 return token
             }
             return binders[identifierSpelling(token)] ?? token

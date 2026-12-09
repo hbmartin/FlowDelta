@@ -1,5 +1,5 @@
 extension ScriptInvocationEffects {
-    struct FinalizerFrame: Hashable {
+    struct FinalizerFrame: Hashable, Sendable {
         let body: SyntaxNode
         let site: Suspension
         let active: Set<StableID>
@@ -27,7 +27,7 @@ extension ScriptInvocationEffects {
         }
     }
 
-    enum Finalizer: Hashable {
+    enum Finalizer: Hashable, Sendable {
         case resuming(FinalizerFrame)
         case returning(Settlement, adopting: Bool)
         case returningValue

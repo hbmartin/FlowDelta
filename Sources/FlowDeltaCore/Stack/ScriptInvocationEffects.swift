@@ -9,7 +9,7 @@ struct ScriptInvocationEffects {
         case completion
     }
 
-    enum Exit: Hashable {
+    enum Exit: Hashable, Sendable {
         case normal
         case returned(ScriptCallbackValue.Truth)
         case thrown
@@ -19,19 +19,21 @@ struct ScriptInvocationEffects {
         case jump(StableID, breaking: Bool)
     }
 
-    struct Suspension: Hashable {
+    struct Suspension: Hashable, Sendable {
         let offset: Int
         let mayReject: Bool
+        var adoption: [Settlement]?
+        var isYield = false
     }
 
-    struct DeferredScope: Hashable {
+    struct DeferredScope: Hashable, Sendable {
         let range: Range<Int>
         let values: [Location: ScriptCallbackValue]
         let initialized: Set<Location>
         let maybeInitialized: Set<Location>
     }
 
-    indirect enum Settlement: Hashable {
+    indirect enum Settlement: Hashable, Sendable {
         case fulfilled
         case rejected
         case unknown
@@ -67,6 +69,7 @@ struct ScriptInvocationEffects {
         var resumingAt: Int?
         var hasFinalizer = false
         var isAsync = false
+        var iteratorReplay = false
     }
 
     struct Control {
@@ -93,11 +96,13 @@ struct ScriptInvocationEffects {
     private var pendingThrows: ThrowSummary?
     private var stops: [Path] = []
     var controls: [Control] = []
+    var observedTry: StableID?
+    var iteratorCatchEntry: [Location: ScriptCallbackValue] = [:]
 
-    init(flow: ScriptReceiverFlow, node: SyntaxNode, visitLimit: Int = 50000) {
+    init(flow: ScriptReceiverFlow, node: SyntaxNode, visitLimit: Int = 50000, atEntry: Bool = false) {
         self.flow = flow
         offset = node.range.start.utf16Offset
-        captureOffset = node.range.end.utf16Offset
+        captureOffset = atEntry ? offset : node.range.end.utf16Offset
         visitsLeft = visitLimit
     }
 
@@ -111,6 +116,7 @@ struct ScriptInvocationEffects {
         overriding: [Location: ScriptCallbackValue]
     ) -> (writes: [Mutation], definite: Set<StableID>, detached: Set<Mutation>) {
         let initial = State(values: overriding)
+        let checkpoint = stopCheckpoint()
         var result = initial
         let awaited = flow.awaitedCalls.contains(node.id)
         let executor = flow.promiseExecutor(in: node, closures: closures)
@@ -137,19 +143,29 @@ struct ScriptInvocationEffects {
             {
                 result.values.merge(parameters) { _, new in new }
             }
-            let roots = closures.flatMap(flow.replayRoots) + flow.iteratorBodies(for: iterator)
-            widen(roots, state: &result)
+            widen(closures.flatMap(flow.replayRoots), state: &result)
+            if awaited {
+                widenIterators(iterator, state: &result)
+            }
         }
         var published = result.writes.filter {
             $0.location.scope.contains(offset) && !ScriptReceiverFlow.isIteratorLocation($0.location)
         }
         var definite = exhausted || !continues || (executor == nil && !awaited) ? [] : result.definite
-        if continues, !exhausted {
-            let iteratorUpdates = Set(result.writes.map(\.location).filter(ScriptReceiverFlow.isIteratorLocation))
-            for location in iteratorUpdates {
-                if let value = result.values[location] {
-                    published.insert(Mutation(location: location, hint: .init(), callback: value, site: node.id))
-                    definite.insert(node.id)
+        let exceptions = takeStops(from: checkpoint) { $0 == .thrown }
+        if !exhausted, flow.hasAsyncIterators {
+            let outcomes = (continues ? [result] : []) + exceptions.map(\.state)
+            for (location, value) in iteratorUpdates(in: joined(outcomes)) {
+                published.insert(Mutation(location: location, hint: .init(), callback: value, site: node.id))
+                definite.insert(node.id)
+            }
+            if continues {
+                let results = Set(result.writes.map(\.location).filter(ScriptReceiverFlow.isIteratorResult))
+                for location in results {
+                    if let value = result.values[location] {
+                        published.insert(Mutation(location: location, hint: .init(), callback: value, site: node.id))
+                        definite.insert(node.id)
+                    }
                 }
             }
         }
@@ -382,6 +398,8 @@ extension ScriptInvocationEffects {
             return visitReturn(node, state: &state, context: context)
         case "await_expression":
             return visitAwait(node, state: &state, context: context)
+        case "yield_expression" where context.iteratorReplay:
+            return visitIteratorYield(node, state: &state, context: context)
         case "labeled_statement":
             return visitLabel(node, state: &state, context: context)
         case "break_statement", "continue_statement":
@@ -550,8 +568,17 @@ extension ScriptInvocationEffects {
         )
         widening.visit(roots)
         state.uninterrupted = false
-        state.values = widening.values
-        state.writes.formUnion(widening.writes)
+        if widening.iteratorScopes.isEmpty {
+            state.values = widening.values
+            state.writes.formUnion(widening.writes)
+        } else {
+            let local = widening.iteratorScopes
+            func visible(_ location: Location) -> Bool {
+                !local.contains { $0.contains(location.scope.lowerBound) }
+            }
+            state.values.merge(widening.values.filter { visible($0.key) }) { _, value in value }
+            state.writes.formUnion(widening.writes.filter { visible($0.location) })
+        }
         wideningInvocationInspections += widening.invocationInspections
     }
 }

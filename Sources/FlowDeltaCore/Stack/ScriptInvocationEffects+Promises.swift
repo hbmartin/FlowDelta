@@ -80,28 +80,71 @@ extension ScriptInvocationEffects {
             return true
         }
         guard let operand = node.children.first(where: Self.isOperand) else { return true }
+        return visitAwaitOperand(operand, at: node, state: &state, context: context)
+    }
+
+    mutating func visitIteratorYield(_ node: SyntaxNode, state: inout State, context: Context) -> Bool {
+        visitAwaitOperand(
+            node.children.first(where: Self.isOperand), at: node, state: &state, context: context, isYield: true
+        )
+    }
+
+    private mutating func visitAwaitOperand(
+        _ operand: SyntaxNode?,
+        at node: SyntaxNode,
+        state: inout State,
+        context: Context,
+        isYield: Bool = false
+    ) -> Bool {
         var awaiting = context
-        if context.mode == .completion {
-            awaiting.awaiting = Set(ScriptReceiverFlow.resultNodes(in: operand).map(\.id))
+        if let operand {
+            let results = Set(ScriptReceiverFlow.resultNodes(in: operand).map(\.id))
+            if context.mode == .completion {
+                awaiting.awaiting = results
+            } else if context.iteratorReplay {
+                awaiting.capturing = results
+            }
+            guard visit(operand, state: &state, context: awaiting) else { return false }
         }
-        guard visit(operand, state: &state, context: awaiting) else { return false }
-        let mayReject = mayBeThenable(operand, in: state)
+        let mayReject = operand.map { mayBeThenable($0, in: state) } ?? false
         if context.mode != .completion {
-            let site = Suspension(offset: node.range.start.utf16Offset, mayReject: mayReject)
+            let adoption = context.iteratorReplay
+                ? operand.map { awaitSettlements(of: $0, in: &state) } ?? [.fulfilled] : nil
+            let site = Suspension(
+                offset: node.range.start.utf16Offset, mayReject: mayReject, adoption: adoption, isYield: isYield
+            )
             stop(Path(exit: .suspended(site), state: state))
             return false
         }
         // The operand runs synchronously before the suspension lets detached work advance.
         applyDetachedWrites(to: &state)
-        // Known direct calls have already delivered their outcomes. Unknown invocations include a thrown path.
-        if mayReject, ScriptReceiverFlow.resultCall(in: operand) == nil {
+        if mayReject, let operand, ScriptReceiverFlow.resultCall(in: operand) == nil {
             recordPossibleThrow(in: &state)
         }
         return true
     }
 
+    private func awaitSettlements(of node: SyntaxNode, in state: inout State) -> [Settlement] {
+        operandResults(of: node, in: &state).map { result in
+            switch result {
+            case let .promise(settlement): settlement
+            case .value: .fulfilled
+            case .unknown: .unknown
+            }
+        }
+    }
+
     private mutating func applyDetachedWrites(to state: inout State) {
-        let detached = state.detached
+        var detached = state.detached
+        if flow.hasAsyncIterators {
+            let tracked = state.values.keys.filter(ScriptReceiverFlow.isIteratorProgress)
+            let locations = flow.iteratorProgressLocations.union(tracked)
+            for location in locations {
+                if case let .progress(progress) = capture(location, in: state)?.iterator {
+                    detached.formUnion(progress.deferred)
+                }
+            }
+        }
         for write in detached {
             let prior = capture(write.location, in: state) ?? ScriptCallbackValue()
             applyWrite(

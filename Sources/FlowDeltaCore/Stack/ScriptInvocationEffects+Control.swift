@@ -17,6 +17,9 @@ extension ScriptInvocationEffects {
             paths.removeAll { $0.exit == .thrown }
             if !thrown.isEmpty {
                 var caught = joined(thrown)
+                if observedTry == node.id {
+                    iteratorCatchEntry = iteratorUpdates(in: caught)
+                }
                 if visit(handler, state: &caught, context: protected) {
                     paths.append(Path(exit: .normal, state: caught))
                 }
@@ -41,6 +44,25 @@ extension ScriptInvocationEffects {
             paths = finalized
         }
         return resume(paths, including: allWrites, state: &state)
+    }
+
+    struct IteratorTryUpdates {
+        var handler: [Location: ScriptCallbackValue] = [:]
+        var following: [Location: ScriptCallbackValue] = [:]
+    }
+
+    func iteratorUpdates(in state: State) -> [Location: ScriptCallbackValue] {
+        let locations = Set(state.writes.map(\.location).filter(ScriptReceiverFlow.isIteratorProgress))
+        return state.values.filter { locations.contains($0.key) }
+    }
+
+    mutating func iteratorTryUpdates(for node: SyntaxNode) -> IteratorTryUpdates {
+        observedTry = node.id
+        var state = State(values: [:])
+        let context = Context(active: [], mode: .completion)
+        let continues = visitTry(node, state: &state, context: context)
+        guard !exhausted else { return IteratorTryUpdates() }
+        return IteratorTryUpdates(handler: iteratorCatchEntry, following: continues ? iteratorUpdates(in: state) : [:])
     }
 
     private mutating func finalize(
@@ -288,7 +310,7 @@ extension ScriptInvocationEffects {
         return !continuation.isEmpty
     }
 
-    private func operandResults(of node: SyntaxNode, in state: inout State) -> [OperandResult] {
+    func operandResults(of node: SyntaxNode, in state: inout State) -> [OperandResult] {
         if let result = ScriptReceiverFlow.resultOperand(in: node),
            let captured = state.results.removeValue(forKey: result.id)
         {

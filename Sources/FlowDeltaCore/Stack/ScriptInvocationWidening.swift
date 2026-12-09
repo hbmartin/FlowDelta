@@ -10,6 +10,7 @@ struct ScriptInvocationWidening {
     private(set) var values: [Location: ScriptCallbackValue]
     private(set) var writes: Set<Mutation> = []
     private(set) var invocationInspections = 0
+    private(set) var iteratorScopes: Set<Range<Int>> = []
     private var pending: [SyntaxNode] = []
     private var visited: Set<StableID> = []
     private var queue: [SyntaxNode] = []
@@ -82,9 +83,7 @@ struct ScriptInvocationWidening {
                     reads.insert(location)
                     return capture(location)
                 }
-                for body in flow.iteratorBodies(for: iterator) where followed.insert(body.id).inserted {
-                    pending.append(body)
-                }
+                followIterators(iterator, reading: &reads)
             }
             register(node, reading: reads)
             let pass = operands.contains { $0.kind == "spread_element" } ? nil : arguments
@@ -111,6 +110,32 @@ struct ScriptInvocationWidening {
             for write in mutations {
                 writes.insert(write)
                 grow(write.location, toInclude: write.callback)
+            }
+        }
+    }
+
+    private mutating func followIterators(_ value: ScriptCallbackValue, reading reads: inout Set<Location>) {
+        guard case let .references(iterators, _) = value.iterator else { return }
+        for iterator in iterators.sorted(by: { ($0.callable, $0.creation) < ($1.callable, $1.creation) }) {
+            let location = flow.iteratorLocation(iterator)
+            reads.insert(location)
+            let progress = capture(location)?.iterator
+            guard progress != .progress(.complete),
+                  let body = flow.callableNodes[iterator.callable]?.firstChild(fieldName: "body")
+            else { continue }
+            if case let .progress(position) = progress, let frame = position.frame {
+                for location in frame.values.keys.sorted(by: {
+                    ($0.scope.lowerBound, $0.scope.upperBound, $0.name)
+                        < ($1.scope.lowerBound, $1.scope.upperBound, $1.name)
+                }) {
+                    if let value = frame.values[location] {
+                        grow(location, toInclude: value, initializesParameter: true)
+                    }
+                }
+            }
+            iteratorScopes.insert(body.range.utf16Range)
+            if followed.insert(body.id).inserted {
+                pending.append(body)
             }
         }
     }
