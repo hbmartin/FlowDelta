@@ -18,7 +18,7 @@ extension ScriptInvocationEffects {
             if !thrown.isEmpty {
                 var caught = joined(thrown)
                 if observedTry == node.id {
-                    iteratorCatchEntry = iteratorUpdates(in: caught)
+                    tryHandlerEntry = caught
                 }
                 if visit(handler, state: &caught, context: protected) {
                     paths.append(Path(exit: .normal, state: caught))
@@ -28,6 +28,15 @@ extension ScriptInvocationEffects {
             }
         }
         if let finalizer {
+            if observedTry == node.id {
+                let inputs = paths.filter {
+                    if case .suspended = $0.exit {
+                        return false
+                    }
+                    return $0.exit != .blocked
+                }
+                tryFinalizerEntry = joined(inputs.map(\.state))
+            }
             var finalized: [Path] = []
             for var path in merged(paths) {
                 allWrites.formUnion(path.state.writes)
@@ -47,8 +56,9 @@ extension ScriptInvocationEffects {
     }
 
     struct IteratorTryUpdates {
-        var handler: [Location: ScriptCallbackValue] = [:]
-        var following: [Location: ScriptCallbackValue] = [:]
+        var handler: [Location: ScriptReceiverFlow.Value] = [:]
+        var finalizer: [Location: ScriptReceiverFlow.Value] = [:]
+        var following: [Location: ScriptReceiverFlow.Value] = [:]
     }
 
     func iteratorUpdates(in state: State) -> [Location: ScriptCallbackValue] {
@@ -62,7 +72,21 @@ extension ScriptInvocationEffects {
         let context = Context(active: [], mode: .completion)
         let continues = visitTry(node, state: &state, context: context)
         guard !exhausted else { return IteratorTryUpdates() }
-        return IteratorTryUpdates(handler: iteratorCatchEntry, following: continues ? iteratorUpdates(in: state) : [:])
+        return IteratorTryUpdates(
+            handler: tryHandlerEntry.map(tryUpdates(in:)) ?? [:],
+            finalizer: tryFinalizerEntry.map(tryUpdates(in:)) ?? [:],
+            following: continues ? tryUpdates(in: state) : [:]
+        )
+    }
+
+    private func tryUpdates(in state: State) -> [Location: ScriptReceiverFlow.Value] {
+        let iterators = iteratorUpdates(in: state)
+        guard !iterators.isEmpty else { return [:] }
+        var updates = iterators.mapValues { ScriptReceiverFlow.Value(hint: .init(), callback: $0) }
+        for (location, hint) in state.receiverHints where location.scope.contains(offset) {
+            updates[location] = ScriptReceiverFlow.Value(hint: hint, callback: capture(location, in: state) ?? .init())
+        }
+        return updates
     }
 
     private mutating func finalize(
@@ -440,6 +464,7 @@ extension ScriptInvocationEffects {
             }
             for index in backEdges.indices {
                 backEdges[index].values = backEdges[index].values.filter { $0.key.scope.contains(start) }
+                backEdges[index].receiverHints = backEdges[index].receiverHints.filter { $0.key.scope.contains(start) }
                 backEdges[index].initialized = backEdges[index].initialized.filter { $0.scope.contains(start) }
                 backEdges[index].maybeInitialized = backEdges[index].maybeInitialized
                     .filter { $0.scope.contains(start) }
@@ -447,7 +472,8 @@ extension ScriptInvocationEffects {
             // Back edges have all run the body. The first entry can reach the exit only through
             // the first condition check; blending it into later checks loses guaranteed first-iteration effects.
             let next = joined((recurrent.map { [$0] } ?? []) + backEdges)
-            if next.values == entry.values, next.initialized == entry.initialized,
+            if next.values == entry.values, next.receiverHints == entry.receiverHints,
+               next.initialized == entry.initialized,
                next.maybeInitialized == entry.maybeInitialized
             {
                 return finishLoop(at: next, exit: exit ?? (knownNonemptyArray ? next : nil), state: &state)

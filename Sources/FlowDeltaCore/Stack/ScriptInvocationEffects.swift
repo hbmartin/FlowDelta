@@ -38,6 +38,7 @@ struct ScriptInvocationEffects {
         case rejected
         case unknown
         case continuation(Suspension, callable: StableID, active: Set<StableID>)
+        case iteratorRequest(IteratorRequest)
         case scoped(DeferredScope, Settlement)
         case finalizing(Settlement, Finalizer)
     }
@@ -52,6 +53,7 @@ struct ScriptInvocationEffects {
         let mode: Mode
         let active: Set<StableID>
         let values: [Location: ScriptCallbackValue]
+        let receiverHints: [Location: ReceiverTypeHint]
         let initialized: Set<Location>
         let maybeInitialized: Set<Location>
         let parameters: [Location: ScriptCallbackValue]
@@ -85,10 +87,12 @@ struct ScriptInvocationEffects {
     private var visitsLeft: Int
     var exhausted = false
     private(set) var wideningInvocationInspections = 0
+    private(set) var iteratorPreviewInspections = 0
     private var transfers: [Key: [Path]] = [:]
     private struct ThrowSummary {
         var state: State
         var changedValues: Set<Location> = []
+        var changedHints: Set<Location> = []
         var newWrites: Set<Mutation> = []
         var newInitializations: Set<Location> = []
     }
@@ -97,7 +101,8 @@ struct ScriptInvocationEffects {
     private var stops: [Path] = []
     var controls: [Control] = []
     var observedTry: StableID?
-    var iteratorCatchEntry: [Location: ScriptCallbackValue] = [:]
+    var tryHandlerEntry: State?
+    var tryFinalizerEntry: State?
 
     init(flow: ScriptReceiverFlow, node: SyntaxNode, visitLimit: Int = 50000, atEntry: Bool = false) {
         self.flow = flow
@@ -187,6 +192,7 @@ struct ScriptInvocationEffects {
         let generator = Self.isGenerator(closure)
         let range = body.range.utf16Range
         let incoming = state.values.filter { !range.contains($0.key.scope.lowerBound) }
+        let receiverHints = state.receiverHints.filter { !range.contains($0.key.scope.lowerBound) }
         let initialized = state.initialized.filter { !range.contains($0.scope.lowerBound) }
         let maybeInitialized = state.maybeInitialized.filter { !range.contains($0.scope.lowerBound) }
         let key = Key(
@@ -194,6 +200,7 @@ struct ScriptInvocationEffects {
             mode: context.mode,
             active: context.active,
             values: incoming,
+            receiverHints: receiverHints,
             initialized: initialized,
             maybeInitialized: maybeInitialized,
             parameters: parameters,
@@ -206,6 +213,7 @@ struct ScriptInvocationEffects {
 
         var local = State(
             values: incoming.merging(parameters) { _, value in value },
+            receiverHints: receiverHints,
             initialized: initialized,
             maybeInitialized: maybeInitialized
         )
@@ -260,7 +268,7 @@ struct ScriptInvocationEffects {
             controls = callerControls
         }
         paths = merged(paths).map {
-            transfer(of: $0, scope: range, incoming: incoming, closure: closure, context: context)
+            transfer(of: $0, scope: range, incoming: key, closure: closure, context: context)
         }
         if !exhausted {
             transfers[key] = paths
@@ -271,7 +279,7 @@ struct ScriptInvocationEffects {
     private func transfer(
         of path: Path,
         scope range: Range<Int>,
-        incoming: [Location: ScriptCallbackValue],
+        incoming: Key,
         closure: SyntaxNode,
         context: Context
     ) -> Path {
@@ -281,7 +289,10 @@ struct ScriptInvocationEffects {
             result.iteratorFrame = ScriptIteratorFact.Frame(statement: 0, scope: range, state: result)
         }
         result.values = result.values.filter { location, value in
-            !range.contains(location.scope.lowerBound) && incoming[location] != value
+            !range.contains(location.scope.lowerBound) && incoming.values[location] != value
+        }
+        result.receiverHints = result.receiverHints.filter { location, hint in
+            !range.contains(location.scope.lowerBound) && incoming.receiverHints[location] != hint
         }
         result.initialized = result.initialized.filter { !range.contains($0.scope.lowerBound) }
         result.maybeInitialized = result.maybeInitialized.filter { !range.contains($0.scope.lowerBound) }
@@ -330,6 +341,11 @@ struct ScriptInvocationEffects {
             let outgoing = pendingThrows.flatMap { capture(location, in: $0.state) }
             pendingThrows?.state.values[location] = (outgoing ?? ScriptCallbackValue()).joined(with: incoming)
         }
+        for location in pendingThrows?.changedHints ?? [] {
+            let incoming = receiverHint(at: location, in: state)
+            let previous = pendingThrows.map { receiverHint(at: location, in: $0.state) }
+            pendingThrows?.state.receiverHints[location] = previous == incoming ? incoming : .init()
+        }
         if let writes = pendingThrows?.newWrites {
             pendingThrows?.state.writes.formUnion(writes)
         }
@@ -337,6 +353,7 @@ struct ScriptInvocationEffects {
             pendingThrows?.state.maybeInitialized.formUnion(initializations)
         }
         pendingThrows?.changedValues.removeAll(keepingCapacity: true)
+        pendingThrows?.changedHints.removeAll(keepingCapacity: true)
         pendingThrows?.newWrites.removeAll(keepingCapacity: true)
         pendingThrows?.newInitializations.removeAll(keepingCapacity: true)
     }
@@ -352,6 +369,7 @@ struct ScriptInvocationEffects {
     func applying(_ transfer: State, to initial: State) -> State {
         var result = initial
         result.values.merge(transfer.values, uniquingKeysWith: { _, new in new })
+        result.receiverHints.merge(transfer.receiverHints, uniquingKeysWith: { _, new in new })
         result.initialized.formUnion(transfer.initialized)
         result.maybeInitialized.formUnion(transfer.maybeInitialized)
         result.writes.formUnion(transfer.writes)
@@ -373,6 +391,10 @@ extension ScriptInvocationEffects {
         }
         visitsLeft -= 1
         return true
+    }
+
+    mutating func recordIteratorPreview(inspected count: Int) {
+        iteratorPreviewInspections += count
     }
 
     @discardableResult
@@ -557,14 +579,25 @@ extension ScriptInvocationEffects {
         if state.uninterrupted, definite {
             state.definite.insert(write.site)
         }
+        if observedTry != nil, !ScriptReceiverFlow.isIteratorLocation(write.location) {
+            let hint = receiverHint(at: write.location, in: state)
+            let next = definite || hint == write.hint ? write.hint : ReceiverTypeHint()
+            if state.receiverHints.updateValue(next, forKey: write.location) != next {
+                pendingThrows?.changedHints.insert(write.location)
+            }
+        }
     }
 
-    mutating func widen(_ roots: [SyntaxNode], state: inout State) {
+    @discardableResult
+    mutating func widen(
+        _ roots: [SyntaxNode], state: inout State, operationsOnly: Bool = false, synchronousOnly: Bool = false
+    ) -> Set<Location> {
         flushThrows()
         var widening = ScriptInvocationWidening(
             flow: flow, offset: offset, captureOffset: captureOffset, values: state.values
         )
-        widening.visit(roots)
+        widening.synchronousOnly = synchronousOnly
+        widening.visit(roots, operationsOnly: operationsOnly)
         state.uninterrupted = false
         if widening.iteratorScopes.isEmpty {
             state.values = widening.values
@@ -577,6 +610,14 @@ extension ScriptInvocationEffects {
             state.values.merge(widening.values.filter { visible($0.key) }) { _, value in value }
             state.writes.formUnion(widening.writes.filter { visible($0.location) })
         }
+        if observedTry != nil {
+            for write in widening.writes where !ScriptReceiverFlow.isIteratorLocation(write.location)
+                && receiverHint(at: write.location, in: state) != write.hint
+            {
+                state.receiverHints[write.location] = ReceiverTypeHint()
+            }
+        }
         wideningInvocationInspections += widening.invocationInspections
+        return widening.readLocations
     }
 }

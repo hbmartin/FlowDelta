@@ -352,8 +352,9 @@ final class PR57ScriptAndSwiftTests: XCTestCase {
             """#)
         ])
         XCTAssertEqual(
-            try pr53Edges(report, callers: ["run", "detached", "yieldRejection"], members: ["charge"]),
+            try pr53Edges(report, callers: ["run", "after_catch", "detached", "yieldRejection"], members: ["charge"]),
             [
+                "after_catch -> Fast.charge @ use.js",
                 "detached -> Slow.charge @ use.js",
                 "run -> Slow.charge @ use.js",
                 "yieldRejection -> Slow.charge @ use.js"

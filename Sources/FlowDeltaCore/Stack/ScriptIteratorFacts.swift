@@ -1,0 +1,261 @@
+/// Iterator references travel with values. Progress belongs to the creation site so aliases share it.
+enum ScriptIteratorFact: Hashable, Sendable {
+    struct Reference: Hashable, Sendable {
+        let creation: StableID
+        let callable: StableID
+    }
+
+    struct Frame: Hashable, Sendable {
+        let statement: Int
+        let values: [ScriptReceiverFlow.Location: ScriptCallbackValue]
+        let hints: [ScriptReceiverFlow.Location: ReceiverTypeHint]
+        let initialized: Set<ScriptReceiverFlow.Location>
+        let maybeInitialized: Set<ScriptReceiverFlow.Location>
+        private init(
+            statement: Int,
+            values: [ScriptReceiverFlow.Location: ScriptCallbackValue],
+            hints: [ScriptReceiverFlow.Location: ReceiverTypeHint],
+            initialized: Set<ScriptReceiverFlow.Location>,
+            maybeInitialized: Set<ScriptReceiverFlow.Location>
+        ) {
+            self.statement = statement
+            self.values = values
+            self.hints = hints
+            self.initialized = initialized
+            self.maybeInitialized = maybeInitialized
+        }
+
+        init(statement: Int, scope: Range<Int>, state: ScriptInvocationEffects.State) {
+            self.statement = statement
+            values = state.values.filter { scope.contains($0.key.scope.lowerBound) }
+            hints = state.receiverHints.filter { scope.contains($0.key.scope.lowerBound) }
+            initialized = state.initialized.filter { scope.contains($0.scope.lowerBound) }
+            maybeInitialized = state.maybeInitialized.filter { scope.contains($0.scope.lowerBound) }
+        }
+
+        func joined(with other: Self) -> Self {
+            var all = values.merging(other.values) { $0.joined(with: $1) }
+            for location in all.keys where values[location] == nil || other.values[location] == nil {
+                all[location] = all[location]?.joined(with: .init())
+            }
+            var mergedHints: [ScriptReceiverFlow.Location: ReceiverTypeHint] = [:]
+            for location in Set(hints.keys).union(other.hints.keys) {
+                mergedHints[location] = hints[location] == other.hints[location] ? hints[location] : .init()
+            }
+            return Self(
+                statement: min(statement, other.statement),
+                values: all,
+                hints: mergedHints,
+                initialized: initialized.intersection(other.initialized),
+                maybeInitialized: maybeInitialized.union(other.maybeInitialized)
+            )
+        }
+    }
+
+    struct Pending: Hashable, Sendable {
+        let frame: Frame
+        let site: ScriptInvocationEffects.Suspension?
+        var origin: StableID?
+        var firstRequest = 0
+        var canStart = false
+        var queued = 0
+        var deferred: Set<ScriptReceiverFlow.Mutation> = []
+        var preview: Preview?
+    }
+
+    struct Preview: Hashable, Sendable {
+        var next: Int
+        var requests = 0
+        var values: [ScriptReceiverFlow.Location: ScriptCallbackValue] = [:]
+        var reads: [ScriptReceiverFlow.Location: ScriptCallbackValue] = [:]
+    }
+
+    enum Progress: Hashable, Sendable {
+        case ready(Frame)
+        case pending(Pending)
+        case complete
+        case uncertain(Frame?, Set<ScriptReceiverFlow.Mutation>)
+
+        var frame: Frame? {
+            switch self {
+            case let .ready(frame), let .uncertain(frame?, _): frame
+            case let .pending(pending): pending.frame
+            case .complete, .uncertain(nil, _): nil
+            }
+        }
+
+        var deferred: Set<ScriptReceiverFlow.Mutation> {
+            switch self {
+            case let .pending(pending): pending.deferred
+            case let .uncertain(_, writes): writes
+            case .ready, .complete: []
+            }
+        }
+
+        func joined(with other: Self?) -> Self {
+            if self == other {
+                return self
+            }
+            switch (self, other) {
+            case let (.ready(lhs), .ready(rhs)) where lhs.statement == rhs.statement:
+                return .ready(lhs.joined(with: rhs))
+            case let (.pending(lhs), .pending(rhs)):
+                let sameRequest = lhs.site == rhs.site && lhs.frame.statement == rhs.frame.statement
+                    && lhs.queued == rhs.queued && lhs.origin == rhs.origin && lhs.firstRequest == rhs.firstRequest
+                    && lhs.canStart == rhs.canStart
+                return .pending(Pending(
+                    frame: lhs.frame.joined(with: rhs.frame),
+                    site: sameRequest ? lhs.site : nil,
+                    origin: sameRequest ? lhs.origin : nil,
+                    firstRequest: sameRequest ? lhs.firstRequest : 0,
+                    canStart: sameRequest && lhs.canStart,
+                    queued: max(lhs.queued, rhs.queued),
+                    deferred: lhs.deferred.union(rhs.deferred)
+                ))
+            default:
+                break
+            }
+            let frame = frame.map { lhs in other?.frame.map { lhs.joined(with: $0) } ?? lhs } ?? other?.frame
+            return .uncertain(frame, deferred.union(other?.deferred ?? []))
+        }
+    }
+
+    case references(Set<Reference>, definite: Bool)
+    case progress(Progress)
+
+    static func joined(_ left: Self?, _ right: Self?) -> Self? {
+        if left == right {
+            return left
+        }
+        switch (left, right) {
+        case let (.references(lhs, exactLHS), .references(rhs, exactRHS)):
+            return .references(lhs.union(rhs), definite: exactLHS && exactRHS)
+        case let (.references(references, _), nil), let (nil, .references(references, _)):
+            return .references(references, definite: false)
+        case let (.progress(lhs), .progress(rhs)):
+            return .progress(lhs.joined(with: rhs))
+        case let (.progress(progress), _), let (_, .progress(progress)):
+            return .progress(progress.joined(with: nil))
+        default:
+            return nil
+        }
+    }
+}
+
+struct ScriptIteratorSchedule {
+    struct Statement {
+        let node: SyntaxNode
+        let yield: Bool
+    }
+
+    let statements: [Statement]?
+
+    init(body: SyntaxNode) {
+        statements = Self.orderedStatements(in: body)
+    }
+
+    private static func orderedStatements(in body: SyntaxNode) -> [Statement]? {
+        var result: [Statement] = []
+        for statement in body.children where ScriptInvocationEffects.isOperand(statement) {
+            let yield = statement.kind == "expression_statement"
+                ? statement.children.first(where: ScriptInvocationEffects.isOperand) : nil
+            let boundary = yield?.kind == "yield_expression" && yield?.children.contains { $0.kind == "*" } == false
+            var pending = [statement]
+            while let part = pending.popLast() {
+                if ScriptReceiverFlow.callables.contains(part.kind) {
+                    continue
+                }
+                if part.kind == "yield_expression", !boundary || part.id != yield?.id {
+                    return nil
+                }
+                pending.append(contentsOf: part.children.filter(ScriptInvocationEffects.isOperand))
+            }
+            result.append(Statement(node: statement, yield: boundary))
+        }
+        return result
+    }
+}
+
+extension ScriptReceiverFlow {
+    enum IteratorTryEvent {
+        case begin(SyntaxNode)
+        case enterHandler(SyntaxNode, SyntaxNode, Context)
+        case enterFinalizer(SyntaxNode, SyntaxNode, Context)
+        case leave(SyntaxNode, Context)
+    }
+
+    mutating func applyIteratorTry(_ event: IteratorTryEvent) {
+        switch event {
+        case let .begin(node):
+            if hasAsyncIterators, node.text.contains("next") || node.text.contains("await") {
+                var replay = ScriptInvocationEffects(flow: self, node: node, atEntry: true)
+                iteratorTries[node.id] = replay.iteratorTryUpdates(for: node)
+            }
+        case let .enterHandler(node, handler, context):
+            if let values = iteratorTries[node.id]?.handler {
+                applyIteratorUpdates(values, at: handler.range.start.utf16Offset, in: context)
+            }
+        case let .enterFinalizer(node, finalizer, context):
+            if let values = iteratorTries[node.id]?.finalizer {
+                applyIteratorUpdates(values, at: finalizer.range.start.utf16Offset, in: context)
+            }
+        case let .leave(node, context):
+            if let values = iteratorTries.removeValue(forKey: node.id)?.following {
+                applyIteratorUpdates(values, at: node.range.end.utf16Offset, in: context)
+            }
+        }
+    }
+
+    private mutating func applyIteratorUpdates(
+        _ values: [Location: Value], at offset: Int, in context: Context
+    ) {
+        for (location, value) in values {
+            apply(
+                location.name,
+                hint: assignedHint(value.hint, to: location),
+                callback: value.callback,
+                from: offset,
+                scope: location.scope,
+                in: context
+            )
+        }
+    }
+
+    static func iteratorReceiver(in node: SyntaxNode) -> SyntaxNode? {
+        guard let callee = node.firstChild(fieldName: "function"), callee.kind == "member_expression",
+              callee.firstChild(fieldName: "property")?.text == "next"
+        else { return nil }
+        return callee.firstChild(fieldName: "object")
+    }
+
+    /// Iterator facts share the ordinary range and branch joins. These names cannot be written in source.
+    private static let iteratorPrefix = "\0iterator:"
+    private static let iteratorResultPrefix = iteratorPrefix + "result:"
+
+    static func isIteratorLocation(_ location: Location) -> Bool {
+        isIteratorBindingName(location.name)
+    }
+
+    static func isIteratorProgress(_ location: Location) -> Bool {
+        isIteratorLocation(location) && !isIteratorResult(location)
+    }
+
+    static func isIteratorResult(_ location: Location) -> Bool {
+        location.name.hasPrefix(iteratorResultPrefix)
+    }
+
+    static func isIteratorBindingName(_ name: String) -> Bool {
+        name.hasPrefix(iteratorPrefix)
+    }
+
+    func iteratorLocation(_ reference: ScriptIteratorFact.Reference) -> Location {
+        Location(
+            name: Self.iteratorPrefix + reference.creation.rawValue + ":" + reference.callable.rawValue,
+            scope: analysisScope
+        )
+    }
+
+    func iteratorResultLocation(_ id: StableID) -> Location {
+        Location(name: Self.iteratorResultPrefix + id.rawValue, scope: analysisScope)
+    }
+}
