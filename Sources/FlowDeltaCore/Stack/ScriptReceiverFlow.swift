@@ -31,6 +31,7 @@ struct ScriptReceiverFlow {
         case enterAwait(SyntaxNode)
         case leaveAwait(SyntaxNode, Context)
         case join(SyntaxNode, [Range<Int>], hasFallthrough: Bool, at: Int?, Context)
+        case iteratorTry(IteratorTryEvent)
     }
 
     let language: SourceLanguage
@@ -43,6 +44,8 @@ struct ScriptReceiverFlow {
     var generatorFormalLocations: Set<Location> = []
     var hasAsyncIterators = false
     var iteratorResults: [Location: ScriptCallbackValue] = [:]
+    var iteratorProgressLocations: Set<Location> = []
+    var iteratorTries: [StableID: ScriptInvocationEffects.IteratorTryUpdates] = [:]
     var bindings: [String: [Binding]]
     var declaredHints: [Location: ReceiverTypeHint] = [:]
     var writes: [Range<Int>: [Location: Value]] = [:]
@@ -157,13 +160,10 @@ extension ScriptReceiverFlow {
             )
         case let .enterAwait(node):
             awaitedCalls.formUnion(joinedPromiseCalls(in: node).map(\.id))
-        case let .leaveAwait(node, context):
-            publishCallbackWrites(Array(deferredWrites[context.callable] ?? []), definite: [], after: node, in: context)
-            if let detached = detachedAtAwait.removeValue(forKey: context.callable) {
-                deferredWrites[context.callable, default: []].formUnion(detached)
-            }
+        case let .leaveAwait(node, context): finishAwait(node, in: context)
         case let .join(node, branches, hasFallthrough, offset, context):
             join(node, branches: branches, hasFallthrough: hasFallthrough, at: offset, context)
+        case let .iteratorTry(event): applyIteratorTry(event)
         case .visit, .logicalStart, .logicalEnd, .enterCallable, .leaveCallable:
             break
         }
@@ -217,6 +217,8 @@ extension ScriptReceiverFlow {
         let branches = Self.branches(of: node)
         let finalizer = node.kind == "try_statement" ? node.firstChild(fieldName: "finalizer") : nil
         let branchRanges = branches.map(\.range.utf16Range)
+        let isProtected = node.kind == "try_statement"
+        scheduleIteratorTry(.leave(node, parent), protected: isProtected, pending: &pending)
         if !branches.isEmpty, finalizer == nil {
             pending.append(.join(
                 node,
@@ -234,6 +236,13 @@ extension ScriptReceiverFlow {
             finalizer: finalizer,
             pending: &pending
         )
+        scheduleIteratorTry(.begin(node), protected: isProtected, pending: &pending)
+    }
+
+    private func scheduleIteratorTry(_ event: IteratorTryEvent, protected: Bool, pending: inout [Step]) {
+        if protected {
+            pending.append(.iteratorTry(event))
+        }
     }
 
     private mutating func scheduleChildren(
@@ -249,6 +258,9 @@ extension ScriptReceiverFlow {
             if branches.contains(where: { $0.id == child.id }) {
                 let branch = context.inBranch(child.range.utf16Range)
                 pending.append(.visit(child, branch))
+                if node.kind == "try_statement", child.fieldName == "handler" {
+                    pending.append(.iteratorTry(.enterHandler(node, child, branch)))
+                }
                 if node.kind == "for_in_statement" {
                     if let kind = node.firstChild(fieldName: "kind"), let pattern = node.firstChild(fieldName: "left") {
                         seed(pattern, in: kind.text == "var" ? context.callable : context.scope)
@@ -619,22 +631,5 @@ extension ScriptReceiverFlow {
             }
         }
         return names
-    }
-}
-
-extension MemberReceiverBindings {
-    static func lexicalBinding(
-        in candidates: [Binding], at offset: Int, in scope: Range<Int>? = nil, excluding excluded: Range<Int>? = nil
-    ) -> Binding? {
-        var best: Binding?
-        for candidate in candidates.reversed() {
-            guard candidate.from <= offset, offset < candidate.through,
-                  let lexical = candidate.scriptScope, excluded != lexical, scope == nil || scope == lexical
-            else { continue }
-            if best?.scriptScope.map({ $0.count > lexical.count }) ?? true {
-                best = candidate
-            }
-        }
-        return best
     }
 }

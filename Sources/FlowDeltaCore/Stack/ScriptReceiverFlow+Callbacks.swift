@@ -29,7 +29,7 @@ extension ScriptReceiverFlow {
     }
 
     /// Writes that can change an existing lexical binding. Property mutation does not rebind its receiver.
-    struct Mutation: Hashable {
+    struct Mutation: Hashable, Sendable {
         let location: Location
         let hint: ReceiverTypeHint
         let callback: ScriptCallbackValue
@@ -133,19 +133,28 @@ extension ScriptReceiverFlow {
         }
     }
 
+    mutating func finishAwait(_ node: SyntaxNode, in context: Context) {
+        var writes = deferredWrites[context.callable] ?? []
+        for location in iteratorProgressLocations {
+            if case let .progress(progress) = binding(location.name, at: node.range.end.utf16Offset)?
+                .scriptCallback.iterator
+            {
+                writes.formUnion(progress.deferred)
+            }
+        }
+        publishCallbackWrites(Array(writes), definite: [], after: node, in: context)
+        if let detached = detachedAtAwait.removeValue(forKey: context.callable) {
+            deferredWrites[context.callable, default: []].formUnion(detached)
+        }
+    }
+
     mutating func applyCallbackEffects(of node: SyntaxNode, in context: Context, canSuspend: Bool) {
         guard !unreachableLoopCalls.contains(node.id) else { return }
         let closures = callbacks(in: node)
         let effects = invocationWrites(of: node, closures: closures)
         publishCallbackWrites(effects.writes, definite: effects.definite, after: node, in: context)
         if !effects.detached.isEmpty {
-            if hasAsyncIterators, let receiver = Self.iteratorReceiver(in: node),
-               case .references = callbackValue(of: receiver).iterator
-            {
-                deferredWrites[context.callable, default: []].formUnion(effects.detached)
-            } else {
-                detachedAtAwait[context.callable, default: []].formUnion(effects.detached)
-            }
+            detachedAtAwait[context.callable, default: []].formUnion(effects.detached)
         }
         if canSuspend, !awaitedCalls.contains(node.id) {
             var replay = ScriptInvocationEffects(flow: self, node: node)
@@ -432,8 +441,12 @@ extension ScriptReceiverFlow {
         scope: Range<Int>,
         in context: Context
     ) {
+        let location = Location(name: name, scope: scope)
+        if Self.isIteratorProgress(location) {
+            iteratorProgressLocations.insert(location)
+        }
         if let branch = context.branch {
-            writes[branch, default: [:]][Location(name: name, scope: scope)] = Value(hint: hint, callback: callback)
+            writes[branch, default: [:]][location] = Value(hint: hint, callback: callback)
         }
         let end = min(scope.upperBound, context.callable.upperBound, context.branch?.upperBound ?? scope.upperBound)
         MemberReceiverBindings.addBinding(

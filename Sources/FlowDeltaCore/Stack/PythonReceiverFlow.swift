@@ -65,7 +65,20 @@ struct PythonReceiverFlow {
     private var enclosingWrites: [[String: [Int]]] = []
     var globalNames: [Set<String>] = []
     var deferredResults: [StableID: PythonDeferredCall] = [:]
-    var comprehensionWrites: [(scope: Range<Int>, writes: Set<String>)] = []
+    struct Comprehension {
+        let scope: Range<Int>
+        let enclosing: Bindings
+        var writes: Set<String> = []
+    }
+
+    var comprehensionsInProgress: [Comprehension] = []
+
+    func expressionState(_ name: String, in state: Bindings) -> State? {
+        if let value = state[name] {
+            return value
+        }
+        return comprehensionsInProgress.reversed().lazy.compactMap { $0.enclosing[name] }.first
+    }
 
     func isLexicallyOwned(_ name: String) -> Bool {
         enclosingWrites.last?[name] != nil

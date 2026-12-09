@@ -80,7 +80,7 @@ extension PythonReceiverFlow {
     ]
 
     private func callable(_ name: String, at offset: Int, in state: Bindings) -> PythonCallableEffects? {
-        if let local = state[name] {
+        if let local = expressionState(name, in: state) {
             if case let .callable(effects, _) = local {
                 return effects
             }
@@ -124,7 +124,7 @@ extension PythonReceiverFlow {
         if node.kind == "parenthesized_expression", let operand = node.children.first(where: \.isNamed) {
             return deferredCall(of: operand, in: state)
         }
-        if node.kind == "identifier", case let .deferred(call) = state[node.text] {
+        if node.kind == "identifier", case let .deferred(call) = expressionState(node.text, in: state) {
             return call
         }
         return deferredResults[node.id]
@@ -149,9 +149,10 @@ extension PythonReceiverFlow {
         let offset = function.range.start.utf16Offset
         let named = function.kind == "identifier"
         let effects = named ? callable(function.text, at: offset, in: state) : nil
-        let imported = effects == nil ? importedCallResult(function, at: offset) : nil
+        let local = named ? expressionState(function.text, in: state) : nil
+        let imported = effects == nil && local != .unbound ? importedCallResult(function, at: offset) : nil
         let result = named ? binding(function.text, at: offset)?.pythonCallResult : nil
-        let fallback = named && state[function.text] == nil
+        let fallback = named && local == nil
             ? namespace.possibleGlobalWrites(of: function.text, at: offset) : [:]
         var writes = effects.map { [$0.kind: $0.writes] } ?? fallback
         guard let argumentWrites = evaluateArguments(Self.callArguments(node), for: effects, in: region, state: &state)
@@ -240,8 +241,8 @@ extension PythonReceiverFlow {
         _ writes: Set<String>, at node: SyntaxNode, in region: Region, state: inout Bindings
     ) {
         guard !writes.isEmpty else { return }
-        if comprehensionWrites.last?.scope == region.scope, let index = comprehensionWrites.indices.last {
-            comprehensionWrites[index].writes.formUnion(writes)
+        if comprehensionsInProgress.last?.scope == region.scope, let index = comprehensionsInProgress.indices.last {
+            comprehensionsInProgress[index].writes.formUnion(writes)
         }
         let globals = globalNames.last ?? []
         let changes = writes.compactMap { name -> (String, State)? in
@@ -271,7 +272,14 @@ extension PythonReceiverFlow {
     {
         var pending = [body] + clauses
         while let part = pending.popLast() {
-            if part.id == firstIterable?.id || part.kind == "generator_expression" {
+            if part.id == firstIterable?.id {
+                continue
+            }
+            if part.kind == "generator_expression" {
+                // Its first iterable runs in this scope. Its body and later clauses run on advancement.
+                if let iterable = outermostIterable(in: part.children) {
+                    pending.append(iterable)
+                }
                 continue
             }
             if part.kind == "await" || part.kind == "for_in_clause" && part.children.contains(where: {
@@ -289,27 +297,36 @@ extension PythonReceiverFlow {
         return .generator
     }
 
+    private static func outermostIterable(in children: [SyntaxNode]) -> SyntaxNode? {
+        children.first { $0.kind == "for_in_clause" }?.firstChild(fieldName: "right")
+    }
+
     mutating func visitComprehension(_ node: SyntaxNode, in region: Region, state: inout [String: State]) {
         deferredResults[node.id] = nil
         guard let body = node.firstChild(fieldName: "body") else { return }
         let clauses = node.children.filter { $0.id != body.id && $0.isNamed }
-        let firstIterable = clauses.first { $0.kind == "for_in_clause" }?.firstChild(fieldName: "right")
+        let firstIterable = Self.outermostIterable(in: clauses)
         // Even generator creation evaluates its outermost iterable in the enclosing frame.
         if let firstIterable, !visit(firstIterable, in: region, state: &state) {
             return
         }
         let bounds = node.range.utf16Range
         let inner = Region(scope: bounds, through: bounds.upperBound)
-        var values: [String: State] = [:]
-        comprehensionWrites.append((inner.scope, []))
+        // All targets are local from entry, even before the clause assigning them runs.
+        let targets = Set(clauses.filter { $0.kind == "for_in_clause" }
+            .compactMap { $0.firstChild(fieldName: "left") }.flatMap(Self.pattern))
+        let firstDeferred = firstIterable.flatMap { deferredCall(of: $0, in: state) }
+        var values = Dictionary(uniqueKeysWithValues: targets.map { ($0, State.unbound) })
+        comprehensionsInProgress.append(Comprehension(scope: inner.scope, enclosing: state))
         for clause in clauses {
             if let target = clause.firstChild(fieldName: "left"), let source = clause.firstChild(fieldName: "right") {
                 if source.id != firstIterable?.id {
                     visit(source, in: inner, state: &values)
                 }
-                if let writes = deferredCall(of: source, in: source.id == firstIterable?.id ? state : values)?
-                    .writes[clause.children.contains(where: { $0.kind == "async" }) ? .asyncGenerator : .generator]
-                {
+                let deferred = source.id == firstIterable?.id ? firstDeferred : deferredCall(of: source, in: values)
+                if let writes = deferred?.writes[
+                    clause.children.contains(where: { $0.kind == "async" }) ? .asyncGenerator : .generator
+                ] {
                     invalidateGlobals(writes, at: source, in: inner, state: &values)
                 }
                 let element = target.kind == "identifier" ? valueHint(source).iteration?.first.flatMap(\.self) : nil
@@ -327,7 +344,7 @@ extension PythonReceiverFlow {
             }
         }
         visit(body, in: inner.ending(at: body.range.end.utf16Offset), state: &values)
-        let effects = comprehensionWrites.removeLast().writes
+        let effects = comprehensionsInProgress.removeLast().writes
         if node.kind == "generator_expression" {
             if !effects.isEmpty {
                 let kind = Self.generatorKind(of: body, clauses: clauses, firstIterable: firstIterable)

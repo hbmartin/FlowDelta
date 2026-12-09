@@ -87,52 +87,78 @@ struct PythonDefinitionFacts: Sendable {
 
 extension PythonPackageBindings {
     mutating func readDefinitions(in root: Node, text: String) {
+        var scopes: [Node] = []
+        var parametersAt: [Int: [PythonParameter]] = [:]
+        var watched: Set<String> = []
         var nodes = [root]
-        while let wrapped = nodes.popLast() {
-            let node = wrapped.child(byFieldName: "definition") ?? wrapped
-            let body = node.child(byFieldName: "body")
-            switch node.nodeType {
-            case "function_definition" where body != nil:
-                guard let body else { continue }
+        while let node = nodes.popLast() {
+            if Self.definitionScopes.contains(node.nodeType ?? ""), node.child(byFieldName: "body") != nil {
+                scopes.append(node)
                 let parameters = callableParameters(node.child(byFieldName: "parameters"), text: text)
-                let isAsync = (0 ..< node.childCount).contains { node.child(at: $0)?.nodeType == "async" }
-                let uses = callableBody(body, parameters: Set(parameters.map(\.name)), text: text)
-                let kind: PythonExecutionKind = if uses.yields {
-                    isAsync ? .asyncGenerator : .generator
-                } else {
-                    isAsync ? .coroutine : .synchronous
+                if !parameters.isEmpty {
+                    parametersAt[node.range.location] = parameters
+                    watched.formUnion(parameters.map(\.name))
                 }
-                let decorators = children(wrapped).filter { $0.nodeType == "decorator" }
-                let decorator = decorators.count == 1
-                    ? children(decorators[0]).first.flatMap {
-                        $0.nodeType == "identifier" ? spelling($0, in: text) : nil
-                    } : nil
-                let effects = PythonCallableEffects(
-                    kind: kind,
-                    writes: uses.globals.intersection(uses.writes),
-                    annotatedResult: node.child(byFieldName: "return_type").map {
-                        ReceiverTypeHint.read(typeTokens(in: $0, text: text), language: .python)
-                    },
-                    parameters: parameters,
-                    usedParameters: uses.reads,
-                    iteratorParameters: uses.iteratorReads
-                )
-                definitions.callables[node.range.location] = .init(effects: effects, decorator: decorator)
-            case "class_definition" where body != nil:
-                guard let body else { continue }
-                let parameters = node.child(byFieldName: "superclasses").map(children) ?? []
-                let base = parameters.count == 1 ? qualifiedBase(parameters[0], text: text) : nil
+            }
+            nodes.append(contentsOf: children(node))
+        }
+
+        var free: [Int: ParameterReads] = [:]
+        // Each child's free reads are ready when its parent is summarized.
+        for node in scopes.reversed() {
+            guard let body = node.child(byFieldName: "body") else { continue }
+            let parameters = parametersAt[node.range.location] ?? []
+            let uses = callableBody(body, watching: watched, free: free, text: text)
+            let local = uses.writes.union(uses.localDeclarations).union(parameters.map(\.name))
+                .subtracting(uses.nonlocals)
+            let isClass = node.nodeType == "class_definition"
+            var outward = uses.direct.removing(local.union(uses.globals))
+            // Methods skip their enclosing class namespace when resolving free variables.
+            outward.include(isClass ? uses.nested : uses.nested.removing(local.union(uses.globals)))
+            if !outward.reads.isEmpty {
+                free[node.range.location] = outward
+            }
+            if isClass {
+                let bases = node.child(byFieldName: "superclasses").map(children) ?? []
+                let base = bases.count == 1 ? qualifiedBase(bases[0], text: text) : nil
                 definitions.classes[node.range.location] = .init(
                     base: base, members: classBindings(in: body, text: text)
                 )
-            default:
-                nodes.append(contentsOf: children(node))
-                continue
-            }
-            if let body {
-                nodes.append(contentsOf: children(body))
+            } else if node.nodeType == "function_definition" {
+                recordCallable(node, uses: uses, parameters: parameters, text: text)
             }
         }
+    }
+
+    private static let definitionScopes: Set<String> = ["function_definition", "lambda", "class_definition"]
+
+    private mutating func recordCallable(
+        _ node: Node, uses: CallableBody, parameters: [PythonParameter], text: String
+    ) {
+        let isAsync = (0 ..< node.childCount).contains { node.child(at: $0)?.nodeType == "async" }
+        let kind: PythonExecutionKind = if uses.yields {
+            isAsync ? .asyncGenerator : .generator
+        } else {
+            isAsync ? .coroutine : .synchronous
+        }
+        let wrapped = node.parent?.nodeType == "decorated_definition" ? node.parent ?? node : node
+        let decorators = children(wrapped).filter { $0.nodeType == "decorator" }
+        let decorator = decorators.count == 1
+            ? children(decorators[0]).first.flatMap {
+                $0.nodeType == "identifier" ? spelling($0, in: text) : nil
+            } : nil
+        let names = Set(parameters.map(\.name))
+        let effects = PythonCallableEffects(
+            kind: kind,
+            writes: uses.globals.intersection(uses.writes),
+            annotatedResult: node.child(byFieldName: "return_type").map {
+                ReceiverTypeHint.read(typeTokens(in: $0, text: text), language: .python)
+            },
+            parameters: parameters,
+            usedParameters: uses.direct.reads.union(uses.nested.reads).intersection(names),
+            iteratorParameters: uses.direct.iteratorReads.union(uses.nested.iteratorReads).intersection(names)
+        )
+        definitions.callables[node.range.location] = .init(effects: effects, decorator: decorator)
     }
 
     private func callableParameters(_ list: Node?, text: String) -> [PythonParameter] {
@@ -164,22 +190,43 @@ extension PythonPackageBindings {
         }
     }
 
-    private struct CallableBody {
-        var globals: Set<String> = []
-        var writes: Set<String> = []
+    private struct ParameterReads {
         var reads: Set<String> = []
         var iteratorReads: Set<String> = []
+
+        func removing(_ names: Set<String>) -> Self {
+            Self(reads: reads.subtracting(names), iteratorReads: iteratorReads.subtracting(names))
+        }
+
+        mutating func include(_ other: Self) {
+            reads.formUnion(other.reads)
+            iteratorReads.formUnion(other.iteratorReads)
+        }
+    }
+
+    private struct CallableBody {
+        var globals: Set<String> = []
+        var nonlocals: Set<String> = []
+        var writes: Set<String> = []
+        var localDeclarations: Set<String> = []
+        var direct = ParameterReads()
+        var nested = ParameterReads()
         var yields = false
     }
 
-    private func callableBody(_ body: Node, parameters: Set<String>, text: String) -> CallableBody {
+    private func callableBody(
+        _ body: Node, watching names: Set<String>, free: [Int: ParameterReads], text: String
+    ) -> CallableBody {
         var summary = CallableBody()
         var pending = [body]
         while let node = pending.popLast() {
             let declaration = node.child(byFieldName: "definition") ?? node
-            if ["function_definition", "class_definition", "lambda"].contains(declaration.nodeType ?? "") {
+            if Self.definitionScopes.contains(declaration.nodeType ?? "") {
                 if let name = spelling(declaration.child(byFieldName: "name"), in: text) {
                     summary.writes.insert(name)
+                }
+                if let captured = free[declaration.range.location] {
+                    summary.nested.include(captured)
                 }
                 pending += children(node).filter { $0.nodeType == "decorator" }
                 if let parameters = declaration.child(byFieldName: "parameters") {
@@ -192,29 +239,67 @@ extension PythonPackageBindings {
             }
             if node.nodeType == "global_statement" {
                 summary.globals.formUnion(children(node).compactMap { spelling($0, in: text) })
+                continue
             }
-            if !parameters.isEmpty, node.nodeType == "identifier", let name = spelling(node, in: text),
-               parameters.contains(name)
-            {
-                summary.reads.insert(name)
-                if let parent = node.parent, parent.nodeType == "comparison_operator",
-                   (0 ..< parent.childCount).allSatisfy({ index in
-                       guard let child = parent.child(at: index) else { return true }
-                       return child.isNamed || child.nodeType == "is" || child.nodeType == "is not"
-                   })
-                {
-                    continue
-                }
-                summary.iteratorReads.insert(name)
+            if node.nodeType == "nonlocal_statement" {
+                summary.nonlocals.formUnion(children(node).compactMap { spelling($0, in: text) })
+                continue
             }
             if node.nodeType == "yield" {
                 summary.yields = true
             }
-            summary.writes.formUnion(targets(in: node).flatMap { names(in: $0, text: text) })
+            if !names.isEmpty, node.nodeType == "identifier", let name = spelling(node, in: text),
+               names.contains(name), isLexicalReference(node)
+            {
+                summary.direct.reads.insert(name)
+                if !isIdentityRead(node) {
+                    summary.direct.iteratorReads.insert(name)
+                }
+            }
+            summary.writes.formUnion(targets(in: node).flatMap { self.names(in: $0, text: text) })
             summary.writes.formUnion(importedNames(of: node, text: text))
+            recordLocalDeclarations(in: node, text: text, into: &summary)
             pending.append(contentsOf: children(node))
         }
         return summary
+    }
+
+    private func isLexicalReference(_ node: Node) -> Bool {
+        guard let parent = node.parent else { return true }
+        if parent.nodeType == "attribute", node == parent.child(byFieldName: "attribute") {
+            return false
+        }
+        if parent.nodeType == "keyword_argument", node == parent.child(byFieldName: "name") {
+            return false
+        }
+        return true
+    }
+
+    private func isIdentityRead(_ node: Node) -> Bool {
+        var operand = node
+        while let parent = operand.parent, parent.nodeType == "parenthesized_expression" {
+            operand = parent
+        }
+        guard let parent = operand.parent, parent.nodeType == "comparison_operator" else { return false }
+        return (0 ..< parent.childCount).allSatisfy { index in
+            guard let child = parent.child(at: index) else { return true }
+            return child.isNamed || child.nodeType == "is" || child.nodeType == "is not"
+        }
+    }
+
+    private func recordLocalDeclarations(in node: Node, text: String, into summary: inout CallableBody) {
+        switch node.nodeType {
+        case "assignment" where node.child(byFieldName: "right") == nil:
+            if let target = node.child(byFieldName: "left") {
+                summary.localDeclarations.formUnion(names(in: target, text: text))
+            }
+        case "case_clause":
+            for pattern in children(node) where pattern.nodeType == "case_pattern" {
+                summary.localDeclarations.formUnion(matchCaptures(in: pattern, text: text))
+            }
+        default:
+            break
+        }
     }
 
     private func isPropertyAccessor(_ node: Node, text: String) -> Bool {
