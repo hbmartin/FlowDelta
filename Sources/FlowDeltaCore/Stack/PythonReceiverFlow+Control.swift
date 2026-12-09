@@ -429,6 +429,11 @@ extension PythonReceiverFlow {
     final class Transfers {
         fileprivate var names: [StableID: Set<String>] = [:]
         fileprivate var results: [TransferKey: SuiteOutcome] = [:]
+        var scopeBodies: [Range<Int>: SyntaxNode] = [:]
+        var comprehensionInputs: [StableID: Set<String>] = [:]
+        var comprehensionEffects: [ComprehensionInput: Set<String>] = [:]
+        var activeComprehensions: Set<StableID> = []
+        var callableWrites: [Range<Int>: [String: Set<String>]] = [:]
     }
 
     /// Replay the finalizer on one incoming path without publishing path-specific bindings at its source offsets.

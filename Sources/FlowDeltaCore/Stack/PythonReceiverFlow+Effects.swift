@@ -116,7 +116,8 @@ extension PythonReceiverFlow {
         return PythonDeferredCall(
             writes: writes,
             result: sameResult ? first.result : nil,
-            annotation: annotations.count == 1 ? annotations.first.flatMap(\.self) : nil
+            annotation: annotations.count == 1 ? annotations.first.flatMap(\.self) : nil,
+            comprehensions: calls.reduce(into: []) { $0.formUnion($1.comprehensions) }
         )
     }
 
@@ -221,7 +222,7 @@ extension PythonReceiverFlow {
                         argumentWrites.formUnion(writes)
                     }
                 } else {
-                    argumentWrites.formUnion(pending.allWrites)
+                    argumentWrites.formUnion(deferredWrites(pending, at: value, in: region, state: state))
                 }
             }
         }
@@ -262,104 +263,10 @@ extension PythonReceiverFlow {
     mutating func consumeIterator(
         _ source: SyntaxNode, kind: PythonExecutionKind, at node: SyntaxNode, in region: Region, state: inout Bindings
     ) {
-        if let writes = deferredCall(of: source, in: state)?.writes[kind] {
+        if let deferred = deferredCall(of: source, in: state) {
+            let writes = deferredWrites(deferred, kind: kind, at: node, in: region, state: state)
             invalidateGlobals(writes, at: node, in: region, state: &state)
         }
-    }
-
-    private static func generatorKind(of body: SyntaxNode, clauses: [SyntaxNode], firstIterable: SyntaxNode?)
-        -> PythonExecutionKind
-    {
-        var pending = [body] + clauses
-        while let part = pending.popLast() {
-            if part.id == firstIterable?.id {
-                continue
-            }
-            if part.kind == "generator_expression" {
-                // Its first iterable runs in this scope. Its body and later clauses run on advancement.
-                if let iterable = outermostIterable(in: part.children) {
-                    pending.append(iterable)
-                }
-                continue
-            }
-            if part.kind == "await" || part.kind == "for_in_clause" && part.children.contains(where: {
-                $0.kind == "async"
-            }) {
-                return .asyncGenerator
-            }
-            let declaration = PythonEvaluatedExpressions.declaration(in: part)
-            if ["lambda", "function_definition", "class_definition"].contains(declaration.kind) {
-                pending.append(contentsOf: PythonEvaluatedExpressions.beforeBody(of: part))
-            } else {
-                pending.append(contentsOf: part.children.filter(\.isNamed))
-            }
-        }
-        return .generator
-    }
-
-    private static func outermostIterable(in children: [SyntaxNode]) -> SyntaxNode? {
-        children.first { $0.kind == "for_in_clause" }?.firstChild(fieldName: "right")
-    }
-
-    mutating func visitComprehension(_ node: SyntaxNode, in region: Region, state: inout [String: State]) {
-        deferredResults[node.id] = nil
-        guard let body = node.firstChild(fieldName: "body") else { return }
-        let clauses = node.children.filter { $0.id != body.id && $0.isNamed }
-        let firstIterable = Self.outermostIterable(in: clauses)
-        // Even generator creation evaluates its outermost iterable in the enclosing frame.
-        if let firstIterable, !visit(firstIterable, in: region, state: &state) {
-            return
-        }
-        let bounds = node.range.utf16Range
-        let inner = Region(scope: bounds, through: bounds.upperBound)
-        // All targets are local from entry, even before the clause assigning them runs.
-        let targets = Set(clauses.filter { $0.kind == "for_in_clause" }
-            .compactMap { $0.firstChild(fieldName: "left") }.flatMap(Self.pattern))
-        let firstDeferred = firstIterable.flatMap { deferredCall(of: $0, in: state) }
-        var values = Dictionary(uniqueKeysWithValues: targets.map { ($0, State.unbound) })
-        comprehensionsInProgress.append(Comprehension(scope: inner.scope, enclosing: state))
-        for clause in clauses {
-            if let target = clause.firstChild(fieldName: "left"), let source = clause.firstChild(fieldName: "right") {
-                if source.id != firstIterable?.id {
-                    visit(source, in: inner, state: &values)
-                }
-                let deferred = source.id == firstIterable?.id ? firstDeferred : deferredCall(of: source, in: values)
-                if let writes = deferred?.writes[
-                    clause.children.contains(where: { $0.kind == "async" }) ? .asyncGenerator : .generator
-                ] {
-                    invalidateGlobals(writes, at: source, in: inner, state: &values)
-                }
-                let element = target.kind == "identifier" ? valueHint(source).iteration?.first.flatMap(\.self) : nil
-                let updates = Dictionary(uniqueKeysWithValues: Set(Self.pattern(target)).map { name in
-                    (
-                        name,
-                        element.map { State.type(ReceiverTypeHint(type: $0)) }
-                            ?? (binding(name, at: source.range.start.utf16Offset) == nil ? .variable : .unknown)
-                    )
-                })
-                apply(updates, from: source.range.end.utf16Offset, in: inner, to: &values)
-                record(updates, from: body.range.start.utf16Offset, in: inner.ending(at: body.range.end.utf16Offset))
-            } else {
-                visit(clause, in: inner, state: &values)
-            }
-        }
-        visit(body, in: inner.ending(at: body.range.end.utf16Offset), state: &values)
-        let effects = comprehensionsInProgress.removeLast().writes
-        if node.kind == "generator_expression" {
-            if !effects.isEmpty {
-                let kind = Self.generatorKind(of: body, clauses: clauses, firstIterable: firstIterable)
-                deferredResults[node.id] = PythonDeferredCall(writes: [kind: effects], result: nil)
-            }
-            return
-        }
-        invalidateGlobals(effects, at: node, in: region, state: &state)
-        let writes = Self.lexicalNames(in: node).writes
-        apply(
-            Dictionary(uniqueKeysWithValues: writes.map { ($0, State.unknown) }),
-            from: bounds.upperBound,
-            in: region,
-            to: &state
-        )
     }
 
     func valueHint(_ node: SyntaxNode?) -> ReceiverTypeHint {

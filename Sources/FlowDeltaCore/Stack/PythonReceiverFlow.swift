@@ -1,19 +1,3 @@
-/// Syntax shared by lexical Python binding and receiver analysis.
-package enum PythonEvaluatedExpressions {
-    package static func declaration(in node: SyntaxNode) -> SyntaxNode {
-        node.kind == "decorated_definition" ? node.firstChild(fieldName: "definition") ?? node : node
-    }
-
-    /// Defaults and decorators run before the new scope is entered.
-    package static func beforeBody(of node: SyntaxNode) -> [SyntaxNode] {
-        let definition = declaration(in: node)
-        let decorators = node.kind == "decorated_definition" ? node.children.filter { $0.kind == "decorator" } : []
-        let defaults = definition.firstChild(fieldName: "parameters")?.children
-            .compactMap { $0.firstChild(fieldName: "value") } ?? []
-        return decorators + defaults
-    }
-}
-
 struct PythonReceiverFlow {
     struct Region {
         let scope: Range<Int>
@@ -33,7 +17,7 @@ struct PythonReceiverFlow {
 
     let transfers: Transfers
     let namespace: PythonReceiverNamespace
-    private let path: String
+    let path: String
 
     var bindings: [String: [MemberReceiverBindings.Binding]] = [:]
     var loops: [LoopExits] = []
@@ -67,6 +51,7 @@ struct PythonReceiverFlow {
     var deferredResults: [StableID: PythonDeferredCall] = [:]
     struct Comprehension {
         let scope: Range<Int>
+        let enclosingScope: Range<Int>
         let enclosing: Bindings
         var writes: Set<String> = []
     }
@@ -84,6 +69,10 @@ struct PythonReceiverFlow {
         enclosingWrites.last?[name] != nil
     }
 
+    func hasStableEnclosingBinding(_ name: String, before offset: Int) -> Bool {
+        Self.isStable(enclosingWrites.reversed().lazy.compactMap { $0[name] }.first, before: offset)
+    }
+
     init(
         entity: SourceEntity,
         annotations: [(String, ReceiverTypeHint)],
@@ -95,6 +84,7 @@ struct PythonReceiverFlow {
         path = entity.path
         let body = entity.body
         let scope = body.range.utf16Range
+        transfers.scopeBodies[scope] = body
         let region = Region(scope: scope, through: scope.upperBound)
         var state: Bindings = [:]
         if entity.kind == .type {
@@ -394,7 +384,8 @@ struct PythonReceiverFlow {
            let target = node.firstChild(fieldName: "left"), ["attribute", "subscript"].contains(target.kind),
            let value = node.firstChild(fieldName: "right"), let pending = deferredCall(of: value, in: state)
         {
-            invalidateGlobals(pending.allWrites, at: node, in: region, state: &state)
+            let writes = deferredWrites(pending, at: node, in: region, state: state, escaping: true)
+            invalidateGlobals(writes, at: node, in: region, state: &state)
         }
         if !names.isEmpty {
             let hint = assignmentHint(of: node)
@@ -547,6 +538,7 @@ extension PythonReceiverFlow {
         }
         if definition.kind != "class_definition", let body = definition.firstChild(fieldName: "body") {
             let scope = body.range.utf16Range
+            transfers.scopeBodies[scope] = body
             let nested = Region(scope: scope, through: scope.upperBound)
             let names = Self.lexicalNames(in: body)
             var values = Dictionary(uniqueKeysWithValues: names.locals.map { ($0, State.unbound) })

@@ -252,7 +252,7 @@ extension ScriptInvocationEffects {
             return Path(exit: .normal, state: state)
         case .rejected:
             return Path(exit: .thrown, state: state)
-        case .unknown, .finalizing:
+        case .unknown, .finalizing, .iteratorRequest:
             return nil
         case let .scoped(scope, inner):
             guard var path = advance(inner, from: restoring(scope, to: state)) else { return nil }
@@ -319,6 +319,12 @@ extension ScriptInvocationEffects {
     mutating func widenContinuations(
         _ promises: [Settlement], including otherRoots: [SyntaxNode] = [], state: inout State
     ) -> Set<Mutation> {
+        widenContinuationEffects(promises, including: otherRoots, state: &state).writes
+    }
+
+    mutating func widenContinuationEffects(
+        _ promises: [Settlement], including otherRoots: [SyntaxNode], state: inout State
+    ) -> (writes: Set<Mutation>, reads: Set<Location>) {
         let scopes = promises.flatMap(Self.continuationScopes)
         var widened = state
         widened.writes.removeAll()
@@ -326,7 +332,7 @@ extension ScriptInvocationEffects {
             widened.values.merge(scope.values) { $0.joined(with: $1) }
         }
         let roots = promises.flatMap { Self.continuationRoots($0, in: flow) } + otherRoots
-        widen(roots, state: &widened)
+        let reads = widen(roots, state: &widened)
         let values = widened.values.filter { location, _ in
             state.values[location] != nil || !scopes.contains { $0.range.contains(location.scope.lowerBound) }
         }
@@ -337,8 +343,13 @@ extension ScriptInvocationEffects {
             state.uninterrupted = false
             state.values = values
             state.writes.formUnion(writes)
+            if observedTry != nil {
+                for write in writes where receiverHint(at: write.location, in: state) != write.hint {
+                    state.receiverHints[write.location] = .init()
+                }
+            }
         }
-        return writes
+        return (writes, reads)
     }
 
     private static func continuationScopes(_ pending: Settlement) -> [DeferredScope] {
@@ -351,7 +362,7 @@ extension ScriptInvocationEffects {
                 return originalScopes + continuationScopes(replacement)
             }
             return originalScopes
-        case .continuation, .fulfilled, .rejected, .unknown:
+        case .continuation, .iteratorRequest, .fulfilled, .rejected, .unknown:
             return []
         }
     }
@@ -363,6 +374,9 @@ extension ScriptInvocationEffects {
         case let .continuation(site, callable, _):
             guard let body = flow.callableNodes[callable]?.firstChild(fieldName: "body") else { return [] }
             return possibleSuffix(of: body, after: site.offset)
+        case .iteratorRequest:
+            // The iterator's own pending progress holds the request's deferred summary.
+            return []
         case let .finalizing(original, finalizer):
             let roots = continuationRoots(original, in: flow)
             switch finalizer {

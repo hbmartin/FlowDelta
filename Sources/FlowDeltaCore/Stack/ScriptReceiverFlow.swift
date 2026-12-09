@@ -46,6 +46,7 @@ struct ScriptReceiverFlow {
     var iteratorResults: [Location: ScriptCallbackValue] = [:]
     var iteratorProgressLocations: Set<Location> = []
     var iteratorTries: [StableID: ScriptInvocationEffects.IteratorTryUpdates] = [:]
+    var iteratorSchedules: [StableID: ScriptIteratorSchedule] = [:]
     var bindings: [String: [Binding]]
     var declaredHints: [Location: ReceiverTypeHint] = [:]
     var writes: [Range<Int>: [Location: Value]] = [:]
@@ -279,6 +280,7 @@ extension ScriptReceiverFlow {
                     pending.append(.loopEntry(node, context))
                 }
                 if child.id == finalizer?.id {
+                    pending.append(.iteratorTry(.enterFinalizer(node, child, context)))
                     pending.append(.join(
                         node, branchRanges, hasFallthrough: true, at: child.range.start.utf16Offset, parent
                     ))
@@ -325,7 +327,10 @@ extension ScriptReceiverFlow {
         pending.append(.visit(body, Context(scope: range, callable: range, branch: nil)))
         pending.append(.enterCallable)
         if ScriptInvocationEffects.isGenerator(node) {
-            hasAsyncIterators = hasAsyncIterators || ScriptInvocationEffects.isAsync(node)
+            if ScriptInvocationEffects.isAsync(node) {
+                hasAsyncIterators = true
+                iteratorSchedules[body.id] = ScriptIteratorSchedule(body: body)
+            }
             let context = Context(scope: range, callable: range, branch: nil)
             for formal in callbackFormals(in: node) {
                 schedulePatternCallables(in: formal, context: context, pending: &pending)

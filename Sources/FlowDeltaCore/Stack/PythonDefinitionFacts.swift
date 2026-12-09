@@ -31,14 +31,11 @@ struct PythonCallableEffects: Hashable, Sendable {
     var iteratorParameters: Set<String> = []
 }
 
-struct PythonDeferredCall: Hashable {
+struct PythonDeferredCall: Hashable, Sendable {
     let writes: [PythonExecutionKind: Set<String>]
     let result: ReceiverTypeHint?
     var annotation: ReceiverTypeHint?
-
-    var allWrites: Set<String> {
-        writes.values.reduce(into: []) { $0.formUnion($1) }
-    }
+    var comprehensions: Set<PythonReceiverFlow.DeferredComprehension> = []
 
     func exposesResult(awaited: Bool) -> Bool {
         writes.keys.allSatisfy { $0.exposesResult(awaited: awaited) }
@@ -218,22 +215,26 @@ extension PythonPackageBindings {
         _ body: Node, watching names: Set<String>, free: [Int: ParameterReads], text: String
     ) -> CallableBody {
         var summary = CallableBody()
-        var pending = [body]
-        while let node = pending.popLast() {
+        var pending: [(Node, Set<String>)] = [(body, [])]
+        while let (node, masked) = pending.popLast() {
+            if PythonReceiverFlow.comprehensions.contains(node.nodeType ?? "") {
+                pending += comprehensionReads(in: node, masked: masked, text: text)
+                continue
+            }
             let declaration = node.child(byFieldName: "definition") ?? node
             if Self.definitionScopes.contains(declaration.nodeType ?? "") {
                 if let name = spelling(declaration.child(byFieldName: "name"), in: text) {
                     summary.writes.insert(name)
                 }
                 if let captured = free[declaration.range.location] {
-                    summary.nested.include(captured)
+                    summary.nested.include(captured.removing(masked))
                 }
-                pending += children(node).filter { $0.nodeType == "decorator" }
+                pending += children(node).filter { $0.nodeType == "decorator" }.map { ($0, masked) }
                 if let parameters = declaration.child(byFieldName: "parameters") {
-                    pending += children(parameters).compactMap { $0.child(byFieldName: "value") }
+                    pending += children(parameters).compactMap { $0.child(byFieldName: "value") }.map { ($0, masked) }
                 }
                 if let bases = declaration.child(byFieldName: "superclasses") {
-                    pending.append(bases)
+                    pending.append((bases, masked))
                 }
                 continue
             }
@@ -249,7 +250,7 @@ extension PythonPackageBindings {
                 summary.yields = true
             }
             if !names.isEmpty, node.nodeType == "identifier", let name = spelling(node, in: text),
-               names.contains(name), isLexicalReference(node)
+               names.contains(name), !masked.contains(name), isLexicalReference(node)
             {
                 summary.direct.reads.insert(name)
                 if !isIdentityRead(node) {
@@ -259,9 +260,25 @@ extension PythonPackageBindings {
             summary.writes.formUnion(targets(in: node).flatMap { self.names(in: $0, text: text) })
             summary.writes.formUnion(importedNames(of: node, text: text))
             recordLocalDeclarations(in: node, text: text, into: &summary)
-            pending.append(contentsOf: children(node))
+            pending += children(node).map { ($0, masked) }
         }
         return summary
+    }
+
+    private func comprehensionReads(in node: Node, masked: Set<String>, text: String) -> [(Node, Set<String>)] {
+        let parts = children(node)
+        let clauses = parts.filter { $0.nodeType == "for_in_clause" }
+        let targets = clauses.compactMap { $0.child(byFieldName: "left") }.flatMap { names(in: $0, text: text) }
+        let local = masked.union(targets)
+        return parts.flatMap { part -> [(Node, Set<String>)] in
+            if part.nodeType == "for_in_clause" {
+                let source = part.child(byFieldName: "right")
+                    .map { [($0, part == clauses.first ? masked : local)] } ?? []
+                let target = part.child(byFieldName: "left").map { [($0, local)] } ?? []
+                return source + target
+            }
+            return [(part, local)]
+        }
     }
 
     private func isLexicalReference(_ node: Node) -> Bool {

@@ -15,6 +15,7 @@ extension ScriptInvocationEffects {
 
     struct State {
         var values: [Location: ScriptCallbackValue]
+        var receiverHints: [Location: ReceiverTypeHint] = [:]
         var initialized: Set<Location> = []
         var maybeInitialized: Set<Location> = []
         var writes: Set<Mutation> = []
@@ -36,6 +37,11 @@ extension ScriptInvocationEffects {
                 values[location] = left.joined(with: right)
             }
             result.values = values
+            for location in Set(result.receiverHints.keys).union(path.receiverHints.keys) {
+                let first = receiverHint(at: location, in: result)
+                let second = receiverHint(at: location, in: path)
+                result.receiverHints[location] = first == second ? first : .init()
+            }
             result.initialized.formIntersection(path.initialized)
             result.maybeInitialized.formUnion(path.maybeInitialized)
             result.writes.formUnion(path.writes)
@@ -49,5 +55,9 @@ extension ScriptInvocationEffects {
             result.uninterrupted = result.uninterrupted && path.uninterrupted
         }
         return result
+    }
+
+    func receiverHint(at location: Location, in state: State) -> ReceiverTypeHint {
+        state.receiverHints[location] ?? flow.binding(location.name, at: offset, in: location.scope)?.hint ?? .init()
     }
 }

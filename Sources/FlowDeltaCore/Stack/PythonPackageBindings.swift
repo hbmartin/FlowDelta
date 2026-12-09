@@ -455,6 +455,18 @@ package struct PythonReceiverNamespace: Sendable {
         writeEvents[name]?.last { !eager || $0.offset <= offset }?.writes ?? [:]
     }
 
+    func hasLaterBinding(_ name: String, after offset: Int) -> Bool {
+        eager && (events[name]?.last?.offset ?? offset) > offset
+    }
+
+    func allCallableWrites(of name: String) -> Set<String> {
+        writeEvents[name, default: []].reduce(into: []) { result, event in
+            for writes in event.writes.values {
+                result.formUnion(writes)
+            }
+        }
+    }
+
     func callable(at offset: Int) -> PythonCallableEffects? {
         callables[offset]
     }

@@ -260,6 +260,7 @@ extension ScriptInvocationEffects {
     func removingScope(_ range: Range<Int>, from state: State) -> State {
         var result = state
         result.values = result.values.filter { !range.contains($0.key.scope.lowerBound) }
+        result.receiverHints = result.receiverHints.filter { !range.contains($0.key.scope.lowerBound) }
         result.initialized = result.initialized.filter { !range.contains($0.scope.lowerBound) }
         result.maybeInitialized = result.maybeInitialized.filter { !range.contains($0.scope.lowerBound) }
         return result
@@ -267,7 +268,7 @@ extension ScriptInvocationEffects {
 
     static func isPending(_ settlement: Settlement) -> Bool {
         switch settlement {
-        case .continuation, .unknown, .finalizing:
+        case .continuation, .iteratorRequest, .unknown, .finalizing:
             true
         case let .scoped(_, pending):
             isPending(pending)
@@ -290,6 +291,8 @@ extension ScriptInvocationEffects {
             }
         case let .finalizing(original, finalizer):
             return settleFinalization(original, finalizer: finalizer, from: state)
+        case let .iteratorRequest(request):
+            return settleIteratorRequest(request, from: state)
         case let .continuation(site, callable, active):
             guard let body = flow.callableNodes[callable]?.firstChild(fieldName: "body") else {
                 return settle(.unknown, from: state)

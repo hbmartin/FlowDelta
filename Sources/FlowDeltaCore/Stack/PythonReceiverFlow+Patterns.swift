@@ -1,3 +1,19 @@
+/// Syntax shared by lexical Python binding and receiver analysis.
+package enum PythonEvaluatedExpressions {
+    package static func declaration(in node: SyntaxNode) -> SyntaxNode {
+        node.kind == "decorated_definition" ? node.firstChild(fieldName: "definition") ?? node : node
+    }
+
+    /// Defaults and decorators run before the new scope is entered.
+    package static func beforeBody(of node: SyntaxNode) -> [SyntaxNode] {
+        let definition = declaration(in: node)
+        let decorators = node.kind == "decorated_definition" ? node.children.filter { $0.kind == "decorator" } : []
+        let defaults = definition.firstChild(fieldName: "parameters")?.children
+            .compactMap { $0.firstChild(fieldName: "value") } ?? []
+        return decorators + defaults
+    }
+}
+
 extension PythonReceiverFlow {
     enum State: Hashable {
         case unbound, unknown, variable

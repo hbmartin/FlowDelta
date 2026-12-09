@@ -7,6 +7,7 @@ struct ScriptInvocationWidening {
     let flow: ScriptReceiverFlow
     let offset: Int
     let captureOffset: Int
+    var synchronousOnly = false
     private(set) var values: [Location: ScriptCallbackValue]
     private(set) var writes: Set<Mutation> = []
     private(set) var invocationInspections = 0
@@ -16,6 +17,10 @@ struct ScriptInvocationWidening {
     private var queue: [SyntaxNode] = []
     private var scheduled: Set<StableID> = []
     private var readers: [Location: [StableID: SyntaxNode]] = [:]
+    var readLocations: Set<Location> {
+        Set(readers.keys)
+    }
+
     private var followed: Set<StableID> = []
 
     init(flow: ScriptReceiverFlow, offset: Int, captureOffset: Int, values: [Location: ScriptCallbackValue]) {
@@ -25,8 +30,12 @@ struct ScriptInvocationWidening {
         self.values = values
     }
 
-    mutating func visit(_ roots: [SyntaxNode]) {
-        pending = roots
+    mutating func visit(_ roots: [SyntaxNode], operationsOnly: Bool = false) {
+        if operationsOnly {
+            addOperations(roots)
+        } else {
+            pending = roots
+        }
         var next = 0
         while !pending.isEmpty || next < queue.count {
             discoverOperations()
@@ -42,6 +51,12 @@ struct ScriptInvocationWidening {
                 queue.removeFirst(next)
                 next = 0
             }
+        }
+    }
+
+    private mutating func addOperations(_ operations: [SyntaxNode]) {
+        for operation in operations where visited.insert(operation.id).inserted {
+            enqueue(operation)
         }
     }
 
@@ -98,7 +113,7 @@ struct ScriptInvocationWidening {
                     }
                 }
                 if followed.insert(id).inserted {
-                    pending.append(contentsOf: flow.replayRoots(of: closure))
+                    follow(closure)
                 }
             }
         } else {
@@ -111,6 +126,15 @@ struct ScriptInvocationWidening {
                 writes.insert(write)
                 grow(write.location, toInclude: write.callback)
             }
+        }
+    }
+
+    private mutating func follow(_ closure: SyntaxNode) {
+        let roots = flow.replayRoots(of: closure)
+        if synchronousOnly, ScriptInvocationEffects.isAsync(closure), !ScriptInvocationEffects.isGenerator(closure) {
+            addOperations(ScriptIteratorPrefix(flow: flow, statements: roots[...]).immediate)
+        } else {
+            pending.append(contentsOf: roots)
         }
     }
 
@@ -135,7 +159,21 @@ struct ScriptInvocationWidening {
             }
             iteratorScopes.insert(body.range.utf16Range)
             if followed.insert(body.id).inserted {
-                pending.append(body)
+                if synchronousOnly {
+                    let start: Int
+                    if case let .progress(position) = progress {
+                        if case .pending = position {
+                            continue
+                        }
+                        start = position.frame?.statement ?? 0
+                    } else {
+                        start = 0
+                    }
+                    let statements = body.children.filter(ScriptInvocationEffects.isOperand).dropFirst(start)
+                    addOperations(ScriptIteratorPrefix(flow: flow, statements: statements).immediate)
+                } else {
+                    pending.append(body)
+                }
             }
         }
     }
