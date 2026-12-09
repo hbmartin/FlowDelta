@@ -319,6 +319,8 @@ extension ScriptInvocationEffects {
                 if context.capturing.contains(node.id) {
                     let rightResults = operandResults(of: right, in: &next)
                     next.results[node.id] = rightResults
+                } else if context.awaiting.contains(node.id) {
+                    recordUnhandledAwaitRejection(of: right, state: &next)
                 }
                 if !stopping.isEmpty {
                     next.uninterrupted = false
@@ -557,15 +559,19 @@ extension ScriptInvocationEffects {
     mutating func visitJump(_ node: SyntaxNode, state: State) -> Bool {
         let breaking = node.kind == "break_statement"
         let label = node.firstChild(fieldName: "label")?.text
-        if let destination = controls.last(where: { control in
+        if let destination = Self.jumpDestination(in: controls, label: label, breaking: breaking) {
+            stop(Path(exit: .jump(destination, breaking: breaking), state: state))
+        }
+        return false
+    }
+
+    static func jumpDestination(in controls: [Control], label: String?, breaking: Bool) -> StableID? {
+        controls.last { control in
             if let label {
                 return control.labels.contains(label) && (breaking || control.isLoop)
             }
             return control.isLoop || breaking && control.isSwitch
-        }) {
-            stop(Path(exit: .jump(destination.id, breaking: breaking), state: state))
-        }
-        return false
+        }?.id
     }
 
     mutating func visitLabel(_ node: SyntaxNode, state: inout State, context: Context) -> Bool {

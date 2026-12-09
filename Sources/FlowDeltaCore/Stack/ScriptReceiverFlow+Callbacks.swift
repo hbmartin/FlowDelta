@@ -121,14 +121,13 @@ extension ScriptReceiverFlow {
                 node.range.end.utf16Offset,
                 context.branch?.upperBound ?? context.callable.upperBound
             )
-            MemberReceiverBindings.addBinding(
+            addBinding(
                 location.name,
                 hint: invalidated ? assignedHint(ReceiverTypeHint(), to: location) : incoming.hint,
                 evidence: invalidated ? .known : incoming.evidence,
                 in: start ..< max(start, end),
-                scriptScope: location.scope,
-                scriptCallback: callback,
-                into: &bindings
+                scope: location.scope,
+                scriptCallback: callback
             )
         }
     }
@@ -136,13 +135,21 @@ extension ScriptReceiverFlow {
     mutating func finishAwait(_ node: SyntaxNode, in context: Context) {
         var writes = deferredWrites[context.callable] ?? []
         for location in iteratorProgressLocations {
-            if case let .progress(progress) = binding(location.name, at: node.range.end.utf16Offset)?
-                .scriptCallback.iterator
-            {
+            if case let .progress(progress) = binding(
+                location.name,
+                at: node.range.end.utf16Offset,
+                in: location.scope
+            )?.scriptCallback.iterator {
                 writes.formUnion(progress.deferred)
             }
         }
         publishCallbackWrites(Array(writes), definite: [], after: node, in: context)
+        deferDetachedWrites(in: context)
+    }
+
+    /// Work scheduled before the operand can advance on this await. Work scheduled by the
+    /// operand joins the existing queue after the await's own writes have been published.
+    mutating func deferDetachedWrites(in context: Context) {
         if let detached = detachedAtAwait.removeValue(forKey: context.callable) {
             deferredWrites[context.callable, default: []].formUnion(detached)
         }
@@ -432,6 +439,31 @@ extension ScriptReceiverFlow {
         hint == ReceiverTypeHint() ? declaredHints[location] ?? hint : hint
     }
 
+    mutating func addBinding(
+        _ name: String,
+        hint: ReceiverTypeHint,
+        evidence: Evidence,
+        in range: Range<Int>,
+        scope: Range<Int>,
+        scriptClassDeclaration: ScriptLocalClassID? = nil,
+        scriptCallback: ScriptCallbackValue = .init()
+    ) {
+        MemberReceiverBindings.addBinding(
+            name,
+            hint: hint,
+            evidence: evidence,
+            in: range,
+            scriptScope: scope,
+            scriptClassDeclaration: scriptClassDeclaration,
+            scriptCallback: scriptCallback,
+            into: &bindings
+        )
+        if hasAsyncIterators, !range.isEmpty {
+            let location = Location(name: name, scope: scope)
+            iteratorSourceRevision = iteratorPreviews.sourceChanged(location, after: iteratorSourceRevision)
+        }
+    }
+
     mutating func apply(
         _ name: String,
         hint: ReceiverTypeHint,
@@ -449,14 +481,13 @@ extension ScriptReceiverFlow {
             writes[branch, default: [:]][location] = Value(hint: hint, callback: callback)
         }
         let end = min(scope.upperBound, context.callable.upperBound, context.branch?.upperBound ?? scope.upperBound)
-        MemberReceiverBindings.addBinding(
+        addBinding(
             name,
             hint: hint,
             evidence: evidence,
             in: start ..< max(start, end),
-            scriptScope: scope,
-            scriptCallback: callback,
-            into: &bindings
+            scope: scope,
+            scriptCallback: callback
         )
     }
 

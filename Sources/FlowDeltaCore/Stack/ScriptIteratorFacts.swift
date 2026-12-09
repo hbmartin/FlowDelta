@@ -59,21 +59,46 @@ enum ScriptIteratorFact: Hashable, Sendable {
         var firstRequest = 0
         var canStart = false
         var queued = 0
-        var deferred: Set<ScriptReceiverFlow.Mutation> = []
-        var preview: Preview?
+        var delayed = ScriptIteratorDeferredWrites()
+        var preview: ScriptIteratorPreviews.Cursor?
+        var deferred: Set<ScriptReceiverFlow.Mutation> {
+            delayed.writes
+        }
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.queued == rhs.queued && lhs.origin == rhs.origin && lhs.firstRequest == rhs.firstRequest
+                && lhs.canStart == rhs.canStart && lhs.site == rhs.site && lhs.frame == rhs.frame
+                && lhs.delayed == rhs.delayed
+        }
+
+        func hash(into hasher: inout Hasher) {
+            hasher.combine(queued)
+            hasher.combine(origin)
+            hasher.combine(firstRequest)
+            hasher.combine(canStart)
+            hasher.combine(site)
+            hasher.combine(frame)
+        }
     }
 
-    struct Preview: Hashable, Sendable {
-        var next: Int
-        var requests = 0
-        var values: [ScriptReceiverFlow.Location: ScriptCallbackValue] = [:]
-        var reads: [ScriptReceiverFlow.Location: ScriptCallbackValue] = [:]
+    struct Completion: Hashable, Sendable {
+        let origin: StableID
+        let terminalRequest: Int
+        let lastAdmitted: Int
+        let exit: ScriptInvocationEffects.Exit
+
+        func outcome(for request: ScriptInvocationEffects.IteratorRequest) -> ScriptInvocationEffects.Exit? {
+            guard origin == request.origin, (terminalRequest ... lastAdmitted).contains(request.number) else {
+                return nil
+            }
+            return exit == .blocked || terminalRequest == request.number ? exit : .normal
+        }
     }
 
     enum Progress: Hashable, Sendable {
         case ready(Frame)
         case pending(Pending)
-        case complete
+        case complete(Completion? = nil)
         case uncertain(Frame?, Set<ScriptReceiverFlow.Mutation>)
 
         var frame: Frame? {
@@ -97,6 +122,8 @@ enum ScriptIteratorFact: Hashable, Sendable {
                 return self
             }
             switch (self, other) {
+            case (.complete, .complete):
+                return .complete()
             case let (.ready(lhs), .ready(rhs)) where lhs.statement == rhs.statement:
                 return .ready(lhs.joined(with: rhs))
             case let (.pending(lhs), .pending(rhs)):
@@ -110,7 +137,7 @@ enum ScriptIteratorFact: Hashable, Sendable {
                     firstRequest: sameRequest ? lhs.firstRequest : 0,
                     canStart: sameRequest && lhs.canStart,
                     queued: max(lhs.queued, rhs.queued),
-                    deferred: lhs.deferred.union(rhs.deferred)
+                    delayed: ScriptIteratorDeferredWrites(lhs.delayed.writes.union(rhs.delayed.writes))
                 ))
             default:
                 break
@@ -257,5 +284,65 @@ extension ScriptReceiverFlow {
 
     func iteratorResultLocation(_ id: StableID) -> Location {
         Location(name: Self.iteratorResultPrefix + id.rawValue, scope: analysisScope)
+    }
+}
+
+/// Historical queue positions share immutable blocks. Appending touches only the
+/// new writes and the trailing blocks, and publication flattens the summary once.
+struct ScriptIteratorDeferredWrites: Equatable, Sendable {
+    private enum Contents: Sendable {
+        case writes(Set<ScriptReceiverFlow.Mutation>)
+        case pair(Block, Block)
+    }
+
+    private final class Block: Sendable {
+        let rank: Int
+        let contents: Contents
+
+        init(_ contents: Contents, rank: Int) {
+            self.rank = rank
+            self.contents = contents
+        }
+
+        func collect(into result: inout Set<ScriptReceiverFlow.Mutation>) {
+            switch contents {
+            case let .writes(writes):
+                result.formUnion(writes)
+            case let .pair(first, second):
+                first.collect(into: &result)
+                second.collect(into: &result)
+            }
+        }
+    }
+
+    private var blocks: [Block] = []
+
+    init(_ writes: Set<ScriptReceiverFlow.Mutation> = []) {
+        append(writes)
+    }
+
+    mutating func append(_ writes: Set<ScriptReceiverFlow.Mutation>) {
+        guard !writes.isEmpty else { return }
+        var block = Block(.writes(writes), rank: 0)
+        while let last = blocks.last, last.rank == block.rank {
+            blocks.removeLast()
+            block = Block(.pair(last, block), rank: block.rank + 1)
+        }
+        blocks.append(block)
+    }
+
+    var writes: Set<ScriptReceiverFlow.Mutation> {
+        var result: Set<ScriptReceiverFlow.Mutation> = []
+        for block in blocks {
+            block.collect(into: &result)
+        }
+        return result
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        if lhs.blocks.count == rhs.blocks.count, zip(lhs.blocks, rhs.blocks).allSatisfy({ $0 === $1 }) {
+            return true
+        }
+        return lhs.writes == rhs.writes
     }
 }

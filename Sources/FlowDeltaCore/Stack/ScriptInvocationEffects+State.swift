@@ -14,7 +14,16 @@ extension ScriptInvocationEffects {
     }
 
     struct State {
-        var values: [Location: ScriptCallbackValue]
+        var values: [Location: ScriptCallbackValue] {
+            didSet { replayRevision = nil }
+        }
+
+        // Bulk changes without a journal entry invalidate earlier capture snapshots.
+        var replayRevision: Int?
+        var captureRevision: Int? {
+            values.isEmpty ? 0 : replayRevision
+        }
+
         var receiverHints: [Location: ReceiverTypeHint] = [:]
         var initialized: Set<Location> = []
         var maybeInitialized: Set<Location> = []
@@ -55,6 +64,16 @@ extension ScriptInvocationEffects {
             result.uninterrupted = result.uninterrupted && path.uninterrupted
         }
         return result
+    }
+
+    @discardableResult
+    func updateCallback(_ value: ScriptCallbackValue, at location: Location, in state: inout State) -> Bool {
+        let prior = state.captureRevision
+        let changed = state.values.updateValue(value, forKey: location) != value
+        if flow.hasAsyncIterators {
+            state.replayRevision = changed ? flow.iteratorPreviews.replayChanged(location, after: prior) : prior
+        }
+        return changed
     }
 
     func receiverHint(at location: Location, in state: State) -> ReceiverTypeHint {

@@ -622,6 +622,9 @@ extension MemberReceiverBindings {
             guard candidate.from <= offset, offset < candidate.through,
                   let lexical = candidate.scriptScope, excluded != lexical, scope == nil || scope == lexical
             else { continue }
+            if scope != nil {
+                return candidate
+            }
             if best?.scriptScope.map({ $0.count > lexical.count }) ?? true {
                 best = candidate
             }

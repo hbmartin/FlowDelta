@@ -118,10 +118,24 @@ extension ScriptInvocationEffects {
         }
         // The operand runs synchronously before the suspension lets detached work advance.
         applyDetachedWrites(to: &state)
-        if mayReject, let operand, ScriptReceiverFlow.resultCall(in: operand) == nil {
-            recordPossibleThrow(in: &state)
+        if let operand {
+            recordUnhandledAwaitRejection(of: operand, state: &state)
         }
         return true
+    }
+
+    /// Calls and logical results settle the operand as part of their own replay.
+    mutating func recordUnhandledAwaitRejection(of operand: SyntaxNode, state: inout State) {
+        if let result = ScriptReceiverFlow.resultOperand(in: operand) {
+            if result.kind == "call_expression" || result.kind == "binary_expression"
+                && ["&&", "||", "??"].contains(result.firstChild(fieldName: "operator")?.kind)
+            {
+                return
+            }
+        }
+        if mayBeThenable(operand, in: state) {
+            recordPossibleThrow(in: &state)
+        }
     }
 
     private func awaitSettlements(of node: SyntaxNode, in state: inout State) -> [Settlement] {

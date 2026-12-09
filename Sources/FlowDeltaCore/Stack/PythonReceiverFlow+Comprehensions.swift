@@ -306,6 +306,12 @@ extension PythonReceiverFlow {
             }
             pending += node.children.filter(\.isNamed)
         }
+        for source in aliases.keys {
+            let inherited = namespace.allCallableWrites(of: source)
+            if !inherited.isEmpty {
+                writes[source, default: []].formUnion(inherited)
+            }
+        }
         var changed = Array(writes.keys)
         while let source = changed.popLast() {
             let effects = writes[source] ?? []

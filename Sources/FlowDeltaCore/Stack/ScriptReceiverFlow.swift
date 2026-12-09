@@ -28,7 +28,7 @@ struct ScriptReceiverFlow {
         case loop(SyntaxNode, Context)
         case loopEntry(SyntaxNode, Context)
         case call(SyntaxNode, Context)
-        case enterAwait(SyntaxNode)
+        case enterAwait(SyntaxNode, Context)
         case leaveAwait(SyntaxNode, Context)
         case join(SyntaxNode, [Range<Int>], hasFallthrough: Bool, at: Int?, Context)
         case iteratorTry(IteratorTryEvent)
@@ -43,6 +43,8 @@ struct ScriptReceiverFlow {
     var lexicalInitializations: [Location: Int] = [:]
     var generatorFormalLocations: Set<Location> = []
     var hasAsyncIterators = false
+    let iteratorPreviews = ScriptIteratorPreviews()
+    var iteratorSourceRevision = 0
     var iteratorResults: [Location: ScriptCallbackValue] = [:]
     var iteratorProgressLocations: Set<Location> = []
     var iteratorTries: [StableID: ScriptInvocationEffects.IteratorTryUpdates] = [:]
@@ -85,13 +87,12 @@ struct ScriptReceiverFlow {
             if !erased, let hint, hint != ReceiverTypeHint() {
                 declaredHints[Location(name: name, scope: scope)] = hint
             }
-            MemberReceiverBindings.addBinding(
+            addBinding(
                 name,
                 hint: erased ? ReceiverTypeHint() : hint ?? ReceiverTypeHint(),
                 evidence: hint == nil || erased ? .variable : .annotated,
                 in: scope,
-                scriptScope: scope,
-                into: &bindings
+                scope: scope
             )
         }
     }
@@ -159,8 +160,9 @@ extension ScriptReceiverFlow {
                 in: context,
                 canSuspend: scopesWithAwait.contains(context.callable)
             )
-        case let .enterAwait(node):
+        case let .enterAwait(node, context):
             awaitedCalls.formUnion(joinedPromiseCalls(in: node).map(\.id))
+            deferDetachedWrites(in: context)
         case let .leaveAwait(node, context): finishAwait(node, in: context)
         case let .join(node, branches, hasFallthrough, offset, context):
             join(node, branches: branches, hasFallthrough: hasFallthrough, at: offset, context)
@@ -207,7 +209,7 @@ extension ScriptReceiverFlow {
             scopesWithAwait.insert(context.callable)
             pending.append(.leaveAwait(node, context))
             pending.append(.visit(operand, context))
-            pending.append(.enterAwait(operand))
+            pending.append(.enterAwait(operand, context))
             return
         }
         if Self.assignments.contains(node.kind) {
@@ -295,14 +297,13 @@ extension ScriptReceiverFlow {
         else { return }
         seed(name.text, in: scope)
         let declaration = ScriptLocalClassID(path: path, offset: node.range.start.utf16Offset)
-        MemberReceiverBindings.addBinding(
+        addBinding(
             name.text,
             hint: ReceiverTypeHint(),
             evidence: .known,
             in: body.range.start.utf16Offset ..< scope.upperBound,
-            scriptScope: scope,
-            scriptClassDeclaration: declaration,
-            into: &bindings
+            scope: scope,
+            scriptClassDeclaration: declaration
         )
     }
 
@@ -311,14 +312,13 @@ extension ScriptReceiverFlow {
         callableNodes[node.id] = node
         if node.kind.hasSuffix("_declaration"), let name = node.firstChild(fieldName: "name") {
             seed(name, in: parent.scope)
-            MemberReceiverBindings.addBinding(
+            addBinding(
                 name.text,
                 hint: ReceiverTypeHint(),
                 evidence: .known,
                 in: parent.scope,
-                scriptScope: parent.scope,
-                scriptCallback: ScriptCallbackValue(targets: [node.id], truth: .truthy),
-                into: &bindings
+                scope: parent.scope,
+                scriptCallback: ScriptCallbackValue(targets: [node.id], truth: .truthy)
             )
         }
         let range = body.range.utf16Range
@@ -412,13 +412,12 @@ extension ScriptReceiverFlow {
                     lexicalInitializations[location] = parameter.range.end.utf16Offset
                     generatorFormalLocations.insert(location)
                 }
-                MemberReceiverBindings.addBinding(
+                addBinding(
                     name,
                     hint: typed ? hint : ReceiverTypeHint(),
                     evidence: evidence,
                     in: visible,
-                    scriptScope: scope,
-                    into: &bindings
+                    scope: scope
                 )
             }
         }
@@ -432,8 +431,8 @@ extension ScriptReceiverFlow {
 
     private mutating func seed(_ name: String, in scope: Range<Int>) {
         guard bindings[name]?.contains(where: { $0.scriptScope == scope }) != true else { return }
-        MemberReceiverBindings.addBinding(
-            name, hint: ReceiverTypeHint(), evidence: .known, in: scope, scriptScope: scope, into: &bindings
+        addBinding(
+            name, hint: ReceiverTypeHint(), evidence: .known, in: scope, scope: scope
         )
     }
 
@@ -522,13 +521,12 @@ extension ScriptReceiverFlow {
                 apply(name, hint: loopHint, evidence: evidence, from: start, scope: scope, in: context)
             } else {
                 let range = body.range.utf16Range
-                MemberReceiverBindings.addBinding(
+                addBinding(
                     name,
                     hint: loopHint,
                     evidence: .known,
                     in: range,
-                    scriptScope: range,
-                    into: &bindings
+                    scope: range
                 )
             }
         }
