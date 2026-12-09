@@ -275,8 +275,12 @@ extension PythonReceiverFlow {
         forward([AbruptExit(kind: .raising(nil), delta: [:])], in: region, state: state)
         if let alias {
             let targets = Set(Self.pattern(alias))
+            let updates = targets.map { name in
+                let prior = state[name]
+                return (name, prior == .unbound || prior == .variable ? State.variable : State.unknown)
+            }
             apply(
-                Dictionary(uniqueKeysWithValues: targets.map { ($0, State.unknown) }),
+                Dictionary(uniqueKeysWithValues: updates),
                 from: item.range.end.utf16Offset,
                 in: region,
                 to: &state
