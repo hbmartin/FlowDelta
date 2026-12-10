@@ -236,7 +236,7 @@ struct CallResolver {
         else { return nil }
         let targets = binding.kind == .esModule || binding.kind == .typeOnly
             ? modules.flatMap { Array(caller.callables.scriptModulesByStem[$0] ?? [:]) }
-            : requireModules(binding.module, stems: modules, for: caller)
+            : caller.callables.requireModules(binding.module, importedBy: caller.entity.path)
         let free = targets.flatMap { path, facts -> [Callable] in
             let target: ScriptModuleFacts.ExportTarget? = switch binding.kind {
             case .wholeRequire:
@@ -259,35 +259,6 @@ struct CallResolver {
             return target.map { scriptExportCandidates($0, in: path, for: caller) } ?? []
         }
         return pick(free, for: site, as: .direct)
-    }
-
-    private func requireModules(_ module: String, stems: [String], for caller: Caller)
-        -> [(key: String, value: ScriptModuleFacts)]
-    {
-        let index = caller.callables.scriptModulesByStem
-        let extensionless = MemberImports.scriptStem(of: module)
-        if extensionless != module {
-            guard let stem = stems.first else { return [] }
-            let suffix = String(module.dropFirst(extensionless.count))
-            guard !MemberImports.isScriptDeclarationFile(module), let facts = index[stem]?[stem + suffix] else {
-                return []
-            }
-            return [(stem + suffix, facts)]
-        }
-        for stem in stems {
-            if let facts = index[stem]?[stem + ".js"] {
-                return [(stem + ".js", facts)]
-            }
-        }
-        for stem in stems {
-            let sources = [".ts", ".tsx", ".jsx"].compactMap { suffix -> (String, ScriptModuleFacts)? in
-                index[stem]?[stem + suffix].map { (stem + suffix, $0) }
-            }
-            if !sources.isEmpty {
-                return sources.count == 1 ? sources : []
-            }
-        }
-        return []
     }
 
     private func scriptExportCandidates(
@@ -546,7 +517,7 @@ struct CallResolver {
             guard let modules = MemberImports.scriptModuleStems(for: module, importedBy: caller.entity.path)
             else { return nil }
             if imports.scriptBindings[operand]?.kind == .wholeRequire {
-                let targets = requireModules(module, stems: modules, for: caller)
+                let targets = caller.callables.requireModules(module, importedBy: caller.entity.path)
                 let candidates = targets.flatMap { path, facts in
                     facts.commonJSMember(site.name).map {
                         scriptExportCandidates($0, in: path, for: caller)
