@@ -94,6 +94,7 @@ extension ScriptReceiverFlow {
     }
 
     mutating func prepareLoop(_ node: SyntaxNode, in context: Context) {
+        consumeLoopSource(of: node, in: context)
         guard let body = node.firstChild(fieldName: "body") else { return }
         let condition = node.firstChild(fieldName: "condition")
         let bodyStart = body.range.start.utf16Offset
@@ -173,6 +174,7 @@ extension ScriptReceiverFlow {
             var replay = ScriptInvocationEffects(flow: self, node: node)
             deferredWrites[context.callable, default: []].formUnion(replay.deferredWrites(from: closures))
         }
+        consumeIterators(at: node, closures: closures, in: context)
     }
 
     mutating func publishCallbackWrites(

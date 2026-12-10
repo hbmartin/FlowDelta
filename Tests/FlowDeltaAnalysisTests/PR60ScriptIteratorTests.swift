@@ -369,4 +369,52 @@ final class PR60ScriptIteratorTests: XCTestCase {
             XCTAssertLessThanOrEqual(points, count * count, "\(count)")
         }
     }
+
+    // MARK: - R5-1
+
+    func testConsumingAnIteratorOutsideNextUpdatesItsPosition() throws {
+        func fixture(_ name: String, consume: String, generator: String = "item = new Fast(); yield 0;") -> String {
+            """
+            async function \(name)(helper) {
+                let item = new Slow();
+                async function* gen() { \(generator) }
+                const it = gen();
+                \(consume)
+                item = new Slow();
+                await it.next();
+                return item.charge();
+            }
+            """
+        }
+        let report = try analyzeMembers([
+            ("use.js", .javascript, "", [
+                prelude,
+                fixture("looped", consume: "for await (const x of it) break;"),
+                fixture("returned", consume: "await it.return();"),
+                fixture(
+                    "guarded",
+                    consume: "await it.return();",
+                    generator: "try { item = new Fast(); yield 0; } finally { yield 1; }"
+                ),
+                fixture("thrown", consume: "await it.throw(new Error());"),
+                fixture("escaped", consume: "helper(it);"),
+                fixture("untouched", consume: "helper();")
+            ].joined(separator: "\n"))
+        ])
+        XCTAssertEqual(
+            try pr53Edges(
+                report,
+                callers: ["looped", "returned", "guarded", "thrown", "escaped", "untouched"],
+                members: ["charge"]
+            ),
+            [
+                "escaped -> ?charge",
+                "guarded -> ?charge",
+                "looped -> ?charge",
+                "returned -> Slow.charge @ use.js",
+                "thrown -> ?charge",
+                "untouched -> Fast.charge @ use.js"
+            ]
+        )
+    }
 }
