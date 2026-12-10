@@ -272,6 +272,77 @@ final class PR60ScriptTests: XCTestCase {
         )
     }
 
+    // MARK: - Coverage for findings already fixed
+
+    func testFallbackLabeledBreakFromSwitchLeavesTheEnclosingLoop() throws {
+        let labeled = try fallback("""
+        outer: do {
+            switch (flag) { default: break outer; }
+            item = new Skipped();
+        } while (await false);
+        item = new Fast();
+        yield 1;
+        """)
+        XCTAssertEqual(labeled.immediate, ["Fast"])
+        XCTAssertTrue(labeled.deferred.isEmpty)
+
+        let unlabeled = try fallback("""
+        do {
+            switch (flag) { default: break; }
+            item = new Inside();
+        } while (await false);
+        item = new Fast();
+        yield 1;
+        """)
+        XCTAssertEqual(unlabeled.immediate, ["Inside"])
+        XCTAssertEqual(unlabeled.deferred, ["Fast"])
+    }
+
+    func testAwaitNestedInABranchKeepsItsLaterWritesOnThePrecisePath() throws {
+        let report = try analyzeMembers([
+            ("use.js", .javascript, "", """
+            \(prelude)
+            async function queued(flag) {
+                let item = new Slow();
+                async function* gen() { if (flag) { await 0; item = new Fast(); } yield 0; }
+                const it = gen();
+                void it.next();
+                await 0;
+                return item.charge();
+            }
+            async function awaited(flag) {
+                let item = new Slow();
+                async function* gen() { if (flag) { await 0; item = new Fast(); } yield 0; }
+                const it = gen();
+                await it.next();
+                return item.charge();
+            }
+            """)
+        ])
+        XCTAssertEqual(
+            try pr53Edges(report, callers: ["queued", "awaited"], members: ["charge"]),
+            ["awaited -> ?charge", "queued -> ?charge"]
+        )
+    }
+
+    func testCreatingAnAsyncGeneratorRunsNoneOfItsBody() throws {
+        let report = try analyzeMembers([
+            ("use.js", .javascript, "", """
+            \(prelude)
+            async function run() {
+                let item = new Slow();
+                async function* gen() { await 0; item = new Fast(); }
+                function make() { return gen(); }
+                make();
+                gen();
+                await 0;
+                return item.charge();
+            }
+            """)
+        ])
+        XCTAssertEqual(try pr53Edges(report, callers: ["run"], members: ["charge"]), ["run -> Slow.charge @ use.js"])
+    }
+
     // MARK: - Helpers
 
     private func fallback(
