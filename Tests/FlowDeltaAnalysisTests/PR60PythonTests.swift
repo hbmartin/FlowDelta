@@ -1,27 +1,29 @@
 import FlowDeltaCore
 import XCTest
 
-final class PR60PythonTests: XCTestCase {
-    private static let prelude = #"""
-    class A:
-        def hit(self): return 'A'
-    class B:
-        def hit(self): return 'B'
-    current = None
-    def swap():
-        global current
-        current = B()
-    def mutate():
-        global current
-        current = B()
+private let pr60Prelude = #"""
+class A:
+    def hit(self): return 'A'
+class B:
+    def hit(self): return 'B'
+current = None
+def swap():
+    global current
+    current = B()
+def mutate():
+    global current
+    current = B()
 
-    """#
+"""#
 
-    private func hits(_ source: String, callers: Set<String>) throws -> [String] {
-        let report = try analyzeMembers([("use.py", .python, "", Self.prelude + source)])
+private extension XCTestCase {
+    func pr60Hits(_ source: String, callers: Set<String>) throws -> [String] {
+        let report = try analyzeMembers([("use.py", .python, "", pr60Prelude + source)])
         return try pr53Edges(report, callers: callers, members: ["hit"])
     }
+}
 
+final class PR60PythonTests: XCTestCase {
     // MARK: - Definition facts
 
     func testCachedAndAbstractPropertiesAreNotReceiverMethods() throws {
@@ -67,7 +69,7 @@ final class PR60PythonTests: XCTestCase {
 
     func testGeneratorPassedToAStoringCalleeKeepsItsLaterEffects() throws {
         XCTAssertEqual(
-            try hits(#"""
+            try pr60Hits(#"""
             saved = []
             def store(g):
                 saved.append(g)
@@ -111,7 +113,7 @@ final class PR60PythonTests: XCTestCase {
 
     func testDecoratedGeneratorRunsWhenCalled() throws {
         XCTAssertEqual(
-            try hits(#"""
+            try pr60Hits(#"""
             import contextlib
             from contextlib import contextmanager
 
@@ -232,7 +234,7 @@ final class PR60PythonTests: XCTestCase {
 
     func testComprehensionCanRaiseIntoTheHandler() throws {
         XCTAssertEqual(
-            try hits(#"""
+            try pr60Hits(#"""
             def comprehension(r: B, values):
                 item = A()
                 try:
@@ -248,7 +250,7 @@ final class PR60PythonTests: XCTestCase {
 
     func testYieldAugmentedAssignmentUnpackingAndIterationCanRaise() throws {
         XCTAssertEqual(
-            try hits(#"""
+            try pr60Hits(#"""
             def gen(r: B):
                 conn = A()
                 try:
@@ -304,7 +306,7 @@ final class PR60PythonTests: XCTestCase {
 
     func testDelegationDisplaysAndChainedAssignmentsConsumeOrEscape() throws {
         XCTAssertEqual(
-            try hits(#"""
+            try pr60Hits(#"""
             import asyncio
             def gen_swap():
                 global current
@@ -358,7 +360,7 @@ final class PR60PythonTests: XCTestCase {
 
     func testConditionalAndAliasedCallablesKeepTheirWrites() throws {
         XCTAssertEqual(
-            try hits(#"""
+            try pr60Hits(#"""
             if choose():
                 def module_change():
                     global current
@@ -445,7 +447,7 @@ final class PR60PythonTests: XCTestCase {
 
     func testNestedComprehensionKeepsTheEnclosingFunctionLocal() throws {
         XCTAssertEqual(
-            try hits(#"""
+            try pr60Hits(#"""
             def outer():
                 current = A()
                 def inner(items):
@@ -458,7 +460,7 @@ final class PR60PythonTests: XCTestCase {
 
     func testGeneratorConsumedInFinallyUsesItsLiveCallees() throws {
         XCTAssertEqual(
-            try hits(#"""
+            try pr60Hits(#"""
             def finalized():
                 global current
                 current = A()
@@ -474,11 +476,26 @@ final class PR60PythonTests: XCTestCase {
         )
     }
 
+    // MARK: - Walrus in a generator
+
+    func testGeneratorWalrusTargetIsUnknownAfterCreation() throws {
+        XCTAssertEqual(
+            try pr60Hits(#"""
+            def walrus(items):
+                last = A()
+                g = ((last := B()) for _ in items)
+                list(g)
+                return last.hit()
+            """#, callers: ["walrus"]),
+            ["walrus -> ?hit"]
+        )
+    }
+
     // MARK: - Coverage for findings already fixed
 
     func testStarredArgumentMakesTheCallbackPositionUncertain() throws {
         XCTAssertEqual(
-            try hits(#"""
+            try pr60Hits(#"""
             def invoke(first, second, cb=None):
                 if cb:
                     cb()

@@ -83,6 +83,8 @@ extension PythonReceiverFlow {
         let effects = comprehensionEffects(
             body: body, clauses: clauses, first: first, scope: bounds, enclosing: state, owner: region.scope
         )
+        // Walrus targets bind in this scope, and a generator can run them at any later point.
+        let walrus = Dictionary(uniqueKeysWithValues: Self.lexicalNames(in: node).writes.map { ($0, State.unknown) })
         if node.kind == "generator_expression" {
             let kind = Self.generatorKind(of: body, clauses: clauses, firstIterable: firstIterable)
             if let deferred = deferredComprehension(node, kind: kind, first: first, in: region, effects: effects) {
@@ -94,16 +96,11 @@ extension PythonReceiverFlow {
             } else if !effects.isEmpty {
                 deferredResults[node.id] = PythonDeferredCall(writes: [kind: effects], result: nil)
             }
+            apply(walrus, from: bounds.upperBound, in: region, to: &state)
             return
         }
         invalidateGlobals(effects, at: node, in: region, state: &state)
-        let writes = Self.lexicalNames(in: node).writes
-        apply(
-            Dictionary(uniqueKeysWithValues: writes.map { ($0, State.unknown) }),
-            from: bounds.upperBound,
-            in: region,
-            to: &state
-        )
+        apply(walrus, from: bounds.upperBound, in: region, to: &state)
         // Iteration, the body, and any condition can raise partway through.
         forward([AbruptExit(kind: .raising(nil), delta: [:])], in: region, state: state)
     }
