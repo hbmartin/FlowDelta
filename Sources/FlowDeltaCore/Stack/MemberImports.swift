@@ -167,7 +167,9 @@ package enum MemberImports {
             let dots = module.prefix { $0 == "." }.count
             let name = module.dropFirst(dots).replacingOccurrences(of: ".", with: "/")
             if dots == 0, name == "__init__" {
-                return file == name
+                // A script run from its package directory has that directory first on its module path.
+                let local = directory(of: importer)
+                return file == name || !local.isEmpty && file == local + "/__init__"
             }
             guard dots > 0 else { return stems.contains { $0 == name || $0.hasSuffix("/" + name) } }
             // One dot is the importer's own package.

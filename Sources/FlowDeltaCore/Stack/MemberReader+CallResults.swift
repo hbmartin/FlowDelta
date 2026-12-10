@@ -27,27 +27,26 @@ extension MemberReader {
                 return .scriptType(name, isStatic: false)
             }
             if family == .python, rooted == index - 1, let local, let result = local.pythonCallResult {
-                guard !local.pythonCallAwaits else { return .opaque }
-                return result.pythonImport.map(MemberReceiver.pythonImportedType)
-                    ?? result.type.map(MemberReceiver.type) ?? .opaque
+                return local.pythonCallAwaits ? .opaque : Self.pythonReceiver(result)
             }
-            if family == .python, followLocalMethod, rooted == nil,
-               let result = localPythonMethodReceiver(callee, preceding: index, in: tokens, context: context)
-            {
-                return result
+            if family == .python, rooted == nil {
+                return followLocalMethod
+                    ? localPythonMethodReceiver(callee, preceding: index, in: tokens, context: context) ?? .opaque
+                    : .opaque
             }
-            if family == .python, rooted != nil,
+            if family == .python,
                let binding = local ?? context.pythonNamespace.binding(root.text, at: offset),
                binding.pythonImport != nil || binding.pythonModuleClass != nil || callee.first?.isUppercase == true
             {
-                let hint = PythonReceiverFlow.constructor(name) { _ in binding }
-                return hint.pythonImport.map(MemberReceiver.pythonImportedType) ?? hint.type.map(MemberReceiver.type)
-                    ?? .opaque
+                return Self.pythonReceiver(PythonReceiverFlow.constructor(name) { _ in binding })
             }
-            if family == .python, rooted == nil || context.pythonNamespace.callable(named: callee, at: offset)
-                .map({ $0.kind != .synchronous }) == true
+            // A module function bound to a bare name, such as a `def Widget` after `from models import Widget`, is
+            // called, so its result is its annotation's and never the type its name spells.
+            if family == .python, rooted == index - 1, local == nil,
+               let callable = context.pythonNamespace.callable(named: callee, at: offset)
             {
-                return .opaque
+                return callable.kind.exposesResult(awaited: false)
+                    ? callable.annotatedResult.map(Self.pythonReceiver) ?? .opaque : .opaque
             }
         }
         if family == .swift, let type = typeNames.aliases[callee] {
@@ -59,6 +58,10 @@ extension MemberReader {
         return typeNames.result(of: callee, family: family).map {
             family == .script ? .scriptType($0, isStatic: false) : .type($0)
         } ?? .opaque
+    }
+
+    private static func pythonReceiver(_ hint: ReceiverTypeHint) -> MemberReceiver {
+        hint.pythonImport.map(MemberReceiver.pythonImportedType) ?? hint.type.map(MemberReceiver.type) ?? .opaque
     }
 
     private static func callOpening(endingAt close: Int, in tokens: [SyntaxNode]) -> Int? {
@@ -86,9 +89,16 @@ extension MemberReader {
         let type: [String]
         switch receiver {
         case let .pythonImportedType(imported):
-            guard case let .localClass(local) = imported.origin, local.path == context.path else { return nil }
-            declaration = local
-            type = imported.typePath
+            switch imported.origin {
+            case let .localClass(local) where local.path == context.path:
+                declaration = local
+                type = imported.typePath
+            case .module, .alternatives:
+                // The member index resolves another module's class, and the method that class or a base declares.
+                return .pythonImportedType(PythonReceiverImport(resultOf: name, on: imported))
+            case .localClass, .methodResult:
+                return nil
+            }
         case let .type(name):
             type = name.split(separator: ".").map(String.init)
             let matches = entities.filter { $0.kind == .type && $0.path == context.path

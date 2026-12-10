@@ -53,12 +53,24 @@ struct PythonPackageBindings: Sendable {
               isInitializer || snapshot.text.contains("class") || snapshot.text.contains("import")
               || snapshot.text.contains("def")
         else { return nil }
-        let root = parsedRoot ?? Self.parse(snapshot.text)
-        guard let root, !root.hasError else { return nil }
+        guard let root = parsedRoot ?? Self.parse(snapshot.text) else { return nil }
         path = snapshot.path
         isPackage = isInitializer
-        readDefinitions(in: root, text: snapshot.text)
-        read(root, text: snapshot.text)
+        if root.hasError {
+            // A parse error leaves the module's bindings unknown, so the namespace stays empty, but each class and
+            // callable outside the broken syntax keeps its facts.
+            var pending = [root]
+            while let node = pending.popLast() {
+                if node.hasError {
+                    pending += children(node)
+                } else {
+                    readDefinitions(in: node, text: snapshot.text)
+                }
+            }
+        } else {
+            readDefinitions(in: root, text: snapshot.text)
+            read(root, text: snapshot.text)
+        }
     }
 
     private static func parse(_ text: String) -> Node? {
@@ -295,6 +307,7 @@ struct PythonPackageBindings: Sendable {
     }
 
     private mutating func set(_ name: String, to value: Binding, conditional: Bool, at offset: Int) {
+        let replaced = bindings[name]
         firstBindings[name] = min(firstBindings[name] ?? offset, offset)
         let prior = possibleCallables[name] ?? []
         var candidates = conditional ? prior : []
@@ -320,6 +333,12 @@ struct PythonPackageBindings: Sendable {
                 updateReceiver(name, to: .localClass(PythonModuleClass(path: path, offset: declaration)), at: offset)
             } else {
                 updateReceiver(name, to: .unknown, at: offset)
+            }
+        } else if case .nestedClass = replaced {
+            switch binding {
+            case .nestedClass, .callable: break
+            // A class that a later binding may replace is no longer the value the name reads.
+            case .submodule, .unknown: updateReceiver(name, to: .unknown, at: offset)
             }
         }
     }
@@ -507,6 +526,12 @@ package struct PythonReceiverNamespace: Sendable {
             event = final
         }
         return event
+    }
+
+    /// Whether the module's last binding of the name leaves its value unknown, as a conditional import over a class
+    /// does, so that no declaration of the name says what an importer reads.
+    func endsUnknown(_ name: String) -> Bool {
+        events[name]?.last?.value == .unknown
     }
 
     func containsBinding(_ name: String, at offset: Int) -> Bool {
