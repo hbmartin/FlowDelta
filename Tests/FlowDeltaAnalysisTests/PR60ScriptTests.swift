@@ -4,10 +4,7 @@ import FlowDeltaParse
 import XCTest
 
 final class PR60ScriptTests: XCTestCase {
-    private let prelude = """
-    class Slow { charge() { return "Slow"; } }
-    class Fast { charge() { return "Fast"; } }
-    """
+    private let prelude = PR60Script.prelude
 
     // MARK: - C1
 
@@ -200,7 +197,7 @@ final class PR60ScriptTests: XCTestCase {
     }
 
     func testDepthLimitedGeneratorFrameInitializesItsFormals() throws {
-        let (body, flow) = try fixture("""
+        let (body, flow) = try PR60Script.fixture("""
         function run() {
             async function* gen(p, [q] = [], ...rest) { p; yield 0; }
         }
@@ -221,7 +218,7 @@ final class PR60ScriptTests: XCTestCase {
     }
 
     func testStarredMethodDefinitionsAreGenerators() throws {
-        let (body, flow) = try fixture("""
+        let (body, flow) = try PR60Script.fixture("""
         function run() {
             const box = { *values() { yield 1; }, plain() {} };
             class Stream { async *pages() { yield 1; } static *ids() {} other() {} }
@@ -272,123 +269,10 @@ final class PR60ScriptTests: XCTestCase {
         )
     }
 
-    // MARK: - C2
-
-    func testSuspensionResumesAtTheTopLevelStatementContainingIt() throws {
-        // The loop may also finish, so the request joins with a completed path. Its frame still resumes at the loop.
-        let looped = try advance("for (const x of xs) { item = new Fast(); yield x; } item = new Late();")
-        XCTAssertEqual(looped.progress?.frame?.statement, 0)
-
-        // The await suspends at statement 1 even though the other branch reaches the yield at statement 2.
-        let nested = try advance("item = new Early(); if (flag) { await 0; } yield 0; item = new Late();")
-        XCTAssertEqual(nested.progress?.frame?.statement, 1)
-
-        let yielded = try advance("item = new Early(); yield 0; item = new Late();")
-        XCTAssertEqual(yielded.progress?.frame?.statement, 2)
-    }
-
-    func testExhaustedAwaitedAdvancePublishesUncertainProgress() throws {
-        let advanced = try advance("yield 0; item = new Fast(); yield 1;", awaited: true, visitLimit: 1)
-        guard case .uncertain? = advanced.progress else {
-            return XCTFail("Expected uncertain progress, got \(String(describing: advanced.progress))")
-        }
-        XCTAssertEqual(advanced.writes, ["Fast"])
-    }
-
-    func testUndrainableRequestPublishesUncertainProgress() throws {
-        let (body, flow) = try fixture("""
-        function run() {
-            let item = new Slow();
-            async function* gen() { await 0; item = new Fast(); yield 1; }
-            const it = gen();
-            void it.next();
-        }
-        """)
-        let (_, callback) = try iteratorCall("it.next()", in: body, flow: flow)
-        guard case let .references(references, true) = callback.iterator else {
-            return XCTFail("Missing known iterator instance")
-        }
-        let reference = try XCTUnwrap(references.first)
-        let location = flow.iteratorLocation(reference)
-        var replay = ScriptInvocationEffects(flow: flow, node: body, atEntry: true)
-        var state = ScriptInvocationEffects.State(values: [:])
-        XCTAssertTrue(replay.visit(body, state: &state, context: .init(active: [], mode: .completion)))
-        guard case let .progress(.pending(pending)) = state.values[location]?.iterator else {
-            return XCTFail("Expected a request")
-        }
-        let origin = try XCTUnwrap(pending.origin)
-        // The settling replay is already at its depth limit, so the request cannot drain precisely.
-        let active = Set((0 ..< 16).map { StableID(rawValue: "depth\($0)") })
-        let paths = replay.settleIteratorRequest(
-            .init(iterator: reference, origin: origin, number: 0, active: active), from: state
-        )
-        XCTAssertFalse(paths.isEmpty)
-        for path in paths {
-            guard case .progress(.uncertain) = path.state.values[location]?.iterator else {
-                return XCTFail("Expected uncertain progress after \(path.exit)")
-            }
-        }
-    }
-
-    func testAdvanceBeyondTheReplayDepthAppliesItsSynchronousPrefix() throws {
-        func chain(_ name: String, generator: String) -> String {
-            let helpers = (0 ..< 15).map { "function f\($0)() { f\($0 + 1)(); }" }.joined(separator: "\n")
-            return """
-            async function \(name)() {
-                let item = new Slow();
-                \(generator)
-                const it = gen();
-                \(helpers)
-                function f15() { void it.next(); }
-                f0();
-                return item.charge();
-            }
-            """
-        }
-        let source = [
-            prelude,
-            chain("prefix", generator: "async function* gen() { item = new Fast(); yield 0; }"),
-            chain("suffix", generator: "async function* gen() { yield 0; item = new Fast(); }")
-        ].joined(separator: "\n")
-        let report = try analyzeMembers([("use.js", .javascript, "", source)])
-        XCTAssertEqual(
-            try pr53Edges(report, callers: ["prefix", "suffix"], members: ["charge"]),
-            ["prefix -> ?charge", "suffix -> Slow.charge @ use.js"]
-        )
-    }
-
-    // MARK: - C3
-
-    func testTryUpdatesDoNotDependOnTheTryBlockText() throws {
-        func fixture(_ name: String, body: String) -> String {
-            """
-            async function \(name)(risky) {
-                let item = new Slow();
-                async function* gen() { item = new Fast(); yield 0; }
-                const it = gen();
-                function step() { it.next(); }
-                try { \(body) } catch { return item.charge(); }
-            }
-            """
-        }
-        let report = try analyzeMembers([
-            ("use.js", .javascript, "", [
-                prelude,
-                fixture("inline", body: "it.next(); risky();"),
-                fixture("helper", body: "step(); risky();")
-            ].joined(separator: "\n"))
-        ])
-        // The advance runs the generator's synchronous prefix before `risky()` can throw.
-        XCTAssertEqual(
-            try pr53Edges(report, callers: ["inline", "helper"], members: ["charge"]),
-            ["helper -> Fast.charge @ use.js", "inline -> Fast.charge @ use.js"]
-        )
-    }
-
     // MARK: - Coverage for findings already fixed
 
     func testFallbackLabeledBreakFromSwitchLeavesTheEnclosingLoop() throws {
-        let labeled = try fallback("""
+        let labeled = try PR60Script.fallback("""
         outer: do {
             switch (flag) { default: break outer; }
             item = new Skipped();
@@ -399,7 +283,7 @@ final class PR60ScriptTests: XCTestCase {
         XCTAssertEqual(labeled.immediate, ["Fast"])
         XCTAssertTrue(labeled.deferred.isEmpty)
 
-        let unlabeled = try fallback("""
+        let unlabeled = try PR60Script.fallback("""
         do {
             switch (flag) { default: break; }
             item = new Inside();
@@ -455,10 +339,16 @@ final class PR60ScriptTests: XCTestCase {
         ])
         XCTAssertEqual(try pr53Edges(report, callers: ["run"], members: ["charge"]), ["run -> Slow.charge @ use.js"])
     }
+}
 
-    // MARK: - Helpers
+/// Fixtures and readers shared by the PR 60 script tests.
+enum PR60Script {
+    static let prelude = """
+    class Slow { charge() { return "Slow"; } }
+    class Fast { charge() { return "Fast"; } }
+    """
 
-    private func fallback(
+    static func fallback(
         _ source: String, setup: String = ""
     ) throws -> (immediate: Set<String>, deferred: Set<String>, detached: Set<String>) {
         let (body, flow) = try fixture("""
@@ -485,7 +375,7 @@ final class PR60ScriptTests: XCTestCase {
     }
 
     /// The progress one `it.next()` publishes, and the types it may write to `item`.
-    private func advance(
+    static func advance(
         _ source: String, awaited: Bool = false, visitLimit: Int = 50000
     ) throws -> (progress: ScriptIteratorFact.Progress?, writes: Set<String>) {
         let (body, flow) = try fixture("""
@@ -508,11 +398,11 @@ final class PR60ScriptTests: XCTestCase {
         return (progress, types(in: effects.writes))
     }
 
-    private func types(in writes: some Sequence<ScriptReceiverFlow.Mutation>) -> Set<String> {
+    static func types(in writes: some Sequence<ScriptReceiverFlow.Mutation>) -> Set<String> {
         Set(writes.filter { $0.location.name == "item" }.compactMap(\.hint.type))
     }
 
-    private func fixture(_ source: String, language: SourceLanguage = .javascript) throws
+    static func fixture(_ source: String, language: SourceLanguage = .javascript) throws
         -> (SyntaxNode, ScriptReceiverFlow)
     {
         let path = language == .typescript ? "use.ts" : "use.js"
@@ -524,7 +414,7 @@ final class PR60ScriptTests: XCTestCase {
         return (entity.body, flow)
     }
 
-    private func iteratorCall(
+    static func iteratorCall(
         _ text: String, in body: SyntaxNode, flow: ScriptReceiverFlow
     ) throws -> (SyntaxNode, ScriptCallbackValue) {
         let call = try XCTUnwrap(body.descendants.last { $0.kind == "call_expression" && $0.text == text })

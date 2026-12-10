@@ -155,7 +155,9 @@ struct ScriptInvocationEffects {
         var definite = exhausted || !continues || (executor == nil && !awaited) ? [] : result.definite
         let exceptions = takeStops(from: checkpoint) { $0 == .thrown }
         if flow.hasAsyncIterators {
-            let outcomes = exhausted ? [result] : (continues ? [result] : []) + exceptions.map(\.state)
+            // Code after the call runs only on its normal outcome. A catch sees thrown outcomes
+            // through the try's own replay (`ScriptReceiverFlow.applyIteratorTry`).
+            let outcomes = exhausted || continues ? [result] : exceptions.map(\.state)
             for (location, value) in iteratorUpdates(in: joined(outcomes)) {
                 published.insert(Mutation(location: location, hint: .init(), callback: value, site: node.id))
                 definite.insert(node.id)
