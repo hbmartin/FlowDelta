@@ -391,4 +391,51 @@ final class PR60ModuleAndSwiftTests: XCTestCase {
             ["run -> P.generic @ use.swift", "run -> P.hit @ use.swift"]
         )
     }
+
+    // MARK: Performance
+
+    func testSwiftContainerMembershipGrowsLinearlyWithExtensionMethods() throws {
+        func index(methods: Int) throws -> (methods: [SourceEntity], index: MemberIndex) {
+            var text = "protocol Shape {\n"
+            for method in 0 ..< methods {
+                text += "    func requirement\(method)()\n"
+            }
+            text += "}\n\nextension Shape {\n"
+            for method in 0 ..< methods {
+                text += "    func member\(method)() {}\n"
+            }
+            text += "}\n"
+            let snapshot = SourceSnapshot(
+                path: "Shape.swift", revision: RevisionIdentity("t"), language: .swift, text: text
+            )
+            let entities = try SourceAnalyzer().parse(snapshot, limits: AnalysisLimits()).entities
+            let file = FileFlowDelta(
+                comparison: FileComparison(old: nil, new: snapshot),
+                entityChanges: entities.map { EntityChange(kind: .added, old: nil, new: $0, confidence: nil) },
+                functionDeltas: []
+            )
+            return (entities.filter { $0.kind == .method }, MemberIndex(files: [file]))
+        }
+        let small = try index(methods: 4)
+        XCTAssertEqual(
+            small.methods.map { small.index.isSwiftProtocolRequirement($0, side: .target) },
+            Array(repeating: true, count: 4) + Array(repeating: false, count: 4)
+        )
+        XCTAssertEqual(
+            small.methods.map { small.index.isSwiftExtensionMember($0, side: .target) },
+            Array(repeating: false, count: 4) + Array(repeating: true, count: 4)
+        )
+
+        let ratio = try growth(from: 20) { methods in
+            let (entities, index) = try index(methods: methods)
+            return {
+                for entity in entities {
+                    _ = index.isSwiftProtocolRequirement(entity, side: .target)
+                    _ = index.isSwiftExtensionMember(entity, side: .target)
+                }
+            }
+        }
+        // About 16; when each lookup scanned every entity of the file, about 16 times that.
+        XCTAssertLessThan(ratio, 50, "container lookups for 16 times as many methods took \(ratio) times as long")
+    }
 }

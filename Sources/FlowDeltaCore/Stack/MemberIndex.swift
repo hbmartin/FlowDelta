@@ -24,6 +24,8 @@ package struct MemberIndex: Sendable {
     /// Each path's reader on each side, of its entities and of the snapshot whose path it is.
     let readers: [Side: [String: MemberReader]]
     let swiftProtocols: [Side: [String: [SourceEntity]]]
+    /// Each path's protocol and extension bodies on each side.
+    private let swiftContainers: [Side: [String: SwiftMemberContainers]]
     let localScriptClasses: ScriptLocalClassIndex
     let scriptModulePaths: [Side: ScriptModulePaths]
     let pythonNamespaces: [Side: [String: PythonPackageBindings]]
@@ -126,6 +128,7 @@ package struct MemberIndex: Sendable {
         swiftProtocols = entities.mapValues { paths in
             Dictionary(grouping: paths.values.joined().filter { $0.body.kind == "protocol_body" }, by: \.name)
         }
+        swiftContainers = entities.mapValues { $0.compactMapValues(SwiftMemberContainers.init) }
         readers = pathReaders
         localScriptClasses = localClasses
     }
@@ -320,22 +323,14 @@ package struct MemberIndex: Sendable {
 
     // MARK: Types
 
+    /// Whether the method is declared in the body of a protocol of its own type path, in its own file.
     package func isSwiftProtocolRequirement(_ entity: SourceEntity, side: Side) -> Bool {
-        guard entity.kind == .method, !entity.resolvedContainerPath.isEmpty else { return false }
-        return entities(atPath: entity.path, side: side).contains { owner in
-            owner.kind == .type && owner.declarationHeader?.contains("protocol") == true
-                && Self.typePath(of: owner) == Self.typePath(of: entity)
-                && owner.body.range.utf16Range.contains(entity.range.start.utf16Offset)
-        }
+        swiftContainers[side]?[entity.path]?.isRequirement(entity) == true
     }
 
+    /// Whether the method is declared in the body of an extension of its own type path, in its own file.
     package func isSwiftExtensionMember(_ entity: SourceEntity, side: Side) -> Bool {
-        guard entity.kind == .method, !entity.resolvedContainerPath.isEmpty else { return false }
-        return entities(atPath: entity.path, side: side).contains { owner in
-            owner.kind == .typeExtension
-                && Self.typePath(of: owner) == Self.typePath(of: entity)
-                && owner.body.range.utf16Range.contains(entity.range.start.utf16Offset)
-        }
+        swiftContainers[side]?[entity.path]?.isExtensionMember(entity) == true
     }
 
     /// The full path of the type an entity is or is declared in, outermost name first, with dotted names such as an

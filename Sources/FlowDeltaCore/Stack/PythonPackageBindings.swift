@@ -28,6 +28,8 @@ struct PythonPackageBindings: Sendable {
     private var maybeLoaded: Set<String> = []
     private var hasWildcardImport = false
     var definitions = PythonDefinitionFacts()
+    /// The module's bindings as receivers read them, built once its facts are read.
+    private(set) var receiverNamespace = PythonReceiverNamespace()
     private let path: String
     private let isPackage: Bool
 
@@ -71,16 +73,7 @@ struct PythonPackageBindings: Sendable {
             readDefinitions(in: root, text: snapshot.text)
             read(root, text: snapshot.text)
         }
-    }
-
-    private static func parse(_ text: String) -> Node? {
-        let parser = Parser()
-        guard (try? parser.setLanguage(Language(language: tree_sitter_python()))) != nil else { return nil }
-        return parser.parse(text)?.rootNode
-    }
-
-    var receiverNamespace: PythonReceiverNamespace {
-        PythonReceiverNamespace(
+        receiverNamespace = PythonReceiverNamespace(
             events: receiverEvents,
             callables: definitions.callables.mapValues(\.effects),
             classes: definitions.classes,
@@ -88,6 +81,12 @@ struct PythonPackageBindings: Sendable {
             firstWildcard: firstWildcard,
             writeEvents: writeEvents
         )
+    }
+
+    private static func parse(_ text: String) -> Node? {
+        let parser = Parser()
+        guard (try? parser.setLanguage(Language(language: tree_sitter_python()))) != nil else { return nil }
+        return parser.parse(text)?.rootNode
     }
 
     func binding(_ name: String) -> Binding? {
