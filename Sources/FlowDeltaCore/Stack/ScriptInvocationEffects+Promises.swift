@@ -44,8 +44,11 @@ extension ScriptInvocationEffects {
         if let value, !visit(value, state: &state, context: returning) {
             return false
         }
-        recordReturnedIterator(value, state: &state)
-        stop(Path(exit: returnExit(for: value, in: state, mode: context.mode), state: state))
+        stop(Path(
+            exit: returnExit(for: value, in: state, mode: context.mode),
+            state: state,
+            returnedIterator: returnedIterator(value, in: state)
+        ))
         return false
     }
 
@@ -101,14 +104,17 @@ extension ScriptInvocationEffects {
         guard context.mode == .completion else {
             let site = Suspension(
                 offset: loop.range.start.utf16Offset,
-                mayReject: true,
-                adoption: context.iteratorReplay ? [.unknown] : nil
+                mayReject: !ScriptReceiverFlow.isEmptyForAwait(loop),
+                adoption: context
+                    .iteratorReplay ? [ScriptReceiverFlow.isEmptyForAwait(loop) ? .fulfilled : .unknown] : nil
             )
             stop(Path(exit: .suspended(site), state: state))
             return false
         }
         applyDetachedWrites(to: &state)
-        recordPossibleThrow(in: &state)
+        if !ScriptReceiverFlow.isEmptyForAwait(loop) {
+            recordPossibleThrow(in: &state)
+        }
         return true
     }
 
@@ -306,7 +312,7 @@ extension ScriptInvocationEffects {
                 case .normal, .returned:
                     let exit: Exit = isAsync ? .returnedPromise(.fulfilled)
                         : path.exit == .normal ? .returned(.nullish) : path.exit
-                    return Path(exit: exit, state: path.state)
+                    return Path(exit: exit, state: path.state, returnedIterator: path.returnedIterator)
                 case .suspended:
                     return Path(exit: .returnedPromise(.unknown), state: path.state)
                 }

@@ -3,6 +3,11 @@ enum ScriptIteratorFact: Hashable, Sendable {
     struct Reference: Hashable, Sendable {
         let creation: StableID
         let callable: StableID
+        var callers: [StableID] = []
+
+        var identity: String {
+            (callers + [creation, callable]).map(\.rawValue).joined(separator: ":")
+        }
     }
 
     struct Frame: Hashable, Sendable {
@@ -62,6 +67,8 @@ enum ScriptIteratorFact: Hashable, Sendable {
         var delayed = ScriptIteratorDeferredWrites()
         /// The caller has crossed an await since this request started, so it may already have settled.
         var mayHaveSettled = false
+        var closing = false
+        var yieldedAt: Int?
         var preview: ScriptIteratorPreviews.Cursor?
         var deferred: Set<ScriptReceiverFlow.Mutation> {
             delayed.writes
@@ -69,8 +76,9 @@ enum ScriptIteratorFact: Hashable, Sendable {
 
         static func == (lhs: Self, rhs: Self) -> Bool {
             lhs.queued == rhs.queued && lhs.origin == rhs.origin && lhs.firstRequest == rhs.firstRequest
-                && lhs.canStart == rhs.canStart && lhs.site == rhs.site && lhs.frame == rhs.frame
-                && lhs.delayed == rhs.delayed && lhs.mayHaveSettled == rhs.mayHaveSettled
+                && lhs.canStart == rhs.canStart && lhs.closing == rhs.closing && lhs.yieldedAt == rhs.yieldedAt && lhs
+                .site == rhs.site && lhs.frame == rhs.frame
+                && lhs.delayed == rhs.delayed && lhs.mayHaveSettled == rhs.mayHaveSettled && lhs.closing == rhs.closing
         }
 
         func hash(into hasher: inout Hasher) {
@@ -81,6 +89,8 @@ enum ScriptIteratorFact: Hashable, Sendable {
             hasher.combine(site)
             hasher.combine(frame)
             hasher.combine(mayHaveSettled)
+            hasher.combine(closing)
+            hasher.combine(yieldedAt)
         }
     }
 
@@ -141,7 +151,9 @@ enum ScriptIteratorFact: Hashable, Sendable {
                     canStart: sameRequest && lhs.canStart,
                     queued: max(lhs.queued, rhs.queued),
                     delayed: ScriptIteratorDeferredWrites(lhs.delayed.writes.union(rhs.delayed.writes)),
-                    mayHaveSettled: lhs.mayHaveSettled || rhs.mayHaveSettled
+                    mayHaveSettled: lhs.mayHaveSettled || rhs.mayHaveSettled,
+                    closing: lhs.closing && rhs.closing,
+                    yieldedAt: lhs.yieldedAt == rhs.yieldedAt ? lhs.yieldedAt : nil
                 ))
             default:
                 break
@@ -252,11 +264,16 @@ extension ScriptReceiverFlow {
         }
     }
 
-    static func iteratorReceiver(in node: SyntaxNode) -> SyntaxNode? {
+    static func iteratorMethod(in node: SyntaxNode) -> String? {
         guard let callee = node.firstChild(fieldName: "function"), callee.kind == "member_expression",
-              callee.firstChild(fieldName: "property")?.text == "next"
+              let name = callee.firstChild(fieldName: "property")?.text, ["next", "return", "throw"].contains(name)
         else { return nil }
-        return callee.firstChild(fieldName: "object")
+        return name
+    }
+
+    static func iteratorReceiver(in node: SyntaxNode) -> SyntaxNode? {
+        guard iteratorMethod(in: node) != nil else { return nil }
+        return node.firstChild(fieldName: "function")?.firstChild(fieldName: "object")
     }
 
     /// Iterator facts share the ordinary range and branch joins. These names cannot be written in source.
@@ -281,7 +298,7 @@ extension ScriptReceiverFlow {
 
     func iteratorLocation(_ reference: ScriptIteratorFact.Reference) -> Location {
         Location(
-            name: Self.iteratorPrefix + reference.creation.rawValue + ":" + reference.callable.rawValue,
+            name: Self.iteratorPrefix + reference.identity,
             scope: analysisScope
         )
     }
@@ -368,26 +385,6 @@ extension ScriptInvocationEffects {
         return (index, finishes ? index + 1 : index)
     }
 
-    /// Where a later request may start once the current one has settled: just past each later
-    /// top-level `yield` statement, or at the start of a later statement with a nested `yield`.
-    static func settledResumePoints(in body: SyntaxNode, from start: Int) -> [Int] {
-        let statements = body.children.filter(isOperand)
-        return statements.indices.dropFirst(start).compactMap { index in
-            let statement = statements[index]
-            var yields = false
-            statement.walkInPreorder { node, _ in
-                yields = yields || node.kind == "yield_expression"
-                return !yields && (node.id == statement.id || !ScriptReceiverFlow.callables.contains(node.kind))
-            }
-            guard yields else { return nil }
-            let expression = statement.kind == "expression_statement"
-                ? statement.children.first(where: isOperand) : nil
-            let finishes = expression?.kind == "yield_expression"
-                && expression?.children.contains { $0.kind == "*" } == false
-            return finishes ? index + 1 : index
-        }
-    }
-
     static func isStandaloneAwait(_ site: Suspension, in statement: SyntaxNode) -> Bool {
         if statement.kind == "expression_statement", let expression = statement.children.first(where: isOperand) {
             return expression.kind == "await_expression" && expression.range.start.utf16Offset == site.offset
@@ -399,5 +396,18 @@ extension ScriptInvocationEffects {
             }
         }
         return false
+    }
+}
+
+extension ScriptInvocationEffects {
+    struct IteratorReplay {
+        let body: SyntaxNode
+        let location: Location
+        let site: StableID
+        let canReplayPrefix: Bool
+
+        var scope: Range<Int> {
+            body.range.utf16Range
+        }
     }
 }

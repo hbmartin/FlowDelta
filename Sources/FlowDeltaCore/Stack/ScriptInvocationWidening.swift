@@ -111,7 +111,9 @@ struct ScriptInvocationWidening {
                 reads.insert(location)
                 return capture(location)
             }
-            if flow.hasAsyncIterators, let receiver = ScriptReceiverFlow.iteratorReceiver(in: node) {
+            if flow.hasAsyncIterators, ScriptReceiverFlow.iteratorMethod(in: node) == "next",
+               let receiver = ScriptReceiverFlow.iteratorReceiver(in: node)
+            {
                 let iterator = flow.callbackValue(of: receiver) { location in
                     reads.insert(location)
                     return capture(location)
@@ -179,7 +181,7 @@ struct ScriptInvocationWidening {
         _ value: ScriptCallbackValue, adopted: Bool, reading reads: inout Set<Location>
     ) {
         guard case let .references(iterators, _) = value.iterator else { return }
-        for iterator in iterators.sorted(by: { ($0.callable, $0.creation) < ($1.callable, $1.creation) }) {
+        for iterator in iterators.sorted(by: { $0.identity < $1.identity }) {
             let location = flow.iteratorLocation(iterator)
             reads.insert(location)
             let progress = capture(location)?.iterator

@@ -72,8 +72,23 @@ extension ScriptInvocationEffects {
             let continues = invoke(node, operands: operands, state: &other, context: context)
             otherwise = takeStops(from: checkpoint) + (continues ? [Path(exit: .normal, state: other)] : [])
         }
+        if let method = ScriptReceiverFlow.iteratorMethod(in: node), method != "next",
+           let controlled = controlIterator(
+               iterator, method: method, at: node, state: &state, context: context, otherwise: otherwise
+           )
+        {
+            return controlled
+        }
         if let advanced = advanceIterator(iterator, at: node, state: &state, context: context, otherwise: otherwise) {
             return advanced
+        }
+        if !operands.closures.contains(where: { operands.direct.targets.contains($0.id) })
+            || operands.direct.targets.count != 1 || operands.direct.truth != .truthy
+        {
+            let arguments = operands.arguments ?? ScriptReceiverFlow.invocationArguments(in: node).map {
+                flow.callbackValue(of: $0) { capture($0, in: state) }
+            }
+            escapeIteratorArguments(arguments, at: node.id, state: &state)
         }
         return invoke(node, operands: operands, state: &state, context: context)
     }
@@ -121,6 +136,9 @@ extension ScriptInvocationEffects {
                 : invocationMode(context, awaits: awaited, returnsResult: followsResult)
             var invocation = Context(active: context.active, mode: mode)
             invocation.deferredScope = context.deferredScope
+            if flow.hasAsyncIterators {
+                invocation.callSites = context.callSites + [node.id]
+            }
             var outcomes = run(
                 closure,
                 parameters: parameters ?? [:],
@@ -128,15 +146,9 @@ extension ScriptInvocationEffects {
                 context: invocation,
                 generatorArguments: Self.isGenerator(closure) ? generatorArguments : nil
             )
-            recordIterators(createdBy: closure, at: node, in: &outcomes)
+            recordIterators(createdBy: closure, at: node, context: context, in: &outcomes)
             let resolves = !Self.isAsync(closure) || Self.isGenerator(closure) || awaitsDirectly || followsResult
             publishReturnedIterators(at: resolves ? node : nil, in: &outcomes)
-            if followsResult, !captureResult {
-                // The caller returns this call's result, so it returns the same iterator.
-                for index in outcomes.indices {
-                    recordReturnedIterator(node, state: &outcomes[index].state)
-                }
-            }
             let mayEscape = closures.count > 1 && flow.callbackParametersMayEscape(in: closure)
             let formalCount = flow.callbackFormals(in: closure).count
             let boundTargets = mayEscape || parameters == nil
@@ -186,8 +198,9 @@ extension ScriptInvocationEffects {
             state.detached.formUnion(deferredWrites(from: closures.filter { direct.targets.contains($0.id) }))
         }
         if followsResult {
-            recordReturnedIterator(node, state: &state)
-            stop(Path(exit: .returnedPromise(.unknown), state: state))
+            stop(Path(
+                exit: .returnedPromise(.unknown), state: state, returnedIterator: returnedIterator(node, in: state)
+            ))
             return false
         }
         return !exhausted
@@ -226,10 +239,13 @@ extension ScriptInvocationEffects {
             var replay = Context(active: context.active, mode: completes ? .completion : .synchronousPrefix)
             replay.deferredScope = direct.contains(closure.id) ? context.deferredScope
                 : closure.firstChild(fieldName: "body")?.range.utf16Range
+            if flow.hasAsyncIterators, let node {
+                replay.callSites = context.callSites + [node.id]
+            }
             let actuals = direct.contains(closure.id) && Self.isGenerator(closure) ? generatorArguments : nil
             var outcomes = run(closure, parameters: [:], from: possible, context: replay, generatorArguments: actuals)
             if direct.contains(closure.id), let node {
-                recordIterators(createdBy: closure, at: node, in: &outcomes)
+                recordIterators(createdBy: closure, at: node, context: context, in: &outcomes)
                 publishReturnedIterators(at: node, in: &outcomes)
             } else {
                 publishReturnedIterators(at: nil, in: &outcomes)
@@ -262,27 +278,20 @@ extension ScriptInvocationEffects {
 }
 
 extension ScriptInvocationEffects {
-    /// Holds the iterator a `return` hands back until the invoking call claims it.
-    private var returnedIteratorSlot: Location {
-        flow.iteratorResultLocation(StableID(rawValue: "\0returned"))
-    }
-
-    mutating func recordReturnedIterator(_ value: SyntaxNode?, state: inout State) {
-        guard flow.hasAsyncIterators else { return }
-        let returned = value.map { flow.callbackValue(of: $0) { capture($0, in: state) } }
-        if case .references = returned?.iterator {
-            state.values[returnedIteratorSlot] = ScriptCallbackValue(truth: .truthy, iterator: returned?.iterator)
-        } else {
-            state.values[returnedIteratorSlot] = nil
-        }
+    func returnedIterator(_ value: SyntaxNode?, in state: State) -> ScriptIteratorFact? {
+        guard flow.hasAsyncIterators,
+              case let .references(references, definite)? = flow.callbackValue(of: value, overriding: {
+                  capture($0, in: state)
+              }).iterator
+        else { return nil }
+        return .references(references, definite: definite)
     }
 
     /// A function that returns an iterator makes its call's result that iterator.
     mutating func publishReturnedIterators(at node: SyntaxNode?, in outcomes: inout [Path]) {
         guard flow.hasAsyncIterators else { return }
         for index in outcomes.indices {
-            guard let returned = outcomes[index].state.values.removeValue(forKey: returnedIteratorSlot),
-                  let node, let iterator = returned.iterator
+            guard let node, let iterator = outcomes[index].returnedIterator
             else { continue }
             switch outcomes[index].exit {
             case .returned, .returnedPromise:

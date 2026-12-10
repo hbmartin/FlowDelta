@@ -174,7 +174,6 @@ extension ScriptReceiverFlow {
             var replay = ScriptInvocationEffects(flow: self, node: node)
             deferredWrites[context.callable, default: []].formUnion(replay.deferredWrites(from: closures))
         }
-        consumeIterators(at: node, closures: closures, in: context)
     }
 
     mutating func publishCallbackWrites(
@@ -227,7 +226,10 @@ extension ScriptReceiverFlow {
         } else {
             ScriptCallbackValue?.none
         }
-        guard !closures.isEmpty || receiverValue?.iterator != nil else { return ([], [], []) }
+        let hasIteratorArgument = hasAsyncIterators && Self.invocationArguments(in: node).contains {
+            callbackValue(of: $0, overriding: { overriding[$0] }).iterator != nil
+        }
+        guard !closures.isEmpty || receiverValue?.iterator != nil || hasIteratorArgument else { return ([], [], []) }
         var replay = ScriptInvocationEffects(flow: self, node: node)
         let callee = direct ?? callbackValue(of: node.firstChild(fieldName: "function"))
         let operands = Self.invocationArguments(in: node)
@@ -534,24 +536,14 @@ extension ScriptReceiverFlow {
         guard let expression = value, let value = Self.resultOperand(in: expression) else {
             return ScriptCallbackValue()
         }
-        if value.kind == "ternary_expression" {
-            var pending = [value]
-            var result: ScriptCallbackValue?
-            while let operand = pending.popLast(), let leaf = Self.resultOperand(in: operand) {
-                if leaf.kind == "ternary_expression" {
-                    pending += [leaf.firstChild(fieldName: "consequence"), leaf.firstChild(fieldName: "alternative")]
-                        .compactMap(\.self)
-                } else {
-                    let choice = callbackValue(of: leaf, overriding: overriding)
-                    result = result?.joined(with: choice) ?? choice
-                }
-            }
-            return result ?? ScriptCallbackValue()
-        }
         if Self.callables.contains(value.kind) {
             return ScriptCallbackValue(targets: [value.id], truth: .truthy)
         }
         switch value.kind {
+        case "ternary_expression":
+            return ternaryCallbackValue(of: value, overriding: overriding)
+        case "binary_expression" where hasAsyncIterators:
+            return logicalCallbackValue(of: value, overriding: overriding)
         case "call_expression" where hasAsyncIterators, "await_expression" where hasAsyncIterators:
             return iteratorValue(of: value, overriding: overriding)
         case "identifier", "undefined":
@@ -568,6 +560,37 @@ extension ScriptReceiverFlow {
             return ScriptCallbackValue(truth: .truthy)
         default:
             return ScriptCallbackValue()
+        }
+    }
+
+    private func ternaryCallbackValue(
+        of value: SyntaxNode, overriding: (Location) -> ScriptCallbackValue?
+    ) -> ScriptCallbackValue {
+        var pending = [value]
+        var result: ScriptCallbackValue?
+        while let operand = pending.popLast(), let leaf = Self.resultOperand(in: operand) {
+            if leaf.kind == "ternary_expression" {
+                pending += [leaf.firstChild(fieldName: "consequence"), leaf.firstChild(fieldName: "alternative")]
+                    .compactMap(\.self)
+            } else {
+                let choice = callbackValue(of: leaf, overriding: overriding)
+                result = result?.joined(with: choice) ?? choice
+            }
+        }
+        return result ?? ScriptCallbackValue()
+    }
+
+    private func logicalCallbackValue(
+        of value: SyntaxNode, overriding: (Location) -> ScriptCallbackValue?
+    ) -> ScriptCallbackValue {
+        guard let operation = value.firstChild(fieldName: "operator")?.text, ["&&", "||", "??"].contains(operation),
+              let left = value.firstChild(fieldName: "left"), let right = value.firstChild(fieldName: "right")
+        else { return .init() }
+        let prior = callbackValue(of: left, overriding: overriding)
+        switch ScriptInvocationEffects.takesRight(operation, when: prior.truth) {
+        case true?: return callbackValue(of: right, overriding: overriding)
+        case false?: return prior
+        default: return prior.joined(with: callbackValue(of: right, overriding: overriding))
         }
     }
 

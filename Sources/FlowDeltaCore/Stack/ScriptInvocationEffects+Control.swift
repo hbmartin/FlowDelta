@@ -100,7 +100,8 @@ extension ScriptInvocationEffects {
         if case let .finalizing(original, .resuming(frame)) = settlement {
             path = Path(
                 exit: .returnedPromise(.finalizing(original, .resuming(frame.appending(node)))),
-                state: path.state
+                state: path.state,
+                returnedIterator: path.returnedIterator
             )
             return [path]
         }
@@ -120,6 +121,7 @@ extension ScriptInvocationEffects {
                     site: site,
                     pending: settlement,
                     originalExit: path.exit,
+                    iterator: path.returnedIterator,
                     state: replacement.state,
                     context: context
                 ) {
@@ -142,9 +144,21 @@ extension ScriptInvocationEffects {
                 finalized.append(replacement)
                 continue
             }
-            finalized.append(Path(exit: .returnedPromise(.finalizing(settlement, finalizer)), state: replacement.state))
+            finalized.append(Path(
+                exit: .returnedPromise(.finalizing(settlement, finalizer)),
+                state: replacement.state,
+                returnedIterator: Self.iteratorAfterFinalizer(replacement, original: path)
+            ))
         }
         return finalized
+    }
+
+    private static func iteratorAfterFinalizer(_ replacement: Path, original: Path) -> ScriptIteratorFact? {
+        switch replacement.exit {
+        case .suspended: original.returnedIterator
+        case .returned, .returnedPromise: replacement.returnedIterator
+        default: nil
+        }
     }
 
     private mutating func resumeFinalizerTransfers(
@@ -152,6 +166,7 @@ extension ScriptInvocationEffects {
         site: Suspension,
         pending: Settlement,
         originalExit: Exit,
+        iterator: ScriptIteratorFact?,
         state: State,
         context: Context
     ) -> [Path]? {
@@ -163,7 +178,7 @@ extension ScriptInvocationEffects {
         if let suffix = Self.statements(after: site.offset, in: body) {
             widenContinuations([pending], state: &resumed)
             return resumeAfterAwait(site, statements: suffix, from: resumed, context: context).map { path in
-                path.exit == .normal ? Path(exit: originalExit, state: path.state) : path
+                path.exit == .normal ? Path(exit: originalExit, state: path.state, returnedIterator: iterator) : path
             }
         }
         // This suspension has no replayable suffix. Keep each possible enclosing jump alongside
@@ -174,7 +189,7 @@ extension ScriptInvocationEffects {
             _ = visitJump(transfer, state: resumed)
         }
         return takeStops(from: checkpoint) + [
-            Path(exit: originalExit, state: resumed), Path(exit: .thrown, state: resumed)
+            Path(exit: originalExit, state: resumed, returnedIterator: iterator), Path(exit: .thrown, state: resumed)
         ]
     }
 
@@ -295,7 +310,9 @@ extension ScriptInvocationEffects {
         let stopping = paths.filter { $0.1 != true }.map(\.0)
         if !stopping.isEmpty {
             var short = state
-            if publishLogical(stopping, at: node, state: &short, context: context) {
+            if publishLogical(
+                stopping, at: node, iterator: returnedIterator(left, in: short), state: &short, context: context
+            ) {
                 continuation.append(short)
             }
             writes.formUnion(short.writes)
@@ -347,7 +364,11 @@ extension ScriptInvocationEffects {
     }
 
     private mutating func publishLogical(
-        _ results: [OperandResult], at node: SyntaxNode, state: inout State, context: Context
+        _ results: [OperandResult],
+        at node: SyntaxNode,
+        iterator: ScriptIteratorFact?,
+        state: inout State,
+        context: Context
     ) -> Bool {
         if context.capturing.contains(node.id) {
             state.results[node.id] = results
@@ -360,7 +381,7 @@ extension ScriptInvocationEffects {
                 case let .promise(settlement): .returnedPromise(settlement)
                 case .unknown: .returnedPromise(.unknown)
                 }
-                return [Path(exit: exit, state: state)]
+                return [Path(exit: exit, state: state, returnedIterator: iterator)]
             }
             switch result {
             case .value: return [Path(exit: .normal, state: state)]
@@ -378,7 +399,7 @@ extension ScriptInvocationEffects {
         return Self.takesRight(operation.text, when: truth)
     }
 
-    private static func takesRight(_ operation: String?, when truth: ScriptCallbackValue.Truth) -> Bool? {
+    static func takesRight(_ operation: String?, when truth: ScriptCallbackValue.Truth) -> Bool? {
         guard truth != .unknown else { return nil }
         return switch operation {
         case "&&": truth == .truthy
@@ -395,6 +416,10 @@ extension ScriptInvocationEffects {
            !visit(before, state: &state, context: context)
         {
             return false
+        }
+        if node.kind == "for_in_statement", node.firstChild(fieldName: "operator")?.text == "of", let collection {
+            let value = flow.callbackValue(of: collection) { capture($0, in: state) }
+            escapeIteratorArguments([value], at: node.id, state: &state)
         }
         if ScriptReceiverFlow.isForAwait(node), !awaitIteratorStep(of: node, state: &state, context: context) {
             return false

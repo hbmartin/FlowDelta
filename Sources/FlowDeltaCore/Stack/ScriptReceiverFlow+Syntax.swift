@@ -45,16 +45,25 @@ extension ScriptReceiverFlow {
         node.kind == "for_in_statement" && node.children.contains { $0.kind == "await" }
     }
 
-    /// The first `await` or `for await` in preorder. Each `for await` step awaits the iterator, even
-    /// when the iterable turns out to be empty.
+    static func isEmptyForAwait(_ loop: SyntaxNode) -> Bool {
+        guard isForAwait(loop), let array = loop.firstChild(fieldName: "right"), array.kind == "array"
+        else { return false }
+        return array.children.allSatisfy { !ScriptInvocationEffects.isOperand($0) && $0.kind != "," }
+    }
+
+    /// The first suspension in this callable's body, excluding nested callables.
     static func firstSuspension(in body: SyntaxNode) -> SyntaxNode? {
-        var found: SyntaxNode?
-        body.walkInPreorder { node, _ in
-            guard node.kind == "await_expression" || isForAwait(node) else { return true }
-            found = node
-            return false
+        var pending = [body]
+        while let node = pending.popLast() {
+            if callables.contains(node.kind) {
+                continue
+            }
+            if node.kind == "await_expression" || isForAwait(node) {
+                return node
+            }
+            pending += node.children.reversed().filter(\.isNamed)
         }
-        return found
+        return nil
     }
 
     /// The calls whose generators a `yield*` delegates to.

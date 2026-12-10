@@ -39,10 +39,16 @@ struct ScriptIteratorPrefix {
     }
 
     private let flow: ScriptReceiverFlow
+    private let resumeAfter: Int?
+    private(set) var resumePoints: Set<StableID> = []
     private var controls: [ScriptInvocationEffects.Control] = []
     private var transfers: [Entry: Transfer] = [:]
     private var immediateSites: Set<StableID> = []
     private var deferredSites: Set<StableID> = []
+    var visitedTransfers: Int {
+        transfers.count
+    }
+
     private(set) var immediate: [SyntaxNode] = []
     private(set) var deferred: [SyntaxNode] = []
     private(set) var suspends = false
@@ -50,14 +56,21 @@ struct ScriptIteratorPrefix {
     /// Calls whose generators a reachable `yield*` delegates to.
     private(set) var delegatedSites: Set<StableID> = []
 
-    init(flow: ScriptReceiverFlow, statements: ArraySlice<SyntaxNode>) {
+    init(
+        flow: ScriptReceiverFlow,
+        statements: ArraySlice<SyntaxNode>,
+        resumeAfter: Int? = nil,
+        includeInitialPrefix: Bool = true
+    ) {
         self.flow = flow
-        _ = visit(statements, from: .immediate)
+        self.resumeAfter = resumeAfter
+        _ = visit(statements, from: includeInitialPrefix ? .immediate : .deferred)
     }
 
     private mutating func visit(_ children: some Sequence<SyntaxNode>, from phase: Phase) -> Transfer {
         var result = Transfer(next: phase)
-        for child in children where !result.next.isEmpty {
+        for child in children {
+            guard !result.next.isEmpty else { break }
             let childResult = visit(child, from: result.next)
             result.next = []
             result.include(childResult)
@@ -171,7 +184,14 @@ struct ScriptIteratorPrefix {
             return
         }
         recordAdoption(of: operand)
-        result.next = []
+        if let resumeAfter, node.range.start.utf16Offset >= resumeAfter {
+            // Each reachable yield contributes an entry immediately after it. Union the phases
+            // while walking the shared suffix once, including yields inside compound statements.
+            resumePoints.insert(node.id)
+            result.next = [.immediate, .deferred]
+        } else {
+            result.next = resumeAfter == nil ? [] : .deferred
+        }
         // An async generator awaits the yielded value, so a rejected promise throws at the yield.
         if !Self.neverThenable(operand) {
             result.throwsFrom.insert(.deferred)
@@ -348,6 +368,10 @@ struct ScriptIteratorPrefix {
         if ScriptReceiverFlow.isForAwait(node), !entry.isEmpty {
             // Every step, including the one that finds the iterable empty, awaits the iterator.
             suspends = true
+            if ScriptReceiverFlow.isEmptyForAwait(node) {
+                result.next = .deferred
+                return result
+            }
             result.throwsFrom.insert(.deferred)
             entry = .deferred
         }
