@@ -389,6 +389,9 @@ struct PythonReceiverFlow {
                 if hint != ReceiverTypeHint() {
                     return (name, .type(hint))
                 }
+                if let alias = aliasedCallable(node, in: state) {
+                    return (name, alias)
+                }
                 let fresh = state[name] == .unbound || state[name] == .variable
                 return (name, canGuess && fresh ? .variable : .unknown)
             })
@@ -402,40 +405,10 @@ struct PythonReceiverFlow {
         return true
     }
 
-    /// Iterate the iterators this node consumes, and run the pending effects of the values it stores where nothing
-    /// tracks them.
-    private mutating func consumeOrRelease(_ node: SyntaxNode, in region: Region, state: inout Bindings) {
-        if node.kind == "list_splat" || node.kind == "yield" && node.children.contains(where: { $0.kind == "from" }),
-           let source = node.children.first(where: \.isNamed)
-        {
-            consumeIterator(source, kind: .generator, at: node, in: region, state: &state)
-        }
-        var stored: [SyntaxNode] = []
-        if Self.displays.contains(node.kind) {
-            stored = node.children.filter(\.isNamed)
-        } else if node.kind == "assignment", let target = node.firstChild(fieldName: "left"),
-                  let value = node.firstChild(fieldName: "right")
-        {
-            if ["pattern_list", "tuple_pattern", "list_pattern"].contains(target.kind) {
-                consumeIterator(value, kind: .generator, at: node, in: region, state: &state)
-            } else if ["attribute", "subscript"].contains(target.kind) {
-                stored = [value]
-            }
-        }
-        for value in stored {
-            if let pending = deferredCall(of: value, in: state) {
-                let writes = deferredWrites(pending, at: value, in: region, state: state, escaping: true)
-                invalidateGlobals(writes, at: node, in: region, state: &state)
-            }
-        }
-    }
-
     private static let interruptibleExpressions: Set<String> = [
         "attribute", "subscript", "binary_operator", "comparison_operator", "unary_operator",
         "assert_statement", "augmented_assignment", "yield"
     ]
-
-    private static let displays: Set<String> = ["list", "tuple", "set", "dictionary", "pair", "expression_list"]
 
     private mutating func visitHandler(_ node: SyntaxNode, in region: Region, state: inout Bindings) -> Bool {
         let aliases = Self.exceptionAliases(in: node)
@@ -620,13 +593,14 @@ extension PythonReceiverFlow {
     mutating func merge(
         _ branches: [[String: State]], at offset: Int, in region: Region, into state: inout [String: State]
     ) {
-        apply(joinedBranches(branches, in: state), from: offset, in: region, to: &state)
+        apply(joinedBranches(branches, in: state, at: offset), from: offset, in: region, to: &state)
     }
 
-    func joinedBranches(_ branches: [Bindings], in state: Bindings) -> Bindings {
+    func joinedBranches(_ branches: [Bindings], in state: Bindings, at offset: Int) -> Bindings {
         let names = Set(branches.flatMap(\.keys))
         return Dictionary(uniqueKeysWithValues: names.map { name in
-            (name, Self.joined(Set(branches.map { $0[name] ?? state[name] ?? .unknown })))
+            let states = Set(branches.map { $0[name] ?? state[name] ?? .unknown })
+            return (name, Self.joined(states.count > 1 ? constructedTypes(states, at: offset) : states))
         })
     }
 
@@ -636,6 +610,9 @@ extension PythonReceiverFlow {
         }
         if let deferred = joinDeferredCalls(states) {
             return .deferred(deferred)
+        }
+        if let callable = joinCallables(states) {
+            return callable
         }
         let packages = states.compactMap { state -> Set<String>? in
             if case let .imported(.package(paths)) = state {

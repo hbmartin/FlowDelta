@@ -354,6 +354,126 @@ final class PR60PythonTests: XCTestCase {
         )
     }
 
+    // MARK: - Joins and callable identity
+
+    func testConditionalAndAliasedCallablesKeepTheirWrites() throws {
+        XCTAssertEqual(
+            try hits(#"""
+            if choose():
+                def module_change():
+                    global current
+                    current = B()
+            def schedule(fn):
+                fn()
+
+            def local_cond(flag):
+                global current
+                current = A()
+                if flag:
+                    def change():
+                        global current
+                        current = B()
+                change()
+                return current.hit()
+            def alias():
+                global current
+                current = A()
+                effect = swap
+                effect()
+                return current.hit()
+            def cb():
+                global current
+                current = A()
+                schedule(module_change)
+                return current.hit()
+            async def mixed(flag):
+                global current
+                current = A()
+                if flag:
+                    def change():
+                        global current
+                        current = B()
+                else:
+                    async def change():
+                        global current
+                        current = B()
+                pending = change()
+                return current.hit()
+            def quiet(flag):
+                global current
+                current = A()
+                if flag:
+                    def change(): return 1
+                else:
+                    def change(): return 2
+                change()
+                return current.hit()
+            """#, callers: ["local_cond", "alias", "cb", "mixed", "quiet"]),
+            ["alias -> ?hit", "cb -> ?hit", "local_cond -> ?hit", "mixed -> ?hit", "quiet -> A.hit @ use.py"]
+        )
+    }
+
+    func testImportedConstructorKeepsItsTypeAtAJoin() throws {
+        let report = try analyzeMembers([
+            ("models.py", .python, "", #"""
+            class Widget:
+                def save(self): return "widget"
+            """#),
+            ("use.py", .python, "", #"""
+            from models import Widget
+            class Local:
+                def save(self): return "local"
+            def run(widget: Widget, flag):
+                if flag:
+                    widget = Widget()
+                return widget.save()
+            def local(item: Local, flag):
+                if flag:
+                    item = Local()
+                return item.save()
+            def differ(item: Local, flag):
+                if flag:
+                    item = Widget()
+                return item.save()
+            """#)
+        ])
+        XCTAssertEqual(
+            try pr53Edges(report, callers: ["run", "local", "differ"], members: ["save"]),
+            ["differ -> ?save", "local -> Local.save @ use.py", "run -> Widget.save @ models.py"]
+        )
+    }
+
+    func testNestedComprehensionKeepsTheEnclosingFunctionLocal() throws {
+        XCTAssertEqual(
+            try hits(#"""
+            def outer():
+                current = A()
+                def inner(items):
+                    return [(swap(), current.hit()) for _ in items]
+                return inner
+            """#, callers: ["inner"]),
+            ["inner -> A.hit @ use.py"]
+        )
+    }
+
+    func testGeneratorConsumedInFinallyUsesItsLiveCallees() throws {
+        XCTAssertEqual(
+            try hits(#"""
+            def finalized():
+                global current
+                current = A()
+                pending = (effect() for _ in [1])
+                effect = mutate
+                try:
+                    pass
+                finally:
+                    list(pending)
+                return current.hit()
+            """#, callers: ["finalized"]),
+            ["finalized -> ?hit"]
+        )
+    }
+
     // MARK: - Coverage for findings already fixed
 
     func testStarredArgumentMakesTheCallbackPositionUncertain() throws {

@@ -223,11 +223,16 @@ extension PythonReceiverFlow {
         }
         var selected: Bindings = [:]
         let offset = node.range.start.utf16Offset
+        let owned = callableWrites(in: recipe.owner)
         for name in recipe.inputs {
             let local = enclosing[name] ?? comprehensionsInProgress.reversed().lazy.compactMap {
                 $0.enclosing[name]
             }.first
             selected[name] = local ?? namespace.binding(name, at: offset).map(State.init)
+            if selected[name] == nil, owned[name]?.isEmpty == false {
+                // A callable of the owning scope may be bound to this name, though this replay cannot see it.
+                selected[name] = .unknown
+            }
         }
         let key = ComprehensionInput(recipe: recipe, values: selected)
         if let cached = transfers.comprehensionEffects[key] {
