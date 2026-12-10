@@ -214,7 +214,7 @@ extension ScriptReceiverFlow {
     mutating func applyIteratorTry(_ event: IteratorTryEvent) {
         switch event {
         case let .begin(node):
-            if hasAsyncIterators, node.text.contains("next") || node.text.contains("await") {
+            if hasAsyncIterators, Self.mayAdvanceIterators(node) {
                 var replay = ScriptInvocationEffects(flow: self, node: node, atEntry: true)
                 iteratorTries[node.id] = replay.iteratorTryUpdates(for: node)
             }

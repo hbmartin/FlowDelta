@@ -357,6 +357,34 @@ final class PR60ScriptTests: XCTestCase {
         )
     }
 
+    // MARK: - C3
+
+    func testTryUpdatesDoNotDependOnTheTryBlockText() throws {
+        func fixture(_ name: String, body: String) -> String {
+            """
+            async function \(name)(risky) {
+                let item = new Slow();
+                async function* gen() { item = new Fast(); yield 0; }
+                const it = gen();
+                function step() { it.next(); }
+                try { \(body) } catch { return item.charge(); }
+            }
+            """
+        }
+        let report = try analyzeMembers([
+            ("use.js", .javascript, "", [
+                prelude,
+                fixture("inline", body: "it.next(); risky();"),
+                fixture("helper", body: "step(); risky();")
+            ].joined(separator: "\n"))
+        ])
+        // The advance runs the generator's synchronous prefix before `risky()` can throw.
+        XCTAssertEqual(
+            try pr53Edges(report, callers: ["inline", "helper"], members: ["charge"]),
+            ["helper -> Fast.charge @ use.js", "inline -> Fast.charge @ use.js"]
+        )
+    }
+
     // MARK: - Coverage for findings already fixed
 
     func testFallbackLabeledBreakFromSwitchLeavesTheEnclosingLoop() throws {

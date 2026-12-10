@@ -24,6 +24,27 @@ extension ScriptReceiverFlow {
         }
     }
 
+    /// Whether code can advance an iterator: a call, an await, a `for await` or a `yield` outside nested functions.
+    static func mayAdvanceIterators(_ node: SyntaxNode) -> Bool {
+        var pending = [node]
+        while let next = pending.popLast() {
+            if callables.contains(next.kind) {
+                continue
+            }
+            if isInvocation(next) || next.kind == "await_expression" || next.kind == "yield_expression"
+                || isForAwait(next)
+            {
+                return true
+            }
+            pending.append(contentsOf: next.children.filter(\.isNamed))
+        }
+        return false
+    }
+
+    static func isForAwait(_ node: SyntaxNode) -> Bool {
+        node.kind == "for_in_statement" && node.children.contains { $0.kind == "await" }
+    }
+
     static func names(in pattern: SyntaxNode) -> [String] {
         var names: [String] = []
         var pending = [pattern]
