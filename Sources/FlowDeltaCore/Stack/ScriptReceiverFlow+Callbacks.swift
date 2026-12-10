@@ -552,9 +552,8 @@ extension ScriptReceiverFlow {
             return ScriptCallbackValue(targets: [value.id], truth: .truthy)
         }
         switch value.kind {
-        case "call_expression" where hasAsyncIterators:
-            let location = iteratorResultLocation(value.id)
-            return overriding(location) ?? iteratorResults[location] ?? .init()
+        case "call_expression" where hasAsyncIterators, "await_expression" where hasAsyncIterators:
+            return iteratorValue(of: value, overriding: overriding)
         case "identifier", "undefined":
             if let binding = binding(value.text, at: value.range.start.utf16Offset), let scope = binding.scriptScope {
                 return overriding(Location(name: value.text, scope: scope)) ?? binding.scriptCallback
@@ -570,5 +569,18 @@ extension ScriptReceiverFlow {
         default:
             return ScriptCallbackValue()
         }
+    }
+
+    /// A call carries the iterator it returns. An iterator is not thenable, so awaiting one, or a
+    /// promise for one, gives that iterator.
+    private func iteratorValue(
+        of value: SyntaxNode, overriding: (Location) -> ScriptCallbackValue?
+    ) -> ScriptCallbackValue {
+        if value.kind == "await_expression" {
+            let operand = value.children.first(where: ScriptInvocationEffects.isOperand)
+            return ScriptCallbackValue(iterator: callbackValue(of: operand, overriding: overriding).iterator)
+        }
+        let location = iteratorResultLocation(value.id)
+        return overriding(location) ?? iteratorResults[location] ?? .init()
     }
 }

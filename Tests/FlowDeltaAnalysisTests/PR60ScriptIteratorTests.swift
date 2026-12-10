@@ -417,4 +417,37 @@ final class PR60ScriptIteratorTests: XCTestCase {
             ]
         )
     }
+
+    // MARK: - R5-8
+
+    func testIteratorReturnedFromAFactoryKeepsItsIdentity() throws {
+        func fixture(_ name: String, factory: String, create: String) -> String {
+            """
+            async function \(name)() {
+                let item = new Slow();
+                async function* gen() { item = new Fast(); yield 0; }
+                \(factory)
+                const it = \(create);
+                await it.next();
+                return item.charge();
+            }
+            """
+        }
+        let report = try analyzeMembers([
+            ("use.js", .javascript, "", [
+                prelude,
+                fixture("direct", factory: "", create: "gen()"),
+                fixture("factory", factory: "function make() { return gen(); }", create: "make()"),
+                fixture("asyncFactory", factory: "async function make() { return gen(); }", create: "await make()")
+            ].joined(separator: "\n"))
+        ])
+        XCTAssertEqual(
+            try pr53Edges(report, callers: ["direct", "factory", "asyncFactory"], members: ["charge"]),
+            [
+                "asyncFactory -> Fast.charge @ use.js",
+                "direct -> Fast.charge @ use.js",
+                "factory -> Fast.charge @ use.js"
+            ]
+        )
+    }
 }

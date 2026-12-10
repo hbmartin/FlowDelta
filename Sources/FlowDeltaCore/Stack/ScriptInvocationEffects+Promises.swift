@@ -44,6 +44,7 @@ extension ScriptInvocationEffects {
         if let value, !visit(value, state: &state, context: returning) {
             return false
         }
+        recordReturnedIterator(value, state: &state)
         stop(Path(exit: returnExit(for: value, in: state, mode: context.mode), state: state))
         return false
     }
