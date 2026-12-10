@@ -363,7 +363,7 @@ struct ScriptIteratorPrefix {
         node.map { visit($0, from: phase) } ?? Transfer(next: phase)
     }
 
-    private static func takesRight(of operation: String, left: SyntaxNode?) -> Bool? {
+    static func takesRight(of operation: String, left: SyntaxNode?) -> Bool? {
         if operation.hasPrefix("??") {
             return literalNullish(left)
         }
@@ -385,7 +385,7 @@ struct ScriptIteratorPrefix {
         return true
     }
 
-    private static func literalTruth(_ node: SyntaxNode?) -> Bool? {
+    static func literalTruth(_ node: SyntaxNode?) -> Bool? {
         guard let value = ScriptReceiverFlow.callbackOperand(node) else { return nil }
         switch value.kind {
         case "true": return true

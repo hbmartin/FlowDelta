@@ -39,8 +39,13 @@ extension ScriptInvocationEffects {
         )
     }
 
+    /// `otherwise` holds the finished paths where the receiver is not one of its possible iterators.
     mutating func advanceIterator(
-        _ receiver: ScriptCallbackValue?, at node: SyntaxNode, state: inout State, context: Context
+        _ receiver: ScriptCallbackValue?,
+        at node: SyntaxNode,
+        state: inout State,
+        context: Context,
+        otherwise: [Path]? = nil
     ) -> Bool? {
         guard case let .references(iterators, definite) = receiver?.iterator else { return nil }
         flushThrows()
@@ -51,7 +56,8 @@ extension ScriptInvocationEffects {
             && context.returning.contains(node.id) && !context.hasFinalizer
         let completes = awaited || followed
         let only = definite && iterators.count == 1
-        var paths = only ? [] : [Path(exit: .normal, state: state)]
+        let others = only ? [] : otherwise ?? []
+        var paths = only || otherwise != nil ? [] : [Path(exit: .normal, state: state)]
         for iterator in iterators.sorted(by: { ($0.creation, $0.callable) < ($1.creation, $1.callable) }) {
             guard let closure = flow.callableNodes[iterator.callable],
                   let body = closure.firstChild(fieldName: "body")
@@ -74,12 +80,12 @@ extension ScriptInvocationEffects {
                 : outcomes
         }
         if capturing {
-            return resume(paths, state: &state)
+            return resume(paths + others, state: &state)
         }
         let normalized = invocationPaths(
             paths, isAsync: true, awaits: awaited, returnsResult: context.returning.contains(node.id)
         )
-        return resume(normalized, state: &state)
+        return resume(normalized + others, state: &state)
     }
 
     private struct IteratorReplay {

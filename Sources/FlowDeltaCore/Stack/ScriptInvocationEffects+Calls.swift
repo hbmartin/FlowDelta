@@ -43,16 +43,50 @@ extension ScriptInvocationEffects {
                 targets.formUnion(value.targets)
             }
         }
-        if let advanced = advanceIterator(iterator, at: node, state: &state, context: context) {
-            return advanced
-        }
-        let closures = targets.sorted().compactMap { flow.callableNodes[$0] }
-        return invoke(
-            node,
-            closures: closures,
+        let operands = CallOperands(
+            closures: targets.sorted().compactMap { flow.callableNodes[$0] },
             direct: direct,
             arguments: spread ? nil : passed,
-            generatorArguments: spread ? nil : generatorArguments,
+            generatorArguments: spread ? nil : generatorArguments
+        )
+        return invokeOrAdvance(node, iterator: iterator, operands: operands, state: &state, context: context)
+    }
+
+    struct CallOperands {
+        let closures: [SyntaxNode]
+        let direct: ScriptCallbackValue
+        let arguments: [ScriptCallbackValue]?
+        let generatorArguments: [PatternValue]?
+    }
+
+    /// A `.next()` receiver that may be some other object can still run the callbacks it is passed.
+    mutating func invokeOrAdvance(
+        _ node: SyntaxNode, iterator: ScriptCallbackValue?, operands: CallOperands, state: inout State, context: Context
+    ) -> Bool {
+        var otherwise: [Path]?
+        if case let .references(iterators, definite) = iterator?.iterator, !definite || iterators.count != 1,
+           !operands.closures.isEmpty
+        {
+            var other = state
+            let checkpoint = stopCheckpoint()
+            let continues = invoke(node, operands: operands, state: &other, context: context)
+            otherwise = takeStops(from: checkpoint) + (continues ? [Path(exit: .normal, state: other)] : [])
+        }
+        if let advanced = advanceIterator(iterator, at: node, state: &state, context: context, otherwise: otherwise) {
+            return advanced
+        }
+        return invoke(node, operands: operands, state: &state, context: context)
+    }
+
+    private mutating func invoke(
+        _ node: SyntaxNode, operands: CallOperands, state: inout State, context: Context
+    ) -> Bool {
+        invoke(
+            node,
+            closures: operands.closures,
+            direct: operands.direct,
+            arguments: operands.arguments,
+            generatorArguments: operands.generatorArguments,
             state: &state,
             context: context
         )

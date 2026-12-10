@@ -292,9 +292,7 @@ extension ScriptReceiverFlow {
         for closure: SyntaxNode, arguments: [ScriptCallbackValue]?
     ) -> [Location: ScriptCallbackValue]? {
         guard let arguments, let body = closure.firstChild(fieldName: "body") else { return nil }
-        let parameters = closure.firstChild(fieldName: "parameters")?.children
-            .filter { $0.isNamed && !$0.kind.hasSuffix("comment") }
-            ?? closure.firstChild(fieldName: "parameter").map { [$0] } ?? []
+        let parameters = callbackFormals(in: closure)
         var bindings: [Location: ScriptCallbackValue] = [:]
         for (index, parameter) in parameters.enumerated() {
             let pattern = parameter.firstChild(fieldName: "pattern") ?? parameter
@@ -337,13 +335,15 @@ extension ScriptReceiverFlow {
         return false
     }
 
+    /// The positional formals. A TypeScript `this` parameter only annotates the receiver.
     func callbackFormals(in closure: SyntaxNode) -> [SyntaxNode] {
-        closure.firstChild(fieldName: "parameters")?.children.filter(ScriptInvocationEffects.isOperand)
+        closure.firstChild(fieldName: "parameters")?.children
+            .filter { ScriptInvocationEffects.isOperand($0) && !Self.isThisParameter($0) }
             ?? closure.firstChild(fieldName: "parameter").map { [$0] } ?? []
     }
 
     func callbackParametersMayEscape(in closure: SyntaxNode) -> Bool {
-        if closure.kind.contains("generator") || readsImplicitArguments(in: closure) {
+        if ScriptInvocationEffects.isGenerator(closure) || readsImplicitArguments(in: closure) {
             return true
         }
         guard let body = closure.firstChild(fieldName: "body") else { return true }
@@ -518,85 +518,6 @@ extension ScriptReceiverFlow {
             $0.formUnion(callbackValue(of: $1).targets)
         }
         return direct.union(loopCallTargets[call.id] ?? []).compactMap { callableNodes[$0] }
-    }
-
-    /// Evaluate the function or constructor before operands in its argument list.
-    static func invocationOperands(in call: SyntaxNode) -> [SyntaxNode] {
-        call.children.filter { $0.isNamed && !$0.kind.hasSuffix("comment") }.flatMap { child in
-            child.fieldName == "arguments" ? invocationArguments(in: call) : [child]
-        }
-    }
-
-    static func invocationArguments(in call: SyntaxNode) -> [SyntaxNode] {
-        guard let arguments = call.firstChild(fieldName: "arguments") else { return [] }
-        if arguments.kind == "template_string" {
-            return arguments.children.filter { $0.kind == "template_substitution" }.flatMap {
-                $0.children.filter { $0.isNamed && !$0.kind.hasSuffix("comment") }
-            }
-        }
-        return arguments.children.filter { $0.isNamed && !$0.kind.hasSuffix("comment") }
-    }
-
-    /// The template object exists even for an empty literal and precedes all substitutions.
-    static func leadingArguments(in call: SyntaxNode) -> [ScriptCallbackValue] {
-        call.firstChild(fieldName: "arguments")?.kind == "template_string"
-            ? [ScriptCallbackValue(truth: .truthy)] : []
-    }
-
-    static func callbackOperands(in call: SyntaxNode) -> [SyntaxNode] {
-        invocationArguments(in: call) + (call.firstChild(fieldName: "function").map { [$0] } ?? [])
-    }
-
-    /// Finds the call producing an awaited or returned value. Earlier sequence operands still execute.
-    static func resultCall(in expression: SyntaxNode) -> SyntaxNode? {
-        let value = resultOperand(in: expression)
-        return value?.kind == "call_expression" ? value : nil
-    }
-
-    static func resultCalls(in expression: SyntaxNode) -> [SyntaxNode] {
-        resultNodes(in: expression).filter { $0.kind == "call_expression" }
-    }
-
-    static func resultNodes(in expression: SyntaxNode) -> [SyntaxNode] {
-        var pending = [expression]
-        var results: [SyntaxNode] = []
-        while let operand = pending.popLast(), let value = resultOperand(in: operand) {
-            switch value.kind {
-            case "call_expression":
-                results.append(value)
-            case "ternary_expression":
-                results.append(value)
-                pending += [value.firstChild(fieldName: "consequence"), value.firstChild(fieldName: "alternative")]
-                    .compactMap(\.self)
-            case "binary_expression" where ["&&", "||", "??"].contains(value.firstChild(fieldName: "operator")?.kind):
-                results.append(value)
-                if let right = value.firstChild(fieldName: "right") {
-                    pending.append(right)
-                }
-            default:
-                break
-            }
-        }
-        return results
-    }
-
-    static func resultOperand(in expression: SyntaxNode) -> SyntaxNode? {
-        var value = callbackOperand(expression)
-        while let sequence = value, sequence.kind == "sequence_expression" {
-            value = callbackOperand(sequence.children.last { $0.isNamed && !$0.kind.hasSuffix("comment") })
-        }
-        return value
-    }
-
-    static func callbackOperand(_ value: SyntaxNode?) -> SyntaxNode? {
-        guard var value else { return nil }
-        while ["parenthesized_expression", "as_expression", "satisfies_expression", "non_null_expression"]
-            .contains(value.kind),
-            let operand = value.children.first(where: { $0.isNamed && !$0.kind.hasSuffix("comment") })
-        {
-            value = operand
-        }
-        return value
     }
 
     func callbackValue(of value: SyntaxNode?, overriding: (Location) -> ScriptCallbackValue? = { _ in nil })

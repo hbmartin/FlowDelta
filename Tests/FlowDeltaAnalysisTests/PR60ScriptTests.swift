@@ -1,0 +1,326 @@
+@testable import FlowDeltaAnalysis
+@testable import FlowDeltaCore
+import FlowDeltaParse
+import XCTest
+
+final class PR60ScriptTests: XCTestCase {
+    private let prelude = """
+    class Slow { charge() { return "Slow"; } }
+    class Fast { charge() { return "Fast"; } }
+    """
+
+    // MARK: - C1
+
+    func testAwaitedDeclarationResumesAfterTheCallsOwnContinuation() throws {
+        func fixture(_ name: String, awaiting: String) -> String {
+            """
+            async function \(name)() {
+                let item = new Slow();
+                async function inner() { await 0; item = new Fast(); }
+                async function outer() { \(awaiting) }
+                async function wrap() {
+                    try { return outer(); }
+                    finally {}
+                }
+                await wrap();
+                return item.charge();
+            }
+            """
+        }
+        let report = try analyzeMembers([
+            ("use.js", .javascript, "", [
+                prelude,
+                fixture("declared", awaiting: "const r = await inner();"),
+                fixture("expression", awaiting: "await inner();"),
+                fixture("logical", awaiting: "await (flag && inner());")
+            ].joined(separator: "\n"))
+        ])
+        XCTAssertEqual(
+            try pr53Edges(report, callers: ["declared", "expression", "logical"], members: ["charge"]),
+            ["declared -> ?charge", "expression -> ?charge", "logical -> ?charge"]
+        )
+    }
+
+    func testJoinedPromiseCallIsAwaitedWhicheverOrderTheCalleesAreDeclared() throws {
+        let report = try analyzeMembers([
+            ("use.js", .javascript, "", """
+            \(prelude)
+            async function before() {
+                let item = new Slow();
+                async function set() { await 0; item = new Fast(); }
+                async function wrap() { await Promise.all([set()]); }
+                await wrap();
+                return item.charge();
+            }
+            async function after() {
+                let item = new Slow();
+                await wrap();
+                return item.charge();
+                async function set() { await 0; item = new Fast(); }
+                async function wrap() { await Promise.all([set()]); }
+            }
+            """)
+        ])
+        // Neither order may treat the joined call as a detached prefix. Reading `Promise.all` inside `wrap`
+        // records a possible throw before `set()` runs, so the write is possible rather than definite.
+        XCTAssertEqual(
+            try pr53Edges(report, callers: ["before", "after"], members: ["charge"]),
+            ["after -> ?charge", "before -> ?charge"]
+        )
+    }
+
+    func testInstanceFieldInitializerMayRunInEitherWalk() throws {
+        let report = try analyzeMembers([
+            ("use.js", .javascript, "", """
+            \(prelude)
+            function direct() {
+                let item = new Slow();
+                class Box { field = (item = new Fast()); }
+                new Box();
+                item.charge();
+            }
+            function replayed() {
+                let item = new Slow();
+                const make = () => {
+                    class Box { field = (item = new Fast()); }
+                    new Box();
+                };
+                make();
+                item.charge();
+            }
+            function never() {
+                let item = new Slow();
+                class Box { field = (item = new Fast()); }
+                item.charge();
+            }
+            function statically() {
+                let item = new Slow();
+                class Box { static field = (item = new Fast()); }
+                item.charge();
+            }
+            """)
+        ])
+        XCTAssertEqual(
+            try pr53Edges(report, callers: ["direct", "replayed", "never", "statically"], members: ["charge"]),
+            ["direct -> ?charge", "never -> ?charge", "replayed -> ?charge", "statically -> Fast.charge @ use.js"]
+        )
+    }
+
+    func testRejectedLogicalAwaitOperandReachesCatchAfterDetachedWrites() throws {
+        func fixture(_ name: String, operand: String) -> String {
+            """
+            async function \(name)(p, q) {
+                let item = new Slow();
+                async function* gen() { await 0; item = new Fast(); yield 1; }
+                const it = gen();
+                try {
+                    void it.next();
+                    await \(operand);
+                } catch {
+                    return item.charge();
+                }
+            }
+            """
+        }
+        let report = try analyzeMembers([
+            ("use.js", .javascript, "", [
+                prelude,
+                fixture("plain", operand: "p"),
+                fixture("nullish", operand: "(null ?? p)"),
+                fixture("either", operand: "(p || q)"),
+                fixture("literal", operand: "(null ?? 0)")
+            ].joined(separator: "\n"))
+        ])
+        XCTAssertEqual(
+            try pr53Edges(report, callers: ["plain", "nullish", "either", "literal"], members: ["charge"]),
+            ["either -> ?charge", "literal -> Slow.charge @ use.js", "nullish -> ?charge", "plain -> ?charge"]
+        )
+    }
+
+    func testTypeScriptThisParameterIsNotAPositionalFormal() throws {
+        let report = try analyzeMembers([
+            ("use.ts", .typescript, "", """
+            \(prelude)
+            async function supplied() {
+                let item = new Slow();
+                function* gen(this: unknown, x = (item = new Fast())) {}
+                function wrap() { return gen(1); }
+                await wrap();
+                item.charge();
+            }
+            async function omitted() {
+                let item = new Slow();
+                function* gen(this: unknown, x = (item = new Fast())) {}
+                function wrap() { return gen(); }
+                await wrap();
+                item.charge();
+            }
+            function direct() {
+                let item = new Slow();
+                function* gen(this: unknown, x = (item = new Fast())) {}
+                gen(1);
+                item.charge();
+            }
+            """)
+        ])
+        XCTAssertEqual(
+            try pr53Edges(report, callers: ["supplied", "omitted", "direct"], members: ["charge"]),
+            ["direct -> Slow.charge @ use.ts", "omitted -> Fast.charge @ use.ts", "supplied -> Slow.charge @ use.ts"]
+        )
+    }
+
+    func testClosureCreatedInsideGeneratorBodyReadsItsInitializedFormal() throws {
+        let report = try analyzeMembers([
+            ("use.js", .javascript, "", """
+            \(prelude)
+            async function hoisted() {
+                let item = new Slow();
+                let saved;
+                const it = gen(1);
+                await it.next();
+                await saved();
+                return item.charge();
+                async function* gen(p) { saved = () => { p; item = new Fast(); }; yield 0; }
+            }
+            async function declaredFirst() {
+                let item = new Slow();
+                let saved;
+                async function* gen(p) { saved = () => { p; item = new Fast(); }; yield 0; }
+                const it = gen(1);
+                await it.next();
+                await saved();
+                return item.charge();
+            }
+            """)
+        ])
+        XCTAssertEqual(
+            try pr53Edges(report, callers: ["hoisted", "declaredFirst"], members: ["charge"]),
+            ["declaredFirst -> Fast.charge @ use.js", "hoisted -> Fast.charge @ use.js"]
+        )
+    }
+
+    func testDepthLimitedGeneratorFrameInitializesItsFormals() throws {
+        let (body, flow) = try fixture("""
+        function run() {
+            async function* gen(p, [q] = [], ...rest) { p; yield 0; }
+        }
+        """)
+        let closure = try XCTUnwrap(body.descendants.first { $0.kind == "generator_function_declaration" })
+        let scope = try XCTUnwrap(closure.firstChild(fieldName: "body")).range.utf16Range
+        let active = Set((0 ..< 16).map { StableID(rawValue: "depth\($0)") })
+        var replay = ScriptInvocationEffects(flow: flow, node: body)
+        let paths = replay.run(
+            closure, parameters: [:], from: .init(values: [:]), context: .init(active: active, mode: .synchronousPrefix)
+        )
+        let frame = try XCTUnwrap(paths.first { $0.exit == .returned(.truthy) }?.state.iteratorFrame)
+        for name in ["p", "q", "rest"] {
+            let location = ScriptReceiverFlow.Location(name: name, scope: scope)
+            XCTAssertTrue(frame.initialized.contains(location), name)
+            XCTAssertTrue(frame.maybeInitialized.contains(location), name)
+        }
+    }
+
+    func testStarredMethodDefinitionsAreGenerators() throws {
+        let (body, flow) = try fixture("""
+        function run() {
+            const box = { *values() { yield 1; }, plain() {} };
+            class Stream { async *pages() { yield 1; } static *ids() {} other() {} }
+        }
+        """)
+        let methods = Dictionary(
+            body.descendants.filter { $0.kind == "method_definition" }
+                .compactMap { node in node.firstChild(fieldName: "name").map { ($0.text, node) } },
+            uniquingKeysWith: { first, _ in first }
+        )
+        for name in ["values", "pages", "ids"] {
+            try XCTAssertTrue(ScriptInvocationEffects.isGenerator(XCTUnwrap(methods[name])), name)
+        }
+        for name in ["plain", "other"] {
+            try XCTAssertFalse(ScriptInvocationEffects.isGenerator(XCTUnwrap(methods[name])), name)
+        }
+        try XCTAssertTrue(ScriptInvocationEffects.isAsync(XCTUnwrap(methods["pages"])))
+        XCTAssertTrue(flow.hasAsyncIterators)
+    }
+
+    func testNextOnAPossibleIteratorStillRunsItsCallback() throws {
+        let report = try analyzeMembers([
+            ("use.js", .javascript, "", """
+            \(prelude)
+            async function maybe(flag, cursor) {
+                let item = new Slow();
+                async function* gen() { yield 0; }
+                (flag ? gen() : cursor).next(() => { item = new Fast(); });
+                return item.charge();
+            }
+            async function awaited(flag, cursor) {
+                let item = new Slow();
+                async function* gen() { yield 0; }
+                await (flag ? gen() : cursor).next(() => { item = new Fast(); });
+                return item.charge();
+            }
+            async function known() {
+                let item = new Slow();
+                async function* gen() { yield 0; }
+                gen().next(() => { item = new Fast(); });
+                return item.charge();
+            }
+            """)
+        ])
+        XCTAssertEqual(
+            try pr53Edges(report, callers: ["maybe", "awaited", "known"], members: ["charge"]),
+            ["awaited -> ?charge", "known -> Slow.charge @ use.js", "maybe -> ?charge"]
+        )
+    }
+
+    // MARK: - Helpers
+
+    private func fallback(
+        _ source: String, setup: String = ""
+    ) throws -> (immediate: Set<String>, deferred: Set<String>, detached: Set<String>) {
+        let (body, flow) = try fixture("""
+        function run(flag) {
+            let item = new Slow();
+            \(setup)
+            async function* gen() { \(source) }
+            const it = gen();
+            void it.next();
+        }
+        """)
+        let (call, callback) = try iteratorCall("it.next()", in: body, flow: flow)
+        var replay = ScriptInvocationEffects(flow: flow, node: call, visitLimit: 1, atEntry: true)
+        let effects = replay.effects(
+            of: call, closures: [], direct: .init(), arguments: [], iterator: callback, overriding: [:]
+        )
+        XCTAssertTrue(replay.exhausted)
+        let update = try XCTUnwrap(effects.writes.first { ScriptReceiverFlow.isIteratorProgress($0.location) })
+        guard case let .progress(progress) = update.callback.iterator else {
+            XCTFail("Expected iterator progress")
+            return ([], [], [])
+        }
+        return (types(in: effects.writes), types(in: progress.deferred), types(in: effects.detached))
+    }
+
+    private func types(in writes: some Sequence<ScriptReceiverFlow.Mutation>) -> Set<String> {
+        Set(writes.filter { $0.location.name == "item" }.compactMap(\.hint.type))
+    }
+
+    private func fixture(_ source: String, language: SourceLanguage = .javascript) throws
+        -> (SyntaxNode, ScriptReceiverFlow)
+    {
+        let path = language == .typescript ? "use.ts" : "use.js"
+        let snapshot = SourceSnapshot(path: path, revision: .init("r"), language: language, text: source)
+        let parsed = try SourceAnalyzer().parse(snapshot, limits: .default)
+        let entity = try XCTUnwrap(parsed.entities.first { $0.name == "run" })
+        var flow = ScriptReceiverFlow(entity: entity, language: language, annotations: [])
+        flow.collect(in: entity.body)
+        return (entity.body, flow)
+    }
+
+    private func iteratorCall(
+        _ text: String, in body: SyntaxNode, flow: ScriptReceiverFlow
+    ) throws -> (SyntaxNode, ScriptCallbackValue) {
+        let call = try XCTUnwrap(body.descendants.last { $0.kind == "call_expression" && $0.text == text })
+        let receiver = try XCTUnwrap(ScriptReceiverFlow.iteratorReceiver(in: call))
+        return (call, flow.callbackValue(of: receiver))
+    }
+}

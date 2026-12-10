@@ -264,6 +264,47 @@ extension ScriptReceiverFlow {
 }
 
 extension ScriptInvocationEffects {
+    @discardableResult
+    mutating func widen(
+        _ roots: [SyntaxNode],
+        state: inout State,
+        operationsOnly: Bool = false,
+        synchronousOnly: Bool = false,
+        adopting: Set<StableID> = [],
+        transformCapture: ((Location, ScriptCallbackValue?) -> ScriptCallbackValue?)? = nil
+    ) -> (reads: Set<Location>, adopted: Set<Mutation>) {
+        flushThrows()
+        var widening = ScriptInvocationWidening(
+            flow: flow, offset: offset, captureOffset: captureOffset, values: state.values
+        )
+        widening.synchronousOnly = synchronousOnly
+        widening.transformCapture = transformCapture
+        widening.adoptedSites = adopting
+        widening.visit(roots, operationsOnly: operationsOnly)
+        state.uninterrupted = false
+        if widening.iteratorScopes.isEmpty {
+            state.values = widening.values
+            state.writes.formUnion(widening.writes)
+        } else {
+            let local = widening.iteratorScopes
+            func visible(_ location: Location) -> Bool {
+                !local.contains { $0.contains(location.scope.lowerBound) }
+            }
+            state.values.merge(widening.values.filter { visible($0.key) }) { _, value in value }
+            state.writes.formUnion(widening.writes.filter { visible($0.location) })
+        }
+        if observedTry != nil {
+            for write in widening.writes where !ScriptReceiverFlow.isIteratorLocation(write.location)
+                && receiverHint(at: write.location, in: state) != write.hint
+            {
+                state.receiverHints[write.location] = ReceiverTypeHint()
+            }
+        }
+        recordWideningInvocations(widening.invocationInspections)
+        state.detached.formUnion(widenAsyncSuffixes(widening.detachedOperations, using: widening))
+        return (widening.readLocations, widenAsyncSuffixes(widening.adoptedOperations, using: widening))
+    }
+
     mutating func widenAsyncSuffixes(
         _ operations: [SyntaxNode], using prefix: ScriptInvocationWidening
     ) -> Set<Mutation> {

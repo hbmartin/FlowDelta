@@ -131,15 +131,13 @@ struct ScriptInvocationEffects {
         } else {
             [PatternValue]?.none
         }
-        let continues = advanceIterator(iterator, at: node, state: &result, context: context) ?? invoke(
-            node,
+        let operands = CallOperands(
             closures: closures,
             direct: direct,
             arguments: arguments,
-            generatorArguments: actuals,
-            state: &result,
-            context: context
+            generatorArguments: actuals
         )
+        let continues = invokeOrAdvance(node, iterator: iterator, operands: operands, state: &result, context: context)
         if exhausted {
             result = initial
             if direct.targets.count == 1, direct.truth == .truthy,
@@ -220,6 +218,9 @@ struct ScriptInvocationEffects {
         var paths: [Path]
         if context.active.contains(closure.id) || context.active.count >= 16 {
             widen(flow.replayRoots(of: closure), state: &local)
+            if generator {
+                initializeWidenedFormals(of: closure, scope: range, state: &local)
+            }
             let success: Exit = generator ? .returned(.truthy) : .normal
             paths = [Path(exit: success, state: local), Path(exit: .thrown, state: local)]
         } else {
@@ -474,12 +475,8 @@ extension ScriptInvocationEffects {
     }
 
     private mutating func visitChildren(_ node: SyntaxNode, state: inout State, context: Context) -> Bool {
+        // Instance field initializers are branches (`ScriptReceiverFlow.branches(of:)`) that may run.
         for child in node.children where Self.isOperand(child) {
-            if ["field_definition", "public_field_definition"].contains(node.kind),
-               child.fieldName == "value", !node.children.contains(where: { $0.kind == "static" })
-            {
-                continue
-            }
             if Self.isBindingTarget(child, of: node) {
                 if !visitPatternExpressions(child, state: &state, context: context) {
                     return false
@@ -532,7 +529,9 @@ extension ScriptInvocationEffects {
     }
 
     static func isGenerator(_ closure: SyntaxNode) -> Bool {
-        closure.kind.contains("generator")
+        closure.kind.contains("generator") || closure.kind == "method_definition" && closure.children.contains {
+            $0.kind == "*"
+        }
     }
 
     static func isAsync(_ closure: SyntaxNode) -> Bool {
@@ -596,46 +595,5 @@ extension ScriptInvocationEffects {
                 pendingThrows?.changedHints.insert(write.location)
             }
         }
-    }
-
-    @discardableResult
-    mutating func widen(
-        _ roots: [SyntaxNode],
-        state: inout State,
-        operationsOnly: Bool = false,
-        synchronousOnly: Bool = false,
-        adopting: Set<StableID> = [],
-        transformCapture: ((Location, ScriptCallbackValue?) -> ScriptCallbackValue?)? = nil
-    ) -> (reads: Set<Location>, adopted: Set<Mutation>) {
-        flushThrows()
-        var widening = ScriptInvocationWidening(
-            flow: flow, offset: offset, captureOffset: captureOffset, values: state.values
-        )
-        widening.synchronousOnly = synchronousOnly
-        widening.transformCapture = transformCapture
-        widening.adoptedSites = adopting
-        widening.visit(roots, operationsOnly: operationsOnly)
-        state.uninterrupted = false
-        if widening.iteratorScopes.isEmpty {
-            state.values = widening.values
-            state.writes.formUnion(widening.writes)
-        } else {
-            let local = widening.iteratorScopes
-            func visible(_ location: Location) -> Bool {
-                !local.contains { $0.contains(location.scope.lowerBound) }
-            }
-            state.values.merge(widening.values.filter { visible($0.key) }) { _, value in value }
-            state.writes.formUnion(widening.writes.filter { visible($0.location) })
-        }
-        if observedTry != nil {
-            for write in widening.writes where !ScriptReceiverFlow.isIteratorLocation(write.location)
-                && receiverHint(at: write.location, in: state) != write.hint
-            {
-                state.receiverHints[write.location] = ReceiverTypeHint()
-            }
-        }
-        wideningInvocationInspections += widening.invocationInspections
-        state.detached.formUnion(widenAsyncSuffixes(widening.detachedOperations, using: widening))
-        return (widening.readLocations, widenAsyncSuffixes(widening.adoptedOperations, using: widening))
     }
 }
