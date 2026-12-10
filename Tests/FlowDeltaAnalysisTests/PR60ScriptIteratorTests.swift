@@ -236,4 +236,45 @@ final class PR60ScriptIteratorTests: XCTestCase {
         let edges = try pr53Edges(report, callers: ["run"], members: ["charge"])
         XCTAssertTrue(edges == ["run -> Fast.charge @ use.js"] || edges == ["run -> ?charge"], "\(edges)")
     }
+
+    // MARK: - C5
+
+    func testRequestThatMayHaveSettledLetsTheNextAdvanceRunItsPrefix() throws {
+        func fixture(_ name: String, waits: String) -> String {
+            """
+            async function \(name)() {
+                let item = new Slow();
+                async function* gen() { await 0; yield 0; item = new Fast(); yield 1; }
+                const it = gen();
+                void it.next();
+                \(waits)
+                item = new Slow();
+                void it.next();
+                return item.charge();
+            }
+            """
+        }
+        let report = try analyzeMembers([
+            ("use.js", .javascript, "", [
+                prelude,
+                fixture("waited", waits: "await 0; await 0;"),
+                fixture("queued", waits: ""),
+                """
+                async function nested() {
+                    let item = new Slow();
+                    async function* gen() { await 0; yield 0; item = new Fast(); yield 1; }
+                    const it = gen();
+                    async function step() { await 0; await 0; item = new Slow(); void it.next(); }
+                    void it.next();
+                    await step();
+                    return item.charge();
+                }
+                """
+            ].joined(separator: "\n"))
+        ])
+        XCTAssertEqual(
+            try pr53Edges(report, callers: ["waited", "queued", "nested"], members: ["charge"]),
+            ["nested -> ?charge", "queued -> Slow.charge @ use.js", "waited -> ?charge"]
+        )
+    }
 }

@@ -141,6 +141,12 @@ extension ScriptReceiverFlow {
                 in: location.scope
             )?.scriptCallback.iterator {
                 writes.formUnion(progress.deferred)
+                // The request may reach its next yield while this await is outstanding.
+                if case var .pending(pending) = progress, !pending.mayHaveSettled {
+                    pending.mayHaveSettled = true
+                    let settling = ScriptCallbackValue(truth: .truthy, iterator: .progress(.pending(pending)))
+                    writes.insert(Mutation(location: location, hint: .init(), callback: settling, site: node.id))
+                }
             }
         }
         publishCallbackWrites(Array(writes), definite: [], after: node, in: context)

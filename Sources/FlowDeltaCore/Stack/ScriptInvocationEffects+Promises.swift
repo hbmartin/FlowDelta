@@ -235,6 +235,7 @@ extension ScriptInvocationEffects {
                     detached.formUnion(progress.deferred)
                 }
             }
+            markRequestsMayHaveSettled(at: locations, state: &state)
         }
         for write in detached {
             let prior = capture(write.location, in: state) ?? ScriptCallbackValue()
@@ -250,6 +251,18 @@ extension ScriptInvocationEffects {
             )
         }
         return !detached.isEmpty
+    }
+
+    /// The caller crossed an await, so each outstanding request may have reached its next yield.
+    mutating func markRequestsMayHaveSettled(at locations: some Sequence<Location>, state: inout State) {
+        for location in locations {
+            guard case var .progress(.pending(pending)) = capture(location, in: state)?.iterator,
+                  !pending.mayHaveSettled
+            else { continue }
+            pending.mayHaveSettled = true
+            let site = pending.origin ?? StableID(rawValue: location.name)
+            recordIterator(.progress(.pending(pending)), at: location, site: site, state: &state)
+        }
     }
 
     func invocationMode(_ context: Context, awaits: Bool, returnsResult: Bool) -> Mode {

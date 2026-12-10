@@ -29,7 +29,7 @@ extension ScriptInvocationEffects {
         }
     }
 
-    private mutating func recordIterator(
+    mutating func recordIterator(
         _ fact: ScriptIteratorFact, at location: Location, site: StableID, state: inout State
     ) {
         applyWrite(
@@ -155,6 +155,7 @@ extension ScriptInvocationEffects {
         if case var .pending(pending) = progress {
             if context.mode != .completion {
                 var queued = state
+                widenSettledResumes(pending, replay: replay, state: &queued)
                 pending.queued = min(pending.queued + 1, (sequence?.count ?? 0) + 1)
                 lookAhead(&pending, sequence: sequence, replay: replay, from: state)
                 recordIterator(.progress(.pending(pending)), at: replay.location, site: replay.site, state: &queued)
@@ -564,6 +565,7 @@ extension ScriptInvocationEffects {
         _ replay: IteratorReplay, progress: ScriptIteratorFact.Progress, state: inout State
     ) {
         if case var .pending(pending) = progress {
+            widenSettledResumes(pending, replay: replay, state: &state)
             pending.queued = min(pending.queued + 1, replay.body.children.count + 1)
             lookAhead(&pending, sequence: nil, replay: replay, from: state)
             recordIterator(.progress(.pending(pending)), at: replay.location, site: replay.site, state: &state)
@@ -601,6 +603,28 @@ extension ScriptInvocationEffects {
             delayed: .init(deferred)
         )
         recordIterator(.progress(.pending(pending)), at: replay.location, site: replay.site, state: &state)
+    }
+
+    /// A request that may have settled stopped at a later yield, so this advance may start there.
+    private mutating func widenSettledResumes(
+        _ pending: ScriptIteratorFact.Pending, replay: IteratorReplay, state: inout State
+    ) {
+        guard pending.mayHaveSettled else { return }
+        let statements = replay.body.children.filter(Self.isOperand)
+        var widened = restoringIterator(pending.frame, to: state)
+        for start in Self.settledResumePoints(in: replay.body, from: pending.frame.statement)
+            where start < statements.count
+        {
+            let prefix = ScriptIteratorPrefix(flow: flow, statements: statements[start...])
+            widen(
+                prefix.immediate,
+                state: &widened,
+                operationsOnly: true,
+                synchronousOnly: true,
+                delegating: prefix.delegatedSites
+            )
+        }
+        state = removingScope(replay.scope, from: widened)
     }
 
     private func restoringIterator(_ frame: ScriptIteratorFact.Frame?, to state: State) -> State {
