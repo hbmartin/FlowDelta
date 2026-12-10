@@ -407,6 +407,11 @@ struct PythonPackageBindings: Sendable {
         return String(text[range])
     }
 
+    /// The module's own binding of a name, without the unknown value a wildcard import gives every name.
+    func explicitBinding(_ name: String) -> Binding? {
+        bindings[name]
+    }
+
     static let conditional: Set<String> = [
         "if_statement", "for_statement", "while_statement", "try_statement", "with_statement", "match_statement",
         "conditional_expression", "boolean_operator", "list_comprehension", "dictionary_comprehension",

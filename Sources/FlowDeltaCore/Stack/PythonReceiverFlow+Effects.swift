@@ -125,6 +125,10 @@ extension PythonReceiverFlow {
         if node.kind == "parenthesized_expression", let operand = node.children.first(where: \.isNamed) {
             return deferredCall(of: operand, in: state)
         }
+        if node.kind == "assignment", let value = node.firstChild(fieldName: "right") {
+            // `a = b = call()` gives every target the same value.
+            return deferredCall(of: value, in: state)
+        }
         if node.kind == "identifier", case let .deferred(call) = expressionState(node.text, in: state) {
             return call
         }
@@ -185,7 +189,7 @@ extension PythonReceiverFlow {
         return true
     }
 
-    private static let synchronousIterableBuiltins: Set<String> = [
+    static let synchronousIterableBuiltins: Set<String> = [
         "all", "any", "frozenset", "list", "set", "sorted", "sum", "tuple"
     ]
 
@@ -233,18 +237,14 @@ extension PythonReceiverFlow {
                 continue
             }
             let value = label == nil ? argument : argument.firstChild(fieldName: "value") ?? argument
-            if value.kind == "identifier", let callback = callable(
-                value.text,
-                at: value.range.start.utf16Offset,
-                in: state
-            ) {
-                argumentWrites.formUnion(callback.writes)
+            if let callback = callbackWrites(value, in: state) {
+                argumentWrites.formUnion(callback)
             } else if let pending = deferredCall(of: value, in: state) {
                 if let selected, effects?.iteratorParameters.contains(selected.name) == false {
                     for (kind, writes) in pending.writes where kind != .generator && kind != .asyncGenerator {
                         argumentWrites.formUnion(writes)
                     }
-                } else if selected != nil || argument.id == builtinIterable {
+                } else if argument.id == builtinIterable || iteratesNow(selected, in: effects) {
                     consumed.append((value, pending))
                 } else {
                     argumentWrites.formUnion(deferredWrites(
@@ -263,13 +263,91 @@ extension PythonReceiverFlow {
         return argumentWrites
     }
 
+    /// The writes a callable argument can make when the callee calls it, or nil for a value that names none.
+    private func callbackWrites(_ value: SyntaxNode, in state: Bindings) -> Set<String>? {
+        guard value.kind == "identifier" else { return nil }
+        let offset = value.range.start.utf16Offset
+        if let callback = callable(value.text, at: offset, in: state) {
+            return callback.writes
+        }
+        guard expressionState(value.text, in: state) == nil, binding(value.text, at: offset) == nil else { return nil }
+        // A module name bound only conditionally may still hold a callable.
+        let possible = namespace.possibleGlobalWrites(of: value.text, at: offset)
+        return possible.isEmpty ? nil : possible.values.reduce(into: []) { $0.formUnion($1) }
+    }
+
+    /// Whether the call runs the callee, which iterates this parameter's argument before returning and keeps
+    /// no other reference to it.
+    private func iteratesNow(_ parameter: PythonParameter?, in effects: PythonCallableEffects?) -> Bool {
+        guard let parameter, let effects, effects.kind == .synchronous,
+              parameter.kind != .variadicPositional, parameter.kind != .variadicKeyword,
+              effects.directIteratorParameters.contains(parameter.name)
+        else { return false }
+        return effects.iterationBuiltins.allSatisfy { !namespace.containsBinding($0, at: Int.max) }
+    }
+
     private func importedCallResult(_ function: SyntaxNode, at offset: Int) -> ReceiverTypeHint? {
         guard function.kind == "identifier" || function.kind == "attribute",
               let type = MemberReceiverBindings.typeName(MemberDeclarations.leaves(of: function).map(\.text))
         else { return nil }
-        let hint = Self.constructor(type) { binding($0, at: offset) ?? namespace.binding($0, at: offset) }
+        let hint = constructedType(type, at: offset)
         guard let imported = hint.pythonImport, !imported.isLocalClass else { return nil }
         return hint
+    }
+
+    /// The instance a call of the named class makes, by its lexical or module binding.
+    func constructedType(_ type: String, at offset: Int) -> ReceiverTypeHint {
+        Self.constructor(type) { binding($0, at: offset) ?? namespace.binding($0, at: offset) }
+    }
+
+    /// The callable an assignment such as `effect = swap` copies.
+    func aliasedCallable(_ node: SyntaxNode, in state: Bindings) -> State? {
+        guard node.kind == "assignment", node.firstChild(fieldName: "type") == nil,
+              node.firstChild(fieldName: "left")?.kind == "identifier",
+              let value = node.firstChild(fieldName: "right"), value.kind == "identifier"
+        else { return nil }
+        let offset = value.range.start.utf16Offset
+        if let local = expressionState(value.text, in: state) {
+            if case .callable = local {
+                return local
+            }
+            return nil
+        }
+        if let lexical = binding(value.text, at: offset) {
+            return lexical.pythonCallableEffects.map { .callable($0, result: lexical.pythonCallResult) }
+        }
+        if let effects = namespace.callable(named: value.text, at: offset) {
+            return .callable(effects, result: effects.annotatedResult)
+        }
+        let possible = namespace.possibleGlobalWrites(of: value.text, at: offset)
+        guard possible.count == 1, let (kind, writes) = possible.first, !writes.isEmpty else { return nil }
+        return .callable(PythonCallableEffects(kind: kind, writes: writes), result: nil)
+    }
+
+    /// A name that may hold a callable keeps the writes of every callable it may hold, and the shape they share.
+    /// A mix of execution kinds runs every write at the call.
+    static func joinCallables(_ states: Set<State>) -> State? {
+        let callables = states.compactMap { state -> (effects: PythonCallableEffects, result: ReceiverTypeHint?)? in
+            if case let .callable(effects, result) = state {
+                return (effects, result)
+            }
+            return nil
+        }
+        guard let first = callables.first else { return nil }
+        let writes = callables.reduce(into: Set<String>()) { $0.formUnion($1.effects.writes) }
+        let alike = callables.allSatisfy { callable in
+            var effects = callable.effects
+            effects.writes = first.effects.writes
+            return effects == first.effects
+        }
+        var effects = first.effects
+        effects.writes = writes
+        if !alike {
+            let kinds = Set(callables.map(\.effects.kind))
+            effects = PythonCallableEffects(kind: kinds.count == 1 ? first.effects.kind : .synchronous, writes: writes)
+        }
+        let shared = alike && callables.count == states.count && callables.allSatisfy { $0.result == first.result }
+        return .callable(effects, result: shared ? first.result : nil)
     }
 
     mutating func invalidateGlobals(
@@ -281,7 +359,7 @@ extension PythonReceiverFlow {
         }
         let globals = globalNames.last ?? []
         let changes = writes.compactMap { name -> (String, State)? in
-            if globals.contains(name) || state[name] == nil && !isLexicallyOwned(name) {
+            if globals.contains(name) || expressionState(name, in: state) == nil && !isLexicallyOwned(name) {
                 return (name, .unknown)
             }
             return nil
@@ -301,6 +379,51 @@ extension PythonReceiverFlow {
             let writes = deferredWrites(deferred, kind: kind, at: node, in: region, state: state)
             invalidateGlobals(writes, at: node, in: region, state: &state)
         }
+        // Advancing any iterator can raise, after the generator body's writes.
+        forward([AbruptExit(kind: .raising(nil), delta: [:])], in: region, state: state)
+    }
+
+    /// Iterate the iterators this node consumes, and run the pending effects of the values it stores where nothing
+    /// tracks them.
+    mutating func consumeOrRelease(_ node: SyntaxNode, in region: Region, state: inout Bindings) {
+        if node.kind == "list_splat" || node.kind == "yield" && node.children.contains(where: { $0.kind == "from" }),
+           let source = node.children.first(where: \.isNamed)
+        {
+            consumeIterator(source, kind: .generator, at: node, in: region, state: &state)
+        }
+        var stored: [SyntaxNode] = []
+        if Self.displays.contains(node.kind) {
+            stored = node.children.filter(\.isNamed)
+        } else if node.kind == "assignment", let target = node.firstChild(fieldName: "left"),
+                  let value = node.firstChild(fieldName: "right")
+        {
+            if ["pattern_list", "tuple_pattern", "list_pattern"].contains(target.kind) {
+                consumeIterator(value, kind: .generator, at: node, in: region, state: &state)
+            } else if ["attribute", "subscript"].contains(target.kind) {
+                stored = [value]
+            }
+        }
+        for value in stored {
+            if let pending = deferredCall(of: value, in: state) {
+                let writes = deferredWrites(pending, at: value, in: region, state: state, escaping: true)
+                invalidateGlobals(writes, at: node, in: region, state: &state)
+            }
+        }
+    }
+
+    private static let displays: Set<String> = ["list", "tuple", "set", "dictionary", "pair", "expression_list"]
+
+    /// An annotation and a constructor call can name the same class in two forms. Give the annotation the form a
+    /// constructor call has when that makes it match another branch.
+    func constructedTypes(_ states: Set<State>, at offset: Int) -> Set<State> {
+        let canonical = Set(states.map { state -> State in
+            guard case let .type(hint) = state, let type = hint.type, hint == ReceiverTypeHint(type: type),
+                  let imported = constructedType(type, at: offset).pythonImport
+            else { return state }
+            let result = ReceiverTypeHint(pythonImport: imported)
+            return imported.isLocalClass ? .type(result) : .deferred(PythonDeferredCall(writes: [:], result: result))
+        })
+        return canonical.count < states.count ? canonical : states
     }
 
     func valueHint(_ node: SyntaxNode?) -> ReceiverTypeHint {

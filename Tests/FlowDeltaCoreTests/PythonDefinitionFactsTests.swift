@@ -68,7 +68,10 @@ final class PythonDefinitionFactsTests: XCTestCase {
         let product = try XCTUnwrap(facts.definitions.classes[offset(of: "class Product")])
         XCTAssertEqual(product.base, "api.Base")
         XCTAssertEqual(product.shadowingMembers, ["save", "shadowed", "Property"])
-        XCTAssertEqual(facts.definitions.callables[offset(of: "def build")]?.decorator, "staticmethod")
+        XCTAssertEqual(
+            facts.definitions.callables[offset(of: "def build")]?.decorators,
+            [.init(name: "staticmethod", called: false)]
+        )
     }
 
     func testReceiverNamespaceUsesTheCallablePresentAtTheLookup() throws {

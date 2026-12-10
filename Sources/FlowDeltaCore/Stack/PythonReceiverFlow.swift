@@ -370,23 +370,8 @@ struct PythonReceiverFlow {
         {
             forward([AbruptExit(kind: .raising(nil), delta: [:])], in: region, state: state)
         }
-        if node.kind == "list_splat", let source = node.children.first(where: \.isNamed) {
-            consumeIterator(source, kind: .generator, at: node, in: region, state: &state)
-        }
-        if node.kind == "assignment", let target = node.firstChild(fieldName: "left"),
-           ["pattern_list", "tuple_pattern", "list_pattern"].contains(target.kind),
-           let source = node.firstChild(fieldName: "right")
-        {
-            consumeIterator(source, kind: .generator, at: node, in: region, state: &state)
-        }
+        consumeOrRelease(node, in: region, state: &state)
         let names = Set(Self.targets(of: node))
-        if names.isEmpty, node.kind == "assignment",
-           let target = node.firstChild(fieldName: "left"), ["attribute", "subscript"].contains(target.kind),
-           let value = node.firstChild(fieldName: "right"), let pending = deferredCall(of: value, in: state)
-        {
-            let writes = deferredWrites(pending, at: node, in: region, state: state, escaping: true)
-            invalidateGlobals(writes, at: node, in: region, state: &state)
-        }
         if !names.isEmpty {
             let hint = assignmentHint(of: node)
             let deferred = node.firstChild(fieldName: "right").flatMap { deferredCall(of: $0, in: state) }
@@ -404,6 +389,9 @@ struct PythonReceiverFlow {
                 if hint != ReceiverTypeHint() {
                     return (name, .type(hint))
                 }
+                if let alias = aliasedCallable(node, in: state) {
+                    return (name, alias)
+                }
                 let fresh = state[name] == .unbound || state[name] == .variable
                 return (name, canGuess && fresh ? .variable : .unknown)
             })
@@ -419,7 +407,7 @@ struct PythonReceiverFlow {
 
     private static let interruptibleExpressions: Set<String> = [
         "attribute", "subscript", "binary_operator", "comparison_operator", "unary_operator",
-        "assert_statement"
+        "assert_statement", "augmented_assignment", "yield"
     ]
 
     private mutating func visitHandler(_ node: SyntaxNode, in region: Region, state: inout Bindings) -> Bool {
@@ -605,13 +593,14 @@ extension PythonReceiverFlow {
     mutating func merge(
         _ branches: [[String: State]], at offset: Int, in region: Region, into state: inout [String: State]
     ) {
-        apply(joinedBranches(branches, in: state), from: offset, in: region, to: &state)
+        apply(joinedBranches(branches, in: state, at: offset), from: offset, in: region, to: &state)
     }
 
-    func joinedBranches(_ branches: [Bindings], in state: Bindings) -> Bindings {
+    func joinedBranches(_ branches: [Bindings], in state: Bindings, at offset: Int) -> Bindings {
         let names = Set(branches.flatMap(\.keys))
         return Dictionary(uniqueKeysWithValues: names.map { name in
-            (name, Self.joined(Set(branches.map { $0[name] ?? state[name] ?? .unknown })))
+            let states = Set(branches.map { $0[name] ?? state[name] ?? .unknown })
+            return (name, Self.joined(states.count > 1 ? constructedTypes(states, at: offset) : states))
         })
     }
 
@@ -621,6 +610,9 @@ extension PythonReceiverFlow {
         }
         if let deferred = joinDeferredCalls(states) {
             return .deferred(deferred)
+        }
+        if let callable = joinCallables(states) {
+            return callable
         }
         let packages = states.compactMap { state -> Set<String>? in
             if case let .imported(.package(paths)) = state {
