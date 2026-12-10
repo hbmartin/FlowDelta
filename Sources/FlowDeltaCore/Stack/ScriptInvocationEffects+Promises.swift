@@ -12,9 +12,9 @@ extension ScriptInvocationEffects {
         let roots = closures.filter { Self.isAsync($0) && !Self.isGenerator($0) }
             .compactMap { closure -> [SyntaxNode]? in
                 guard let body = closure.firstChild(fieldName: "body"),
-                      let suspension = body.firstDescendant(kind: "await_expression"),
-                      let operand = suspension.children.first(where: Self.isOperand),
-                      !flow.isPermanentlyPending(operand)
+                      let suspension = ScriptReceiverFlow.firstSuspension(in: body),
+                      suspension.kind != "await_expression"
+                      || suspension.children.first(where: Self.isOperand).map(flow.isPermanentlyPending) == false
                 else { return nil }
                 return Self.possibleSuffix(of: body, after: suspension.range.start.utf16Offset)
             }
@@ -83,8 +83,39 @@ extension ScriptInvocationEffects {
         return visitAwaitOperand(operand, at: node, state: &state, context: context)
     }
 
+    /// A `for await` awaits its iterator before each step, including the one that finds the end.
+    mutating func awaitIteratorStep(of loop: SyntaxNode, state: inout State, context: Context) -> Bool {
+        guard context.mode == .completion else {
+            let site = Suspension(
+                offset: loop.range.start.utf16Offset,
+                mayReject: true,
+                adoption: context.iteratorReplay ? [.unknown] : nil
+            )
+            stop(Path(exit: .suspended(site), state: state))
+            return false
+        }
+        applyDetachedWrites(to: &state)
+        recordPossibleThrow(in: &state)
+        return true
+    }
+
     mutating func visitIteratorYield(_ node: SyntaxNode, state: inout State, context: Context) -> Bool {
-        visitAwaitOperand(
+        if context.mode != .completion, !ScriptReceiverFlow.delegatedCalls(of: node).isEmpty {
+            // The delegate's synchronous prefix runs before the delegating generator can suspend.
+            guard let operand = node.children.first(where: Self.isOperand),
+                  visit(operand, state: &state, context: context)
+            else { return false }
+            widen([node], state: &state, synchronousOnly: true)
+            let site = Suspension(
+                offset: node.range.start.utf16Offset,
+                mayReject: true,
+                adoption: context.iteratorReplay ? [.unknown] : nil,
+                isYield: true
+            )
+            stop(Path(exit: .suspended(site), state: state))
+            return false
+        }
+        return visitAwaitOperand(
             node.children.first(where: Self.isOperand), at: node, state: &state, context: context, isYield: true
         )
     }

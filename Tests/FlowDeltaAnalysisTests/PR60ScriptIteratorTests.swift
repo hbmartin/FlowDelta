@@ -135,4 +135,105 @@ final class PR60ScriptIteratorTests: XCTestCase {
         ])
         XCTAssertEqual(try pr53Edges(report, callers: ["run"], members: ["charge"]), ["run -> Slow.charge @ use.js"])
     }
+
+    // MARK: - C4
+
+    func testForAwaitSuspendsBeforeItsBodyInTheFallbackPrefix() throws {
+        let looped = try PR60Script.fallback("for await (const x of flag) { item = new Fast(); } yield 1;")
+        XCTAssertEqual(looped.immediate, [])
+        XCTAssertEqual(looped.deferred, ["Fast"])
+
+        let detached = try PR60Script.fallback(
+            "void setter(); yield 1;",
+            setup: "async function setter() { for await (const x of flag) item = new Fast(); }"
+        )
+        XCTAssertEqual(detached.immediate, [])
+        XCTAssertEqual(detached.detached, ["Fast"])
+
+        let synchronous = try PR60Script.fallback("for (const x of flag) { item = new Fast(); } yield 1;")
+        XCTAssertEqual(synchronous.immediate, ["Fast"])
+    }
+
+    func testForAwaitBodyRunsAfterTheCallerContinues() throws {
+        let report = try analyzeMembers([
+            ("use.js", .javascript, "", """
+            \(prelude)
+            async function called(src) {
+                let item = new Slow();
+                async function setter() { for await (const x of src) item = new Fast(); }
+                setter();
+                item = new Slow();
+                await 0;
+                return item.charge();
+            }
+            async function advanced(src) {
+                let item = new Slow();
+                async function* gen() { for await (const x of src) { item = new Fast(); } yield 1; }
+                const it = gen();
+                void it.next();
+                item = new Slow();
+                await 0;
+                return item.charge();
+            }
+            async function synchronous(src) {
+                let item = new Slow();
+                async function setter() { for (const x of src) item = new Fast(); }
+                setter();
+                item = new Slow();
+                await 0;
+                return item.charge();
+            }
+            async function caller(src) {
+                let item = new Slow();
+                async function setter() { await 0; item = new Fast(); }
+                setter();
+                item = new Slow();
+                for await (const x of src) {}
+                return item.charge();
+            }
+            """)
+        ])
+        XCTAssertEqual(
+            try pr53Edges(report, callers: ["called", "advanced", "synchronous", "caller"], members: ["charge"]),
+            [
+                "advanced -> ?charge",
+                "called -> ?charge",
+                "caller -> ?charge",
+                "synchronous -> Slow.charge @ use.js"
+            ]
+        )
+    }
+
+    func testRejectedYieldOperandReachesTheFallbackCatch() throws {
+        let rejected = try PR60Script.fallback("try { yield flag; } catch { item = new Fast(); } yield 1;")
+        XCTAssertEqual(rejected.deferred, ["Fast"])
+
+        let literal = try PR60Script.fallback("try { yield 0; } catch { item = new Fast(); } yield 1;")
+        XCTAssertEqual(literal.deferred, [])
+    }
+
+    func testDelegatedYieldRunsTheInnerGeneratorPrefix() throws {
+        let delegated = try PR60Script.fallback(
+            "yield* inner(); yield 1;",
+            setup: "async function* inner() { item = new Fast(); await 0; item = new Late(); yield 0; }"
+        )
+        XCTAssertEqual(delegated.immediate, ["Fast"])
+        XCTAssertTrue(delegated.deferred.contains("Late"), "\(delegated.deferred)")
+
+        let report = try analyzeMembers([
+            ("use.js", .javascript, "", """
+            \(prelude)
+            async function run() {
+                let item = new Slow();
+                async function* inner() { item = new Fast(); yield 0; }
+                async function* outer() { yield* inner(); }
+                const it = outer();
+                await it.next();
+                return item.charge();
+            }
+            """)
+        ])
+        let edges = try pr53Edges(report, callers: ["run"], members: ["charge"])
+        XCTAssertTrue(edges == ["run -> Fast.charge @ use.js"] || edges == ["run -> ?charge"], "\(edges)")
+    }
 }

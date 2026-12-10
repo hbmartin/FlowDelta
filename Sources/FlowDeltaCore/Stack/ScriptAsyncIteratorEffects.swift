@@ -437,35 +437,6 @@ extension ScriptInvocationEffects {
         return .pending(pending)
     }
 
-    /// The top-level statement containing a suspension, and the one to resume in. Only a top-level `yield`
-    /// statement finishes when it resumes; any other suspension resumes inside its own statement.
-    static func resumePosition(of site: Suspension, in body: SyntaxNode) -> (containing: Int, resume: Int) {
-        let statements = body.children.filter(isOperand)
-        guard let index = statements.firstIndex(where: { $0.range.utf16Range.contains(site.offset) }) else {
-            return (0, 0)
-        }
-        let statement = statements[index]
-        let expression = statement.kind == "expression_statement"
-            ? statement.children.first(where: isOperand) : nil
-        let finishes = site.isYield && expression?.kind == "yield_expression"
-            && expression?.range.start.utf16Offset == site.offset && expression?.children
-            .contains { $0.kind == "*" } == false
-        return (index, finishes ? index + 1 : index)
-    }
-
-    private static func isStandaloneAwait(_ site: Suspension, in statement: SyntaxNode) -> Bool {
-        if statement.kind == "expression_statement", let expression = statement.children.first(where: isOperand) {
-            return expression.kind == "await_expression" && expression.range.start.utf16Offset == site.offset
-        }
-        if ["lexical_declaration", "variable_declaration"].contains(statement.kind) {
-            let declarations = statement.children.filter { $0.kind == "variable_declarator" }
-            if declarations.count == 1, let initializer = declarations.first?.firstChild(fieldName: "value") {
-                return initializer.kind == "await_expression" && initializer.range.start.utf16Offset == site.offset
-            }
-        }
-        return false
-    }
-
     private mutating func lookAhead(
         _ pending: inout ScriptIteratorFact.Pending,
         sequence: [IteratorStatement]?,
@@ -605,7 +576,8 @@ extension ScriptInvocationEffects {
             state: &state,
             operationsOnly: true,
             synchronousOnly: true,
-            adopting: prefix.adoptedSites
+            adopting: prefix.adoptedSites,
+            delegating: prefix.delegatedSites
         ).adopted
         guard prefix.suspends || !adopted.isEmpty else {
             recordIterator(
@@ -617,7 +589,7 @@ extension ScriptInvocationEffects {
             return
         }
         var later = State(values: state.values)
-        widen(prefix.deferred, state: &later, operationsOnly: true)
+        widen(prefix.deferred, state: &later, operationsOnly: true, delegating: prefix.delegatedSites)
         later.writes.formUnion(adopted)
         let deferred = progress.deferred.union(later.writes).filter {
             !replay.scope.contains($0.location.scope.lowerBound) && !ScriptReceiverFlow.isIteratorLocation($0.location)

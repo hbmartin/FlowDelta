@@ -388,14 +388,15 @@ extension ScriptInvocationEffects {
         }
     }
 
-    mutating func visitLoop(
-        _ node: SyntaxNode, labels: Set<String> = [], state: inout State, context: Context
-    ) -> Bool {
-        guard let body = node.firstChild(fieldName: "body") else { return true }
+    /// Runs what a loop evaluates once before its first step. Returns the loop's result when no step runs.
+    private mutating func enterLoop(_ node: SyntaxNode, state: inout State, context: Context) -> Bool? {
         let collection = node.firstChild(fieldName: "right")
         if let before = node.firstChild(fieldName: "initializer") ?? collection,
            !visit(before, state: &state, context: context)
         {
+            return false
+        }
+        if ScriptReceiverFlow.isForAwait(node), !awaitIteratorStep(of: node, state: &state, context: context) {
             return false
         }
         let visitsHoles = node.firstChild(fieldName: "operator")?.text == "of"
@@ -404,6 +405,19 @@ extension ScriptInvocationEffects {
         {
             return true
         }
+        return nil
+    }
+
+    mutating func visitLoop(
+        _ node: SyntaxNode, labels: Set<String> = [], state: inout State, context: Context
+    ) -> Bool {
+        guard let body = node.firstChild(fieldName: "body") else { return true }
+        if let entered = enterLoop(node, state: &state, context: context) {
+            return entered
+        }
+        let collection = node.firstChild(fieldName: "right")
+        let visitsHoles = node.firstChild(fieldName: "operator")?.text == "of"
+        let stepsAwait = ScriptReceiverFlow.isForAwait(node)
         let knownNonemptyArray = visitsHoles && collection?.kind == "array"
             && collection?.children.contains(where: Self.isOperand) == true
             && collection?.children.contains(where: { $0.kind == "spread_element" }) == false
@@ -422,6 +436,9 @@ extension ScriptInvocationEffects {
         var exit: State?
         while true {
             var iteration = entry
+            if stepsAwait, recurrent != nil {
+                _ = awaitIteratorStep(of: node, state: &iteration, context: context)
+            }
             if !isRepeat {
                 if let condition, !visit(condition, state: &iteration, context: context) {
                     flushThrows()

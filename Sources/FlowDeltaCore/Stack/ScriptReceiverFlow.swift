@@ -281,6 +281,12 @@ extension ScriptReceiverFlow {
                 {
                     pending.append(.loopEntry(node, context))
                 }
+            } else if child.fieldName == "right", Self.isForAwait(node) {
+                // The loop awaits the iterator after evaluating the iterable, before any step runs.
+                scopesWithAwait.insert(context.callable)
+                pending.append(.leaveAwait(child, context))
+                pending.append(.visit(child, context))
+                pending.append(.enterAwait(child, context))
             } else {
                 pending.append(.visit(child, context))
                 if ["for_statement", "while_statement"].contains(node.kind), child.fieldName == "condition" {
