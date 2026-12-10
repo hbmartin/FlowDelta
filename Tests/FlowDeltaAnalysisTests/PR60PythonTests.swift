@@ -490,8 +490,40 @@ final class PR60PythonTests: XCTestCase {
             ["walrus -> ?hit"]
         )
     }
+}
 
-    // MARK: - Coverage for findings already fixed
+/// Findings already fixed on main, kept as regressions.
+final class PR60PythonCoverageTests: XCTestCase {
+    func testParameterUsedOnlyInANestedScopeKeepsTheCallbackWrites() throws {
+        XCTAssertEqual(
+            try pr60Hits(#"""
+            def invoke_class(cb):
+                class H:
+                    v = cb()
+                return H
+            def invoke_nested(cb):
+                def go():
+                    cb()
+                go()
+            def via_class():
+                global current
+                current = A()
+                invoke_class(swap)
+                return current.hit()
+            def via_nested():
+                global current
+                current = A()
+                invoke_nested(swap)
+                return current.hit()
+            def control():
+                global current
+                current = A()
+                invoke_class(len)
+                return current.hit()
+            """#, callers: ["via_class", "via_nested", "control"]),
+            ["control -> A.hit @ use.py", "via_class -> ?hit", "via_nested -> ?hit"]
+        )
+    }
 
     func testStarredArgumentMakesTheCallbackPositionUncertain() throws {
         XCTAssertEqual(
