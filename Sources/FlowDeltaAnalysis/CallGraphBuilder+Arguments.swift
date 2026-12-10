@@ -256,13 +256,15 @@ struct SwiftRequirementSignature: Equatable {
         return canonicalTokens(tokens[...], binders: binders).joined(separator: " ")
     }
 
+    /// The tokens with each generic binder renamed by its position, and each backticked name, such as `` `Int` ``,
+    /// spelled without its backticks.
     private static func canonicalTokens(
         _ tokens: ArraySlice<String>, binders: [String: String], inEffects: Bool = false
     ) -> [String] {
-        guard !binders.isEmpty else { return Array(tokens) }
+        guard !binders.isEmpty else { return tokens.map(identifierSpelling) }
         var scopes: [String] = []
         return tokens.indices.map { index in
-            let token = tokens[index]
+            let token = identifierSpelling(tokens[index])
             switch token {
             case "(", "[", "<":
                 scopes.append(token)
@@ -276,7 +278,7 @@ struct SwiftRequirementSignature: Equatable {
             if qualified || tupleLabel || inEffects && scopes.isEmpty {
                 return token
             }
-            return binders[identifierSpelling(token)] ?? token
+            return binders[token] ?? token
         }
     }
 

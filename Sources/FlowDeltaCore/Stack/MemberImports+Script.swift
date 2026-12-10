@@ -92,17 +92,30 @@ package extension MemberImports {
         return stem.contains("/") ? stem : nil
     }
 
+    /// The stems a local script module can name: each of its paths without an extension, then that path's `index`.
+    /// Nil for a package module; empty for a local one that names no file.
     static func scriptModuleStems(for module: String, importedBy path: String) -> [String]? {
+        scriptModulePaths(for: module, importedBy: path)?.flatMap { local in
+            local.isEmpty ? ["index"] : [local, local + "/index"]
+        }
+    }
+
+    /// The paths, without an extension or an `index` file, that a local script module can name. A relative module
+    /// names one. A root alias such as `@/lib/db` names the path under the importer's nearest `src` directory, or,
+    /// without one, under each directory from the repository root down to the importer's, since the analysis does
+    /// not read the project's alias configuration; more than one of them that exists leaves the module ambiguous.
+    static func scriptModulePaths(for module: String, importedBy path: String) -> [String]? {
         let stem = scriptStem(of: module)
         var components = directory(of: path).split(separator: "/")
         if stem.hasPrefix("@/") || stem.hasPrefix("~/") {
             let tail = stem.dropFirst(2).split(separator: "/")
             guard !tail.isEmpty, !tail.contains("."), !tail.contains("..") else { return [] }
             if let source = components.lastIndex(of: "src") {
-                components = Array(components.prefix(through: source))
+                return [(components.prefix(through: source) + tail).joined(separator: "/")]
             }
-            let local = (components + tail).joined(separator: "/")
-            return [local, local + "/index"]
+            return (0 ... components.count).map { depth in
+                (components.prefix(depth) + tail).joined(separator: "/")
+            }
         }
         guard module == "." || module == ".." || module.hasPrefix("./") || module.hasPrefix("../") else { return nil }
         for part in stem.split(separator: "/") where part != "." {
@@ -113,8 +126,7 @@ package extension MemberImports {
                 components.append(part)
             }
         }
-        let path = components.joined(separator: "/")
-        return path.isEmpty ? ["index"] : [path, path + "/index"]
+        return [components.joined(separator: "/")]
     }
 }
 

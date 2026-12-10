@@ -9,6 +9,8 @@ package struct PythonReceiverImport: Hashable, Sendable {
         case module(String, nestedIn: String?)
         case localClass(PythonModuleClass)
         case alternatives(Set<PythonReceiverImport>)
+        /// What an undecorated method of the receiver's class returns, as in `Pool().acquire()`.
+        case methodResult(PythonReceiverImport, method: String)
     }
 
     let origin: Origin
@@ -36,6 +38,11 @@ package struct PythonReceiverImport: Hashable, Sendable {
 
     init(alternatives: Set<PythonReceiverImport>) {
         origin = .alternatives(alternatives)
+        typePath = []
+    }
+
+    init(resultOf method: String, on receiver: PythonReceiverImport) {
+        origin = .methodResult(receiver, method: method)
         typePath = []
     }
 }

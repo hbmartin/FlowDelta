@@ -123,7 +123,7 @@ struct PythonReceiverFlow {
                 : ReceiverTypeHint()
         }
         if !type.contains("."), binding(type, at: offset) == nil,
-           let callable = namespace.callable(named: type, at: offset), callable.kind != .synchronous || awaited
+           let callable = namespace.callable(named: type, at: offset)
         {
             return callable.kind.exposesResult(awaited: awaited) ? callable.annotatedResult ?? ReceiverTypeHint()
                 : ReceiverTypeHint()

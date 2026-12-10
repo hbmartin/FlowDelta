@@ -24,7 +24,13 @@ struct PythonModuleImports: Sendable {
     init(root: SyntaxNode) {
         isAvailable = true
         let suite = PythonNamespaceEvent.inSuite(root, collectComprehensionBindings: true)
-        localBindings = suite.mapValues { PythonNamespaceEvent.binding(in: $0) ?? .opaque }
+        // A builtin is the binding that a conditional module definition of its name may leave in place.
+        localBindings = suite.reduce(into: [:]) { result, entry in
+            result[entry.key] = PythonNamespaceEvent.binding(
+                in: entry.value,
+                hasOuterBinding: Self.builtinCallables.contains(entry.key)
+            ) ?? .opaque
+        }
         bindings = suite.mapValues { events in
             let binding = PythonNamespaceEvent.binding(in: events)
             if case .function = binding {
@@ -46,6 +52,17 @@ struct PythonModuleImports: Sendable {
     }
 
     static let unavailable = Self()
+
+    /// The functions and classes that Python's `builtins` module provides to every module.
+    static let builtinCallables: Set<String> = [
+        "__import__", "abs", "aiter", "all", "anext", "any", "ascii", "bin", "bool", "breakpoint", "bytearray",
+        "bytes", "callable", "chr", "classmethod", "compile", "complex", "copyright", "credits", "delattr", "dict",
+        "dir", "divmod", "enumerate", "eval", "exec", "exit", "filter", "float", "format", "frozenset", "getattr",
+        "globals", "hasattr", "hash", "help", "hex", "id", "input", "int", "isinstance", "issubclass", "iter", "len",
+        "license", "list", "locals", "map", "max", "memoryview", "min", "next", "object", "oct", "open", "ord",
+        "pow", "print", "property", "quit", "range", "repr", "reversed", "round", "set", "setattr", "slice",
+        "sorted", "staticmethod", "str", "sum", "super", "tuple", "type", "vars", "zip"
+    ]
 
     func binding(named name: String, local: Bool = false) -> PythonNamespaceBinding? {
         isAvailable ? (local ? localBindings[name] : bindings[name]) : .opaque
