@@ -88,7 +88,7 @@ extension ScriptInvocationEffects {
         return resume(normalized + others, state: &state)
     }
 
-    private struct IteratorReplay {
+    struct IteratorReplay {
         let body: SyntaxNode
         let location: Location
         let site: StableID
@@ -530,6 +530,9 @@ extension ScriptInvocationEffects {
             }
             publish(next, replay: replay, state: &paths[index].state)
         }
+        if let other = otherResumes(replay, progress: progress, covering: 0, from: state) {
+            paths.append(other)
+        }
         return paths
     }
 
@@ -564,6 +567,12 @@ extension ScriptInvocationEffects {
     private mutating func widenIteratorPrefix(
         _ replay: IteratorReplay, progress: ScriptIteratorFact.Progress, state: inout State
     ) {
+        let other = otherResumes(replay, progress: progress, covering: progress.frame?.statement ?? 0, from: state)
+        defer {
+            if let other {
+                state = joined([state, other.state])
+            }
+        }
         if case var .pending(pending) = progress {
             widenSettledResumes(pending, replay: replay, state: &state)
             pending.queued = min(pending.queued + 1, replay.body.children.count + 1)
@@ -605,29 +614,7 @@ extension ScriptInvocationEffects {
         recordIterator(.progress(.pending(pending)), at: replay.location, site: replay.site, state: &state)
     }
 
-    /// A request that may have settled stopped at a later yield, so this advance may start there.
-    private mutating func widenSettledResumes(
-        _ pending: ScriptIteratorFact.Pending, replay: IteratorReplay, state: inout State
-    ) {
-        guard pending.mayHaveSettled else { return }
-        let statements = replay.body.children.filter(Self.isOperand)
-        var widened = restoringIterator(pending.frame, to: state)
-        for start in Self.settledResumePoints(in: replay.body, from: pending.frame.statement)
-            where start < statements.count
-        {
-            let prefix = ScriptIteratorPrefix(flow: flow, statements: statements[start...])
-            widen(
-                prefix.immediate,
-                state: &widened,
-                operationsOnly: true,
-                synchronousOnly: true,
-                delegating: prefix.delegatedSites
-            )
-        }
-        state = removingScope(replay.scope, from: widened)
-    }
-
-    private func restoringIterator(_ frame: ScriptIteratorFact.Frame?, to state: State) -> State {
+    func restoringIterator(_ frame: ScriptIteratorFact.Frame?, to state: State) -> State {
         guard let frame else { return state }
         var result = state
         result.values.merge(frame.values) { _, local in local }
@@ -637,7 +624,7 @@ extension ScriptInvocationEffects {
         return result
     }
 
-    private mutating func publish(
+    mutating func publish(
         _ progress: ScriptIteratorFact.Progress, replay: IteratorReplay, state: inout State
     ) {
         recordIterator(.progress(progress), at: replay.location, site: replay.site, state: &state)

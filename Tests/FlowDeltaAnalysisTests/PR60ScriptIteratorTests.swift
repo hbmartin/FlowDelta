@@ -320,4 +320,53 @@ final class PR60ScriptIteratorTests: XCTestCase {
         XCTAssertNil(start(idle, replay: revision))
         XCTAssertNotNil(start(live, replay: revision))
     }
+
+    // MARK: - R6-2
+
+    func testUncertainPositionMayResumeAfterALaterYield() throws {
+        func fixture(_ name: String, first: String) -> String {
+            """
+            async function \(name)(flag) {
+                let item = new Slow();
+                async function* gen() { yield 0; item = new Fast(); yield 1; }
+                const it = gen();
+                \(first)
+                item = new Slow();
+                void it.next();
+                return item.charge();
+            }
+            """
+        }
+        let report = try analyzeMembers([
+            ("use.js", .javascript, "", [
+                prelude,
+                fixture("maybe", first: "if (flag) await it.next();"),
+                fixture("fresh", first: "")
+            ].joined(separator: "\n"))
+        ])
+        XCTAssertEqual(
+            try pr53Edges(report, callers: ["maybe", "fresh"], members: ["charge"]),
+            ["fresh -> Slow.charge @ use.js", "maybe -> ?charge"]
+        )
+    }
+
+    func testUncertainAdvancesWidenEachResumePointOnce() throws {
+        for count in [8, 16, 32] {
+            let locals = (0 ..< count).map { "let item\($0) = new Slow();" }.joined(separator: "\n")
+            let segments = (0 ..< count).map { "item\($0) = new Fast(); yield \($0);" }.joined(separator: "\n")
+            let calls = String(repeating: "if (flag) await it.next();\nvoid it.next();\n", count: count)
+            let (_, flow) = try PR60Script.fixture("""
+            async function run(flag) {
+                \(locals)
+                async function* gen() { \(segments) }
+                const it = gen();
+                \(calls)
+            }
+            """)
+            let points = flow.iteratorPreviews.statistics.resumePoints
+            XCTAssertGreaterThan(points, 0)
+            // Each of the `count` uncertain advances widens at most one prefix per later yield.
+            XCTAssertLessThanOrEqual(points, count * count, "\(count)")
+        }
+    }
 }

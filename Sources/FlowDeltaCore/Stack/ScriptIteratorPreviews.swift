@@ -22,6 +22,8 @@ final class ScriptIteratorPreviews {
     struct Statistics {
         var dependencyChecks = 0
         var overlayJoins = 0
+        /// Resume points widened for advances from uncertain positions.
+        var resumePoints = 0
     }
 
     final class Preview {
@@ -191,6 +193,10 @@ final class ScriptIteratorPreviews {
             current = change.parent
         }
         return current == start
+    }
+
+    func recordResumePoints(_ count: Int) {
+        statistics.resumePoints += count
     }
 
     func joining(_ prior: ScriptCallbackValue?, with overlay: ScriptCallbackValue) -> ScriptCallbackValue {
