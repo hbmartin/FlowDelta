@@ -125,6 +125,10 @@ extension PythonReceiverFlow {
         if node.kind == "parenthesized_expression", let operand = node.children.first(where: \.isNamed) {
             return deferredCall(of: operand, in: state)
         }
+        if node.kind == "assignment", let value = node.firstChild(fieldName: "right") {
+            // `a = b = call()` gives every target the same value.
+            return deferredCall(of: value, in: state)
+        }
         if node.kind == "identifier", case let .deferred(call) = expressionState(node.text, in: state) {
             return call
         }
@@ -311,6 +315,8 @@ extension PythonReceiverFlow {
             let writes = deferredWrites(deferred, kind: kind, at: node, in: region, state: state)
             invalidateGlobals(writes, at: node, in: region, state: &state)
         }
+        // Advancing any iterator can raise, after the generator body's writes.
+        forward([AbruptExit(kind: .raising(nil), delta: [:])], in: region, state: state)
     }
 
     func valueHint(_ node: SyntaxNode?) -> ReceiverTypeHint {

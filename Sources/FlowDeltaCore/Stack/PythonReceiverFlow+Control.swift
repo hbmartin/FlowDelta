@@ -74,11 +74,15 @@ extension PythonReceiverFlow {
         let bodyRegion = region.ending(at: body.range.end.utf16Offset)
         if let source = node.firstChild(fieldName: "right"), let target = node.firstChild(fieldName: "left") {
             let element = target.kind == "identifier" ? valueHint(source).iteration?.first.flatMap(\.self) : nil
+            var bound: Bindings = [:]
             for name in Self.pattern(target) {
-                updates[name] = element.map { .type(ReceiverTypeHint(type: $0)) }
+                bound[name] = element.map { .type(ReceiverTypeHint(type: $0)) }
                     ?? (state[name] == .unbound && !writes.contains(name) ? .variable : .unknown)
             }
             apply(updates, from: body.range.start.utf16Offset, in: bodyRegion, to: &state)
+            // Each later advance can raise after earlier iterations wrote the body's names.
+            forward([AbruptExit(kind: .raising(nil), delta: [:])], in: region, state: state)
+            apply(bound, from: body.range.start.utf16Offset, in: bodyRegion, to: &state)
         } else if let condition = node.firstChild(fieldName: "condition") {
             let conditionRegion = region.ending(at: body.range.end.utf16Offset)
             apply(updates, from: condition.range.start.utf16Offset, in: conditionRegion, to: &state)

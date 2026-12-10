@@ -104,6 +104,8 @@ extension PythonReceiverFlow {
             in: region,
             to: &state
         )
+        // Iteration, the body, and any condition can raise partway through.
+        forward([AbruptExit(kind: .raising(nil), delta: [:])], in: region, state: state)
     }
 
     private mutating func comprehensionEffects(

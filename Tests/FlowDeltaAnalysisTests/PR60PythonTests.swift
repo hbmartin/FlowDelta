@@ -228,6 +228,132 @@ final class PR60PythonTests: XCTestCase {
         )
     }
 
+    // MARK: - Raising exits and consumption sites
+
+    func testComprehensionCanRaiseIntoTheHandler() throws {
+        XCTAssertEqual(
+            try hits(#"""
+            def comprehension(r: B, values):
+                item = A()
+                try:
+                    item = r
+                    rows = [int(x) for x in values]
+                except ValueError:
+                    return item.hit()
+                return None
+            """#, callers: ["comprehension"]),
+            ["comprehension -> B.hit @ use.py"]
+        )
+    }
+
+    func testYieldAugmentedAssignmentUnpackingAndIterationCanRaise() throws {
+        XCTAssertEqual(
+            try hits(#"""
+            def gen(r: B):
+                conn = A()
+                try:
+                    conn = r
+                    yield
+                except GeneratorExit:
+                    conn.hit()
+                    raise
+            def aug(r: B, total):
+                item = A()
+                try:
+                    item = r
+                    total += 1
+                except TypeError:
+                    return item.hit()
+                return None
+            def unpack(r: B, pair):
+                item = A()
+                a = b = None
+                try:
+                    item = r
+                    a, b = pair
+                except ValueError:
+                    return item.hit()
+                return None
+            def iterate(r: B, values):
+                item = A()
+                try:
+                    item = r
+                    for _ in values:
+                        pass
+                except ValueError:
+                    return item.hit()
+                return None
+            def later_step(r: B, values):
+                item = A()
+                try:
+                    for _ in values:
+                        item = r
+                except ValueError:
+                    return item.hit()
+                return None
+            """#, callers: ["gen", "aug", "unpack", "iterate", "later_step"]),
+            [
+                "aug -> B.hit @ use.py",
+                "gen -> B.hit @ use.py",
+                "iterate -> B.hit @ use.py",
+                "later_step -> ?hit",
+                "unpack -> B.hit @ use.py"
+            ]
+        )
+    }
+
+    func testDelegationDisplaysAndChainedAssignmentsConsumeOrEscape() throws {
+        XCTAssertEqual(
+            try hits(#"""
+            import asyncio
+            def gen_swap():
+                global current
+                current = B()
+                yield 1
+            async def aswap():
+                global current
+                current = B()
+
+            def delegate():
+                global current
+                current = A()
+                yield from gen_swap()
+                current.hit()
+            def tupled():
+                global current
+                current = A()
+                first, second = gen_swap(), None
+                for _ in first:
+                    pass
+                return current.hit()
+            def chained():
+                global current
+                current = A()
+                first = second = gen_swap()
+                for _ in first:
+                    pass
+                return current.hit()
+            async def gathered():
+                global current
+                current = A()
+                await asyncio.gather(*[aswap()])
+                return current.hit()
+            def lazy_chain():
+                global current
+                current = A()
+                first = second = gen_swap()
+                return current.hit()
+            """#, callers: ["delegate", "tupled", "chained", "gathered", "lazy_chain"]),
+            [
+                "chained -> ?hit",
+                "delegate -> ?hit",
+                "gathered -> ?hit",
+                "lazy_chain -> A.hit @ use.py",
+                "tupled -> ?hit"
+            ]
+        )
+    }
+
     // MARK: - Coverage for findings already fixed
 
     func testStarredArgumentMakesTheCallbackPositionUncertain() throws {

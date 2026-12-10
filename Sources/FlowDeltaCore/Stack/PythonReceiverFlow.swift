@@ -370,23 +370,8 @@ struct PythonReceiverFlow {
         {
             forward([AbruptExit(kind: .raising(nil), delta: [:])], in: region, state: state)
         }
-        if node.kind == "list_splat", let source = node.children.first(where: \.isNamed) {
-            consumeIterator(source, kind: .generator, at: node, in: region, state: &state)
-        }
-        if node.kind == "assignment", let target = node.firstChild(fieldName: "left"),
-           ["pattern_list", "tuple_pattern", "list_pattern"].contains(target.kind),
-           let source = node.firstChild(fieldName: "right")
-        {
-            consumeIterator(source, kind: .generator, at: node, in: region, state: &state)
-        }
+        consumeOrRelease(node, in: region, state: &state)
         let names = Set(Self.targets(of: node))
-        if names.isEmpty, node.kind == "assignment",
-           let target = node.firstChild(fieldName: "left"), ["attribute", "subscript"].contains(target.kind),
-           let value = node.firstChild(fieldName: "right"), let pending = deferredCall(of: value, in: state)
-        {
-            let writes = deferredWrites(pending, at: node, in: region, state: state, escaping: true)
-            invalidateGlobals(writes, at: node, in: region, state: &state)
-        }
         if !names.isEmpty {
             let hint = assignmentHint(of: node)
             let deferred = node.firstChild(fieldName: "right").flatMap { deferredCall(of: $0, in: state) }
@@ -417,10 +402,40 @@ struct PythonReceiverFlow {
         return true
     }
 
+    /// Iterate the iterators this node consumes, and run the pending effects of the values it stores where nothing
+    /// tracks them.
+    private mutating func consumeOrRelease(_ node: SyntaxNode, in region: Region, state: inout Bindings) {
+        if node.kind == "list_splat" || node.kind == "yield" && node.children.contains(where: { $0.kind == "from" }),
+           let source = node.children.first(where: \.isNamed)
+        {
+            consumeIterator(source, kind: .generator, at: node, in: region, state: &state)
+        }
+        var stored: [SyntaxNode] = []
+        if Self.displays.contains(node.kind) {
+            stored = node.children.filter(\.isNamed)
+        } else if node.kind == "assignment", let target = node.firstChild(fieldName: "left"),
+                  let value = node.firstChild(fieldName: "right")
+        {
+            if ["pattern_list", "tuple_pattern", "list_pattern"].contains(target.kind) {
+                consumeIterator(value, kind: .generator, at: node, in: region, state: &state)
+            } else if ["attribute", "subscript"].contains(target.kind) {
+                stored = [value]
+            }
+        }
+        for value in stored {
+            if let pending = deferredCall(of: value, in: state) {
+                let writes = deferredWrites(pending, at: value, in: region, state: state, escaping: true)
+                invalidateGlobals(writes, at: node, in: region, state: &state)
+            }
+        }
+    }
+
     private static let interruptibleExpressions: Set<String> = [
         "attribute", "subscript", "binary_operator", "comparison_operator", "unary_operator",
-        "assert_statement"
+        "assert_statement", "augmented_assignment", "yield"
     ]
+
+    private static let displays: Set<String> = ["list", "tuple", "set", "dictionary", "pair", "expression_list"]
 
     private mutating func visitHandler(_ node: SyntaxNode, in region: Region, state: inout Bindings) -> Bool {
         let aliases = Self.exceptionAliases(in: node)
