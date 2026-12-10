@@ -277,7 +277,10 @@ final class MemberReferenceModuleTests: XCTestCase {
             ("./Card", "src/Dialog.tsx", "src/Card.tsx"),
             ("../ui/card.js", "src/app/Dialog.tsx", "src/ui/card.ts"),
             ("./widgets", "src/Dialog.tsx", "src/widgets/index.ts"),
-            ("@/components/Card", "src/Dialog.tsx", "src/components/Card.tsx")
+            ("@/components/Card", "src/Dialog.tsx", "src/components/Card.tsx"),
+            // Without a `src` directory, a root alias can name a path under any of the importer's directories.
+            ("@/lib/db", "app/dashboard/page.tsx", "lib/db.ts"),
+            ("~/lib/db", "app/page.tsx", "lib/db.ts")
         ]
         let pythons: [(module: String, importer: String, file: String?)] = [
             ("app.card", "app/dialog.py", "app/card.py"),
@@ -290,7 +293,7 @@ final class MemberReferenceModuleTests: XCTestCase {
         ]
         let files = [
             "src/Card.tsx", "src/ui/card.ts", "src/widgets/index.ts", "src/components/Card.tsx", "src/react.ts",
-            "lib/Card.tsx", "app/card.py", "app/models.py", "app/__init__.py"
+            "lib/Card.tsx", "lib/db.ts", "app/card.py", "app/models.py", "app/__init__.py"
         ]
         for (family, cases) in [(MemberFamily.script, scripts), (.python, pythons)] {
             for (module, importer, file) in cases + unresolved {

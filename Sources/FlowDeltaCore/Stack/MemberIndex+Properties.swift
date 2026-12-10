@@ -123,7 +123,53 @@ extension MemberIndex {
             return pythonModuleScope(
                 imported, module: module, nestedIn: nestedIn, definitions: definitions, from: scope, visited: &visited
             )
+        case let .methodResult(receiver, method):
+            guard let owner = pythonImportedScope(receiver, from: scope, visited: &visited) else { return nil }
+            return pythonInstanceMethodResult(method, on: owner, from: scope)
         }
+    }
+
+    /// The class that the method of the name returns when called on an instance of the owner: the annotated result
+    /// of the undecorated, synchronous method that the owner or its nearest base declaring the name defines.
+    private func pythonInstanceMethodResult(_ name: String, on owner: MemberScope, from scope: MemberScope)
+        -> MemberScope?
+    {
+        guard let declaring = pythonInheritedOwner(of: name, declaration: owner, from: scope),
+              let facts = pythonNamespaces[scope.side]?[declaring.path]
+        else { return nil }
+        let entities = entities(atPath: declaring.path, side: scope.side)
+        let types = entities.filter { $0.kind == .type && Self.typePath(of: $0) == declaring.typePath }
+        guard types.count == 1, let type = types.first,
+              let classFacts = facts.definitions.classes[type.range.start.utf16Offset]
+        else { return nil }
+        let methods = entities.filter {
+            $0.kind == .method && $0.name == name && Self.typePath(of: $0) == declaring.typePath
+                && type.body.range.utf16Range.contains($0.range.start.utf16Offset)
+                && classFacts.admitsMethod(name, at: $0.range.start.utf16Offset)
+        }
+        guard methods.count == 1, let method = methods.first,
+              Self.isUndecoratedPythonDefinition(at: method.range.start.utf16Offset, in: type.body),
+              facts.definitions.callables[method.range.start.utf16Offset]?.effects.kind
+              .exposesResult(awaited: false) == true,
+              let result = MemberDeclarations.resultType(of: method, language: .python)
+        else { return nil }
+        return pythonResult(result, declaredIn: MemberScope(of: method, family: .python, side: scope.side), from: scope)
+    }
+
+    /// Whether the definition that starts at the offset inside the node has no decorator, which could replace what
+    /// it returns.
+    private static func isUndecoratedPythonDefinition(at offset: Int, in node: SyntaxNode) -> Bool {
+        var current = node
+        while let child = current.children.first(where: { $0.range.utf16Range.contains(offset) }) {
+            if child.kind == "decorated_definition" {
+                return false
+            }
+            if child.range.start.utf16Offset == offset, child.kind == "function_definition" {
+                return true
+            }
+            current = child
+        }
+        return false
     }
 
     private func pythonModuleScope(
@@ -178,6 +224,11 @@ extension MemberIndex {
         {
             return pythonImportedScope(reexport, from: reading, visited: &visited)
         }
+        if let symbol = imported.typePath.first, files.contains(where: {
+            pythonNamespaces[scope.side]?[$0]?.receiverNamespace.endsUnknown(symbol) == true
+        }) {
+            return nil
+        }
         return pythonClassOrFactory(imported, definitions: classes, in: files, from: scope)
     }
 
@@ -227,8 +278,7 @@ extension MemberIndex {
             guard $0.kind == .method, $0.name == symbol, Self.typePath(of: $0) == [owner],
                   type.body.range.utf16Range.contains($0.range.start.utf16Offset),
                   let callable = facts.definitions.callables[$0.range.start.utf16Offset],
-                  let decorator = callable.decorator, ["classmethod", "staticmethod"].contains(decorator),
-                  classFacts?.members[decorator] == nil, facts.binding(decorator) == nil,
+                  facts.bindsToItsClass(callable, in: classFacts),
                   classFacts?.admitsMethod(symbol, at: $0.range.start.utf16Offset) != false,
                   callable.effects.kind.exposesResult(awaited: awaited)
             else { return false }

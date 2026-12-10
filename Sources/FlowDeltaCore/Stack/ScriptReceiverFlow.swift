@@ -58,6 +58,7 @@ struct ScriptReceiverFlow {
     var deferredWrites: [Range<Int>: Set<Mutation>] = [:]
     var detachedAtAwait: [Range<Int>: Set<Mutation>] = [:]
     private var scopesWithAwait: Set<Range<Int>> = []
+    private var awaitOperands: [SyntaxNode] = []
     var loopLabels: [StableID: Set<String>] = [:]
     var unreachableLoopCalls: Set<StableID> = []
     /// The body of the entity this flow is for, when the flow runs from an enclosing function's body: bindings of
@@ -110,6 +111,11 @@ extension ScriptReceiverFlow {
                 events.append(step)
             }
         }
+        // A replay can reach an await before its own events run, so every joined call is known up front.
+        for operand in awaitOperands {
+            awaitedCalls.formUnion(joinedPromiseCalls(in: operand).map(\.id))
+        }
+        awaitOperands = []
         var logicalPaths: [Bool?] = []
         var enclosingPaths: [[Bool?]] = []
         for event in events {
@@ -160,8 +166,7 @@ extension ScriptReceiverFlow {
                 in: context,
                 canSuspend: scopesWithAwait.contains(context.callable)
             )
-        case let .enterAwait(node, context):
-            awaitedCalls.formUnion(joinedPromiseCalls(in: node).map(\.id))
+        case let .enterAwait(_, context):
             deferDetachedWrites(in: context)
         case let .leaveAwait(node, context): finishAwait(node, in: context)
         case let .join(node, branches, hasFallthrough, offset, context):
@@ -276,6 +281,12 @@ extension ScriptReceiverFlow {
                 {
                     pending.append(.loopEntry(node, context))
                 }
+            } else if child.fieldName == "right", Self.isForAwait(node) {
+                // The loop awaits the iterator after evaluating the iterable, before any step runs.
+                scopesWithAwait.insert(context.callable)
+                pending.append(.leaveAwait(child, context))
+                pending.append(.visit(child, context))
+                pending.append(.enterAwait(child, context))
             } else {
                 pending.append(.visit(child, context))
                 if ["for_statement", "while_statement"].contains(node.kind), child.fieldName == "condition" {
@@ -327,10 +338,9 @@ extension ScriptReceiverFlow {
         pending.append(.visit(body, Context(scope: range, callable: range, branch: nil)))
         pending.append(.enterCallable)
         if ScriptInvocationEffects.isGenerator(node) {
-            if ScriptInvocationEffects.isAsync(node) {
-                hasAsyncIterators = true
-                iteratorSchedules[body.id] = ScriptIteratorSchedule(body: body)
-            }
+            // Synchronous generators share the iterator facts. Their advances never stay pending.
+            hasAsyncIterators = true
+            iteratorSchedules[body.id] = ScriptIteratorSchedule(body: body)
             let context = Context(scope: range, callable: range, branch: nil)
             for formal in callbackFormals(in: node) {
                 schedulePatternCallables(in: formal, context: context, pending: &pending)
@@ -367,29 +377,9 @@ extension ScriptReceiverFlow {
         }
     }
 
-    static func branches(of node: SyntaxNode) -> [SyntaxNode] {
-        switch node.kind {
-        case "if_statement", "ternary_expression":
-            ["consequence", "alternative"].compactMap { node.firstChild(fieldName: $0) }
-        case "try_statement":
-            ["body", "handler"].compactMap { node.firstChild(fieldName: $0) }
-        case "for_statement":
-            ["body", "increment"].compactMap { node.firstChild(fieldName: $0) }
-        case "do_statement", "for_in_statement", "while_statement":
-            node.firstChild(fieldName: "body").map { [$0] } ?? []
-        case "switch_body":
-            node.children.filter { $0.kind == "switch_case" || $0.kind == "switch_default" }
-        case "switch_statement":
-            node.firstChild(fieldName: "body").map { [$0] } ?? []
-        case "binary_expression" where ["&&", "||", "??"].contains(node.firstChild(fieldName: "operator")?.text ?? ""):
-            node.firstChild(fieldName: "right").map { [$0] } ?? []
-        default:
-            []
-        }
-    }
-
     private mutating func bindParameters(of node: SyntaxNode, in scope: Range<Int>) {
-        let parameters = node.firstChild(fieldName: "parameters")?.children.filter(\.isNamed)
+        let parameters = node.firstChild(fieldName: "parameters")?.children
+            .filter { $0.isNamed && !Self.isThisParameter($0) }
             ?? node.firstChild(fieldName: "parameter").map { [$0] } ?? []
         let generator = ScriptInvocationEffects.isGenerator(node)
         let visible = generator ? (parameters.first?.range.start.utf16Offset ?? scope.lowerBound) ..< scope.upperBound
@@ -609,30 +599,7 @@ extension ScriptReceiverFlow {
            let operand = node.children.first(where: { $0.isNamed && !$0.kind.hasSuffix("comment") })
         {
             awaitedCalls.formUnion(Self.resultCalls(in: operand).map(\.id))
+            awaitOperands.append(operand)
         }
-    }
-
-    static func names(in pattern: SyntaxNode) -> [String] {
-        var names: [String] = []
-        var pending = [pattern]
-        while let node = pending.popLast() {
-            switch node.kind {
-            case "identifier", "shorthand_property_identifier_pattern":
-                names.append(node.text)
-            case "pair_pattern":
-                if let value = node.firstChild(fieldName: "value") {
-                    pending.append(value)
-                }
-            case "assignment_pattern", "object_assignment_pattern":
-                if let lhs = node.firstChild(fieldName: "left") {
-                    pending.append(lhs)
-                }
-            case "array_pattern", "object_pattern", "rest_pattern":
-                pending.append(contentsOf: node.children.reversed())
-            default:
-                break
-            }
-        }
-        return names
     }
 }

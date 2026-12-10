@@ -12,9 +12,9 @@ extension ScriptInvocationEffects {
         let roots = closures.filter { Self.isAsync($0) && !Self.isGenerator($0) }
             .compactMap { closure -> [SyntaxNode]? in
                 guard let body = closure.firstChild(fieldName: "body"),
-                      let suspension = body.firstDescendant(kind: "await_expression"),
-                      let operand = suspension.children.first(where: Self.isOperand),
-                      !flow.isPermanentlyPending(operand)
+                      let suspension = ScriptReceiverFlow.firstSuspension(in: body),
+                      suspension.kind != "await_expression"
+                      || suspension.children.first(where: Self.isOperand).map(flow.isPermanentlyPending) == false
                 else { return nil }
                 return Self.possibleSuffix(of: body, after: suspension.range.start.utf16Offset)
             }
@@ -44,6 +44,7 @@ extension ScriptInvocationEffects {
         if let value, !visit(value, state: &state, context: returning) {
             return false
         }
+        recordReturnedIterator(value, state: &state)
         stop(Path(exit: returnExit(for: value, in: state, mode: context.mode), state: state))
         return false
     }
@@ -54,6 +55,18 @@ extension ScriptInvocationEffects {
             return .returnedPromise(.unknown)
         }
         return .returned(flow.callbackValue(of: value) { capture($0, in: state) }.truth)
+    }
+
+    /// A synchronous `.next()` returns its result object unless the segment throws.
+    static func capturedStep(_ path: Path, at site: StableID) -> Path {
+        switch path.exit {
+        case .thrown, .blocked, .jump:
+            return path
+        default:
+            var output = path.state
+            output.results[site] = [.value(.truthy)]
+            return Path(exit: .normal, state: output)
+        }
     }
 
     func capturedResult(of path: Path, at id: StableID, isAsync: Bool) -> Path {
@@ -83,8 +96,44 @@ extension ScriptInvocationEffects {
         return visitAwaitOperand(operand, at: node, state: &state, context: context)
     }
 
+    /// A `for await` awaits its iterator before each step, including the one that finds the end.
+    mutating func awaitIteratorStep(of loop: SyntaxNode, state: inout State, context: Context) -> Bool {
+        guard context.mode == .completion else {
+            let site = Suspension(
+                offset: loop.range.start.utf16Offset,
+                mayReject: true,
+                adoption: context.iteratorReplay ? [.unknown] : nil
+            )
+            stop(Path(exit: .suspended(site), state: state))
+            return false
+        }
+        applyDetachedWrites(to: &state)
+        recordPossibleThrow(in: &state)
+        return true
+    }
+
     mutating func visitIteratorYield(_ node: SyntaxNode, state: inout State, context: Context) -> Bool {
-        visitAwaitOperand(
+        if !context.isAsync {
+            // A synchronous generator hands the value back without awaiting it. Its segment ends at the yield.
+            guard let operand = node.children.first(where: Self.isOperand) else { return true }
+            return visit(operand, state: &state, context: context)
+        }
+        if context.mode != .completion, !ScriptReceiverFlow.delegatedCalls(of: node).isEmpty {
+            // The delegate's synchronous prefix runs before the delegating generator can suspend.
+            guard let operand = node.children.first(where: Self.isOperand),
+                  visit(operand, state: &state, context: context)
+            else { return false }
+            widen([node], state: &state, synchronousOnly: true)
+            let site = Suspension(
+                offset: node.range.start.utf16Offset,
+                mayReject: true,
+                adoption: context.iteratorReplay ? [.unknown] : nil,
+                isYield: true
+            )
+            stop(Path(exit: .suspended(site), state: state))
+            return false
+        }
+        return visitAwaitOperand(
             node.children.first(where: Self.isOperand), at: node, state: &state, context: context, isYield: true
         )
     }
@@ -117,25 +166,69 @@ extension ScriptInvocationEffects {
             return false
         }
         // The operand runs synchronously before the suspension lets detached work advance.
-        applyDetachedWrites(to: &state)
+        let detached = applyDetachedWrites(to: &state)
         if let operand {
-            recordUnhandledAwaitRejection(of: operand, state: &state)
+            recordUnhandledAwaitRejection(of: operand, state: &state, afterDetachedWrites: detached)
         }
         return true
     }
 
-    /// Calls and logical results settle the operand as part of their own replay.
-    mutating func recordUnhandledAwaitRejection(of operand: SyntaxNode, state: inout State) {
+    /// Calls and logical results settle the operand as part of their own replay. A logical result
+    /// whose value can be a rejected promise records that rejection before detached work runs, so a
+    /// catch also needs the state after the detached writes. Awaited calls apply those writes themselves.
+    mutating func recordUnhandledAwaitRejection(
+        of operand: SyntaxNode, state: inout State, afterDetachedWrites detached: Bool = false
+    ) {
         if let result = ScriptReceiverFlow.resultOperand(in: operand) {
-            if result.kind == "call_expression" || result.kind == "binary_expression"
-                && ["&&", "||", "??"].contains(result.firstChild(fieldName: "operator")?.kind)
-            {
+            if result.kind == "call_expression" {
+                return
+            }
+            if Self.isLogicalResult(result) {
+                let leaves = Self.possibleResultLeaves(of: result)
+                if detached, leaves.contains(where: { $0.kind != "call_expression" && mayBeThenable($0, in: state) }) {
+                    recordPossibleThrow(in: &state)
+                }
                 return
             }
         }
         if mayBeThenable(operand, in: state) {
             recordPossibleThrow(in: &state)
         }
+    }
+
+    private static func isLogicalResult(_ node: SyntaxNode) -> Bool {
+        node.kind == "binary_expression" && ["&&", "||", "??"].contains(node.firstChild(fieldName: "operator")?.kind)
+    }
+
+    /// The operands a logical or conditional expression can produce as its value, skipping literal short circuits.
+    static func possibleResultLeaves(of expression: SyntaxNode) -> [SyntaxNode] {
+        var pending = [expression]
+        var leaves: [SyntaxNode] = []
+        while let next = pending.popLast() {
+            guard let value = ScriptReceiverFlow.resultOperand(in: next) else { continue }
+            if value.kind == "ternary_expression" {
+                let truth = ScriptIteratorPrefix.literalTruth(value.firstChild(fieldName: "condition"))
+                if truth != false, let consequence = value.firstChild(fieldName: "consequence") {
+                    pending.append(consequence)
+                }
+                if truth != true, let alternative = value.firstChild(fieldName: "alternative") {
+                    pending.append(alternative)
+                }
+            } else if isLogicalResult(value), let operation = value.firstChild(fieldName: "operator")?.kind {
+                let left = value.firstChild(fieldName: "left")
+                let take = ScriptIteratorPrefix.takesRight(of: operation, left: left)
+                // An `&&` that does not take its right operand yields a falsy value, never a promise.
+                if take != true, operation != "&&", let left {
+                    pending.append(left)
+                }
+                if take != false, let right = value.firstChild(fieldName: "right") {
+                    pending.append(right)
+                }
+            } else {
+                leaves.append(value)
+            }
+        }
+        return leaves
     }
 
     private func awaitSettlements(of node: SyntaxNode, in state: inout State) -> [Settlement] {
@@ -148,7 +241,9 @@ extension ScriptInvocationEffects {
         }
     }
 
-    private mutating func applyDetachedWrites(to state: inout State) {
+    /// Returns whether any detached or delayed write was applied.
+    @discardableResult
+    mutating func applyDetachedWrites(to state: inout State) -> Bool {
         var detached = state.detached
         if flow.hasAsyncIterators {
             let tracked = state.values.keys.filter(ScriptReceiverFlow.isIteratorProgress)
@@ -158,6 +253,7 @@ extension ScriptInvocationEffects {
                     detached.formUnion(progress.deferred)
                 }
             }
+            markRequestsMayHaveSettled(at: locations, state: &state)
         }
         for write in detached {
             let prior = capture(write.location, in: state) ?? ScriptCallbackValue()
@@ -171,6 +267,19 @@ extension ScriptInvocationEffects {
                 definite: false,
                 to: &state
             )
+        }
+        return !detached.isEmpty
+    }
+
+    /// The caller crossed an await, so each outstanding request may have reached its next yield.
+    mutating func markRequestsMayHaveSettled(at locations: some Sequence<Location>, state: inout State) {
+        for location in locations {
+            guard case var .progress(.pending(pending)) = capture(location, in: state)?.iterator,
+                  !pending.mayHaveSettled
+            else { continue }
+            pending.mayHaveSettled = true
+            let site = pending.origin ?? StableID(rawValue: location.name)
+            recordIterator(.progress(.pending(pending)), at: location, site: site, state: &state)
         }
     }
 
@@ -327,26 +436,32 @@ extension ScriptInvocationEffects {
 
     /// A standalone await in a statement list has an ordered suffix. Complex suspended expressions
     /// require conservative effects from that position because their evaluation frame is unavailable.
+    /// An awaited call has its own continuation, which resuming after the await would skip.
     static func statements(after offset: Int, in body: SyntaxNode) -> ArraySlice<SyntaxNode>? {
         let statements = body.children.filter(isOperand)
         for (index, statement) in statements.enumerated() {
             if statement.kind == "expression_statement",
                let expression = statement.children.first(where: isOperand),
                expression.kind == "await_expression", expression.range.start.utf16Offset == offset,
-               expression.children.first(where: isOperand).flatMap(ScriptReceiverFlow.resultCall) == nil
+               !adoptsCall(expression)
             {
                 return statements.dropFirst(index + 1)
             }
             if ["lexical_declaration", "variable_declaration"].contains(statement.kind) {
                 let declarations = statement.children.filter { $0.kind == "variable_declarator" }
                 if declarations.count == 1, let initializer = declarations.first?.firstChild(fieldName: "value"),
-                   initializer.kind == "await_expression", initializer.range.start.utf16Offset == offset
+                   initializer.kind == "await_expression", initializer.range.start.utf16Offset == offset,
+                   !adoptsCall(initializer)
                 {
                     return statements.dropFirst(index)
                 }
             }
         }
         return nil
+    }
+
+    private static func adoptsCall(_ suspension: SyntaxNode) -> Bool {
+        suspension.children.first(where: isOperand).map { !ScriptReceiverFlow.resultCalls(in: $0).isEmpty } ?? false
     }
 
     static func possibleSuffix(of body: SyntaxNode, after offset: Int) -> [SyntaxNode] {

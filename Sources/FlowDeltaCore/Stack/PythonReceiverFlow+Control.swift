@@ -56,7 +56,7 @@ extension PythonReceiverFlow {
         }
         if let alternative = node.firstChild(fieldName: "alternative"), !exhausted.isEmpty {
             let elseRegion = region.ending(at: alternative.range.end.utf16Offset)
-            let entry = joinedBranches(exhausted, in: state)
+            let entry = joinedBranches(exhausted, in: state, at: alternative.range.start.utf16Offset)
             exhausted = evaluate(alternative, in: elseRegion, startingWith: entry, state: &state).map { [$0] } ?? []
         }
         let continuing = breaks + exhausted
@@ -74,11 +74,15 @@ extension PythonReceiverFlow {
         let bodyRegion = region.ending(at: body.range.end.utf16Offset)
         if let source = node.firstChild(fieldName: "right"), let target = node.firstChild(fieldName: "left") {
             let element = target.kind == "identifier" ? valueHint(source).iteration?.first.flatMap(\.self) : nil
+            var bound: Bindings = [:]
             for name in Self.pattern(target) {
-                updates[name] = element.map { .type(ReceiverTypeHint(type: $0)) }
+                bound[name] = element.map { .type(ReceiverTypeHint(type: $0)) }
                     ?? (state[name] == .unbound && !writes.contains(name) ? .variable : .unknown)
             }
             apply(updates, from: body.range.start.utf16Offset, in: bodyRegion, to: &state)
+            // Each later advance can raise after earlier iterations wrote the body's names.
+            forward([AbruptExit(kind: .raising(nil), delta: [:])], in: region, state: state)
+            apply(bound, from: body.range.start.utf16Offset, in: bodyRegion, to: &state)
         } else if let condition = node.firstChild(fieldName: "condition") {
             let conditionRegion = region.ending(at: body.range.end.utf16Offset)
             apply(updates, from: condition.range.start.utf16Offset, in: conditionRegion, to: &state)
@@ -128,7 +132,8 @@ extension PythonReceiverFlow {
             restore(start, state: &state)
             let miss = patterns.contains(where: Self.irrefutablePattern) ? nil : entry
             let fallthroughs = [miss, guardFailure].compactMap(\.self)
-            remaining = fallthroughs.isEmpty ? nil : joinedBranches(fallthroughs, in: state)
+            remaining = fallthroughs.isEmpty ? nil
+                : joinedBranches(fallthroughs, in: state, at: item.range.end.utf16Offset)
         }
         if let remaining {
             outputs.append(remaining)
@@ -180,7 +185,7 @@ extension PythonReceiverFlow {
             let matching = raised.filter { matchesException($0.kind, handler: handler) != false }
             raised.removeAll { matchesException($0.kind, handler: handler) == true }
             guard !matching.isEmpty else { continue }
-            let input = joinedBranches(matching.map(\.delta), in: state)
+            let input = joinedBranches(matching.map(\.delta), in: state, at: handler.range.start.utf16Offset)
             let types = Set(matching.compactMap { exit -> String? in
                 if case let .raising(type) = exit.kind {
                     return type
@@ -372,7 +377,7 @@ extension PythonReceiverFlow {
             priorValues.merging(exit) { _, last in last }
         }
         let inputs = continuing + unwinding.map(\.delta) + priorBreaks.map(atTry) + priorContinues.map(atTry)
-        let entry = joinedBranches(inputs, in: state)
+        let entry = joinedBranches(inputs, in: state, at: finalizer.range.start.utf16Offset)
         let enclosingException = handledExceptions.last.flatMap(\.self)
         func activeException(for kind: ExitKind) -> String? {
             if case let .raising(type) = kind {
@@ -436,6 +441,11 @@ extension PythonReceiverFlow {
         var callableWrites: [Range<Int>: [String: Set<String>]] = [:]
     }
 
+    private static func comprehensionInputs(of value: State) -> [String] {
+        guard case let .deferred(call) = value else { return [] }
+        return call.comprehensions.flatMap(\.inputs)
+    }
+
     /// Replay the finalizer on one incoming path without publishing path-specific bindings at its source offsets.
     func finalizerTransfer(
         _ node: SyntaxNode, in region: Region, startingWith updates: Bindings, state: Bindings, active: String?
@@ -449,6 +459,13 @@ extension PythonReceiverFlow {
         }
         var input = names.reduce(into: Bindings()) { selected, name in
             selected[name] = updates[name] ?? state[name]
+        }
+        // A generator the finalizer advances reads its own inputs when it runs.
+        var reached = input.values.flatMap(Self.comprehensionInputs(of:))
+        while let name = reached.popLast() {
+            guard input[name] == nil, let value = updates[name] ?? state[name] else { continue }
+            input[name] = value
+            reached += Self.comprehensionInputs(of: value)
         }
         let key = TransferKey(
             finalizer: node.id,

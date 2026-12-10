@@ -5,7 +5,7 @@ final class ScriptIteratorPreviews {
     typealias Location = ScriptReceiverFlow.Location
 
     struct Cursor: Sendable {
-        let index: Int
+        let id: Int
         let version: Int
     }
 
@@ -22,6 +22,8 @@ final class ScriptIteratorPreviews {
     struct Statistics {
         var dependencyChecks = 0
         var overlayJoins = 0
+        /// Resume points widened for advances from uncertain positions.
+        var resumePoints = 0
     }
 
     final class Preview {
@@ -36,6 +38,7 @@ final class ScriptIteratorPreviews {
         var version = 0
         var sourceRevision: Int
         var replayRevision: Int?
+        fileprivate var lastUse = 0
 
         init(scheduled: Bool, next: Int, sourceRevision: Int, replayRevision: Int?) {
             self.scheduled = scheduled
@@ -45,25 +48,85 @@ final class ScriptIteratorPreviews {
         }
     }
 
-    private var previews: [Preview] = []
     private struct CaptureChange {
         let parent: Int
         let location: Location
     }
 
-    private var sourceChanges: [CaptureChange] = []
-    private var replayChanges: [CaptureChange] = []
+    /// Capture changes by absolute revision. Revision `r` is the `r`th change ever recorded. A
+    /// dependency walk only reads revisions above its own start, so older entries can be dropped.
+    private struct Journal {
+        private(set) var base = 0
+        private(set) var changes: [CaptureChange] = []
+        private var compactAt = ScriptIteratorPreviews.journalMinimum
+
+        var revision: Int {
+            base + changes.count
+        }
+
+        var needsCompaction: Bool {
+            changes.count >= compactAt
+        }
+
+        func change(at revision: Int) -> CaptureChange? {
+            let index = revision - 1 - base
+            return changes.indices.contains(index) ? changes[index] : nil
+        }
+
+        mutating func append(_ change: CaptureChange) -> Int {
+            changes.append(change)
+            return revision
+        }
+
+        /// Drops what no walk starting at or after `floor` can read.
+        mutating func compact(keepingAfter floor: Int) {
+            let drop = min(max(floor - base, 0), changes.count)
+            if drop > 0, changes.count > max(ScriptIteratorPreviews.journalMinimum, 2 * (revision - floor)) {
+                changes.removeFirst(drop)
+                base += drop
+            }
+            // Checking scans the retained previews, so it runs once per `journalMinimum` changes.
+            compactAt = changes.count + ScriptIteratorPreviews.journalMinimum
+        }
+    }
+
+    private static let previewLimit = 512
+    fileprivate static let journalMinimum = 4096
+    /// A preview that started further back than this no longer keeps the journal alive. It fails
+    /// its next dependency check and is rebuilt, which is cheaper than walking that many changes.
+    private static let retainedSpan = 2 * journalMinimum
+
+    private var previews: [Int: Preview] = [:]
+    private var nextPreview = 0
+    private var uses = 0
+    private var sourceJournal = Journal()
+    private var replayJournal = Journal()
     private(set) var statistics = Statistics()
 
+    var retainedChanges: Int {
+        sourceJournal.changes.count + replayJournal.changes.count
+    }
+
     func sourceChanged(_ location: Location, after parent: Int) -> Int {
-        sourceChanges.append(CaptureChange(parent: parent, location: location))
-        return sourceChanges.count
+        let revision = sourceJournal.append(CaptureChange(parent: parent, location: location))
+        if sourceJournal.needsCompaction {
+            sourceJournal.compact(keepingAfter: floor(of: sourceJournal) { $0.sourceRevision })
+        }
+        return revision
     }
 
     func replayChanged(_ location: Location, after parent: Int?) -> Int {
         // A bulk update can start a new lineage. Its starting values are incomparable to any older revision.
-        replayChanges.append(CaptureChange(parent: parent ?? -1, location: location))
-        return replayChanges.count
+        let revision = replayJournal.append(CaptureChange(parent: parent ?? -1, location: location))
+        if replayJournal.needsCompaction {
+            replayJournal.compact(keepingAfter: floor(of: replayJournal) { $0.replayRevision })
+        }
+        return revision
+    }
+
+    private func floor(of journal: Journal, start: (Preview) -> Int?) -> Int {
+        let oldest = journal.revision - Self.retainedSpan
+        return previews.values.compactMap(start).filter { $0 >= oldest }.min() ?? journal.revision
     }
 
     func start(
@@ -74,16 +137,16 @@ final class ScriptIteratorPreviews {
         sourceRevision: Int,
         replayRevision: Int?
     ) -> (cursor: Cursor, preview: Preview, reused: Bool) {
-        if let cursor = pending.preview, previews.indices.contains(cursor.index),
-           previews[cursor.index].version == cursor.version, previews[cursor.index].scheduled == scheduled,
-           let preview = reusable(
-               cursor.index, from: offset, through: end, sourceRevision: sourceRevision, replayRevision: replayRevision
-           )
+        uses += 1
+        if let cursor = pending.preview, let preview = previews[cursor.id],
+           preview.version == cursor.version, preview.scheduled == scheduled,
+           reusable(preview, from: offset, through: end, sourceRevision: sourceRevision, replayRevision: replayRevision)
         {
             preview.version += 1
             preview.sourceRevision = sourceRevision
             preview.replayRevision = replayRevision
-            return (Cursor(index: cursor.index, version: preview.version), preview, true)
+            preview.lastUse = uses
+            return (Cursor(id: cursor.id, version: preview.version), preview, true)
         }
         let preview = Preview(
             scheduled: scheduled,
@@ -91,31 +154,38 @@ final class ScriptIteratorPreviews {
             sourceRevision: sourceRevision,
             replayRevision: replayRevision
         )
-        let cursor = Cursor(index: previews.count, version: 0)
-        previews.append(preview)
+        preview.lastUse = uses
+        let cursor = Cursor(id: nextPreview, version: 0)
+        nextPreview += 1
+        previews[cursor.id] = preview
+        if previews.count > Self.previewLimit + Self.previewLimit / 4 {
+            // Least recently used previews go first. A cursor that misses builds a fresh preview.
+            let evicted = previews.sorted { $0.value.lastUse < $1.value.lastUse }
+                .prefix(previews.count - Self.previewLimit)
+            for (id, _) in evicted {
+                previews.removeValue(forKey: id)
+            }
+        }
         return (cursor, preview, false)
     }
 
     private func reusable(
-        _ index: Int, from offset: Int, through end: Int, sourceRevision: Int, replayRevision: Int?
-    ) -> Preview? {
-        let preview = previews[index]
-        guard preview.window.start.contains(offset), preview.window.end.contains(end),
-              unchanged(preview.sourceReads, in: sourceChanges, from: preview.sourceRevision, through: sourceRevision),
-              unchanged(preview.replayReads, in: replayChanges, from: preview.replayRevision, through: replayRevision)
-        else { return nil }
-        return preview
+        _ preview: Preview, from offset: Int, through end: Int, sourceRevision: Int, replayRevision: Int?
+    ) -> Bool {
+        preview.window.start.contains(offset) && preview.window.end.contains(end)
+            && unchanged(preview.sourceReads, in: sourceJournal, from: preview.sourceRevision, through: sourceRevision)
+            && unchanged(preview.replayReads, in: replayJournal, from: preview.replayRevision, through: replayRevision)
     }
 
     private func unchanged(
-        _ dependencies: Set<Location>, in changes: [CaptureChange], from start: Int?, through end: Int?
+        _ dependencies: Set<Location>, in journal: Journal, from start: Int?, through end: Int?
     ) -> Bool {
         if dependencies.isEmpty {
             return true
         }
         guard let start, var current = end else { return false }
-        while current > start, changes.indices.contains(current - 1) {
-            let change = changes[current - 1]
+        // A revision below the journal's base was dropped, so the walk stops short of `start`.
+        while current > start, let change = journal.change(at: current) {
             statistics.dependencyChecks += 1
             if dependencies.contains(change.location) {
                 return false
@@ -123,6 +193,10 @@ final class ScriptIteratorPreviews {
             current = change.parent
         }
         return current == start
+    }
+
+    func recordResumePoints(_ count: Int) {
+        statistics.resumePoints += count
     }
 
     func joining(_ prior: ScriptCallbackValue?, with overlay: ScriptCallbackValue) -> ScriptCallbackValue {

@@ -134,3 +134,51 @@ struct SideCallables {
         }
     }
 }
+
+extension SideCallables {
+    typealias ScriptModule = (key: String, value: ScriptModuleFacts)
+
+    /// The file that `require(module)` loads, as Node finds it, or the TypeScript source compiled to that file: an
+    /// explicit extension's own file, or else its unique TypeScript counterpart (`.js` to `.ts` or `.tsx`, `.jsx` to
+    /// `.tsx`, `.mjs` to `.mts`, `.cjs` to `.cts`); without one, the module's file before its `index`, each as `.js`
+    /// or else as its unique `.ts`, `.tsx` or `.jsx` source. Empty when no file, several sources, or several of an
+    /// alias's candidate paths match.
+    func requireModules(_ module: String, importedBy importer: String) -> [ScriptModule] {
+        guard !MemberImports.isScriptDeclarationFile(module),
+              let paths = MemberImports.scriptModulePaths(for: module, importedBy: importer)
+        else { return [] }
+        let extensionless = MemberImports.scriptStem(of: module)
+        let resolved: [[ScriptModule]]
+        if extensionless != module {
+            let suffix = String(module.dropFirst(extensionless.count))
+            let sources: [String] = switch suffix {
+            case ".js": [".ts", ".tsx"]
+            case ".jsx": [".tsx"]
+            case ".mjs": [".mts"]
+            case ".cjs": [".cts"]
+            default: []
+            }
+            resolved = paths.filter { !$0.isEmpty }.compactMap { scriptModule($0, exact: suffix, sources: sources) }
+        } else {
+            resolved = paths.compactMap { path in
+                let stems = path.isEmpty ? ["index"] : [path, path + "/index"]
+                return stems.lazy.compactMap {
+                    scriptModule($0, exact: ".js", sources: [".ts", ".tsx", ".jsx"])
+                }.first
+            }
+        }
+        return resolved.count == 1 ? resolved[0] : []
+    }
+
+    /// The file of the stem with the exact extension, or else its only file with one of the source extensions; nil
+    /// when it has neither, and empty when it has several sources.
+    private func scriptModule(_ stem: String, exact: String, sources: [String]) -> [ScriptModule]? {
+        if let facts = scriptModulesByStem[stem]?[stem + exact] {
+            return [(stem + exact, facts)]
+        }
+        let found = sources.compactMap { suffix in
+            scriptModulesByStem[stem]?[stem + suffix].map { (key: stem + suffix, value: $0) }
+        }
+        return found.isEmpty ? nil : found.count == 1 ? found : []
+    }
+}
