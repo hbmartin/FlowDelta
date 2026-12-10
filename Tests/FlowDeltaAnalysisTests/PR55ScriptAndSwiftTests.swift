@@ -248,6 +248,23 @@ final class PR55ScriptAndSwiftTests: XCTestCase {
             try pr53Edges(report, callers: ["run"], members: ["hit"]),
             ["run -> P.hit @ use.swift"]
         )
+        for (modifier, generics) in [
+            ("borrowing", ("<T>", "<U>")), ("consuming", ("<T>", "<U>")), ("repeat each", ("<each T>", "<each U>"))
+        ] {
+            let modified = try analyzeMembers([
+                ("use.swift", .swift, "", """
+                protocol P { func hit\(generics.0)(_ value: \(modifier) T) -> Int }
+                extension P { func hit\(generics.1)(_ value: \(modifier) U) -> Int { 20 } }
+                struct Implementation: P {}
+                func run(_ p: any P) -> Int { p.hit(1) }
+                """)
+            ])
+            XCTAssertEqual(
+                try pr53Edges(modified, callers: ["run"], members: ["hit"]),
+                ["run -> P.hit @ use.swift"],
+                modifier
+            )
+        }
     }
 
     func testUnresolvedAliasTargetStillShadowsBuiltinVoid() throws {

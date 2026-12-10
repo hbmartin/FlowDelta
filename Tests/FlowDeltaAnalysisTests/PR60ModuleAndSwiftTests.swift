@@ -311,4 +311,84 @@ final class PR60ModuleAndSwiftTests: XCTestCase {
         XCTAssertTrue(MemberImports.module("__init__", importedBy: "run.py", is: "__init__.py", family: .python))
         XCTAssertFalse(MemberImports.module("__init__", importedBy: "run.py", is: "pkg/__init__.py", family: .python))
     }
+
+    // MARK: Swift headers
+
+    func testTypeAliasKeywordCountsOnlyAtADeclarationStart() {
+        let text = #"""
+        /// This typealias Review names the graph review.
+        typealias Review = GraphReview
+        // typealias Void = Payload
+        let note = "typealias Fake = Other"
+         * typealias Documented = Other
+        @available(*, deprecated) public typealias Old = New
+        struct Box { typealias Inner = Int }
+        let x = 1; typealias Semi = Int
+        typealias Missing
+        """#
+        let aliases = MemberImports.aliases(in: text)
+        XCTAssertEqual(aliases.map(\.name), ["Review", "Old", "Inner", "Semi"])
+        XCTAssertEqual(aliases.map(\.target), ["GraphReview", "New", "Int", "Int"])
+    }
+
+    func testDocumentationMentioningTypeAliasKeepsTheAliasResolvable() throws {
+        let report = try analyzeMembers([
+            (
+                "Support.swift", .swift,
+                "enum GraphReview {\n    static func blank() -> Int { 0 }\n}\n",
+                "enum GraphReview {\n    static func blank() -> Int { 0 }\n"
+                    + "    static func shipping() -> Int { 1 }\n}\n"
+            ),
+            (
+                "Tests.swift", .swift,
+                "final class GraphTests {\n    /// This typealias Review names the graph review.\n"
+                    + "    private typealias Review = GraphReview\n    func testA() {\n"
+                    + "        use(Review.blank())\n    }\n}\n",
+                "final class GraphTests {\n    /// This typealias Review names the graph review.\n"
+                    + "    private typealias Review = GraphReview\n    func testA() {\n"
+                    + "        use(Review.shipping())\n    }\n}\n"
+            )
+        ])
+        XCTAssertEqual(
+            MemberReferences.references(in: report.files),
+            try [MemberReference(
+                user: changedEntityID("testA", in: report),
+                definer: changedEntityID("shipping", in: report),
+                member: "shipping"
+            )]
+        )
+    }
+
+    func testCommentedTypeAliasLeavesBuiltinVoid() throws {
+        let report = try analyzeMembers([
+            ("use.swift", .swift, "", #"""
+            struct Payload {}
+            // typealias Void = Payload
+            protocol P { func hit() }
+            extension P { func hit() -> Void {} }
+            func run(_ p: any P) { p.hit() }
+            """#)
+        ])
+        XCTAssertEqual(try pr53Edges(report, callers: ["run"], members: ["hit"]), ["run -> P.hit @ use.swift"])
+    }
+
+    func testBacktickedTypeNamesMatchTheProtocolRequirement() throws {
+        let report = try analyzeMembers([
+            ("use.swift", .swift, "", #"""
+            protocol P {
+                func hit(_ v: Int) -> Int
+                func generic<T>(_ v: T) -> Int
+            }
+            extension P {
+                func hit(_ v: `Int`) -> `Int` { 0 }
+                func generic<U>(_ v: U) -> `Int` { 0 }
+            }
+            func run(_ p: any P) -> Int { p.hit(1) + p.generic(2) }
+            """#)
+        ])
+        XCTAssertEqual(
+            try pr53Edges(report, callers: ["run"], members: ["hit", "generic"]),
+            ["run -> P.generic @ use.swift", "run -> P.hit @ use.swift"]
+        )
+    }
 }
