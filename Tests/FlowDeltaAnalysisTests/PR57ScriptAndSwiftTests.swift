@@ -129,7 +129,8 @@ final class PR57ScriptAndSwiftTests: XCTestCase {
             overriding: [:]
         )
         XCTAssertEqual(effects.writes.filter { $0.location.name == "item" }.map(\.hint.type), ["Fast"])
-        XCTAssertTrue(effects.definite.isEmpty)
+        // Only the iterator's now uncertain position is published exactly. The widened write stays possible.
+        XCTAssertEqual(effects.definite, [call.id])
         XCTAssertTrue(replay.exhausted)
     }
 

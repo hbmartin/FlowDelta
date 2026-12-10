@@ -346,6 +346,10 @@ extension ScriptInvocationEffects {
             for write in progress.deferred {
                 applyWrite(write, definite: false, to: &widened)
             }
+            // The request may have run any of the remaining body, so the saved position is stale.
+            recordIterator(
+                .progress(.uncertain(progress.frame, [])), at: location, site: request.origin, state: &widened
+            )
             return settle(.unknown, from: widened)
         }
         let replay = IteratorReplay(body: body, location: location, site: request.origin, canReplayPrefix: false)
@@ -389,10 +393,8 @@ extension ScriptInvocationEffects {
         controls = []
         var result = restoringIterator(frame, to: state)
         var next = ScriptIteratorFact.Progress.complete()
-        var current = frame.statement
         var fallsThrough = true
         for index in frame.statement ..< sequence.count {
-            current = index
             let statement = sequence[index]
             if !visit(statement.node, state: &result, context: context) {
                 fallsThrough = false
@@ -410,7 +412,7 @@ extension ScriptInvocationEffects {
         }
         for index in paths.indices {
             let progress = if case let .suspended(site) = paths[index].exit {
-                pendingAdvance(site, statement: current, replay: replay, sequence: sequence, from: paths[index].state)
+                pendingAdvance(site, replay: replay, sequence: sequence, from: paths[index].state)
             } else {
                 paths[index].exit == .normal ? next : ScriptIteratorFact.Progress.complete()
             }
@@ -420,18 +422,35 @@ extension ScriptInvocationEffects {
     }
 
     private mutating func pendingAdvance(
-        _ site: Suspension, statement: Int, replay: IteratorReplay, sequence: [IteratorStatement]?, from state: State
+        _ site: Suspension, replay: IteratorReplay, sequence: [IteratorStatement]?, from state: State
     ) -> ScriptIteratorFact.Progress {
-        let next = site.isYield ? statement + 1 : statement
-        let frame = ScriptIteratorFact.Frame(statement: next, scope: replay.scope, state: state)
-        let structurallyResumable = sequence.map {
-            site.isYield || Self.isStandaloneAwait(site, in: $0[statement].node)
+        let position = Self.resumePosition(of: site, in: replay.body)
+        let frame = ScriptIteratorFact.Frame(statement: position.resume, scope: replay.scope, state: state)
+        let structurallyResumable = sequence.map { sequence in
+            sequence.indices.contains(position.containing)
+                && (site.isYield || Self.isStandaloneAwait(site, in: sequence[position.containing].node))
         } ?? false
         var pending = ScriptIteratorFact.Pending(
             frame: frame, site: structurallyResumable ? site : nil, origin: replay.site
         )
         lookAhead(&pending, sequence: sequence, replay: replay, from: state, adoption: site.adoption)
         return .pending(pending)
+    }
+
+    /// The top-level statement containing a suspension, and the one to resume in. Only a top-level `yield`
+    /// statement finishes when it resumes; any other suspension resumes inside its own statement.
+    static func resumePosition(of site: Suspension, in body: SyntaxNode) -> (containing: Int, resume: Int) {
+        let statements = body.children.filter(isOperand)
+        guard let index = statements.firstIndex(where: { $0.range.utf16Range.contains(site.offset) }) else {
+            return (0, 0)
+        }
+        let statement = statements[index]
+        let expression = statement.kind == "expression_statement"
+            ? statement.children.first(where: isOperand) : nil
+        let finishes = site.isYield && expression?.kind == "yield_expression"
+            && expression?.range.start.utf16Offset == site.offset && expression?.children
+            .contains { $0.kind == "*" } == false
+        return (index, finishes ? index + 1 : index)
     }
 
     private static func isStandaloneAwait(_ site: Suspension, in statement: SyntaxNode) -> Bool {
@@ -513,12 +532,11 @@ extension ScriptInvocationEffects {
         }
 
         if !canEnter {
-            let frame = progress.frame ?? .init(statement: 0, scope: replay.scope, state: state)
-            var pending = ScriptIteratorFact.Pending(frame: frame, site: nil, origin: replay.site)
-            lookAhead(&pending, sequence: nil, replay: replay, from: state)
-            var result = state
-            publish(.pending(pending), replay: replay, state: &result)
-            return [Path(exit: .normal, state: result)]
+            // The synchronous prefix still runs during this call. Instance identity is not tracked,
+            // so widening it is sound even when the generator is already active.
+            var result = restoringIterator(progress.frame, to: state)
+            widenIteratorPrefix(replay, progress: progress, state: &result)
+            return [Path(exit: .normal, state: removingScope(replay.scope, from: result))]
         }
 
         // The ordinary visitor stops every reachable prefix at its own first suspension.
@@ -534,7 +552,7 @@ extension ScriptInvocationEffects {
         }
         for index in paths.indices {
             let next = if case let .suspended(site) = paths[index].exit {
-                pendingAdvance(site, statement: 0, replay: replay, sequence: nil, from: paths[index].state)
+                pendingAdvance(site, replay: replay, sequence: nil, from: paths[index].state)
             } else {
                 ScriptIteratorFact.Progress.complete()
             }
@@ -559,6 +577,7 @@ extension ScriptInvocationEffects {
             if awaited {
                 widen([body], state: &widened)
                 widened.writes.formUnion(progress.deferred)
+                recordIterator(.progress(.uncertain(progress.frame, [])), at: location, site: site, state: &widened)
             } else {
                 let replay = IteratorReplay(body: body, location: location, site: site, canReplayPrefix: false)
                 widenIteratorPrefix(replay, progress: progress, state: &widened)
