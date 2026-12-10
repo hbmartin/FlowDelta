@@ -57,6 +57,18 @@ extension ScriptInvocationEffects {
         return .returned(flow.callbackValue(of: value) { capture($0, in: state) }.truth)
     }
 
+    /// A synchronous `.next()` returns its result object unless the segment throws.
+    static func capturedStep(_ path: Path, at site: StableID) -> Path {
+        switch path.exit {
+        case .thrown, .blocked, .jump:
+            return path
+        default:
+            var output = path.state
+            output.results[site] = [.value(.truthy)]
+            return Path(exit: .normal, state: output)
+        }
+    }
+
     func capturedResult(of path: Path, at id: StableID, isAsync: Bool) -> Path {
         let result: OperandResult
         switch path.exit {
@@ -101,6 +113,11 @@ extension ScriptInvocationEffects {
     }
 
     mutating func visitIteratorYield(_ node: SyntaxNode, state: inout State, context: Context) -> Bool {
+        if !context.isAsync {
+            // A synchronous generator hands the value back without awaiting it. Its segment ends at the yield.
+            guard let operand = node.children.first(where: Self.isOperand) else { return true }
+            return visit(operand, state: &state, context: context)
+        }
         if context.mode != .completion, !ScriptReceiverFlow.delegatedCalls(of: node).isEmpty {
             // The delegate's synchronous prefix runs before the delegating generator can suspend.
             guard let operand = node.children.first(where: Self.isOperand),

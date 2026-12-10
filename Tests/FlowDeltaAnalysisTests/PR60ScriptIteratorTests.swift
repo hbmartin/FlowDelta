@@ -450,4 +450,40 @@ final class PR60ScriptIteratorTests: XCTestCase {
             ]
         )
     }
+
+    // MARK: - R5-9
+
+    func testSynchronousGeneratorAdvancesRunTheirSegment() throws {
+        // Writes from a call that is not awaited are never definite, so `?charge` is as precise as a
+        // plain `setter()` call gets. Awaiting the result makes the segment's writes definite.
+        let cases = [
+            ("fresh", "function* gen() { item = new Fast(); yield 0; }", "gen().next();"),
+            ("held", "function* gen() { item = new Fast(); yield 0; }", "const it = gen(); it.next();"),
+            ("later", "function* gen() { yield 0; item = new Fast(); }", "const it = gen(); it.next();"),
+            (
+                "twice",
+                "function* gen() { yield 0; item = new Fast(); yield 1; }",
+                "const it = gen(); it.next(); it.next();"
+            ),
+            ("looped", "function* gen() { yield 0; item = new Fast(); }", "for (const x of gen()) {}"),
+            ("awaited", "function* gen() { item = new Fast(); yield 0; }", "const it = gen(); await it.next();"),
+            ("created", "function* gen() { item = new Fast(); yield 0; }", "gen();")
+        ]
+        let source = [prelude] + cases.map {
+            "async function \($0.0)() { let item = new Slow(); \($0.1) \($0.2) return item.charge(); }"
+        }
+        let report = try analyzeMembers([("use.js", .javascript, "", source.joined(separator: "\n"))])
+        XCTAssertEqual(
+            try pr53Edges(report, callers: Set(cases.map(\.0)), members: ["charge"]),
+            [
+                "awaited -> Fast.charge @ use.js",
+                "created -> Slow.charge @ use.js",
+                "fresh -> ?charge",
+                "held -> ?charge",
+                "later -> Slow.charge @ use.js",
+                "looped -> ?charge",
+                "twice -> ?charge"
+            ]
+        )
+    }
 }

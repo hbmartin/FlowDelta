@@ -9,7 +9,7 @@ extension ScriptInvocationEffects {
     }
 
     mutating func recordIterators(createdBy closure: SyntaxNode, at node: SyntaxNode, in outcomes: inout [Path]) {
-        guard Self.isAsync(closure), Self.isGenerator(closure) else { return }
+        guard Self.isGenerator(closure) else { return }
         let reference = ScriptIteratorFact.Reference(creation: node.id, callable: closure.id)
         let location = flow.iteratorLocation(reference)
         for index in outcomes.indices {
@@ -58,6 +58,7 @@ extension ScriptInvocationEffects {
         let only = definite && iterators.count == 1
         let others = only ? [] : otherwise ?? []
         var paths = only || otherwise != nil ? [] : [Path(exit: .normal, state: state)]
+        var anyAsync = false
         for iterator in iterators.sorted(by: { ($0.creation, $0.callable) < ($1.creation, $1.callable) }) {
             guard let closure = flow.callableNodes[iterator.callable],
                   let body = closure.firstChild(fieldName: "body")
@@ -66,24 +67,29 @@ extension ScriptInvocationEffects {
             let progress = iteratorProgress(at: location, state: state)
             let canEnter = !context.active.contains(closure.id) && context.active.count < 16
             let replay = IteratorReplay(body: body, location: location, site: node.id, canReplayPrefix: canEnter)
+            // A synchronous generator runs to its next yield before `.next()` returns.
+            let isAsync = Self.isAsync(closure)
+            anyAsync = anyAsync || isAsync
             var nested = Context(
-                active: context.active.union([closure.id]), mode: completes ? .completion : .synchronousPrefix
+                active: context.active.union([closure.id]),
+                mode: completes || !isAsync ? .completion : .synchronousPrefix
             )
             nested.deferredScope = context.deferredScope
             nested.iteratorReplay = true
-            nested.isAsync = true
+            nested.isAsync = isAsync
             let outcomes = advance(
                 replay, progress: progress, from: state, context: nested, precise: only && canEnter
             )
-            paths += capturing ? outcomes
-                .map { captureAdvance($0, iterator: iterator, replay: replay, context: context) }
-                : outcomes
+            paths += !capturing ? outcomes : outcomes.map { outcome in
+                isAsync ? captureAdvance(outcome, iterator: iterator, replay: replay, context: context)
+                    : Self.capturedStep(outcome, at: node.id)
+            }
         }
         if capturing {
             return resume(paths + others, state: &state)
         }
         let normalized = invocationPaths(
-            paths, isAsync: true, awaits: awaited, returnsResult: context.returning.contains(node.id)
+            paths, isAsync: anyAsync, awaits: awaited, returnsResult: context.returning.contains(node.id)
         )
         return resume(normalized + others, state: &state)
     }

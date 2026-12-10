@@ -288,7 +288,7 @@ struct ScriptInvocationEffects {
     ) -> Path {
         var result = path.state
         let exit = deferredExit(path.exit, state: result, range: range, closure: closure, context: context)
-        if Self.isGenerator(closure), Self.isAsync(closure), case .returned = exit {
+        if Self.isGenerator(closure), case .returned = exit {
             result.iteratorFrame = ScriptIteratorFact.Frame(statement: 0, scope: range, state: result)
         }
         result.values = result.values.filter { location, value in
