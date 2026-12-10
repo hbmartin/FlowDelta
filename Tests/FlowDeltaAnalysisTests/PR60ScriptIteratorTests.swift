@@ -277,4 +277,47 @@ final class PR60ScriptIteratorTests: XCTestCase {
             ["nested -> ?charge", "queued -> Slow.charge @ use.js", "waited -> ?charge"]
         )
     }
+
+    // MARK: - C6
+
+    func testPreviewJournalsStayBoundedAroundALivePreview() {
+        typealias Location = ScriptReceiverFlow.Location
+        let store = ScriptIteratorPreviews()
+        let watched = Location(name: "watched", scope: 0 ..< 100)
+        let other = Location(name: "other", scope: 0 ..< 100)
+        let frame = ScriptIteratorFact.Frame(statement: 0, scope: 0 ..< 100, state: .init(values: [:]))
+        func start(_ pending: ScriptIteratorFact.Pending, replay: Int) -> ScriptIteratorPreviews.Cursor? {
+            let started = store.start(
+                pending, scheduled: true, at: 20, through: 22, sourceRevision: 0, replayRevision: replay
+            )
+            started.preview.replayReads.insert(watched)
+            return started.reused ? started.cursor : nil
+        }
+        let seed = store.replayChanged(other, after: 0)
+        func create() -> ScriptIteratorFact.Pending {
+            var pending = ScriptIteratorFact.Pending(frame: frame, site: nil)
+            let started = store.start(
+                pending, scheduled: true, at: 20, through: 22, sourceRevision: 0, replayRevision: seed
+            )
+            started.preview.replayReads.insert(watched)
+            pending.preview = started.cursor
+            return pending
+        }
+        var live = create()
+        let idle = create()
+        var revision = seed
+        var reuses = 0
+        for step in 1 ... 20000 {
+            revision = store.replayChanged(other, after: revision)
+            if step.isMultiple(of: 64), let cursor = start(live, replay: revision) {
+                live.preview = cursor
+                reuses += 1
+            }
+        }
+        XCTAssertEqual(reuses, 20000 / 64)
+        XCTAssertLessThanOrEqual(store.retainedChanges, 2 * 4096)
+        // The idle preview started before the retained changes, so it cannot prove that nothing it read changed.
+        XCTAssertNil(start(idle, replay: revision))
+        XCTAssertNotNil(start(live, replay: revision))
+    }
 }
