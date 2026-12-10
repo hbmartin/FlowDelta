@@ -224,8 +224,8 @@ final class PR60PythonTests: XCTestCase {
                 "run_inverted -> ?save",
                 "run_static -> Product.save @ lib.py",
                 "run_wrapped -> ?save",
-                "wild_cached -> Product.save @ wild.py",
-                "wild_plain -> Product.save @ wild.py"
+                "wild_cached -> ?save",
+                "wild_plain -> ?save"
             ]
         )
     }

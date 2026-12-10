@@ -28,6 +28,18 @@ package struct MemberIndex: Sendable {
     private let swiftContainers: [Side: [String: SwiftMemberContainers]]
     let localScriptClasses: ScriptLocalClassIndex
     let scriptModulePaths: [Side: ScriptModulePaths]
+    struct PythonDeclarations {
+        let types: [[String]: [SourceEntity]]
+        let methods: [[String]: [String: [SourceEntity]]]
+
+        init(_ entities: [SourceEntity]) {
+            types = Dictionary(grouping: entities.filter { $0.kind == .type }, by: MemberIndex.typePath(of:))
+            methods = Dictionary(grouping: entities.filter { $0.kind == .method }, by: MemberIndex.typePath(of:))
+                .mapValues { Dictionary(grouping: $0, by: \.name) }
+        }
+    }
+
+    let pythonDeclarations: [Side: [String: PythonDeclarations]]
     let pythonNamespaces: [Side: [String: PythonPackageBindings]]
     let pythonModuleCandidates: [Side: [String: Set<String>]]
 
@@ -59,6 +71,7 @@ package struct MemberIndex: Sendable {
         }
         let pythonNamespaces = PythonPackageBindings.byRevision(snapshots)
         self.pythonNamespaces = pythonNamespaces
+        pythonDeclarations = Self.indexPythonDeclarations(entities, namespaces: pythonNamespaces)
         let captureIndices = Self.pythonCaptures(in: entities, namespaces: pythonNamespaces)
         let localClasses = ScriptLocalClassIndex(entities: entities, files: files)
         var names: [Side: MemberTypeNames] = [
@@ -131,6 +144,15 @@ package struct MemberIndex: Sendable {
         swiftContainers = entities.mapValues { $0.compactMapValues(SwiftMemberContainers.init) }
         readers = pathReaders
         localScriptClasses = localClasses
+    }
+
+    private static func indexPythonDeclarations(
+        _ entities: [Side: [String: [SourceEntity]]], namespaces: [Side: [String: PythonPackageBindings]]
+    ) -> [Side: [String: PythonDeclarations]] {
+        entities.reduce(into: [:]) { result, entry in
+            let (side, paths) = entry
+            result[side] = paths.filter { namespaces[side]?[$0.key] != nil }.mapValues(PythonDeclarations.init)
+        }
     }
 
     // MARK: Readers

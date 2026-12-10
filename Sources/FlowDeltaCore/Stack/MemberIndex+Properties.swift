@@ -137,39 +137,34 @@ extension MemberIndex {
         guard let declaring = pythonInheritedOwner(of: name, declaration: owner, from: scope),
               let facts = pythonNamespaces[scope.side]?[declaring.path]
         else { return nil }
-        let entities = entities(atPath: declaring.path, side: scope.side)
-        let types = entities.filter { $0.kind == .type && Self.typePath(of: $0) == declaring.typePath }
-        guard types.count == 1, let type = types.first,
+        guard let declarations = pythonDeclarations[scope.side]?[declaring.path],
+              let types = declarations.types[declaring.typePath], types.count == 1, let type = types.first,
               let classFacts = facts.definitions.classes[type.range.start.utf16Offset]
         else { return nil }
-        let methods = entities.filter {
-            $0.kind == .method && $0.name == name && Self.typePath(of: $0) == declaring.typePath
-                && type.body.range.utf16Range.contains($0.range.start.utf16Offset)
+        let methods = (declarations.methods[declaring.typePath]?[name] ?? []).filter {
+            type.body.range.utf16Range.contains($0.range.start.utf16Offset)
                 && classFacts.admitsMethod(name, at: $0.range.start.utf16Offset)
         }
         guard methods.count == 1, let method = methods.first,
-              Self.isUndecoratedPythonDefinition(at: method.range.start.utf16Offset, in: type.body),
-              facts.definitions.callables[method.range.start.utf16Offset]?.effects.kind
-              .exposesResult(awaited: false) == true,
+              let callable = facts.definitions.callables[method.range.start.utf16Offset], callable.decorators.isEmpty,
+              callable.effects.kind.exposesResult(awaited: false),
               let result = MemberDeclarations.resultType(of: method, language: .python)
         else { return nil }
-        return pythonResult(result, declaredIn: MemberScope(of: method, family: .python, side: scope.side), from: scope)
-    }
-
-    /// Whether the definition that starts at the offset inside the node has no decorator, which could replace what
-    /// it returns.
-    private static func isUndecoratedPythonDefinition(at offset: Int, in node: SyntaxNode) -> Bool {
-        var current = node
-        while let child = current.children.first(where: { $0.range.utf16Range.contains(offset) }) {
-            if child.kind == "decorated_definition" {
-                return false
-            }
-            if child.range.start.utf16Offset == offset, child.kind == "function_definition" {
-                return true
-            }
-            current = child
+        let origin = MemberScope(of: method, family: .python, side: scope.side)
+        let offset = method.range.start.utf16Offset
+        let namespace = facts.receiverNamespace.inExecutionOrder(true)
+        if let root = result.split(separator: ".").first.map(String.init),
+           let binding = namespace.binding(root, at: offset)
+        {
+            let hint = PythonReceiverFlow.constructor(result) { _ in binding }
+            return hint.pythonImport.flatMap { pythonImportedScope($0, from: origin) }
         }
-        return false
+        if let root = result.split(separator: ".").first.map(String.init),
+           facts.wildcardMayReplaceBinding(at: offset, after: nil) || namespace.callable(named: root, at: offset) != nil
+        {
+            return nil
+        }
+        return pythonResult(result, declaredIn: origin, from: scope)
     }
 
     private func pythonModuleScope(
@@ -278,7 +273,7 @@ extension MemberIndex {
             guard $0.kind == .method, $0.name == symbol, Self.typePath(of: $0) == [owner],
                   type.body.range.utf16Range.contains($0.range.start.utf16Offset),
                   let callable = facts.definitions.callables[$0.range.start.utf16Offset],
-                  facts.bindsToItsClass(callable, in: classFacts),
+                  facts.bindsToItsClass(callable, at: $0.range.start.utf16Offset, in: classFacts),
                   classFacts?.admitsMethod(symbol, at: $0.range.start.utf16Offset) != false,
                   callable.effects.kind.exposesResult(awaited: awaited)
             else { return false }
@@ -328,19 +323,18 @@ extension MemberIndex {
         var current = declaration
         var seen: Set<MemberScope> = []
         while seen.insert(current).inserted {
-            let types = entities(atPath: current.path, side: scope.side).filter {
-                $0.kind == .type && Self.typePath(of: $0) == current.typePath
-            }
-            guard types.count == 1, let type = types.first,
+            guard let declarations = pythonDeclarations[scope.side]?[current.path],
+                  let types = declarations.types[current.typePath],
+                  types.count == 1, let type = types.first,
                   let definitions = pythonNamespaces[scope.side]?[current.path]?.definitions,
                   let facts = definitions.classes[type.range.start.utf16Offset],
                   !facts.shadows(member)
             else { return nil }
             if tables.members[.python]?[member]?.contains(current.typePath) == true,
-               entities(atPath: current.path, side: scope.side).contains(where: {
-                   Self.typePath(of: $0) == current.typePath && $0.name == member && $0.kind == .method
+               declarations.methods[current.typePath]?[member]?.contains(where: {
+                   type.body.range.utf16Range.contains($0.range.start.utf16Offset)
                        && facts.admitsMethod(member, at: $0.range.start.utf16Offset)
-               })
+               }) == true
             {
                 return current
             }

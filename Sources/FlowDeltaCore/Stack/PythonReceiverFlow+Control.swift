@@ -47,6 +47,10 @@ extension PythonReceiverFlow {
         } else {
             let result = visitLoopBody(body, for: node, in: region, state: &state)
             breaks = result.exits.breaks
+            if source != nil {
+                let backEdges = result.exits.continues + (result.backEdge.map { [$0] } ?? [])
+                forward(backEdges.map { AbruptExit(kind: .raising(nil), delta: $0) }, in: region, state: state)
+            }
             if truth != true {
                 exhausted = [result.entry] + result.exits.continues
                 if let backEdge = result.backEdge {
@@ -69,7 +73,7 @@ extension PythonReceiverFlow {
     ) -> (entry: Bindings, backEdge: Bindings?, exits: LoopExits) {
         let start = checkpoint(in: region)
         let writes = Self.lexicalNames(in: body).writes
-        var updates = Dictionary(uniqueKeysWithValues: writes.map { ($0, State.unknown) })
+        let updates = Dictionary(uniqueKeysWithValues: writes.map { ($0, State.unknown) })
         var entry: Bindings = [:]
         let bodyRegion = region.ending(at: body.range.end.utf16Offset)
         if let source = node.firstChild(fieldName: "right"), let target = node.firstChild(fieldName: "left") {
@@ -80,8 +84,6 @@ extension PythonReceiverFlow {
                     ?? (state[name] == .unbound && !writes.contains(name) ? .variable : .unknown)
             }
             apply(updates, from: body.range.start.utf16Offset, in: bodyRegion, to: &state)
-            // Each later advance can raise after earlier iterations wrote the body's names.
-            forward([AbruptExit(kind: .raising(nil), delta: [:])], in: region, state: state)
             apply(bound, from: body.range.start.utf16Offset, in: bodyRegion, to: &state)
         } else if let condition = node.firstChild(fieldName: "condition") {
             let conditionRegion = region.ending(at: body.range.end.utf16Offset)
@@ -238,6 +240,7 @@ extension PythonReceiverFlow {
         let checkpoint: Int
         let loopCounts: (breaks: Int, continues: Int)
         let loopValues: Bindings
+        let cleanup: Bindings
     }
 
     private mutating func visitWith(
@@ -254,6 +257,11 @@ extension PythonReceiverFlow {
                 continues = false
                 break
             }
+            let manager = deferredCall(of: operand, in: state)
+            if let writes = manager?.writes[.managerEnter] {
+                invalidateGlobals(writes, at: item, in: region, state: &state)
+            }
+            let cleanup = (manager?.writes[.managerExit] ?? []).filter { globalNames.last?.contains($0) != false }
             // A failed entry bypasses this manager's exit. Target assignment is protected after entry.
             forward([AbruptExit(kind: .raising(nil), delta: [:])], in: region, state: state)
             let counts = loop.map { (loops[$0].breaks.count, loops[$0].continues.count) } ?? (0, 0)
@@ -262,7 +270,12 @@ extension PythonReceiverFlow {
                 let checkpoint = loops[loop].checkpoint
                 loopValues = values(at: checkpoint, names: Set(changes(since: checkpoint, in: state).keys))
             }
-            entered.append(WithEntry(checkpoint: beginAbrupt(in: region), loopCounts: counts, loopValues: loopValues))
+            entered.append(WithEntry(
+                checkpoint: beginAbrupt(in: region),
+                loopCounts: counts,
+                loopValues: loopValues,
+                cleanup: Dictionary(uniqueKeysWithValues: cleanup.map { ($0, State.unknown) })
+            ))
             if let alias, !assignManagerTarget(alias, in: region, state: &state) {
                 continues = false
                 break
@@ -303,12 +316,21 @@ extension PythonReceiverFlow {
         _ outcome: SuiteOutcome, entry: WithEntry, loop: Int?, at end: Int, in region: Region, state: inout Bindings
     ) -> Bool {
         let failed = AbruptExit(kind: .raising(nil), delta: [:])
-        let raised = outcome.abrupt.filter { $0.kind != .returning }
-        let normal = outcome.normal.map { [$0] } ?? []
-        let exiting = normal + outcome.abrupt.map(\.delta)
+        let abrupt = outcome.abrupt.map {
+            AbruptExit(kind: $0.kind, delta: $0.delta.merging(entry.cleanup) { _, newer in newer })
+        }
+        let raised = abrupt.filter { $0.kind != .returning }
+        let normal = outcome.normal.map { [$0.merging(entry.cleanup) { _, newer in newer }] } ?? []
+        let exiting = normal + abrupt.map(\.delta)
         // __exit__ may replace any incoming exit with an exception.
-        forward(outcome.abrupt + exiting.map { failed.after($0) }, in: region, state: state)
+        forward(abrupt + exiting.map { failed.after($0) }, in: region, state: state)
         if let loop {
+            for index in entry.loopCounts.breaks ..< loops[loop].breaks.count {
+                loops[loop].breaks[index].merge(entry.cleanup) { _, newer in newer }
+            }
+            for index in entry.loopCounts.continues ..< loops[loop].continues.count {
+                loops[loop].continues[index].merge(entry.cleanup) { _, newer in newer }
+            }
             let leaving = loops[loop].breaks.dropFirst(entry.loopCounts.breaks)
                 + loops[loop].continues.dropFirst(entry.loopCounts.continues)
             let errors = leaving.map { failed.after(entry.loopValues.merging($0) { _, last in last }) }

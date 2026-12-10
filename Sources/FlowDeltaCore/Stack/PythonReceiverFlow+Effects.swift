@@ -159,7 +159,7 @@ extension PythonReceiverFlow {
         let result = named ? binding(function.text, at: offset)?.pythonCallResult : nil
         let fallback = named && local == nil
             ? namespace.possibleGlobalWrites(of: function.text, at: offset) : [:]
-        var writes = effects.map { [$0.kind: $0.writes] } ?? fallback
+        var writes = effects?.writesByExecutionKind ?? fallback
         let arguments = Self.callArguments(node)
         let builtinIterable = local == nil && effects == nil
             ? builtinIterableArgument(of: function, in: arguments) : nil
@@ -240,7 +240,9 @@ extension PythonReceiverFlow {
             if let callback = callbackWrites(value, in: state) {
                 argumentWrites.formUnion(callback)
             } else if let pending = deferredCall(of: value, in: state) {
-                if let selected, effects?.iteratorParameters.contains(selected.name) == false {
+                if let selected, effects?.iteratorParameters.contains(selected.name) == false,
+                   effects?.indirectIteratorParameters.contains(selected.name) != true
+                {
                     for (kind, writes) in pending.writes where kind != .generator && kind != .asyncGenerator {
                         argumentWrites.formUnion(writes)
                     }
@@ -335,7 +337,7 @@ extension PythonReceiverFlow {
         }
         guard let first = callables.first else { return nil }
         let writes = callables.reduce(into: Set<String>()) { $0.formUnion($1.effects.writes) }
-        let alike = callables.allSatisfy { callable in
+        let alike = callables.count == states.count && callables.allSatisfy { callable in
             var effects = callable.effects
             effects.writes = first.effects.writes
             return effects == first.effects
@@ -346,7 +348,7 @@ extension PythonReceiverFlow {
             let kinds = Set(callables.map(\.effects.kind))
             effects = PythonCallableEffects(kind: kinds.count == 1 ? first.effects.kind : .synchronous, writes: writes)
         }
-        let shared = alike && callables.count == states.count && callables.allSatisfy { $0.result == first.result }
+        let shared = alike && callables.allSatisfy { $0.result == first.result }
         return .callable(effects, result: shared ? first.result : nil)
     }
 
@@ -413,17 +415,16 @@ extension PythonReceiverFlow {
 
     private static let displays: Set<String> = ["list", "tuple", "set", "dictionary", "pair", "expression_list"]
 
-    /// An annotation and a constructor call can name the same class in two forms. Give the annotation the form a
-    /// constructor call has when that makes it match another branch.
-    func constructedTypes(_ states: Set<State>, at offset: Int) -> Set<State> {
-        let canonical = Set(states.map { state -> State in
-            guard case let .type(hint) = state, let type = hint.type, hint == ReceiverTypeHint(type: type),
-                  let imported = constructedType(type, at: offset).pythonImport
-            else { return state }
-            let result = ReceiverTypeHint(pythonImport: imported)
-            return imported.isLocalClass ? .type(result) : .deferred(PythonDeferredCall(writes: [:], result: result))
-        })
-        return canonical.count < states.count ? canonical : states
+    /// Freeze an annotation's class before a later local binding can change the meaning of its spelling.
+    func annotationState(_ hint: ReceiverTypeHint, at offset: Int) -> State {
+        guard let type = hint.type, hint == ReceiverTypeHint(type: type) else { return .type(hint) }
+        let eager = namespace.inExecutionOrder(true)
+        guard let root = type.split(separator: ".").first.map(String.init),
+              let definition = binding(root, at: offset) ?? eager.binding(root, at: offset)
+        else { return .type(hint) }
+        let resolved = Self.constructor(type) { _ in definition }
+        guard let imported = resolved.pythonImport else { return resolved == .init() ? .unknown : .type(hint) }
+        return imported.isLocalClass ? .type(resolved) : .deferred(PythonDeferredCall(writes: [:], result: resolved))
     }
 
     func valueHint(_ node: SyntaxNode?) -> ReceiverTypeHint {

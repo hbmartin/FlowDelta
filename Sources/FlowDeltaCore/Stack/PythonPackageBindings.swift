@@ -20,8 +20,9 @@ struct PythonPackageBindings: Sendable {
     private var bindings: [String: Binding] = [:]
     private var firstBindings: [String: Int] = [:]
     private var firstWildcard: Int?
+    private var wildcardOffsets: [Int] = []
     private var possibleCallables: [String: Set<Int>] = [:]
-    private var writeEvents: [String: [PythonReceiverNamespace.WriteEvent]] = [:]
+    private var callableEvents: [String: [(offset: Int, declarations: Set<Int>)]] = [:]
     private var receiverValues: [String: PythonReceiverNamespace.Value] = [:]
     private var receiverEvents: [String: [PythonReceiverNamespace.Event]] = [:]
     private var loaded: Set<String> = []
@@ -75,11 +76,37 @@ struct PythonPackageBindings: Sendable {
         }
         receiverNamespace = PythonReceiverNamespace(
             events: receiverEvents,
+            callables: [:],
+            classes: [:],
+            firstBindings: firstBindings,
+            firstWildcard: firstWildcard,
+            writeEvents: [:]
+        )
+        classifyDecorators()
+        receiverNamespace = makeReceiverNamespace()
+        callableEvents.removeAll()
+    }
+
+    private func makeReceiverNamespace() -> PythonReceiverNamespace {
+        PythonReceiverNamespace(
+            events: receiverEvents,
             callables: definitions.callables.mapValues(\.effects),
             classes: definitions.classes,
             firstBindings: firstBindings,
             firstWildcard: firstWildcard,
-            writeEvents: writeEvents
+            writeEvents: callableEvents.mapValues { events in
+                events.map { event in
+                    var writes: [PythonExecutionKind: Set<String>] = [:]
+                    for declaration in event.declarations {
+                        for (kind, possible) in definitions.callables[declaration]?.effects
+                            .writesByExecutionKind ?? [:]
+                        {
+                            writes[kind, default: []].formUnion(possible)
+                        }
+                    }
+                    return PythonReceiverNamespace.WriteEvent(offset: event.offset, writes: writes)
+                }
+            }
         )
     }
 
@@ -215,6 +242,7 @@ struct PythonPackageBindings: Sendable {
         if publishesNames, children(node).contains(where: { $0.nodeType == "wildcard_import" }) {
             hasWildcardImport = true
             firstWildcard = firstWildcard ?? offset
+            wildcardOffsets.append(offset)
             bindings = bindings.mapValues { _ in .unknown }
             for name in Array(receiverValues.keys) {
                 updateReceiver(name, to: .unknown, at: offset)
@@ -315,13 +343,7 @@ struct PythonPackageBindings: Sendable {
         }
         if candidates != prior {
             possibleCallables[name] = candidates
-            var writes: [PythonExecutionKind: Set<String>] = [:]
-            for declaration in candidates {
-                if let effects = definitions.callables[declaration]?.effects {
-                    writes[effects.kind, default: []].formUnion(effects.writes)
-                }
-            }
-            writeEvents[name, default: []].append(.init(offset: offset, writes: writes))
+            callableEvents[name, default: []].append((offset, candidates))
         }
         let binding = conditional && binding(name) != value ? Binding.unknown : value
         bindings[name] = binding
@@ -407,9 +429,8 @@ struct PythonPackageBindings: Sendable {
         return String(text[range])
     }
 
-    /// The module's own binding of a name, without the unknown value a wildcard import gives every name.
-    func explicitBinding(_ name: String) -> Binding? {
-        bindings[name]
+    func wildcardMayReplaceBinding(at offset: Int, after binding: Int?) -> Bool {
+        wildcardOffsets.last(where: { $0 <= offset }).map { $0 >= (binding ?? Int.min) } ?? false
     }
 
     static let conditional: Set<String> = [

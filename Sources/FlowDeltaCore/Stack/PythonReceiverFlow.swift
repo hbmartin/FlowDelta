@@ -106,7 +106,7 @@ struct PythonReceiverFlow {
         let typed = Dictionary(annotations, uniquingKeysWith: { _, last in last })
         let parameters = Set(entity.parameterNames ?? []).union(typed.keys)
         for name in parameters {
-            state[name] = typed[name].map(State.type) ?? .variable
+            state[name] = typed[name].map { annotationState($0, at: entity.range.start.utf16Offset) } ?? .variable
         }
         if MemberDeclarations.isCallable(entity.kind) {
             enclosingWrites = [Self.writeSites(in: body, parameters: parameters)]
@@ -551,7 +551,10 @@ extension PythonReceiverFlow {
                     ?? parameter.children.first(where: { $0.kind == "identifier" }) ?? parameter
                 for name in Self.pattern(target) {
                     parameterNames.insert(name)
-                    values[name] = parameter.firstChild(fieldName: "type").map { .type(Self.annotationHint($0)) }
+                    values[name] = parameter.firstChild(fieldName: "type").map { annotationState(
+                        Self.annotationHint($0),
+                        at: $0.range.start.utf16Offset
+                    ) }
                         ?? (binding(name, at: scope.lowerBound) == nil ? .variable : .unknown)
                 }
             }
@@ -575,7 +578,10 @@ extension PythonReceiverFlow {
                 } else {
                     .classObject((classPath + [name]).joined(separator: "."))
                 }
-            } else if node.kind == "function_definition" {
+            } else if node.kind == "function_definition"
+                || namespace.callable(at: definition.range.start.utf16Offset)?.kind == .generator
+                || namespace.callable(at: definition.range.start.utf16Offset)?.kind == .asyncGenerator
+            {
                 .callable(
                     namespace.callable(at: definition.range.start.utf16Offset) ?? PythonCallableEffects(
                         kind: definition.children.contains { $0.kind == "async" } ? .coroutine : .synchronous,
@@ -600,7 +606,7 @@ extension PythonReceiverFlow {
         let names = Set(branches.flatMap(\.keys))
         return Dictionary(uniqueKeysWithValues: names.map { name in
             let states = Set(branches.map { $0[name] ?? state[name] ?? .unknown })
-            return (name, Self.joined(states.count > 1 ? constructedTypes(states, at: offset) : states))
+            return (name, Self.joined(states))
         })
     }
 
