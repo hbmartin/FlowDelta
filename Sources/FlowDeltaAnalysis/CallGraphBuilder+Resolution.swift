@@ -232,7 +232,7 @@ struct CallResolver {
             let free = caller.candidates(named: site.name).filter { $0.isFree && $0.path == caller.entity.path }
             return pick(free, for: site, as: .direct)
         }
-        guard let modules = MemberImports.scriptModuleStems(for: binding.module, importedBy: caller.entity.path)
+        guard let modules = caller.callables.unambiguousScriptStems(binding.module, importedBy: caller.entity.path)
         else { return nil }
         let targets = binding.kind == .esModule || binding.kind == .typeOnly
             ? modules.flatMap { Array(caller.callables.scriptModulesByStem[$0] ?? [:]) }
@@ -514,7 +514,7 @@ struct CallResolver {
         case .python:
             return resolvePythonImportedFunction(site.name, module: module, site: site, for: caller)
         case .script:
-            guard let modules = MemberImports.scriptModuleStems(for: module, importedBy: caller.entity.path)
+            guard let modules = caller.callables.unambiguousScriptStems(module, importedBy: caller.entity.path)
             else { return nil }
             if imports.scriptBindings[operand]?.kind == .wholeRequire {
                 let targets = caller.callables.requireModules(module, importedBy: caller.entity.path)

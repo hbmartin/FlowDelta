@@ -319,8 +319,10 @@ final class PR60ModuleAndSwiftTests: XCTestCase {
         /// This typealias Review names the graph review.
         typealias Review = GraphReview
         // typealias Void = Payload
-        let note = "typealias Fake = Other"
+        let note = "x;typealias Fake = Other; y"
+        /*
          * typealias Documented = Other
+         */
         @available(*, deprecated) public typealias Old = New
         struct Box { typealias Inner = Int }
         let x = 1; typealias Semi = Int
@@ -393,6 +395,14 @@ final class PR60ModuleAndSwiftTests: XCTestCase {
     }
 
     // MARK: Performance
+
+    func testLongSwiftStringDoesNotSupplyAliasDeclarations() {
+        let fake = String(repeating: ";typealias Ignored ", count: 4000)
+        let text = "let text = \"\(fake)\"\ntypealias Actual = Swift.Int"
+        let aliases = MemberImports.aliases(in: text)
+        XCTAssertEqual(aliases.map(\.name), ["Actual"])
+        XCTAssertEqual(aliases.map(\.target), ["Swift.Int"])
+    }
 
     func testSwiftContainerMembershipGrowsLinearlyWithExtensionMethods() throws {
         func index(methods: Int) throws -> (methods: [SourceEntity], index: MemberIndex) {

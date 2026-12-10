@@ -261,10 +261,10 @@ struct SwiftRequirementSignature: Equatable {
     private static func canonicalTokens(
         _ tokens: ArraySlice<String>, binders: [String: String], inEffects: Bool = false
     ) -> [String] {
-        guard !binders.isEmpty else { return tokens.map(identifierSpelling) }
+        guard !binders.isEmpty else { return tokens.map(canonicalIdentifier) }
         var scopes: [String] = []
         return tokens.indices.map { index in
-            let token = identifierSpelling(tokens[index])
+            let token = canonicalIdentifier(tokens[index])
             switch token {
             case "(", "[", "<":
                 scopes.append(token)
@@ -278,8 +278,16 @@ struct SwiftRequirementSignature: Equatable {
             if qualified || tupleLabel || inEffects && scopes.isEmpty {
                 return token
             }
-            return binders[token] ?? token
+            return binders[identifierSpelling(tokens[index])] ?? token
         }
+    }
+
+    private static func canonicalIdentifier(_ token: String) -> String {
+        // These spellings are type syntax when unescaped, and identifiers when escaped.
+        if ["`Any`", "`Self`", "`any`", "`some`"].contains(token) {
+            return token
+        }
+        return identifierSpelling(token)
     }
 
     private static func identifierSpelling(_ token: String) -> String {

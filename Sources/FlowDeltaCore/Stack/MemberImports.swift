@@ -2,7 +2,7 @@ import Foundation
 
 /// The module and package names a file imports, and each language's well-known globals.
 ///
-/// Swift imports and type aliases are read from the lines that name their keyword.
+/// Swift imports are read from the lines that name their keyword.
 package enum MemberImports {
     static func names(in text: String, language: SourceLanguage) -> Set<String> {
         let family = MemberFamily(language)
@@ -42,72 +42,6 @@ package enum MemberImports {
 
     private static let swiftImportKinds: Set<Substring> = [
         "typealias", "struct", "class", "enum", "protocol", "let", "var", "func"
-    ]
-
-    /// The Swift type aliases a file declares, such as `typealias Review = GraphAccessibilityReview`, as each alias's
-    /// name and its target's last name component.
-    ///
-    /// The keyword counts only where a declaration starts, outside a `//` comment: at the start of the line, or after
-    /// `{`, `}`, `;`, an access modifier or an attribute, and only with an `=` after the alias's name.
-    static func aliases(in text: String) -> [(name: String, target: String?)] {
-        lines(of: text, containingAnyOf: ["typealias"]).flatMap { line -> [(name: String, target: String?)] in
-            let code = line[..<(line.range(of: "//")?.lowerBound ?? line.endIndex)]
-            var aliases: [(name: String, target: String?)] = []
-            var rest = code.startIndex ..< code.endIndex
-            while let keyword = code.range(of: "typealias", options: .literal, range: rest) {
-                rest = keyword.upperBound ..< code.endIndex
-                let before = code[..<keyword.lowerBound]
-                guard code[keyword.upperBound...].first?.isWhitespace == true,
-                      before.last.map(isNameCharacter) != true, startsDeclaration(before),
-                      let equals = code[keyword.upperBound...].firstIndex(of: "="),
-                      let heading = code[keyword.upperBound ..< equals].split(whereSeparator: \.isWhitespace).first
-                else { continue }
-                let name = MemberReferences.identifier(String(heading.prefix { $0 != "<" }))
-                guard MemberReferences.isIdentifier(name) else { continue }
-                let target = code[code.index(after: equals)...].split(whereSeparator: \.isWhitespace).first?
-                    .prefix { !"<?!;}".contains($0) }
-                let parts = target?.split(separator: ".") ?? []
-                let named = !parts.isEmpty && parts.allSatisfy { MemberReferences.isIdentifier(String($0)) }
-                aliases.append((name, named ? target.map(String.init) : nil))
-            }
-            return aliases
-        }
-    }
-
-    /// Whether a declaration can start after the text before it on its line: nothing, `{`, `}`, `;`, access
-    /// modifiers, and attributes such as `@available(*, deprecated)`.
-    private static func startsDeclaration(_ before: Substring) -> Bool {
-        var text = before
-        while true {
-            while text.last?.isWhitespace == true {
-                text = text.dropLast()
-            }
-            guard let last = text.last else { return true }
-            if "{};".contains(last) {
-                return true
-            }
-            if last == ")" {
-                // An attribute's arguments, such as `(*, deprecated)`.
-                var depth = 0
-                guard let open = text.indices.reversed().first(where: { index in
-                    depth += text[index] == ")" ? 1 : text[index] == "(" ? -1 : 0
-                    return depth == 0
-                }) else { return false }
-                text = text[..<open]
-            }
-            let word = text.reversed().prefix { isNameCharacter($0) || $0 == "." }
-            guard !word.isEmpty else { return false }
-            text = text.dropLast(word.count)
-            if text.last == "@" {
-                text = text.dropLast()
-            } else if !swiftDeclarationModifiers.contains(String(word.reversed())) {
-                return false
-            }
-        }
-    }
-
-    private static let swiftDeclarationModifiers: Set<String> = [
-        "public", "private", "fileprivate", "internal", "open", "package"
     ]
 
     // MARK: Modules

@@ -138,6 +138,15 @@ struct SideCallables {
 extension SideCallables {
     typealias ScriptModule = (key: String, value: ScriptModuleFacts)
 
+    /// An unconfigured root alias is unambiguous only if one candidate root has a module.
+    func unambiguousScriptStems(_ module: String, importedBy importer: String) -> [String]? {
+        guard let paths = MemberImports.scriptModulePaths(for: module, importedBy: importer) else { return nil }
+        let stems = paths.map { $0.isEmpty ? ["index"] : [$0, $0 + "/index"] }
+        guard module.hasPrefix("@/") || module.hasPrefix("~/") else { return stems.flatMap(\.self) }
+        let matching = stems.filter { group in group.contains { scriptModulesByStem[$0]?.isEmpty == false } }
+        return matching.count == 1 ? matching[0] : []
+    }
+
     /// The file that `require(module)` loads, as Node finds it, or the TypeScript source compiled to that file: an
     /// explicit extension's own file, or else its unique TypeScript counterpart (`.js` to `.ts` or `.tsx`, `.jsx` to
     /// `.tsx`, `.mjs` to `.mts`, `.cjs` to `.cts`); without one, the module's file before its `index`, each as `.js`

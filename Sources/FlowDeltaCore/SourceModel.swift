@@ -120,6 +120,7 @@ public struct SourceSnapshot: Codable, Hashable, Sendable {
     /// Public-to-local export names from unchanged modules. An empty map is known export metadata.
     package let scriptModuleLocalExports: [String: [String: String]]?
     let scriptFactsCache: SnapshotFactsCache<ScriptModuleFacts>?
+    let swiftAliasesCache: SnapshotFactsCache<[MemberImports.SwiftAlias]>?
     let pythonFactsCache: SnapshotFactsCache<PythonPackageBindings>?
 
     var scriptFacts: ScriptModuleFacts? {
@@ -127,6 +128,10 @@ public struct SourceSnapshot: Codable, Hashable, Sendable {
             MemberImports.scriptModuleFacts(in: text, language: language, path: path)
                 ?? ScriptModuleFacts(scope: .uncertain)
         }
+    }
+
+    var swiftAliases: [MemberImports.SwiftAlias] {
+        swiftAliasesCache?.facts { MemberImports.aliases(in: text) } ?? []
     }
 
     var pythonFacts: PythonPackageBindings? {
@@ -170,6 +175,7 @@ public struct SourceSnapshot: Codable, Hashable, Sendable {
             scriptModuleExplicitExports: scriptModuleExplicitExports,
             scriptModuleLocalExports: scriptModuleLocalExports,
             scriptFactsCache: MemberFamily(language) == .script ? SnapshotFactsCache() : nil,
+            swiftAliasesCache: language == .swift ? SnapshotFactsCache() : nil,
             pythonFactsCache: language == .python ? SnapshotFactsCache() : nil
         )
     }
@@ -184,6 +190,7 @@ public struct SourceSnapshot: Codable, Hashable, Sendable {
         scriptModuleExplicitExports: [String: [String]]?,
         scriptModuleLocalExports: [String: [String: String]]?,
         scriptFactsCache: SnapshotFactsCache<ScriptModuleFacts>?,
+        swiftAliasesCache: SnapshotFactsCache<[MemberImports.SwiftAlias]>?,
         pythonFactsCache: SnapshotFactsCache<PythonPackageBindings>?
     ) {
         self.path = path
@@ -195,6 +202,7 @@ public struct SourceSnapshot: Codable, Hashable, Sendable {
         self.scriptModuleExplicitExports = scriptModuleExplicitExports
         self.scriptModuleLocalExports = scriptModuleLocalExports
         self.scriptFactsCache = scriptFactsCache
+        self.swiftAliasesCache = swiftAliasesCache
         self.pythonFactsCache = pythonFactsCache
     }
 
@@ -213,6 +221,7 @@ public struct SourceSnapshot: Codable, Hashable, Sendable {
             scriptModuleExplicitExports: scriptModuleExplicitExports,
             scriptModuleLocalExports: scriptModuleLocalExports,
             scriptFactsCache: scriptFactsCache,
+            swiftAliasesCache: swiftAliasesCache,
             pythonFactsCache: pythonFactsCache
         )
     }

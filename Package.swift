@@ -49,6 +49,7 @@ var targets: [Target] = [
         name: "FlowDeltaCore",
         dependencies: [
             .product(name: "SwiftTreeSitter", package: "SwiftTreeSitter"),
+            .product(name: "TreeSitterSwift", package: "tree-sitter-swift"),
             .product(name: "TreeSitterJavaScript", package: "tree-sitter-javascript"),
             .product(name: "TreeSitterTypeScript", package: "tree-sitter-typescript"),
             .product(name: "TreeSitterPython", package: "tree-sitter-python")
