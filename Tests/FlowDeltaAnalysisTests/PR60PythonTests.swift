@@ -1,0 +1,271 @@
+import FlowDeltaCore
+import XCTest
+
+final class PR60PythonTests: XCTestCase {
+    private static let prelude = #"""
+    class A:
+        def hit(self): return 'A'
+    class B:
+        def hit(self): return 'B'
+    current = None
+    def swap():
+        global current
+        current = B()
+    def mutate():
+        global current
+        current = B()
+
+    """#
+
+    private func hits(_ source: String, callers: Set<String>) throws -> [String] {
+        let report = try analyzeMembers([("use.py", .python, "", Self.prelude + source)])
+        return try pr53Edges(report, callers: callers, members: ["hit"])
+    }
+
+    // MARK: - Definition facts
+
+    func testCachedAndAbstractPropertiesAreNotReceiverMethods() throws {
+        let report = try analyzeMembers([
+            ("lib.py", .python, "", #"""
+            import abc
+            import functools
+            from functools import cached_property
+            class Holder:
+                @functools.cached_property
+                def build(self):
+                    return lambda: "callable from cached property"
+                @cached_property
+                def make(self):
+                    return lambda: "callable from imported cached property"
+                @abc.abstractproperty
+                def create(self):
+                    return lambda: "callable from abstract property"
+                def plain(self): return "method"
+            """#),
+            ("use.py", .python, "", #"""
+            from lib import Holder
+            def run_build(): return Holder().build()
+            def run_make(): return Holder().make()
+            def run_create(): return Holder().create()
+            def run_plain(): return Holder().plain()
+            """#)
+        ])
+        XCTAssertEqual(
+            try pr53Edges(
+                report,
+                callers: ["run_build", "run_make", "run_create", "run_plain"],
+                members: ["build", "make", "create", "plain"]
+            ),
+            [
+                "run_build -> ?build",
+                "run_create -> ?create",
+                "run_make -> ?make",
+                "run_plain -> Holder.plain @ lib.py"
+            ]
+        )
+    }
+
+    func testGeneratorPassedToAStoringCalleeKeepsItsLaterEffects() throws {
+        XCTAssertEqual(
+            try hits(#"""
+            saved = []
+            def store(g):
+                saved.append(g)
+            def drain():
+                for g in saved:
+                    list(g)
+            async def astore(g):
+                for _ in g:
+                    pass
+            def consume(g):
+                for _ in g:
+                    pass
+
+            def stored():
+                global current
+                current = A()
+                pending = (effect() for _ in [1])
+                store(pending)
+                effect = mutate
+                drain()
+                return current.hit()
+            async def deferred_store():
+                global current
+                current = A()
+                pending = (effect() for _ in [1])
+                task = astore(pending)
+                effect = mutate
+                await task
+                return current.hit()
+            def direct():
+                global current
+                current = A()
+                pending = (effect() for _ in [1])
+                consume(pending)
+                effect = mutate
+                return current.hit()
+            """#, callers: ["stored", "deferred_store", "direct"]),
+            ["deferred_store -> ?hit", "direct -> A.hit @ use.py", "stored -> ?hit"]
+        )
+    }
+
+    func testDecoratedGeneratorRunsWhenCalled() throws {
+        XCTAssertEqual(
+            try hits(#"""
+            import contextlib
+            from contextlib import contextmanager
+
+            @contextmanager
+            def swapped():
+                global current
+                current = B()
+                yield
+            @contextlib.contextmanager
+            def qualified_swap():
+                global current
+                current = B()
+                yield
+            class Holder:
+                @staticmethod
+                def plain():
+                    global current
+                    current = B()
+                    yield
+            def plain():
+                global current
+                current = B()
+                yield
+
+            def managed():
+                global current
+                current = A()
+                with swapped():
+                    return current.hit()
+            def qualified():
+                global current
+                current = A()
+                with qualified_swap():
+                    return current.hit()
+            def control():
+                global current
+                current = A()
+                p = plain()
+                return current.hit()
+            """#, callers: ["managed", "qualified", "control"]),
+            ["control -> A.hit @ use.py", "managed -> ?hit", "qualified -> ?hit"]
+        )
+    }
+
+    func testClassmethodFactoryAcceptsResultPreservingDecorators() throws {
+        let report = try analyzeMembers([
+            ("lib.py", .python, "", #"""
+            import functools
+            from functools import lru_cache
+            class Product:
+                def save(self): return "product"
+            def custom(function): return lambda *args: None
+            class Factory:
+                @classmethod
+                @functools.cache
+                def cached(cls) -> Product: return Product()
+                @classmethod
+                @lru_cache(maxsize=None)
+                def bounded(cls) -> Product: return Product()
+                @staticmethod
+                @functools.lru_cache
+                def static() -> Product: return Product()
+                @classmethod
+                @custom
+                def wrapped(cls) -> Product: return Product()
+                @functools.cache
+                @classmethod
+                def inverted(cls) -> Product: return Product()
+            """#),
+            ("wild.py", .python, "", #"""
+            from helpers import *
+            import functools
+            class Product:
+                def save(self): return "wild"
+            class Factory:
+                @classmethod
+                @functools.cache
+                def cached(cls) -> Product: return Product()
+                @classmethod
+                def plain(cls) -> Product: return Product()
+            """#),
+            ("use.py", .python, "", #"""
+            from lib import Factory
+            def run_cached(): return Factory.cached().save()
+            def run_bounded(): return Factory.bounded().save()
+            def run_static(): return Factory.static().save()
+            def run_wrapped(): return Factory.wrapped().save()
+            def run_inverted(): return Factory.inverted().save()
+            """#),
+            ("wild_use.py", .python, "", #"""
+            from wild import Factory
+            def wild_cached(): return Factory.cached().save()
+            def wild_plain(): return Factory.plain().save()
+            """#)
+        ])
+        XCTAssertEqual(
+            try pr53Edges(
+                report,
+                callers: [
+                    "run_cached", "run_bounded", "run_static", "run_wrapped", "run_inverted",
+                    "wild_cached", "wild_plain"
+                ],
+                members: ["save"]
+            ),
+            [
+                "run_bounded -> Product.save @ lib.py",
+                "run_cached -> Product.save @ lib.py",
+                "run_inverted -> ?save",
+                "run_static -> Product.save @ lib.py",
+                "run_wrapped -> ?save",
+                "wild_cached -> Product.save @ wild.py",
+                "wild_plain -> Product.save @ wild.py"
+            ]
+        )
+    }
+
+    // MARK: - Coverage for findings already fixed
+
+    func testStarredArgumentMakesTheCallbackPositionUncertain() throws {
+        XCTAssertEqual(
+            try hits(#"""
+            def invoke(first, second, cb=None):
+                if cb:
+                    cb()
+            def starred(pair):
+                global current
+                current = A()
+                invoke(*pair, swap)
+                return current.hit()
+            """#, callers: ["starred"]),
+            ["starred -> ?hit"]
+        )
+    }
+
+    func testGeneratorTargetShadowsTheEnclosingName() throws {
+        let report = try analyzeMembers([
+            ("use.py", .python, "", #"""
+            class Widget:
+                def price(self): return 1
+            class Gadget:
+                def price(self): return 2
+            def total(widgets: list[Widget]):
+                w = Gadget()
+                return sum(w.price() for w in widgets)
+            def build(widgets: list[Widget]):
+                class Catalog:
+                    w = Gadget()
+                    total = sum(w.price() for w in widgets)
+                return Catalog
+            """#)
+        ])
+        XCTAssertEqual(
+            try pr53Edges(report, callers: ["total", "build"], members: ["price"]),
+            ["build -> ?price", "total -> Widget.price @ use.py"]
+        )
+    }
+}

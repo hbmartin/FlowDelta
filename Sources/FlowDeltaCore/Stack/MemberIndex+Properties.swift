@@ -227,8 +227,7 @@ extension MemberIndex {
             guard $0.kind == .method, $0.name == symbol, Self.typePath(of: $0) == [owner],
                   type.body.range.utf16Range.contains($0.range.start.utf16Offset),
                   let callable = facts.definitions.callables[$0.range.start.utf16Offset],
-                  let decorator = callable.decorator, ["classmethod", "staticmethod"].contains(decorator),
-                  classFacts?.members[decorator] == nil, facts.binding(decorator) == nil,
+                  facts.bindsToItsClass(callable, in: classFacts),
                   classFacts?.admitsMethod(symbol, at: $0.range.start.utf16Offset) != false,
                   callable.effects.kind.exposesResult(awaited: awaited)
             else { return false }

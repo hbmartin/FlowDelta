@@ -185,7 +185,7 @@ extension PythonReceiverFlow {
         return true
     }
 
-    private static let synchronousIterableBuiltins: Set<String> = [
+    static let synchronousIterableBuiltins: Set<String> = [
         "all", "any", "frozenset", "list", "set", "sorted", "sum", "tuple"
     ]
 
@@ -244,7 +244,7 @@ extension PythonReceiverFlow {
                     for (kind, writes) in pending.writes where kind != .generator && kind != .asyncGenerator {
                         argumentWrites.formUnion(writes)
                     }
-                } else if selected != nil || argument.id == builtinIterable {
+                } else if argument.id == builtinIterable || iteratesNow(selected, in: effects) {
                     consumed.append((value, pending))
                 } else {
                     argumentWrites.formUnion(deferredWrites(
@@ -261,6 +261,16 @@ extension PythonReceiverFlow {
             argumentWrites.formUnion(deferredWrites(pending, at: value, in: region, state: state))
         }
         return argumentWrites
+    }
+
+    /// Whether the call runs the callee, which iterates this parameter's argument before returning and keeps
+    /// no other reference to it.
+    private func iteratesNow(_ parameter: PythonParameter?, in effects: PythonCallableEffects?) -> Bool {
+        guard let parameter, let effects, effects.kind == .synchronous,
+              parameter.kind != .variadicPositional, parameter.kind != .variadicKeyword,
+              effects.directIteratorParameters.contains(parameter.name)
+        else { return false }
+        return effects.iterationBuiltins.allSatisfy { !namespace.containsBinding($0, at: Int.max) }
     }
 
     private func importedCallResult(_ function: SyntaxNode, at offset: Int) -> ReceiverTypeHint? {
