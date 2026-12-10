@@ -9,7 +9,7 @@ extension ScriptInvocationEffects {
     }
 
     mutating func recordIterators(createdBy closure: SyntaxNode, at node: SyntaxNode, in outcomes: inout [Path]) {
-        guard Self.isAsync(closure), Self.isGenerator(closure) else { return }
+        guard Self.isGenerator(closure) else { return }
         let reference = ScriptIteratorFact.Reference(creation: node.id, callable: closure.id)
         let location = flow.iteratorLocation(reference)
         for index in outcomes.indices {
@@ -29,7 +29,7 @@ extension ScriptInvocationEffects {
         }
     }
 
-    private mutating func recordIterator(
+    mutating func recordIterator(
         _ fact: ScriptIteratorFact, at location: Location, site: StableID, state: inout State
     ) {
         applyWrite(
@@ -39,8 +39,13 @@ extension ScriptInvocationEffects {
         )
     }
 
+    /// `otherwise` holds the finished paths where the receiver is not one of its possible iterators.
     mutating func advanceIterator(
-        _ receiver: ScriptCallbackValue?, at node: SyntaxNode, state: inout State, context: Context
+        _ receiver: ScriptCallbackValue?,
+        at node: SyntaxNode,
+        state: inout State,
+        context: Context,
+        otherwise: [Path]? = nil
     ) -> Bool? {
         guard case let .references(iterators, definite) = receiver?.iterator else { return nil }
         flushThrows()
@@ -51,7 +56,9 @@ extension ScriptInvocationEffects {
             && context.returning.contains(node.id) && !context.hasFinalizer
         let completes = awaited || followed
         let only = definite && iterators.count == 1
-        var paths = only ? [] : [Path(exit: .normal, state: state)]
+        let others = only ? [] : otherwise ?? []
+        var paths = only || otherwise != nil ? [] : [Path(exit: .normal, state: state)]
+        var anyAsync = false
         for iterator in iterators.sorted(by: { ($0.creation, $0.callable) < ($1.creation, $1.callable) }) {
             guard let closure = flow.callableNodes[iterator.callable],
                   let body = closure.firstChild(fieldName: "body")
@@ -60,29 +67,34 @@ extension ScriptInvocationEffects {
             let progress = iteratorProgress(at: location, state: state)
             let canEnter = !context.active.contains(closure.id) && context.active.count < 16
             let replay = IteratorReplay(body: body, location: location, site: node.id, canReplayPrefix: canEnter)
+            // A synchronous generator runs to its next yield before `.next()` returns.
+            let isAsync = Self.isAsync(closure)
+            anyAsync = anyAsync || isAsync
             var nested = Context(
-                active: context.active.union([closure.id]), mode: completes ? .completion : .synchronousPrefix
+                active: context.active.union([closure.id]),
+                mode: completes || !isAsync ? .completion : .synchronousPrefix
             )
             nested.deferredScope = context.deferredScope
             nested.iteratorReplay = true
-            nested.isAsync = true
+            nested.isAsync = isAsync
             let outcomes = advance(
                 replay, progress: progress, from: state, context: nested, precise: only && canEnter
             )
-            paths += capturing ? outcomes
-                .map { captureAdvance($0, iterator: iterator, replay: replay, context: context) }
-                : outcomes
+            paths += !capturing ? outcomes : outcomes.map { outcome in
+                isAsync ? captureAdvance(outcome, iterator: iterator, replay: replay, context: context)
+                    : Self.capturedStep(outcome, at: node.id)
+            }
         }
         if capturing {
-            return resume(paths, state: &state)
+            return resume(paths + others, state: &state)
         }
         let normalized = invocationPaths(
-            paths, isAsync: true, awaits: awaited, returnsResult: context.returning.contains(node.id)
+            paths, isAsync: anyAsync, awaits: awaited, returnsResult: context.returning.contains(node.id)
         )
-        return resume(normalized, state: &state)
+        return resume(normalized + others, state: &state)
     }
 
-    private struct IteratorReplay {
+    struct IteratorReplay {
         let body: SyntaxNode
         let location: Location
         let site: StableID
@@ -149,6 +161,7 @@ extension ScriptInvocationEffects {
         if case var .pending(pending) = progress {
             if context.mode != .completion {
                 var queued = state
+                widenSettledResumes(pending, replay: replay, state: &queued)
                 pending.queued = min(pending.queued + 1, (sequence?.count ?? 0) + 1)
                 lookAhead(&pending, sequence: sequence, replay: replay, from: state)
                 recordIterator(.progress(.pending(pending)), at: replay.location, site: replay.site, state: &queued)
@@ -340,6 +353,10 @@ extension ScriptInvocationEffects {
             for write in progress.deferred {
                 applyWrite(write, definite: false, to: &widened)
             }
+            // The request may have run any of the remaining body, so the saved position is stale.
+            recordIterator(
+                .progress(.uncertain(progress.frame, [])), at: location, site: request.origin, state: &widened
+            )
             return settle(.unknown, from: widened)
         }
         let replay = IteratorReplay(body: body, location: location, site: request.origin, canReplayPrefix: false)
@@ -383,10 +400,8 @@ extension ScriptInvocationEffects {
         controls = []
         var result = restoringIterator(frame, to: state)
         var next = ScriptIteratorFact.Progress.complete()
-        var current = frame.statement
         var fallsThrough = true
         for index in frame.statement ..< sequence.count {
-            current = index
             let statement = sequence[index]
             if !visit(statement.node, state: &result, context: context) {
                 fallsThrough = false
@@ -404,7 +419,7 @@ extension ScriptInvocationEffects {
         }
         for index in paths.indices {
             let progress = if case let .suspended(site) = paths[index].exit {
-                pendingAdvance(site, statement: current, replay: replay, sequence: sequence, from: paths[index].state)
+                pendingAdvance(site, replay: replay, sequence: sequence, from: paths[index].state)
             } else {
                 paths[index].exit == .normal ? next : ScriptIteratorFact.Progress.complete()
             }
@@ -414,31 +429,19 @@ extension ScriptInvocationEffects {
     }
 
     private mutating func pendingAdvance(
-        _ site: Suspension, statement: Int, replay: IteratorReplay, sequence: [IteratorStatement]?, from state: State
+        _ site: Suspension, replay: IteratorReplay, sequence: [IteratorStatement]?, from state: State
     ) -> ScriptIteratorFact.Progress {
-        let next = site.isYield ? statement + 1 : statement
-        let frame = ScriptIteratorFact.Frame(statement: next, scope: replay.scope, state: state)
-        let structurallyResumable = sequence.map {
-            site.isYield || Self.isStandaloneAwait(site, in: $0[statement].node)
+        let position = Self.resumePosition(of: site, in: replay.body)
+        let frame = ScriptIteratorFact.Frame(statement: position.resume, scope: replay.scope, state: state)
+        let structurallyResumable = sequence.map { sequence in
+            sequence.indices.contains(position.containing)
+                && (site.isYield || Self.isStandaloneAwait(site, in: sequence[position.containing].node))
         } ?? false
         var pending = ScriptIteratorFact.Pending(
             frame: frame, site: structurallyResumable ? site : nil, origin: replay.site
         )
         lookAhead(&pending, sequence: sequence, replay: replay, from: state, adoption: site.adoption)
         return .pending(pending)
-    }
-
-    private static func isStandaloneAwait(_ site: Suspension, in statement: SyntaxNode) -> Bool {
-        if statement.kind == "expression_statement", let expression = statement.children.first(where: isOperand) {
-            return expression.kind == "await_expression" && expression.range.start.utf16Offset == site.offset
-        }
-        if ["lexical_declaration", "variable_declaration"].contains(statement.kind) {
-            let declarations = statement.children.filter { $0.kind == "variable_declarator" }
-            if declarations.count == 1, let initializer = declarations.first?.firstChild(fieldName: "value") {
-                return initializer.kind == "await_expression" && initializer.range.start.utf16Offset == site.offset
-            }
-        }
-        return false
     }
 
     private mutating func lookAhead(
@@ -507,12 +510,11 @@ extension ScriptInvocationEffects {
         }
 
         if !canEnter {
-            let frame = progress.frame ?? .init(statement: 0, scope: replay.scope, state: state)
-            var pending = ScriptIteratorFact.Pending(frame: frame, site: nil, origin: replay.site)
-            lookAhead(&pending, sequence: nil, replay: replay, from: state)
-            var result = state
-            publish(.pending(pending), replay: replay, state: &result)
-            return [Path(exit: .normal, state: result)]
+            // The synchronous prefix still runs during this call. Instance identity is not tracked,
+            // so widening it is sound even when the generator is already active.
+            var result = restoringIterator(progress.frame, to: state)
+            widenIteratorPrefix(replay, progress: progress, state: &result)
+            return [Path(exit: .normal, state: removingScope(replay.scope, from: result))]
         }
 
         // The ordinary visitor stops every reachable prefix at its own first suspension.
@@ -528,11 +530,14 @@ extension ScriptInvocationEffects {
         }
         for index in paths.indices {
             let next = if case let .suspended(site) = paths[index].exit {
-                pendingAdvance(site, statement: 0, replay: replay, sequence: nil, from: paths[index].state)
+                pendingAdvance(site, replay: replay, sequence: nil, from: paths[index].state)
             } else {
                 ScriptIteratorFact.Progress.complete()
             }
             publish(next, replay: replay, state: &paths[index].state)
+        }
+        if let other = otherResumes(replay, progress: progress, covering: 0, from: state) {
+            paths.append(other)
         }
         return paths
     }
@@ -553,6 +558,7 @@ extension ScriptInvocationEffects {
             if awaited {
                 widen([body], state: &widened)
                 widened.writes.formUnion(progress.deferred)
+                recordIterator(.progress(.uncertain(progress.frame, [])), at: location, site: site, state: &widened)
             } else {
                 let replay = IteratorReplay(body: body, location: location, site: site, canReplayPrefix: false)
                 widenIteratorPrefix(replay, progress: progress, state: &widened)
@@ -567,7 +573,14 @@ extension ScriptInvocationEffects {
     private mutating func widenIteratorPrefix(
         _ replay: IteratorReplay, progress: ScriptIteratorFact.Progress, state: inout State
     ) {
+        let other = otherResumes(replay, progress: progress, covering: progress.frame?.statement ?? 0, from: state)
+        defer {
+            if let other {
+                state = joined([state, other.state])
+            }
+        }
         if case var .pending(pending) = progress {
+            widenSettledResumes(pending, replay: replay, state: &state)
             pending.queued = min(pending.queued + 1, replay.body.children.count + 1)
             lookAhead(&pending, sequence: nil, replay: replay, from: state)
             recordIterator(.progress(.pending(pending)), at: replay.location, site: replay.site, state: &state)
@@ -580,7 +593,8 @@ extension ScriptInvocationEffects {
             state: &state,
             operationsOnly: true,
             synchronousOnly: true,
-            adopting: prefix.adoptedSites
+            adopting: prefix.adoptedSites,
+            delegating: prefix.delegatedSites
         ).adopted
         guard prefix.suspends || !adopted.isEmpty else {
             recordIterator(
@@ -592,7 +606,7 @@ extension ScriptInvocationEffects {
             return
         }
         var later = State(values: state.values)
-        widen(prefix.deferred, state: &later, operationsOnly: true)
+        widen(prefix.deferred, state: &later, operationsOnly: true, delegating: prefix.delegatedSites)
         later.writes.formUnion(adopted)
         let deferred = progress.deferred.union(later.writes).filter {
             !replay.scope.contains($0.location.scope.lowerBound) && !ScriptReceiverFlow.isIteratorLocation($0.location)
@@ -606,7 +620,7 @@ extension ScriptInvocationEffects {
         recordIterator(.progress(.pending(pending)), at: replay.location, site: replay.site, state: &state)
     }
 
-    private func restoringIterator(_ frame: ScriptIteratorFact.Frame?, to state: State) -> State {
+    func restoringIterator(_ frame: ScriptIteratorFact.Frame?, to state: State) -> State {
         guard let frame else { return state }
         var result = state
         result.values.merge(frame.values) { _, local in local }
@@ -616,7 +630,7 @@ extension ScriptInvocationEffects {
         return result
     }
 
-    private mutating func publish(
+    mutating func publish(
         _ progress: ScriptIteratorFact.Progress, replay: IteratorReplay, state: inout State
     ) {
         recordIterator(.progress(progress), at: replay.location, site: replay.site, state: &state)

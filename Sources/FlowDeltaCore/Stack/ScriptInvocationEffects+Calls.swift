@@ -43,16 +43,50 @@ extension ScriptInvocationEffects {
                 targets.formUnion(value.targets)
             }
         }
-        if let advanced = advanceIterator(iterator, at: node, state: &state, context: context) {
-            return advanced
-        }
-        let closures = targets.sorted().compactMap { flow.callableNodes[$0] }
-        return invoke(
-            node,
-            closures: closures,
+        let operands = CallOperands(
+            closures: targets.sorted().compactMap { flow.callableNodes[$0] },
             direct: direct,
             arguments: spread ? nil : passed,
-            generatorArguments: spread ? nil : generatorArguments,
+            generatorArguments: spread ? nil : generatorArguments
+        )
+        return invokeOrAdvance(node, iterator: iterator, operands: operands, state: &state, context: context)
+    }
+
+    struct CallOperands {
+        let closures: [SyntaxNode]
+        let direct: ScriptCallbackValue
+        let arguments: [ScriptCallbackValue]?
+        let generatorArguments: [PatternValue]?
+    }
+
+    /// A `.next()` receiver that may be some other object can still run the callbacks it is passed.
+    mutating func invokeOrAdvance(
+        _ node: SyntaxNode, iterator: ScriptCallbackValue?, operands: CallOperands, state: inout State, context: Context
+    ) -> Bool {
+        var otherwise: [Path]?
+        if case let .references(iterators, definite) = iterator?.iterator, !definite || iterators.count != 1,
+           !operands.closures.isEmpty
+        {
+            var other = state
+            let checkpoint = stopCheckpoint()
+            let continues = invoke(node, operands: operands, state: &other, context: context)
+            otherwise = takeStops(from: checkpoint) + (continues ? [Path(exit: .normal, state: other)] : [])
+        }
+        if let advanced = advanceIterator(iterator, at: node, state: &state, context: context, otherwise: otherwise) {
+            return advanced
+        }
+        return invoke(node, operands: operands, state: &state, context: context)
+    }
+
+    private mutating func invoke(
+        _ node: SyntaxNode, operands: CallOperands, state: inout State, context: Context
+    ) -> Bool {
+        invoke(
+            node,
+            closures: operands.closures,
+            direct: operands.direct,
+            arguments: operands.arguments,
+            generatorArguments: operands.generatorArguments,
             state: &state,
             context: context
         )
@@ -95,6 +129,14 @@ extension ScriptInvocationEffects {
                 generatorArguments: Self.isGenerator(closure) ? generatorArguments : nil
             )
             recordIterators(createdBy: closure, at: node, in: &outcomes)
+            let resolves = !Self.isAsync(closure) || Self.isGenerator(closure) || awaitsDirectly || followsResult
+            publishReturnedIterators(at: resolves ? node : nil, in: &outcomes)
+            if followsResult, !captureResult {
+                // The caller returns this call's result, so it returns the same iterator.
+                for index in outcomes.indices {
+                    recordReturnedIterator(node, state: &outcomes[index].state)
+                }
+            }
             let mayEscape = closures.count > 1 && flow.callbackParametersMayEscape(in: closure)
             let formalCount = flow.callbackFormals(in: closure).count
             let boundTargets = mayEscape || parameters == nil
@@ -144,6 +186,7 @@ extension ScriptInvocationEffects {
             state.detached.formUnion(deferredWrites(from: closures.filter { direct.targets.contains($0.id) }))
         }
         if followsResult {
+            recordReturnedIterator(node, state: &state)
             stop(Path(exit: .returnedPromise(.unknown), state: state))
             return false
         }
@@ -187,6 +230,9 @@ extension ScriptInvocationEffects {
             var outcomes = run(closure, parameters: [:], from: possible, context: replay, generatorArguments: actuals)
             if direct.contains(closure.id), let node {
                 recordIterators(createdBy: closure, at: node, in: &outcomes)
+                publishReturnedIterators(at: node, in: &outcomes)
+            } else {
+                publishReturnedIterators(at: nil, in: &outcomes)
             }
             paths += outcomes.map(\.state)
         }
@@ -212,5 +258,40 @@ extension ScriptInvocationEffects {
         let context = Context(active: [], mode: .completion)
         return evaluatePatternValue(operand, state: &state, context: context, evaluating: false, observed: value)
             ?? .unknown
+    }
+}
+
+extension ScriptInvocationEffects {
+    /// Holds the iterator a `return` hands back until the invoking call claims it.
+    private var returnedIteratorSlot: Location {
+        flow.iteratorResultLocation(StableID(rawValue: "\0returned"))
+    }
+
+    mutating func recordReturnedIterator(_ value: SyntaxNode?, state: inout State) {
+        guard flow.hasAsyncIterators else { return }
+        let returned = value.map { flow.callbackValue(of: $0) { capture($0, in: state) } }
+        if case .references = returned?.iterator {
+            state.values[returnedIteratorSlot] = ScriptCallbackValue(truth: .truthy, iterator: returned?.iterator)
+        } else {
+            state.values[returnedIteratorSlot] = nil
+        }
+    }
+
+    /// A function that returns an iterator makes its call's result that iterator.
+    mutating func publishReturnedIterators(at node: SyntaxNode?, in outcomes: inout [Path]) {
+        guard flow.hasAsyncIterators else { return }
+        for index in outcomes.indices {
+            guard let returned = outcomes[index].state.values.removeValue(forKey: returnedIteratorSlot),
+                  let node, let iterator = returned.iterator
+            else { continue }
+            switch outcomes[index].exit {
+            case .returned, .returnedPromise:
+                recordIterator(
+                    iterator, at: flow.iteratorResultLocation(node.id), site: node.id, state: &outcomes[index].state
+                )
+            default:
+                continue
+            }
+        }
     }
 }

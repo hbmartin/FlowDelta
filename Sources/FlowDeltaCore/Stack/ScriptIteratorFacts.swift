@@ -60,6 +60,8 @@ enum ScriptIteratorFact: Hashable, Sendable {
         var canStart = false
         var queued = 0
         var delayed = ScriptIteratorDeferredWrites()
+        /// The caller has crossed an await since this request started, so it may already have settled.
+        var mayHaveSettled = false
         var preview: ScriptIteratorPreviews.Cursor?
         var deferred: Set<ScriptReceiverFlow.Mutation> {
             delayed.writes
@@ -68,7 +70,7 @@ enum ScriptIteratorFact: Hashable, Sendable {
         static func == (lhs: Self, rhs: Self) -> Bool {
             lhs.queued == rhs.queued && lhs.origin == rhs.origin && lhs.firstRequest == rhs.firstRequest
                 && lhs.canStart == rhs.canStart && lhs.site == rhs.site && lhs.frame == rhs.frame
-                && lhs.delayed == rhs.delayed
+                && lhs.delayed == rhs.delayed && lhs.mayHaveSettled == rhs.mayHaveSettled
         }
 
         func hash(into hasher: inout Hasher) {
@@ -78,6 +80,7 @@ enum ScriptIteratorFact: Hashable, Sendable {
             hasher.combine(canStart)
             hasher.combine(site)
             hasher.combine(frame)
+            hasher.combine(mayHaveSettled)
         }
     }
 
@@ -137,7 +140,8 @@ enum ScriptIteratorFact: Hashable, Sendable {
                     firstRequest: sameRequest ? lhs.firstRequest : 0,
                     canStart: sameRequest && lhs.canStart,
                     queued: max(lhs.queued, rhs.queued),
-                    delayed: ScriptIteratorDeferredWrites(lhs.delayed.writes.union(rhs.delayed.writes))
+                    delayed: ScriptIteratorDeferredWrites(lhs.delayed.writes.union(rhs.delayed.writes)),
+                    mayHaveSettled: lhs.mayHaveSettled || rhs.mayHaveSettled
                 ))
             default:
                 break
@@ -214,7 +218,7 @@ extension ScriptReceiverFlow {
     mutating func applyIteratorTry(_ event: IteratorTryEvent) {
         switch event {
         case let .begin(node):
-            if hasAsyncIterators, node.text.contains("next") || node.text.contains("await") {
+            if hasAsyncIterators, Self.mayAdvanceIterators(node) {
                 var replay = ScriptInvocationEffects(flow: self, node: node, atEntry: true)
                 iteratorTries[node.id] = replay.iteratorTryUpdates(for: node)
             }
@@ -344,5 +348,56 @@ struct ScriptIteratorDeferredWrites: Equatable, Sendable {
             return true
         }
         return lhs.writes == rhs.writes
+    }
+}
+
+extension ScriptInvocationEffects {
+    /// The top-level statement containing a suspension, and the one to resume in. Only a top-level `yield`
+    /// statement finishes when it resumes; any other suspension resumes inside its own statement.
+    static func resumePosition(of site: Suspension, in body: SyntaxNode) -> (containing: Int, resume: Int) {
+        let statements = body.children.filter(isOperand)
+        guard let index = statements.firstIndex(where: { $0.range.utf16Range.contains(site.offset) }) else {
+            return (0, 0)
+        }
+        let statement = statements[index]
+        let expression = statement.kind == "expression_statement"
+            ? statement.children.first(where: isOperand) : nil
+        let finishes = site.isYield && expression?.kind == "yield_expression"
+            && expression?.range.start.utf16Offset == site.offset && expression?.children
+            .contains { $0.kind == "*" } == false
+        return (index, finishes ? index + 1 : index)
+    }
+
+    /// Where a later request may start once the current one has settled: just past each later
+    /// top-level `yield` statement, or at the start of a later statement with a nested `yield`.
+    static func settledResumePoints(in body: SyntaxNode, from start: Int) -> [Int] {
+        let statements = body.children.filter(isOperand)
+        return statements.indices.dropFirst(start).compactMap { index in
+            let statement = statements[index]
+            var yields = false
+            statement.walkInPreorder { node, _ in
+                yields = yields || node.kind == "yield_expression"
+                return !yields && (node.id == statement.id || !ScriptReceiverFlow.callables.contains(node.kind))
+            }
+            guard yields else { return nil }
+            let expression = statement.kind == "expression_statement"
+                ? statement.children.first(where: isOperand) : nil
+            let finishes = expression?.kind == "yield_expression"
+                && expression?.children.contains { $0.kind == "*" } == false
+            return finishes ? index + 1 : index
+        }
+    }
+
+    static func isStandaloneAwait(_ site: Suspension, in statement: SyntaxNode) -> Bool {
+        if statement.kind == "expression_statement", let expression = statement.children.first(where: isOperand) {
+            return expression.kind == "await_expression" && expression.range.start.utf16Offset == site.offset
+        }
+        if ["lexical_declaration", "variable_declaration"].contains(statement.kind) {
+            let declarations = statement.children.filter { $0.kind == "variable_declarator" }
+            if declarations.count == 1, let initializer = declarations.first?.firstChild(fieldName: "value") {
+                return initializer.kind == "await_expression" && initializer.range.start.utf16Offset == site.offset
+            }
+        }
+        return false
     }
 }

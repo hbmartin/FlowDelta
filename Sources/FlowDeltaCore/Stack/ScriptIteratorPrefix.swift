@@ -47,6 +47,8 @@ struct ScriptIteratorPrefix {
     private(set) var deferred: [SyntaxNode] = []
     private(set) var suspends = false
     private(set) var adoptedSites: Set<StableID> = []
+    /// Calls whose generators a reachable `yield*` delegates to.
+    private(set) var delegatedSites: Set<StableID> = []
 
     init(flow: ScriptReceiverFlow, statements: ArraySlice<SyntaxNode>) {
         self.flow = flow
@@ -127,9 +129,7 @@ struct ScriptIteratorPrefix {
                 result.throwsFrom.insert(.deferred)
             }
         case "yield_expression":
-            suspends = true
-            recordAdoption(of: node.children.first(where: ScriptInvocationEffects.isOperand))
-            result.next = []
+            finishYield(node, result: &result)
         case "return_statement":
             recordAdoption(of: node.children.first(where: ScriptInvocationEffects.isOperand))
             result.returnsFrom.formUnion(executing)
@@ -154,6 +154,27 @@ struct ScriptIteratorPrefix {
             if ScriptReceiverFlow.isInvocation(node), !flow.completesImmediately(node) {
                 result.throwsFrom.formUnion(executing)
             }
+        }
+    }
+
+    private mutating func finishYield(_ node: SyntaxNode, result: inout Transfer) {
+        suspends = true
+        let operand = node.children.first(where: ScriptInvocationEffects.isOperand)
+        if node.children.contains(where: { $0.kind == "*" }) {
+            // The delegate runs until its own first yield, which may come after it awaits or never.
+            for call in ScriptReceiverFlow.delegatedCalls(of: node) {
+                delegatedSites.insert(call.id)
+                appendOperation(call, from: .deferred)
+            }
+            result.next = .deferred
+            result.throwsFrom.insert(.deferred)
+            return
+        }
+        recordAdoption(of: operand)
+        result.next = []
+        // An async generator awaits the yielded value, so a rejected promise throws at the yield.
+        if !Self.neverThenable(operand) {
+            result.throwsFrom.insert(.deferred)
         }
     }
 
@@ -324,6 +345,12 @@ struct ScriptIteratorPrefix {
         var result = setup.map { visit($0, from: phase) } ?? Transfer(next: phase)
         var entry = result.next
         result.next = []
+        if ScriptReceiverFlow.isForAwait(node), !entry.isEmpty {
+            // Every step, including the one that finds the iterable empty, awaits the iterator.
+            suspends = true
+            result.throwsFrom.insert(.deferred)
+            entry = .deferred
+        }
         var seen: Phase = []
         while !entry.subtracting(seen).isEmpty {
             let fresh = entry.subtracting(seen)
@@ -363,7 +390,7 @@ struct ScriptIteratorPrefix {
         node.map { visit($0, from: phase) } ?? Transfer(next: phase)
     }
 
-    private static func takesRight(of operation: String, left: SyntaxNode?) -> Bool? {
+    static func takesRight(of operation: String, left: SyntaxNode?) -> Bool? {
         if operation.hasPrefix("??") {
             return literalNullish(left)
         }
@@ -385,7 +412,7 @@ struct ScriptIteratorPrefix {
         return true
     }
 
-    private static func literalTruth(_ node: SyntaxNode?) -> Bool? {
+    static func literalTruth(_ node: SyntaxNode?) -> Bool? {
         guard let value = ScriptReceiverFlow.callbackOperand(node) else { return nil }
         switch value.kind {
         case "true": return true
@@ -393,6 +420,12 @@ struct ScriptIteratorPrefix {
         case "await_expression": return literalTruth(value.children.first(where: ScriptInvocationEffects.isOperand))
         default: return nil
         }
+    }
+
+    private static func neverThenable(_ operand: SyntaxNode?) -> Bool {
+        guard let operand else { return true }
+        return ["number", "string", "template_string", "true", "false", "null", "undefined"]
+            .contains(ScriptReceiverFlow.callbackOperand(operand)?.kind ?? "")
     }
 
     private static func literalNullish(_ node: SyntaxNode?) -> Bool? {

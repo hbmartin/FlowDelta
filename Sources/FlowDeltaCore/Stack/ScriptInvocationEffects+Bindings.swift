@@ -28,6 +28,12 @@ extension ScriptInvocationEffects {
         if state.initialized.contains(location) {
             return .initialized
         }
+        // A callable created inside a generator body runs after the generator's formals are bound.
+        if flow.generatorFormalLocations.contains(location), context.active.contains(where: { callable in
+            flow.callableNodes[callable].map { location.scope.contains($0.range.start.utf16Offset) } == true
+        }) {
+            return .initialized
+        }
         let enteredByReplay = context.active.contains { callable in
             flow.callableNodes[callable]?.firstChild(fieldName: "body")?.range.utf16Range
                 .contains(location.scope.lowerBound) == true
@@ -176,6 +182,18 @@ extension ScriptInvocationEffects {
             }
         }
         return true
+    }
+
+    /// Formals widened instead of bound still exist once the generator object does, so a later advance can read them.
+    func initializeWidenedFormals(of closure: SyntaxNode, scope: Range<Int>, state: inout State) {
+        let names = flow.callbackFormals(in: closure).flatMap {
+            ScriptReceiverFlow.names(in: $0.firstChild(fieldName: "pattern") ?? $0)
+        }
+        for name in names {
+            let location = Location(name: name, scope: scope)
+            state.initialized.insert(location)
+            state.maybeInitialized.insert(location)
+        }
     }
 
     mutating func visitDestructuring(

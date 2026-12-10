@@ -32,6 +32,8 @@ struct ScriptInvocationWidening {
     private var iteratorStarts: Set<IteratorStart> = []
     private var adoptedIteratorStarts: Set<IteratorStart> = []
     var adoptedSites: Set<StableID> = []
+    /// Calls whose generators a `yield*` delegates to. Their bodies run as part of the delegating generator.
+    var delegatedSites: Set<StableID> = []
     private var adoptedCallables: Set<StableID> = []
     private var asyncSuffixes: [StableID: [SyntaxNode]] = [:]
     private(set) var adoptedOperations: [SyntaxNode] = []
@@ -81,6 +83,7 @@ struct ScriptInvocationWidening {
                 continue
             }
             pending.append(contentsOf: node.children.reversed().filter(\.isNamed))
+            delegatedSites.formUnion(ScriptReceiverFlow.delegatedCalls(of: node).map(\.id))
             if ScriptReceiverFlow.writtenValue(of: node).0 != nil || ScriptReceiverFlow.isInvocation(node) {
                 enqueue(node)
             }
@@ -130,6 +133,11 @@ struct ScriptInvocationWidening {
                 if followed.insert(id).inserted {
                     follow(closure)
                 }
+                if delegatedSites.contains(node.id), direct.targets.contains(id),
+                   ScriptInvocationEffects.isGenerator(closure), let body = closure.firstChild(fieldName: "body")
+                {
+                    followDelegate(body, adopted: adoptedSites.contains(node.id))
+                }
                 if adoptedSites.contains(node.id), direct.targets.contains(id), let suffix = asyncSuffixes[id],
                    adoptedCallables.insert(id).inserted
                 {
@@ -153,6 +161,7 @@ struct ScriptInvocationWidening {
         let roots = flow.replayRoots(of: closure)
         if synchronousOnly, ScriptInvocationEffects.isAsync(closure), !ScriptInvocationEffects.isGenerator(closure) {
             let prefix = ScriptIteratorPrefix(flow: flow, statements: roots[...])
+            delegatedSites.formUnion(prefix.delegatedSites)
             addOperations(prefix.immediate)
             detachedOperations += prefix.deferred
             if !adoptedSites.isEmpty {
@@ -205,6 +214,15 @@ struct ScriptInvocationWidening {
         }
     }
 
+    private mutating func followDelegate(_ body: SyntaxNode, adopted: Bool) {
+        iteratorScopes.insert(body.range.utf16Range)
+        if synchronousOnly {
+            followIteratorPrefix(body, at: 0, adopted: adopted)
+        } else if followed.insert(body.id).inserted {
+            pending.append(body)
+        }
+    }
+
     private mutating func followIteratorPrefix(_ body: SyntaxNode, at start: Int, adopted: Bool) {
         let entry = IteratorStart(body: body.id, statement: start)
         let first = iteratorStarts.insert(entry).inserted
@@ -212,6 +230,7 @@ struct ScriptInvocationWidening {
         guard first || adoptedNow else { return }
         let statements = body.children.filter(ScriptInvocationEffects.isOperand).dropFirst(start)
         let prefix = ScriptIteratorPrefix(flow: flow, statements: statements)
+        delegatedSites.formUnion(prefix.delegatedSites)
         if first {
             addOperations(prefix.immediate)
         }
@@ -264,6 +283,49 @@ extension ScriptReceiverFlow {
 }
 
 extension ScriptInvocationEffects {
+    @discardableResult
+    mutating func widen(
+        _ roots: [SyntaxNode],
+        state: inout State,
+        operationsOnly: Bool = false,
+        synchronousOnly: Bool = false,
+        adopting: Set<StableID> = [],
+        delegating: Set<StableID> = [],
+        transformCapture: ((Location, ScriptCallbackValue?) -> ScriptCallbackValue?)? = nil
+    ) -> (reads: Set<Location>, adopted: Set<Mutation>) {
+        flushThrows()
+        var widening = ScriptInvocationWidening(
+            flow: flow, offset: offset, captureOffset: captureOffset, values: state.values
+        )
+        widening.synchronousOnly = synchronousOnly
+        widening.transformCapture = transformCapture
+        widening.adoptedSites = adopting
+        widening.delegatedSites = delegating
+        widening.visit(roots, operationsOnly: operationsOnly)
+        state.uninterrupted = false
+        if widening.iteratorScopes.isEmpty {
+            state.values = widening.values
+            state.writes.formUnion(widening.writes)
+        } else {
+            let local = widening.iteratorScopes
+            func visible(_ location: Location) -> Bool {
+                !local.contains { $0.contains(location.scope.lowerBound) }
+            }
+            state.values.merge(widening.values.filter { visible($0.key) }) { _, value in value }
+            state.writes.formUnion(widening.writes.filter { visible($0.location) })
+        }
+        if observedTry != nil {
+            for write in widening.writes where !ScriptReceiverFlow.isIteratorLocation(write.location)
+                && receiverHint(at: write.location, in: state) != write.hint
+            {
+                state.receiverHints[write.location] = ReceiverTypeHint()
+            }
+        }
+        recordWideningInvocations(widening.invocationInspections)
+        state.detached.formUnion(widenAsyncSuffixes(widening.detachedOperations, using: widening))
+        return (widening.readLocations, widenAsyncSuffixes(widening.adoptedOperations, using: widening))
+    }
+
     mutating func widenAsyncSuffixes(
         _ operations: [SyntaxNode], using prefix: ScriptInvocationWidening
     ) -> Set<Mutation> {
@@ -271,6 +333,7 @@ extension ScriptInvocationEffects {
         var continuation = ScriptInvocationWidening(
             flow: flow, offset: offset, captureOffset: captureOffset, values: prefix.values
         )
+        continuation.delegatedSites = prefix.delegatedSites
         continuation.visit(operations, operationsOnly: true)
         recordWideningInvocations(continuation.invocationInspections)
         let scopes = prefix.detachedScopes.union(prefix.iteratorScopes).union(continuation.iteratorScopes)
