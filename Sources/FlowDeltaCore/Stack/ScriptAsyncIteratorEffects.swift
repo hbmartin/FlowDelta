@@ -146,12 +146,20 @@ extension ScriptInvocationEffects {
                 )
             }
             if context.mode != .completion {
+                let limit = sequence.map { $0.count + 1 } ?? queueLimit(for: replay)
                 var queued = state
+                guard !pending.hasOverflow, pending.queued < limit else {
+                    markIteratorOverflow(&pending, replay: replay, state: &queued)
+                    return [Path(exit: .returnedPromise(.unknown), state: queued)]
+                }
                 widenSettledResumes(pending, replay: replay, state: &queued)
-                pending.queued = min(pending.queued + 1, (sequence?.count ?? 0) + 1)
+                pending.queued += 1
                 lookAhead(&pending, sequence: sequence, replay: replay, from: state)
                 recordIterator(.progress(.pending(pending)), at: replay.location, site: replay.site, state: &queued)
                 return [Path(exit: .normal, state: queued)]
+            }
+            if pending.hasOverflow {
+                return settleOverflow(pending, iterator: iterator, replay: replay, active: requestActive, from: state)
             }
             if sequence != nil || protectedResume, pending.site != nil || pending.canStart {
                 return drain(
@@ -205,33 +213,66 @@ extension ScriptInvocationEffects {
         } else {
             completeAdvance(replay, sequence: sequence, frame: pending.frame, from: settling, context: context)
         }
+        guard !exhausted else {
+            return unresolvedDrain(paths, pending: pending, replay: replay, fallback: settling)
+        }
         paths = settleAdvance(
             paths, number: pending.firstRequest, pending: pending, replay: replay, recording: iterator
         )
+        var unresolved: [Path] = []
         for index in 0 ..< advances {
-            paths = mergedAdvances(paths, at: replay.location).flatMap { path -> [Path] in
-                guard path.exit != .blocked, consumeVisit() else { return [path] }
-                let progress = iteratorProgress(at: replay.location, state: path.state)
-                switch progress {
-                case let .ready(frame):
-                    return completeAdvance(replay, sequence: sequence, frame: frame, from: path.state, context: context)
-                case .complete:
-                    // A rejection belongs to the previous request. Subsequent next() calls return done.
-                    return [Path(exit: .normal, state: path.state)]
-                default:
-                    return uncertainAdvance(
-                        replay, progress: progress, from: path.state, context: context, canEnter: false
+            let number = pending.firstRequest + index + 1
+            var resolved: [Path] = []
+            for path in mergedAdvances(paths, at: replay.location) {
+                let outcomes = drainStep(path, replay: replay, sequence: sequence, context: context)
+                if exhausted {
+                    unresolved += unresolvedDrain(outcomes, pending: pending, replay: replay, fallback: path.state)
+                } else {
+                    resolved += settleAdvance(
+                        outcomes, number: number, pending: pending, replay: replay, recording: iterator
                     )
                 }
             }
-            paths = settleAdvance(
-                paths, number: pending.firstRequest + index + 1, pending: pending, replay: replay, recording: iterator
-            )
-            if exhausted {
+            paths = resolved
+            if paths.isEmpty {
                 break
             }
         }
-        return paths
+        return paths + unresolved
+    }
+
+    private mutating func drainStep(
+        _ path: Path, replay: IteratorReplay, sequence: [IteratorStatement]?, context: Context
+    ) -> [Path] {
+        guard path.exit != .blocked, consumeVisit() else { return [path] }
+        let progress = iteratorProgress(at: replay.location, state: path.state)
+        switch progress {
+        case let .ready(frame):
+            return completeAdvance(replay, sequence: sequence, frame: frame, from: path.state, context: context)
+        case .complete:
+            // A rejection belongs to its own request. Later advances of a closed iterator are done.
+            return [Path(exit: .normal, state: path.state)]
+        default:
+            return uncertainAdvance(replay, progress: progress, from: path.state, context: context, canEnter: false)
+        }
+    }
+
+    private mutating func unresolvedDrain(
+        _ paths: [Path], pending: ScriptIteratorFact.Pending, replay: IteratorReplay, fallback: State
+    ) -> [Path] {
+        let sources = paths.isEmpty ? [Path(exit: .normal, state: fallback)] : paths
+        return sources.flatMap { path in
+            if path.exit == .blocked {
+                return [path]
+            }
+            var widened = path.state
+            for write in pending.deferred {
+                applyWrite(write, definite: false, to: &widened)
+            }
+            let frame = iteratorProgress(at: replay.location, state: widened).frame ?? pending.frame
+            publish(.uncertain(frame, pending.deferred), replay: replay, state: &widened)
+            return settle(.unknown, from: widened)
+        }
     }
 
     private mutating func settleAdvance(
@@ -246,16 +287,9 @@ extension ScriptInvocationEffects {
             guard let origin = pending.origin, number <= pending.firstRequest + pending.queued,
                   path.exit == .normal || path.exit == .thrown || path.exit == .blocked
             else { return path }
-            // The compact completion already describes this and all later admitted advances.
-            switch iteratorProgress(at: replay.location, state: path.state) {
-            case let .complete(completion?) where completion.origin == origin && completion.lastAdmitted >= number:
-                return path
-            case .complete(nil):
-                break
-            default:
-                rememberIteratorOutcome(&path, iterator: iterator, origin: origin, number: number, at: replay.site)
-                return path
-            }
+            // Keep observed settlements independent of progress, which may widen at a caller join.
+            rememberIteratorOutcome(&path, iterator: iterator, origin: origin, number: number, at: replay.site)
+            guard case .complete(nil) = iteratorProgress(at: replay.location, state: path.state) else { return path }
             let completion = ScriptIteratorFact.Completion(
                 origin: origin,
                 terminalRequest: number,
@@ -308,7 +342,7 @@ extension ScriptInvocationEffects {
 
     private enum IteratorPosition: Hashable {
         case ready(Int, Suspension?)
-        case pending(StableID?, Int, Int, Int, Suspension?, canStart: Bool)
+        case pending(StableID?, Int, Int, Int, Suspension?, canStart: Bool, hasOverflow: Bool)
         case complete(ScriptIteratorFact.Completion?)
         case uncertain(Int?)
         case orderedQueue(ScriptIteratorFact.Pending)
@@ -325,7 +359,8 @@ extension ScriptInvocationEffects {
                     pending.queued,
                     pending.frame.statement,
                     pending.site,
-                    canStart: pending.canStart
+                    canStart: pending.canStart,
+                    hasOverflow: pending.hasOverflow
                 )
             case let .complete(completion): self = .complete(completion)
             case let .uncertain(frame, _): self = .uncertain(frame?.statement)

@@ -90,6 +90,8 @@ enum ScriptIteratorFact: Hashable, Sendable {
         var firstRequest = 0
         var canStart = false
         var queued = 0
+        /// Later requests ran out of precise queue slots. Their effects are kept separately from admitted ordinals.
+        var hasOverflow = false
         var delayed = ScriptIteratorDeferredWrites()
         /// The caller has crossed an await since this request started, so it may already have settled.
         var mayHaveSettled = false
@@ -124,7 +126,8 @@ enum ScriptIteratorFact: Hashable, Sendable {
         }
 
         static func == (lhs: Self, rhs: Self) -> Bool {
-            lhs.queued == rhs.queued && lhs.origin == rhs.origin && lhs.firstRequest == rhs.firstRequest
+            lhs.queued == rhs.queued && lhs.hasOverflow == rhs.hasOverflow && lhs.origin == rhs.origin && lhs
+                .firstRequest == rhs.firstRequest
                 && lhs.canStart == rhs.canStart && lhs.yieldedAt == rhs.yieldedAt
                 && lhs.site == rhs.site && lhs.frame == rhs.frame
                 && lhs.delayed == rhs.delayed && lhs.mayHaveSettled == rhs.mayHaveSettled
@@ -133,6 +136,7 @@ enum ScriptIteratorFact: Hashable, Sendable {
 
         func hash(into hasher: inout Hasher) {
             hasher.combine(queued)
+            hasher.combine(hasOverflow)
             hasher.combine(origin)
             hasher.combine(firstRequest)
             hasher.combine(canStart)
@@ -206,6 +210,7 @@ enum ScriptIteratorFact: Hashable, Sendable {
                     firstRequest: sameRequest ? lhs.firstRequest : 0,
                     canStart: sameRequest && lhs.canStart,
                     queued: max(lhs.queued, rhs.queued),
+                    hasOverflow: lhs.hasOverflow || rhs.hasOverflow,
                     delayed: ScriptIteratorDeferredWrites(lhs.delayed.writes.union(rhs.delayed.writes)),
                     mayHaveSettled: lhs.mayHaveSettled || rhs.mayHaveSettled,
                     tail: lhs.tail,
