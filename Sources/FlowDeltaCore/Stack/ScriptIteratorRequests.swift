@@ -141,8 +141,11 @@ extension ScriptInvocationEffects {
     }
 
     mutating func settleOverflow(
-        _ pending: ScriptIteratorFact.Pending, iterator: ScriptIteratorFact.Reference,
-        replay: IteratorReplay, active: Set<StableID>, from state: State
+        _ pending: ScriptIteratorFact.Pending,
+        iterator: ScriptIteratorFact.Reference,
+        replay: IteratorReplay,
+        active: Set<StableID>,
+        from state: State
     ) -> [Path] {
         guard let last = iteratorRequest(for: pending, iterator: iterator, active: active) else {
             let widened = widenOverflow(Path(exit: .normal, state: state), pending: pending, replay: replay)

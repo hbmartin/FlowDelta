@@ -443,10 +443,11 @@ extension PythonPackageBindings {
     }
 
     /// The comprehension's parts with the names each sees bound, marking its first iterable.
-    private func comprehensionReads(
+    func comprehensionReads(
         in node: Node, masked: Set<String>, text: String
     ) -> [(Node, Set<String>, first: Bool)] {
-        let parts = children(node)
+        let body = node.child(byFieldName: "body")
+        let parts = children(node).filter { $0 != body } + (body.map { [$0] } ?? [])
         let clauses = parts.filter { $0.nodeType == "for_in_clause" }
         let targets = clauses.compactMap { $0.child(byFieldName: "left") }.flatMap { names(in: $0, text: text) }
         let local = masked.union(targets)
@@ -588,7 +589,7 @@ extension PythonPackageBindings {
         return bindings
     }
 
-    private func importedNames(of node: Node, text: String) -> Set<String> {
+    func importedNames(of node: Node, text: String) -> Set<String> {
         guard ["import_statement", "import_from_statement"].contains(node.nodeType ?? ""),
               let statement = spelling(node, in: text)
         else { return [] }

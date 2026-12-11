@@ -61,7 +61,10 @@ final class PR64IteratorQueueTests: XCTestCase {
         let source = try XCTUnwrap(generator.firstChild(fieldName: "body"))
         let reference = ScriptIteratorFact.Reference(creation: body.id, callable: generator.id)
         let job = ScriptInvocationEffects.IteratorReplay(
-            body: source, location: flow.iteratorLocation(reference), site: body.id, canReplayPrefix: false,
+            body: source,
+            location: flow.iteratorLocation(reference),
+            site: body.id,
+            canReplayPrefix: false,
             isAsync: true
         )
         let state = ScriptInvocationEffects.State(values: [:])

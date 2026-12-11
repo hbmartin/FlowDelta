@@ -244,7 +244,9 @@ extension ScriptReceiverFlow {
 
 extension ScriptInvocationEffects {
     private func protectedPreviewSlice(
-        _ pending: ScriptIteratorFact.Pending, site: Suspension, preview: ScriptIteratorPreviews.Preview,
+        _ pending: ScriptIteratorFact.Pending,
+        site: Suspension,
+        preview: ScriptIteratorPreviews.Preview,
         body: SyntaxNode
     ) -> [SyntaxNode] {
         guard !site.blocked, site.adoption != [.never] else { return [] }

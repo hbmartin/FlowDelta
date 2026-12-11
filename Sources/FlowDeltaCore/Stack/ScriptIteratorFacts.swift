@@ -232,7 +232,8 @@ enum ScriptIteratorFact: Hashable, Sendable {
             }
             let frame = frame.map { lhs in other?.frame.map { lhs.joined(with: $0) } ?? lhs } ?? other?.frame
             return .uncertain(
-                frame, deferred.union(other?.deferred ?? []),
+                frame,
+                deferred.union(other?.deferred ?? []),
                 mayBypassCleanup: mayBypassCleanup || other?.mayBypassCleanup != false
             )
         }

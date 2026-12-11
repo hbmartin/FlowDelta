@@ -530,15 +530,16 @@ extension ScriptIteratorPrefix {
             .map { Jump(destination: $0, breaking: breaking) }
     }
 
+    private enum JumpIndexStep {
+        case visit(SyntaxNode, labels: Set<String>)
+        case children([SyntaxNode], Int)
+        case leave
+    }
+
     private static func cleanupJumpTargets(
         in body: SyntaxNode, budget: Int
     ) -> (targets: [StableID: Jump]?, visits: Int) {
-        enum Step {
-            case visit(SyntaxNode, labels: Set<String>)
-            case children([SyntaxNode], Int)
-            case leave
-        }
-        var pending = [Step.visit(body, labels: [])]
+        var pending = [JumpIndexStep.visit(body, labels: [])]
         var controls: [ScriptInvocationEffects.Control] = []
         var result: [StableID: Jump] = [:]
         var remaining = budget
@@ -571,29 +572,47 @@ extension ScriptIteratorPrefix {
                         continue
                     }
                     result[node.id] = Jump(destination: destination, breaking: breaking)
-                } else if node.kind == "labeled_statement" {
-                    guard let (target, names) = indexedLabels(of: node, budget: &remaining)
-                    else { return (nil, budget) }
-                    if target.id == node.id {
-                        continue
-                    }
-                    if ScriptLoopCallbacks.loops.contains(target.kind) {
-                        pending.append(.visit(target, labels: names))
-                    } else {
-                        controls.append(.init(id: node.id, labels: names))
-                        pending += [.leave, .visit(target, labels: [])]
-                    }
-                } else {
-                    let loop = ScriptLoopCallbacks.loops.contains(node.kind)
-                    if loop || node.kind == "switch_statement" {
-                        controls.append(.init(id: node.id, isLoop: loop, isSwitch: !loop, labels: labels))
-                        pending.append(.leave)
-                    }
-                    pending.append(.children(node.children, 0))
+                } else if !indexChildren(
+                    node,
+                    labels: labels,
+                    controls: &controls,
+                    pending: &pending,
+                    budget: &remaining
+                ) {
+                    return (nil, budget)
                 }
             }
         }
         return (result, budget - remaining)
+    }
+
+    private static func indexChildren(
+        _ node: SyntaxNode,
+        labels: Set<String>,
+        controls: inout [ScriptInvocationEffects.Control],
+        pending: inout [JumpIndexStep],
+        budget: inout Int
+    ) -> Bool {
+        if node.kind == "labeled_statement" {
+            guard let (target, names) = indexedLabels(of: node, budget: &budget) else { return false }
+            if target.id == node.id {
+                return true
+            }
+            if ScriptLoopCallbacks.loops.contains(target.kind) {
+                pending.append(.visit(target, labels: names))
+            } else {
+                controls.append(.init(id: node.id, labels: names))
+                pending += [.leave, .visit(target, labels: [])]
+            }
+        } else {
+            let loop = ScriptLoopCallbacks.loops.contains(node.kind)
+            if loop || node.kind == "switch_statement" {
+                controls.append(.init(id: node.id, isLoop: loop, isSwitch: !loop, labels: labels))
+                pending.append(.leave)
+            }
+            pending.append(.children(node.children, 0))
+        }
+        return true
     }
 
     private static func indexedLabels(of first: SyntaxNode, budget: inout Int) -> (SyntaxNode, Set<String>)? {

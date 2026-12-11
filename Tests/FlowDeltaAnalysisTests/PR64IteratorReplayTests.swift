@@ -46,6 +46,28 @@ final class PR64IteratorReplayTests: XCTestCase {
         XCTAssertFalse(result.writes.contains("Unexpected"))
     }
 
+    func testFulfilledAsyncGeneratorReturnRunsCleanupBeforeTheCallerResumes() throws {
+        let result = try replay("""
+        async function run() {
+            let item = new Slow();
+            function early() { item = new Unexpected(); }
+            function afterCleanup() { item = new Finalized(); }
+            let cb = early;
+            async function result() { await 0; return 1; }
+            async function* gen() {
+                try { yield 0; return result(); } finally { cb = afterCleanup; }
+            }
+            const it = gen();
+            await it.next();
+            await it.next();
+            cb();
+        }
+        """)
+        XCTAssertTrue(result.continues)
+        XCTAssertTrue(result.writes.contains("Finalized"))
+        XCTAssertFalse(result.writes.contains("Unexpected"))
+    }
+
     func testSyncGeneratorReturnsPromiseAsIteratorValue() throws {
         let result = try replay("""
         function run() {
@@ -78,7 +100,7 @@ final class PR64IteratorReplayTests: XCTestCase {
         XCTAssertTrue(result.exits.contains(.thrown))
     }
 
-    func testImplicitAsyncIteratorStepResumesWithoutReevaluatingIterable() throws {
+    func testEmptyImplicitAsyncIteratorStepResumesAfterTheLoop() throws {
         let result = try replay("""
         async function run() {
             let item = new Slow();
@@ -94,6 +116,27 @@ final class PR64IteratorReplayTests: XCTestCase {
         XCTAssertTrue(result.continues)
         XCTAssertFalse(result.exhausted)
         XCTAssertTrue(result.writes.isSuperset(of: ["Reached", "Continued"]))
+        XCTAssertFalse(result.writes.contains("Unexpected"))
+    }
+
+    func testImplicitAsyncIteratorStepDoesNotReevaluateIterable() throws {
+        let result = try replay("""
+        async function run() {
+            let item = new Slow();
+            function second() { item = new Unexpected(); return 0; }
+            function first() { item = new Fast(); produce = second; return 0; }
+            let produce = first;
+            async function* gen() {
+                try { for await (const x of [produce()]) { break; } yield 0; } finally {}
+            }
+            const it = gen();
+            await it.next();
+            item = new Continued();
+        }
+        """)
+        XCTAssertTrue(result.continues)
+        XCTAssertFalse(result.exhausted)
+        XCTAssertTrue(result.writes.isSuperset(of: ["Fast", "Continued"]))
         XCTAssertFalse(result.writes.contains("Unexpected"))
     }
 
