@@ -133,6 +133,7 @@ extension ScriptInvocationEffects {
         }
 
         let sequence = precise ? flow.iteratorSchedules[replay.body.id]?.statements : nil
+        let protectedResume = precise && supportsProtectedResume(replay)
         if case var .pending(pending) = progress {
             if !pending.tail.isEmpty {
                 return enqueueAdvanceAfterControl(
@@ -152,7 +153,7 @@ extension ScriptInvocationEffects {
                 recordIterator(.progress(.pending(pending)), at: replay.location, site: replay.site, state: &queued)
                 return [Path(exit: .normal, state: queued)]
             }
-            if let sequence, pending.site != nil || pending.canStart {
+            if sequence != nil || protectedResume, pending.site != nil || pending.canStart {
                 return drain(
                     pending,
                     advances: pending.queued + 1,
@@ -165,8 +166,17 @@ extension ScriptInvocationEffects {
             }
         }
 
-        if case let .ready(frame) = progress, let sequence {
-            return runSegment(replay, sequence: sequence, frame: frame, from: state, context: context)
+        if case let .ready(frame) = progress {
+            if let sequence {
+                return runSegment(replay, sequence: sequence, frame: frame, from: state, context: context)
+            }
+            if protectedResume {
+                let paths = runProtectedIterator(replay, frame: frame, from: state, context: context)
+                if !replay.isAsync || context.mode == .completion {
+                    return finishProtectedIterator(paths, replay: replay, context: context)
+                }
+                return paths.map { publishProtectedPrefix($0, replay: replay) }
+            }
         }
 
         return uncertainAdvance(
@@ -179,7 +189,7 @@ extension ScriptInvocationEffects {
         _ pending: ScriptIteratorFact.Pending,
         advances: Int,
         replay: IteratorReplay,
-        sequence: [IteratorStatement],
+        sequence: [IteratorStatement]?,
         from state: State,
         context: Context,
         recording iterator: ScriptIteratorFact.Reference
@@ -188,10 +198,12 @@ extension ScriptInvocationEffects {
         // While this request settles, common await handling must not apply its speculative summary.
         let waiting = ScriptCallbackValue(truth: .truthy, iterator: .progress(.ready(pending.frame)))
         settling.values[replay.location] = waiting
-        var paths: [Path] = if let site = pending.site {
+        var paths: [Path] = if let site = pending.site, let sequence {
             settleActive(site, pending: pending, replay: replay, sequence: sequence, from: settling, context: context)
+        } else if pending.site != nil {
+            resumeProtectedRequest(pending.frame, replay: replay, from: settling, context: context)
         } else {
-            runSegment(replay, sequence: sequence, frame: pending.frame, from: settling, context: context)
+            completeAdvance(replay, sequence: sequence, frame: pending.frame, from: settling, context: context)
         }
         paths = settleAdvance(
             paths, number: pending.firstRequest, pending: pending, replay: replay, recording: iterator
@@ -202,7 +214,7 @@ extension ScriptInvocationEffects {
                 let progress = iteratorProgress(at: replay.location, state: path.state)
                 switch progress {
                 case let .ready(frame):
-                    return runSegment(replay, sequence: sequence, frame: frame, from: path.state, context: context)
+                    return completeAdvance(replay, sequence: sequence, frame: frame, from: path.state, context: context)
                 case .complete:
                     // A rejection belongs to the previous request. Subsequent next() calls return done.
                     return [Path(exit: .normal, state: path.state)]
@@ -295,7 +307,7 @@ extension ScriptInvocationEffects {
     }
 
     private enum IteratorPosition: Hashable {
-        case ready(Int)
+        case ready(Int, Suspension?)
         case pending(StableID?, Int, Int, Int, Suspension?, canStart: Bool)
         case complete(ScriptIteratorFact.Completion?)
         case uncertain(Int?)
@@ -303,7 +315,7 @@ extension ScriptInvocationEffects {
 
         init(_ progress: ScriptIteratorFact.Progress) {
             switch progress {
-            case let .ready(frame): self = .ready(frame.statement)
+            case let .ready(frame): self = .ready(frame.statement, frame.suspension)
             case let .pending(pending) where !pending.tail.isEmpty:
                 self = .orderedQueue(pending)
             case let .pending(pending):
@@ -340,6 +352,20 @@ extension ScriptInvocationEffects {
             groups[key, default: []].append(path.state)
         }
         return order.map { Path(exit: $0.exit, state: joined(groups[$0] ?? [])) }
+    }
+
+    mutating func completeAdvance(
+        _ replay: IteratorReplay,
+        sequence: [IteratorStatement]?,
+        frame: ScriptIteratorFact.Frame,
+        from state: State,
+        context: Context
+    ) -> [Path] {
+        if let sequence {
+            return runSegment(replay, sequence: sequence, frame: frame, from: state, context: context)
+        }
+        let paths = runProtectedIterator(replay, frame: frame, from: state, context: context)
+        return finishProtectedIterator(paths, replay: replay, context: context)
     }
 
     mutating func runSegment(

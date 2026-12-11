@@ -37,7 +37,9 @@ final class PR63AsyncIteratorRequestTests: XCTestCase {
             XCTAssertEqual(replay.settleIteratorRequest(request, from: first.state).map(\.exit), [.normal])
 
             _ = replay.advanceIterator(
-                receiver, at: call, state: &state,
+                receiver,
+                at: call,
+                state: &state,
                 context: .init(active: [], mode: .completion, awaiting: [call.id])
             )
             XCTAssertEqual(replay.settleIteratorRequest(request, from: state).map(\.exit), [.normal])

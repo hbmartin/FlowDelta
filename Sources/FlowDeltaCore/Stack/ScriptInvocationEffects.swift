@@ -24,6 +24,8 @@ struct ScriptInvocationEffects {
         let mayReject: Bool
         var adoption: [Settlement]?
         var isYield = false
+        var blocked = false
+        var iteratorUnwind: [StableID: Exit] = [:]
     }
 
     struct DeferredScope: Hashable, Sendable {
@@ -74,6 +76,9 @@ struct ScriptInvocationEffects {
         var hasFinalizer = false
         var isAsync = false
         var iteratorReplay = false
+        var structuredIterator = false
+        var iteratorResume: IteratorResume?
+        var iteratorUnwind: [StableID: Exit] = [:]
         var callSites: [StableID] = []
     }
 
@@ -406,12 +411,22 @@ struct ScriptInvocationEffects {
 }
 
 extension ScriptInvocationEffects {
+    var remainingVisits: Int {
+        visitsLeft
+    }
+
     mutating func consumeVisit() -> Bool {
-        guard visitsLeft > 0 else {
+        consumeVisits(1)
+    }
+
+    @discardableResult
+    mutating func consumeVisits(_ count: Int) -> Bool {
+        guard count <= visitsLeft else {
+            visitsLeft = 0
             exhausted = true
             return false
         }
-        visitsLeft -= 1
+        visitsLeft -= count
         return true
     }
 
@@ -491,7 +506,13 @@ extension ScriptInvocationEffects {
 
     private mutating func visitChildren(_ node: SyntaxNode, state: inout State, context: Context) -> Bool {
         // Instance field initializers are branches (`ScriptReceiverFlow.branches(of:)`) that may run.
+        let resuming = context.iteratorResume.flatMap { resume in
+            node.range.utf16Range.contains(resume.site.offset) ? resume.site.offset : nil
+        }
         for child in node.children where Self.isOperand(child) {
+            if let resuming, child.range.end.utf16Offset <= resuming {
+                continue
+            }
             if Self.isBindingTarget(child, of: node) {
                 if !visitPatternExpressions(child, state: &state, context: context) {
                     return false

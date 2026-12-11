@@ -12,26 +12,35 @@ enum ScriptIteratorFact: Hashable, Sendable {
 
     struct Frame: Hashable, Sendable {
         let statement: Int
+        let suspension: ScriptInvocationEffects.Suspension?
         let values: [ScriptReceiverFlow.Location: ScriptCallbackValue]
         let hints: [ScriptReceiverFlow.Location: ReceiverTypeHint]
         let initialized: Set<ScriptReceiverFlow.Location>
         let maybeInitialized: Set<ScriptReceiverFlow.Location>
         private init(
             statement: Int,
+            suspension: ScriptInvocationEffects.Suspension?,
             values: [ScriptReceiverFlow.Location: ScriptCallbackValue],
             hints: [ScriptReceiverFlow.Location: ReceiverTypeHint],
             initialized: Set<ScriptReceiverFlow.Location>,
             maybeInitialized: Set<ScriptReceiverFlow.Location>
         ) {
             self.statement = statement
+            self.suspension = suspension
             self.values = values
             self.hints = hints
             self.initialized = initialized
             self.maybeInitialized = maybeInitialized
         }
 
-        init(statement: Int, scope: Range<Int>, state: ScriptInvocationEffects.State) {
+        init(
+            statement: Int,
+            scope: Range<Int>,
+            state: ScriptInvocationEffects.State,
+            suspension: ScriptInvocationEffects.Suspension? = nil
+        ) {
             self.statement = statement
+            self.suspension = suspension
             values = state.values.filter { scope.contains($0.key.scope.lowerBound) }
             hints = state.receiverHints.filter { scope.contains($0.key.scope.lowerBound) }
             initialized = state.initialized.filter { scope.contains($0.scope.lowerBound) }
@@ -49,6 +58,7 @@ enum ScriptIteratorFact: Hashable, Sendable {
             }
             return Self(
                 statement: min(statement, other.statement),
+                suspension: suspension == other.suspension ? suspension : nil,
                 values: all,
                 hints: mergedHints,
                 initialized: initialized.intersection(other.initialized),
@@ -62,9 +72,15 @@ enum ScriptIteratorFact: Hashable, Sendable {
         case throwing
     }
 
+    enum StartedControl: Hashable, Sendable {
+        case suspended(Frame)
+        case finished(ScriptInvocationEffects.Exit)
+    }
+
     enum QueuedRequest: Hashable, Sendable {
         case advance
         case control(ControlRequest)
+        case startedControl([StartedControl])
     }
 
     struct Pending: Hashable, Sendable {
@@ -172,7 +188,8 @@ enum ScriptIteratorFact: Hashable, Sendable {
             switch (self, other) {
             case (.complete, .complete):
                 return .complete()
-            case let (.ready(lhs), .ready(rhs)) where lhs.statement == rhs.statement:
+            case let (.ready(lhs), .ready(rhs))
+                where lhs.statement == rhs.statement && lhs.suspension == rhs.suspension:
                 return .ready(lhs.joined(with: rhs))
             case let (.pending(lhs), .pending(rhs))
                 where lhs.tail == rhs.tail && lhs.beforeTail == rhs.beforeTail
@@ -233,9 +250,34 @@ struct ScriptIteratorSchedule {
     }
 
     let statements: [Statement]?
+    let supportsProtectedResume: Bool
 
     init(body: SyntaxNode) {
         statements = Self.orderedStatements(in: body)
+        supportsProtectedResume = statements == nil && Self.supportsProtectedResume(body)
+    }
+
+    private static func supportsProtectedResume(_ body: SyntaxNode) -> Bool {
+        let resumableAncestors: Set = [
+            "statement_block", "if_statement", "else_clause", "try_statement", "catch_clause", "finally_clause"
+        ]
+        var hasProtectedYield = false
+        var pending: [(SyntaxNode, Bool, Bool, Bool)] = [(body, true, false, false)]
+        while let (node, supported, expression, inTry) = pending.popLast() {
+            if ScriptReceiverFlow.callables.contains(node.kind) {
+                continue
+            }
+            if node.kind == "yield_expression" || node.kind == "await_expression" {
+                guard supported, expression, !node.children.contains(where: { $0.kind == "*" }) else { return false }
+                hasProtectedYield = hasProtectedYield || inTry && node.kind == "yield_expression"
+            }
+            let isStatement = node.kind == "expression_statement"
+            let canResume = supported && (isStatement || resumableAncestors.contains(node.kind))
+            for child in node.children where ScriptInvocationEffects.isOperand(child) {
+                pending.append((child, canResume, isStatement, inTry || node.kind == "try_statement"))
+            }
+        }
+        return hasProtectedYield
     }
 
     private static func orderedStatements(in body: SyntaxNode) -> [Statement]? {

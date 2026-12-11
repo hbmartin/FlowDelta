@@ -101,6 +101,9 @@ extension ScriptInvocationEffects {
     }
 
     mutating func visitAwait(_ node: SyntaxNode, state: inout State, context: Context) -> Bool {
+        if let continues = injectIteratorResume(at: node, state: state, context: context) {
+            return continues
+        }
         if context.resumingAt == node.range.start.utf16Offset {
             return true
         }
@@ -128,10 +131,27 @@ extension ScriptInvocationEffects {
     }
 
     mutating func visitIteratorYield(_ node: SyntaxNode, state: inout State, context: Context) -> Bool {
+        if let continues = injectIteratorResume(at: node, state: state, context: context) {
+            return continues
+        }
         if !context.isAsync {
             // A synchronous generator hands the value back without awaiting it. Its segment ends at the yield.
-            guard let operand = node.children.first(where: Self.isOperand) else { return true }
-            return visit(operand, state: &state, context: context)
+            if let operand = node.children.first(where: Self.isOperand),
+               !visit(operand, state: &state, context: context)
+            {
+                return false
+            }
+            if context.structuredIterator {
+                let site = Suspension(
+                    offset: node.range.start.utf16Offset,
+                    mayReject: false,
+                    isYield: true,
+                    iteratorUnwind: context.iteratorUnwind
+                )
+                stop(Path(exit: .suspended(site), state: state))
+                return false
+            }
+            return true
         }
         if context.mode != .completion, !ScriptReceiverFlow.delegatedCalls(of: node).isEmpty {
             // The delegate's synchronous prefix runs before the delegating generator can suspend.
@@ -175,7 +195,12 @@ extension ScriptInvocationEffects {
             let adoption = context.iteratorReplay
                 ? operand.map { awaitSettlements(of: $0, in: &state) } ?? [.fulfilled] : nil
             let site = Suspension(
-                offset: node.range.start.utf16Offset, mayReject: mayReject, adoption: adoption, isYield: isYield
+                offset: node.range.start.utf16Offset,
+                mayReject: mayReject,
+                adoption: adoption,
+                isYield: isYield,
+                blocked: context.structuredIterator && operand.map(flow.isPermanentlyPending) == true,
+                iteratorUnwind: context.iteratorUnwind
             )
             stop(Path(exit: .suspended(site), state: state))
             return false
