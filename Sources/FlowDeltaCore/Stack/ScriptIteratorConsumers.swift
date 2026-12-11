@@ -79,7 +79,10 @@ extension ScriptInvocationEffects {
                 replay, progress: progress, throwing: method == "throw", from: state, context: nested
             )
             if capturing {
-                paths += outcomes.map { capturedResult(of: $0, at: node.id, isAsync: isAsync) }
+                paths += outcomes.map { outcome in
+                    isAsync ? capturedResult(of: outcome, at: node.id, isAsync: true)
+                        : Self.capturedStep(outcome, at: node.id)
+                }
             } else {
                 paths += invocationPaths(outcomes, isAsync: isAsync, awaits: awaited, returnsResult: returning)
             }
@@ -129,16 +132,40 @@ extension ScriptInvocationEffects {
                 return [Path(exit: throwing ? .thrown : .normal, state: result)]
             }
         }
-        // A cleanup may yield, catch the thrown value, or refer to live variables. Keep that possibility
-        // and any previously queued effects, including when the reference summarizes multiple allocations.
-        var possible = restoringIterator(progress.frame, to: result)
-        widen(cleanup, state: &possible)
-        let writes = possible.writes.subtracting(result.writes).filter {
+        return widenIteratorCleanup(cleanup, replay: replay, progress: progress, throwing: throwing, from: result)
+    }
+
+    private mutating func widenIteratorCleanup(
+        _ cleanup: [SyntaxNode],
+        replay: IteratorReplay,
+        progress: ScriptIteratorFact.Progress,
+        throwing: Bool,
+        from state: State
+    ) -> [Path] {
+        var result = restoringIterator(progress.frame, to: state)
+        widen(cleanup, state: &result)
+        let writes = result.writes.subtracting(state.writes).filter {
             !replay.scope.contains($0.location.scope.lowerBound) && !ScriptReceiverFlow.isIteratorLocation($0.location)
         }
-        result = joined([result, removingScope(replay.scope, from: possible)])
-        publish(.uncertain(progress.frame, progress.deferred.union(writes)), replay: replay, state: &result)
-        return [Path(exit: .normal, state: result)]
+        result = joined([state, removingScope(replay.scope, from: result)])
+        // The active cleanup depends on the saved suspension. Summarize each region independently.
+        let summaries = cleanup.map { ScriptIteratorPrefix(flow: flow, statements: [$0][...], isAsync: replay.isAsync) }
+        let canYield = summaries.contains(where: \.mayYield)
+        let canHandle = cleanup.contains { $0.kind == "catch_clause" }
+        let canOverride = summaries.contains(where: \.mayReturn)
+        var paths: [Path] = []
+        if !throwing || canHandle || canOverride || canYield {
+            var normal = result
+            let next: ScriptIteratorFact.Progress = canYield
+                ? .uncertain(progress.frame, progress.deferred.union(writes)) : .complete()
+            publish(next, replay: replay, state: &normal)
+            paths.append(Path(exit: .normal, state: normal))
+        }
+        if throwing || summaries.contains(where: \.mayThrow) {
+            publish(.complete(), replay: replay, state: &result)
+            paths.append(Path(exit: .thrown, state: result))
+        }
+        return paths
     }
 
     mutating func drainClosing(
