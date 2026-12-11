@@ -59,9 +59,9 @@ struct PythonPackageBindings: Sendable {
         guard let root = parsedRoot ?? Self.parse(snapshot.text) else { return nil }
         path = snapshot.path
         isPackage = isInitializer
-        if root.hasError {
-            // A parse error leaves the module's bindings unknown, so the namespace stays empty, but each class and
-            // callable outside the broken syntax keeps its facts.
+        let hasError = root.hasError
+        if hasError {
+            // Keep definition facts outside the broken syntax, including intact nested definitions.
             var pending = [root]
             while let node = pending.popLast() {
                 if node.hasError {
@@ -72,8 +72,11 @@ struct PythonPackageBindings: Sendable {
             }
         } else {
             readDefinitions(in: root, text: snapshot.text)
-            read(root, text: snapshot.text)
         }
+        // Only intact module statements have a known binding scope in a partially parsed file.
+        let statements = children(root)
+        let bindingStatements = hasError ? statements.filter { !$0.hasError && !$0.isMissing } : statements
+        read(bindingStatements, text: snapshot.text)
         receiverNamespace = PythonReceiverNamespace(
             events: receiverEvents,
             callables: [:],
@@ -120,8 +123,8 @@ struct PythonPackageBindings: Sendable {
         bindings[name] ?? (hasWildcardImport ? .unknown : nil)
     }
 
-    private mutating func read(_ root: Node, text: String) {
-        var pending = children(root).reversed().map { Step.visit($0, conditional: false, publishesNames: true) }
+    private mutating func read(_ statements: [Node], text: String) {
+        var pending = statements.reversed().map { Step.visit($0, conditional: false, publishesNames: true) }
         while let step = pending.popLast() {
             switch step {
             case let .publish(name, value, conditional, offset):

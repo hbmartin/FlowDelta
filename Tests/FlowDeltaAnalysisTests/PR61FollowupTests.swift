@@ -234,6 +234,54 @@ final class PR61FollowupTests: XCTestCase {
         )
     }
 
+    func testPythonRecoveryRetainsIntactModuleRebindings() throws {
+        let report = try analyzeMembers([
+            ("models.py", .python, "", """
+            class Base:
+                def save(self): pass
+
+            class Child(Base):
+                pass
+
+            class Conditional(Base):
+                pass
+
+            class Unchanged(Base):
+                pass
+
+            Child = None
+            if flag:
+                Conditional = None
+
+            def local():
+                Unchanged = None
+
+            def broken(:
+                pass
+            """),
+            ("use.py", .python, "", """
+            from models import Child, Conditional, Unchanged
+
+            def changed():
+                Child().save()
+
+            def conditional():
+                Conditional().save()
+
+            def unchanged():
+                Unchanged().save()
+            """)
+        ])
+        XCTAssertEqual(
+            try pr53Edges(report, callers: ["changed", "conditional", "unchanged"], members: ["save"]),
+            [
+                "changed -> ?save",
+                "conditional -> ?save",
+                "unchanged -> Base.save @ models.py"
+            ]
+        )
+    }
+
     private func fixture(_ name: String, files: [(String, SourceLanguage)]) throws -> RevisionFlowDeltaReport {
         let root = try XCTUnwrap(Bundle.module.resourceURL).appendingPathComponent("Fixtures/PR61/" + name)
         return try analyzeMembers(files.map { path, language in
