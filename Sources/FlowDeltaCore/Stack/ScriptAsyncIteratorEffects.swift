@@ -159,7 +159,8 @@ extension ScriptInvocationEffects {
                     replay: replay,
                     sequence: sequence,
                     from: state,
-                    context: context
+                    context: context,
+                    recording: iterator
                 )
             }
         }
@@ -181,7 +182,7 @@ extension ScriptInvocationEffects {
         sequence: [IteratorStatement],
         from state: State,
         context: Context,
-        recording iterator: ScriptIteratorFact.Reference? = nil
+        recording iterator: ScriptIteratorFact.Reference
     ) -> [Path] {
         var settling = state
         // While this request settles, common await handling must not apply its speculative summary.
@@ -226,18 +227,23 @@ extension ScriptInvocationEffects {
         number: Int,
         pending: ScriptIteratorFact.Pending,
         replay: IteratorReplay,
-        recording iterator: ScriptIteratorFact.Reference?
+        recording iterator: ScriptIteratorFact.Reference
     ) -> [Path] {
         invocationPaths(paths, isAsync: true, awaits: true, returnsResult: false).map { outcome in
             var path = outcome
-            if let iterator, let origin = pending.origin {
-                rememberIteratorOutcome(&path, iterator: iterator, origin: origin, number: number, at: replay.site)
-            }
             guard let origin = pending.origin, number <= pending.firstRequest + pending.queued,
-                  case .complete(nil) = iteratorProgress(at: replay.location, state: path.state),
                   path.exit == .normal || path.exit == .thrown || path.exit == .blocked
             else { return path }
-            var settled = path
+            // The compact completion already describes this and all later admitted advances.
+            switch iteratorProgress(at: replay.location, state: path.state) {
+            case let .complete(completion?) where completion.origin == origin && completion.lastAdmitted >= number:
+                return path
+            case .complete(nil):
+                break
+            default:
+                rememberIteratorOutcome(&path, iterator: iterator, origin: origin, number: number, at: replay.site)
+                return path
+            }
             let completion = ScriptIteratorFact.Completion(
                 origin: origin,
                 terminalRequest: number,
@@ -248,9 +254,9 @@ extension ScriptInvocationEffects {
                 .progress(.complete(completion)),
                 at: replay.location,
                 site: replay.site,
-                state: &settled.state
+                state: &path.state
             )
-            return settled
+            return path
         }
     }
 

@@ -301,7 +301,8 @@ extension ScriptInvocationEffects {
             return widenUnsettledRequest(pending, request: request, at: location, from: state)
         }
         let paths = drain(
-            pending, advances: advances, replay: replay, sequence: sequence, from: state, context: context
+            pending, advances: advances, replay: replay, sequence: sequence, from: state, context: context,
+            recording: request.iterator
         )
         let remaining = pending.queued - advances
         guard remaining > 0 else { return paths }
