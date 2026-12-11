@@ -39,7 +39,9 @@ final class PR62PythonManagerTests: XCTestCase {
         let nested = try XCTUnwrap(entities.first { $0.name == "nested" })
         let flow = PythonReceiverFlow(entity: nested, annotations: [])
         let local = PythonReceiverFlow.State.type(.init(type: "A"))
-        XCTAssertTrue(flow.globalWriteDelta(["shared"], in: ["shared": local]).isEmpty)
+        let scope = nested.body.range.utf16Range
+        let region = PythonReceiverFlow.Region(scope: scope, through: scope.upperBound)
+        XCTAssertTrue(flow.globalWriteDelta(["shared"], in: region, state: ["shared": local]).isEmpty)
     }
 
     private static let source = """

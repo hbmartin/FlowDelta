@@ -13,8 +13,11 @@ struct PythonPackageBindings: Sendable {
     }
 
     private enum Step {
-        case visit(Node, conditional: Bool, publishesNames: Bool)
+        case visit(Node, conditional: Bool, publishesNames: Bool, executes: Bool)
         case publish(String, Binding, conditional: Bool, offset: Int)
+        case invalidate(Set<String>, conditional: Bool, offset: Int)
+        case enterManager(Node, scope: Int, conditional: Bool, isAsync: Bool)
+        case leaveManagers(scope: Int, conditional: Bool, offset: Int)
     }
 
     private var bindings: [String: Binding] = [:]
@@ -33,6 +36,15 @@ struct PythonPackageBindings: Sendable {
     private(set) var receiverNamespace = PythonReceiverNamespace()
     private let path: String
     private let isPackage: Bool
+    private var appliesModuleEffects = false
+    private var managerExits: [Int: [Set<String>]] = [:]
+
+    private init(path: String, isPackage: Bool, definitions: PythonDefinitionFacts, appliesModuleEffects: Bool) {
+        self.path = path
+        self.isPackage = isPackage
+        self.definitions = definitions
+        self.appliesModuleEffects = appliesModuleEffects
+    }
 
     static func byRevision(
         _ snapshots: [MemberIndex.Side: [String: SourceSnapshot]]
@@ -57,8 +69,7 @@ struct PythonPackageBindings: Sendable {
               || snapshot.text.contains("def")
         else { return nil }
         guard let root = parsedRoot ?? Self.parse(snapshot.text) else { return nil }
-        path = snapshot.path
-        isPackage = isInitializer
+        self.init(path: snapshot.path, isPackage: isInitializer, definitions: .init(), appliesModuleEffects: false)
         let hasError = root.hasError
         if hasError {
             // Keep definition facts outside the broken syntax, including intact nested definitions.
@@ -86,6 +97,13 @@ struct PythonPackageBindings: Sendable {
             writeEvents: [:]
         )
         classifyDecorators()
+        if definitions.callables.values.contains(where: { callable in
+            let writes = callable.effects.writesByExecutionKind
+            return [.synchronous, .managerEnter, .managerExit].contains { writes[$0]?.isEmpty == false }
+        }) {
+            self = Self(path: path, isPackage: isPackage, definitions: definitions, appliesModuleEffects: true)
+            read(bindingStatements, text: snapshot.text)
+        }
         receiverNamespace = makeReceiverNamespace()
         callableEvents.removeAll()
     }
@@ -124,19 +142,47 @@ struct PythonPackageBindings: Sendable {
     }
 
     private mutating func read(_ statements: [Node], text: String) {
-        var pending = statements.reversed().map { Step.visit($0, conditional: false, publishesNames: true) }
+        var pending = statements.reversed().map {
+            Step.visit($0, conditional: false, publishesNames: true, executes: appliesModuleEffects)
+        }
         while let step = pending.popLast() {
             switch step {
             case let .publish(name, value, conditional, offset):
                 set(name, to: value, conditional: conditional, at: offset)
-            case let .visit(node, conditional, publishesNames):
-                read(node, text: text, conditional: conditional, publishesNames: publishesNames, pending: &pending)
+            case let .visit(node, conditional, publishesNames, executes):
+                read(
+                    node,
+                    text: text,
+                    conditional: conditional,
+                    publishesNames: publishesNames,
+                    executes: executes,
+                    pending: &pending
+                )
+            case let .invalidate(names, conditional, offset):
+                for name in names.sorted() {
+                    set(name, to: .unknown, conditional: conditional, at: offset)
+                }
+            case let .enterManager(item, scope, conditional, isAsync):
+                enterManager(
+                    item,
+                    scope: scope,
+                    conditional: conditional,
+                    isAsync: isAsync,
+                    text: text,
+                    pending: &pending
+                )
+            case let .leaveManagers(scope, conditional, offset):
+                for names in (managerExits.removeValue(forKey: scope) ?? []).reversed() {
+                    for name in names.sorted() {
+                        set(name, to: .unknown, conditional: conditional, at: offset)
+                    }
+                }
             }
         }
     }
 
     private mutating func read(
-        _ node: Node, text: String, conditional: Bool, publishesNames: Bool, pending: inout [Step]
+        _ node: Node, text: String, conditional: Bool, publishesNames: Bool, executes: Bool, pending: inout [Step]
     ) {
         let declaration = node.child(byFieldName: "definition") ?? node
         switch declaration.nodeType {
@@ -151,7 +197,17 @@ struct PythonPackageBindings: Sendable {
             )
         case "import_statement", "import_from_statement":
             readImport(node, text: text, conditional: conditional, publishesNames: publishesNames)
+        case "with_statement" where executes && publishesNames:
+            readManagers(node, conditional: conditional, pending: &pending)
         default:
+            if executes, publishesNames, node.nodeType == "call" {
+                let writes = moduleCallees(of: node, text: text).reduce(into: Set<String>()) { writes, callee in
+                    writes.formUnion(callee.writesByExecutionKind[.synchronous] ?? [])
+                }
+                if !writes.isEmpty {
+                    pending.append(.invalidate(writes, conditional: conditional, offset: NSMaxRange(node.range)))
+                }
+            }
             let nested = conditional || Self.conditional.contains(node.nodeType ?? "")
             let children = children(node)
             if publishesNames {
@@ -178,7 +234,8 @@ struct PythonPackageBindings: Sendable {
                 .visit(
                     $0,
                     conditional: $0.nodeType == "finally_clause" ? conditional : nested,
-                    publishesNames: publishesNames
+                    publishesNames: publishesNames,
+                    executes: executes && node.nodeType != "generator_expression"
                 )
             })
         }
@@ -212,7 +269,7 @@ struct PythonPackageBindings: Sendable {
         if isPackage, declaration.nodeType == "class_definition",
            let body = declaration.child(byFieldName: "body")
         {
-            pending.append(.visit(body, conditional: conditional, publishesNames: false))
+            pending.append(.visit(body, conditional: conditional, publishesNames: false, executes: false))
         }
     }
 
@@ -447,137 +504,49 @@ struct PythonPackageBindings: Sendable {
     ]
 }
 
-/// Module imports are consulted after lexical lookup so parameters and locals can still shadow them.
-package struct PythonReceiverNamespace: Sendable {
-    enum Value: Equatable, Sendable {
-        case imported(MemberReceiverBindings.PythonImportBinding)
-        case localClass(PythonModuleClass)
-        case callable(Int)
-        case unknown
+extension PythonPackageBindings {
+    private func moduleCallees(of node: Node, text: String) -> [PythonCallableEffects] {
+        guard node.nodeType == "call", let callee = node.child(byFieldName: "function"),
+              callee.nodeType == "identifier", let name = spelling(callee, in: text)
+        else { return [] }
+        return (possibleCallables[name] ?? []).compactMap { definitions.callables[$0]?.effects }
     }
 
-    struct Event: Sendable {
-        let offset: Int
-        let value: Value
+    private func readManagers(_ node: Node, conditional: Bool, pending: inout [Step]) {
+        guard let clause = children(node).first(where: { $0.nodeType == "with_clause" }),
+              let body = node.child(byFieldName: "body")
+        else { return }
+        let scope = node.range.location
+        let isAsync = (0 ..< node.childCount).contains { node.child(at: $0)?.nodeType == "async" }
+        pending.append(.leaveManagers(scope: scope, conditional: conditional, offset: NSMaxRange(node.range)))
+        pending.append(.visit(body, conditional: true, publishesNames: true, executes: true))
+        pending += children(clause).reversed().map {
+            .enterManager($0, scope: scope, conditional: conditional, isAsync: isAsync)
+        }
     }
 
-    struct WriteEvent: Sendable {
-        let offset: Int
-        let writes: [PythonExecutionKind: Set<String>]
-    }
-
-    private let events: [String: [Event]]
-    private let callables: [Int: PythonCallableEffects]
-    private let classes: [Int: PythonDefinitionFacts.Class]
-    private let firstBindings: [String: Int]
-    private let firstWildcard: Int?
-    private let writeEvents: [String: [WriteEvent]]
-    private var eager = false
-
-    package init() {
-        self.init(events: [:], callables: [:], classes: [:], firstBindings: [:], firstWildcard: nil, writeEvents: [:])
-    }
-
-    init(
-        events: [String: [Event]],
-        callables: [Int: PythonCallableEffects],
-        classes: [Int: PythonDefinitionFacts.Class],
-        firstBindings: [String: Int],
-        firstWildcard: Int?,
-        writeEvents: [String: [WriteEvent]]
+    private mutating func enterManager(
+        _ item: Node, scope: Int, conditional: Bool, isAsync: Bool, text: String, pending: inout [Step]
     ) {
-        self.events = events.mapValues { $0.sorted { $0.offset < $1.offset } }
-        self.callables = callables
-        self.classes = classes
-        self.firstBindings = firstBindings
-        self.firstWildcard = firstWildcard
-        self.writeEvents = writeEvents.mapValues { $0.sorted { $0.offset < $1.offset } }
-    }
-
-    func classFacts(at offset: Int) -> PythonDefinitionFacts.Class? {
-        classes[offset]
-    }
-
-    func possibleGlobalWrites(of name: String, at offset: Int) -> [PythonExecutionKind: Set<String>] {
-        writeEvents[name]?.last { !eager || $0.offset <= offset }?.writes ?? [:]
-    }
-
-    func hasLaterBinding(_ name: String, after offset: Int) -> Bool {
-        eager && (events[name]?.last?.offset ?? offset) > offset
-    }
-
-    func allCallableWrites(of name: String) -> Set<String> {
-        writeEvents[name, default: []].reduce(into: []) { result, event in
-            for writes in event.writes.values {
-                result.formUnion(writes)
+        guard let value = item.child(byFieldName: "value") else { return }
+        let alias = value.child(byFieldName: "alias")
+        let operand = alias == nil ? value : children(value).first ?? value
+        let kind: PythonExecutionKind = isAsync ? .asyncGenerator : .generator
+        let callees = moduleCallees(of: operand, text: text)
+        let phases = callees.reduce(into: [PythonExecutionKind: Set<String>]()) { phases, callee in
+            if callee.kind == kind, let writes = callee.managerWrites {
+                phases.merge(writes) { $0.union($1) }
             }
         }
-    }
-
-    func callable(at offset: Int) -> PythonCallableEffects? {
-        callables[offset]
-    }
-
-    func callable(named name: String, at offset: Int) -> PythonCallableEffects? {
-        guard case let .callable(declaration) = event(name, at: offset)?.value else { return nil }
-        return callables[declaration]
-    }
-
-    func inExecutionOrder(_ eager: Bool) -> Self {
-        var result = self
-        result.eager = eager
-        return result
-    }
-
-    func nonImportBinding(_ name: String, at offset: Int) -> MemberReceiverBindings.Binding? {
-        let binding = binding(name, at: offset)
-        return binding?.pythonImport == nil ? binding : nil
-    }
-
-    private func event(_ name: String, at offset: Int) -> Event? {
-        guard let history = events[name], let final = history.last else { return nil }
-        let event: Event
-        if eager {
-            var low = 0
-            var high = history.count
-            while low < high {
-                let middle = low + (high - low) / 2
-                if history[middle].offset <= offset {
-                    low = middle + 1
-                } else {
-                    high = middle
-                }
-            }
-            guard low > 0 else { return nil }
-            event = history[low - 1]
-        } else {
-            event = final
+        if let exits = phases[.managerExit], !exits.isEmpty {
+            managerExits[scope, default: []].append(exits)
         }
-        return event
-    }
-
-    /// Whether the module's last binding of the name leaves its value unknown, as a conditional import over a class
-    /// does, so that no declaration of the name says what an importer reads.
-    func endsUnknown(_ name: String) -> Bool {
-        events[name]?.last?.value == .unknown
-    }
-
-    func containsBinding(_ name: String, at offset: Int) -> Bool {
-        let first = min(firstBindings[name] ?? Int.max, firstWildcard ?? Int.max)
-        return first != Int.max && (!eager || first <= offset)
-    }
-
-    func binding(_ name: String, at offset: Int) -> MemberReceiverBindings.Binding? {
-        guard let event = event(name, at: offset) else { return nil }
-        var binding = MemberReceiverBindings.Binding(
-            hint: ReceiverTypeHint(), evidence: .known, from: event.offset, through: Int.max, scopeStart: nil
-        )
-        switch event.value {
-        case let .imported(origin): binding.pythonImport = origin
-        case let .localClass(declaration): binding.pythonModuleClass = declaration
-        case .callable: return nil
-        case .unknown: break
+        if let alias {
+            pending.append(.visit(alias, conditional: true, publishesNames: true, executes: true))
         }
-        return binding
+        if let entry = phases[.managerEnter], !entry.isEmpty {
+            pending.append(.invalidate(entry, conditional: conditional, offset: NSMaxRange(operand.range)))
+        }
+        pending.append(.visit(operand, conditional: conditional, publishesNames: true, executes: true))
     }
 }
