@@ -405,6 +405,7 @@ extension ScriptInvocationEffects {
         let location: Location
         let site: StableID
         let canReplayPrefix: Bool
+        let isAsync: Bool
 
         var scope: Range<Int> {
             body.range.utf16Range

@@ -385,7 +385,11 @@ final class PR60ScriptIteratorTests: XCTestCase {
             let reference = ScriptIteratorFact.Reference(creation: body.id, callable: generator.id)
             var invocation = ScriptInvocationEffects(flow: flow, node: body)
             let replay = ScriptInvocationEffects.IteratorReplay(
-                body: generatorBody, location: flow.iteratorLocation(reference), site: body.id, canReplayPrefix: true
+                body: generatorBody,
+                location: flow.iteratorLocation(reference),
+                site: body.id,
+                canReplayPrefix: true,
+                isAsync: true
             )
             _ = invocation.otherResumes(replay, progress: .uncertain(nil, []), covering: 0, from: .init(values: [:]))
             return flow.iteratorPreviews.statistics.resumeTransfers

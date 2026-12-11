@@ -138,7 +138,9 @@ struct ScriptInvocationWidening {
                 if delegatedSites.contains(node.id), direct.targets.contains(id),
                    ScriptInvocationEffects.isGenerator(closure), let body = closure.firstChild(fieldName: "body")
                 {
-                    followDelegate(body, adopted: adoptedSites.contains(node.id))
+                    followDelegate(
+                        body, isAsync: ScriptInvocationEffects.isAsync(closure), adopted: adoptedSites.contains(node.id)
+                    )
                 }
                 if adoptedSites.contains(node.id), direct.targets.contains(id), let suffix = asyncSuffixes[id],
                    adoptedCallables.insert(id).inserted
@@ -162,7 +164,7 @@ struct ScriptInvocationWidening {
     private mutating func follow(_ closure: SyntaxNode) {
         let roots = flow.replayRoots(of: closure)
         if synchronousOnly, ScriptInvocationEffects.isAsync(closure), !ScriptInvocationEffects.isGenerator(closure) {
-            let prefix = ScriptIteratorPrefix(flow: flow, statements: roots[...])
+            let prefix = ScriptIteratorPrefix(flow: flow, statements: roots[...], isAsync: true)
             delegatedSites.formUnion(prefix.delegatedSites)
             addOperations(prefix.immediate)
             detachedOperations += prefix.deferred
@@ -185,7 +187,9 @@ struct ScriptInvocationWidening {
             let location = flow.iteratorLocation(iterator)
             reads.insert(location)
             let progress = capture(location)?.iterator
-            guard let body = flow.callableNodes[iterator.callable]?.firstChild(fieldName: "body") else { continue }
+            guard let closure = flow.callableNodes[iterator.callable],
+                  let body = closure.firstChild(fieldName: "body")
+            else { continue }
             let position: ScriptIteratorFact.Progress? = if case let .progress(position) = progress {
                 position
             } else {
@@ -209,29 +213,34 @@ struct ScriptInvocationWidening {
             }
             iteratorScopes.insert(body.range.utf16Range)
             if synchronousOnly {
-                followIteratorPrefix(body, at: position?.frame?.statement ?? 0, adopted: adopted)
+                followIteratorPrefix(
+                    body,
+                    at: position?.frame?.statement ?? 0,
+                    isAsync: ScriptInvocationEffects.isAsync(closure),
+                    adopted: adopted
+                )
             } else if followed.insert(body.id).inserted {
                 pending.append(body)
             }
         }
     }
 
-    private mutating func followDelegate(_ body: SyntaxNode, adopted: Bool) {
+    private mutating func followDelegate(_ body: SyntaxNode, isAsync: Bool, adopted: Bool) {
         iteratorScopes.insert(body.range.utf16Range)
         if synchronousOnly {
-            followIteratorPrefix(body, at: 0, adopted: adopted)
+            followIteratorPrefix(body, at: 0, isAsync: isAsync, adopted: adopted)
         } else if followed.insert(body.id).inserted {
             pending.append(body)
         }
     }
 
-    private mutating func followIteratorPrefix(_ body: SyntaxNode, at start: Int, adopted: Bool) {
+    private mutating func followIteratorPrefix(_ body: SyntaxNode, at start: Int, isAsync: Bool, adopted: Bool) {
         let entry = IteratorStart(body: body.id, statement: start)
         let first = iteratorStarts.insert(entry).inserted
-        let adoptedNow = adopted && adoptedIteratorStarts.insert(entry).inserted
+        let adoptedNow = isAsync && adopted && adoptedIteratorStarts.insert(entry).inserted
         guard first || adoptedNow else { return }
         let statements = body.children.filter(ScriptInvocationEffects.isOperand).dropFirst(start)
-        let prefix = ScriptIteratorPrefix(flow: flow, statements: statements)
+        let prefix = ScriptIteratorPrefix(flow: flow, statements: statements, isAsync: isAsync)
         delegatedSites.formUnion(prefix.delegatedSites)
         if first {
             addOperations(prefix.immediate)

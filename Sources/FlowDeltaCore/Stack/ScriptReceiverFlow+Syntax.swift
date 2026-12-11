@@ -71,7 +71,7 @@ extension ScriptReceiverFlow {
         guard node.kind == "yield_expression", node.children.contains(where: { $0.kind == "*" }),
               let operand = node.children.first(where: ScriptInvocationEffects.isOperand)
         else { return [] }
-        return resultCalls(in: operand)
+        return ScriptInvocationEffects.possibleResultLeaves(of: operand).filter { $0.kind == "call_expression" }
     }
 
     static func names(in pattern: SyntaxNode) -> [String] {

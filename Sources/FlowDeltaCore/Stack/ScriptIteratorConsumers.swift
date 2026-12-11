@@ -64,9 +64,11 @@ extension ScriptInvocationEffects {
                   let body = closure.firstChild(fieldName: "body")
             else { continue }
             let location = flow.iteratorLocation(iterator)
-            let replay = IteratorReplay(body: body, location: location, site: node.id, canReplayPrefix: false)
-            let progress = iteratorProgress(at: location, state: state)
             let isAsync = Self.isAsync(closure)
+            let replay = IteratorReplay(
+                body: body, location: location, site: node.id, canReplayPrefix: false, isAsync: isAsync
+            )
+            let progress = iteratorProgress(at: location, state: state)
             var nested = context
             if awaited || !isAsync {
                 nested.mode = .completion

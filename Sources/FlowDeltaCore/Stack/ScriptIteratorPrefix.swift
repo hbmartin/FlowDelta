@@ -40,6 +40,8 @@ struct ScriptIteratorPrefix {
 
     private let flow: ScriptReceiverFlow
     private let resumeAfter: Int?
+    private let isAsync: Bool
+    private(set) var canThrowBeforeSuspending = false
     private(set) var resumePoints: Set<StableID> = []
     private var controls: [ScriptInvocationEffects.Control] = []
     private var transfers: [Entry: Transfer] = [:]
@@ -59,12 +61,15 @@ struct ScriptIteratorPrefix {
     init(
         flow: ScriptReceiverFlow,
         statements: ArraySlice<SyntaxNode>,
+        isAsync: Bool,
         resumeAfter: Int? = nil,
         includeInitialPrefix: Bool = true
     ) {
         self.flow = flow
         self.resumeAfter = resumeAfter
-        _ = visit(statements, from: includeInitialPrefix ? .immediate : .deferred)
+        self.isAsync = isAsync
+        let outcome = visit(statements, from: includeInitialPrefix ? .immediate : .deferred)
+        canThrowBeforeSuspending = outcome.throwsFrom.contains(.immediate)
     }
 
     private mutating func visit(_ children: some Sequence<SyntaxNode>, from phase: Phase) -> Transfer {
@@ -144,7 +149,9 @@ struct ScriptIteratorPrefix {
         case "yield_expression":
             finishYield(node, result: &result)
         case "return_statement":
-            recordAdoption(of: node.children.first(where: ScriptInvocationEffects.isOperand))
+            if isAsync {
+                recordAdoption(of: node.children.first(where: ScriptInvocationEffects.isOperand))
+            }
             result.returnsFrom.formUnion(executing)
             result.next = []
         case "throw_statement":
@@ -179,11 +186,13 @@ struct ScriptIteratorPrefix {
                 delegatedSites.insert(call.id)
                 appendOperation(call, from: .deferred)
             }
+            result.throwsFrom.formUnion(isAsync ? .deferred : result.next)
             result.next = .deferred
-            result.throwsFrom.insert(.deferred)
             return
         }
-        recordAdoption(of: operand)
+        if isAsync {
+            recordAdoption(of: operand)
+        }
         if let resumeAfter, node.range.start.utf16Offset >= resumeAfter {
             // Each reachable yield contributes an entry immediately after it. Union the phases
             // while walking the shared suffix once, including yields inside compound statements.
@@ -193,7 +202,7 @@ struct ScriptIteratorPrefix {
             result.next = resumeAfter == nil ? [] : .deferred
         }
         // An async generator awaits the yielded value, so a rejected promise throws at the yield.
-        if !Self.neverThenable(operand) {
+        if isAsync, !Self.neverThenable(operand) {
             result.throwsFrom.insert(.deferred)
         }
     }
