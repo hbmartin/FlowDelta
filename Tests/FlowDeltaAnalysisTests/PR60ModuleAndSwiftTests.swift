@@ -237,6 +237,27 @@ final class PR60ModuleAndSwiftTests: XCTestCase {
         XCTAssertEqual(try pr53Edges(rebound, callers: ["run"], members: ["go"]), ["run -> ?go"])
     }
 
+    func testSwiftRecoversTypealiasAfterAURLStringInAFullFile() throws {
+        let text = """
+        struct Payload { static func charge() {} }
+        let url = "https://example"; typealias URLReview = Payload
+        /* typealias IgnoredBlock = Payload */ typealias BlockReview = Payload
+        let string = "typealias IgnoredString = Payload"
+        // typealias IgnoredLine = Payload
+        func urlAlias() { URLReview.charge() }
+        func blockAlias() { BlockReview.charge() }
+        """
+        let aliases = MemberImports.aliases(in: text)
+        XCTAssertEqual(aliases.map(\.name), ["URLReview", "BlockReview"])
+        XCTAssertEqual(aliases.map(\.target), ["Payload", "Payload"])
+
+        let report = try analyzeMembers([("use.swift", .swift, "", text)])
+        XCTAssertEqual(
+            try pr53Edges(report, callers: ["blockAlias", "urlAlias"], members: ["charge"]),
+            ["blockAlias -> Payload.charge @ use.swift", "urlAlias -> Payload.charge @ use.swift"]
+        )
+    }
+
     func testUnrelatedParseErrorKeepsTheClassFactsOfTheFile() throws {
         let report = try analyzeMembers([
             ("models.py", .python, "", """
