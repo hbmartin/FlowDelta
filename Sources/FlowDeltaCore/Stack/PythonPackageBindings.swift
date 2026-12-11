@@ -12,19 +12,11 @@ struct PythonPackageBindings: Sendable {
         case unknown
     }
 
-    private enum Step {
-        case visit(Node, conditional: Bool, publishesNames: Bool, executes: Bool)
-        case publish(String, Binding, conditional: Bool, offset: Int)
-        case invalidate(Set<String>, conditional: Bool, offset: Int)
-        case enterManager(Node, scope: Int, conditional: Bool, isAsync: Bool)
-        case leaveManagers(scope: Int, conditional: Bool, offset: Int)
-    }
-
     private var bindings: [String: Binding] = [:]
     private var firstBindings: [String: Int] = [:]
     private var firstWildcard: Int?
     private var wildcardOffsets: [Int] = []
-    private var possibleCallables: [String: Set<Int>] = [:]
+    private(set) var possibleCallables: [String: Set<Int>] = [:]
     private var callableEvents: [String: [(offset: Int, declarations: Set<Int>)]] = [:]
     private var receiverValues: [String: PythonReceiverNamespace.Value] = [:]
     private var receiverEvents: [String: [PythonReceiverNamespace.Event]] = [:]
@@ -35,15 +27,12 @@ struct PythonPackageBindings: Sendable {
     /// The module's bindings as receivers read them, built once its facts are read.
     private(set) var receiverNamespace = PythonReceiverNamespace()
     private let path: String
-    private let isPackage: Bool
-    private var appliesModuleEffects = false
-    private var managerExits: [Int: [Set<String>]] = [:]
+    let isPackage: Bool
 
-    private init(path: String, isPackage: Bool, definitions: PythonDefinitionFacts, appliesModuleEffects: Bool) {
+    private init(path: String, isPackage: Bool, definitions: PythonDefinitionFacts) {
         self.path = path
         self.isPackage = isPackage
         self.definitions = definitions
-        self.appliesModuleEffects = appliesModuleEffects
     }
 
     static func byRevision(
@@ -69,7 +58,7 @@ struct PythonPackageBindings: Sendable {
               || snapshot.text.contains("def")
         else { return nil }
         guard let root = parsedRoot ?? Self.parse(snapshot.text) else { return nil }
-        self.init(path: snapshot.path, isPackage: isInitializer, definitions: .init(), appliesModuleEffects: false)
+        self.init(path: snapshot.path, isPackage: isInitializer, definitions: .init())
         let hasError = root.hasError
         if hasError {
             // Keep definition facts outside the broken syntax, including intact nested definitions.
@@ -87,7 +76,7 @@ struct PythonPackageBindings: Sendable {
         // Only intact module statements have a known binding scope in a partially parsed file.
         let statements = children(root)
         let bindingStatements = hasError ? statements.filter { !$0.hasError && !$0.isMissing } : statements
-        read(bindingStatements, text: snapshot.text)
+        read(bindingStatements, text: snapshot.text, applyingEffects: false)
         receiverNamespace = PythonReceiverNamespace(
             events: receiverEvents,
             callables: [:],
@@ -101,8 +90,8 @@ struct PythonPackageBindings: Sendable {
             let writes = callable.effects.writesByExecutionKind
             return [.synchronous, .managerEnter, .managerExit].contains { writes[$0]?.isEmpty == false }
         }) {
-            self = Self(path: path, isPackage: isPackage, definitions: definitions, appliesModuleEffects: true)
-            read(bindingStatements, text: snapshot.text)
+            self = Self(path: path, isPackage: isPackage, definitions: definitions)
+            read(bindingStatements, text: snapshot.text, applyingEffects: true)
         }
         receiverNamespace = makeReceiverNamespace()
         callableEvents.removeAll()
@@ -141,155 +130,7 @@ struct PythonPackageBindings: Sendable {
         bindings[name] ?? (hasWildcardImport ? .unknown : nil)
     }
 
-    private mutating func read(_ statements: [Node], text: String) {
-        var pending = statements.reversed().map {
-            Step.visit($0, conditional: false, publishesNames: true, executes: appliesModuleEffects)
-        }
-        while let step = pending.popLast() {
-            switch step {
-            case let .publish(name, value, conditional, offset):
-                set(name, to: value, conditional: conditional, at: offset)
-            case let .visit(node, conditional, publishesNames, executes):
-                read(
-                    node,
-                    text: text,
-                    conditional: conditional,
-                    publishesNames: publishesNames,
-                    executes: executes,
-                    pending: &pending
-                )
-            case let .invalidate(names, conditional, offset):
-                for name in names.sorted() {
-                    set(name, to: .unknown, conditional: conditional, at: offset)
-                }
-            case let .enterManager(item, scope, conditional, isAsync):
-                enterManager(
-                    item,
-                    scope: scope,
-                    conditional: conditional,
-                    isAsync: isAsync,
-                    text: text,
-                    pending: &pending
-                )
-            case let .leaveManagers(scope, conditional, offset):
-                for names in (managerExits.removeValue(forKey: scope) ?? []).reversed() {
-                    for name in names.sorted() {
-                        set(name, to: .unknown, conditional: conditional, at: offset)
-                    }
-                }
-            }
-        }
-    }
-
-    private mutating func read(
-        _ node: Node, text: String, conditional: Bool, publishesNames: Bool, executes: Bool, pending: inout [Step]
-    ) {
-        let declaration = node.child(byFieldName: "definition") ?? node
-        switch declaration.nodeType {
-        case "class_definition", "function_definition", "lambda":
-            readDefinition(
-                node,
-                declaration: declaration,
-                text: text,
-                conditional: conditional,
-                publishesNames: publishesNames,
-                pending: &pending
-            )
-        case "import_statement", "import_from_statement":
-            readImport(node, text: text, conditional: conditional, publishesNames: publishesNames)
-        case "with_statement" where executes && publishesNames:
-            readManagers(node, conditional: conditional, pending: &pending)
-        default:
-            if executes, publishesNames, node.nodeType == "call" {
-                let writes = moduleCallees(of: node, text: text).reduce(into: Set<String>()) { writes, callee in
-                    writes.formUnion(callee.writesByExecutionKind[.synchronous] ?? [])
-                }
-                if !writes.isEmpty {
-                    pending.append(.invalidate(writes, conditional: conditional, offset: NSMaxRange(node.range)))
-                }
-            }
-            let nested = conditional || Self.conditional.contains(node.nodeType ?? "")
-            let children = children(node)
-            if publishesNames {
-                let writes = targets(in: node).flatMap { names(in: $0, text: text) }
-                if node.nodeType == "for_statement" {
-                    let offset = node.child(byFieldName: "body").map(\.range.location) ?? NSMaxRange(node.range)
-                    for name in writes {
-                        set(name, to: .unknown, conditional: nested, at: offset)
-                    }
-                } else {
-                    pending.append(contentsOf: writes.map {
-                        .publish($0, .unknown, conditional: nested, offset: NSMaxRange(node.range))
-                    })
-                }
-                if node.nodeType == "case_clause" {
-                    for pattern in children where pattern.nodeType == "case_pattern" {
-                        for name in matchCaptures(in: pattern, text: text) {
-                            set(name, to: .unknown, conditional: nested, at: NSMaxRange(pattern.range))
-                        }
-                    }
-                }
-            }
-            pending.append(contentsOf: children.reversed().map {
-                .visit(
-                    $0,
-                    conditional: $0.nodeType == "finally_clause" ? conditional : nested,
-                    publishesNames: publishesNames,
-                    executes: executes && node.nodeType != "generator_expression"
-                )
-            })
-        }
-    }
-
-    private mutating func readDefinition(
-        _ node: Node,
-        declaration: Node,
-        text: String,
-        conditional: Bool,
-        publishesNames: Bool,
-        pending: inout [Step]
-    ) {
-        if publishesNames {
-            let evaluated = children(node).filter { $0.nodeType == "decorator" }
-                + children(declaration).filter {
-                    ["parameters", "lambda_parameters", "argument_list"].contains($0.nodeType ?? "")
-                }
-            readEvaluatedBindings(evaluated, text: text, conditional: conditional)
-            if let name = spelling(declaration.child(byFieldName: "name"), in: text) {
-                let value: Binding = if declaration.nodeType == "class_definition" {
-                    .nestedClass(offset: declaration.range.location)
-                } else if declaration.nodeType == "function_definition" {
-                    .callable(offset: declaration.range.location)
-                } else {
-                    .unknown
-                }
-                pending.append(.publish(name, value, conditional: conditional, offset: NSMaxRange(node.range)))
-            }
-        }
-        if isPackage, declaration.nodeType == "class_definition",
-           let body = declaration.child(byFieldName: "body")
-        {
-            pending.append(.visit(body, conditional: conditional, publishesNames: false, executes: false))
-        }
-    }
-
-    private mutating func readEvaluatedBindings(_ roots: [Node], text: String, conditional: Bool) {
-        var pending = roots
-        while let node = pending.popLast() {
-            if node.nodeType == "named_expression", let name = spelling(node.child(byFieldName: "name"), in: text) {
-                set(name, to: .unknown, conditional: conditional, at: NSMaxRange(node.range))
-            }
-            if node.nodeType == "lambda" {
-                if let parameters = node.child(byFieldName: "parameters") {
-                    pending.append(parameters)
-                }
-            } else {
-                pending.append(contentsOf: children(node))
-            }
-        }
-    }
-
-    private mutating func readImport(
+    mutating func readImport(
         _ node: Node, text: String, conditional: Bool, publishesNames: Bool
     ) {
         let offset = NSMaxRange(node.range)
@@ -393,7 +234,7 @@ struct PythonPackageBindings: Sendable {
         }
     }
 
-    private mutating func set(_ name: String, to value: Binding, conditional: Bool, at offset: Int) {
+    mutating func set(_ name: String, to value: Binding, conditional: Bool, at offset: Int) {
         let replaced = bindings[name]
         firstBindings[name] = min(firstBindings[name] ?? offset, offset)
         let prior = possibleCallables[name] ?? []
@@ -502,51 +343,4 @@ struct PythonPackageBindings: Sendable {
         "pattern_list", "expression_list", "list_pattern", "tuple_pattern", "list_splat_pattern",
         "parenthesized_expression"
     ]
-}
-
-extension PythonPackageBindings {
-    private func moduleCallees(of node: Node, text: String) -> [PythonCallableEffects] {
-        guard node.nodeType == "call", let callee = node.child(byFieldName: "function"),
-              callee.nodeType == "identifier", let name = spelling(callee, in: text)
-        else { return [] }
-        return (possibleCallables[name] ?? []).compactMap { definitions.callables[$0]?.effects }
-    }
-
-    private func readManagers(_ node: Node, conditional: Bool, pending: inout [Step]) {
-        guard let clause = children(node).first(where: { $0.nodeType == "with_clause" }),
-              let body = node.child(byFieldName: "body")
-        else { return }
-        let scope = node.range.location
-        let isAsync = (0 ..< node.childCount).contains { node.child(at: $0)?.nodeType == "async" }
-        pending.append(.leaveManagers(scope: scope, conditional: conditional, offset: NSMaxRange(node.range)))
-        pending.append(.visit(body, conditional: true, publishesNames: true, executes: true))
-        pending += children(clause).reversed().map {
-            .enterManager($0, scope: scope, conditional: conditional, isAsync: isAsync)
-        }
-    }
-
-    private mutating func enterManager(
-        _ item: Node, scope: Int, conditional: Bool, isAsync: Bool, text: String, pending: inout [Step]
-    ) {
-        guard let value = item.child(byFieldName: "value") else { return }
-        let alias = value.child(byFieldName: "alias")
-        let operand = alias == nil ? value : children(value).first ?? value
-        let kind: PythonExecutionKind = isAsync ? .asyncGenerator : .generator
-        let callees = moduleCallees(of: operand, text: text)
-        let phases = callees.reduce(into: [PythonExecutionKind: Set<String>]()) { phases, callee in
-            if callee.kind == kind, let writes = callee.managerWrites {
-                phases.merge(writes) { $0.union($1) }
-            }
-        }
-        if let exits = phases[.managerExit], !exits.isEmpty {
-            managerExits[scope, default: []].append(exits)
-        }
-        if let alias {
-            pending.append(.visit(alias, conditional: true, publishesNames: true, executes: true))
-        }
-        if let entry = phases[.managerEnter], !entry.isEmpty {
-            pending.append(.invalidate(entry, conditional: conditional, offset: NSMaxRange(operand.range)))
-        }
-        pending.append(.visit(operand, conditional: conditional, publishesNames: true, executes: true))
-    }
 }

@@ -90,6 +90,8 @@ enum ScriptIteratorFact: Hashable, Sendable {
         var firstRequest = 0
         var canStart = false
         var queued = 0
+        /// Later requests ran out of precise queue slots. Their effects are kept separately from admitted ordinals.
+        var hasOverflow = false
         var delayed = ScriptIteratorDeferredWrites()
         /// The caller has crossed an await since this request started, so it may already have settled.
         var mayHaveSettled = false
@@ -124,7 +126,8 @@ enum ScriptIteratorFact: Hashable, Sendable {
         }
 
         static func == (lhs: Self, rhs: Self) -> Bool {
-            lhs.queued == rhs.queued && lhs.origin == rhs.origin && lhs.firstRequest == rhs.firstRequest
+            lhs.queued == rhs.queued && lhs.hasOverflow == rhs.hasOverflow && lhs.origin == rhs.origin && lhs
+                .firstRequest == rhs.firstRequest
                 && lhs.canStart == rhs.canStart && lhs.yieldedAt == rhs.yieldedAt
                 && lhs.site == rhs.site && lhs.frame == rhs.frame
                 && lhs.delayed == rhs.delayed && lhs.mayHaveSettled == rhs.mayHaveSettled
@@ -133,6 +136,7 @@ enum ScriptIteratorFact: Hashable, Sendable {
 
         func hash(into hasher: inout Hasher) {
             hasher.combine(queued)
+            hasher.combine(hasOverflow)
             hasher.combine(origin)
             hasher.combine(firstRequest)
             hasher.combine(canStart)
@@ -163,20 +167,30 @@ enum ScriptIteratorFact: Hashable, Sendable {
         case ready(Frame)
         indirect case pending(Pending)
         case complete(Completion? = nil)
-        case uncertain(Frame?, Set<ScriptReceiverFlow.Mutation>)
+        case uncertain(Frame?, Set<ScriptReceiverFlow.Mutation>, mayBypassCleanup: Bool = true)
+
+        var mayBypassCleanup: Bool {
+            switch self {
+            case let .ready(frame): frame.statement == 0 && frame.suspension == nil
+            case .complete: true
+            case let .uncertain(_, _, mayBypass): mayBypass
+            case let .pending(pending): pending.beforeTail?
+                .mayBypassCleanup ?? (pending.site == nil && pending.canStart)
+            }
+        }
 
         var frame: Frame? {
             switch self {
-            case let .ready(frame), let .uncertain(frame?, _): frame
+            case let .ready(frame), let .uncertain(frame?, _, _): frame
             case let .pending(pending): pending.frame
-            case .complete, .uncertain(nil, _): nil
+            case .complete, .uncertain(nil, _, _): nil
             }
         }
 
         var deferred: Set<ScriptReceiverFlow.Mutation> {
             switch self {
             case let .pending(pending): pending.deferred
-            case let .uncertain(_, writes): writes
+            case let .uncertain(_, writes, _): writes
             case .ready, .complete: []
             }
         }
@@ -206,6 +220,7 @@ enum ScriptIteratorFact: Hashable, Sendable {
                     firstRequest: sameRequest ? lhs.firstRequest : 0,
                     canStart: sameRequest && lhs.canStart,
                     queued: max(lhs.queued, rhs.queued),
+                    hasOverflow: lhs.hasOverflow || rhs.hasOverflow,
                     delayed: ScriptIteratorDeferredWrites(lhs.delayed.writes.union(rhs.delayed.writes)),
                     mayHaveSettled: lhs.mayHaveSettled || rhs.mayHaveSettled,
                     tail: lhs.tail,
@@ -216,7 +231,11 @@ enum ScriptIteratorFact: Hashable, Sendable {
                 break
             }
             let frame = frame.map { lhs in other?.frame.map { lhs.joined(with: $0) } ?? lhs } ?? other?.frame
-            return .uncertain(frame, deferred.union(other?.deferred ?? []))
+            return .uncertain(
+                frame,
+                deferred.union(other?.deferred ?? []),
+                mayBypassCleanup: mayBypassCleanup || other?.mayBypassCleanup != false
+            )
         }
     }
 
@@ -252,15 +271,16 @@ struct ScriptIteratorSchedule {
     let statements: [Statement]?
     let supportsProtectedResume: Bool
 
-    init(body: SyntaxNode) {
+    init(body: SyntaxNode, isAsync: Bool = false) {
         statements = Self.orderedStatements(in: body)
-        supportsProtectedResume = statements == nil && Self.supportsProtectedResume(body)
+        supportsProtectedResume = statements == nil && Self.supportsProtectedResume(body, isAsync: isAsync)
     }
 
-    private static func supportsProtectedResume(_ body: SyntaxNode) -> Bool {
-        let resumableAncestors: Set = [
-            "statement_block", "if_statement", "else_clause", "try_statement", "catch_clause", "finally_clause"
-        ]
+    private static let resumableAncestors: Set<String> = [
+        "statement_block", "if_statement", "else_clause", "try_statement", "catch_clause", "finally_clause"
+    ]
+
+    private static func supportsProtectedResume(_ body: SyntaxNode, isAsync: Bool) -> Bool {
         var hasProtectedYield = false
         var pending: [(SyntaxNode, Bool, Bool, Bool)] = [(body, true, false, false)]
         while let (node, supported, expression, inTry) = pending.popLast() {
@@ -271,6 +291,15 @@ struct ScriptIteratorSchedule {
                 guard supported, expression, !node.children.contains(where: { $0.kind == "*" }) else { return false }
                 hasProtectedYield = hasProtectedYield || inTry && node.kind == "yield_expression"
             }
+            if isAsync, node.kind == "return_statement",
+               node.children.contains(where: ScriptInvocationEffects.isOperand),
+               !supported
+            {
+                return false
+            }
+            if ScriptReceiverFlow.isForAwait(node), !supported {
+                return false
+            }
             let isStatement = node.kind == "expression_statement"
             let canResume = supported && (isStatement || resumableAncestors.contains(node.kind))
             for child in node.children where ScriptInvocationEffects.isOperand(child) {
@@ -278,6 +307,25 @@ struct ScriptIteratorSchedule {
             }
         }
         return hasProtectedYield
+    }
+
+    static func canResumeProtectedSite(_ site: ScriptInvocationEffects.Suspension, in body: SyntaxNode) -> Bool {
+        var node = body
+        while node.range.utf16Range.contains(site.offset) {
+            if node.range.start.utf16Offset == site.offset {
+                switch site.iteratorKind {
+                case .returnValue where node.kind == "return_statement": return true
+                case .loopStep where ScriptReceiverFlow.isForAwait(node): return true
+                case nil where node.kind == "yield_expression" || node.kind == "await_expression": return true
+                default: break
+                }
+            }
+            guard resumableAncestors.contains(node.kind) || node.kind == "expression_statement",
+                  let child = node.children.first(where: { $0.isNamed && $0.range.utf16Range.contains(site.offset) })
+            else { return false }
+            node = child
+        }
+        return false
     }
 
     private static func orderedStatements(in body: SyntaxNode) -> [Statement]? {

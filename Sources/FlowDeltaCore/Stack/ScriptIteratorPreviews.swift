@@ -31,6 +31,7 @@ final class ScriptIteratorPreviews {
         let scheduled: Bool
         var next: Int
         var requests = 0
+        var previewedRejection = false
         var overlay: [Location: ScriptCallbackValue] = [:]
         var observedWrites: Set<ScriptReceiverFlow.Mutation> = []
         var sourceReads: Set<Location> = []
@@ -242,6 +243,33 @@ extension ScriptReceiverFlow {
 }
 
 extension ScriptInvocationEffects {
+    private func protectedPreviewSlice(
+        _ pending: ScriptIteratorFact.Pending,
+        site: Suspension,
+        preview: ScriptIteratorPreviews.Preview,
+        body: SyntaxNode
+    ) -> [SyntaxNode] {
+        guard !site.blocked, site.adoption != [.never] else { return [] }
+        var roots: [SyntaxNode] = []
+        if !preview.previewedRejection, site.isYield || site.iteratorKind == .returnValue,
+           site.adoption?.contains(where: { $0 != .fulfilled && $0 != .never }) ?? site.mayReject
+        {
+            preview.previewedRejection = true
+            roots += Self.protectedAbruptSuffix(of: body, at: site, throwing: true)
+        }
+        guard preview.next == pending.frame.statement else { return roots }
+        if site.iteratorKind == .returnValue {
+            preview.next += 1
+            if site.adoption?.contains(where: { $0 != .rejected && $0 != .never }) != false {
+                roots += Self.protectedAbruptSuffix(of: body, at: site, throwing: false)
+            }
+        } else if pending.site?.isYield != true || pending.queued > 0 {
+            preview.next += 1
+            roots += Self.protectedSuffix(of: body, after: site)
+        }
+        return roots
+    }
+
     func previewSlice(
         _ pending: ScriptIteratorFact.Pending,
         sequence: [IteratorStatement]?,
@@ -249,11 +277,8 @@ extension ScriptInvocationEffects {
         body: SyntaxNode,
         reused: Bool
     ) -> [SyntaxNode] {
-        if sequence == nil, let site = pending.frame.suspension {
-            guard !site.blocked, preview.next == pending.frame.statement,
-                  pending.site?.isYield != true || pending.queued > 0 else { return [] }
-            preview.next += 1
-            return Self.protectedSuffix(of: body, after: site)
+        if let site = pending.frame.suspension {
+            return protectedPreviewSlice(pending, site: site, preview: preview, body: body)
         }
         guard let sequence, pending.site != nil || pending.canStart else { return reused ? [] : [body] }
         var slice: [SyntaxNode] = []

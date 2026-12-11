@@ -208,8 +208,7 @@ extension ScriptInvocationEffects {
         }
     }
 
-    /// Runs what a loop evaluates once before its first step. Returns the loop's result when no step runs.
-    private mutating func enterLoop(_ node: SyntaxNode, state: inout State, context: Context) -> Bool? {
+    private mutating func enterLoop(_ node: SyntaxNode, state: inout State, context: Context) -> Bool {
         let collection = node.firstChild(fieldName: "right")
         if let before = node.firstChild(fieldName: "initializer") ?? collection,
            !visit(before, state: &state, context: context)
@@ -220,25 +219,43 @@ extension ScriptInvocationEffects {
             let value = flow.callbackValue(of: collection) { capture($0, in: state) }
             escapeIteratorArguments([value], at: node.id, state: &state)
         }
-        if ScriptReceiverFlow.isForAwait(node), !awaitIteratorStep(of: node, state: &state, context: context) {
-            return false
-        }
-        let visitsHoles = node.firstChild(fieldName: "operator")?.text == "of"
-        if collection?.kind == "array",
-           collection?.children.allSatisfy({ !Self.isOperand($0) && (!visitsHoles || $0.kind != ",") }) == true
-        {
-            return true
-        }
-        return nil
+        return !ScriptReceiverFlow.isForAwait(node) || awaitIteratorStep(of: node, state: &state, context: context)
     }
 
     mutating func visitLoop(
         _ node: SyntaxNode, labels: Set<String> = [], state: inout State, context: Context
     ) -> Bool {
         guard let body = node.firstChild(fieldName: "body") else { return true }
-        if let entered = enterLoop(node, state: &state, context: context) {
-            return entered
+        var iteration = context
+        if let cursor = context.iteratorResume, cursor.site.iteratorKind == .loopStep,
+           cursor.site.offset == node.range.start.utf16Offset
+        {
+            guard cursor.injected == .normal else {
+                stop(Path(exit: cursor.injected, state: state))
+                return false
+            }
+            // The first step is already adopted. Summarize later iterations within this request.
+            iteration.iteratorResume = nil
+            iteration.mode = .completion
+        } else if !enterLoop(node, state: &state, context: context) {
+            return false
         }
+        if Self.isEmptyIteration(node) {
+            return true
+        }
+        return visitLoopIterations(node, body: body, labels: labels, state: &state, context: iteration)
+    }
+
+    private static func isEmptyIteration(_ node: SyntaxNode) -> Bool {
+        let collection = node.firstChild(fieldName: "right")
+        let visitsHoles = node.firstChild(fieldName: "operator")?.text == "of"
+        return collection?.kind == "array"
+            && collection?.children.allSatisfy { !isOperand($0) && (!visitsHoles || $0.kind != ",") } == true
+    }
+
+    private mutating func visitLoopIterations(
+        _ node: SyntaxNode, body: SyntaxNode, labels: Set<String>, state: inout State, context: Context
+    ) -> Bool {
         let collection = node.firstChild(fieldName: "right")
         let visitsHoles = node.firstChild(fieldName: "operator")?.text == "of"
         let stepsAwait = ScriptReceiverFlow.isForAwait(node)

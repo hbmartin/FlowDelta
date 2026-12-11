@@ -24,6 +24,44 @@ extension ScriptInvocationEffects {
         return resume([Path(exit: exit, state: state)], state: &state)
     }
 
+    mutating func visitAsyncIteratorReturn(
+        _ node: SyntaxNode, operand: SyntaxNode, state: inout State, context: Context
+    ) -> Bool {
+        if let cursor = context.iteratorResume, cursor.site.iteratorKind == .returnValue,
+           cursor.site.offset == node.range.start.utf16Offset
+        {
+            stop(Path(exit: cursor.injected == .normal ? .returned(.unknown) : cursor.injected, state: state))
+            return false
+        }
+        var capturing = context
+        let sites = Set(ScriptReceiverFlow.resultNodes(in: operand).map(\.id))
+        capturing.capturing.formUnion(sites)
+        capturing.awaiting.subtract(sites)
+        capturing.returning.subtract(sites)
+        guard visit(operand, state: &state, context: capturing) else { return false }
+        let settlements = awaitSettlements(of: operand, in: &state)
+        if context.mode == .completion {
+            for settlement in settlements {
+                for var path in settle(settlement, from: state) {
+                    if path.exit != .blocked {
+                        applyDetachedWrites(to: &path.state, excludingIterator: context.replayingIterator)
+                    }
+                    stop(Path(exit: path.exit == .normal ? .returned(.unknown) : path.exit, state: path.state))
+                }
+            }
+        } else {
+            let site = Suspension(
+                offset: node.range.start.utf16Offset,
+                mayReject: settlements.contains { $0 != .fulfilled && $0 != .never },
+                adoption: settlements,
+                iteratorUnwind: context.iteratorUnwind,
+                iteratorKind: .returnValue
+            )
+            stop(Path(exit: .suspended(site), state: state))
+        }
+        return false
+    }
+
     func supportsProtectedResume(_ replay: IteratorReplay) -> Bool {
         flow.iteratorSchedules[replay.body.id]?.supportsProtectedResume == true
     }
@@ -39,9 +77,19 @@ extension ScriptInvocationEffects {
         nested.isAsync = replay.isAsync
         nested.iteratorReplay = true
         nested.structuredIterator = true
+        nested.replayingIterator = replay.location
         nested.deferredScope = context.deferredScope
         nested.callSites = context.callSites
         if let site = frame.suspension {
+            guard ScriptIteratorSchedule.canResumeProtectedSite(site, in: replay.body) else {
+                return uncertainAdvance(
+                    replay,
+                    progress: .uncertain(frame, []),
+                    from: state,
+                    context: context,
+                    canEnter: false
+                )
+            }
             nested.iteratorResume = IteratorResume(site: site, injected: injected)
             nested.iteratorUnwind = site.iteratorUnwind
         }
@@ -81,7 +129,7 @@ extension ScriptInvocationEffects {
             var pending = ScriptIteratorFact.Pending(
                 frame: frame, site: site, origin: replay.site, yieldedAt: site.isYield ? site.offset : nil
             )
-            if !site.blocked {
+            if !site.blocked, site.adoption != [.never] {
                 lookAhead(&pending, sequence: nil, replay: replay, from: path.state, adoption: site.adoption)
             }
             publish(.pending(pending), replay: replay, state: &output.state)
@@ -110,6 +158,36 @@ extension ScriptInvocationEffects {
         return roots
     }
 
+    /// Effects on entry to the saved site's handlers, with no traversal of the suspended operand or its prefix.
+    static func protectedAbruptSuffix(of body: SyntaxNode, at site: Suspension, throwing: Bool) -> [SyntaxNode] {
+        var ancestors: [(SyntaxNode, SyntaxNode)] = []
+        var node = body
+        while let child = node.children.first(where: { isOperand($0) && $0.range.utf16Range.contains(site.offset) }) {
+            ancestors.append((node, child))
+            node = child
+        }
+        var roots: [SyntaxNode] = []
+        var handled = false
+        for (owner, suspendedIn) in ancestors.reversed() {
+            if owner.kind == "try_statement" {
+                if throwing, owner.firstChild(fieldName: "body")?.id == suspendedIn.id,
+                   let handler = owner.firstChild(fieldName: "handler")
+                {
+                    roots.append(handler)
+                    handled = true
+                }
+                if let finalizer = owner.firstChild(fieldName: "finalizer"), finalizer.id != suspendedIn.id {
+                    roots.append(finalizer)
+                }
+            } else if handled, owner.kind == "statement_block" {
+                roots += owner.children.filter {
+                    isOperand($0) && $0.range.start.utf16Offset >= suspendedIn.range.end.utf16Offset
+                }
+            }
+        }
+        return roots
+    }
+
     mutating func finishProtectedIterator(
         _ paths: [Path], replay: IteratorReplay, context: Context
     ) -> [Path] {
@@ -121,7 +199,9 @@ extension ScriptInvocationEffects {
                 if !exhausted {
                     publish(.complete(), replay: replay, state: &completed.state)
                 }
-                outcomes += invocationPaths([completed], isAsync: replay.isAsync, awaits: true, returnsResult: false)
+                outcomes += invocationPaths(
+                    [completed], isAsync: replay.isAsync, awaits: replay.isAsync, returnsResult: false
+                )
                 continue
             }
             let frame = protectedFrame(at: site, replay: replay, from: path.state)
@@ -133,6 +213,9 @@ extension ScriptInvocationEffects {
                 ? (site.adoption ?? [site.mayReject ? .unknown : .fulfilled]).flatMap { settle($0, from: path.state) }
                 : [Path(exit: .normal, state: path.state)]
             for var result in settled {
+                if replay.isAsync, result.exit != .blocked {
+                    applyDetachedWrites(to: &result.state, excludingIterator: replay.location)
+                }
                 let resumedFrame = protectedFrame(at: site, replay: replay, from: result.state)
                 if result.exit == .blocked {
                     outcomes.append(blockedProtectedIterator(at: frame, replay: replay, state: result.state))

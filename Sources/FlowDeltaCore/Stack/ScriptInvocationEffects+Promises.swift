@@ -36,6 +36,9 @@ extension ScriptInvocationEffects {
     }
 
     mutating func visitReturn(_ node: SyntaxNode, state: inout State, context: Context) -> Bool {
+        if context.iteratorReplay, context.isAsync, let operand = node.children.first(where: Self.isOperand) {
+            return visitAsyncIteratorReturn(node, operand: operand, state: &state, context: context)
+        }
         var returning = context
         let value = node.children.first(where: Self.isOperand)
         if context.mode != .synchronousPrefix, let value {
@@ -118,12 +121,14 @@ extension ScriptInvocationEffects {
                 offset: loop.range.start.utf16Offset,
                 mayReject: !ScriptReceiverFlow.isEmptyForAwait(loop),
                 adoption: context
-                    .iteratorReplay ? [ScriptReceiverFlow.isEmptyForAwait(loop) ? .fulfilled : .unknown] : nil
+                    .iteratorReplay ? [ScriptReceiverFlow.isEmptyForAwait(loop) ? .fulfilled : .unknown] : nil,
+                iteratorUnwind: context.iteratorUnwind,
+                iteratorKind: context.iteratorReplay ? .loopStep : nil
             )
             stop(Path(exit: .suspended(site), state: state))
             return false
         }
-        applyDetachedWrites(to: &state)
+        applyDetachedWrites(to: &state, excludingIterator: context.replayingIterator)
         if !ScriptReceiverFlow.isEmptyForAwait(loop) {
             recordPossibleThrow(in: &state)
         }
@@ -293,12 +298,15 @@ extension ScriptInvocationEffects {
 
     /// Returns whether detached work wrote a value or advanced an outstanding iterator request.
     @discardableResult
-    mutating func applyDetachedWrites(to state: inout State) -> Bool {
+    mutating func applyDetachedWrites(to state: inout State, excludingIterator: Location? = nil) -> Bool {
         var detached = state.detached
         var progressChanged = false
         if flow.hasAsyncIterators {
             let tracked = state.values.keys.filter(ScriptReceiverFlow.isIteratorProgress)
-            let locations = flow.iteratorProgressLocations.union(tracked)
+            var locations = flow.iteratorProgressLocations.union(tracked)
+            if let excludingIterator {
+                locations.remove(excludingIterator)
+            }
             for location in locations {
                 if case let .progress(progress) = capture(location, in: state)?.iterator {
                     detached.formUnion(progress.deferred)
@@ -447,7 +455,7 @@ extension ScriptInvocationEffects {
 
     static func isPending(_ settlement: Settlement) -> Bool {
         switch settlement {
-        case .continuation, .iteratorRequest, .unknown, .finalizing:
+        case .continuation, .iteratorRequest, .unknown, .finalizing, .never:
             true
         case let .scoped(_, pending):
             isPending(pending)
@@ -462,6 +470,8 @@ extension ScriptInvocationEffects {
             return [Path(exit: .normal, state: state)]
         case .rejected:
             return [Path(exit: .thrown, state: state)]
+        case .never:
+            return [Path(exit: .blocked, state: state)]
         case .unknown:
             return [Path(exit: .normal, state: state), Path(exit: .thrown, state: state)]
         case let .scoped(scope, pending):

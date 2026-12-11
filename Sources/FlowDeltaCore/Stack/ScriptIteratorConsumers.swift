@@ -121,7 +121,18 @@ extension ScriptInvocationEffects {
             publish(.complete(), replay: replay, state: &result)
             return [Path(exit: throwing ? .thrown : .normal, state: result)]
         }
-        return widenIteratorCleanup(cleanup, replay: replay, progress: progress, throwing: throwing, from: result)
+        let outcomes = widenIteratorCleanup(
+            cleanup,
+            replay: replay,
+            progress: progress,
+            throwing: throwing,
+            from: result
+        )
+        if progress.mayBypassCleanup {
+            publish(.complete(), replay: replay, state: &result)
+            return outcomes + [Path(exit: throwing ? .thrown : .normal, state: result)]
+        }
+        return outcomes
     }
 
     static func iteratorCleanup(in body: SyntaxNode, throwing: Bool) -> [SyntaxNode] {
@@ -143,7 +154,7 @@ extension ScriptInvocationEffects {
         let summary = ScriptIteratorPrefix(
             flow: flow, body: replay.body, cleanup: cleanup, isAsync: replay.isAsync, maximumTransfers: remainingVisits
         )
-        consumeVisits(summary.exhausted ? remainingVisits + 1 : summary.visitedTransfers)
+        consumeVisits(summary.exhausted ? remainingVisits + 1 : summary.cleanupVisits)
         return summary
     }
 
@@ -184,7 +195,11 @@ extension ScriptInvocationEffects {
                 normal = joined([normal, removingScope(replay.scope, from: resumed)])
             }
             let next: ScriptIteratorFact.Progress = if summary.exhausted || canHandle || summary.mayYield {
-                .uncertain(progress.frame, progress.deferred.union(cleanupWrites))
+                .uncertain(
+                    progress.frame,
+                    progress.deferred.union(cleanupWrites),
+                    mayBypassCleanup: progress.mayBypassCleanup
+                )
             } else {
                 .complete()
             }

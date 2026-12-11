@@ -83,6 +83,7 @@ extension ScriptInvocationEffects {
             )
             nested.deferredScope = context.deferredScope
             nested.iteratorReplay = true
+            nested.replayingIterator = location
             nested.isAsync = isAsync
             var outcomes = advance(
                 replay,
@@ -146,12 +147,20 @@ extension ScriptInvocationEffects {
                 )
             }
             if context.mode != .completion {
+                let limit = sequence.map { $0.count + 1 } ?? queueLimit(for: replay)
                 var queued = state
+                guard !pending.hasOverflow, pending.queued < limit else {
+                    markIteratorOverflow(&pending, replay: replay, state: &queued)
+                    return [Path(exit: .returnedPromise(.unknown), state: queued)]
+                }
                 widenSettledResumes(pending, replay: replay, state: &queued)
-                pending.queued = min(pending.queued + 1, (sequence?.count ?? 0) + 1)
+                pending.queued += 1
                 lookAhead(&pending, sequence: sequence, replay: replay, from: state)
                 recordIterator(.progress(.pending(pending)), at: replay.location, site: replay.site, state: &queued)
                 return [Path(exit: .normal, state: queued)]
+            }
+            if pending.hasOverflow {
+                return settleOverflow(pending, iterator: iterator, replay: replay, active: requestActive, from: state)
             }
             if sequence != nil || protectedResume, pending.site != nil || pending.canStart {
                 return drain(
@@ -167,191 +176,21 @@ extension ScriptInvocationEffects {
         }
 
         if case let .ready(frame) = progress {
-            if let sequence {
-                return runSegment(replay, sequence: sequence, frame: frame, from: state, context: context)
-            }
-            if protectedResume {
+            if protectedResume || precise && frame.suspension != nil {
                 let paths = runProtectedIterator(replay, frame: frame, from: state, context: context)
                 if !replay.isAsync || context.mode == .completion {
                     return finishProtectedIterator(paths, replay: replay, context: context)
                 }
                 return paths.map { publishProtectedPrefix($0, replay: replay) }
             }
+            if let sequence {
+                return runSegment(replay, sequence: sequence, frame: frame, from: state, context: context)
+            }
         }
 
         return uncertainAdvance(
             replay, progress: progress, from: state, context: context, canEnter: replay.canReplayPrefix
         )
-    }
-
-    /// Finish the current request, then deliver one segment to each queued request in order.
-    mutating func drain(
-        _ pending: ScriptIteratorFact.Pending,
-        advances: Int,
-        replay: IteratorReplay,
-        sequence: [IteratorStatement]?,
-        from state: State,
-        context: Context,
-        recording iterator: ScriptIteratorFact.Reference
-    ) -> [Path] {
-        var settling = state
-        // While this request settles, common await handling must not apply its speculative summary.
-        let waiting = ScriptCallbackValue(truth: .truthy, iterator: .progress(.ready(pending.frame)))
-        settling.values[replay.location] = waiting
-        var paths: [Path] = if let site = pending.site, let sequence {
-            settleActive(site, pending: pending, replay: replay, sequence: sequence, from: settling, context: context)
-        } else if pending.site != nil {
-            resumeProtectedRequest(pending.frame, replay: replay, from: settling, context: context)
-        } else {
-            completeAdvance(replay, sequence: sequence, frame: pending.frame, from: settling, context: context)
-        }
-        paths = settleAdvance(
-            paths, number: pending.firstRequest, pending: pending, replay: replay, recording: iterator
-        )
-        for index in 0 ..< advances {
-            paths = mergedAdvances(paths, at: replay.location).flatMap { path -> [Path] in
-                guard path.exit != .blocked, consumeVisit() else { return [path] }
-                let progress = iteratorProgress(at: replay.location, state: path.state)
-                switch progress {
-                case let .ready(frame):
-                    return completeAdvance(replay, sequence: sequence, frame: frame, from: path.state, context: context)
-                case .complete:
-                    // A rejection belongs to the previous request. Subsequent next() calls return done.
-                    return [Path(exit: .normal, state: path.state)]
-                default:
-                    return uncertainAdvance(
-                        replay, progress: progress, from: path.state, context: context, canEnter: false
-                    )
-                }
-            }
-            paths = settleAdvance(
-                paths, number: pending.firstRequest + index + 1, pending: pending, replay: replay, recording: iterator
-            )
-            if exhausted {
-                break
-            }
-        }
-        return paths
-    }
-
-    private mutating func settleAdvance(
-        _ paths: [Path],
-        number: Int,
-        pending: ScriptIteratorFact.Pending,
-        replay: IteratorReplay,
-        recording iterator: ScriptIteratorFact.Reference
-    ) -> [Path] {
-        invocationPaths(paths, isAsync: true, awaits: true, returnsResult: false).map { outcome in
-            var path = outcome
-            guard let origin = pending.origin, number <= pending.firstRequest + pending.queued,
-                  path.exit == .normal || path.exit == .thrown || path.exit == .blocked
-            else { return path }
-            // The compact completion already describes this and all later admitted advances.
-            switch iteratorProgress(at: replay.location, state: path.state) {
-            case let .complete(completion?) where completion.origin == origin && completion.lastAdmitted >= number:
-                return path
-            case .complete(nil):
-                break
-            default:
-                rememberIteratorOutcome(&path, iterator: iterator, origin: origin, number: number, at: replay.site)
-                return path
-            }
-            let completion = ScriptIteratorFact.Completion(
-                origin: origin,
-                terminalRequest: number,
-                lastAdmitted: pending.firstRequest + pending.queued,
-                exit: path.exit
-            )
-            recordIterator(
-                .progress(.complete(completion)),
-                at: replay.location,
-                site: replay.site,
-                state: &path.state
-            )
-            return path
-        }
-    }
-
-    private mutating func settleActive(
-        _ site: Suspension,
-        pending: ScriptIteratorFact.Pending,
-        replay: IteratorReplay,
-        sequence: [IteratorStatement],
-        from settling: State,
-        context: Context
-    ) -> [Path] {
-        let adoption = site.adoption ?? [site.mayReject ? .unknown : .fulfilled]
-        var paths: [Path] = []
-        for settlement in adoption {
-            for var settled in settle(settlement, from: settling) {
-                if settled.exit == .thrown || settled.exit == .blocked {
-                    recordIterator(
-                        .progress(.complete()),
-                        at: replay.location,
-                        site: replay.site,
-                        state: &settled.state
-                    )
-                    paths.append(settled)
-                } else if site.isYield {
-                    paths.append(settled)
-                } else {
-                    var resumed = context
-                    resumed.resumingAt = site.offset
-                    paths += runSegment(
-                        replay, sequence: sequence, frame: pending.frame, from: settled.state, context: resumed
-                    )
-                }
-            }
-        }
-        return paths
-    }
-
-    private enum IteratorPosition: Hashable {
-        case ready(Int, Suspension?)
-        case pending(StableID?, Int, Int, Int, Suspension?, canStart: Bool)
-        case complete(ScriptIteratorFact.Completion?)
-        case uncertain(Int?)
-        case orderedQueue(ScriptIteratorFact.Pending)
-
-        init(_ progress: ScriptIteratorFact.Progress) {
-            switch progress {
-            case let .ready(frame): self = .ready(frame.statement, frame.suspension)
-            case let .pending(pending) where !pending.tail.isEmpty:
-                self = .orderedQueue(pending)
-            case let .pending(pending):
-                self = .pending(
-                    pending.origin,
-                    pending.firstRequest,
-                    pending.queued,
-                    pending.frame.statement,
-                    pending.site,
-                    canStart: pending.canStart
-                )
-            case let .complete(completion): self = .complete(completion)
-            case let .uncertain(frame, _): self = .uncertain(frame?.statement)
-            }
-        }
-    }
-
-    private struct AdvancePath: Hashable {
-        let exit: Exit
-        let position: IteratorPosition
-    }
-
-    func mergedAdvances(_ paths: [Path], at location: Location) -> [Path] {
-        var order: [AdvancePath] = []
-        var groups: [AdvancePath: [State]] = [:]
-        for path in paths {
-            let key = AdvancePath(
-                exit: path.exit,
-                position: IteratorPosition(iteratorProgress(at: location, state: path.state))
-            )
-            if groups[key] == nil {
-                order.append(key)
-            }
-            groups[key, default: []].append(path.state)
-        }
-        return order.map { Path(exit: $0.exit, state: joined(groups[$0] ?? [])) }
     }
 
     mutating func completeAdvance(
@@ -361,7 +200,7 @@ extension ScriptInvocationEffects {
         from state: State,
         context: Context
     ) -> [Path] {
-        if let sequence {
+        if let sequence, frame.suspension == nil {
             return runSegment(replay, sequence: sequence, frame: frame, from: state, context: context)
         }
         let paths = runProtectedIterator(replay, frame: frame, from: state, context: context)
@@ -411,6 +250,15 @@ extension ScriptInvocationEffects {
     private mutating func pendingAdvance(
         _ site: Suspension, replay: IteratorReplay, sequence: [IteratorStatement]?, from state: State
     ) -> ScriptIteratorFact.Progress {
+        if site.iteratorKind != nil, ScriptIteratorSchedule.canResumeProtectedSite(site, in: replay.body) {
+            var pending = ScriptIteratorFact.Pending(
+                frame: protectedFrame(at: site, replay: replay, from: state), site: site, origin: replay.site
+            )
+            if site.adoption != [.never] {
+                lookAhead(&pending, sequence: nil, replay: replay, from: state, adoption: site.adoption)
+            }
+            return .pending(pending)
+        }
         let position = Self.resumePosition(of: site, in: replay.body)
         let frame = ScriptIteratorFact.Frame(statement: position.resume, scope: replay.scope, state: state)
         let structurallyResumable = sequence.map { sequence in

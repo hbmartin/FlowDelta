@@ -340,7 +340,10 @@ extension ScriptReceiverFlow {
         if ScriptInvocationEffects.isGenerator(node) {
             // Synchronous generators share the iterator facts. Their advances never stay pending.
             hasAsyncIterators = true
-            iteratorSchedules[body.id] = ScriptIteratorSchedule(body: body)
+            iteratorSchedules[body.id] = ScriptIteratorSchedule(
+                body: body,
+                isAsync: ScriptInvocationEffects.isAsync(node)
+            )
             let context = Context(scope: range, callable: range, branch: nil)
             for formal in callbackFormals(in: node) {
                 schedulePatternCallables(in: formal, context: context, pending: &pending)
