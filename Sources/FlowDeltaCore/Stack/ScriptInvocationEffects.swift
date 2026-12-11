@@ -46,12 +46,14 @@ struct ScriptInvocationEffects {
     struct Path {
         let exit: Exit
         var state: State
+        var returnedIterator: ScriptIteratorFact?
     }
 
     private struct Key: Hashable {
         let callable: StableID
         let mode: Mode
         let active: Set<StableID>
+        let callSites: [StableID]
         let values: [Location: ScriptCallbackValue]
         let receiverHints: [Location: ReceiverTypeHint]
         let initialized: Set<Location>
@@ -72,6 +74,7 @@ struct ScriptInvocationEffects {
         var hasFinalizer = false
         var isAsync = false
         var iteratorReplay = false
+        var callSites: [StableID] = []
     }
 
     struct Control {
@@ -199,6 +202,7 @@ struct ScriptInvocationEffects {
             callable: closure.id,
             mode: context.mode,
             active: context.active,
+            callSites: context.callSites,
             values: incoming,
             receiverHints: receiverHints,
             initialized: initialized,
@@ -208,7 +212,7 @@ struct ScriptInvocationEffects {
             deferredScope: context.deferredScope
         )
         if let cached = transfers[key] {
-            return cached.map { Path(exit: $0.exit, state: applying($0.state, to: state)) }
+            return applying(cached, to: state)
         }
 
         var local = State(
@@ -231,12 +235,10 @@ struct ScriptInvocationEffects {
             let callerStops = stops
             controls = []
             stops = []
-            var nested = Context(
-                active: context.active.union([closure.id]),
-                mode: context.mode,
-                isAsync: !generator && Self.isAsync(closure)
-            )
+            var nested = Context(active: context.active.union([closure.id]), mode: context.mode)
+            nested.isAsync = !generator && Self.isAsync(closure)
             nested.deferredScope = context.deferredScope
+            nested.callSites = context.callSites
             let expressionBody = !generator && body.kind != "statement_block" && context.mode != .synchronousPrefix
             if expressionBody {
                 nested.returning = Set(ScriptReceiverFlow.resultNodes(in: body).map(\.id))
@@ -259,7 +261,8 @@ struct ScriptInvocationEffects {
                 } else {
                     returnExit(for: body, in: local, mode: context.mode)
                 }
-                paths.append(Path(exit: exit, state: local))
+                let iterator = generator ? nil : returnedIterator(body, in: local)
+                paths.append(Path(exit: exit, state: local, returnedIterator: iterator))
             } else if paths.isEmpty {
                 paths.append(Path(exit: .blocked, state: local))
             }
@@ -276,7 +279,11 @@ struct ScriptInvocationEffects {
         if !exhausted {
             transfers[key] = paths
         }
-        return paths.map { Path(exit: $0.exit, state: applying($0.state, to: state)) }
+        return applying(paths, to: state)
+    }
+
+    private func applying(_ paths: [Path], to state: State) -> [Path] {
+        paths.map { Path(exit: $0.exit, state: applying($0.state, to: state), returnedIterator: $0.returnedIterator) }
     }
 
     private func transfer(
@@ -299,19 +306,25 @@ struct ScriptInvocationEffects {
         }
         result.initialized = result.initialized.filter { !range.contains($0.scope.lowerBound) }
         result.maybeInitialized = result.maybeInitialized.filter { !range.contains($0.scope.lowerBound) }
-        return Path(exit: exit, state: result)
+        return Path(exit: exit, state: result, returnedIterator: path.returnedIterator)
     }
 
     func merged(_ paths: [Path]) -> [Path] {
         var order: [Exit] = []
-        var groups: [Exit: [State]] = [:]
+        var groups: [Exit: [Path]] = [:]
         for path in paths {
             if groups[path.exit] == nil {
                 order.append(path.exit)
             }
-            groups[path.exit, default: []].append(path.state)
+            groups[path.exit, default: []].append(path)
         }
-        return order.map { Path(exit: $0, state: joined(groups[$0] ?? [])) }
+        return order.compactMap { exit in
+            guard let group = groups[exit], let first = group.first else { return nil }
+            let iterator = group.dropFirst().reduce(first.returnedIterator) {
+                ScriptIteratorFact.joined($0, $1.returnedIterator)
+            }
+            return Path(exit: exit, state: joined(group.map(\.state)), returnedIterator: iterator)
+        }
     }
 
     mutating func flushThrows() {

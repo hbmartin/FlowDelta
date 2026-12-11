@@ -44,8 +44,11 @@ extension ScriptInvocationEffects {
         if let value, !visit(value, state: &state, context: returning) {
             return false
         }
-        recordReturnedIterator(value, state: &state)
-        stop(Path(exit: returnExit(for: value, in: state, mode: context.mode), state: state))
+        stop(Path(
+            exit: returnExit(for: value, in: state, mode: context.mode),
+            state: state,
+            returnedIterator: returnedIterator(value, in: state)
+        ))
         return false
     }
 
@@ -101,14 +104,17 @@ extension ScriptInvocationEffects {
         guard context.mode == .completion else {
             let site = Suspension(
                 offset: loop.range.start.utf16Offset,
-                mayReject: true,
-                adoption: context.iteratorReplay ? [.unknown] : nil
+                mayReject: !ScriptReceiverFlow.isEmptyForAwait(loop),
+                adoption: context
+                    .iteratorReplay ? [ScriptReceiverFlow.isEmptyForAwait(loop) ? .fulfilled : .unknown] : nil
             )
             stop(Path(exit: .suspended(site), state: state))
             return false
         }
         applyDetachedWrites(to: &state)
-        recordPossibleThrow(in: &state)
+        if !ScriptReceiverFlow.isEmptyForAwait(loop) {
+            recordPossibleThrow(in: &state)
+        }
         return true
     }
 
@@ -166,18 +172,19 @@ extension ScriptInvocationEffects {
             return false
         }
         // The operand runs synchronously before the suspension lets detached work advance.
-        let detached = applyDetachedWrites(to: &state)
+        let changedDuringAwait = applyDetachedWrites(to: &state)
         if let operand {
-            recordUnhandledAwaitRejection(of: operand, state: &state, afterDetachedWrites: detached)
+            recordUnhandledAwaitRejection(of: operand, state: &state, afterDetachedEffects: changedDuringAwait)
         }
         return true
     }
 
     /// Calls and logical results settle the operand as part of their own replay. A logical result
     /// whose value can be a rejected promise records that rejection before detached work runs, so a
-    /// catch also needs the state after the detached writes. Awaited calls apply those writes themselves.
+    /// catch also needs the state after detached effects, including progress of outstanding iterator requests.
+    /// Awaited calls apply those effects themselves.
     mutating func recordUnhandledAwaitRejection(
-        of operand: SyntaxNode, state: inout State, afterDetachedWrites detached: Bool = false
+        of operand: SyntaxNode, state: inout State, afterDetachedEffects changed: Bool = false
     ) {
         if let result = ScriptReceiverFlow.resultOperand(in: operand) {
             if result.kind == "call_expression" {
@@ -185,7 +192,7 @@ extension ScriptInvocationEffects {
             }
             if Self.isLogicalResult(result) {
                 let leaves = Self.possibleResultLeaves(of: result)
-                if detached, leaves.contains(where: { $0.kind != "call_expression" && mayBeThenable($0, in: state) }) {
+                if changed, leaves.contains(where: { $0.kind != "call_expression" && mayBeThenable($0, in: state) }) {
                     recordPossibleThrow(in: &state)
                 }
                 return
@@ -241,10 +248,11 @@ extension ScriptInvocationEffects {
         }
     }
 
-    /// Returns whether any detached or delayed write was applied.
+    /// Returns whether detached work wrote a value or advanced an outstanding iterator request.
     @discardableResult
     mutating func applyDetachedWrites(to state: inout State) -> Bool {
         var detached = state.detached
+        var progressChanged = false
         if flow.hasAsyncIterators {
             let tracked = state.values.keys.filter(ScriptReceiverFlow.isIteratorProgress)
             let locations = flow.iteratorProgressLocations.union(tracked)
@@ -253,7 +261,7 @@ extension ScriptInvocationEffects {
                     detached.formUnion(progress.deferred)
                 }
             }
-            markRequestsMayHaveSettled(at: locations, state: &state)
+            progressChanged = markRequestsMayHaveSettled(at: locations, state: &state)
         }
         for write in detached {
             let prior = capture(write.location, in: state) ?? ScriptCallbackValue()
@@ -268,11 +276,14 @@ extension ScriptInvocationEffects {
                 to: &state
             )
         }
-        return !detached.isEmpty
+        return progressChanged || !detached.isEmpty
     }
 
     /// The caller crossed an await, so each outstanding request may have reached its next yield.
-    mutating func markRequestsMayHaveSettled(at locations: some Sequence<Location>, state: inout State) {
+    private mutating func markRequestsMayHaveSettled(
+        at locations: some Sequence<Location>, state: inout State
+    ) -> Bool {
+        var changed = false
         for location in locations {
             guard case var .progress(.pending(pending)) = capture(location, in: state)?.iterator,
                   !pending.mayHaveSettled
@@ -280,7 +291,9 @@ extension ScriptInvocationEffects {
             pending.mayHaveSettled = true
             let site = pending.origin ?? StableID(rawValue: location.name)
             recordIterator(.progress(.pending(pending)), at: location, site: site, state: &state)
+            changed = true
         }
+        return changed
     }
 
     func invocationMode(_ context: Context, awaits: Bool, returnsResult: Bool) -> Mode {
@@ -306,7 +319,7 @@ extension ScriptInvocationEffects {
                 case .normal, .returned:
                     let exit: Exit = isAsync ? .returnedPromise(.fulfilled)
                         : path.exit == .normal ? .returned(.nullish) : path.exit
-                    return Path(exit: exit, state: path.state)
+                    return Path(exit: exit, state: path.state, returnedIterator: path.returnedIterator)
                 case .suspended:
                     return Path(exit: .returnedPromise(.unknown), state: path.state)
                 }
@@ -461,7 +474,8 @@ extension ScriptInvocationEffects {
     }
 
     private static func adoptsCall(_ suspension: SyntaxNode) -> Bool {
-        suspension.children.first(where: isOperand).map { !ScriptReceiverFlow.resultCalls(in: $0).isEmpty } ?? false
+        guard let operand = suspension.children.first(where: isOperand) else { return false }
+        return possibleResultLeaves(of: operand).contains { $0.kind == "call_expression" }
     }
 
     static func possibleSuffix(of body: SyntaxNode, after offset: Int) -> [SyntaxNode] {

@@ -78,7 +78,7 @@ package struct MemberTypeNames: Equatable, Sendable {
         for snapshot in snapshots {
             switch snapshot.language {
             case .swift:
-                for alias in MemberImports.aliases(in: snapshot.text) {
+                for alias in snapshot.swiftAliases {
                     swiftAliasNames.insert(alias.name)
                     if let target = alias.target {
                         if aliases[alias.name, default: target] != target {

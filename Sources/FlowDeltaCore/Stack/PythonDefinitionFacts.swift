@@ -2,13 +2,13 @@ import Foundation
 import SwiftTreeSitter
 
 enum PythonExecutionKind: Hashable, Sendable {
-    case synchronous, coroutine, generator, asyncGenerator
+    case synchronous, coroutine, generator, asyncGenerator, managerEnter, managerExit
 
     func exposesResult(awaited: Bool) -> Bool {
         switch self {
         case .synchronous: !awaited
         case .coroutine: awaited
-        case .generator, .asyncGenerator: false
+        case .generator, .asyncGenerator, .managerEnter, .managerExit: false
         }
     }
 }
@@ -34,6 +34,17 @@ struct PythonCallableEffects: Hashable, Sendable {
     var directIteratorParameters: Set<String> = []
     /// The iterable builtins those iterations call by name, which a module binding could replace.
     var iterationBuiltins: Set<String> = []
+    /// Arguments an apparent builtin may store when the callable shadows that builtin.
+    var indirectIteratorParameters: Set<String> = []
+    var mayRunWhenCalled = false
+    var managerWrites: [PythonExecutionKind: Set<String>]?
+
+    var writesByExecutionKind: [PythonExecutionKind: Set<String>] {
+        if let managerWrites {
+            return managerWrites
+        }
+        return mayRunWhenCalled ? [kind: writes, .synchronous: writes] : [kind: writes]
+    }
 }
 
 struct PythonDeferredCall: Hashable, Sendable {
@@ -60,7 +71,9 @@ struct PythonDefinitionFacts: Sendable {
     }
 
     struct Callable: Sendable {
-        let effects: PythonCallableEffects
+        var effects: PythonCallableEffects
+        var beforeYield: Set<String> = []
+        var afterYield: Set<String> = []
         /// Outermost first, as written.
         let decorators: [Decorator]
     }
@@ -73,7 +86,8 @@ struct PythonDefinitionFacts: Sendable {
 
     struct Class: Sendable {
         let base: String?
-        let members: [String: Member]
+        var members: [String: Member]
+        let firstBindings: [String: Int]
 
         var shadowingMembers: Set<String> {
             Set(members.keys.filter(shadows))
@@ -135,8 +149,12 @@ extension PythonPackageBindings {
             if isClass {
                 let bases = node.child(byFieldName: "superclasses").map(children) ?? []
                 let base = bases.count == 1 ? qualifiedBase(bases[0], text: text) : nil
+                var firstBindings: [String: Int] = [:]
+                let members = classBindings(in: body, text: text, firstBindings: &firstBindings)
                 definitions.classes[node.range.location] = .init(
-                    base: base, members: classBindings(in: body, text: text)
+                    base: base,
+                    members: members,
+                    firstBindings: firstBindings
                 )
             } else if node.nodeType == "function_definition" {
                 recordCallable(node, uses: uses, parameters: parameters, text: text)
@@ -144,7 +162,7 @@ extension PythonPackageBindings {
         }
     }
 
-    private static let definitionScopes: Set<String> = ["function_definition", "lambda", "class_definition"]
+    static let definitionScopes: Set<String> = ["function_definition", "lambda", "class_definition"]
 
     private mutating func recordCallable(
         _ node: Node, uses: CallableBody, parameters: [PythonParameter], text: String
@@ -165,11 +183,11 @@ extension PythonPackageBindings {
             )
         }
         let names = Set(parameters.map(\.name))
-        let local = uses.writes.union(uses.localDeclarations)
+        let local = uses.writes.union(uses.localDeclarations).union(names)
         let shadowed = uses.builtinIterations.filter { !$0.value.isDisjoint(with: local) }.keys
         let direct = uses.direct.iteratorReads.subtracting(uses.escapingReads).subtracting(uses.nested.reads)
             .subtracting(shadowed).intersection(names)
-        var effects = PythonCallableEffects(
+        let effects = PythonCallableEffects(
             kind: kind,
             writes: uses.globals.intersection(uses.writes),
             annotatedResult: node.child(byFieldName: "return_type").map {
@@ -179,40 +197,88 @@ extension PythonPackageBindings {
             usedParameters: uses.direct.reads.union(uses.nested.reads).intersection(names),
             iteratorParameters: uses.direct.iteratorReads.union(uses.nested.iteratorReads).intersection(names),
             directIteratorParameters: direct,
-            iterationBuiltins: direct.reduce(into: []) { $0.formUnion(uses.builtinIterations[$1] ?? []) }
+            iterationBuiltins: direct.reduce(into: []) { $0.formUnion(uses.builtinIterations[$1] ?? []) },
+            indirectIteratorParameters: Set(shadowed).intersection(names)
         )
-        if uses.yields, !decorators.allSatisfy(Self.keepsGenerator) {
-            // A decorator such as `contextmanager` can run the body without iterating the call's result, so its
-            // writes may happen at the call. Its parameters and result are the decorator's.
-            effects = PythonCallableEffects(kind: .synchronous, writes: effects.writes)
+        var callable = PythonDefinitionFacts.Callable(effects: effects, decorators: decorators)
+        if uses.yields, !decorators.isEmpty {
+            let writes = effects.writes
+            callable.beforeYield = writes
+            callable.afterYield = writes
+            if let body = node.child(byFieldName: "body"), let parts = managerSegments(in: children(body)) {
+                callable.beforeYield = managerWrites(in: parts.entry, globals: uses.globals, text: text)
+                callable.afterYield = managerWrites(in: parts.exit, globals: uses.globals, text: text)
+            }
         }
-        definitions.callables[node.range.location] = .init(effects: effects, decorators: decorators)
+        definitions.callables[node.range.location] = callable
     }
 
-    /// Decorators that return the function they receive, or a descriptor that calls it unchanged.
-    private static func keepsGenerator(_ decorator: PythonDefinitionFacts.Decorator) -> Bool {
-        guard let leaf = decorator.path.last else { return false }
-        return decorator.called ? leaf == "wraps"
-            : ["staticmethod", "classmethod", "abstractmethod", "override", "final"].contains(leaf)
+    mutating func classifyDecorators() {
+        var owners: [Int: (declaration: Int, name: String)] = [:]
+        for (owner, facts) in definitions.classes {
+            for (name, member) in facts.members {
+                if case let .method(offset) = member {
+                    owners[offset] = (owner, name)
+                }
+            }
+        }
+        for (offset, original) in definitions.callables where !original.decorators.isEmpty {
+            let owner = owners[offset].flatMap { definitions.classes[$0.declaration] }
+            let decorators = original.decorators.map { decoratorOrigin($0, at: offset, owner: owner) }
+            if let member = owners[offset], decorators.contains(where: {
+                $0 == "builtins.property" || $0 == "functools.cached_property" || $0 == "abc.abstractproperty"
+            }) {
+                definitions.classes[member.declaration]?.members[member.name] = .other
+            }
+            guard original.effects.kind == .generator || original.effects.kind == .asyncGenerator else { continue }
+            var callable = original
+            if decorators == ["contextlib.contextmanager"] || decorators == ["contextlib.asynccontextmanager"] {
+                callable.effects.managerWrites = [
+                    .managerEnter: callable.beforeYield,
+                    .managerExit: callable.afterYield
+                ]
+            } else {
+                callable.effects.mayRunWhenCalled = decorators.contains { origin in
+                    guard let origin else { return true }
+                    return !Self.resultPreserving.contains(origin) && !Self.generatorDescriptors.contains(origin)
+                }
+            }
+            definitions.callables[offset] = callable
+        }
     }
 
-    /// Whether a call through the class runs this method and returns its result: an outer `classmethod` or
-    /// `staticmethod` that neither the class nor the module rebinds, with only result-preserving standard decorators
-    /// inside it.
-    func bindsToItsClass(_ callable: PythonDefinitionFacts.Callable, in owner: PythonDefinitionFacts.Class?) -> Bool {
-        guard let outer = callable.decorators.first, !outer.called, let name = outer.name,
-              ["classmethod", "staticmethod"].contains(name), owner?.members[name] == nil, explicitBinding(name) == nil
+    private static let generatorDescriptors: Set<String> = [
+        "builtins.classmethod", "builtins.staticmethod", "typing.final", "functools.wraps"
+    ]
+
+    /// Factory decorators are evaluated before the class body publishes the method.
+    func bindsToItsClass(
+        _ callable: PythonDefinitionFacts.Callable, at offset: Int, in owner: PythonDefinitionFacts.Class?
+    ) -> Bool {
+        guard let outer = callable.decorators.first, !outer.called,
+              let origin = decoratorOrigin(outer, at: offset, owner: owner),
+              ["builtins.classmethod", "builtins.staticmethod"].contains(origin)
         else { return false }
-        let inner = callable.decorators.dropFirst()
-        guard !inner.isEmpty else { return true }
-        let namespace = receiverNamespace
-        return inner.allSatisfy { decorator in
-            let path = decorator.path
-            guard let root = path.first, owner?.members[root] == nil,
-                  let origin = Self.standardOrigin(of: path, in: namespace)
-            else { return false }
+        return callable.decorators.dropFirst().allSatisfy { decorator in
+            guard let origin = decoratorOrigin(decorator, at: offset, owner: owner) else { return false }
             return decorator.called ? origin == "functools.lru_cache" : Self.resultPreserving.contains(origin)
         }
+    }
+
+    private func decoratorOrigin(
+        _ decorator: PythonDefinitionFacts.Decorator, at offset: Int, owner: PythonDefinitionFacts.Class?
+    ) -> String? {
+        let path = decorator.path
+        guard let root = path.first, owner?.firstBindings[root].map({ $0 < offset }) != true else { return nil }
+        let namespace = receiverNamespace.inExecutionOrder(true)
+        let binding = namespace.binding(root, at: offset)
+        guard !wildcardMayReplaceBinding(at: offset, after: binding?.from) else { return nil }
+        if path.count == 1, !namespace.containsBinding(root, at: offset),
+           ["classmethod", "staticmethod", "property"].contains(root)
+        {
+            return "builtins." + root
+        }
+        return Self.standardOrigin(of: path, in: namespace, at: offset)
     }
 
     private static let resultPreserving: Set<String> = [
@@ -220,9 +286,13 @@ extension PythonPackageBindings {
     ]
 
     /// The `module.member` an imported decorator name refers to.
-    private static func standardOrigin(of path: [String], in namespace: PythonReceiverNamespace) -> String? {
+    private static func standardOrigin(
+        of path: [String],
+        in namespace: PythonReceiverNamespace,
+        at offset: Int
+    ) -> String? {
         guard let root = path.first else { return nil }
-        switch namespace.binding(root, at: Int.max)?.pythonImport {
+        switch namespace.binding(root, at: offset)?.pythonImport {
         case let .symbol(module, member)? where path.count == 1:
             return module + "." + member
         case let .namespace(module)? where path.count == 2:
@@ -462,12 +532,13 @@ extension PythonPackageBindings {
             guard decorator.nodeType == "decorator", let expression = children(decorator).first,
                   let path = qualifiedBase(expression, text: text)?.split(separator: "."), let leaf = path.last
             else { return false }
-            return ["property", "cached_property", "abstractproperty"].contains(leaf)
-                || path.count > 1 && ["getter", "setter", "deleter"].contains(leaf)
+            return path.count > 1 && ["getter", "setter", "deleter"].contains(leaf)
         }
     }
 
-    private func classBindings(in body: Node, text: String) -> [String: PythonDefinitionFacts.Member] {
+    private func classBindings(
+        in body: Node, text: String, firstBindings: inout [String: Int]
+    ) -> [String: PythonDefinitionFacts.Member] {
         typealias Member = PythonDefinitionFacts.Member
         var events: [(offset: Int, name: String, member: Member, conditional: Bool)] = []
         var pending = [(body, false)]
@@ -503,6 +574,7 @@ extension PythonPackageBindings {
         }
         var bindings: [String: Member] = [:]
         for event in events.sorted(by: { $0.offset < $1.offset }) {
+            firstBindings[event.name] = firstBindings[event.name] ?? event.offset
             if !event.conditional || bindings[event.name] == event.member {
                 bindings[event.name] = event.member
             } else {

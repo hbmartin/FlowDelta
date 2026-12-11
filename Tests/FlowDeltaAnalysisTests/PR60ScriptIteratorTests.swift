@@ -370,6 +370,35 @@ final class PR60ScriptIteratorTests: XCTestCase {
         }
     }
 
+    func testConditionalYieldResumeTraversalGrowsWithTheGeneratorBody() throws {
+        func transfers(yields: Int) throws -> Int {
+            let segments = (0 ..< yields).map { "if (flag) { yield \($0); item = new Fast(); }" }
+                .joined(separator: "\n")
+            let (body, flow) = try PR60Script.fixture("""
+            async function run(flag) {
+                let item = new Slow();
+                async function* gen() { \(segments) }
+            }
+            """)
+            let generator = try XCTUnwrap(body.descendants.first { $0.kind == "generator_function_declaration" })
+            let generatorBody = try XCTUnwrap(generator.firstChild(fieldName: "body"))
+            let reference = ScriptIteratorFact.Reference(creation: body.id, callable: generator.id)
+            var invocation = ScriptInvocationEffects(flow: flow, node: body)
+            let replay = ScriptInvocationEffects.IteratorReplay(
+                body: generatorBody,
+                location: flow.iteratorLocation(reference),
+                site: body.id,
+                canReplayPrefix: true,
+                isAsync: true
+            )
+            _ = invocation.otherResumes(replay, progress: .uncertain(nil, []), covering: 0, from: .init(values: [:]))
+            return flow.iteratorPreviews.statistics.resumeTransfers
+        }
+        let small = try transfers(yields: 24)
+        XCTAssertGreaterThan(small, 0)
+        XCTAssertLessThanOrEqual(try transfers(yields: 96), small * 5)
+    }
+
     // MARK: - R5-1
 
     func testConsumingAnIteratorOutsideNextUpdatesItsPosition() throws {
@@ -396,7 +425,7 @@ final class PR60ScriptIteratorTests: XCTestCase {
                     consume: "await it.return();",
                     generator: "try { item = new Fast(); yield 0; } finally { yield 1; }"
                 ),
-                fixture("thrown", consume: "await it.throw(new Error());"),
+                fixture("thrown", consume: "try { await it.throw('stop'); } catch {}"),
                 fixture("escaped", consume: "helper(it);"),
                 fixture("untouched", consume: "helper();")
             ].joined(separator: "\n"))
@@ -409,10 +438,10 @@ final class PR60ScriptIteratorTests: XCTestCase {
             ),
             [
                 "escaped -> ?charge",
-                "guarded -> ?charge",
+                "guarded -> Slow.charge @ use.js",
                 "looped -> ?charge",
                 "returned -> Slow.charge @ use.js",
-                "thrown -> ?charge",
+                "thrown -> Slow.charge @ use.js",
                 "untouched -> Fast.charge @ use.js"
             ]
         )

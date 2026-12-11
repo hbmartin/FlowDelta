@@ -237,6 +237,27 @@ final class PR60ModuleAndSwiftTests: XCTestCase {
         XCTAssertEqual(try pr53Edges(rebound, callers: ["run"], members: ["go"]), ["run -> ?go"])
     }
 
+    func testSwiftRecoversTypealiasAfterAURLStringInAFullFile() throws {
+        let text = """
+        struct Payload { static func charge() {} }
+        let url = "https://example"; typealias URLReview = Payload
+        /* typealias IgnoredBlock = Payload */ typealias BlockReview = Payload
+        let string = "typealias IgnoredString = Payload"
+        // typealias IgnoredLine = Payload
+        func urlAlias() { URLReview.charge() }
+        func blockAlias() { BlockReview.charge() }
+        """
+        let aliases = MemberImports.aliases(in: text)
+        XCTAssertEqual(aliases.map(\.name), ["URLReview", "BlockReview"])
+        XCTAssertEqual(aliases.map(\.target), ["Payload", "Payload"])
+
+        let report = try analyzeMembers([("use.swift", .swift, "", text)])
+        XCTAssertEqual(
+            try pr53Edges(report, callers: ["blockAlias", "urlAlias"], members: ["charge"]),
+            ["blockAlias -> Payload.charge @ use.swift", "urlAlias -> Payload.charge @ use.swift"]
+        )
+    }
+
     func testUnrelatedParseErrorKeepsTheClassFactsOfTheFile() throws {
         let report = try analyzeMembers([
             ("models.py", .python, "", """
@@ -319,8 +340,10 @@ final class PR60ModuleAndSwiftTests: XCTestCase {
         /// This typealias Review names the graph review.
         typealias Review = GraphReview
         // typealias Void = Payload
-        let note = "typealias Fake = Other"
+        let note = "x;typealias Fake = Other; y"
+        /*
          * typealias Documented = Other
+         */
         @available(*, deprecated) public typealias Old = New
         struct Box { typealias Inner = Int }
         let x = 1; typealias Semi = Int
@@ -393,6 +416,14 @@ final class PR60ModuleAndSwiftTests: XCTestCase {
     }
 
     // MARK: Performance
+
+    func testLongSwiftStringDoesNotSupplyAliasDeclarations() {
+        let fake = String(repeating: ";typealias Ignored ", count: 4000)
+        let text = "let text = \"\(fake)\"\ntypealias Actual = Swift.Int"
+        let aliases = MemberImports.aliases(in: text)
+        XCTAssertEqual(aliases.map(\.name), ["Actual"])
+        XCTAssertEqual(aliases.map(\.target), ["Swift.Int"])
+    }
 
     func testSwiftContainerMembershipGrowsLinearlyWithExtensionMethods() throws {
         func index(methods: Int) throws -> (methods: [SourceEntity], index: MemberIndex) {

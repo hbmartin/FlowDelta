@@ -43,6 +43,7 @@ package extension MemberImports {
         snapshot.scriptFactsCache?.facts {
             ScriptModuleSyntax(text: snapshot.text, language: snapshot.language, path: snapshot.path).facts(from: root)
         }
+        snapshot.swiftAliasesCache?.facts { aliases(in: snapshot.text, from: root) }
         snapshot.pythonFactsCache?.facts {
             PythonPackageBindings(snapshot: snapshot, parsedRoot: root)
         }
