@@ -595,6 +595,8 @@ extension ScriptReceiverFlow {
             return ScriptCallbackValue(truth: .nullish)
         case "false":
             return ScriptCallbackValue(truth: .falsy)
+        case "new_expression" where isPermanentlyPending(value):
+            return ScriptCallbackValue(truth: .truthy, settlements: [.never])
         case "true", "array", "object", "new_expression", "class":
             return ScriptCallbackValue(truth: .truthy)
         default:

@@ -83,6 +83,7 @@ extension ScriptInvocationEffects {
             )
             nested.deferredScope = context.deferredScope
             nested.iteratorReplay = true
+            nested.replayingIterator = location
             nested.isAsync = isAsync
             var outcomes = advance(
                 replay,
@@ -175,15 +176,15 @@ extension ScriptInvocationEffects {
         }
 
         if case let .ready(frame) = progress {
-            if let sequence {
-                return runSegment(replay, sequence: sequence, frame: frame, from: state, context: context)
-            }
-            if protectedResume {
+            if protectedResume || precise && frame.suspension != nil {
                 let paths = runProtectedIterator(replay, frame: frame, from: state, context: context)
                 if !replay.isAsync || context.mode == .completion {
                     return finishProtectedIterator(paths, replay: replay, context: context)
                 }
                 return paths.map { publishProtectedPrefix($0, replay: replay) }
+            }
+            if let sequence {
+                return runSegment(replay, sequence: sequence, frame: frame, from: state, context: context)
             }
         }
 
@@ -206,10 +207,10 @@ extension ScriptInvocationEffects {
         // While this request settles, common await handling must not apply its speculative summary.
         let waiting = ScriptCallbackValue(truth: .truthy, iterator: .progress(.ready(pending.frame)))
         settling.values[replay.location] = waiting
-        var paths: [Path] = if let site = pending.site, let sequence {
-            settleActive(site, pending: pending, replay: replay, sequence: sequence, from: settling, context: context)
-        } else if pending.site != nil {
+        var paths: [Path] = if pending.site != nil, pending.frame.suspension != nil {
             resumeProtectedRequest(pending.frame, replay: replay, from: settling, context: context)
+        } else if let site = pending.site, let sequence {
+            settleActive(site, pending: pending, replay: replay, sequence: sequence, from: settling, context: context)
         } else {
             completeAdvance(replay, sequence: sequence, frame: pending.frame, from: settling, context: context)
         }
@@ -363,7 +364,7 @@ extension ScriptInvocationEffects {
                     hasOverflow: pending.hasOverflow
                 )
             case let .complete(completion): self = .complete(completion)
-            case let .uncertain(frame, _): self = .uncertain(frame?.statement)
+            case let .uncertain(frame, _, _): self = .uncertain(frame?.statement)
             }
         }
     }
@@ -396,7 +397,7 @@ extension ScriptInvocationEffects {
         from state: State,
         context: Context
     ) -> [Path] {
-        if let sequence {
+        if let sequence, frame.suspension == nil {
             return runSegment(replay, sequence: sequence, frame: frame, from: state, context: context)
         }
         let paths = runProtectedIterator(replay, frame: frame, from: state, context: context)
@@ -446,6 +447,15 @@ extension ScriptInvocationEffects {
     private mutating func pendingAdvance(
         _ site: Suspension, replay: IteratorReplay, sequence: [IteratorStatement]?, from state: State
     ) -> ScriptIteratorFact.Progress {
+        if site.iteratorKind != nil, ScriptIteratorSchedule.canResumeProtectedSite(site, in: replay.body) {
+            var pending = ScriptIteratorFact.Pending(
+                frame: protectedFrame(at: site, replay: replay, from: state), site: site, origin: replay.site
+            )
+            if site.adoption != [.never] {
+                lookAhead(&pending, sequence: nil, replay: replay, from: state, adoption: site.adoption)
+            }
+            return .pending(pending)
+        }
         let position = Self.resumePosition(of: site, in: replay.body)
         let frame = ScriptIteratorFact.Frame(statement: position.resume, scope: replay.scope, state: state)
         let structurallyResumable = sequence.map { sequence in

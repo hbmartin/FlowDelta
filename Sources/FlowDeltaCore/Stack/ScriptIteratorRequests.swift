@@ -228,8 +228,9 @@ extension ScriptInvocationEffects {
         var settlements: [Settlement] = []
         var throwing = true
         if case let .returning(argument) = operation {
-            settlements = argument.filter { Self.isPending($0) }
-            throwing = argument.contains { $0 != .fulfilled }
+            guard argument.contains(where: { $0 != .never }) else { return }
+            settlements = argument.filter { $0 != .never && Self.isPending($0) }
+            throwing = argument.contains { $0 != .fulfilled && $0 != .never }
         }
         let cleanup: [SyntaxNode] = if pending.ordinaryRequests == 0, pending.tail.count == 1,
                                        let before = pending.beforeTail, isUnstartedOrComplete(before)
@@ -458,7 +459,8 @@ extension ScriptInvocationEffects {
             active: request.active.union([request.iterator.callable]),
             mode: .completion,
             isAsync: true,
-            iteratorReplay: true
+            iteratorReplay: true,
+            replayingIterator: location
         )
         if !pending.tail.isEmpty {
             return settleOrderedRequests(request, pending: pending, replay: replay, from: state, context: context)

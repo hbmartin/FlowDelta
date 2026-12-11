@@ -19,6 +19,11 @@ struct ScriptInvocationEffects {
         case jump(StableID, breaking: Bool)
     }
 
+    enum IteratorSuspension: Hashable, Sendable {
+        case returnValue
+        case loopStep
+    }
+
     struct Suspension: Hashable, Sendable {
         let offset: Int
         let mayReject: Bool
@@ -26,6 +31,7 @@ struct ScriptInvocationEffects {
         var isYield = false
         var blocked = false
         var iteratorUnwind: [StableID: Exit] = [:]
+        var iteratorKind: IteratorSuspension?
     }
 
     struct DeferredScope: Hashable, Sendable {
@@ -38,6 +44,7 @@ struct ScriptInvocationEffects {
     indirect enum Settlement: Hashable, Sendable {
         case fulfilled
         case rejected
+        case never
         case unknown
         case continuation(Suspension, callable: StableID, active: Set<StableID>)
         case iteratorRequest(IteratorRequest)
@@ -77,6 +84,7 @@ struct ScriptInvocationEffects {
         var isAsync = false
         var iteratorReplay = false
         var structuredIterator = false
+        var replayingIterator: Location?
         var iteratorResume: IteratorResume?
         var iteratorUnwind: [StableID: Exit] = [:]
         var callSites: [StableID] = []

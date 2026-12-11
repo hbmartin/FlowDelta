@@ -252,6 +252,8 @@ extension ScriptInvocationEffects {
             return Path(exit: .normal, state: state)
         case .rejected:
             return Path(exit: .thrown, state: state)
+        case .never:
+            return Path(exit: .blocked, state: state)
         case .unknown, .finalizing, .iteratorRequest:
             return nil
         case let .scoped(scope, inner):
@@ -365,7 +367,7 @@ extension ScriptInvocationEffects {
                 return originalScopes + continuationScopes(replacement)
             }
             return originalScopes
-        case .continuation, .iteratorRequest, .fulfilled, .rejected, .unknown:
+        case .continuation, .iteratorRequest, .fulfilled, .rejected, .unknown, .never:
             return []
         }
     }
@@ -388,7 +390,7 @@ extension ScriptInvocationEffects {
             case let .returning(replacement, _): return roots + continuationRoots(replacement, in: flow)
             case .returningValue: return roots
             }
-        case .fulfilled, .rejected, .unknown:
+        case .fulfilled, .rejected, .unknown, .never:
             return []
         }
     }
