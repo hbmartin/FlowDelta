@@ -363,7 +363,14 @@ extension ScriptInvocationEffects {
         }
         let value = flow.callbackValue(of: node) { capture($0, in: state) }
         if let settlements = value.settlements {
-            return settlements.map(OperandResult.promise)
+            let other = value.untrackedTruth.map { truth -> OperandResult in
+                switch truth {
+                case .falsy, .nullish: .value(truth)
+                case .truthy: .promise(.unknown)
+                case .unknown: .unknown
+                }
+            }
+            return settlements.map(OperandResult.promise) + other
         }
         return mayBeThenable(node, in: state) ? [.unknown] : [.value(value.truth)]
     }

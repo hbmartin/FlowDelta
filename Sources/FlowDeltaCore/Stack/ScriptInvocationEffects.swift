@@ -254,15 +254,15 @@ struct ScriptInvocationEffects {
             flushThrows()
             paths = stops
             if fallsThrough {
-                let exit: Exit = if generator {
-                    .returned(.truthy)
+                let exits: [Exit] = if generator {
+                    [.returned(.truthy)]
                 } else if body.kind == "statement_block" {
-                    .normal
+                    [.normal]
                 } else {
-                    returnExit(for: body, in: local, mode: context.mode)
+                    returnExits(for: body, in: &local, mode: context.mode)
                 }
                 let iterator = generator ? nil : returnedIterator(body, in: local)
-                paths.append(Path(exit: exit, state: local, returnedIterator: iterator))
+                paths += exits.map { Path(exit: $0, state: local, returnedIterator: iterator) }
             } else if paths.isEmpty {
                 paths.append(Path(exit: .blocked, state: local))
             }

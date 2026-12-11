@@ -8,26 +8,34 @@ struct ScriptCallbackValue: Hashable, Sendable {
     var truth: Truth = .unknown
     var iterator: ScriptIteratorFact?
     var settlements: [ScriptInvocationEffects.Settlement]?
+    /// Truth of alternatives whose settlement was not captured, when joined with a tracked promise.
+    var untrackedTruth: [Truth] = []
 
     func joined(with other: Self) -> Self {
-        let promises: [ScriptInvocationEffects.Settlement]? = if settlements != nil || other.settlements != nil {
-            joiningSettlements(settlements ?? [.unknown], other.settlements ?? [.unknown])
+        let promises: [ScriptInvocationEffects.Settlement]?
+        let untracked: [Truth]
+        if settlements != nil || other.settlements != nil {
+            promises = Self.union(settlements ?? [], other.settlements ?? [])
+            untracked = Self.union(
+                settlements == nil ? [truth] : untrackedTruth,
+                other.settlements == nil ? [other.truth] : other.untrackedTruth
+            )
         } else {
-            nil
+            promises = nil
+            untracked = []
         }
         return Self(
             targets: targets.union(other.targets),
             truth: truth == other.truth ? truth : .unknown,
             iterator: ScriptIteratorFact.joined(iterator, other.iterator),
-            settlements: promises
+            settlements: promises,
+            untrackedTruth: untracked
         )
     }
 
-    private func joiningSettlements(
-        _ first: [ScriptInvocationEffects.Settlement], _ second: [ScriptInvocationEffects.Settlement]
-    ) -> [ScriptInvocationEffects.Settlement] {
-        let known = Set(first)
-        return first + second.filter { !known.contains($0) }
+    private static func union<T: Hashable>(_ first: [T], _ second: [T]) -> [T] {
+        var known = Set(first)
+        return first + second.filter { known.insert($0).inserted }
     }
 }
 
