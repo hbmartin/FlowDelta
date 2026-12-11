@@ -154,7 +154,7 @@ extension ScriptInvocationEffects {
         let summary = ScriptIteratorPrefix(
             flow: flow, body: replay.body, cleanup: cleanup, isAsync: replay.isAsync, maximumTransfers: remainingVisits
         )
-        consumeVisits(summary.exhausted ? remainingVisits + 1 : summary.visitedTransfers)
+        consumeVisits(summary.exhausted ? remainingVisits + 1 : summary.cleanupVisits)
         return summary
     }
 

@@ -52,6 +52,11 @@ struct ScriptIteratorPrefix {
     private var transfers: [Entry: Transfer] = [:]
     private var lexicalJumps: [StableID: Jump]?
     private var maximumTransfers: Int?
+    private(set) var indexedNodes = 0
+    var cleanupVisits: Int {
+        indexedNodes + visitedTransfers
+    }
+
     private(set) var exhausted = false
     private(set) var mayBlock = false
     private(set) var mayFallThrough = false
@@ -90,8 +95,14 @@ struct ScriptIteratorPrefix {
         self.flow = flow
         self.isAsync = isAsync
         resumeAfter = nil
-        self.maximumTransfers = maximumTransfers
-        lexicalJumps = Self.cleanupJumpTargets(in: body)
+        let index = Self.cleanupJumpTargets(in: body, budget: maximumTransfers)
+        indexedNodes = index.visits
+        lexicalJumps = index.targets
+        self.maximumTransfers = maximumTransfers - index.visits
+        guard index.targets != nil else {
+            exhausted = true
+            return
+        }
         // Each region is independently enterable. A shared cache covers regions also reached through an ancestor.
         var outcome = Transfer(next: [])
         for root in cleanup {
@@ -329,6 +340,7 @@ struct ScriptIteratorPrefix {
         }
         guard let finalizer = node.firstChild(fieldName: "finalizer") else { return result }
         var output = visit(finalizer, from: result.next)
+        output.blocksFrom.formUnion(result.blocksFrom)
         let throwing = visit(finalizer, from: result.throwsFrom)
         let returning = visit(finalizer, from: result.returnsFrom)
         let continues = output.next
@@ -518,33 +530,50 @@ extension ScriptIteratorPrefix {
             .map { Jump(destination: $0, breaking: breaking) }
     }
 
-    private static func cleanupJumpTargets(in body: SyntaxNode) -> [StableID: Jump] {
+    private static func cleanupJumpTargets(
+        in body: SyntaxNode, budget: Int
+    ) -> (targets: [StableID: Jump]?, visits: Int) {
         enum Step {
             case visit(SyntaxNode, labels: Set<String>)
+            case children([SyntaxNode], Int)
             case leave
         }
         var pending = [Step.visit(body, labels: [])]
         var controls: [ScriptInvocationEffects.Control] = []
         var result: [StableID: Jump] = [:]
+        var remaining = budget
         while let step = pending.popLast() {
             switch step {
             case .leave:
                 controls.removeLast()
-            case let .visit(node, labels):
-                if ScriptReceiverFlow.callables.contains(node.kind) {
-                    continue
+            case let .children(nodes, index):
+                if nodes.indices.contains(index) {
+                    pending += [.children(nodes, index + 1), .visit(nodes[index], labels: [])]
                 }
+            case let .visit(node, labels):
+                guard remaining > 0 else { return (nil, budget) }
+                remaining -= 1
+                guard ScriptInvocationEffects.isOperand(node), !ScriptReceiverFlow.callables.contains(node.kind)
+                else { continue }
                 if node.kind == "break_statement" || node.kind == "continue_statement" {
                     let breaking = node.kind == "break_statement"
-                    if let destination = ScriptInvocationEffects.jumpDestination(
-                        in: controls, label: node.firstChild(fieldName: "label")?.text, breaking: breaking
-                    ) {
-                        result[node.id] = Jump(destination: destination, breaking: breaking)
+                    let label = node.firstChild(fieldName: "label")?.text
+                    guard let destination = indexJump(
+                        in: controls,
+                        label: label,
+                        breaking: breaking,
+                        budget: &remaining
+                    )
+                    else {
+                        if remaining == 0 {
+                            return (nil, budget)
+                        }
+                        continue
                     }
-                    continue
-                }
-                if node.kind == "labeled_statement" {
-                    let (target, names, _) = ScriptLoopCallbacks.labeledBody(of: node)
+                    result[node.id] = Jump(destination: destination, breaking: breaking)
+                } else if node.kind == "labeled_statement" {
+                    guard let (target, names) = indexedLabels(of: node, budget: &remaining)
+                    else { return (nil, budget) }
                     if target.id == node.id {
                         continue
                     }
@@ -554,17 +583,49 @@ extension ScriptIteratorPrefix {
                         controls.append(.init(id: node.id, labels: names))
                         pending += [.leave, .visit(target, labels: [])]
                     }
-                    continue
+                } else {
+                    let loop = ScriptLoopCallbacks.loops.contains(node.kind)
+                    if loop || node.kind == "switch_statement" {
+                        controls.append(.init(id: node.id, isLoop: loop, isSwitch: !loop, labels: labels))
+                        pending.append(.leave)
+                    }
+                    pending.append(.children(node.children, 0))
                 }
-                let loop = ScriptLoopCallbacks.loops.contains(node.kind)
-                if loop || node.kind == "switch_statement" {
-                    controls.append(.init(id: node.id, isLoop: loop, isSwitch: !loop, labels: labels))
-                    pending.append(.leave)
-                }
-                pending += node.children.reversed().filter(ScriptInvocationEffects.isOperand)
-                    .map { .visit($0, labels: []) }
             }
         }
-        return result
+        return (result, budget - remaining)
+    }
+
+    private static func indexedLabels(of first: SyntaxNode, budget: inout Int) -> (SyntaxNode, Set<String>)? {
+        var target = first
+        var names: Set<String> = []
+        while target.kind == "labeled_statement",
+              let label = target.firstChild(fieldName: "label"), let child = target.firstChild(fieldName: "body")
+        {
+            if target.id != first.id {
+                guard budget > 0 else { return nil }
+                budget -= 1
+            }
+            names.insert(label.text)
+            target = child
+        }
+        return (target, names)
+    }
+
+    private static func indexJump(
+        in controls: [ScriptInvocationEffects.Control], label: String?, breaking: Bool, budget: inout Int
+    ) -> StableID? {
+        for control in controls.reversed() {
+            guard budget > 0 else { return nil }
+            budget -= 1
+            if let label {
+                if control.labels.contains(label), breaking || control.isLoop {
+                    return control.id
+                }
+            } else if control.isLoop || breaking && control.isSwitch {
+                return control.id
+            }
+        }
+        return nil
     }
 }

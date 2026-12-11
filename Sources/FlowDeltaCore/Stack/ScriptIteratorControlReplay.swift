@@ -158,6 +158,36 @@ extension ScriptInvocationEffects {
         return roots
     }
 
+    /// Effects on entry to the saved site's handlers, with no traversal of the suspended operand or its prefix.
+    static func protectedAbruptSuffix(of body: SyntaxNode, at site: Suspension, throwing: Bool) -> [SyntaxNode] {
+        var ancestors: [(SyntaxNode, SyntaxNode)] = []
+        var node = body
+        while let child = node.children.first(where: { isOperand($0) && $0.range.utf16Range.contains(site.offset) }) {
+            ancestors.append((node, child))
+            node = child
+        }
+        var roots: [SyntaxNode] = []
+        var handled = false
+        for (owner, suspendedIn) in ancestors.reversed() {
+            if owner.kind == "try_statement" {
+                if throwing, owner.firstChild(fieldName: "body")?.id == suspendedIn.id,
+                   let handler = owner.firstChild(fieldName: "handler")
+                {
+                    roots.append(handler)
+                    handled = true
+                }
+                if let finalizer = owner.firstChild(fieldName: "finalizer"), finalizer.id != suspendedIn.id {
+                    roots.append(finalizer)
+                }
+            } else if handled, owner.kind == "statement_block" {
+                roots += owner.children.filter {
+                    isOperand($0) && $0.range.start.utf16Offset >= suspendedIn.range.end.utf16Offset
+                }
+            }
+        }
+        return roots
+    }
+
     mutating func finishProtectedIterator(
         _ paths: [Path], replay: IteratorReplay, context: Context
     ) -> [Path] {
