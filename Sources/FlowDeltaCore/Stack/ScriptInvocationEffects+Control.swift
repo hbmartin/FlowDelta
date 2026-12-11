@@ -62,7 +62,9 @@ extension ScriptInvocationEffects {
     }
 
     func iteratorUpdates(in state: State) -> [Location: ScriptCallbackValue] {
-        let locations = Set(state.writes.map(\.location).filter(ScriptReceiverFlow.isIteratorProgress))
+        let locations = Set(state.writes.map(\.location).filter {
+            ScriptReceiverFlow.isIteratorLocation($0) && !ScriptReceiverFlow.isIteratorResult($0)
+        })
         return state.values.filter { locations.contains($0.key) }
     }
 
@@ -359,8 +361,11 @@ extension ScriptInvocationEffects {
         {
             return captured
         }
-        let truth = flow.callbackValue(of: node) { capture($0, in: state) }.truth
-        return mayBeThenable(node, in: state) ? [.unknown] : [.value(truth)]
+        let value = flow.callbackValue(of: node) { capture($0, in: state) }
+        if let settlements = value.settlements {
+            return settlements.map(OperandResult.promise)
+        }
+        return mayBeThenable(node, in: state) ? [.unknown] : [.value(value.truth)]
     }
 
     private mutating func publishLogical(

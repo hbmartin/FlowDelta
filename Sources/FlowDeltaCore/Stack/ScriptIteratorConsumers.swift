@@ -49,7 +49,8 @@ extension ScriptInvocationEffects {
         at node: SyntaxNode,
         state: inout State,
         context: Context,
-        otherwise: [Path]?
+        otherwise: [Path]?,
+        returnSettlements: [Settlement]? = nil
     ) -> Bool? {
         guard case let .references(iterators, definite) = receiver?.iterator else { return nil }
         flushThrows()
@@ -69,15 +70,16 @@ extension ScriptInvocationEffects {
                 body: body, location: location, site: node.id, canReplayPrefix: false, isAsync: isAsync
             )
             let progress = iteratorProgress(at: location, state: state)
-            var nested = context
-            if awaited || !isAsync {
-                nested.mode = .completion
+            let outcomes: [Path]
+            if isAsync {
+                let operation: ScriptIteratorFact.ControlRequest = method == "throw"
+                    ? .throwing : .returning(returnSettlements ?? [.fulfilled])
+                outcomes = [enqueueIteratorControl(
+                    operation, iterator: iterator, replay: replay, progress: progress, from: state, context: context
+                )]
+            } else {
+                outcomes = endIterator(replay, progress: progress, throwing: method == "throw", from: state)
             }
-            nested.isAsync = isAsync
-            nested.iteratorReplay = true
-            let outcomes = endIterator(
-                replay, progress: progress, throwing: method == "throw", from: state, context: nested
-            )
             if capturing {
                 paths += outcomes.map { outcome in
                     isAsync ? capturedResult(of: outcome, at: node.id, isAsync: true)
@@ -90,12 +92,11 @@ extension ScriptInvocationEffects {
         return resume(paths, state: &state)
     }
 
-    private mutating func endIterator(
+    mutating func endIterator(
         _ replay: IteratorReplay,
         progress: ScriptIteratorFact.Progress,
         throwing: Bool,
-        from state: State,
-        context: Context
+        from state: State
     ) -> [Path] {
         var result = state
         switch progress {
@@ -107,32 +108,27 @@ extension ScriptInvocationEffects {
         default:
             break
         }
+        let cleanup = Self.iteratorCleanup(in: replay.body, throwing: throwing)
+        if cleanup.isEmpty {
+            publish(.complete(), replay: replay, state: &result)
+            return [Path(exit: throwing ? .thrown : .normal, state: result)]
+        }
+        return widenIteratorCleanup(cleanup, replay: replay, progress: progress, throwing: throwing, from: result)
+    }
+
+    static func iteratorCleanup(in body: SyntaxNode, throwing: Bool) -> [SyntaxNode] {
         var cleanup: [SyntaxNode] = []
-        var pendingNodes = [replay.body]
-        while let node = pendingNodes.popLast() {
+        var pending = [body]
+        while let node = pending.popLast() {
             if ScriptReceiverFlow.callables.contains(node.kind) {
                 continue
             }
             if node.kind == "finally_clause" || throwing && node.kind == "catch_clause" {
                 cleanup.append(node)
             }
-            pendingNodes += node.children.filter(\.isNamed)
+            pending += node.children.filter(\.isNamed)
         }
-        if cleanup.isEmpty {
-            if case var .pending(pending) = progress {
-                if context.mode == .completion {
-                    return drainClosing(pending, replay: replay, from: result, context: context, throwing: throwing)
-                }
-                pending.closing = true
-                publish(.pending(pending), replay: replay, state: &result)
-                return [Path(exit: throwing ? .thrown : .normal, state: result)]
-            }
-            if case .ready = progress {
-                publish(.complete(), replay: replay, state: &result)
-                return [Path(exit: throwing ? .thrown : .normal, state: result)]
-            }
-        }
-        return widenIteratorCleanup(cleanup, replay: replay, progress: progress, throwing: throwing, from: result)
+        return cleanup
     }
 
     private mutating func widenIteratorCleanup(
@@ -166,36 +162,5 @@ extension ScriptInvocationEffects {
             paths.append(Path(exit: .thrown, state: result))
         }
         return paths
-    }
-
-    mutating func drainClosing(
-        _ pending: ScriptIteratorFact.Pending,
-        replay: IteratorReplay,
-        from state: State,
-        context: Context,
-        throwing: Bool
-    ) -> [Path] {
-        guard let sequence = flow.iteratorSchedules[replay.body.id]?.statements, pending.site != nil || pending.canStart
-        else {
-            var possible = state
-            for write in pending.deferred {
-                applyWrite(write, definite: false, to: &possible)
-            }
-            var result = joined([state, possible])
-            publish(.complete(), replay: replay, state: &result)
-            return [Path(exit: throwing ? .thrown : .normal, state: result), Path(exit: .blocked, state: state)]
-        }
-        return drain(
-            pending, advances: pending.queued, replay: replay, sequence: sequence, from: state, context: context
-        ).map { path in
-            guard path.exit != .blocked else { return path }
-            var finished = path.state
-            if case .complete = iteratorProgress(at: replay.location, state: finished) {
-                // The old requests can still need their recorded settlement after the close.
-            } else {
-                publish(.complete(), replay: replay, state: &finished)
-            }
-            return Path(exit: throwing ? .thrown : .normal, state: finished)
-        }
     }
 }

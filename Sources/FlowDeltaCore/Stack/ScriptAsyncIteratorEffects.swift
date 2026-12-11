@@ -84,12 +84,23 @@ extension ScriptInvocationEffects {
             nested.deferredScope = context.deferredScope
             nested.iteratorReplay = true
             nested.isAsync = isAsync
-            let outcomes = advance(
-                replay, progress: progress, from: state, context: nested, precise: only && canEnter
+            var outcomes = advance(
+                replay,
+                iterator: iterator,
+                progress: progress,
+                from: state,
+                context: nested,
+                requestActive: context.active,
+                precise: only && canEnter
             )
+            if isAsync, !completes {
+                outcomes = outcomes.map {
+                    rememberAdvanceValue($0, iterator: iterator, replay: replay, active: context.active)
+                }
+            }
             if capturing {
                 paths += outcomes.map { outcome in
-                    isAsync ? captureAdvance(outcome, iterator: iterator, replay: replay, context: context)
+                    isAsync ? capturedResult(of: outcome, at: node.id, isAsync: true)
                         : Self.capturedStep(outcome, at: node.id)
                 }
             } else {
@@ -101,40 +112,6 @@ extension ScriptInvocationEffects {
         return resume(paths + others, state: &state)
     }
 
-    private func captureAdvance(
-        _ path: Path, iterator: ScriptIteratorFact.Reference, replay: IteratorReplay, context: Context
-    ) -> Path {
-        guard path.exit == .normal || isSuspended(path.exit) else {
-            return capturedResult(of: path, at: replay.site, isAsync: true)
-        }
-        let progress = iteratorProgress(at: replay.location, state: path.state)
-        let settlement: Settlement = switch progress {
-        case let .pending(pending):
-            pending.origin.map { origin in
-                .iteratorRequest(IteratorRequest(
-                    iterator: iterator,
-                    origin: origin,
-                    number: pending.firstRequest + pending.queued,
-                    active: context.active
-                ))
-            } ?? .unknown
-        case .uncertain:
-            .unknown
-        case .ready, .complete:
-            path.exit == .normal ? .fulfilled : .unknown
-        }
-        var output = path.state
-        output.results[replay.site] = [.promise(settlement)]
-        return Path(exit: .normal, state: output)
-    }
-
-    private func isSuspended(_ exit: Exit) -> Bool {
-        if case .suspended = exit {
-            return true
-        }
-        return false
-    }
-
     func iteratorProgress(at location: Location, state: State) -> ScriptIteratorFact.Progress {
         if case let .progress(progress) = capture(location, in: state)?.iterator {
             return progress
@@ -144,9 +121,11 @@ extension ScriptInvocationEffects {
 
     private mutating func advance(
         _ replay: IteratorReplay,
+        iterator: ScriptIteratorFact.Reference,
         progress: ScriptIteratorFact.Progress,
         from state: State,
         context: Context,
+        requestActive: Set<StableID>,
         precise: Bool
     ) -> [Path] {
         if case .complete = progress {
@@ -155,10 +134,15 @@ extension ScriptInvocationEffects {
 
         let sequence = precise ? flow.iteratorSchedules[replay.body.id]?.statements : nil
         if case var .pending(pending) = progress {
-            if pending.closing {
-                return context.mode == .completion
-                    ? drainClosing(pending, replay: replay, from: state, context: context, throwing: false)
-                    : [Path(exit: .normal, state: state)]
+            if !pending.tail.isEmpty {
+                return enqueueAdvanceAfterControl(
+                    pending,
+                    replay: replay,
+                    from: state,
+                    completing: context.mode == .completion,
+                    iterator: iterator,
+                    active: requestActive
+                )
             }
             if context.mode != .completion {
                 var queued = state
@@ -196,7 +180,8 @@ extension ScriptInvocationEffects {
         replay: IteratorReplay,
         sequence: [IteratorStatement],
         from state: State,
-        context: Context
+        context: Context,
+        recording iterator: ScriptIteratorFact.Reference? = nil
     ) -> [Path] {
         var settling = state
         // While this request settles, common await handling must not apply its speculative summary.
@@ -207,7 +192,9 @@ extension ScriptInvocationEffects {
         } else {
             runSegment(replay, sequence: sequence, frame: pending.frame, from: settling, context: context)
         }
-        paths = settleAdvance(paths, number: pending.firstRequest, pending: pending, replay: replay)
+        paths = settleAdvance(
+            paths, number: pending.firstRequest, pending: pending, replay: replay, recording: iterator
+        )
         for index in 0 ..< advances {
             paths = mergedAdvances(paths, at: replay.location).flatMap { path -> [Path] in
                 guard path.exit != .blocked, consumeVisit() else { return [path] }
@@ -224,7 +211,9 @@ extension ScriptInvocationEffects {
                     )
                 }
             }
-            paths = settleAdvance(paths, number: pending.firstRequest + index + 1, pending: pending, replay: replay)
+            paths = settleAdvance(
+                paths, number: pending.firstRequest + index + 1, pending: pending, replay: replay, recording: iterator
+            )
             if exhausted {
                 break
             }
@@ -233,9 +222,17 @@ extension ScriptInvocationEffects {
     }
 
     private mutating func settleAdvance(
-        _ paths: [Path], number: Int, pending: ScriptIteratorFact.Pending, replay: IteratorReplay
+        _ paths: [Path],
+        number: Int,
+        pending: ScriptIteratorFact.Pending,
+        replay: IteratorReplay,
+        recording iterator: ScriptIteratorFact.Reference?
     ) -> [Path] {
-        invocationPaths(paths, isAsync: true, awaits: true, returnsResult: false).map { path in
+        invocationPaths(paths, isAsync: true, awaits: true, returnsResult: false).map { outcome in
+            var path = outcome
+            if let iterator, let origin = pending.origin {
+                rememberIteratorOutcome(&path, iterator: iterator, origin: origin, number: number, at: replay.site)
+            }
             guard let origin = pending.origin, number <= pending.firstRequest + pending.queued,
                   case .complete(nil) = iteratorProgress(at: replay.location, state: path.state),
                   path.exit == .normal || path.exit == .thrown || path.exit == .blocked
@@ -296,10 +293,13 @@ extension ScriptInvocationEffects {
         case pending(StableID?, Int, Int, Int, Suspension?, canStart: Bool)
         case complete(ScriptIteratorFact.Completion?)
         case uncertain(Int?)
+        case orderedQueue(ScriptIteratorFact.Pending)
 
         init(_ progress: ScriptIteratorFact.Progress) {
             switch progress {
             case let .ready(frame): self = .ready(frame.statement)
+            case let .pending(pending) where !pending.tail.isEmpty:
+                self = .orderedQueue(pending)
             case let .pending(pending):
                 self = .pending(
                     pending.origin,
@@ -320,7 +320,7 @@ extension ScriptInvocationEffects {
         let position: IteratorPosition
     }
 
-    private func mergedAdvances(_ paths: [Path], at location: Location) -> [Path] {
+    func mergedAdvances(_ paths: [Path], at location: Location) -> [Path] {
         var order: [AdvancePath] = []
         var groups: [AdvancePath: [State]] = [:]
         for path in paths {
@@ -336,62 +336,7 @@ extension ScriptInvocationEffects {
         return order.map { Path(exit: $0.exit, state: joined(groups[$0] ?? [])) }
     }
 
-    mutating func settleIteratorRequest(_ request: IteratorRequest, from state: State) -> [Path] {
-        let location = flow.iteratorLocation(request.iterator)
-        let progress = iteratorProgress(at: location, state: state)
-        if case let .complete(completion?) = progress, let exit = completion.outcome(for: request) {
-            return [Path(exit: exit, state: state)]
-        }
-        guard case let .pending(pending) = progress, pending.origin == request.origin,
-              let body = flow.callableNodes[request.iterator.callable]?.firstChild(fieldName: "body")
-        else { return settle(.unknown, from: state) }
-        let advances = request.number - pending.firstRequest
-        guard (0 ... pending.queued).contains(advances),
-              !request.active.contains(request.iterator.callable), request.active.count < 16, consumeVisit(),
-              let sequence = flow.iteratorSchedules[body.id]?.statements, pending.site != nil || pending.canStart
-        else {
-            var widened = state
-            for write in progress.deferred {
-                applyWrite(write, definite: false, to: &widened)
-            }
-            // The request may have run any of the remaining body, so the saved position is stale.
-            recordIterator(
-                .progress(.uncertain(progress.frame, [])), at: location, site: request.origin, state: &widened
-            )
-            return settle(.unknown, from: widened)
-        }
-        let replay = IteratorReplay(
-            body: body, location: location, site: request.origin, canReplayPrefix: false, isAsync: true
-        )
-        let context = Context(
-            active: request.active.union([request.iterator.callable]),
-            mode: .completion,
-            isAsync: true,
-            iteratorReplay: true
-        )
-        let paths = drain(
-            pending, advances: advances, replay: replay, sequence: sequence, from: state, context: context
-        )
-        let remaining = pending.queued - advances
-        guard remaining > 0 else { return paths }
-        return paths.map { path in
-            guard case let .ready(frame) = iteratorProgress(at: location, state: path.state) else { return path }
-            var output = path
-            var next = ScriptIteratorFact.Pending(
-                frame: frame,
-                site: nil,
-                origin: pending.origin,
-                firstRequest: request.number + 1,
-                canStart: true,
-                queued: remaining - 1
-            )
-            lookAhead(&next, sequence: sequence, replay: replay, from: path.state)
-            publish(.pending(next), replay: replay, state: &output.state)
-            return output
-        }
-    }
-
-    private mutating func runSegment(
+    mutating func runSegment(
         _ replay: IteratorReplay,
         sequence: [IteratorStatement],
         frame: ScriptIteratorFact.Frame,
@@ -450,7 +395,7 @@ extension ScriptInvocationEffects {
         return .pending(pending)
     }
 
-    private mutating func lookAhead(
+    mutating func lookAhead(
         _ pending: inout ScriptIteratorFact.Pending,
         sequence: [IteratorStatement]?,
         replay: IteratorReplay,
@@ -500,7 +445,7 @@ extension ScriptInvocationEffects {
         })
     }
 
-    private mutating func uncertainAdvance(
+    mutating func uncertainAdvance(
         _ replay: IteratorReplay,
         progress: ScriptIteratorFact.Progress,
         from state: State,
@@ -569,15 +514,28 @@ extension ScriptInvocationEffects {
             guard let closure = flow.callableNodes[iterator.callable],
                   let body = closure.firstChild(fieldName: "body")
             else { continue }
+            let replay = IteratorReplay(
+                body: body, location: location, site: site, canReplayPrefix: false, isAsync: Self.isAsync(closure)
+            )
             var widened = restoringIterator(progress.frame, to: state)
+            if awaited, case var .pending(pending) = progress, !pending.tail.isEmpty {
+                let count = pending.tail.count
+                pending.enqueueAdvance(limit: queueLimit(for: replay))
+                recordIterator(.progress(.pending(pending)), at: location, site: site, state: &widened)
+                if pending.tail.count > count,
+                   let request = iteratorRequest(for: pending, iterator: iterator, active: [])
+                {
+                    paths += settleIteratorRequest(request, from: widened).map(\.state)
+                } else {
+                    paths.append(removingScope(body.range.utf16Range, from: widened))
+                }
+                continue
+            }
             if awaited {
                 widen([body], state: &widened)
                 widened.writes.formUnion(progress.deferred)
                 recordIterator(.progress(.uncertain(progress.frame, [])), at: location, site: site, state: &widened)
             } else {
-                let replay = IteratorReplay(
-                    body: body, location: location, site: site, canReplayPrefix: false, isAsync: Self.isAsync(closure)
-                )
                 widenIteratorPrefix(replay, progress: progress, state: &widened)
             }
             paths.append(removingScope(body.range.utf16Range, from: widened))
@@ -597,9 +555,13 @@ extension ScriptInvocationEffects {
             }
         }
         if case var .pending(pending) = progress {
-            widenSettledResumes(pending, replay: replay, state: &state)
-            pending.queued = min(pending.queued + 1, replay.body.children.count + 1)
-            lookAhead(&pending, sequence: nil, replay: replay, from: state)
+            if pending.tail.isEmpty {
+                widenSettledResumes(pending, replay: replay, state: &state)
+            }
+            pending.enqueueAdvance(limit: queueLimit(for: replay))
+            if pending.tail.isEmpty {
+                lookAhead(&pending, sequence: nil, replay: replay, from: state)
+            }
             recordIterator(.progress(.pending(pending)), at: replay.location, site: replay.site, state: &state)
             return
         }

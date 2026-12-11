@@ -57,6 +57,16 @@ enum ScriptIteratorFact: Hashable, Sendable {
         }
     }
 
+    enum ControlRequest: Hashable, Sendable {
+        case returning([ScriptInvocationEffects.Settlement])
+        case throwing
+    }
+
+    enum QueuedRequest: Hashable, Sendable {
+        case advance
+        case control(ControlRequest)
+    }
+
     struct Pending: Hashable, Sendable {
         let frame: Frame
         let site: ScriptInvocationEffects.Suspension?
@@ -67,7 +77,30 @@ enum ScriptIteratorFact: Hashable, Sendable {
         var delayed = ScriptIteratorDeferredWrites()
         /// The caller has crossed an await since this request started, so it may already have settled.
         var mayHaveSettled = false
-        var closing = false
+        /// Ordinary advances use a compact count. Once a control request is queued, later work keeps its order.
+        var tail: [QueuedRequest] = []
+        // The position before the tail when the compact prefix is empty. This position is never pending.
+        var beforeTail: Progress?
+        var ordinaryRequests: Int {
+            beforeTail == nil ? queued + 1 : 0
+        }
+
+        var requestCount: Int {
+            ordinaryRequests + tail.count
+        }
+
+        var lastRequest: Int {
+            firstRequest + requestCount - 1
+        }
+
+        mutating func enqueueAdvance(limit: Int) {
+            if tail.isEmpty {
+                queued = min(queued + 1, limit)
+            } else if tail.count < limit {
+                tail.append(.advance)
+            }
+        }
+
         var yieldedAt: Int?
         var preview: ScriptIteratorPreviews.Cursor?
         var deferred: Set<ScriptReceiverFlow.Mutation> {
@@ -76,9 +109,10 @@ enum ScriptIteratorFact: Hashable, Sendable {
 
         static func == (lhs: Self, rhs: Self) -> Bool {
             lhs.queued == rhs.queued && lhs.origin == rhs.origin && lhs.firstRequest == rhs.firstRequest
-                && lhs.canStart == rhs.canStart && lhs.closing == rhs.closing && lhs.yieldedAt == rhs.yieldedAt && lhs
-                .site == rhs.site && lhs.frame == rhs.frame
-                && lhs.delayed == rhs.delayed && lhs.mayHaveSettled == rhs.mayHaveSettled && lhs.closing == rhs.closing
+                && lhs.canStart == rhs.canStart && lhs.yieldedAt == rhs.yieldedAt
+                && lhs.site == rhs.site && lhs.frame == rhs.frame
+                && lhs.delayed == rhs.delayed && lhs.mayHaveSettled == rhs.mayHaveSettled
+                && lhs.tail == rhs.tail && lhs.beforeTail == rhs.beforeTail
         }
 
         func hash(into hasher: inout Hasher) {
@@ -89,7 +123,8 @@ enum ScriptIteratorFact: Hashable, Sendable {
             hasher.combine(site)
             hasher.combine(frame)
             hasher.combine(mayHaveSettled)
-            hasher.combine(closing)
+            hasher.combine(tail)
+            hasher.combine(beforeTail)
             hasher.combine(yieldedAt)
         }
     }
@@ -110,7 +145,7 @@ enum ScriptIteratorFact: Hashable, Sendable {
 
     enum Progress: Hashable, Sendable {
         case ready(Frame)
-        case pending(Pending)
+        indirect case pending(Pending)
         case complete(Completion? = nil)
         case uncertain(Frame?, Set<ScriptReceiverFlow.Mutation>)
 
@@ -139,7 +174,11 @@ enum ScriptIteratorFact: Hashable, Sendable {
                 return .complete()
             case let (.ready(lhs), .ready(rhs)) where lhs.statement == rhs.statement:
                 return .ready(lhs.joined(with: rhs))
-            case let (.pending(lhs), .pending(rhs)):
+            case let (.pending(lhs), .pending(rhs))
+                where lhs.tail == rhs.tail && lhs.beforeTail == rhs.beforeTail
+                && (lhs.tail.isEmpty || lhs.origin == rhs.origin && lhs.firstRequest == rhs.firstRequest
+                    && lhs.queued == rhs.queued && lhs.site == rhs.site && lhs.canStart == rhs.canStart
+                    && lhs.frame.statement == rhs.frame.statement):
                 let sameRequest = lhs.site == rhs.site && lhs.frame.statement == rhs.frame.statement
                     && lhs.queued == rhs.queued && lhs.origin == rhs.origin && lhs.firstRequest == rhs.firstRequest
                     && lhs.canStart == rhs.canStart
@@ -152,7 +191,8 @@ enum ScriptIteratorFact: Hashable, Sendable {
                     queued: max(lhs.queued, rhs.queued),
                     delayed: ScriptIteratorDeferredWrites(lhs.delayed.writes.union(rhs.delayed.writes)),
                     mayHaveSettled: lhs.mayHaveSettled || rhs.mayHaveSettled,
-                    closing: lhs.closing && rhs.closing,
+                    tail: lhs.tail,
+                    beforeTail: lhs.beforeTail,
                     yieldedAt: lhs.yieldedAt == rhs.yieldedAt ? lhs.yieldedAt : nil
                 ))
             default:
@@ -165,6 +205,7 @@ enum ScriptIteratorFact: Hashable, Sendable {
 
     case references(Set<Reference>, definite: Bool)
     case progress(Progress)
+    case requestOutcome(ScriptInvocationEffects.Exit)
 
     static func joined(_ left: Self?, _ right: Self?) -> Self? {
         if left == right {
@@ -279,13 +320,14 @@ extension ScriptReceiverFlow {
     /// Iterator facts share the ordinary range and branch joins. These names cannot be written in source.
     private static let iteratorPrefix = "\0iterator:"
     private static let iteratorResultPrefix = iteratorPrefix + "result:"
+    private static let iteratorRequestPrefix = iteratorPrefix + "request:"
 
     static func isIteratorLocation(_ location: Location) -> Bool {
         isIteratorBindingName(location.name)
     }
 
     static func isIteratorProgress(_ location: Location) -> Bool {
-        isIteratorLocation(location) && !isIteratorResult(location)
+        isIteratorLocation(location) && !isIteratorResult(location) && !location.name.hasPrefix(iteratorRequestPrefix)
     }
 
     static func isIteratorResult(_ location: Location) -> Bool {
@@ -299,6 +341,13 @@ extension ScriptReceiverFlow {
     func iteratorLocation(_ reference: ScriptIteratorFact.Reference) -> Location {
         Location(
             name: Self.iteratorPrefix + reference.identity,
+            scope: analysisScope
+        )
+    }
+
+    func iteratorRequestLocation(_ request: ScriptInvocationEffects.IteratorRequest) -> Location {
+        Location(
+            name: "\(Self.iteratorRequestPrefix)\(request.iterator.identity):\(request.origin.rawValue):\(request.number)",
             scope: analysisScope
         )
     }
