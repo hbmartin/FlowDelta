@@ -256,18 +256,16 @@ struct SwiftRequirementSignature: Equatable {
         return canonicalTokens(tokens[...], binders: binders).joined(separator: " ")
     }
 
-    /// The tokens with each generic binder renamed by its position, and each backticked name, such as `` `Int` ``,
-    /// spelled without its backticks.
+    /// Rename generic binders by position and remove escaping where it does not change the type syntax.
     private static func canonicalTokens(
         _ tokens: ArraySlice<String>, binders: [String: String], inEffects: Bool = false
     ) -> [String] {
-        guard !binders.isEmpty else { return tokens.map(canonicalIdentifier) }
         var scopes: [String] = []
         return tokens.indices.map { index in
-            let token = canonicalIdentifier(tokens[index])
-            switch token {
+            let raw = tokens[index]
+            switch raw {
             case "(", "[", "<":
-                scopes.append(token)
+                scopes.append(raw)
             case ")" where scopes.last == "(", "]" where scopes.last == "[", ">" where scopes.last == "<":
                 scopes.removeLast()
             default:
@@ -275,10 +273,14 @@ struct SwiftRequirementSignature: Equatable {
             }
             let qualified = index > tokens.startIndex && tokens[index - 1] == "."
             let tupleLabel = scopes.last == "(" && index + 1 < tokens.endIndex && tokens[index + 1] == ":"
-            if qualified || tupleLabel || inEffects && scopes.isEmpty {
+            if qualified || tupleLabel {
+                return identifierSpelling(raw)
+            }
+            let token = canonicalIdentifier(raw)
+            if inEffects, scopes.isEmpty {
                 return token
             }
-            return binders[identifierSpelling(tokens[index])] ?? token
+            return binders[identifierSpelling(raw)] ?? token
         }
     }
 
