@@ -44,22 +44,29 @@ extension ScriptInvocationEffects {
         if let value, !visit(value, state: &state, context: returning) {
             return false
         }
-        stop(Path(
-            exit: returnExit(for: value, in: state, mode: context.mode),
-            state: state,
-            returnedIterator: returnedIterator(value, in: state)
-        ))
+        let iterator = returnedIterator(value, in: state)
+        for exit in returnExits(for: value, in: &state, mode: context.mode) {
+            stop(Path(exit: exit, state: state, returnedIterator: iterator))
+        }
         return false
     }
 
-    func returnExit(for value: SyntaxNode?, in state: State, mode: Mode) -> Exit {
-        guard let value else { return .returned(.nullish) }
+    func returnExits(for value: SyntaxNode?, in state: inout State, mode: Mode) -> [Exit] {
+        guard let value else { return [.returned(.nullish)] }
         let callback = flow.callbackValue(of: value) { capture($0, in: state) }
-        if mode != .synchronousPrefix, mayBeThenable(value, in: state) {
-            let settlement = callback.settlements.flatMap { $0.count == 1 ? $0.first : nil }
-            return .returnedPromise(settlement ?? .unknown)
+        if mode != .synchronousPrefix, callback.settlements != nil {
+            return operandResults(of: value, in: &state).map { result in
+                switch result {
+                case let .value(truth): .returned(truth)
+                case let .promise(settlement): .returnedPromise(settlement)
+                case .unknown: .returnedPromise(.unknown)
+                }
+            }
         }
-        return .returned(callback.truth)
+        if mode != .synchronousPrefix, mayBeThenable(value, in: state) {
+            return [.returnedPromise(.unknown)]
+        }
+        return [.returned(callback.truth)]
     }
 
     /// A synchronous iterator operation returns its result object unless the segment throws.
@@ -94,6 +101,9 @@ extension ScriptInvocationEffects {
     }
 
     mutating func visitAwait(_ node: SyntaxNode, state: inout State, context: Context) -> Bool {
+        if let continues = injectIteratorResume(at: node, state: state, context: context) {
+            return continues
+        }
         if context.resumingAt == node.range.start.utf16Offset {
             return true
         }
@@ -121,10 +131,27 @@ extension ScriptInvocationEffects {
     }
 
     mutating func visitIteratorYield(_ node: SyntaxNode, state: inout State, context: Context) -> Bool {
+        if let continues = injectIteratorResume(at: node, state: state, context: context) {
+            return continues
+        }
         if !context.isAsync {
             // A synchronous generator hands the value back without awaiting it. Its segment ends at the yield.
-            guard let operand = node.children.first(where: Self.isOperand) else { return true }
-            return visit(operand, state: &state, context: context)
+            if let operand = node.children.first(where: Self.isOperand),
+               !visit(operand, state: &state, context: context)
+            {
+                return false
+            }
+            if context.structuredIterator {
+                let site = Suspension(
+                    offset: node.range.start.utf16Offset,
+                    mayReject: false,
+                    isYield: true,
+                    iteratorUnwind: context.iteratorUnwind
+                )
+                stop(Path(exit: .suspended(site), state: state))
+                return false
+            }
+            return true
         }
         if context.mode != .completion, !ScriptReceiverFlow.delegatedCalls(of: node).isEmpty {
             // The delegate's synchronous prefix runs before the delegating generator can suspend.
@@ -168,15 +195,20 @@ extension ScriptInvocationEffects {
             let adoption = context.iteratorReplay
                 ? operand.map { awaitSettlements(of: $0, in: &state) } ?? [.fulfilled] : nil
             let site = Suspension(
-                offset: node.range.start.utf16Offset, mayReject: mayReject, adoption: adoption, isYield: isYield
+                offset: node.range.start.utf16Offset,
+                mayReject: mayReject,
+                adoption: adoption,
+                isYield: isYield,
+                blocked: context.structuredIterator && operand.map(flow.isPermanentlyPending) == true,
+                iteratorUnwind: context.iteratorUnwind
             )
             stop(Path(exit: .suspended(site), state: state))
             return false
         }
         if let operand, let value = ScriptReceiverFlow.resultOperand(in: operand), value.kind == "identifier",
-           let settlements = flow.callbackValue(of: value, overriding: { capture($0, in: state) }).settlements
+           flow.callbackValue(of: value, overriding: { capture($0, in: state) }).settlements != nil
         {
-            let calls = settlements.map { Path(exit: .returnedPromise($0), state: state) }
+            let calls = awaitSettlements(of: operand, in: &state).map { Path(exit: .returnedPromise($0), state: state) }
             let paths = invocationPaths(calls, isAsync: true, awaits: true, returnsResult: false)
             guard resume(paths, state: &state) else { return false }
             applyDetachedWrites(to: &state)

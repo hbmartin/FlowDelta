@@ -249,6 +249,12 @@ extension ScriptInvocationEffects {
         body: SyntaxNode,
         reused: Bool
     ) -> [SyntaxNode] {
+        if sequence == nil, let site = pending.frame.suspension {
+            guard !site.blocked, preview.next == pending.frame.statement,
+                  pending.site?.isYield != true || pending.queued > 0 else { return [] }
+            preview.next += 1
+            return Self.protectedSuffix(of: body, after: site)
+        }
         guard let sequence, pending.site != nil || pending.canStart else { return reused ? [] : [body] }
         var slice: [SyntaxNode] = []
         let requests = pending.queued + (pending.site?.isYield == true ? 0 : 1)

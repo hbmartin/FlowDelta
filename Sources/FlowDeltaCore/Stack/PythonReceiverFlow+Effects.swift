@@ -366,17 +366,18 @@ extension PythonReceiverFlow {
             comprehensionsInProgress[index].writes.formUnion(writes)
         }
         apply(
-            globalWriteDelta(writes, in: state),
+            globalWriteDelta(writes, in: region, state: state),
             from: node.range.end.utf16Offset,
             in: region,
             to: &state
         )
     }
 
-    func globalWriteDelta(_ writes: Set<String>, in state: Bindings) -> Bindings {
+    func globalWriteDelta(_ writes: Set<String>, in region: Region, state: Bindings) -> Bindings {
+        let isModule = transfers.scopeBodies[region.scope]?.kind == "module"
         let globals = globalNames.last ?? []
         let eligible = writes.filter { name in
-            globals.contains(name) || expressionState(name, in: state) == nil && !isLexicallyOwned(name)
+            isModule || globals.contains(name) || expressionState(name, in: state) == nil && !isLexicallyOwned(name)
         }
         return Dictionary(uniqueKeysWithValues: eligible.map { ($0, State.unknown) })
     }

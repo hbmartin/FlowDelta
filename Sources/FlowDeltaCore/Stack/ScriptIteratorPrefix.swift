@@ -15,6 +15,7 @@ struct ScriptIteratorPrefix {
         var next: Phase
         var throwsFrom: Phase = []
         var returnsFrom: Phase = []
+        var blocksFrom: Phase = []
         var jumps: [Jump: Phase] = [:]
 
         mutating func takeJump(to destination: StableID, breaking: Bool) -> Phase {
@@ -29,6 +30,7 @@ struct ScriptIteratorPrefix {
         mutating func includeAbrupt(_ other: Self) {
             throwsFrom.formUnion(other.throwsFrom)
             returnsFrom.formUnion(other.returnsFrom)
+            blocksFrom.formUnion(other.blocksFrom)
             jumps.merge(other.jumps) { $0.union($1) }
         }
     }
@@ -48,6 +50,11 @@ struct ScriptIteratorPrefix {
     private(set) var resumePoints: Set<StableID> = []
     private var controls: [ScriptInvocationEffects.Control] = []
     private var transfers: [Entry: Transfer] = [:]
+    private var lexicalJumps: [StableID: Jump]?
+    private var maximumTransfers: Int?
+    private(set) var exhausted = false
+    private(set) var mayBlock = false
+    private(set) var mayFallThrough = false
     private var immediateSites: Set<StableID> = []
     private var deferredSites: Set<StableID> = []
     var visitedTransfers: Int {
@@ -75,6 +82,28 @@ struct ScriptIteratorPrefix {
         canThrowBeforeSuspending = outcome.throwsFrom.contains(.immediate)
         mayThrow = !outcome.throwsFrom.isEmpty
         mayReturn = !outcome.returnsFrom.isEmpty
+        mayBlock = !outcome.blocksFrom.isEmpty
+        mayFallThrough = !outcome.next.isEmpty
+    }
+
+    init(flow: ScriptReceiverFlow, body: SyntaxNode, cleanup: [SyntaxNode], isAsync: Bool, maximumTransfers: Int) {
+        self.flow = flow
+        self.isAsync = isAsync
+        resumeAfter = nil
+        self.maximumTransfers = maximumTransfers
+        lexicalJumps = Self.cleanupJumpTargets(in: body)
+        // Each region is independently enterable. A shared cache covers regions also reached through an ancestor.
+        var outcome = Transfer(next: [])
+        for root in cleanup {
+            outcome.include(visit(root, from: .immediate))
+            if exhausted {
+                break
+            }
+        }
+        mayThrow = !outcome.throwsFrom.isEmpty
+        mayReturn = !outcome.returnsFrom.isEmpty
+        mayBlock = !outcome.blocksFrom.isEmpty
+        mayFallThrough = !outcome.next.isEmpty
     }
 
     private mutating func visit(_ children: some Sequence<SyntaxNode>, from phase: Phase) -> Transfer {
@@ -93,6 +122,13 @@ struct ScriptIteratorPrefix {
         let key = Entry(node: node.id, phase: phase)
         if let existing = transfers[key] {
             return existing
+        }
+        if let maximumTransfers {
+            guard maximumTransfers > 0 else {
+                exhausted = true
+                return Transfer(next: phase)
+            }
+            self.maximumTransfers = maximumTransfers - 1
         }
         let outcome = evaluate(node, from: phase)
         transfers[key] = outcome
@@ -145,6 +181,7 @@ struct ScriptIteratorPrefix {
             suspends = true
             let operand = node.children.first(where: ScriptInvocationEffects.isOperand)
             if let operand, flow.isPermanentlyPending(operand) {
+                result.blocksFrom.formUnion(executing)
                 result.next = []
             } else {
                 recordAdoption(of: operand)
@@ -163,14 +200,8 @@ struct ScriptIteratorPrefix {
             result.throwsFrom.formUnion(executing)
             result.next = []
         case "break_statement", "continue_statement":
-            let breaking = node.kind == "break_statement"
-            let label = node.firstChild(fieldName: "label")?.text
-            if let destination = ScriptInvocationEffects.jumpDestination(
-                in: controls,
-                label: label,
-                breaking: breaking
-            ) {
-                result.jumps[Jump(destination: destination, breaking: breaking), default: []].formUnion(executing)
+            if let jump = jump(at: node) {
+                result.jumps[jump, default: []].formUnion(executing)
             }
             result.next = []
         case "member_expression", "subscript_expression":
@@ -473,5 +504,67 @@ struct ScriptIteratorPrefix {
         case "true", "false", "number", "string": false
         default: nil
         }
+    }
+}
+
+extension ScriptIteratorPrefix {
+    private func jump(at node: SyntaxNode) -> Jump? {
+        if let lexicalJumps {
+            return lexicalJumps[node.id]
+        }
+        let breaking = node.kind == "break_statement"
+        let label = node.firstChild(fieldName: "label")?.text
+        return ScriptInvocationEffects.jumpDestination(in: controls, label: label, breaking: breaking)
+            .map { Jump(destination: $0, breaking: breaking) }
+    }
+
+    private static func cleanupJumpTargets(in body: SyntaxNode) -> [StableID: Jump] {
+        enum Step {
+            case visit(SyntaxNode, labels: Set<String>)
+            case leave
+        }
+        var pending = [Step.visit(body, labels: [])]
+        var controls: [ScriptInvocationEffects.Control] = []
+        var result: [StableID: Jump] = [:]
+        while let step = pending.popLast() {
+            switch step {
+            case .leave:
+                controls.removeLast()
+            case let .visit(node, labels):
+                if ScriptReceiverFlow.callables.contains(node.kind) {
+                    continue
+                }
+                if node.kind == "break_statement" || node.kind == "continue_statement" {
+                    let breaking = node.kind == "break_statement"
+                    if let destination = ScriptInvocationEffects.jumpDestination(
+                        in: controls, label: node.firstChild(fieldName: "label")?.text, breaking: breaking
+                    ) {
+                        result[node.id] = Jump(destination: destination, breaking: breaking)
+                    }
+                    continue
+                }
+                if node.kind == "labeled_statement" {
+                    let (target, names, _) = ScriptLoopCallbacks.labeledBody(of: node)
+                    if target.id == node.id {
+                        continue
+                    }
+                    if ScriptLoopCallbacks.loops.contains(target.kind) {
+                        pending.append(.visit(target, labels: names))
+                    } else {
+                        controls.append(.init(id: node.id, labels: names))
+                        pending += [.leave, .visit(target, labels: [])]
+                    }
+                    continue
+                }
+                let loop = ScriptLoopCallbacks.loops.contains(node.kind)
+                if loop || node.kind == "switch_statement" {
+                    controls.append(.init(id: node.id, isLoop: loop, isSwitch: !loop, labels: labels))
+                    pending.append(.leave)
+                }
+                pending += node.children.reversed().filter(ScriptInvocationEffects.isOperand)
+                    .map { .visit($0, labels: []) }
+            }
+        }
+        return result
     }
 }

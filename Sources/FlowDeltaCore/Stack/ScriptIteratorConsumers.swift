@@ -74,11 +74,13 @@ extension ScriptInvocationEffects {
             if isAsync {
                 let operation: ScriptIteratorFact.ControlRequest = method == "throw"
                     ? .throwing : .returning(returnSettlements ?? [.fulfilled])
-                outcomes = [enqueueIteratorControl(
+                outcomes = enqueueIteratorControl(
                     operation, iterator: iterator, replay: replay, progress: progress, from: state, context: context
-                )]
+                )
             } else {
-                outcomes = endIterator(replay, progress: progress, throwing: method == "throw", from: state)
+                outcomes = endIterator(
+                    replay, progress: progress, throwing: method == "throw", from: state, context: context
+                )
             }
             if capturing {
                 paths += outcomes.map { outcome in
@@ -96,13 +98,19 @@ extension ScriptInvocationEffects {
         _ replay: IteratorReplay,
         progress: ScriptIteratorFact.Progress,
         throwing: Bool,
-        from state: State
+        from state: State,
+        context: Context
     ) -> [Path] {
         var result = state
         switch progress {
         case .complete:
             return [Path(exit: throwing ? .thrown : .normal, state: result)]
-        case let .ready(frame) where frame.statement == 0:
+        case let .ready(frame) where frame.suspension?.isYield == true:
+            let paths = runProtectedIterator(
+                replay, frame: frame, injected: throwing ? .thrown : .returned(.nullish), from: state, context: context
+            )
+            return finishProtectedIterator(paths, replay: replay, context: context)
+        case let .ready(frame) where frame.statement == 0 && frame.suspension == nil:
             publish(.complete(), replay: replay, state: &result)
             return [Path(exit: throwing ? .thrown : .normal, state: result)]
         default:
@@ -131,6 +139,14 @@ extension ScriptInvocationEffects {
         return cleanup
     }
 
+    mutating func iteratorCleanupSummary(_ cleanup: [SyntaxNode], replay: IteratorReplay) -> ScriptIteratorPrefix {
+        let summary = ScriptIteratorPrefix(
+            flow: flow, body: replay.body, cleanup: cleanup, isAsync: replay.isAsync, maximumTransfers: remainingVisits
+        )
+        consumeVisits(summary.exhausted ? remainingVisits + 1 : summary.visitedTransfers)
+        return summary
+    }
+
     private mutating func widenIteratorCleanup(
         _ cleanup: [SyntaxNode],
         replay: IteratorReplay,
@@ -138,28 +154,54 @@ extension ScriptInvocationEffects {
         throwing: Bool,
         from state: State
     ) -> [Path] {
+        let summary = iteratorCleanupSummary(cleanup, replay: replay)
         var result = restoringIterator(progress.frame, to: state)
-        widen(cleanup, state: &result)
-        let writes = result.writes.subtracting(state.writes).filter {
+        if summary.exhausted {
+            widen(cleanup, state: &result)
+        } else {
+            widen(
+                summary.immediate + summary.deferred,
+                state: &result,
+                operationsOnly: true,
+                adopting: summary.adoptedSites,
+                delegating: summary.delegatedSites
+            )
+        }
+        let canHandle = throwing && cleanup.contains { $0.kind == "catch_clause" }
+        let cleanupWrites = result.writes.subtracting(state.writes).filter {
             !replay.scope.contains($0.location.scope.lowerBound) && !ScriptReceiverFlow.isIteratorLocation($0.location)
         }
         result = joined([state, removingScope(replay.scope, from: result)])
-        // The active cleanup depends on the saved suspension. Summarize each region independently.
-        let summaries = cleanup.map { ScriptIteratorPrefix(flow: flow, statements: [$0][...], isAsync: replay.isAsync) }
-        let canYield = summaries.contains(where: \.mayYield)
-        let canHandle = cleanup.contains { $0.kind == "catch_clause" }
-        let canOverride = summaries.contains(where: \.mayReturn)
         var paths: [Path] = []
-        if !throwing || canHandle || canOverride || canYield {
+        if summary.exhausted || canHandle || summary.mayReturn || summary.mayYield || !throwing && summary
+            .mayFallThrough
+        {
             var normal = result
-            let next: ScriptIteratorFact.Progress = canYield
-                ? .uncertain(progress.frame, progress.deferred.union(writes)) : .complete()
+            if canHandle {
+                // An ambiguous catch entry can fall through into the original generator body.
+                var resumed = restoringIterator(progress.frame, to: result)
+                widen([replay.body], state: &resumed)
+                normal = joined([normal, removingScope(replay.scope, from: resumed)])
+            }
+            let next: ScriptIteratorFact.Progress = if summary.exhausted || canHandle || summary.mayYield {
+                .uncertain(progress.frame, progress.deferred.union(cleanupWrites))
+            } else {
+                .complete()
+            }
             publish(next, replay: replay, state: &normal)
             paths.append(Path(exit: .normal, state: normal))
         }
-        if throwing || summaries.contains(where: \.mayThrow) {
-            publish(.complete(), replay: replay, state: &result)
-            paths.append(Path(exit: .thrown, state: result))
+        if throwing || summary.mayThrow || summary.exhausted {
+            var rejected = result
+            publish(
+                summary.exhausted ? .uncertain(progress.frame, progress.deferred) : .complete(),
+                replay: replay,
+                state: &rejected
+            )
+            paths.append(Path(exit: .thrown, state: rejected))
+        }
+        if replay.isAsync, summary.mayBlock || summary.exhausted {
+            paths.append(Path(exit: .blocked, state: result))
         }
         return paths
     }

@@ -261,7 +261,7 @@ extension PythonReceiverFlow {
             if let writes = manager?.writes[.managerEnter] {
                 invalidateGlobals(writes, at: item, in: region, state: &state)
             }
-            let cleanup = globalWriteDelta(manager?.writes[.managerExit] ?? [], in: state)
+            let cleanup = globalWriteDelta(manager?.writes[.managerExit] ?? [], in: region, state: state)
             // A failed entry bypasses this manager's exit. Target assignment is protected after entry.
             forward([AbruptExit(kind: .raising(nil), delta: [:])], in: region, state: state)
             let counts = loop.map { (loops[$0].breaks.count, loops[$0].continues.count) } ?? (0, 0)
