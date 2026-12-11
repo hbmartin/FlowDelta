@@ -42,6 +42,9 @@ struct ScriptIteratorPrefix {
     private let resumeAfter: Int?
     private let isAsync: Bool
     private(set) var canThrowBeforeSuspending = false
+    private(set) var mayThrow = false
+    private(set) var mayReturn = false
+    private(set) var mayYield = false
     private(set) var resumePoints: Set<StableID> = []
     private var controls: [ScriptInvocationEffects.Control] = []
     private var transfers: [Entry: Transfer] = [:]
@@ -70,6 +73,8 @@ struct ScriptIteratorPrefix {
         self.isAsync = isAsync
         let outcome = visit(statements, from: includeInitialPrefix ? .immediate : .deferred)
         canThrowBeforeSuspending = outcome.throwsFrom.contains(.immediate)
+        mayThrow = !outcome.throwsFrom.isEmpty
+        mayReturn = !outcome.returnsFrom.isEmpty
     }
 
     private mutating func visit(_ children: some Sequence<SyntaxNode>, from phase: Phase) -> Transfer {
@@ -179,6 +184,7 @@ struct ScriptIteratorPrefix {
 
     private mutating func finishYield(_ node: SyntaxNode, result: inout Transfer) {
         suspends = true
+        mayYield = true
         let operand = node.children.first(where: ScriptInvocationEffects.isOperand)
         if node.children.contains(where: { $0.kind == "*" }) {
             // The delegate runs until its own first yield, which may come after it awaits or never.

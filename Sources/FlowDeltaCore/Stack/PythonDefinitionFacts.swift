@@ -366,6 +366,17 @@ extension PythonPackageBindings {
         case builtin(String)
     }
 
+    func definitionInputs(of node: Node, declaration: Node) -> [Node] {
+        var inputs = children(node).filter { $0.nodeType == "decorator" }
+        if let parameters = declaration.child(byFieldName: "parameters") {
+            inputs += children(parameters).compactMap { $0.child(byFieldName: "value") }
+        }
+        if let bases = declaration.child(byFieldName: "superclasses") {
+            inputs.append(bases)
+        }
+        return inputs
+    }
+
     private func callableBody(
         _ body: Node, watching names: Set<String>, free: [Int: ParameterReads], text: String
     ) -> CallableBody {
@@ -388,14 +399,7 @@ extension PythonPackageBindings {
                 if let captured = free[declaration.range.location] {
                     summary.nested.include(captured.removing(masked))
                 }
-                pending += children(node).filter { $0.nodeType == "decorator" }.map { ($0, masked, lazy) }
-                if let parameters = declaration.child(byFieldName: "parameters") {
-                    pending += children(parameters).compactMap { $0.child(byFieldName: "value") }
-                        .map { ($0, masked, lazy) }
-                }
-                if let bases = declaration.child(byFieldName: "superclasses") {
-                    pending.append((bases, masked, lazy))
-                }
+                pending += definitionInputs(of: node, declaration: declaration).map { ($0, masked, lazy) }
                 continue
             }
             if node.nodeType == "global_statement" {

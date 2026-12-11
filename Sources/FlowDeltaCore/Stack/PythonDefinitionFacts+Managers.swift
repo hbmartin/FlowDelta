@@ -8,6 +8,7 @@ extension PythonPackageBindings {
         for statement in statements {
             if statement.nodeType == "expression_statement", children(statement).first?.nodeType == "yield" {
                 guard exit == nil else { return nil }
+                entry.append(statement)
                 exit = []
             } else if statement.nodeType == "try_statement",
                       let body = statement.child(byFieldName: "body"),
@@ -19,7 +20,9 @@ extension PythonPackageBindings {
                 entry += inner.entry
                 exit = inner.exit + [finalizer]
             } else {
-                guard ["expression_statement", "global_statement", "pass_statement", "comment"]
+                let declaration = statement.child(byFieldName: "definition") ?? statement
+                guard Self.definitionScopes.contains(declaration.nodeType ?? "")
+                    || ["expression_statement", "global_statement", "pass_statement", "comment"]
                     .contains(statement.nodeType ?? "")
                 else { return nil }
                 if exit != nil {
@@ -36,7 +39,12 @@ extension PythonPackageBindings {
         var pending = statements
         var written: Set<String> = []
         while let node = pending.popLast() {
-            if Self.definitionScopes.contains(node.nodeType ?? "") {
+            let declaration = node.child(byFieldName: "definition") ?? node
+            if Self.definitionScopes.contains(declaration.nodeType ?? "") {
+                if let name = spelling(declaration.child(byFieldName: "name"), in: text) {
+                    written.insert(name)
+                }
+                pending += definitionInputs(of: node, declaration: declaration)
                 continue
             }
             written.formUnion(targets(in: node).flatMap { names(in: $0, text: text) })

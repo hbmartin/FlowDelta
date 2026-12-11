@@ -54,13 +54,15 @@ extension ScriptInvocationEffects {
 
     func returnExit(for value: SyntaxNode?, in state: State, mode: Mode) -> Exit {
         guard let value else { return .returned(.nullish) }
+        let callback = flow.callbackValue(of: value) { capture($0, in: state) }
         if mode != .synchronousPrefix, mayBeThenable(value, in: state) {
-            return .returnedPromise(.unknown)
+            let settlement = callback.settlements.flatMap { $0.count == 1 ? $0.first : nil }
+            return .returnedPromise(settlement ?? .unknown)
         }
-        return .returned(flow.callbackValue(of: value) { capture($0, in: state) }.truth)
+        return .returned(callback.truth)
     }
 
-    /// A synchronous `.next()` returns its result object unless the segment throws.
+    /// A synchronous iterator operation returns its result object unless the segment throws.
     static func capturedStep(_ path: Path, at site: StableID) -> Path {
         switch path.exit {
         case .thrown, .blocked, .jump:
@@ -171,6 +173,15 @@ extension ScriptInvocationEffects {
             stop(Path(exit: .suspended(site), state: state))
             return false
         }
+        if let operand, let value = ScriptReceiverFlow.resultOperand(in: operand), value.kind == "identifier",
+           let settlements = flow.callbackValue(of: value, overriding: { capture($0, in: state) }).settlements
+        {
+            let calls = settlements.map { Path(exit: .returnedPromise($0), state: state) }
+            let paths = invocationPaths(calls, isAsync: true, awaits: true, returnsResult: false)
+            guard resume(paths, state: &state) else { return false }
+            applyDetachedWrites(to: &state)
+            return true
+        }
         // The operand runs synchronously before the suspension lets detached work advance.
         let changedDuringAwait = applyDetachedWrites(to: &state)
         if let operand {
@@ -238,7 +249,7 @@ extension ScriptInvocationEffects {
         return leaves
     }
 
-    private func awaitSettlements(of node: SyntaxNode, in state: inout State) -> [Settlement] {
+    func awaitSettlements(of node: SyntaxNode, in state: inout State) -> [Settlement] {
         operandResults(of: node, in: &state).map { result in
             switch result {
             case let .promise(settlement): settlement

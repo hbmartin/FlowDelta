@@ -7,13 +7,27 @@ struct ScriptCallbackValue: Hashable, Sendable {
     var targets: Set<StableID> = []
     var truth: Truth = .unknown
     var iterator: ScriptIteratorFact?
+    var settlements: [ScriptInvocationEffects.Settlement]?
 
     func joined(with other: Self) -> Self {
-        Self(
+        let promises: [ScriptInvocationEffects.Settlement]? = if settlements != nil || other.settlements != nil {
+            joiningSettlements(settlements ?? [.unknown], other.settlements ?? [.unknown])
+        } else {
+            nil
+        }
+        return Self(
             targets: targets.union(other.targets),
             truth: truth == other.truth ? truth : .unknown,
-            iterator: ScriptIteratorFact.joined(iterator, other.iterator)
+            iterator: ScriptIteratorFact.joined(iterator, other.iterator),
+            settlements: promises
         )
+    }
+
+    private func joiningSettlements(
+        _ first: [ScriptInvocationEffects.Settlement], _ second: [ScriptInvocationEffects.Settlement]
+    ) -> [ScriptInvocationEffects.Settlement] {
+        let known = Set(first)
+        return first + second.filter { !known.contains($0) }
     }
 }
 
@@ -135,6 +149,7 @@ extension ScriptReceiverFlow {
 
     mutating func finishAwait(_ node: SyntaxNode, in context: Context) {
         var writes = deferredWrites[context.callable] ?? []
+        var requests: [Location: ScriptCallbackValue] = [:]
         for location in iteratorProgressLocations {
             if case let .progress(progress) = binding(
                 location.name,
@@ -145,12 +160,23 @@ extension ScriptReceiverFlow {
                 // The request may reach its next yield while this await is outstanding.
                 if case var .pending(pending) = progress, !pending.mayHaveSettled {
                     pending.mayHaveSettled = true
-                    let settling = ScriptCallbackValue(truth: .truthy, iterator: .progress(.pending(pending)))
-                    writes.insert(Mutation(location: location, hint: .init(), callback: settling, site: node.id))
+                    requests[location] = .init(truth: .truthy, iterator: .progress(.pending(pending)))
                 }
             }
         }
         publishCallbackWrites(Array(writes), definite: [], after: node, in: context)
+        // The request fact already describes both possible positions across this await. It was read
+        // after the operand ran, so joining it with the pre-operand value could drop a queued close.
+        for (location, callback) in requests {
+            apply(
+                location.name,
+                hint: .init(),
+                callback: callback,
+                from: node.range.end.utf16Offset,
+                scope: location.scope,
+                in: context
+            )
+        }
         deferDetachedWrites(in: context)
     }
 
@@ -198,7 +224,12 @@ extension ScriptReceiverFlow {
                 : writes.reduce(incoming?.scriptCallback ?? .init()) { $0.joined(with: $1.callback) }
             if Self.isIteratorResult(location) {
                 // A surrounding expression reads its operands even when their branch ends at the call.
-                iteratorResults[location] = callback
+                if writes.allSatisfy({ $0.callback.settlements != nil }), let first = writes.first {
+                    iteratorResults[location] = writes.dropFirst()
+                        .reduce(first.callback) { $0.joined(with: $1.callback) }
+                } else {
+                    iteratorResults[location] = callback
+                }
                 continue
             }
             apply(

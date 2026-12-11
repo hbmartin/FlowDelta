@@ -347,6 +347,12 @@ extension PythonReceiverFlow {
         if !alike {
             let kinds = Set(callables.map(\.effects.kind))
             effects = PythonCallableEffects(kind: kinds.count == 1 ? first.effects.kind : .synchronous, writes: writes)
+            let managers = callables.compactMap(\.effects.managerWrites)
+            if managers.count == states.count {
+                effects.managerWrites = managers.reduce(into: [:]) { phases, manager in
+                    phases.merge(manager) { $0.union($1) }
+                }
+            }
         }
         let shared = alike && callables.allSatisfy { $0.result == first.result }
         return .callable(effects, result: shared ? first.result : nil)
@@ -359,19 +365,20 @@ extension PythonReceiverFlow {
         if comprehensionsInProgress.last?.scope == region.scope, let index = comprehensionsInProgress.indices.last {
             comprehensionsInProgress[index].writes.formUnion(writes)
         }
-        let globals = globalNames.last ?? []
-        let changes = writes.compactMap { name -> (String, State)? in
-            if globals.contains(name) || expressionState(name, in: state) == nil && !isLexicallyOwned(name) {
-                return (name, .unknown)
-            }
-            return nil
-        }
         apply(
-            Dictionary(uniqueKeysWithValues: changes),
+            globalWriteDelta(writes, in: state),
             from: node.range.end.utf16Offset,
             in: region,
             to: &state
         )
+    }
+
+    func globalWriteDelta(_ writes: Set<String>, in state: Bindings) -> Bindings {
+        let globals = globalNames.last ?? []
+        let eligible = writes.filter { name in
+            globals.contains(name) || expressionState(name, in: state) == nil && !isLexicallyOwned(name)
+        }
+        return Dictionary(uniqueKeysWithValues: eligible.map { ($0, State.unknown) })
     }
 
     mutating func consumeIterator(
