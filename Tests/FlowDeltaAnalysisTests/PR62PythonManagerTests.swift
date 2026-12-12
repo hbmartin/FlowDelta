@@ -12,7 +12,7 @@ final class PR62PythonManagerTests: XCTestCase {
                 report,
                 callers: [
                     "async_walrus_read", "definition_read", "direct_read", "explicit_read", "implicit_class_read",
-                    "joined_read", "local_read", "nested", "walrus_read"
+                    "implicit_read", "joined_read", "local_read", "nested", "walrus_read"
                 ],
                 members: ["hit"]
             ),
@@ -23,6 +23,7 @@ final class PR62PythonManagerTests: XCTestCase {
                 "direct_read -> ?hit",
                 "explicit_read -> ?hit",
                 "implicit_class_read -> ?hit",
+                "implicit_read -> ?hit",
                 "joined_read -> ?hit",
                 "local_read -> A.hit @ managers.py",
                 "nested -> ?hit",
