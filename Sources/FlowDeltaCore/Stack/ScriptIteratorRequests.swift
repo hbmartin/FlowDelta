@@ -289,15 +289,49 @@ extension ScriptInvocationEffects {
                     delegating: summary.delegatedSites
                 )
             }
-            if operation == .throwing, mayBeIdle(progress), !summary.immediate.isEmpty {
-                var prefix = restoringIterator(progress.frame, to: state)
-                widen(summary.immediate, state: &prefix, operationsOnly: true, synchronousOnly: true)
-                state = joined([state, removingScope(replay.scope, from: prefix)])
+            // A catch, or a `break` or `continue` out of a finalizer, resumes the original generator body.
+            let resumes = throwing && cleanup.contains { $0.kind == "catch_clause" } || summary.mayJump
+            if resumes {
+                widen([replay.body], state: &later)
+            }
+            if operation == .throwing, mayBeIdle(progress) {
+                // An idle generator runs the throw synchronously up to its next suspension.
+                let resumed = resumes ? resumedPrefix(replay, progress: progress) : nil
+                let immediate = summary.immediate + (resumed?.immediate ?? [])
+                if !immediate.isEmpty {
+                    var prefix = restoringIterator(progress.frame, to: state)
+                    widen(
+                        immediate,
+                        state: &prefix,
+                        operationsOnly: true,
+                        synchronousOnly: true,
+                        delegating: resumed?.delegatedSites ?? []
+                    )
+                    state = joined([state, removingScope(replay.scope, from: prefix)])
+                }
             }
         }
         pending.delayed.append(later.writes.filter {
             !replay.scope.contains($0.location.scope.lowerBound) && !ScriptReceiverFlow.isIteratorLocation($0.location)
         })
+    }
+
+    /// Operations that run after any later `yield` resumes, normally or by throwing, until the next suspension.
+    private func resumedPrefix(
+        _ replay: IteratorReplay,
+        progress: ScriptIteratorFact.Progress
+    ) -> ScriptIteratorPrefix? {
+        let start = progress.frame?.statement ?? 0
+        let statements = replay.body.children.filter(Self.isOperand)
+        guard start < statements.count else { return nil }
+        return ScriptIteratorPrefix(
+            flow: flow,
+            statements: statements[start...],
+            isAsync: replay.isAsync,
+            resumeAfter: statements[start].range.start.utf16Offset,
+            resumeThrows: true,
+            includeInitialPrefix: false
+        )
     }
 
     private func mayBeIdle(_ progress: ScriptIteratorFact.Progress) -> Bool {

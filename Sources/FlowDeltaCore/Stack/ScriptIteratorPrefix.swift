@@ -42,11 +42,15 @@ struct ScriptIteratorPrefix {
 
     private let flow: ScriptReceiverFlow
     private let resumeAfter: Int?
+    /// Each resumed `yield` may also throw, as it does when `throw()` resumes the generator.
+    private var resumeThrows = false
     private let isAsync: Bool
     private(set) var canThrowBeforeSuspending = false
     private(set) var mayThrow = false
     private(set) var mayReturn = false
     private(set) var mayYield = false
+    /// A `break` or `continue` leaves a cleanup region and resumes the surrounding body.
+    private(set) var mayJump = false
     private(set) var resumePoints: Set<StableID> = []
     private var controls: [ScriptInvocationEffects.Control] = []
     private var transfers: [Entry: Transfer] = [:]
@@ -78,10 +82,12 @@ struct ScriptIteratorPrefix {
         statements: ArraySlice<SyntaxNode>,
         isAsync: Bool,
         resumeAfter: Int? = nil,
+        resumeThrows: Bool = false,
         includeInitialPrefix: Bool = true
     ) {
         self.flow = flow
         self.resumeAfter = resumeAfter
+        self.resumeThrows = resumeThrows
         self.isAsync = isAsync
         let outcome = visit(statements, from: includeInitialPrefix ? .immediate : .deferred)
         canThrowBeforeSuspending = outcome.throwsFrom.contains(.immediate)
@@ -115,6 +121,7 @@ struct ScriptIteratorPrefix {
         mayReturn = !outcome.returnsFrom.isEmpty
         mayBlock = !outcome.blocksFrom.isEmpty
         mayFallThrough = !outcome.next.isEmpty
+        mayJump = !outcome.jumps.isEmpty
     }
 
     private mutating func visit(_ children: some Sequence<SyntaxNode>, from phase: Phase) -> Transfer {
@@ -202,11 +209,7 @@ struct ScriptIteratorPrefix {
         case "yield_expression":
             finishYield(node, result: &result)
         case "return_statement":
-            if isAsync {
-                recordAdoption(of: node.children.first(where: ScriptInvocationEffects.isOperand))
-            }
-            result.returnsFrom.formUnion(executing)
-            result.next = []
+            finishReturn(node, result: &result)
         case "throw_statement":
             result.throwsFrom.formUnion(executing)
             result.next = []
@@ -222,6 +225,19 @@ struct ScriptIteratorPrefix {
                 result.throwsFrom.formUnion(executing)
             }
         }
+    }
+
+    private mutating func finishReturn(_ node: SyntaxNode, result: inout Transfer) {
+        let operand = node.children.first(where: ScriptInvocationEffects.isOperand)
+        if isAsync {
+            recordAdoption(of: operand)
+            // An async generator awaits its return value, so a rejected promise throws at the `return`.
+            if let operand, !Self.neverThenable(operand) {
+                result.throwsFrom.insert(.deferred)
+            }
+        }
+        result.returnsFrom.formUnion(result.next)
+        result.next = []
     }
 
     private mutating func finishYield(_ node: SyntaxNode, result: inout Transfer) {
@@ -246,6 +262,9 @@ struct ScriptIteratorPrefix {
             // while walking the shared suffix once, including yields inside compound statements.
             resumePoints.insert(node.id)
             result.next = [.immediate, .deferred]
+            if resumeThrows {
+                result.throwsFrom.insert(.immediate)
+            }
         } else {
             result.next = resumeAfter == nil ? [] : .deferred
         }
@@ -470,52 +489,6 @@ struct ScriptIteratorPrefix {
 
     private mutating func test(_ node: SyntaxNode?, from phase: Phase) -> Transfer {
         node.map { visit($0, from: phase) } ?? Transfer(next: phase)
-    }
-
-    static func takesRight(of operation: String, left: SyntaxNode?) -> Bool? {
-        if operation.hasPrefix("??") {
-            return literalNullish(left)
-        }
-        return literalTruth(left).map { $0 == operation.hasPrefix("&&") }
-    }
-
-    private static func literalMatch(_ selector: SyntaxNode?, _ candidate: SyntaxNode) -> Bool? {
-        guard let left = ScriptReceiverFlow.callbackOperand(selector),
-              let right = ScriptReceiverFlow.callbackOperand(candidate)
-        else { return nil }
-        let literals = ["true", "false", "null", "number", "string"]
-        guard literals.contains(left.kind), literals.contains(right.kind) else { return nil }
-        if left.kind != right.kind {
-            return false
-        }
-        if left.kind == "number" || left.kind == "string" {
-            return left.text == right.text ? true : nil
-        }
-        return true
-    }
-
-    static func literalTruth(_ node: SyntaxNode?) -> Bool? {
-        guard let value = ScriptReceiverFlow.callbackOperand(node) else { return nil }
-        switch value.kind {
-        case "true": return true
-        case "false", "null": return false
-        case "await_expression": return literalTruth(value.children.first(where: ScriptInvocationEffects.isOperand))
-        default: return nil
-        }
-    }
-
-    private static func neverThenable(_ operand: SyntaxNode?) -> Bool {
-        guard let operand else { return true }
-        return ["number", "string", "template_string", "true", "false", "null", "undefined"]
-            .contains(ScriptReceiverFlow.callbackOperand(operand)?.kind ?? "")
-    }
-
-    private static func literalNullish(_ node: SyntaxNode?) -> Bool? {
-        switch ScriptReceiverFlow.callbackOperand(node)?.kind {
-        case "null": true
-        case "true", "false", "number", "string": false
-        default: nil
-        }
     }
 }
 
