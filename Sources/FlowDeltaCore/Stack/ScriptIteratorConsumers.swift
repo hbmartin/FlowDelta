@@ -70,7 +70,7 @@ extension ScriptInvocationEffects {
                 body: body, location: location, site: node.id, canReplayPrefix: false, isAsync: isAsync
             )
             let progress = iteratorProgress(at: location, state: state)
-            let outcomes: [Path]
+            var outcomes: [Path]
             if isAsync {
                 let operation: ScriptIteratorFact.ControlRequest = method == "throw"
                     ? .throwing : .returning(returnSettlements ?? [.fulfilled])
@@ -78,9 +78,24 @@ extension ScriptInvocationEffects {
                     operation, iterator: iterator, replay: replay, progress: progress, from: state, context: context
                 )
             } else {
+                // A generator cannot resume itself, for example from its own finalizer. Instance identity is not
+                // tracked, so an active callable falls back to widening its cleanup.
+                let canResume = !context.active.contains(iterator.callable) && context.active.count < 16
+                var entered = Context(active: context.active.union([iterator.callable]), mode: context.mode)
+                entered.deferredScope = context.deferredScope
+                entered.callSites = context.callSites
                 outcomes = endIterator(
-                    replay, progress: progress, throwing: method == "throw", from: state, context: context
+                    replay,
+                    progress: progress,
+                    throwing: method == "throw",
+                    from: state,
+                    context: entered,
+                    canResume: canResume
                 )
+                if !canResume {
+                    // Re-entering a running generator throws a TypeError before its state changes.
+                    outcomes.append(Path(exit: .thrown, state: state))
+                }
             }
             if capturing {
                 paths += outcomes.map { outcome in
@@ -99,13 +114,14 @@ extension ScriptInvocationEffects {
         progress: ScriptIteratorFact.Progress,
         throwing: Bool,
         from state: State,
-        context: Context
+        context: Context,
+        canResume: Bool = true
     ) -> [Path] {
         var result = state
         switch progress {
         case .complete:
             return [Path(exit: throwing ? .thrown : .normal, state: result)]
-        case let .ready(frame) where frame.suspension?.isYield == true:
+        case let .ready(frame) where canResume && frame.suspension?.isYield == true:
             let paths = runProtectedIterator(
                 replay, frame: frame, injected: throwing ? .thrown : .returned(.nullish), from: state, context: context
             )

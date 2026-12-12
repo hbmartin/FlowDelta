@@ -94,6 +94,10 @@ extension ScriptInvocationEffects {
                 requestActive: context.active,
                 precise: only && canEnter
             )
+            if !isAsync, !canEnter {
+                // Re-entering a running synchronous generator throws a TypeError before its state changes.
+                outcomes.append(Path(exit: .thrown, state: state))
+            }
             if isAsync, !completes {
                 outcomes = outcomes.map {
                     rememberAdvanceValue($0, iterator: iterator, replay: replay, active: context.active)
