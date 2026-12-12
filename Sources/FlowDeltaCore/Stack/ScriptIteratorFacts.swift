@@ -121,8 +121,9 @@ enum ScriptIteratorFact: Hashable, Sendable {
 
         var yieldedAt: Int?
         var preview: ScriptIteratorPreviews.Cursor?
+        /// An unknown position before the tail, such as an escaped iterator's, may still write before the queue runs.
         var deferred: Set<ScriptReceiverFlow.Mutation> {
-            delayed.writes
+            delayed.writes.union(beforeTail?.deferred ?? [])
         }
 
         static func == (lhs: Self, rhs: Self) -> Bool {
@@ -179,6 +180,35 @@ enum ScriptIteratorFact: Hashable, Sendable {
             }
         }
 
+        var isReady: Bool {
+            if case .ready = self {
+                return true
+            }
+            return false
+        }
+
+        /// A close runs no generator code here: the generator has not started, has finished, or waits at a
+        /// top-level `yield`, where no cleanup is active. Only an `ordered` body (one with a statement schedule)
+        /// pauses between top-level statements; elsewhere a frame without a suspension past statement 0 can be a
+        /// drain's mid-body marker.
+        func isUnstartedOrComplete(ordered: Bool) -> Bool {
+            switch self {
+            case .complete: true
+            case let .ready(frame): frame.suspension == nil && (frame.statement == 0 || ordered)
+            default: false
+            }
+        }
+
+        /// The queue's first request closes the generator where that runs none of its code, so later requests
+        /// find it finished.
+        func closesBeforeRunning(ordered: Bool) -> Bool {
+            guard case let .pending(pending) = self, pending.ordinaryRequests == 0,
+                  pending.beforeTail?.isUnstartedOrComplete(ordered: ordered) == true,
+                  case .control = pending.tail.first
+            else { return false }
+            return true
+        }
+
         var frame: Frame? {
             switch self {
             case let .ready(frame), let .uncertain(frame?, _, _): frame
@@ -209,8 +239,11 @@ enum ScriptIteratorFact: Hashable, Sendable {
                 where lhs.tail == rhs.tail && lhs.beforeTail == rhs.beforeTail
                 && (lhs.tail.isEmpty || lhs.origin == rhs.origin && lhs.firstRequest == rhs.firstRequest
                     && lhs.queued == rhs.queued && lhs.site == rhs.site && lhs.canStart == rhs.canStart
-                    && lhs.frame.statement == rhs.frame.statement):
+                    && lhs.frame.statement == rhs.frame.statement
+                    && lhs.frame.suspension == rhs.frame.suspension):
+                // Frames at different pause points join to a frame without one, which would resume at its statement.
                 let sameRequest = lhs.site == rhs.site && lhs.frame.statement == rhs.frame.statement
+                    && lhs.frame.suspension == rhs.frame.suspension
                     && lhs.queued == rhs.queued && lhs.origin == rhs.origin && lhs.firstRequest == rhs.firstRequest
                     && lhs.canStart == rhs.canStart
                 return .pending(Pending(
@@ -242,6 +275,8 @@ enum ScriptIteratorFact: Hashable, Sendable {
     case references(Set<Reference>, definite: Bool)
     case progress(Progress)
     case requestOutcome(ScriptInvocationEffects.Exit)
+    /// The number the iterator's next request queue starts at. Branches keep the larger one.
+    case nextRequest(Int)
 
     static func joined(_ left: Self?, _ right: Self?) -> Self? {
         if left == right {
@@ -254,6 +289,10 @@ enum ScriptIteratorFact: Hashable, Sendable {
             return .references(references, definite: false)
         case let (.progress(lhs), .progress(rhs)):
             return .progress(lhs.joined(with: rhs))
+        case let (.nextRequest(lhs), .nextRequest(rhs)):
+            return .nextRequest(max(lhs, rhs))
+        case let (.nextRequest(number), nil), let (nil, .nextRequest(number)):
+            return .nextRequest(number)
         case let (.progress(progress), _), let (_, .progress(progress)):
             return .progress(progress.joined(with: nil))
         default:
@@ -270,10 +309,50 @@ struct ScriptIteratorSchedule {
 
     let statements: [Statement]?
     let supportsProtectedResume: Bool
+    /// Some `yield` pauses outside every `finally`, so `return()` there finishes without cleanup.
+    private let hasYieldOutsideFinalizer: Bool
+    /// Some `yield` pauses outside every handler and `finally`, so `throw()` there finishes without cleanup.
+    private let hasYieldOutsideHandler: Bool
 
     init(body: SyntaxNode, isAsync: Bool = false) {
         statements = Self.orderedStatements(in: body)
         supportsProtectedResume = statements == nil && Self.supportsProtectedResume(body, isAsync: isAsync)
+        (hasYieldOutsideFinalizer, hasYieldOutsideHandler) = Self.uncoveredYields(in: body)
+    }
+
+    func mayPauseOutsideCleanup(throwing: Bool) -> Bool {
+        throwing ? hasYieldOutsideHandler : hasYieldOutsideFinalizer
+    }
+
+    private static func uncoveredYields(in body: SyntaxNode) -> (returning: Bool, throwing: Bool) {
+        var returning = false
+        var throwing = false
+        var pending: [(node: SyntaxNode, finalized: Bool, handled: Bool)] = [(body, false, false)]
+        while let (node, finalized, handled) = pending.popLast(), !returning || !throwing {
+            if ScriptReceiverFlow.callables.contains(node.kind) {
+                continue
+            }
+            if node.kind == "yield_expression" {
+                returning = returning || !finalized
+                throwing = throwing || !finalized && !handled
+            }
+            guard node.kind == "try_statement" else {
+                pending += node.children.filter(\.isNamed).map { ($0, finalized, handled) }
+                continue
+            }
+            let finalizer = node.firstChild(fieldName: "finalizer")
+            let handler = node.firstChild(fieldName: "handler")
+            for child in node.children where child.isNamed {
+                if child.id == finalizer?.id {
+                    pending.append((child, finalized, handled))
+                } else if child.id == handler?.id {
+                    pending.append((child, finalized || finalizer != nil, handled))
+                } else {
+                    pending.append((child, finalized || finalizer != nil, handled || handler != nil))
+                }
+            }
+        }
+        return (returning, throwing)
     }
 
     private static let resumableAncestors: Set<String> = [
@@ -439,6 +518,14 @@ extension ScriptReceiverFlow {
         Location(
             name: "\(Self.iteratorRequestPrefix)\(request.iterator.identity):\(request.origin.rawValue):\(request.number)",
             scope: analysisScope
+        )
+    }
+
+    /// Request outcomes are keyed by number, so each iterator numbers its requests once.
+    func iteratorRequestCounterLocation(_ progress: Location) -> Location {
+        Location(
+            name: Self.iteratorRequestPrefix + progress.name.dropFirst(Self.iteratorPrefix.count) + ":next",
+            scope: progress.scope
         )
     }
 

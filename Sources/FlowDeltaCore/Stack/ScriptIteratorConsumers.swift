@@ -26,6 +26,9 @@ extension ScriptInvocationEffects {
             if case .complete = progress {
                 continue
             }
+            if progress.closesBeforeRunning(ordered: flow.iteratorSchedules[body.id]?.statements != nil) {
+                continue
+            }
             var possible = restoringIterator(progress.frame, to: state)
             widen([body], state: &possible)
             let added = possible.writes.subtracting(state.writes).filter {
@@ -70,7 +73,7 @@ extension ScriptInvocationEffects {
                 body: body, location: location, site: node.id, canReplayPrefix: false, isAsync: isAsync
             )
             let progress = iteratorProgress(at: location, state: state)
-            let outcomes: [Path]
+            var outcomes: [Path]
             if isAsync {
                 let operation: ScriptIteratorFact.ControlRequest = method == "throw"
                     ? .throwing : .returning(returnSettlements ?? [.fulfilled])
@@ -78,9 +81,24 @@ extension ScriptInvocationEffects {
                     operation, iterator: iterator, replay: replay, progress: progress, from: state, context: context
                 )
             } else {
+                // A generator cannot resume itself, for example from its own finalizer. Instance identity is not
+                // tracked, so an active callable falls back to widening its cleanup.
+                let canResume = !context.active.contains(iterator.callable) && context.active.count < 16
+                var entered = Context(active: context.active.union([iterator.callable]), mode: context.mode)
+                entered.deferredScope = context.deferredScope
+                entered.callSites = context.callSites
                 outcomes = endIterator(
-                    replay, progress: progress, throwing: method == "throw", from: state, context: context
+                    replay,
+                    progress: progress,
+                    throwing: method == "throw",
+                    from: state,
+                    context: entered,
+                    canResume: canResume
                 )
+                if !canResume {
+                    // Re-entering a running generator throws a TypeError before its state changes.
+                    outcomes.append(Path(exit: .thrown, state: state))
+                }
             }
             if capturing {
                 paths += outcomes.map { outcome in
@@ -88,10 +106,19 @@ extension ScriptInvocationEffects {
                         : Self.capturedStep(outcome, at: node.id)
                 }
             } else {
-                paths += invocationPaths(outcomes, isAsync: isAsync, awaits: awaited, returnsResult: returning)
+                let results = isAsync || !returning ? outcomes : outcomes.map(Self.iteratorResult)
+                paths += invocationPaths(results, isAsync: isAsync, awaits: awaited, returnsResult: returning)
             }
         }
         return resume(paths, state: &state)
+    }
+
+    /// A synchronous iterator method that finishes returns a result object, which is always truthy.
+    static func iteratorResult(_ path: Path) -> Path {
+        switch path.exit {
+        case .normal, .returned: Path(exit: .returned(.truthy), state: path.state)
+        default: path
+        }
     }
 
     mutating func endIterator(
@@ -99,18 +126,21 @@ extension ScriptInvocationEffects {
         progress: ScriptIteratorFact.Progress,
         throwing: Bool,
         from state: State,
-        context: Context
+        context: Context,
+        canResume: Bool = true
     ) -> [Path] {
         var result = state
+        let schedule = flow.iteratorSchedules[replay.body.id]
         switch progress {
         case .complete:
             return [Path(exit: throwing ? .thrown : .normal, state: result)]
-        case let .ready(frame) where frame.suspension?.isYield == true:
+        case let .ready(frame) where canResume && frame.suspension?.isYield == true:
             let paths = runProtectedIterator(
                 replay, frame: frame, injected: throwing ? .thrown : .returned(.nullish), from: state, context: context
             )
             return finishProtectedIterator(paths, replay: replay, context: context)
-        case let .ready(frame) where frame.statement == 0 && frame.suspension == nil:
+        case .ready where progress.isUnstartedOrComplete(ordered: schedule?.statements != nil):
+            // Unstarted, or paused at a top-level `yield` with no active cleanup.
             publish(.complete(), replay: replay, state: &result)
             return [Path(exit: throwing ? .thrown : .normal, state: result)]
         default:
@@ -128,7 +158,7 @@ extension ScriptInvocationEffects {
             throwing: throwing,
             from: result
         )
-        if progress.mayBypassCleanup {
+        if progress.mayBypassCleanup || schedule?.mayPauseOutsideCleanup(throwing: throwing) != false {
             publish(.complete(), replay: replay, state: &result)
             return outcomes + [Path(exit: throwing ? .thrown : .normal, state: result)]
         }
@@ -178,23 +208,23 @@ extension ScriptInvocationEffects {
                 delegating: summary.delegatedSites
             )
         }
-        let canHandle = throwing && cleanup.contains { $0.kind == "catch_clause" }
+        // A catch, or a `break` or `continue` out of a finalizer, can resume the original generator body.
+        let resumes = throwing && cleanup.contains { $0.kind == "catch_clause" } || summary.mayJump
         let cleanupWrites = result.writes.subtracting(state.writes).filter {
             !replay.scope.contains($0.location.scope.lowerBound) && !ScriptReceiverFlow.isIteratorLocation($0.location)
         }
         result = joined([state, removingScope(replay.scope, from: result)])
         var paths: [Path] = []
-        if summary.exhausted || canHandle || summary.mayReturn || summary.mayYield || !throwing && summary
+        if summary.exhausted || resumes || summary.mayReturn || summary.mayYield || !throwing && summary
             .mayFallThrough
         {
             var normal = result
-            if canHandle {
-                // An ambiguous catch entry can fall through into the original generator body.
+            if resumes {
                 var resumed = restoringIterator(progress.frame, to: result)
                 widen([replay.body], state: &resumed)
                 normal = joined([normal, removingScope(replay.scope, from: resumed)])
             }
-            let next: ScriptIteratorFact.Progress = if summary.exhausted || canHandle || summary.mayYield {
+            let next: ScriptIteratorFact.Progress = if summary.exhausted || resumes || summary.mayYield {
                 .uncertain(
                     progress.frame,
                     progress.deferred.union(cleanupWrites),
@@ -206,7 +236,7 @@ extension ScriptInvocationEffects {
             publish(next, replay: replay, state: &normal)
             paths.append(Path(exit: .normal, state: normal))
         }
-        if throwing || summary.mayThrow || summary.exhausted {
+        if throwing || summary.mayThrow || summary.exhausted || resumes {
             var rejected = result
             publish(
                 summary.exhausted ? .uncertain(progress.frame, progress.deferred) : .complete(),

@@ -6,6 +6,32 @@ extension ScriptInvocationEffects {
         return IteratorRequest(iterator: iterator, origin: origin, number: pending.lastRequest, active: active)
     }
 
+    /// Requests opened past this many keep no number. They settle as unknown, so loops that open queues converge.
+    private static let maximumIteratorRequests = 16
+
+    /// A new request queue at the replay's call site. Its numbers follow every request the iterator opened
+    /// before, so an outcome stored for an earlier request from the same call site never answers one of these.
+    func openQueue(
+        _ pending: ScriptIteratorFact.Pending, replay: IteratorReplay, state: State
+    ) -> ScriptIteratorFact.Pending {
+        var opened = pending
+        let first = nextIteratorRequest(at: replay.location, state: state)
+        if first < Self.maximumIteratorRequests {
+            opened.origin = replay.site
+            opened.firstRequest = first
+        } else {
+            opened.origin = nil
+        }
+        return opened
+    }
+
+    func nextIteratorRequest(at location: Location, state: State) -> Int {
+        if case let .nextRequest(number) = capture(flow.iteratorRequestCounterLocation(location), in: state)?.iterator {
+            return number
+        }
+        return 0
+    }
+
     mutating func enqueueIteratorControl(
         _ operation: ScriptIteratorFact.ControlRequest,
         iterator: ScriptIteratorFact.Reference,
@@ -26,7 +52,7 @@ extension ScriptInvocationEffects {
             pending = existing
         } else {
             let frame = progress.frame ?? .init(statement: 0, scope: replay.scope, state: state)
-            pending = .init(frame: frame, site: nil, origin: replay.site, beforeTail: progress)
+            pending = openQueue(.init(frame: frame, site: nil, beforeTail: progress), replay: replay, state: state)
         }
         let retained = !pending.hasOverflow && pending.tail.count < queueLimit(for: replay)
         if retained {
@@ -83,13 +109,16 @@ extension ScriptInvocationEffects {
         // Keep those alternatives attached to the same queue entry when the caller state joins.
         var state = joined(paths.map { removingScope(replay.scope, from: $0.state) })
         let frame = ScriptIteratorFact.Frame(statement: 0, scope: replay.scope, state: state)
-        let request = ScriptIteratorFact.Pending(
-            frame: frame,
-            site: nil,
-            origin: replay.site,
-            delayed: delayed,
-            tail: [.startedControl(continuations)],
-            beforeTail: .complete()
+        let request = openQueue(
+            .init(
+                frame: frame,
+                site: nil,
+                delayed: delayed,
+                tail: [.startedControl(continuations)],
+                beforeTail: .complete()
+            ),
+            replay: replay,
+            state: state
         )
         publish(.pending(request), replay: replay, state: &state)
         let value = iteratorRequest(for: request, iterator: iterator, active: context.active)
@@ -236,7 +265,7 @@ extension ScriptInvocationEffects {
             throwing = argument.contains { $0 != .fulfilled && $0 != .never }
         }
         let cleanup: [SyntaxNode] = if pending.ordinaryRequests == 0, pending.tail.count == 1,
-                                       let before = pending.beforeTail, isUnstartedOrComplete(before)
+                                       let before = pending.beforeTail, isUnstartedOrComplete(before, replay: replay)
         {
             []
         } else {
@@ -260,15 +289,49 @@ extension ScriptInvocationEffects {
                     delegating: summary.delegatedSites
                 )
             }
-            if operation == .throwing, mayBeIdle(progress), !summary.immediate.isEmpty {
-                var prefix = restoringIterator(progress.frame, to: state)
-                widen(summary.immediate, state: &prefix, operationsOnly: true, synchronousOnly: true)
-                state = joined([state, removingScope(replay.scope, from: prefix)])
+            // A catch, or a `break` or `continue` out of a finalizer, resumes the original generator body.
+            let resumes = throwing && cleanup.contains { $0.kind == "catch_clause" } || summary.mayJump
+            if resumes {
+                widen([replay.body], state: &later)
+            }
+            if operation == .throwing, mayBeIdle(progress) {
+                // An idle generator runs the throw synchronously up to its next suspension.
+                let resumed = resumes ? resumedPrefix(replay, progress: progress) : nil
+                let immediate = summary.immediate + (resumed?.immediate ?? [])
+                if !immediate.isEmpty {
+                    var prefix = restoringIterator(progress.frame, to: state)
+                    widen(
+                        immediate,
+                        state: &prefix,
+                        operationsOnly: true,
+                        synchronousOnly: true,
+                        delegating: resumed?.delegatedSites ?? []
+                    )
+                    state = joined([state, removingScope(replay.scope, from: prefix)])
+                }
             }
         }
         pending.delayed.append(later.writes.filter {
             !replay.scope.contains($0.location.scope.lowerBound) && !ScriptReceiverFlow.isIteratorLocation($0.location)
         })
+    }
+
+    /// Operations that run after any later `yield` resumes, normally or by throwing, until the next suspension.
+    private func resumedPrefix(
+        _ replay: IteratorReplay,
+        progress: ScriptIteratorFact.Progress
+    ) -> ScriptIteratorPrefix? {
+        let start = progress.frame?.statement ?? 0
+        let statements = replay.body.children.filter(Self.isOperand)
+        guard start < statements.count else { return nil }
+        return ScriptIteratorPrefix(
+            flow: flow,
+            statements: statements[start...],
+            isAsync: replay.isAsync,
+            resumeAfter: statements[start].range.start.utf16Offset,
+            resumeThrows: true,
+            includeInitialPrefix: false
+        )
     }
 
     private func mayBeIdle(_ progress: ScriptIteratorFact.Progress) -> Bool {
@@ -279,12 +342,8 @@ extension ScriptInvocationEffects {
         }
     }
 
-    private func isUnstartedOrComplete(_ progress: ScriptIteratorFact.Progress) -> Bool {
-        switch progress {
-        case .complete: true
-        case let .ready(frame): frame.statement == 0 && frame.suspension == nil
-        default: false
-        }
+    private func isUnstartedOrComplete(_ progress: ScriptIteratorFact.Progress, replay: IteratorReplay) -> Bool {
+        progress.isUnstartedOrComplete(ordered: flow.iteratorSchedules[replay.body.id]?.statements != nil)
     }
 
     mutating func settleOrderedRequests(
@@ -353,9 +412,9 @@ extension ScriptInvocationEffects {
         }
         return paths.map { path in
             guard path.exit != .blocked else { return path }
-            let position = iteratorProgress(at: replay.location, state: path.state)
+            let position = Self.settledPosition(iteratorProgress(at: replay.location, state: path.state))
             var output = path
-            let next = ScriptIteratorFact.Pending(
+            var next = ScriptIteratorFact.Pending(
                 frame: position.frame ?? pending.frame,
                 site: nil,
                 origin: request.origin,
@@ -367,18 +426,23 @@ extension ScriptInvocationEffects {
                 tail: tail,
                 beforeTail: remaining == 0 ? position : nil
             )
-            if remaining > 0, case .complete = position {
-                // Completed advances still settle in order before any remaining control requests.
-                var completed = next
-                completed.queued = 0
-                completed.beforeTail = position
-                completed.tail = Array(repeating: .advance, count: remaining) + tail
-                publish(.pending(completed), replay: replay, state: &output.state)
-            } else {
-                publish(.pending(next), replay: replay, state: &output.state)
+            if remaining > 0, !position.isReady {
+                // Only a known frame can start the remaining advances. Behind a finished or unknown
+                // position they settle in order, each from the position the previous one leaves.
+                next.canStart = false
+                next.queued = 0
+                next.beforeTail = position
+                next.tail = Array(repeating: .advance, count: remaining) + tail
             }
+            publish(.pending(next), replay: replay, state: &output.state)
             return output
         }
+    }
+
+    /// The position a settled request leaves. A queue position is never itself pending.
+    private static func settledPosition(_ progress: ScriptIteratorFact.Progress) -> ScriptIteratorFact.Progress {
+        guard case let .pending(pending) = progress else { return progress }
+        return .uncertain(pending.frame, pending.deferred, mayBypassCleanup: progress.mayBypassCleanup)
     }
 
     private mutating func executeQueuedRequest(
@@ -511,11 +575,8 @@ extension ScriptInvocationEffects {
         for write in pending.deferred {
             applyWrite(write, definite: false, to: &widened)
         }
-        if pending.tail.isEmpty {
-            recordIterator(
-                .progress(.uncertain(pending.frame, [])), at: location, site: request.origin, state: &widened
-            )
-        }
+        // A queue drained only partly before the budget ran out may have lost its queued controls.
+        recordIterator(.progress(.uncertain(pending.frame, [])), at: location, site: request.origin, state: &widened)
         return settle(.unknown, from: widened)
     }
 }

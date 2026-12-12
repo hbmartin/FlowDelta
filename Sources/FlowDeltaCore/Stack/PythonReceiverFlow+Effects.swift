@@ -302,26 +302,49 @@ extension PythonReceiverFlow {
         Self.constructor(type) { binding($0, at: offset) ?? namespace.binding($0, at: offset) }
     }
 
-    /// The callable an assignment such as `effect = swap` copies.
+    /// The callable an assignment such as `effect = swap` or `effect = swap if flag else keep` copies.
     func aliasedCallable(_ node: SyntaxNode, in state: Bindings) -> State? {
         guard node.kind == "assignment", node.firstChild(fieldName: "type") == nil,
               node.firstChild(fieldName: "left")?.kind == "identifier",
-              let value = node.firstChild(fieldName: "right"), value.kind == "identifier"
+              let value = node.firstChild(fieldName: "right")
         else { return nil }
-        let offset = value.range.start.utf16Offset
-        if let local = expressionState(value.text, in: state) {
+        return callableValue(value, in: state)
+    }
+
+    private func callableValue(_ value: SyntaxNode, in state: Bindings) -> State? {
+        let operands = value.children.filter { $0.isNamed && $0.kind != "comment" }
+        switch value.kind {
+        case "identifier":
+            break
+        case "parenthesized_expression":
+            return operands.count == 1 ? callableValue(operands[0], in: state) : nil
+        case "conditional_expression":
+            // `consequence if condition else alternative`: a name copied from either arm may hold either value.
+            guard operands.count == 3 else { return nil }
+            let arms = [operands[0], operands[2]].map { callableValue($0, in: state) }
+            guard arms.contains(where: { $0 != nil }) else { return nil }
+            return Self.joined(Set(arms.map { $0 ?? .unknown }))
+        default:
+            return nil
+        }
+        return callableState(named: value.text, at: value.range.start.utf16Offset, in: state)
+    }
+
+    /// The callable the name holds at the offset, by its local, lexical or module binding.
+    private func callableState(named name: String, at offset: Int, in state: Bindings) -> State? {
+        if let local = expressionState(name, in: state) {
             if case .callable = local {
                 return local
             }
             return nil
         }
-        if let lexical = binding(value.text, at: offset) {
+        if let lexical = binding(name, at: offset) {
             return lexical.pythonCallableEffects.map { .callable($0, result: lexical.pythonCallResult) }
         }
-        if let effects = namespace.callable(named: value.text, at: offset) {
+        if let effects = namespace.callable(named: name, at: offset) {
             return .callable(effects, result: effects.annotatedResult)
         }
-        let possible = namespace.possibleGlobalWrites(of: value.text, at: offset)
+        let possible = namespace.possibleGlobalWrites(of: name, at: offset)
         guard possible.count == 1, let (kind, writes) = possible.first, !writes.isEmpty else { return nil }
         return .callable(PythonCallableEffects(kind: kind, writes: writes), result: nil)
     }
@@ -347,10 +370,11 @@ extension PythonReceiverFlow {
         if !alike {
             let kinds = Set(callables.map(\.effects.kind))
             effects = PythonCallableEffects(kind: kinds.count == 1 ? first.effects.kind : .synchronous, writes: writes)
-            let managers = callables.compactMap(\.effects.managerWrites)
-            if managers.count == states.count {
-                effects.managerWrites = managers.reduce(into: [:]) { phases, manager in
-                    phases.merge(manager) { $0.union($1) }
+            effects.mayRunWhenCalled = callables.contains { $0.effects.mayRunWhenCalled }
+            // A manager's phases replace its execution kind, so every other callable keeps its own kinds beside them.
+            if callables.contains(where: { $0.effects.managerWrites != nil }) {
+                effects.managerWrites = callables.reduce(into: [:]) { phases, callable in
+                    phases.merge(callable.effects.writesByExecutionKind) { $0.union($1) }
                 }
             }
         }
@@ -365,12 +389,13 @@ extension PythonReceiverFlow {
         if comprehensionsInProgress.last?.scope == region.scope, let index = comprehensionsInProgress.indices.last {
             comprehensionsInProgress[index].writes.formUnion(writes)
         }
-        apply(
-            globalWriteDelta(writes, in: region, state: state),
-            from: node.range.end.utf16Offset,
-            in: region,
-            to: &state
-        )
+        // A summary only proves that the call may rebind a name, so the name may still hold the callable it held.
+        // Any other value becomes unknown.
+        let offset = node.range.start.utf16Offset
+        let delta = globalWriteDelta(writes, in: region, state: state).keys.map { name in
+            (name, callableState(named: name, at: offset, in: state).map { Self.joined([$0, .unknown]) } ?? .unknown)
+        }
+        apply(Dictionary(uniqueKeysWithValues: delta), from: node.range.end.utf16Offset, in: region, to: &state)
     }
 
     func globalWriteDelta(_ writes: Set<String>, in region: Region, state: Bindings) -> Bindings {

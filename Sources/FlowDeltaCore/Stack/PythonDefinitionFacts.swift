@@ -43,7 +43,7 @@ struct PythonCallableEffects: Hashable, Sendable {
         if let managerWrites {
             return managerWrites
         }
-        return mayRunWhenCalled ? [kind: writes, .synchronous: writes] : [kind: writes]
+        return mayRunWhenCalled && kind != .synchronous ? [kind: writes, .synchronous: writes] : [kind: writes]
     }
 }
 
@@ -241,6 +241,14 @@ extension PythonPackageBindings {
                 callable.effects.mayRunWhenCalled = decorators.contains { origin in
                     guard let origin else { return true }
                     return !Self.resultPreserving.contains(origin) && !Self.generatorDescriptors.contains(origin)
+                }
+                if callable.effects.mayRunWhenCalled {
+                    // The call runs the decorator's wrapper, whose parameters and result are its own.
+                    callable.effects = PythonCallableEffects(
+                        kind: callable.effects.kind,
+                        writes: callable.effects.writes,
+                        mayRunWhenCalled: true
+                    )
                 }
             }
             definitions.callables[offset] = callable
