@@ -327,20 +327,24 @@ extension PythonReceiverFlow {
         default:
             return nil
         }
-        let offset = value.range.start.utf16Offset
-        if let local = expressionState(value.text, in: state) {
+        return callableState(named: value.text, at: value.range.start.utf16Offset, in: state)
+    }
+
+    /// The callable the name holds at the offset, by its local, lexical or module binding.
+    private func callableState(named name: String, at offset: Int, in state: Bindings) -> State? {
+        if let local = expressionState(name, in: state) {
             if case .callable = local {
                 return local
             }
             return nil
         }
-        if let lexical = binding(value.text, at: offset) {
+        if let lexical = binding(name, at: offset) {
             return lexical.pythonCallableEffects.map { .callable($0, result: lexical.pythonCallResult) }
         }
-        if let effects = namespace.callable(named: value.text, at: offset) {
+        if let effects = namespace.callable(named: name, at: offset) {
             return .callable(effects, result: effects.annotatedResult)
         }
-        let possible = namespace.possibleGlobalWrites(of: value.text, at: offset)
+        let possible = namespace.possibleGlobalWrites(of: name, at: offset)
         guard possible.count == 1, let (kind, writes) = possible.first, !writes.isEmpty else { return nil }
         return .callable(PythonCallableEffects(kind: kind, writes: writes), result: nil)
     }
@@ -385,12 +389,13 @@ extension PythonReceiverFlow {
         if comprehensionsInProgress.last?.scope == region.scope, let index = comprehensionsInProgress.indices.last {
             comprehensionsInProgress[index].writes.formUnion(writes)
         }
-        apply(
-            globalWriteDelta(writes, in: region, state: state),
-            from: node.range.end.utf16Offset,
-            in: region,
-            to: &state
-        )
+        // A summary only proves that the call may rebind a name, so the name may still hold the callable it held.
+        // Any other value becomes unknown.
+        let offset = node.range.start.utf16Offset
+        let delta = globalWriteDelta(writes, in: region, state: state).keys.map { name in
+            (name, callableState(named: name, at: offset, in: state).map { Self.joined([$0, .unknown]) } ?? .unknown)
+        }
+        apply(Dictionary(uniqueKeysWithValues: delta), from: node.range.end.utf16Offset, in: region, to: &state)
     }
 
     func globalWriteDelta(_ writes: Set<String>, in region: Region, state: Bindings) -> Bindings {

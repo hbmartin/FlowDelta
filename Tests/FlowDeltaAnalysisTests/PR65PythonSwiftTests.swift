@@ -154,6 +154,49 @@ final class PR65PythonSwiftTests: XCTestCase {
         )
     }
 
+    // MARK: - Python possible global rebinds
+
+    func testPossibleGlobalRebindInsideFunctionKeepsTheOriginalCallable() throws {
+        let report = try analyzeMembers([("use.py", .python, "", Self.classes + """
+        current = A()
+
+        def log():
+            global state
+            state = B()
+
+        def maybe_swap(flag):
+            global log
+            if flag:
+                log = lambda: None
+
+        def maybe_replace(flag):
+            global current
+            if flag:
+                current = B()
+
+        def run(flag):
+            global state
+            state = A()
+            maybe_swap(flag)
+            log()
+            return state.hit()
+
+        def swap_only(flag):
+            global state
+            state = A()
+            maybe_swap(flag)
+            return state.hit()
+
+        def replaced(flag):
+            maybe_replace(flag)
+            return current.hit()
+        """)])
+        XCTAssertEqual(
+            try pr53Edges(report, callers: ["run", "swap_only", "replaced"], members: ["hit"]),
+            ["replaced -> ?hit", "run -> ?hit", "swap_only -> A.hit @ use.py"]
+        )
+    }
+
     // MARK: - Python syntax recovery
 
     func testBrokenModuleStatementInvalidatesTheNamesItMayBind() throws {
