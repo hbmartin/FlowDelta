@@ -42,6 +42,65 @@ final class PR65PythonSwiftTests: XCTestCase {
         )
     }
 
+    // MARK: - Python syntax recovery
+
+    func testBrokenModuleStatementInvalidatesTheNamesItMayBind() throws {
+        let report = try analyzeMembers([
+            ("models.py", .python, "", """
+            from implementations import Client, Intact
+
+            class Client:
+                def broken(self, :
+                    pass
+            """),
+            ("implementations.py", .python, "", """
+            class Client:
+                def go(self): pass
+            class Intact:
+                def go(self): pass
+            """),
+            ("use.py", .python, "", """
+            from models import Client, Intact
+
+            def shadowed():
+                Client().go()
+
+            def intact():
+                Intact().go()
+            """)
+        ])
+        XCTAssertEqual(
+            try pr53Edges(report, callers: ["shadowed", "intact"], members: ["go"]),
+            ["intact -> Intact.go @ implementations.py", "shadowed -> ?go"]
+        )
+    }
+
+    func testBrokenModuleStatementInvalidatesImportedBindings() throws {
+        let original = MemberReceiverBindings.PythonImportBinding.symbol(module: "implementations", member: "A")
+        let broken = [
+            "class Alias:\n    def broken(self, :\n        pass",
+            "def Alias(:\n    pass",
+            "Alias = make(",
+            "Alias, other = (",
+            "@decorate(\nclass Alias: pass",
+            "if flag:\n    Alias = B\n    def broken(:\n        pass",
+            "class Broken:\n    global Alias\n    def broken(self, :\n        pass"
+        ]
+        for code in broken {
+            XCTAssertNil(try moduleReceiver("Alias", after: code), code)
+            XCTAssertEqual(try moduleReceiver("Other", after: code), original, code)
+        }
+        // Intact names, and names a broken definition binds only in its own scope, keep their values.
+        for code in [
+            "def broken(:\n    pass",
+            "def local(:\n    Alias = B",
+            "class Broken:\n    def ok(self):\n        global Other\n        Alias = B\n"
+                + "    def broken(self, :\n        pass"
+        ] {
+            XCTAssertEqual(try moduleReceiver("Alias", after: code), original, code)
+        }
+    }
+
     // MARK: - Swift typealias walk
 
     func testSwiftTypealiasWalkGrowsLinearlyWithFlatErrorChildren() throws {
@@ -69,6 +128,19 @@ final class PR65PythonSwiftTests: XCTestCase {
         // Each declaration is seven nodes, so this file is over the default limit, as are the files it skips.
         let large = declarations(AnalysisLimits.default.maximumSyntaxNodesPerFile / 5)
         XCTAssertTrue(MemberImports.aliases(in: large).isEmpty)
+    }
+
+    private func moduleReceiver(_ name: String, after code: String) throws -> MemberReceiverBindings
+        .PythonImportBinding?
+    {
+        let source = SourceSnapshot(
+            path: "use.py",
+            revision: .init("test"),
+            language: .python,
+            text: "from implementations import A as Alias, B, A as Other\n" + code + "\n"
+        )
+        let facts = try XCTUnwrap(PythonPackageBindings(snapshot: source))
+        return facts.receiverNamespace.binding(name, at: Int.max)?.pythonImport
     }
 
     private static let classes = """

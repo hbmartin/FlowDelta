@@ -73,9 +73,8 @@ struct PythonPackageBindings: Sendable {
         } else {
             readDefinitions(in: root, text: snapshot.text)
         }
-        // Only intact module statements have a known binding scope in a partially parsed file.
-        let statements = children(root)
-        let bindingStatements = hasError ? statements.filter { !$0.hasError && !$0.isMissing } : statements
+        // A broken module statement makes the names it may bind unknown, so they keep no earlier value.
+        let bindingStatements = children(root)
         read(bindingStatements, text: snapshot.text, applyingEffects: false)
         receiverNamespace = PythonReceiverNamespace(
             events: receiverEvents,
