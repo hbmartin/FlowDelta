@@ -27,6 +27,37 @@ final class PR65IteratorQueueTests: XCTestCase {
         XCTAssertTrue(result.writes.contains("Continued"))
     }
 
+    /// Guards the R4-1 reviewer's end-to-end example: a declaration await after a `for await` step is not
+    /// resumable, so the generator must stay running rather than be recorded as finished. The replay-level
+    /// regression is `testUnresumableProtectedSiteStaysUncertainAfterRejection`.
+    func testUnresumableAwaitAfterLoopStepKeepsLaterAdvancesReachable() throws {
+        let report = try analyzeMembers([
+            ("use.js", .javascript, "", """
+            \(PR60Script.prelude)
+            class Later { charge() { return "Later"; } }
+            async function reviewer(src, load) {
+                let item = new Slow();
+                async function* gen() {
+                    for await (const x of src) {}
+                    const v = await load();
+                    yield v;
+                    item = new Later();
+                }
+                const it = gen();
+                const p = it.next();
+                await p;
+                item = new Slow();
+                await it.next();
+                return item.charge();
+            }
+            """)
+        ])
+        XCTAssertNotEqual(
+            try pr53Edges(report, callers: ["reviewer"], members: ["charge"]),
+            ["reviewer -> Slow.charge @ use.js"]
+        )
+    }
+
     func testResumableProtectedSiteStillRejectsPrecisely() throws {
         let result = try replay("""
         async function run() {
