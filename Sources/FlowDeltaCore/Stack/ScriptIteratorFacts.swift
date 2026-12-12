@@ -216,8 +216,11 @@ enum ScriptIteratorFact: Hashable, Sendable {
                 where lhs.tail == rhs.tail && lhs.beforeTail == rhs.beforeTail
                 && (lhs.tail.isEmpty || lhs.origin == rhs.origin && lhs.firstRequest == rhs.firstRequest
                     && lhs.queued == rhs.queued && lhs.site == rhs.site && lhs.canStart == rhs.canStart
-                    && lhs.frame.statement == rhs.frame.statement):
+                    && lhs.frame.statement == rhs.frame.statement
+                    && lhs.frame.suspension == rhs.frame.suspension):
+                // Frames at different pause points join to a frame without one, which would resume at its statement.
                 let sameRequest = lhs.site == rhs.site && lhs.frame.statement == rhs.frame.statement
+                    && lhs.frame.suspension == rhs.frame.suspension
                     && lhs.queued == rhs.queued && lhs.origin == rhs.origin && lhs.firstRequest == rhs.firstRequest
                     && lhs.canStart == rhs.canStart
                 return .pending(Pending(

@@ -149,7 +149,7 @@ extension ScriptInvocationEffects {
 
     private enum IteratorPosition: Hashable {
         case ready(Int, Suspension?)
-        case pending(StableID?, Int, Int, Int, Suspension?, canStart: Bool, hasOverflow: Bool)
+        case pending(StableID?, Int, Int, Int, Suspension?, Suspension?, canStart: Bool, hasOverflow: Bool)
         case complete(ScriptIteratorFact.Completion?)
         case uncertain(Int?)
         case orderedQueue(ScriptIteratorFact.Pending)
@@ -165,6 +165,7 @@ extension ScriptInvocationEffects {
                     pending.firstRequest,
                     pending.queued,
                     pending.frame.statement,
+                    pending.frame.suspension,
                     pending.site,
                     canStart: pending.canStart,
                     hasOverflow: pending.hasOverflow

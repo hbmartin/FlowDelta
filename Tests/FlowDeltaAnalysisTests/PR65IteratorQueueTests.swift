@@ -130,6 +130,46 @@ final class PR65IteratorQueueTests: XCTestCase {
         XCTAssertTrue(result.writes.contains("Continued"))
     }
 
+    // MARK: A2 (R3-5)
+
+    func testQueuedAdvanceKeepsDistinctPausePointsApart() throws {
+        // The second request resumes after whichever yield the first one reached, then throws.
+        let result = try replay("""
+        async function run(flag) {
+            let item = new Slow();
+            async function* gen() {
+                try { await 0; if (flag) { yield 1; } else { yield 2; } throw 0; } finally {}
+            }
+            const it = gen();
+            const p1 = it.next();
+            const p2 = it.next();
+            await p1;
+            try { await p2; item = new Continued(); } catch { item = new Caught(); }
+        }
+        """)
+        XCTAssertFalse(result.exhausted)
+        XCTAssertTrue(result.writes.contains("Caught"))
+    }
+
+    func testQueuedAdvanceKeepsASharedPausePointPrecise() throws {
+        let result = try replay("""
+        async function run(flag) {
+            let item = new Slow();
+            async function* gen() {
+                try { await 0; if (flag) { item = new Fast(); } yield 1; throw 0; } finally {}
+            }
+            const it = gen();
+            const p1 = it.next();
+            const p2 = it.next();
+            await p1;
+            try { await p2; item = new Unexpected(); } catch { item = new Caught(); }
+        }
+        """)
+        XCTAssertFalse(result.exhausted)
+        XCTAssertTrue(result.writes.contains("Caught"))
+        XCTAssertFalse(result.writes.contains("Unexpected"))
+    }
+
     // MARK: Helpers
 
     private func request(
