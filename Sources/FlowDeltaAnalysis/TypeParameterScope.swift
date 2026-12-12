@@ -4,7 +4,7 @@ import FlowDeltaCore
 enum TypeParameterScope {
     static func supports(_ language: SourceLanguage) -> Bool {
         switch language {
-        case .swift, .go, .typescript: true
+        case .swift, .go, .typescript, .rust: true
         case .javascript, .python: false
         }
     }
@@ -47,7 +47,8 @@ enum TypeParameterScope {
 
     private static func bindingNodes(in node: SyntaxNode, language: SourceLanguage) -> [SyntaxNode] {
         switch (language, node.kind) {
-        case (.typescript, "type_parameter"), (.typescript, "mapped_type_clause"), (.go, "type_parameter_declaration"):
+        case (.typescript, "type_parameter"), (.typescript, "mapped_type_clause"), (.go, "type_parameter_declaration"),
+             (.rust, "type_parameter"), (.rust, "const_parameter"):
             node.children.filter { $0.fieldName == "name" }
         case (.typescript, "infer_type"):
             node.children.first(where: \.isNamed).map { [$0] } ?? []

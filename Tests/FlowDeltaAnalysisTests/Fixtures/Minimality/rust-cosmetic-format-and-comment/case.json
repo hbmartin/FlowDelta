@@ -1,0 +1,30 @@
+{
+  "id": "rust-cosmetic-format-and-comment",
+  "language": "rust",
+  "path": "src/geometry/area.rs",
+  "summary": "rustfmt spacing, comments and a trailing comma in a call: the statements' tokens differ only by the optional comma, so the change is optional-syntax noise that hide-cosmetic shows as no change.",
+  "source": "synthetic",
+  "pending": [],
+  "entities": [
+    {
+      "name": "area",
+      "change": "modified",
+      "tier": "exactName"
+    }
+  ],
+  "functions": [
+    {
+      "name": "area",
+      "policy": "hide-cosmetic",
+      "nodes": {
+        "added": [],
+        "removed": [],
+        "modified": [],
+        "affected": []
+      },
+      "classifications": [],
+      "noiseLevel": "optionalSyntax",
+      "concern": "cosmetic"
+    }
+  ]
+}

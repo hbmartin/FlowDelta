@@ -1,4 +1,5 @@
 import FlowDeltaCore
+import FlowDeltaParse
 import Foundation
 
 /// A consistent renaming of the locals a function body declares, from their old names to their new ones.
@@ -176,6 +177,10 @@ struct RewriteBodyScan {
 
     private mutating func record(_ leaf: SyntaxNode, ancestors: [SyntaxNode], variable: Bool, member: Bool) {
         let text = grammar.nameKey(leaf.text)
+        // A Rust format string's `{total}` reads `total`, so it holds the name as a use would.
+        if grammar.language == .rust, leaf.kind == "string_content" {
+            mentionedNames.formUnion(LanguageBindingRules.formatArgumentNames(in: leaf.text).map(grammar.nameKey))
+        }
         if !member, !text.isEmpty {
             mentionedNames.insert(text)
         }
@@ -201,6 +206,7 @@ struct RewriteBodyScan {
         case .javascript, .typescript: scriptDeclaration(of: leaf, parent: parent, grandparent: grandparent)
         case .go: goDeclaration(of: leaf, parent: parent, grandparent: grandparent)
         case .python: pythonDeclaration(of: leaf, parent: parent, grandparent: grandparent)
+        case .rust: rustDeclaration(of: leaf, ancestors: ancestors)
         }
         guard let site else { return nil }
         if site.functionScoped || grammar.scopeKinds.isEmpty {
@@ -298,6 +304,47 @@ struct RewriteBodyScan {
         }
         return parent.kind == "as_pattern_target" ? Site(functionScoped: true) : nil
     }
+
+    /// A name a Rust pattern binds: in a `let`, `if let` or `while let`, which it does not reach in its own value
+    /// (nor an `if let`'s `else`), a `for`, a match arm, or a closure's parameters. A capitalized name in a pattern is
+    /// a constant or a variant it compares.
+    private func rustDeclaration(of leaf: SyntaxNode, ancestors: [SyntaxNode]) -> Site? {
+        guard leaf.kind == "identifier", leaf.text.first?.isUppercase != true else { return nil }
+        var index = ancestors.count - 1
+        var top = leaf
+        while index >= 0, Self.rustPatternKinds.contains(ancestors[index].kind), top.fieldName != "type" {
+            top = ancestors[index]
+            index -= 1
+        }
+        guard index >= 0, top.fieldName != "type", top.fieldName != "name" else { return nil }
+        let construct = ancestors[index]
+        switch construct.kind {
+        case "let_declaration" where top.fieldName == "pattern":
+            return Site(initializer: construct.firstChild(fieldName: "value"))
+        case "let_condition" where top.fieldName == "pattern":
+            var excluded = construct.firstChild(fieldName: "value").map { [Self.offsets($0.range)] } ?? []
+            if let statement = ancestors[..<index].last(where: { $0.kind == "if_expression" }),
+               let otherwise = statement.firstChild(fieldName: "alternative")
+            {
+                excluded.append(Self.offsets(otherwise.range))
+            }
+            return Site(excluded: excluded)
+        case "for_expression" where top.fieldName == "pattern":
+            return Site(initializer: construct.firstChild(fieldName: "value"))
+        case "match_pattern" where top.fieldName != "condition", "closure_parameters":
+            return Site()
+        case "parameter"
+            where top.fieldName == "pattern" && index > 0 && ancestors[index - 1].kind == "closure_parameters":
+            return Site()
+        default:
+            return nil
+        }
+    }
+
+    private static let rustPatternKinds: Set<String> = [
+        "tuple_pattern", "tuple_struct_pattern", "struct_pattern", "field_pattern", "mut_pattern", "ref_pattern",
+        "captured_pattern", "or_pattern", "slice_pattern", "reference_pattern"
+    ]
 
     fileprivate static func offsets(_ range: SourceRange) -> Range<Int> {
         range.start.utf16Offset ..< max(range.start.utf16Offset, range.end.utf16Offset)

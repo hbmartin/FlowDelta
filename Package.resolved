@@ -1,5 +1,5 @@
 {
-  "originHash" : "b33c09b0772708c59d1b32a333218ae38176f81d7855b3e52839c269bf2c3787",
+  "originHash" : "6c6f05d5b220ca8e17e1566915e9f12ffdd64621c4c7d2008db4ff3767fdaceb",
   "pins" : [
     {
       "identity" : "highlightkit",
@@ -89,6 +89,15 @@
       "state" : {
         "revision" : "bffb65a8cfe4e46290331dfef0dbf0ef3679de11",
         "version" : "0.23.6"
+      }
+    },
+    {
+      "identity" : "tree-sitter-rust",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/tree-sitter/tree-sitter-rust.git",
+      "state" : {
+        "revision" : "77a3747266f4d621d0757825e6b11edcbf991ca5",
+        "version" : "0.24.2"
       }
     },
     {

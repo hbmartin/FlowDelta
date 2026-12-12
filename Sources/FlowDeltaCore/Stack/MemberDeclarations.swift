@@ -199,6 +199,8 @@ enum MemberDeclarations {
         case .swift, .python: before == "->"
         case .typescript: before == ":" && start >= 2 && header[start - 2] == ")"
         case .go: before == ")" || before == "*" && start >= 2 && header[start - 2] == ")"
+        // `-> Cart`, `-> &Cart` and `-> &mut Cart`; `Self` stays, for the reader to give its owner.
+        case .rust: before == "->" || ["&", "mut"].contains(before) && header[..<start].contains("->")
         case .javascript: false
         }
         return isResult ? header[start...].joined() : nil

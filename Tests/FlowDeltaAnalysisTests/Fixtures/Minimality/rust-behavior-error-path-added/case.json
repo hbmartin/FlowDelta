@@ -1,0 +1,33 @@
+{
+  "id": "rust-behavior-error-path-added",
+  "language": "rust",
+  "path": "src/payments.rs",
+  "summary": "Adds a statement whose ? can return early: a new error path; the later statements now run only when it succeeds.",
+  "source": "synthetic",
+  "pending": [],
+  "entities": [
+    {
+      "name": "charge",
+      "change": "modified",
+      "tier": "exactName"
+    }
+  ],
+  "functions": [
+    {
+      "name": "charge",
+      "nodes": {
+        "added": [
+          "let limit = account.limit()?;"
+        ],
+        "removed": [],
+        "modified": [],
+        "affected": []
+      },
+      "classifications": [
+        "errorPathAdded"
+      ],
+      "noiseLevel": null,
+      "concern": "behavioral"
+    }
+  ]
+}

@@ -1,0 +1,285 @@
+import FlowDeltaCore
+import FlowDeltaFlow
+@testable import FlowDeltaParse
+import XCTest
+
+/// Rust entities, control flow and def-use, read from tree-sitter-rust 0.24.
+final class RustLanguageTests: XCTestCase {
+    func testEntitiesQualifyImplsTraitImplsAndInlineModules() throws {
+        let entities = try rustEntities("""
+        pub struct Cart { items: Vec<u32> }
+        impl Cart {
+            pub fn new() -> Self { Cart { items: Vec::new() } }
+            fn total(&self) -> u32 { 0 }
+        }
+        impl fmt::Display for Cart {
+            fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { Ok(()) }
+        }
+        impl<T: Clone> Wrapper<T> { fn get(&self) -> T { self.0.clone() } }
+        trait Shape { fn area(&self) -> f64; fn name(&self) -> String { String::new() } }
+        enum Kind { A, B(u8) }
+        const LIMIT: u32 = 3;
+        static NAME: &str = "x";
+        mod inner { pub fn helper() {} mod deeper { fn leaf() {} } }
+        fn free(#[allow(unused)] x: u8, (a, b): (u8, u8), mut c: u8) {}
+        """)
+
+        XCTAssertEqual(entities, [
+            "type Cart []",
+            "method Cart.new() [Cart]",
+            "method Cart.total(&self) [Cart] self",
+            "method <Cart as fmt::Display>.fmt(&self, f: &mut fmt::Formatter) [Cart] self,f",
+            "method Wrapper.get(&self) [Wrapper] self",
+            "type Shape []",
+            "method Shape.area(&self) [Shape] self",
+            "method Shape.name(&self) [Shape] self",
+            "type Kind []",
+            "topLevelBinding LIMIT []",
+            "topLevelBinding NAME []",
+            "function inner.helper() []",
+            "function inner.deeper.leaf() []",
+            "function free(#[allow(unused)] x: u8, (a, b): (u8, u8), mut c: u8) [] x,a,b,c"
+        ])
+    }
+
+    func testATraitImplMethodWithoutAContainerPathDerivesItsType() throws {
+        let snapshot = SourceSnapshot(
+            path: "src/lib.rs",
+            revision: RevisionIdentity("r"),
+            language: .rust,
+            text: "impl fmt::Display for Cart { fn fmt(&self) {} }\n"
+        )
+        let method = try XCTUnwrap(SourceEntityExtractor().entities(in: SourceSyntaxParser().parse(snapshot)).first)
+        let legacy = SourceEntity(
+            id: method.id,
+            kind: method.kind,
+            name: method.name,
+            qualifiedName: method.qualifiedName,
+            path: method.path,
+            range: method.range,
+            body: method.body
+        )
+        XCTAssertEqual(method.qualifiedName, "<Cart as fmt::Display>.fmt(&self)")
+        XCTAssertEqual(legacy.resolvedContainerPath, ["Cart"])
+    }
+
+    func testIfElseMatchAndLetElseBranch() throws {
+        let flow = try rustFlow("""
+        fn f(n: u8, input: Option<u8>) -> u8 {
+            if n == 0 { return 1; } else if n > 9 { log(); } else { other(); }
+            let label = match n {
+                0 => 1,
+                _ => 2,
+            };
+            match input {
+                Some(v) if v > 3 => return v,
+                Some(_) => { log(); }
+                None => {}
+            }
+            let Some(x) = input else { return 0; };
+            x + label
+        }
+        """)
+
+        XCTAssertEqual(
+            flow.successors(of: "if n == 0"),
+            ["conditionFalse(false) if n > 9", "conditionTrue(true) return 1"]
+        )
+        XCTAssertEqual(
+            flow.successors(of: "if n > 9"),
+            ["conditionFalse(false) other();", "conditionTrue(true) log();"]
+        )
+        // A match in value position stays one node; a statement match lowers each arm, with no "no match" edge.
+        XCTAssertTrue(flow.labels.contains { $0.hasPrefix("let label = match n {") })
+        XCTAssertEqual(flow.successors(of: "match input"), [
+            "switchCase(None) None", "switchCase(Some ( _ )) Some(_)",
+            "switchCase(Some ( v ) if v > 3) Some(v) if v > 3"
+        ])
+        XCTAssertEqual(flow.successors(of: "Some(v) if v > 3"), ["fallthrough return v"])
+        XCTAssertEqual(flow.successors(of: "let Some(x) = input"), [
+            "conditionFalse(false) return 0", "conditionTrue(true) x + label"
+        ])
+    }
+
+    func testLoopsHonorLabelsAndOnlyBreakLeavesALoop() throws {
+        let flow = try rustFlow("""
+        fn f(grid: &[Vec<u8>]) -> u8 {
+            let mut sum = 0;
+            'outer: for row in grid {
+                for &cell in row {
+                    if cell == 0 { continue 'outer; }
+                    if cell > 9 { break 'outer; }
+                    sum += cell;
+                }
+            }
+            done(sum);
+            loop {
+                sum += 1;
+                if sum > 3 { break; }
+            }
+            while let Some(x) = next(sum) { sum += x; }
+            sum
+        }
+        """)
+
+        XCTAssertEqual(flow.successors(of: "continue 'outer"), ["continueFlow loop for row in grid"])
+        XCTAssertEqual(flow.successors(of: "break 'outer"), ["breakFlow after loop"])
+        let outerExit = try XCTUnwrap(flow.edge(from: "break 'outer")?.target)
+        XCTAssertEqual(flow.successors(of: outerExit), ["fallthrough done(sum);"])
+        XCTAssertEqual(flow.successors(of: "loop"), ["conditionTrue(body) sum += 1;"])
+        XCTAssertEqual(flow.successors(of: "loop while let Some(x) = next(sum)"), [
+            "conditionFalse(done) after loop", "conditionTrue(body) sum += x;"
+        ])
+    }
+
+    func testQuestionMarkPanicsAndDivergingMacrosReachTheErrorExit() throws {
+        let flow = try rustFlow("""
+        fn f(path: &str) -> Result<u8, Error> {
+            let text = read(path)?;
+            if text.is_empty() { panic!("empty {path}"); }
+            let parse = |s: &str| s.parse::<u8>().ok()?;
+            unreachable!();
+        }
+        """)
+
+        XCTAssertEqual(flow.successors(of: "let text = read(path)?;"), [
+            "fallthrough if text.is_empty()", "throwFlow(?) Error Exit"
+        ])
+        XCTAssertEqual(flow.successors(of: "panic!(\"empty {path}\")"), ["throwFlow Error Exit"])
+        // A `?` inside a closure leaves the closure, not the function.
+        XCTAssertEqual(
+            flow.successors(of: "let parse = |s: &str| s.parse::<u8>().ok()?;"),
+            ["fallthrough unreachable!()"]
+        )
+        XCTAssertEqual(flow.successors(of: "unreachable!()"), ["throwFlow Error Exit"])
+    }
+
+    func testPatternsBindOnlyTheirNamesAndShadowingReadsTheOuterBinding() throws {
+        let flow = try rustFlow("""
+        fn f(input: Option<u8>, pair: (u8, u8), point: Point) -> u8 {
+            let x = 1;
+            let x = x + 1;
+            let (a, b) = pair;
+            let Point { x: px, y } = point;
+            let none: Option<u8> = None;
+            match input {
+                Some(n) if n > b => n,
+                Some(_) | None => x + px + y + a,
+            }
+        }
+        """)
+
+        // `Point`, `Some` and `None` name a type and variants, not variables; a guard reads its arm's own binding.
+        XCTAssertEqual(flow.data, [
+            "a: let (a, b) = pair; -> x + px + y + a",
+            "b: let (a, b) = pair; -> Some(n) if n > b",
+            "input: Entry -> match input",
+            "n: Some(n) if n > b -> n",
+            "pair: Entry -> let (a, b) = pair;",
+            "point: Entry -> let Point { x: px, y } = point;",
+            "px: let Point { x: px, y } = point; -> x + px + y + a",
+            "x: let x = 1; -> let x = x + 1;",
+            "x: let x = x + 1; -> x + px + y + a",
+            "y: let Point { x: px, y } = point; -> x + px + y + a"
+        ])
+    }
+
+    func testMacroTokensFormatArgumentsAndClosuresRead() throws {
+        let flow = try rustFlow("""
+        fn f(width: usize, name: &str, items: Vec<u8>) {
+            let total = items.len();
+            println!("{name}: {total:>width$} {}", self::count(items.first()));
+            let add = |d: u8| d + total as u8;
+            assert_eq!(add(1), width as u8, "{{name}}");
+        }
+        """)
+
+        XCTAssertEqual(flow.data, [
+            "add: let add = |d: u8| d + total as u8; -> assert_eq!(add(1), width as u8, \"{{name}}\");",
+            "items: Entry -> let total = items.len();",
+            "items: Entry -> println!(\"{name}: {total:>width$} {}\", self::count(items.first()));",
+            "name: Entry -> println!(\"{name}: {total:>width$} {}\", self::count(items.first()));",
+            "total: let total = items.len(); -> let add = |d: u8| d + total as u8;",
+            "total: let total = items.len(); -> println!(\"{name}: {total:>width$} {}\", self::count(items.first()));",
+            "width: Entry -> assert_eq!(add(1), width as u8, \"{{name}}\");",
+            "width: Entry -> println!(\"{name}: {total:>width$} {}\", self::count(items.first()));"
+        ])
+    }
+
+    func testFormatArgumentNamesReadImplicitCaptures() {
+        XCTAssertEqual(
+            LanguageBindingRules.formatArgumentNames(in: "{a} {b:?} {:>w$} {{c}} {0} {:.*} {d:e$.f$} {}"),
+            ["a", "b", "w", "d", "e", "f"]
+        )
+    }
+
+    // MARK: - Support
+
+    private func rustEntities(_ source: String) throws -> [String] {
+        let snapshot = SourceSnapshot(
+            path: "src/lib.rs",
+            revision: RevisionIdentity("r"),
+            language: .rust,
+            text: source
+        )
+        return try SourceEntityExtractor().entities(in: SourceSyntaxParser().parse(snapshot)).map { entity in
+            let container = (entity.containerPath ?? []).joined(separator: ".")
+            let parameters = (entity.parameterNames ?? []).joined(separator: ",")
+            return "\(entity.kind) \(entity.qualifiedName) [\(container)]\(parameters.isEmpty ? "" : " \(parameters)")"
+        }
+    }
+
+    private func rustFlow(_ source: String, function: String = "f") throws -> RustFlow {
+        let snapshot = SourceSnapshot(
+            path: "src/lib.rs",
+            revision: RevisionIdentity("r"),
+            language: .rust,
+            text: source
+        )
+        let tree = try SourceSyntaxParser().parse(snapshot)
+        let entity = try XCTUnwrap(SourceEntityExtractor().entities(in: tree).first { $0.name == function })
+        let graph = try SourceControlFlowBuilder().build(for: entity, language: .rust)
+        let data = try XCTUnwrap(DefUseBuilder().build(for: entity, graph: graph, language: .rust))
+        return RustFlow(graph: graph, dataEdges: data.edges.map { ($0.symbol, $0.definition, $0.use) })
+    }
+}
+
+/// A Rust function's control flow, its nodes named by their one-line labels, and its def-use edges.
+private struct RustFlow {
+    let graph: ControlFlowGraph
+    let names: [StableID: String]
+    let data: [String]
+
+    init(graph: ControlFlowGraph, dataEdges: [(String, StableID, StableID)]) {
+        self.graph = graph
+        let names = Dictionary(
+            graph.nodes.map { ($0.id, $0.label.replacingOccurrences(of: "\n", with: " ")) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        self.names = names
+        data = dataEdges.map { "\($0.0): \(names[$0.1] ?? "?") -> \(names[$0.2] ?? "?")" }.sorted()
+    }
+
+    var labels: Set<String> {
+        Set(names.values)
+    }
+
+    func edge(from label: String) -> FlowEdge? {
+        graph.edges.first { names[$0.source] == label }
+    }
+
+    func successors(of label: String) -> [String] {
+        let sources = Set(graph.nodes.filter { names[$0.id] == label }.map(\.id))
+        return successors(ofIDs: sources)
+    }
+
+    func successors(of id: StableID) -> [String] {
+        successors(ofIDs: [id])
+    }
+
+    private func successors(ofIDs sources: Set<StableID>) -> [String] {
+        graph.edges.filter { sources.contains($0.source) }.map { edge in
+            "\(edge.kind.rawValue)\(edge.label.map { "(\($0))" } ?? "") \(names[edge.target] ?? "?")"
+        }.sorted()
+    }
+}

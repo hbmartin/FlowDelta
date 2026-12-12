@@ -40,11 +40,11 @@ import FlowDeltaCore
 /// callable, or none, calls the external node of its name.
 struct CallResolver {
     typealias Callee = CallGraphBuilder.Callee
-    private typealias Resolved = (node: StableID, resolution: CallResolution)
+    typealias Resolved = (node: StableID, resolution: CallResolution)
 
-    private let index: MemberIndex
-    private let base: SideCallables
-    private let target: SideCallables
+    let index: MemberIndex
+    let base: SideCallables
+    let target: SideCallables
 
     init(
         files: [FileFlowDelta],
@@ -195,6 +195,8 @@ struct CallResolver {
             return resolvePythonBare(site, for: caller)
         case .script:
             return resolveScriptBare(site, for: caller)
+        case .rust:
+            return resolveRustBare(site, for: caller)
         }
     }
 
@@ -334,6 +336,11 @@ struct CallResolver {
             guard case .imported = binding else { return nil }
             return resolveModule(operand, site: site, for: caller)
         }
+        if caller.family == .rust, site.isRustPath, let operand,
+           caller.body.reads?.receiverAt[offset] == nil || Self.isRustModulePath(operand)
+        {
+            return resolveRustPath(operand, site: site, for: caller)
+        }
         guard let receiver = caller.body.reads?.receiverAt[offset] else { return nil }
         return resolveReceiver(
             receiver, site: site, operand: operand, canResolveModule: !isComprehensionTarget, for: caller
@@ -434,7 +441,7 @@ struct CallResolver {
     }
 
     /// The callable of the type that the name, as the caller writes it, means where the caller is.
-    private func resolveType(
+    func resolveType(
         _ name: String, site: CallSite, for caller: Caller, isStatic: Bool? = nil
     ) -> Resolved? {
         guard let path = index.resolve(type: name, in: caller.scope) else { return nil }
@@ -466,7 +473,7 @@ struct CallResolver {
         }
         // A common name says nothing by itself, unless the call names the callable's every parameter by its label and
         // one of those labels tells what its argument is.
-        let isCommon = Self.isCommonCallName(site.name)
+        let isCommon = Self.isCommonCallName(site.name, family: caller.family)
         guard !isCommon || site.labels?.namesSomeArgument == true else { return nil }
         // Full paths keep `A.State` and `B.State` apart even when only one of them declares a callable of the name,
         // and a caller outside tests ignores the types that only test paths declare.
@@ -492,11 +499,14 @@ struct CallResolver {
         return index.pythonMethodIsEffective(name, at: callable.declarationOffset, in: declaration)
     }
 
+    /// The only method of the name that a local of unknown type, in Go or Rust, can call.
     private func resolveGoMemberHint(_ site: CallSite, for caller: Caller) -> Resolved? {
-        guard caller.family == .go, !Self.isCommonCallName(site.name) else { return nil }
+        guard caller.family == .go || caller.family == .rust, !Self.isCommonCallName(site.name, family: caller.family)
+        else { return nil }
         let members = caller.candidates(named: site.name).filter {
             !$0.containerPath.isEmpty && $0.node != caller.node
-                && index.canSeeGoDeclaration(in: $0.path, from: caller.scope)
+                && (caller.family == .go ? index.canSeeGoDeclaration(in: $0.path, from: caller.scope)
+                    : index.canSeeRustDeclaration(in: $0.path, from: caller.scope))
         }
         guard members.count == 1 else { return nil }
         return pick(members, for: site, as: .name)
@@ -526,7 +536,7 @@ struct CallResolver {
                 return pick(candidates, for: site, as: .direct)
             }
             matches = { modules.contains(MemberImports.scriptStem(of: $0)) }
-        case .swift:
+        case .swift, .rust:
             return nil
         }
         let functions = caller.candidates(named: site.name).filter { callable in
@@ -538,7 +548,7 @@ struct CallResolver {
     // MARK: Matching
 
     /// The only callable among the matches that can take the call's arguments; nil when none or several can.
-    private func pick(_ matches: [Callable], for site: CallSite, as resolution: CallResolution) -> Resolved? {
+    func pick(_ matches: [Callable], for site: CallSite, as resolution: CallResolution) -> Resolved? {
         let admitted = matches.filter { $0.parameters?.admit(site) ?? true }
         let nodes = Set(admitted.map(\.node))
         if nodes.count == 1, let only = nodes.first {

@@ -3,7 +3,7 @@ import Foundation
 
 /// One small function per language, with a statement, condition or body put in.
 enum RewriteSample: CustomStringConvertible {
-    case swift, javascript, typescript, go, python
+    case swift, javascript, typescript, go, python, rust
 
     var description: String {
         path
@@ -16,6 +16,7 @@ enum RewriteSample: CustomStringConvertible {
         case .typescript: "run.ts"
         case .go: "run.go"
         case .python: "run.py"
+        case .rust: "src/run.rs"
         }
     }
 
@@ -26,6 +27,7 @@ enum RewriteSample: CustomStringConvertible {
         case .typescript: .typescript
         case .go: .go
         case .python: .python
+        case .rust: .rust
         }
     }
 
@@ -42,6 +44,8 @@ enum RewriteSample: CustomStringConvertible {
             "package run\n\nfunc run(a, b int, s *S) int {\n\tx := a\n\t\(statement)\n\treturn x\n}\n"
         case .python:
             "def run(a, b):\n    x = a\n    \(statement)\n    return x\n"
+        case .rust:
+            "fn run(a: i64, b: i64, s: &mut S) -> i64 {\n    let mut x = a;\n    \(statement);\n    x\n}\n"
         }
     }
 
@@ -61,6 +65,9 @@ enum RewriteSample: CustomStringConvertible {
                 + "\treturn 0\n}\n"
         case .python:
             "def run(a, b, limit, ok):\n    if \(condition):\n        return 1\n    return 0\n"
+        case .rust:
+            "fn run(a: i64, b: i64, limit: i64, ok: bool) -> i64 {\n    if \(condition) {\n        return 1;\n    }\n"
+                + "    0\n}\n"
         }
     }
 
@@ -77,6 +84,8 @@ enum RewriteSample: CustomStringConvertible {
             "package run\n\nfunc run(price, rate, a, b float64) float64 {\n\t\(body)\n}\n"
         case .python:
             "def run(a, b):\n    \(body)\n"
+        case .rust:
+            "fn run(price: f64, rate: f64, a: f64, b: f64) -> f64 {\n    \(body)\n}\n"
         }
     }
 

@@ -81,7 +81,7 @@ enum DeepNesting {
 
 /// Source files whose function `g` returns nested calls `f(f(…1…))`, in each language FlowDelta parses.
 enum NestedCallSource {
-    static let languages: [SourceLanguage] = [.swift, .python, .typescript, .javascript, .go]
+    static let languages: [SourceLanguage] = [.swift, .python, .typescript, .javascript, .go, .rust]
 
     static func path(_ language: SourceLanguage) -> String {
         switch language {
@@ -90,6 +90,7 @@ enum NestedCallSource {
         case .typescript: "nested.ts"
         case .javascript: "nested.js"
         case .go: "nested.go"
+        case .rust: "nested.rs"
         }
     }
 
@@ -107,6 +108,8 @@ enum NestedCallSource {
             "function f(x) { return x }\nfunction g() { return \(value) }\n"
         case .go:
             "package nested\n\nfunc f(x int) int { return x }\n\nfunc g() int { return \(value) }\n"
+        case .rust:
+            "fn f(x: i32) -> i32 { x }\n\nfn g() -> i32 { return \(value); }\n"
         }
     }
 

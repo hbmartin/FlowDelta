@@ -117,6 +117,10 @@ struct SyntaxBindingFacts {
     }
 
     private func walkCase(_ root: SyntaxNode, with walker: inout BindingWalker) {
+        if root.kind == "match_arm" {
+            walkMatchArm(root, with: &walker)
+            return
+        }
         if let parent = parentByID[root.id], parent.kind == "type_switch_statement",
            let alias = parent.firstChild(fieldName: "alias")
         {
@@ -130,6 +134,17 @@ struct SyntaxBindingFacts {
             } else {
                 walker.walk(child)
             }
+        }
+    }
+
+    /// A Rust match arm declares what its pattern binds, then reads its guard; its value is a node of its own.
+    private func walkMatchArm(_ arm: SyntaxNode, with walker: inout BindingWalker) {
+        guard let pattern = arm.firstChild(fieldName: "pattern") else { return }
+        for child in pattern.children where child.isNamed && child.fieldName != "condition" {
+            walker.bind(child, alsoUse: false, declaring: true)
+        }
+        if let guardCondition = pattern.firstChild(fieldName: "condition") {
+            walker.walk(guardCondition)
         }
     }
 
@@ -192,7 +207,9 @@ struct SyntaxBindingFacts {
 
     private func loopHeader(_ statement: SyntaxNode) -> SyntaxNode? {
         guard profile.loopKinds.contains(statement.kind) else { return nil }
-        if profile.language == .python, statement.kind == "for_statement" {
+        if profile.language == .python && statement.kind == "for_statement"
+            || profile.language == .rust && statement.kind == "for_expression"
+        {
             return statement
         }
         return statement.children.first { $0.kind == "for_clause" || $0.kind == "range_clause" }
@@ -208,6 +225,14 @@ struct SyntaxBindingFacts {
             }
             if let update = loop.firstChild(fieldName: "update") {
                 post.walk(update)
+            }
+        } else if loop.kind == "for_expression" {
+            // Rust's `for pattern in value` declares the pattern's names in each iteration.
+            if let value = loop.firstChild(fieldName: "value") {
+                initial.walk(value)
+            }
+            if let pattern = loop.firstChild(fieldName: "pattern") {
+                iteration.bind(pattern, alsoUse: false, declaring: true)
             }
         } else {
             for child in loop.children where child.fieldName == "right" {

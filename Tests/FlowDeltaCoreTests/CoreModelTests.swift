@@ -84,6 +84,8 @@ final class CoreModelTests: XCTestCase {
         XCTAssertEqual(SourceLanguage(path: "web/worker.mjs"), .javascript)
         XCTAssertEqual(SourceLanguage(path: "tools/check.pyi"), .python)
         XCTAssertEqual(SourceLanguage(path: "cmd/server.go"), .go)
+        XCTAssertEqual(SourceLanguage(path: "src/cart.rs"), .rust)
+        XCTAssertEqual(SourceLanguage.rust.displayName, "Rust")
         XCTAssertNil(SourceLanguage(path: "README.md"))
     }
 

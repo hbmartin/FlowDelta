@@ -16,8 +16,10 @@ struct BindingWalker {
         let kind = node.kind
         if rules.identifierKinds.contains(kind) {
             use(node.text)
-        } else if kind == "comment" || rules.nonLocalKinds.contains(kind) {
+        } else if kind == "comment" || rules.nonLocalKinds.contains(kind) || rules.opaqueKinds.contains(kind) {
             return
+        } else if rules.tokenTreeKinds.contains(kind) {
+            walkTokenTree(node)
         } else if kind == "conditional_expression" {
             walkConditionalExpression(node)
         } else if rules.scopedKinds.contains(kind) {
@@ -104,6 +106,9 @@ struct BindingWalker {
             }
         } else if rules.aliasKinds.contains(kind) {
             bind(node, alsoUse: false)
+        } else if let macro = node.firstChild(fieldName: "macro"), rules.formatMacros.contains(macro.text) {
+            readFormatArguments(of: node)
+            walkChildren(of: node, skipping: macro)
         } else if let member = rules.memberFields[kind] {
             for child in node.children where child.fieldName != member {
                 walk(child)
@@ -195,9 +200,9 @@ struct BindingWalker {
     }
 
     /// Walks children, binding an identifier that follows an `as` token (`except E as e`, `import a as b`).
-    private mutating func walkChildren(of node: SyntaxNode) {
+    private mutating func walkChildren(of node: SyntaxNode, skipping skipped: SyntaxNode? = nil) {
         var afterAs = false
-        for child in node.children where !isType(child) {
+        for child in node.children where !isType(child) && child.id != skipped?.id {
             if afterAs, rules.identifierKinds.contains(child.kind) {
                 define(child.text)
             } else {
@@ -232,29 +237,40 @@ struct BindingWalker {
             ?? node.children.first { !$0.isNamed && $0.text.hasSuffix("=") }?.text
         let compound = rules.compoundKinds.contains(node.kind)
             || (rules.operatorAssignmentKinds.contains(node.kind) && operatorText != "=" && operatorText != ":=")
+        let declaring = rules.declaringKinds.contains(node.kind)
+            || operatorText.map(rules.declaringOperators.contains) ?? false
         // The value is evaluated before the target is written, so `x := x + 1` reads the previous `x`.
         for child in node.children where !isType(child) && !isSkipped(child) && child.id != target?.id {
             walk(child)
         }
         if let target, !isType(target), !isSkipped(target) {
-            bind(target, alsoUse: compound, declaring: operatorText.map(rules.declaringOperators.contains) ?? false)
+            bind(target, alsoUse: compound, declaring: declaring)
         }
     }
 
     /// Binds the identifiers a target names; member and index targets only read their operands.
     mutating func bind(_ target: SyntaxNode, alsoUse: Bool, declaring: Bool = false) {
         if rules.identifierKinds.contains(target.kind) {
-            if alsoUse {
+            if alsoUse || rules.capitalizedPatternNamesAreConstants && target.text.first?.isUppercase == true {
                 use(target.text)
             }
-            define(target.text, declaring: declaring)
+            if !rules.capitalizedPatternNamesAreConstants || target.text.first?.isUppercase != true {
+                define(target.text, declaring: declaring)
+            }
         } else if rules.targetGroupKinds.contains(target.kind) || rules.aliasKinds.contains(target.kind) {
-            for child in target.children where child.isNamed {
+            for child in target.children where child.isNamed && !isPatternLabel(child, of: target) {
                 bind(child, alsoUse: alsoUse, declaring: declaring)
             }
         } else {
             walk(target)
         }
+    }
+
+    /// Whether a pattern's child names its type or a field rather than a binding, as a Rust tuple struct pattern's
+    /// path and a struct pattern's `x` in `Point { x: px }` do; the shorthand `Point { x }` binds `x`.
+    private func isPatternLabel(_ child: SyntaxNode, of pattern: SyntaxNode) -> Bool {
+        guard rules.capitalizedPatternNamesAreConstants else { return false }
+        return isType(child) || child.fieldName == "name" && pattern.firstChild(fieldName: "pattern") != nil
     }
 
     /// A keyword argument's or struct field's key is a name, not a variable; its value is read.

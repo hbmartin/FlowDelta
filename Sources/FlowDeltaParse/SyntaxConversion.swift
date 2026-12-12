@@ -16,13 +16,18 @@ struct SyntaxConversion {
     /// Wrapper kinds whose children take their place, as if the grammar had kept them hidden, such as Go 0.25's
     /// `statement_list`. A flattened node is neither counted nor nested, and its children keep their own fields.
     var flattenedKinds: Set<String> = []
+    /// Kinds converted to leaves of another kind, such as Rust's `line_comment`, whose doc-comment parts would
+    /// otherwise be tokens, read as the `comment` leaves of the other grammars.
+    var leafKinds: [String: String] = [:]
     private(set) var nodeCount = 0
     private(set) var errorCount = 0
 
     /// The converted tree at `root`.
     mutating func convert(_ root: Node) throws -> SyntaxNode {
         try visit(root, depth: 1)
-        var pending = [PendingSyntaxNode(node: root, fieldName: nil, ancestry: [], flattening: flattenedKinds)]
+        var pending = [PendingSyntaxNode(
+            node: root, fieldName: nil, ancestry: [], flattening: flattenedKinds, leaves: leafKinds
+        )]
         while true {
             let top = pending.count - 1
             let childIndex = pending[top].nextChildIndex
@@ -39,7 +44,8 @@ struct SyntaxConversion {
                 node: entry.node,
                 fieldName: entry.fieldName,
                 ancestry: pending[top].ancestry + [childIndex],
-                flattening: flattenedKinds
+                flattening: flattenedKinds,
+                leaves: leafKinds
             ))
         }
     }
@@ -71,7 +77,7 @@ struct SyntaxConversion {
         let isDeferCall = rawKind == "call_expression"
             && children.first(where: { $0.kind == "simple_identifier" })?.text == "defer"
         let isRecoveredDefer = rawKind == "ERROR" && trimmedText.hasPrefix("defer")
-        let kind = isDeferCall || isRecoveredDefer ? "defer_statement" : rawKind
+        let kind = isDeferCall || isRecoveredDefer ? "defer_statement" : leafKinds[rawKind] ?? rawKind
         let range = index.sourceRange(node.range)
         return SyntaxNode(
             id: StableID(
@@ -110,11 +116,18 @@ private struct PendingSyntaxNode {
     var nextChildIndex = 0
     var children: [SyntaxNode] = []
 
-    init(node: Node, fieldName: String?, ancestry: [Int], flattening flattenedKinds: Set<String>) {
+    init(
+        node: Node,
+        fieldName: String?,
+        ancestry: [Int],
+        flattening flattenedKinds: Set<String>,
+        leaves leafKinds: [String: String]
+    ) {
         self.node = node
         self.fieldName = fieldName
         self.ancestry = ancestry
-        entries = Self.entries(of: node, flattening: flattenedKinds)
+        let isLeaf = !leafKinds.isEmpty && node.nodeType.map { leafKinds[$0] != nil } == true
+        entries = isLeaf ? [] : Self.entries(of: node, flattening: flattenedKinds)
         children.reserveCapacity(entries.count)
     }
 

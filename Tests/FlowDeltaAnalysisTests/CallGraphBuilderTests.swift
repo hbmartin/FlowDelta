@@ -109,6 +109,22 @@ final class CallGraphBuilderTests: XCTestCase {
         XCTAssertEqual(sites, ["Make", "Make", "Make", "key"])
     }
 
+    func testRustCallShapes() throws {
+        let sites = try callSites(of: .rust, at: "src/f.rs", """
+        fn f() {
+            foo(1); x.bar(2); Cart::new(); Self::make(); crate::util::helper(); parse::<u8>(s);
+            v.iter().map(|n| n + 1).collect::<Vec<_>>(); (self.handler)(); println!("{}", total(x));
+            vec![build(1), other.make()]; std::mem::take(&mut x);
+            fn nested() { hidden(); }
+        }
+        """)
+
+        XCTAssertEqual(sites, [
+            "foo", "x.bar", "Cart.new", "Self.make", "crate::util.helper", "parse", "•.collect", "•.map", "v.iter",
+            "total", "build", "other.make", "std::mem.take"
+        ])
+    }
+
     func testCallsInsideNestedCallablesBelongToThem() throws {
         let sites = try callSites(of: .swift, at: "F.swift", function: "outer", """
         func outer() {

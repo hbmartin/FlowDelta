@@ -31,7 +31,11 @@ final class SourcePathRoleTests: XCTestCase {
             "src/frame.test.tsx",
             "src/frame.spec.js",
             "src/a.b.spec.mjs",
-            "Sources/Kit/FrameTests.swift"
+            "Sources/Kit/FrameTests.swift",
+            "src/cart/tests.rs",
+            "src/cart_test.rs",
+            "src/cart_tests.rs",
+            "tests/integration.rs"
         ]
         for path in paths {
             XCTAssertTrue(SourcePathRole.isTest(path), path)
@@ -56,6 +60,8 @@ final class SourcePathRoleTests: XCTestCase {
             "Sources/Test/Score.swift",
             "Tests",
             "Sources/Kit/Tests.md.swift",
+            "src/contests.rs",
+            "src/testing.rs",
             ""
         ]
         for path in paths {

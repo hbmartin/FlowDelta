@@ -175,6 +175,8 @@ extension MemberReceiverBindings {
                 )
             case .swift:
                 collectSwift(node, through: enclosingScope.upperBound, into: &bindings)
+            case .rust:
+                collectRust(node, in: range, typeNames: typeNames, into: &bindings)
             case .typescript, .javascript, .python:
                 break
             }
@@ -507,12 +509,13 @@ extension MemberReceiverBindings {
     }
 
     private static let functions: Set<String> = [
-        "func_literal", "function_declaration", "function_definition", "lambda", "method_definition"
+        "closure_expression", "func_literal", "function_declaration", "function_definition", "function_item",
+        "lambda", "method_definition"
     ]
     private static let scopes: Set<String> = [
         "block", "communication_case", "default_case", "expression_case", "expression_switch_statement",
-        "for_statement", "if_statement", "select_statement", "statement_block", "statements", "type_case",
-        "type_switch_statement", "while_statement"
+        "for_expression", "for_statement", "if_expression", "if_statement", "match_arm", "select_statement",
+        "statement_block", "statements", "type_case", "type_switch_statement", "while_expression", "while_statement"
     ]
 }
 

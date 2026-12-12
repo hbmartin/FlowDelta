@@ -27,12 +27,21 @@ public struct SourceEntityExtractor: Sendable {
     /// Appends the entities declared at and below `root` in preorder, without recursion, so that no nesting can
     /// overflow the thread's stack.
     private func visit(_ root: SyntaxNode, language: SourceLanguage, path: String, result: inout [SourceEntity]) {
+        // The items of Rust `impl` and `trait` bodies, which are methods and associated items.
+        var typeMembers: Set<StableID> = []
         DeclarationScopeWalk.walk(root) { node, containers, insideCallable in
+            if language == .rust {
+                Self.recordRustTypeMembers(of: node, into: &typeMembers)
+                if let scope = Self.rustContainerOnlyScope(of: node, containers: containers) {
+                    return (scope, insideCallable)
+                }
+            }
             guard let declaration = declaration(
                 for: node,
                 language: language,
                 containers: containers,
                 insideCallable: insideCallable,
+                isTypeMember: typeMembers.contains(node.id),
                 path: path
             ) else {
                 return (containers, insideCallable)
@@ -47,9 +56,12 @@ public struct SourceEntityExtractor: Sendable {
         language: SourceLanguage,
         containers: [String],
         insideCallable: Bool,
+        isTypeMember: Bool,
         path: String
     ) -> (entity: SourceEntity, childContainers: [String], callable: Bool)? {
-        let classification = classify(node, language: language, containers: containers, insideCallable: insideCallable)
+        let classification = language == .rust
+            ? Self.classifyRust(node, insideCallable: insideCallable, isTypeMember: isTypeMember)
+            : classify(node, language: language, containers: containers, insideCallable: insideCallable)
         guard let classification else { return nil }
         let nameNode = node.firstChild(fieldName: "name")
             ?? node.firstDescendant(kind: classification.identifierKind)
@@ -58,7 +70,8 @@ public struct SourceEntityExtractor: Sendable {
         let receiver = language == .go && node.kind == "method_declaration"
             ? goReceiverType(in: node)
             : nil
-        let qualifiedName = (containers + (receiver.map { [$0] } ?? []) + [name + parameters])
+        let qualifiers = language == .rust ? containers.map(Self.rustQualifier) : containers
+        let qualifiedName = (qualifiers + (receiver.map { [$0] } ?? []) + [name + parameters])
             .joined(separator: ".")
         let directBody = node.firstChild(fieldName: "body")
         let valueBody = node.firstChild(fieldName: "value")?.firstChild(fieldName: "body")
@@ -85,7 +98,8 @@ public struct SourceEntityExtractor: Sendable {
                 body: body,
                 rules: LanguageProfile.profile(for: language).noise
             ),
-            containerPath: containers + (receiver.map { [Self.receiverTypeName($0)] } ?? []),
+            containerPath: language == .rust ? Self.rustContainerPath(containers)
+                : containers + (receiver.map { [Self.receiverTypeName($0)] } ?? []),
             scriptIsStatic: scriptMethod ? node.children.contains { !$0.isNamed && $0.kind == "static" } : nil,
             scriptLocalMethod: lexicalMethod ? true : nil
         )
@@ -111,6 +125,8 @@ public struct SourceEntityExtractor: Sendable {
             classifyPython(node, containers: containers)
         case .go:
             classifyGo(node, containers: containers, insideCallable: insideCallable)
+        case .rust:
+            Self.classifyRust(node, insideCallable: insideCallable, isTypeMember: false)
         }
     }
 
@@ -201,7 +217,7 @@ public struct SourceEntityExtractor: Sendable {
         let lists = ["receiver", "parameters", "result"].compactMap { declaration.firstChild(fieldName: $0) }
         var names: [String] = []
         for list in lists where list.kind.contains("parameter") {
-            for parameter in list.children where parameter.isNamed {
+            for parameter in list.children where parameter.isNamed && parameter.kind != "attribute_item" {
                 names += rules.declaredNames(ofParameter: parameter)
             }
         }
@@ -271,7 +287,7 @@ public struct SourceEntityExtractor: Sendable {
     }
 }
 
-private struct DeclarationClassification {
+struct DeclarationClassification {
     let kind: EntityKind
     let callable: Bool
     let container: Bool

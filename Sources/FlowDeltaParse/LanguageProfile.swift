@@ -19,6 +19,28 @@ public struct LanguageProfile: Hashable, Sendable {
     /// Wrapper kinds that conversion replaces by their children, as if the grammar kept them hidden, such as Go
     /// 0.25's `statement_list`, so downstream analysis sees the shapes it was written for.
     public private(set) var flattenedKinds: Set<String> = []
+    /// Kinds that conversion reads as leaves of another kind, such as Rust's `line_comment` and `block_comment` as the
+    /// `comment` leaves of the other grammars.
+    public private(set) var leafKinds: [String: String] = [:]
+    /// Statement kinds that only wrap an expression, such as Rust's `expression_statement`, which the control-flow
+    /// builder looks through when the expression is a control construct or a transfer.
+    public private(set) var wrapperStatementKinds: Set<String> = []
+    /// Kinds that hold an `if`'s alternative after its `else`, such as Rust's `else_clause`, which the control-flow
+    /// builder lowers as the block or `if` inside them.
+    public private(set) var elseClauseKinds: Set<String> = []
+    /// Expressions that leave the function with an error when their operand fails, such as Rust's `?`.
+    public private(set) var earlyExitKinds: Set<String> = []
+    /// Macros that never return, such as Rust's `panic!`, whose statement leaves the function as a throw does.
+    public private(set) var divergingMacros: Set<String> = []
+    /// Case kinds beyond the shared ones, such as Rust's `match_arm`.
+    public private(set) var caseKinds: Set<String> = []
+    /// Whether every switch covers all its values, as a Rust `match` must, so none has a "no match" edge.
+    public private(set) var exhaustiveSwitches = false
+    /// Whether loops and their `break` and `continue` carry labels, such as Rust's `'outer:`, that pick the loop.
+    public private(set) var labeledLoops = false
+    /// Whether a `break` in a switch case leaves the switch, as in C-like languages, rather than the loop around it,
+    /// as in a Rust `match`.
+    public private(set) var switchCapturesBreak = true
 
     /// The profile of `language`, built once per language and shared.
     public static func profile(for language: SourceLanguage) -> LanguageProfile {
@@ -100,8 +122,38 @@ public struct LanguageProfile: Hashable, Sendable {
                 identifierKinds: ["identifier", "field_identifier", "package_identifier"],
                 flattenedKinds: ["statement_list"]
             )
+        case .rust:
+            rustProfile
         }
     }
+
+    /// Rust's profile: expressions that hold control flow sit in `expression_statement`s, `else` in an
+    /// `else_clause`, and `?` and the panicking macros leave the function early.
+    private static let rustProfile = LanguageProfile(
+        language: .rust,
+        statementContainers: ["source_file", "block"],
+        conditionKinds: ["if_expression"],
+        loopKinds: ["loop_expression", "while_expression", "for_expression"],
+        switchKinds: ["match_expression"],
+        returnKinds: ["return_expression"],
+        throwKinds: [],
+        breakKinds: ["break_expression"],
+        continueKinds: ["continue_expression"],
+        tryKinds: [],
+        catchKinds: [],
+        finallyKinds: [],
+        callKinds: ["call_expression", "macro_invocation"],
+        identifierKinds: ["identifier", "field_identifier", "shorthand_field_identifier"],
+        leafKinds: ["line_comment": "comment", "block_comment": "comment"],
+        wrapperStatementKinds: ["expression_statement", "unsafe_block"],
+        elseClauseKinds: ["else_clause"],
+        earlyExitKinds: ["try_expression"],
+        divergingMacros: ["panic", "todo", "unimplemented", "unreachable"],
+        caseKinds: ["match_arm"],
+        exhaustiveSwitches: true,
+        labeledLoops: true,
+        switchCapturesBreak: false
+    )
 }
 
 package extension SyntaxNode {
@@ -109,9 +161,12 @@ package extension SyntaxNode {
     func flowLoopHeader(in profile: LanguageProfile) -> [[SyntaxNode]] {
         var segments: [[SyntaxNode]] = []
         var segment: [SyntaxNode] = []
-        for child in children {
+        for (index, child) in children.enumerated() {
+            // A Rust loop's label, `'outer:`, names the loop for its `break` and `continue` but is no part of it.
+            let isLabel = profile.labeledLoops && (child.kind == "label"
+                || (!child.isNamed && child.kind == ":" && index > 0 && children[index - 1].kind == "label"))
             if child.fieldName == "body" || child.fieldName == "alternative" || child.kind == "else_clause"
-                || profile.statementContainers.contains(child.kind)
+                || profile.statementContainers.contains(child.kind) || isLabel
             {
                 if !segment.isEmpty {
                     segments.append(segment)
@@ -154,6 +209,8 @@ package extension SyntaxNode {
         case "switch_case", "switch_default", "case_clause", "default_clause",
              "expression_case", "type_case", "communication_case", "default_case":
             children.firstIndex { !$0.isNamed && $0.kind == ":" }
+        case "match_arm":
+            children.firstIndex { !$0.isNamed && $0.kind == "=>" }
         default:
             nil
         }

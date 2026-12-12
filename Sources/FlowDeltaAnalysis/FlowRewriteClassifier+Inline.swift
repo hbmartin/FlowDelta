@@ -85,8 +85,9 @@ extension FlowRewriteClassifier {
 
 extension RewriteGrammar {
     /// The local and value of a declaration of exactly one local with no type annotation: Swift's `let t = e`, a
-    /// script's `const`, `let` or `var t = e`, Go's `t := e`, or Python's `t = e`. A Swift `var` is left out: it is
-    /// declared to be changed, and a changed copy of a value is not the value.
+    /// script's `const`, `let` or `var t = e`, Go's `t := e`, Python's `t = e`, or Rust's `let t = e;`. A Swift `var`
+    /// and a Rust `let mut` are left out: they are declared to be changed, and a changed copy of a value is not the
+    /// value.
     func localDeclaration(_ statement: SyntaxNode) -> FlowRewriteClassifier.LocalDeclaration? {
         let children = significantChildren(of: statement)
         switch statement.kind {
@@ -106,6 +107,14 @@ extension RewriteGrammar {
             else { return nil }
             return variableKinds.contains(name.kind)
                 ? FlowRewriteClassifier.LocalDeclaration(name: name, value: value) : nil
+        case "let_declaration":
+            // Rust's `let t = e;`, without `mut`, a type, or an `else`.
+            guard statement.firstChild(fieldName: "type") == nil, statement.firstChild(fieldName: "alternative") == nil,
+                  !statement.children.contains(where: { $0.kind == "mutable_specifier" }),
+                  let name = statement.firstChild(fieldName: "pattern"), variableKinds.contains(name.kind),
+                  let value = statement.firstChild(fieldName: "value")
+            else { return nil }
+            return FlowRewriteClassifier.LocalDeclaration(name: name, value: value)
         case "expression_statement":
             return children.count == 1 && language == .python ? binding(in: children[0], operator: "=") : nil
         case "assignment":

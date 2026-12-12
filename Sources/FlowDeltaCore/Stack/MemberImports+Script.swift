@@ -58,7 +58,7 @@ package extension MemberImports {
             grammar = Language(language: tree_sitter_tsx())
         case .typescript:
             grammar = Language(language: tree_sitter_typescript())
-        case .swift, .python, .go:
+        case .swift, .python, .go, .rust:
             return nil
         }
         let parser = Parser()

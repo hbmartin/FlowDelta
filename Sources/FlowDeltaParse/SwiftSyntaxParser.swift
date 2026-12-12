@@ -7,6 +7,7 @@ import SwiftTreeSitter
 import TreeSitterGo
 import TreeSitterJavaScript
 import TreeSitterPython
+import TreeSitterRust
 import TreeSitterSwift
 import TreeSitterTSX
 import TreeSitterTypeScript
@@ -64,12 +65,14 @@ public struct SourceSyntaxParser: Sendable {
         }
 
         let index = SourceIndex(snapshot.text)
+        let profile = LanguageProfile.profile(for: snapshot.language)
         var conversion = SyntaxConversion(
             path: snapshot.path,
             index: index,
             nodeLimit: limits.maximumSyntaxNodesPerFile,
             depthLimit: AnalysisLimits.maximumSyntaxDepth,
-            flattenedKinds: LanguageProfile.profile(for: snapshot.language).flattenedKinds
+            flattenedKinds: profile.flattenedKinds,
+            leafKinds: profile.leafKinds
         )
         let normalized = try conversion.convert(root)
         MemberImports.recordModuleFacts(for: snapshot, from: root)
@@ -104,6 +107,8 @@ public struct SourceSyntaxParser: Sendable {
             ("python", Language(language: tree_sitter_python()))
         case .go:
             ("go", Language(language: tree_sitter_go()))
+        case .rust:
+            ("rust", Language(language: tree_sitter_rust()))
         }
     }
 }

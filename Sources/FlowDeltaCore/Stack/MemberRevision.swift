@@ -1,6 +1,6 @@
 /// Languages whose members can refer to each other's: TypeScript and JavaScript share one family.
 package enum MemberFamily: Hashable, Sendable {
-    case swift, script, python, go
+    case swift, script, python, go, rust
 
     package init(_ language: SourceLanguage) {
         switch language {
@@ -8,6 +8,7 @@ package enum MemberFamily: Hashable, Sendable {
         case .typescript, .javascript: self = .script
         case .python: self = .python
         case .go: self = .go
+        case .rust: self = .rust
         }
     }
 }

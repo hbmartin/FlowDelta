@@ -59,7 +59,7 @@ struct CallLabels: Hashable, Sendable {
     }
 }
 
-/// How many arguments a Go call passes, which tells whether a function can take them.
+/// How many arguments a Go or Rust call passes, which tells whether a function can take them.
 struct CallArity: Hashable, Sendable {
     let count: Int
     /// Whether the last argument spreads a slice, as `xs...` does.
@@ -98,6 +98,9 @@ enum CallParameters: Sendable {
     case labeled([CallParameter])
     /// A Go function's parameter count, and whether its last parameter is variadic.
     case counted(Int, isVariadic: Bool)
+    /// A Rust function's parameter count without its `self`, and whether it takes `self`: a method call such as
+    /// `cart.total(x)` passes the others, and a path call such as `Cart::total(&cart, x)` passes `self` first.
+    case receiverCounted(Int, takesReceiver: Bool)
 
     /// The parameters of a Swift or Go callable; nil in the other languages, whose defaults, keyword arguments and
     /// optional parameters let a call pass almost any arguments.
@@ -114,9 +117,25 @@ enum CallParameters: Sendable {
             guard let clause = CallGraphBuilder.parameterClause(ofQualifiedName: entity.qualifiedName)
             else { return nil }
             self = .counted(clause.count, isVariadic: clause.last?.contains("...") == true)
+        case .rust:
+            // A trait's type, such as `<Cart as Fn(u8)>`, can hold parentheses before the parameters.
+            let name = entity.qualifiedName
+            guard let start = name.range(of: entity.name + "(", options: .backwards)?.lowerBound,
+                  let clause = CallGraphBuilder.parameterClause(ofQualifiedName: String(name[start...]))
+            else { return nil }
+            let parameters = clause.filter { !$0.hasPrefix("#") }
+            let takesReceiver = parameters.first.map(Self.isRustReceiver) ?? false
+            self = .receiverCounted(parameters.count - (takesReceiver ? 1 : 0), takesReceiver: takesReceiver)
         case .typescript, .javascript, .python:
             return nil
         }
+    }
+
+    /// Whether a Rust parameter is the method's receiver: `self`, `mut self`, `&self`, `&'a mut self` or
+    /// `self: Box<Self>`.
+    private static func isRustReceiver(_ parameter: Substring) -> Bool {
+        let words = parameter.split { $0 == " " || $0 == "&" || $0 == ":" }.filter { !$0.hasPrefix("'") && $0 != "mut" }
+        return words.first == "self"
     }
 
     /// Whether the call passes exactly one argument in parentheses for each of these Swift parameters, in order, by
@@ -136,6 +155,8 @@ enum CallParameters: Sendable {
             site.labels?.accepts(parameters) ?? true
         case let .counted(count, isVariadic):
             site.arity?.fits(count, isVariadic: isVariadic) ?? true
+        case let .receiverCounted(count, takesReceiver):
+            site.arity.map { $0.count == count + (takesReceiver && site.isRustPath ? 1 : 0) } ?? true
         }
     }
 }

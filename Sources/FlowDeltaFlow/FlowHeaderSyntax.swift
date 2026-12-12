@@ -18,10 +18,11 @@ import FlowDeltaParse
 ///   keeps the header ranges of `flowLoopHeaderSource`, which include its keywords.
 ///
 /// A decision's header leaves out the keywords that introduce it (`if`, `elif`, `guard`, `while`, `for`, `do`,
-/// `repeat`, `switch`, `match`, `select`), its bodies, everything after its first body (such as Go's `else`), the
-/// punctuation that opens a body (`{`, Swift's `else`, Python's `:`, a do/while's closing `;`), and comments; a
-/// header with nothing else keeps its keyword, as Go's `select` or a bare `switch` or `for` does, and such a decision
-/// is labeled by that keyword alone. A conditional expression's header is its condition. A case or catch clause's
+/// `repeat`, `switch`, `match`, `select`, `loop`), a Rust loop's label, its bodies, everything after its first body
+/// (such as Go's `else`), the punctuation that opens a body (`{`, Swift's `else`, Python's `:`, a do/while's closing
+/// `;`), and comments; a header with nothing else keeps its keyword, as Go's `select`, a bare `switch` or `for` or
+/// Rust's `loop` does, and such a decision is labeled by that keyword alone. A conditional expression's header is its
+/// condition. A case or catch clause's
 /// header keeps its keyword (`case`, `default`, `catch`, `except`) and ends at the colon or body; a Go `select`
 /// case leaves out its send or receive, which is a node of its own.
 package enum FlowHeaderSyntax {
@@ -109,7 +110,7 @@ package enum FlowHeaderSyntax {
     private static let expressionKinds: Set<String> = ["ternary_expression", "conditional_expression"]
 
     private static let introducingKeywords: Set<String> = [
-        "if", "elif", "guard", "while", "for", "do", "repeat", "switch", "match", "select"
+        "if", "elif", "guard", "while", "for", "do", "repeat", "switch", "match", "select", "loop"
     ]
 
     private static let bodyFields: Set<String> = ["body", "consequence", "alternative"]
@@ -145,9 +146,14 @@ package enum FlowHeaderSyntax {
             (!child.isNamed && child.kind == "{") || child.kind == "statements" || child.kind == "switch_body"
                 || (profile.language == .swift && child.kind == "else") || isBody(child, profile: profile)
         }
-        return construct.children[..<(opening ?? construct.children.endIndex)].filter { child in
-            !comments.contains(child.kind)
-        }
+        let header = construct.children[..<(opening ?? construct.children.endIndex)]
+        return header.enumerated().filter { index, child in
+            // A Rust loop's label, `'outer:`, is no part of its header.
+            let previous = index > 0 ? header[header.startIndex + index - 1] : nil
+            let isLabel = profile.labeledLoops
+                && (child.kind == "label" || (!child.isNamed && child.kind == ":" && previous?.kind == "label"))
+            return !comments.contains(child.kind) && !isLabel
+        }.map(\.element)
     }
 
     private static func isBody(_ child: SyntaxNode, profile: LanguageProfile) -> Bool {

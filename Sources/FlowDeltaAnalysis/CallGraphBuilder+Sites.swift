@@ -17,8 +17,11 @@ struct CallSite: Hashable, Sendable {
     let shape: Shape
     /// A Swift call's argument labels and trailing closures; nil in the other languages.
     let labels: CallLabels?
-    /// A Go call's argument count; nil in the other languages.
+    /// A Go or Rust call's argument count; nil in the other languages.
     var arity: CallArity?
+    /// Whether a Rust call names its callee by a path, such as `Cart::new()` or `cart::total()`, which passes a
+    /// method's receiver as its first argument, rather than by a method call such as `cart.total()`.
+    var isRustPath = false
     var offset = 0
     var expectedType: String?
     /// Nil in the enclosing scope, even if the call is in a comprehension's first iterable.
@@ -55,6 +58,9 @@ extension CallGraphBuilder {
                 site.expectedType = next.expectedType
                 site.pythonComprehensionTargets = next.pythonScope?.targets
                 sites.append(site)
+            }
+            if language == .rust, next.node.kind == "token_tree" {
+                sites.append(contentsOf: rustMacroCallSites(in: next.node))
             }
             let children = next.node.children
             let annotations = language == .swift && next.node.kind == "property_declaration"
@@ -166,7 +172,8 @@ extension CallGraphBuilder {
     private static let nestedCallableKinds: Set<String> = [
         "function_declaration", "generator_function_declaration", "function_expression", "generator_function",
         "arrow_function", "method_definition", "function_definition", "lambda", "function_literal", "func_literal",
-        "method_declaration", "initializer_declaration", "deinitializer_declaration", "subscript_declaration"
+        "method_declaration", "initializer_declaration", "deinitializer_declaration", "subscript_declaration",
+        "function_item", "closure_expression"
     ]
 
     /// The call site a node is, or nil when it is no call or its callee names nothing.
@@ -184,6 +191,8 @@ extension CallGraphBuilder {
             node.kind == "call" ? callSite(callee: node.firstChild(fieldName: "function")) : nil
         case .go:
             goCallSite(of: node)
+        case .rust:
+            rustCallSite(of: node)
         }
     }
 
