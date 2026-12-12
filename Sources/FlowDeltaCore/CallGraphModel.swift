@@ -36,7 +36,7 @@ public enum CallResolution: String, Codable, CaseIterable, Sendable {
     /// A call to a member through a receiver whose type is unknown, matched only because the member's name is unique
     /// in the analyzed files and not a common one.
     case name
-    /// A call that a compiler index store records.
+    /// A call that a compiler index store or a SCIP index records.
     case index
 }
 

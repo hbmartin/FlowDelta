@@ -6,7 +6,8 @@
 #
 # Environment: FLOWDELTA_VERSION, FLOWDELTA_VERIFY_ATTESTATION, FLOWDELTA_BUILD_FROM_SOURCE, FLOWDELTA_BASE,
 # FLOWDELTA_HEAD, FLOWDELTA_FORMATS, FLOWDELTA_JSON_DETAIL, FLOWDELTA_FAIL_ON, FLOWDELTA_COMMENT,
-# FLOWDELTA_COMMENT_AUTHOR, FLOWDELTA_COMMENT_KEY, FLOWDELTA_SARIF, FLOWDELTA_EVENT_NAME and GITHUB_OUTPUT.
+# FLOWDELTA_COMMENT_AUTHOR, FLOWDELTA_COMMENT_KEY, FLOWDELTA_SARIF, FLOWDELTA_SCIP, FLOWDELTA_SCIP_ROOT,
+# FLOWDELTA_EVENT_NAME and GITHUB_OUTPUT.
 
 set -euo pipefail
 
@@ -58,6 +59,15 @@ while IFS= read -r condition; do
         || reject "Unknown fail-on condition '$condition': use added, removed, modified, affected, behavioral," \
             "tangled or any."
 done < <(words "${FLOWDELTA_FAIL_ON:-}")
+
+while IFS= read -r index; do
+    is_path "$index" || reject "Invalid scip index '$index': a path must not start with -."
+done < <(words "${FLOWDELTA_SCIP:-}")
+is_scip_root "${FLOWDELTA_SCIP_ROOT:-}" \
+    || reject "Invalid scip-root '${FLOWDELTA_SCIP_ROOT:-}': use a path without whitespace or a leading -."
+if [[ -n ${FLOWDELTA_SCIP_ROOT:-} && -z $(words "${FLOWDELTA_SCIP:-}") ]]; then
+    reject "scip-root applies to scip indexes, so set scip."
+fi
 
 author=${FLOWDELTA_COMMENT_AUTHOR:-github-actions[bot]}
 is_login "$author" || reject "Invalid comment-author '$author': use a GitHub login, such as github-actions[bot]."

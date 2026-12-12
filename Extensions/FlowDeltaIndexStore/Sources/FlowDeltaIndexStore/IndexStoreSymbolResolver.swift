@@ -232,8 +232,7 @@ extension IndexStoreSymbolResolver {
 
     /// The name without its parameter clause and without the types or modules before its last `.`.
     static func simpleName(_ name: String) -> String {
-        let withoutParameters = name.split(separator: "(", maxSplits: 1).first.map(String.init) ?? name
-        return withoutParameters.split(separator: ".").last.map(String.init) ?? withoutParameters
+        IndexedCallMerge.simpleName(name)
     }
 
     static func canonicalName(_ name: String) -> String {

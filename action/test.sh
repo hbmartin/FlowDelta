@@ -144,7 +144,8 @@ check "validate.sh accepts every valid value" validate FLOWDELTA_VERSION=v0.4.0 
     FLOWDELTA_BUILD_FROM_SOURCE=false FLOWDELTA_BASE=main FLOWDELTA_HEAD=HEAD~1 \
     FLOWDELTA_FORMATS="json, sarif mermaid,markdown ranges codeql-ranges pr-comment table" FLOWDELTA_JSON_DETAIL=full \
     FLOWDELTA_FAIL_ON="added removed,modified affected behavioral tangled any" FLOWDELTA_COMMENT=false \
-    FLOWDELTA_COMMENT_AUTHOR=octo-user FLOWDELTA_COMMENT_KEY=docs_1.x-y FLOWDELTA_SARIF=true FLOWDELTA_EVENT_NAME=push
+    FLOWDELTA_COMMENT_AUTHOR=octo-user FLOWDELTA_COMMENT_KEY=docs_1.x-y FLOWDELTA_SARIF=true FLOWDELTA_EVENT_NAME=push \
+    FLOWDELTA_SCIP="index.scip, go/index.scip" FLOWDELTA_SCIP_ROOT=crates/cart
 check "validate.sh accepts latest" validate FLOWDELTA_VERSION=latest
 
 # Each case is an assignment and the start of the error it must give, after the last "|".
@@ -157,7 +158,8 @@ for case in "FLOWDELTA_VERSION=../../x|version must be latest or a release" \
     "FLOWDELTA_FORMATS=table,csv|Unknown format 'csv'" "FLOWDELTA_FORMATS=*|Unknown format '*'" \
     "FLOWDELTA_JSON_DETAIL=tiny|json-detail must be" "FLOWDELTA_FAIL_ON=everything|Unknown fail-on" \
     'FLOWDELTA_COMMENT_AUTHOR=x") | .id, ("|Invalid comment-author' "FLOWDELTA_COMMENT_KEY=a b|Invalid comment-key" \
-    "FLOWDELTA_COMMENT_KEY=-->|Invalid comment-key" \
+    "FLOWDELTA_COMMENT_KEY=-->|Invalid comment-key" "FLOWDELTA_SCIP=a.scip,--report=x|Invalid scip index" \
+    "FLOWDELTA_SCIP_ROOT=src|scip-root applies to scip indexes" \
     "FLOWDELTA_EVENT_NAME=pull_request_target|pull_request_target is not supported"; do
     bad=${case%|*}
     runner invalid-input
@@ -306,6 +308,15 @@ check "analyze.sh keeps the exit code in a file" test "$(cat "$outputs/exit-code
 check "analyze.sh passes json-detail full" fails grep -q '"detail"' "$outputs/flowdelta.json"
 gate_status=$(output_value "$GITHUB_OUTPUT" exit-code)
 
+runner scip
+# An empty file is an index without documents, so it enriches nothing and the analysis succeeds.
+: > "$scratch/empty.scip"
+check "analyze.sh passes scip indexes" analyze FLOWDELTA_BASE="$base" FLOWDELTA_HEAD="$head" \
+    FLOWDELTA_SCIP="$scratch/empty.scip" FLOWDELTA_SCIP_ROOT=sub
+check "analyze.sh names each index and the root" grep -qF -- "--scip $scratch/empty.scip --scip-root sub" \
+    "$scratch/analyze.log"
+check "analyze.sh records exit code 0 with an index" test "$(output_value "$GITHUB_OUTPUT" exit-code)" = 0
+
 runner push
 check "analyze.sh compares a push from the commit before it" analyze FLOWDELTA_EVENT_NAME=push \
     FLOWDELTA_PUSH_BEFORE="$base" FLOWDELTA_SHA="$head"
@@ -314,7 +325,8 @@ check "analyze.sh names both pushed commits" grep -q -- "-- $base $head" "$scrat
 # Each case is an assignment and the start of the error it must give.
 for case in "FLOWDELTA_FORMATS=table,csv|Unknown format 'csv'" "FLOWDELTA_FAIL_ON=everything|Unknown fail-on" \
     "FLOWDELTA_JSON_DETAIL=tiny|json-detail must be" "FLOWDELTA_BASE=--report=/etc/passwd|'--report=/etc/passwd' is not" \
-    "FLOWDELTA_HEAD=-x|'-x' is not a revision" \
+    "FLOWDELTA_HEAD=-x|'-x' is not a revision" "FLOWDELTA_SCIP=-x|Invalid scip index '-x'" \
+    "FLOWDELTA_SCIP_ROOT=a b|Invalid scip-root" \
     "FLOWDELTA_EVENT_NAME=pull_request_target|pull_request_target is not supported"; do
     bad=${case%%|*}
     runner invalid

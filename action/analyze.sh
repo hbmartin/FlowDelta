@@ -9,7 +9,8 @@
 # Written for bash 3.2.
 #
 # Environment: FLOWDELTA_BINARY, FLOWDELTA_WORKING_DIRECTORY, FLOWDELTA_BASE, FLOWDELTA_HEAD, FLOWDELTA_FORMATS,
-# FLOWDELTA_JSON_DETAIL, FLOWDELTA_FAIL_ON, FLOWDELTA_SARIF, FLOWDELTA_EVENT_NAME, FLOWDELTA_PULL_REQUEST_BASE,
+# FLOWDELTA_JSON_DETAIL, FLOWDELTA_FAIL_ON, FLOWDELTA_SARIF, FLOWDELTA_SCIP, FLOWDELTA_SCIP_ROOT,
+# FLOWDELTA_EVENT_NAME, FLOWDELTA_PULL_REQUEST_BASE,
 # FLOWDELTA_PULL_REQUEST_HEAD, FLOWDELTA_PUSH_BEFORE, FLOWDELTA_SHA, RUNNER_TEMP and GITHUB_OUTPUT.
 
 set -euo pipefail
@@ -79,6 +80,18 @@ for condition in $(words "${FLOWDELTA_FAIL_ON:-}"); do
     conditions+=(--fail-on "$condition")
 done
 
+indexes=()
+for index in $(words "${FLOWDELTA_SCIP:-}"); do
+    is_path "$index" || usage_error "Invalid scip index '$index': a path must not start with -."
+    indexes+=(--scip "$index")
+done
+scip_root=${FLOWDELTA_SCIP_ROOT:-}
+is_scip_root "$scip_root" || usage_error "Invalid scip-root '$scip_root': use a path without whitespace or a leading -."
+if [[ -n $scip_root ]]; then
+    (( ${#indexes[@]} > 0 )) || usage_error "scip-root applies to scip indexes, so set scip."
+    indexes+=(--scip-root "$scip_root")
+fi
+
 base=${FLOWDELTA_BASE:-}
 head=${FLOWDELTA_HEAD:-}
 use_merge_base=false
@@ -127,7 +140,8 @@ done
 arguments=(
     analyze -C "$directory" --format table -o "$output/flowdelta.txt"
     --json-detail "${FLOWDELTA_JSON_DETAIL:-summary}"
-    ${emits[@]+"${emits[@]}"} ${conditions[@]+"${conditions[@]}"} -- "${revisions[@]}"
+    ${emits[@]+"${emits[@]}"} ${conditions[@]+"${conditions[@]}"} ${indexes[@]+"${indexes[@]}"}
+    -- "${revisions[@]}"
 )
 
 echo "flowdelta ${arguments[*]}"

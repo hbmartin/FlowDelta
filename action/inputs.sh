@@ -68,6 +68,16 @@ is_login() {
     [[ $1 =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,38}(\[bot\])?$ ]]
 }
 
+# A path flowdelta takes as an option's value: not empty and no leading dash, so it cannot pass for an option.
+is_path() {
+    [[ -n $1 && $1 != -* ]]
+}
+
+# A `scip-root`: empty, or a path without whitespace.
+is_scip_root() {
+    [[ -z $1 ]] || { is_path "$1" && [[ $1 != *[[:space:]]* ]]; }
+}
+
 # A `comment-key`: empty, or up to 64 letters, digits, dots, dashes and underscores.
 is_comment_key() {
     [[ -z $1 || $1 =~ ^[A-Za-z0-9._-]{1,64}$ ]]

@@ -11,7 +11,9 @@ var products: [Product] = [
     .library(name: "FlowDeltaAnalysis", targets: ["FlowDeltaAnalysis"]),
     .library(name: "FlowDeltaGit", targets: ["FlowDeltaGit"]),
     .library(name: "FlowDeltaExport", targets: ["FlowDeltaExport"]),
-    .library(name: "FlowDeltaLayout", targets: ["FlowDeltaLayout"])
+    .library(name: "FlowDeltaLayout", targets: ["FlowDeltaLayout"]),
+    // Reads SCIP indexes, such as scip-go's and rust-analyzer's, into call-graph enrichment; pure Swift.
+    .library(name: "FlowDeltaSCIP", targets: ["FlowDeltaSCIP"])
 ]
 #if os(macOS)
     products.append(.library(name: "FlowDeltaUI", targets: ["FlowDeltaUI"]))
@@ -84,6 +86,7 @@ var targets: [Target] = [
     .target(name: "FlowDeltaGit", dependencies: ["FlowDeltaCore"]),
     .target(name: "FlowDeltaExport", dependencies: ["FlowDeltaCore"]),
     .target(name: "FlowDeltaLayout", dependencies: ["FlowDeltaCore"]),
+    .target(name: "FlowDeltaSCIP", dependencies: ["FlowDeltaCore"]),
     .target(name: "FlowDeltaFileAccess"),
     .target(
         name: "FlowDeltaCommandLine",
@@ -93,6 +96,7 @@ var targets: [Target] = [
             "FlowDeltaExport",
             "FlowDeltaFileAccess",
             "FlowDeltaGit",
+            "FlowDeltaSCIP",
             .product(name: "ArgumentParser", package: "swift-argument-parser")
         ]
     ),
@@ -113,6 +117,11 @@ var targets: [Target] = [
     .testTarget(
         name: "FlowDeltaLayoutTests",
         dependencies: ["FlowDeltaCore", "FlowDeltaLayout"]
+    ),
+    .testTarget(
+        name: "FlowDeltaSCIPTests",
+        dependencies: ["FlowDeltaCore", "FlowDeltaAnalysis", "FlowDeltaSCIP"],
+        resources: [.copy("Fixtures")]
     ),
     .testTarget(
         name: "FlowDeltaGitTests",
