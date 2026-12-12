@@ -218,6 +218,38 @@ final class PR65IteratorQueueTests: XCTestCase {
         XCTAssertTrue(result.writes.isSuperset(of: ["Fast", "Continued"]))
     }
 
+    // MARK: A4 (R2-2)
+
+    func testQueuedControlKeepsAnEscapedIteratorsDelayedWrites() throws {
+        func fixture(_ name: String, control: String, escape: String = "consume(it);") -> String {
+            """
+            async function \(name)(consume, tick) {
+                let item = new Slow();
+                async function* gen() { yield 0; item = new Fast(); yield 1; }
+                const it = gen();
+                \(escape)
+                item = new Slow();
+                \(control)
+                await tick();
+                return item.charge();
+            }
+            """
+        }
+        let report = try analyzeMembers([
+            ("use.js", .javascript, "", [
+                PR60Script.prelude,
+                fixture("closed", control: "it.return();"),
+                fixture("thrown", control: "it.throw(0).catch(() => {});"),
+                fixture("untouched", control: ""),
+                fixture("kept", control: "it.return();", escape: "")
+            ].joined(separator: "\n"))
+        ])
+        XCTAssertEqual(
+            try pr53Edges(report, callers: ["closed", "kept", "thrown", "untouched"], members: ["charge"]),
+            ["closed -> ?charge", "kept -> Slow.charge @ use.js", "thrown -> ?charge", "untouched -> ?charge"]
+        )
+    }
+
     // MARK: Helpers
 
     private func request(

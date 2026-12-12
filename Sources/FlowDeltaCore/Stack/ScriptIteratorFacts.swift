@@ -121,8 +121,9 @@ enum ScriptIteratorFact: Hashable, Sendable {
 
         var yieldedAt: Int?
         var preview: ScriptIteratorPreviews.Cursor?
+        /// An unknown position before the tail, such as an escaped iterator's, may still write before the queue runs.
         var deferred: Set<ScriptReceiverFlow.Mutation> {
-            delayed.writes
+            delayed.writes.union(beforeTail?.deferred ?? [])
         }
 
         static func == (lhs: Self, rhs: Self) -> Bool {
