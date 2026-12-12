@@ -6,6 +6,32 @@ extension ScriptInvocationEffects {
         return IteratorRequest(iterator: iterator, origin: origin, number: pending.lastRequest, active: active)
     }
 
+    /// Requests opened past this many keep no number. They settle as unknown, so loops that open queues converge.
+    private static let maximumIteratorRequests = 16
+
+    /// A new request queue at the replay's call site. Its numbers follow every request the iterator opened
+    /// before, so an outcome stored for an earlier request from the same call site never answers one of these.
+    func openQueue(
+        _ pending: ScriptIteratorFact.Pending, replay: IteratorReplay, state: State
+    ) -> ScriptIteratorFact.Pending {
+        var opened = pending
+        let first = nextIteratorRequest(at: replay.location, state: state)
+        if first < Self.maximumIteratorRequests {
+            opened.origin = replay.site
+            opened.firstRequest = first
+        } else {
+            opened.origin = nil
+        }
+        return opened
+    }
+
+    func nextIteratorRequest(at location: Location, state: State) -> Int {
+        if case let .nextRequest(number) = capture(flow.iteratorRequestCounterLocation(location), in: state)?.iterator {
+            return number
+        }
+        return 0
+    }
+
     mutating func enqueueIteratorControl(
         _ operation: ScriptIteratorFact.ControlRequest,
         iterator: ScriptIteratorFact.Reference,
@@ -26,7 +52,7 @@ extension ScriptInvocationEffects {
             pending = existing
         } else {
             let frame = progress.frame ?? .init(statement: 0, scope: replay.scope, state: state)
-            pending = .init(frame: frame, site: nil, origin: replay.site, beforeTail: progress)
+            pending = openQueue(.init(frame: frame, site: nil, beforeTail: progress), replay: replay, state: state)
         }
         let retained = !pending.hasOverflow && pending.tail.count < queueLimit(for: replay)
         if retained {
@@ -83,13 +109,16 @@ extension ScriptInvocationEffects {
         // Keep those alternatives attached to the same queue entry when the caller state joins.
         var state = joined(paths.map { removingScope(replay.scope, from: $0.state) })
         let frame = ScriptIteratorFact.Frame(statement: 0, scope: replay.scope, state: state)
-        let request = ScriptIteratorFact.Pending(
-            frame: frame,
-            site: nil,
-            origin: replay.site,
-            delayed: delayed,
-            tail: [.startedControl(continuations)],
-            beforeTail: .complete()
+        let request = openQueue(
+            .init(
+                frame: frame,
+                site: nil,
+                delayed: delayed,
+                tail: [.startedControl(continuations)],
+                beforeTail: .complete()
+            ),
+            replay: replay,
+            state: state
         )
         publish(.pending(request), replay: replay, state: &state)
         let value = iteratorRequest(for: request, iterator: iterator, active: context.active)

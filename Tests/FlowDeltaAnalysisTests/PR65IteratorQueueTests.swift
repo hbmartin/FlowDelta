@@ -170,6 +170,54 @@ final class PR65IteratorQueueTests: XCTestCase {
         XCTAssertFalse(result.writes.contains("Unexpected"))
     }
 
+    // MARK: A3 (R2-1)
+
+    func testRepeatedControlSiteDoesNotReuseAnEarlierOutcome() throws {
+        let result = try replay("""
+        async function run() {
+            let item = new Slow();
+            async function fail() { throw 1; }
+            async function* gen() { yield 0; }
+            const it = gen();
+            async function close(v) { await it.return(v); }
+            await close(0);
+            try { await close(fail()); } catch { item = new Fast(); }
+        }
+        """)
+        XCTAssertFalse(result.exhausted)
+        XCTAssertTrue(result.writes.contains("Fast"))
+    }
+
+    func testRepeatedAdvanceSiteRunsTheGeneratorAgain() throws {
+        let result = try replay("""
+        async function run() {
+            let item = new Slow();
+            async function* gen() { yield 0; await 0; throw 1; }
+            const it = gen();
+            async function pull() { const p = it.next(); await p; }
+            await pull();
+            try { await pull(); item = new Unexpected(); } catch { item = new Caught(); }
+        }
+        """)
+        XCTAssertFalse(result.exhausted)
+        XCTAssertTrue(result.writes.contains("Caught"))
+    }
+
+    func testLoopOpeningRequestQueuesConverges() throws {
+        let result = try replay("""
+        async function run(xs) {
+            let item = new Slow();
+            async function* gen() { yield 0; await 0; yield 1; await 0; item = new Fast(); }
+            const it = gen();
+            for (const x of xs) { const p = it.next(); await p; }
+            item = new Continued();
+        }
+        """)
+        XCTAssertTrue(result.continues)
+        XCTAssertFalse(result.exhausted)
+        XCTAssertTrue(result.writes.isSuperset(of: ["Fast", "Continued"]))
+    }
+
     // MARK: Helpers
 
     private func request(

@@ -252,6 +252,8 @@ enum ScriptIteratorFact: Hashable, Sendable {
     case references(Set<Reference>, definite: Bool)
     case progress(Progress)
     case requestOutcome(ScriptInvocationEffects.Exit)
+    /// The number the iterator's next request queue starts at. Branches keep the larger one.
+    case nextRequest(Int)
 
     static func joined(_ left: Self?, _ right: Self?) -> Self? {
         if left == right {
@@ -264,6 +266,10 @@ enum ScriptIteratorFact: Hashable, Sendable {
             return .references(references, definite: false)
         case let (.progress(lhs), .progress(rhs)):
             return .progress(lhs.joined(with: rhs))
+        case let (.nextRequest(lhs), .nextRequest(rhs)):
+            return .nextRequest(max(lhs, rhs))
+        case let (.nextRequest(number), nil), let (nil, .nextRequest(number)):
+            return .nextRequest(number)
         case let (.progress(progress), _), let (_, .progress(progress)):
             return .progress(progress.joined(with: nil))
         default:
@@ -449,6 +455,14 @@ extension ScriptReceiverFlow {
         Location(
             name: "\(Self.iteratorRequestPrefix)\(request.iterator.identity):\(request.origin.rawValue):\(request.number)",
             scope: analysisScope
+        )
+    }
+
+    /// Request outcomes are keyed by number, so each iterator numbers its requests once.
+    func iteratorRequestCounterLocation(_ progress: Location) -> Location {
+        Location(
+            name: Self.iteratorRequestPrefix + progress.name.dropFirst(Self.iteratorPrefix.count) + ":next",
+            scope: progress.scope
         )
     }
 

@@ -134,8 +134,10 @@ extension ScriptInvocationEffects {
         var output = path
         if case let .suspended(site) = path.exit {
             let frame = protectedFrame(at: site, replay: replay, from: path.state)
-            var pending = ScriptIteratorFact.Pending(
-                frame: frame, site: site, origin: replay.site, yieldedAt: site.isYield ? site.offset : nil
+            var pending = openQueue(
+                .init(frame: frame, site: site, yieldedAt: site.isYield ? site.offset : nil),
+                replay: replay,
+                state: path.state
             )
             if !site.blocked, site.adoption != [.never] {
                 lookAhead(&pending, sequence: nil, replay: replay, from: path.state, adoption: site.adoption)
