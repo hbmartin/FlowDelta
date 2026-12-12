@@ -3,6 +3,45 @@
 import XCTest
 
 final class PR65PythonSwiftTests: XCTestCase {
+    // MARK: - Python decorated generators
+
+    func testUnknownDecoratorGeneratorKeepsCallbackArgumentEffects() throws {
+        let report = try analyzeMembers([("use.py", .python, "", Self.classes + """
+        def deco(fn):
+            def wrapper(callback):
+                callback()
+                return fn(callback)
+            return wrapper
+
+        @deco
+        def produce(callback):
+            yield 1
+
+        def plain(callback):
+            yield 1
+
+        def swap():
+            global shared
+            shared = B()
+
+        def decorated_read():
+            global shared
+            shared = A()
+            produce(swap)
+            return shared.hit()
+
+        def plain_read():
+            global shared
+            shared = A()
+            plain(swap)
+            return shared.hit()
+        """)])
+        XCTAssertEqual(
+            try pr53Edges(report, callers: ["decorated_read", "plain_read"], members: ["hit"]),
+            ["decorated_read -> ?hit", "plain_read -> A.hit @ use.py"]
+        )
+    }
+
     // MARK: - Swift typealias walk
 
     func testSwiftTypealiasWalkGrowsLinearlyWithFlatErrorChildren() throws {
@@ -31,6 +70,14 @@ final class PR65PythonSwiftTests: XCTestCase {
         let large = declarations(AnalysisLimits.default.maximumSyntaxNodesPerFile / 5)
         XCTAssertTrue(MemberImports.aliases(in: large).isEmpty)
     }
+
+    private static let classes = """
+    class A:
+        def hit(self): return "A"
+    class B:
+        def hit(self): return "B"
+
+    """
 
     private static func aliasFile(literals: Int) -> String {
         "typealias Actual = Swift.Int\n" + String(repeating: "\"a\" ", count: literals) + "\n"
