@@ -23,6 +23,24 @@ final class PR65PythonSwiftTests: XCTestCase {
         XCTAssertTrue(result.writes.contains("Fast"))
     }
 
+    func testReplayThatReadsItsCallPathIsReusedFromTheSameCallPath() throws {
+        // The finally runs once on the normal exit and once on the thrown one, each time from the same call path
+        // with the same state, so the second factory replay reuses the result keyed by that path.
+        let result = try replay("""
+        async function run(xs) {
+            let item = new Slow();
+            async function* gen() { yield 0; item = new Fast(); }
+            function make() { return gen(); }
+            try { if (xs) { throw 0; } } finally { make(); }
+            const it = make();
+            await it.next();
+            await it.next();
+        }
+        """, visitLimit: 2000)
+        XCTAssertFalse(result.exhausted)
+        XCTAssertTrue(result.writes.contains("Fast"))
+    }
+
     func testFactoryCallsFromDifferentSitesMakeDistinctIterators() throws {
         func fixture(_ name: String, second: String) -> String {
             """
@@ -286,7 +304,9 @@ final class PR65PythonSwiftTests: XCTestCase {
             "Alias, other = (",
             "@decorate(\nclass Alias: pass",
             "if flag:\n    Alias = B\n    def broken(:\n        pass",
-            "class Broken:\n    global Alias\n    def broken(self, :\n        pass"
+            "class Broken:\n    global Alias\n    def broken(self, :\n        pass",
+            "if flag:\n    from other import Alias\n    def broken(:\n        pass",
+            "if flag:\n    import Alias\n    def broken(:\n        pass"
         ]
         for code in broken {
             XCTAssertNil(try moduleReceiver("Alias", after: code), code)
