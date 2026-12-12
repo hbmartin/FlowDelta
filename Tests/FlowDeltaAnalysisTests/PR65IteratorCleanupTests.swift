@@ -307,6 +307,31 @@ final class PR65IteratorCleanupTests: XCTestCase {
         )
     }
 
+    // MARK: B6 (R1-5)
+
+    func testReturnedSyncIteratorResultIsTruthy() throws {
+        for (generator, call) in [
+            ("function* gen() { yield 0; }", "it.return()"),
+            ("function* gen() { try { yield 0; } catch {} }", "it.throw(0)"),
+            ("function* gen() { yield 0; yield 1; }", "it.next()"),
+            ("function* gen() { yield 0; return null; }", "it.next()")
+        ] {
+            let result = try syncReplay("""
+            function run() {
+                let item = new Slow();
+                \(generator)
+                const it = gen();
+                it.next();
+                function step() { return \(call); }
+                return step() || (item = new Fast());
+            }
+            """)
+            XCTAssertFalse(result.writes.contains("Fast"), call)
+            XCTAssertTrue(result.exits.contains(.returned(.truthy)), call)
+            XCTAssertTrue(result.exits.allSatisfy { $0 == .returned(.truthy) || $0 == .thrown }, call)
+        }
+    }
+
     // MARK: Helpers
 
     private func syncReplay(_ source: String) throws

@@ -103,10 +103,19 @@ extension ScriptInvocationEffects {
                         : Self.capturedStep(outcome, at: node.id)
                 }
             } else {
-                paths += invocationPaths(outcomes, isAsync: isAsync, awaits: awaited, returnsResult: returning)
+                let results = isAsync || !returning ? outcomes : outcomes.map(Self.iteratorResult)
+                paths += invocationPaths(results, isAsync: isAsync, awaits: awaited, returnsResult: returning)
             }
         }
         return resume(paths, state: &state)
+    }
+
+    /// A synchronous iterator method that finishes returns a result object, which is always truthy.
+    static func iteratorResult(_ path: Path) -> Path {
+        switch path.exit {
+        case .normal, .returned: Path(exit: .returned(.truthy), state: path.state)
+        default: path
+        }
     }
 
     mutating func endIterator(

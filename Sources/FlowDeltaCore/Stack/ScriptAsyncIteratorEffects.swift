@@ -109,9 +109,9 @@ extension ScriptInvocationEffects {
                         : Self.capturedStep(outcome, at: node.id)
                 }
             } else {
-                paths += invocationPaths(
-                    outcomes, isAsync: isAsync, awaits: awaited, returnsResult: context.returning.contains(node.id)
-                )
+                let returning = context.returning.contains(node.id)
+                let results = isAsync || !returning ? outcomes : outcomes.map(Self.iteratorResult)
+                paths += invocationPaths(results, isAsync: isAsync, awaits: awaited, returnsResult: returning)
             }
         }
         return resume(paths + others, state: &state)
