@@ -23,9 +23,45 @@ final class PR65PythonSwiftTests: XCTestCase {
         XCTAssertTrue(result.writes.contains("Fast"))
     }
 
-    func testReplayThatReadsItsCallPathIsReusedFromTheSameCallPath() throws {
-        // The finally runs once on the normal exit and once on the thrown one, each time from the same call path
-        // with the same state, so the second factory replay reuses the result keyed by that path.
+    func testFactoryReplayAtSameCallSiteConsumesNoAdditionalVisits() throws {
+        let (body, flow) = try PR60Script.fixture("""
+        function run() {
+            async function* gen() { yield 0; }
+            function make() { return gen(); }
+            make();
+            make();
+        }
+        """)
+        let factory = try XCTUnwrap(body.descendants.first {
+            $0.kind == "function_declaration" && $0.firstChild(fieldName: "name")?.text == "make"
+        })
+        let calls = body.descendants.filter { $0.kind == "call_expression" && $0.text == "make()" }
+        let firstCall = try XCTUnwrap(calls.first)
+        let secondCall = try XCTUnwrap(calls.dropFirst().first)
+        let state = ScriptInvocationEffects.State(values: [:])
+        var context = ScriptInvocationEffects.Context(active: [], mode: .completion, callSites: [firstCall.id])
+        var replay = ScriptInvocationEffects(flow: flow, node: firstCall, atEntry: true)
+
+        let initialVisits = replay.remainingVisits
+        let first = replay.run(factory, parameters: [:], from: state, context: context)
+        let remainingAfterFirst = replay.remainingVisits
+        XCTAssertLessThan(remainingAfterFirst, initialVisits)
+        let iterator = try XCTUnwrap(first.compactMap(\.returnedIterator).first)
+
+        let repeated = replay.run(factory, parameters: [:], from: state, context: context)
+        let remainingAfterRepeat = replay.remainingVisits
+        XCTAssertEqual(remainingAfterRepeat, remainingAfterFirst, "A cache hit should consume no visits")
+        XCTAssertEqual(repeated.compactMap(\.returnedIterator), [iterator])
+
+        context.callSites = [secondCall.id]
+        let distinct = replay.run(factory, parameters: [:], from: state, context: context)
+        XCTAssertLessThan(replay.remainingVisits, remainingAfterRepeat)
+        XCTAssertNotEqual(try XCTUnwrap(distinct.compactMap(\.returnedIterator).first), iterator)
+        XCTAssertFalse(replay.exhausted)
+    }
+
+    func testFactoryReturnsResumableIteratorAfterFinally() throws {
+        // The two exits replay the same factory call in finally before the normal path creates its iterator.
         let result = try replay("""
         async function run(xs) {
             let item = new Slow();
