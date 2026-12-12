@@ -190,7 +190,7 @@ extension CallGraphBuilder {
     /// A Go `call_expression` that calls a name or a package's or value's member, with its argument count.
     private static func goCallSite(of node: SyntaxNode) -> CallSite? {
         guard node.kind == "call_expression", !indexesValue(node),
-              var site = callSite(callee: node.firstChild(fieldName: "function"))
+              var site = callSite(callee: goInstantiatedCallee(node.firstChild(fieldName: "function")))
         else { return nil }
         let arguments = node.firstChild(fieldName: "arguments")?.children.filter { $0.isNamed && $0.kind != "comment" }
         if let arguments {
@@ -326,9 +326,30 @@ extension CallGraphBuilder {
         return labels
     }
 
-    /// Whether a Go call's bracketed arguments index a value rather than instantiate a generic function:
-    /// tree-sitter-go reads `handlers[k]()` as `handlers` called with the type argument `k`. A type argument that is
-    /// a lowercase name and not a predeclared type, such as `k`, is a value.
+    /// The function a Go callee instantiates, or the callee itself. tree-sitter-go 0.25 reads `Pick[int]()` and
+    /// `pkg.Generic[T]()` as index expressions, as it does `handlers[k]()`: an index that names a type (a
+    /// predeclared type, a capitalized name or a package's capitalized name) instantiates its operand, and any other
+    /// index, such as `k`, `0` or `"k"`, reads a value, so the call has no callee name.
+    private static func goInstantiatedCallee(_ callee: SyntaxNode?) -> SyntaxNode? {
+        guard let callee, callee.kind == "index_expression" else { return callee }
+        guard let operand = callee.firstChild(fieldName: "operand"),
+              let index = callee.firstChild(fieldName: "index")
+        else { return nil }
+        let namesType: Bool = switch index.kind {
+        case "identifier":
+            goPredeclaredTypes.contains(index.text) || index.text.first?.isUppercase == true
+        case "selector_expression":
+            index.firstChild(fieldName: "operand")?.kind == "identifier"
+                && index.firstChild(fieldName: "field")?.text.first?.isUppercase == true
+        default:
+            false
+        }
+        return namesType ? operand : nil
+    }
+
+    /// Whether a Go call's bracketed arguments index a value rather than instantiate a generic function: the
+    /// tree-sitter-go grammar can read `handlers[k]()` as `handlers` called with the type argument `k`. A type argument
+    /// that is a lowercase name and not a predeclared type, such as `k`, is a value.
     private static func indexesValue(_ call: SyntaxNode) -> Bool {
         guard let arguments = call.firstChild(fieldName: "type_arguments") else { return false }
         return arguments.children.contains { element in

@@ -1,5 +1,5 @@
 {
-  "originHash" : "11acf75305b76d77c0583a6085d48505c210f1865f126b6ce171adce00d142c3",
+  "originHash" : "b33c09b0772708c59d1b32a333218ae38176f81d7855b3e52839c269bf2c3787",
   "pins" : [
     {
       "identity" : "highlightkit",
@@ -69,8 +69,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/tree-sitter/tree-sitter-go.git",
       "state" : {
-        "revision" : "3c3775faa968158a8b4ac190a7fda867fd5fb748",
-        "version" : "0.23.4"
+        "revision" : "1547678a9da59885853f5f5cc8a99cc203fa2e2c",
+        "version" : "0.25.0"
       }
     },
     {

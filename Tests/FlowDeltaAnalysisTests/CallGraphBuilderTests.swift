@@ -98,6 +98,17 @@ final class CallGraphBuilderTests: XCTestCase {
         XCTAssertEqual(sites, ["foo", "x.Bar", "g", "a.b", "pkg.F", "Pick", "pkg.Generic", "•.M"])
     }
 
+    func testGoIndexedCalleesInstantiateOnlyWhenTheIndexNamesAType() throws {
+        let sites = try callSites(of: .go, at: "p/f.go", """
+        package p
+        func f() {
+            Make[T](); Make[time.Duration](); Make[string](); funcs[i](); funcs[0](); funcs[key()]()
+        }
+        """)
+
+        XCTAssertEqual(sites, ["Make", "Make", "Make", "key"])
+    }
+
     func testCallsInsideNestedCallablesBelongToThem() throws {
         let sites = try callSites(of: .swift, at: "F.swift", function: "outer", """
         func outer() {

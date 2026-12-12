@@ -13,29 +13,33 @@ struct SyntaxConversion {
     let index: SourceIndex
     let nodeLimit: Int
     let depthLimit: Int
+    /// Wrapper kinds whose children take their place, as if the grammar had kept them hidden, such as Go 0.25's
+    /// `statement_list`. A flattened node is neither counted nor nested, and its children keep their own fields.
+    var flattenedKinds: Set<String> = []
     private(set) var nodeCount = 0
     private(set) var errorCount = 0
 
     /// The converted tree at `root`.
     mutating func convert(_ root: Node) throws -> SyntaxNode {
         try visit(root, depth: 1)
-        var pending = [PendingSyntaxNode(node: root, fieldName: nil, ancestry: [])]
+        var pending = [PendingSyntaxNode(node: root, fieldName: nil, ancestry: [], flattening: flattenedKinds)]
         while true {
             let top = pending.count - 1
             let childIndex = pending[top].nextChildIndex
-            guard childIndex < pending[top].node.childCount else {
+            guard childIndex < pending[top].entries.count else {
                 let built = makeNode(pending.removeLast())
                 guard let parent = pending.indices.last else { return built }
                 pending[parent].children.append(built)
                 continue
             }
             pending[top].nextChildIndex += 1
-            guard let child = pending[top].node.child(at: childIndex) else { continue }
-            try visit(child, depth: pending.count + 1)
+            let entry = pending[top].entries[childIndex]
+            try visit(entry.node, depth: pending.count + 1)
             pending.append(PendingSyntaxNode(
-                node: child,
-                fieldName: pending[top].node.fieldNameForChild(at: childIndex),
-                ancestry: pending[top].ancestry + [childIndex]
+                node: entry.node,
+                fieldName: entry.fieldName,
+                ancestry: pending[top].ancestry + [childIndex],
+                flattening: flattenedKinds
             ))
         }
     }
@@ -95,17 +99,44 @@ struct SyntaxConversion {
 
 /// A tree-sitter node whose children are being converted, and the children converted so far.
 private struct PendingSyntaxNode {
+    typealias Entry = (node: Node, fieldName: String?)
+
     let node: Node
     let fieldName: String?
     /// The child indices from the root down to the node.
     let ancestry: [Int]
+    /// The node's children with each flattened wrapper replaced by its own children, in order.
+    let entries: [Entry]
     var nextChildIndex = 0
     var children: [SyntaxNode] = []
 
-    init(node: Node, fieldName: String?, ancestry: [Int]) {
+    init(node: Node, fieldName: String?, ancestry: [Int], flattening flattenedKinds: Set<String>) {
         self.node = node
         self.fieldName = fieldName
         self.ancestry = ancestry
-        children.reserveCapacity(node.childCount)
+        entries = Self.entries(of: node, flattening: flattenedKinds)
+        children.reserveCapacity(entries.count)
+    }
+
+    /// The children of `node`, splicing in the children of each one whose kind is flattened. A wrapper inside a
+    /// wrapper is spliced too, with an explicit stack.
+    private static func entries(of node: Node, flattening flattenedKinds: Set<String>) -> [Entry] {
+        var result: [Entry] = []
+        var pending: [(parent: Node, next: Int)] = [(node, 0)]
+        while let top = pending.indices.last {
+            let (parent, index) = pending[top]
+            guard index < parent.childCount else {
+                pending.removeLast()
+                continue
+            }
+            pending[top].next += 1
+            guard let child = parent.child(at: index) else { continue }
+            if !flattenedKinds.isEmpty, let kind = child.nodeType, flattenedKinds.contains(kind) {
+                pending.append((child, 0))
+            } else {
+                result.append((child, parent.fieldNameForChild(at: index)))
+            }
+        }
+        return result
     }
 }

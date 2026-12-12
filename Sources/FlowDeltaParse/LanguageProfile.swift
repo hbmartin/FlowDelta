@@ -16,6 +16,9 @@ public struct LanguageProfile: Hashable, Sendable {
     public let finallyKinds: Set<String>
     public let callKinds: Set<String>
     public let identifierKinds: Set<String>
+    /// Wrapper kinds that conversion replaces by their children, as if the grammar kept them hidden, such as Go
+    /// 0.25's `statement_list`, so downstream analysis sees the shapes it was written for.
+    public private(set) var flattenedKinds: Set<String> = []
 
     /// The profile of `language`, built once per language and shared.
     public static func profile(for language: SourceLanguage) -> LanguageProfile {
@@ -94,7 +97,8 @@ public struct LanguageProfile: Hashable, Sendable {
                 catchKinds: [],
                 finallyKinds: [],
                 callKinds: ["call_expression"],
-                identifierKinds: ["identifier", "field_identifier", "package_identifier"]
+                identifierKinds: ["identifier", "field_identifier", "package_identifier"],
+                flattenedKinds: ["statement_list"]
             )
         }
     }

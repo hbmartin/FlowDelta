@@ -68,7 +68,8 @@ public struct SourceSyntaxParser: Sendable {
             path: snapshot.path,
             index: index,
             nodeLimit: limits.maximumSyntaxNodesPerFile,
-            depthLimit: AnalysisLimits.maximumSyntaxDepth
+            depthLimit: AnalysisLimits.maximumSyntaxDepth,
+            flattenedKinds: LanguageProfile.profile(for: snapshot.language).flattenedKinds
         )
         let normalized = try conversion.convert(root)
         MemberImports.recordModuleFacts(for: snapshot, from: root)
