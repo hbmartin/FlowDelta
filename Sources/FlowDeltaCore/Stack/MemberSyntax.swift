@@ -21,6 +21,12 @@ enum MemberSyntax {
             case "field_declaration", "method_elem", "method_spec": texts(of: node, field: "name")
             default: []
             }
+        case .rust:
+            // A struct's named fields and an enum's variants; a tuple struct's fields have no names.
+            switch node.kind {
+            case "field_declaration", "enum_variant": texts(of: node, field: "name")
+            default: []
+            }
         }
     }
 
@@ -39,7 +45,7 @@ enum MemberSyntax {
     static func declaresAssignedMembers(_ language: SourceLanguage) -> Bool {
         switch language {
         case .python, .typescript, .javascript: true
-        case .swift, .go: false
+        case .swift, .go, .rust: false
         }
     }
 
@@ -56,7 +62,7 @@ enum MemberSyntax {
                   left.kind == "member_expression", left.firstChild(fieldName: "object")?.kind == "this"
             else { return [] }
             return texts(of: left, field: "property")
-        case .swift, .go:
+        case .swift, .go, .rust:
             return []
         }
     }
@@ -162,6 +168,7 @@ enum MemberSyntax {
         case (.typescript, "new_expression"),
              (.javascript, "new_expression"): value.firstChild(fieldName: "constructor")
         case (.python, "call"): value.firstChild(fieldName: "function")
+        case (.rust, "struct_expression"): value.firstChild(fieldName: "name")
         default: nil
         }
         guard let constructor, let type = ReceiverTypeHint.read(
@@ -286,7 +293,7 @@ enum MemberSyntax {
                 : nil
         case .python:
             node.kind == "assignment" ? node.firstChild(fieldName: "left") : nil
-        case .typescript, .javascript:
+        case .typescript, .javascript, .rust:
             node.kind == "assignment_expression" ? node.firstChild(fieldName: "left") : nil
         }
         guard let left else { return [] }

@@ -8,7 +8,8 @@ package enum MemberImports {
         let family = MemberFamily(language)
         let lines: [Substring] = switch family {
         case .swift: lines(of: text, containingAnyOf: ["import"])
-        case .script: []
+        // Rust reaches modules through `::`, never through a `.` receiver.
+        case .script, .rust: []
         // An import list continues on lines without the keyword.
         case .go, .python: text.range(of: "import", options: .literal) == nil
             ? []
@@ -23,7 +24,7 @@ package enum MemberImports {
                 names.formUnion(goImports(trimmed, inBlock: &inBlock))
             case .python:
                 names.formUnion(pythonImports(trimmed, inBlock: &inBlock))
-            case .script:
+            case .script, .rust:
                 break
             case .swift:
                 let source = trimmed[..<(trimmed.range(of: "//")?.lowerBound ?? trimmed.endIndex)]
@@ -55,7 +56,7 @@ package enum MemberImports {
         case .script:
             scriptModuleFacts(in: text, language: language, path: "")?.imports.map(\.0) ?? []
         case .python: pythonModuleImports(in: text)
-        case .swift, .go: []
+        case .swift, .go, .rust: []
         }
     }
 
@@ -160,7 +161,7 @@ package enum MemberImports {
                 parent = directory(of: parent)
             }
             return stems.contains(normalized(parent + "/" + name))
-        case .swift, .go:
+        case .swift, .go, .rust:
             return false
         }
     }
@@ -197,6 +198,7 @@ package enum MemberImports {
         case .script: scriptGlobals
         case .python: pythonGlobals
         case .go: goGlobals
+        case .rust: rustGlobals
         case .swift: []
         }
     }
@@ -268,6 +270,9 @@ package enum MemberImports {
         "log", "maps", "math", "os", "path", "rand", "reflect", "regexp", "slices", "sort", "strconv", "strings",
         "sync", "template", "time", "unicode", "url", "utf8"
     ]
+
+    /// The standard crates, which a Rust path such as `std::mem::swap` reaches without a `use`.
+    private static let rustGlobals: Set<String> = ["alloc", "core", "std"]
 
     /// `import "fmt"`, `import al "path/x"` and the specs of an `import ( … )` block.
     private static func goImports(_ line: String, inBlock: inout Bool) -> [String] {

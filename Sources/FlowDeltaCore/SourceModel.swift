@@ -6,6 +6,7 @@ public enum SourceLanguage: String, Codable, CaseIterable, Sendable {
     case javascript
     case python
     case go
+    case rust
 
     public init?(path: String) {
         switch URL(fileURLWithPath: path).pathExtension.lowercased() {
@@ -14,6 +15,7 @@ public enum SourceLanguage: String, Codable, CaseIterable, Sendable {
         case "js", "jsx", "mjs", "cjs": self = .javascript
         case "py", "pyi": self = .python
         case "go": self = .go
+        case "rs": self = .rust
         default: return nil
         }
     }
@@ -25,6 +27,7 @@ public enum SourceLanguage: String, Codable, CaseIterable, Sendable {
         case .javascript: "JavaScript"
         case .python: "Python"
         case .go: "Go"
+        case .rust: "Rust"
         }
     }
 

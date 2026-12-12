@@ -18,6 +18,10 @@ struct CallImports: Sendable {
     /// Each module alias and its full import path.
     private(set) var aliases: [String: String] = [:]
     private(set) var scriptBindings: [String: ScriptModuleFacts.ImportBinding] = [:]
+    /// The names a Rust file's `use` declarations bind, and the paths its glob imports read every name of, each in
+    /// the inline module it is declared in.
+    private(set) var rustImports: [RustModules.Import] = []
+    private(set) var rustGlobs: [RustModules.Glob] = []
 
     func binds(_ name: String) -> Bool {
         aliases[name] != nil || origins[name] != nil
@@ -36,6 +40,7 @@ struct CallImports: Sendable {
         switch MemberFamily(language) {
         case .python: readPython(text)
         case .go: readGo(text)
+        case .rust: (rustImports, rustGlobs) = RustModules.imports(in: text)
         case .swift, .script: break
         }
     }

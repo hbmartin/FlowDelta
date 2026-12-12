@@ -267,6 +267,30 @@ final class RewriteSoundnessTests: XCTestCase {
     }
 
     /// Without data flow, or for a Python `global`, the one use cannot be confirmed.
+    /// A Rust local's value runs once, where the `let` stands; a branch, an arm or a loop body may run it any number
+    /// of times, a borrow takes the local's own address, and `let mut` declares the local to be changed.
+    func testARustValueIsNotInlinedWhereItMayNotRunOrIsBorrowed() throws {
+        let rust = RewriteSample.rust
+        func inline(_ use: String, _ inlined: String, _ reason: String) -> RewritePair {
+            RewritePair(rust, rust.body("let t = a * b;\n    \(use)"), rust.body(inlined), reason)
+        }
+        try assertNoRewrite([
+            inline(
+                "let y = if price > 0.0 { t } else { 0.0 };\n    y",
+                "let y = if price > 0.0 { a * b } else { 0.0 };\n    y",
+                "an if branch"
+            ),
+            inline(
+                "let y = match rate { r if r > 0.0 => t, _ => 0.0 };\n    y",
+                "let y = match rate { r if r > 0.0 => a * b, _ => 0.0 };\n    y",
+                "a match arm"
+            ),
+            inline("let y = loop { break t; };\n    y", "let y = loop { break a * b; };\n    y", "a loop body"),
+            inline("keep(&t)", "keep(&(a * b))", "a borrow"),
+            RewritePair(rust, rust.body("let mut t = a * b;\n    t + price"), rust.body("a * b + price"), "a mut local")
+        ])
+    }
+
     func testALocalWhoseUsesAreUnknownIsNotInlined() throws {
         try assertNoRewrite([RewritePair(
             .python,

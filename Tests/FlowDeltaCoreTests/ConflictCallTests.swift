@@ -1,4 +1,4 @@
-import FlowDeltaCore
+@testable import FlowDeltaCore
 import XCTest
 
 /// Which calls a changed function's call interference reaches: initializers, declarations, and many functions.
@@ -16,6 +16,13 @@ final class ConflictCallTests: XCTestCase {
         )
         function.kind = .initializer
         return function
+    }
+
+    func testRustPathsAndTurbofishesAreCalls() {
+        let calls = ConflictCall.calls(in: "let c = Cart::new(1) + parse::<Vec<u8>>(s) + self.total(x) + Self::make ()")
+        XCTAssertEqual(calls.map { "\($0.receiver ?? "-").\($0.name)" }, [
+            "Cart.new", "-.parse", "self.total", "Self.make"
+        ])
     }
 
     private func changing(_ function: Fixture.Function) -> RevisionFlowDeltaReport {

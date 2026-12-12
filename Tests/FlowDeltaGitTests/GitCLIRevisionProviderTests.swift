@@ -71,7 +71,7 @@ final class GitCLIRevisionProviderTests: XCTestCase {
 
     func testLoadsEverySupportedM2LanguageAndIgnoresUnsupportedFiles() async throws {
         let repository = try TemporaryGitRepository()
-        let supported = ["Value.swift", "value.ts", "value.js", "value.py", "value.go"]
+        let supported = ["Value.swift", "value.ts", "value.js", "value.py", "value.go", "value.rs"]
         for path in supported {
             try repository.write("// base\n", to: path)
         }

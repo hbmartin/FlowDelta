@@ -437,7 +437,32 @@ package struct MemberIndex: Sendable {
             canSeeGoDeclaration(in: path, from: scope)
         case .script: canSeeScriptType(typePath, in: path, from: scope, named: name)
         case .python: canSeeImportedType(typePath, in: path, from: scope, named: name)
+        case .rust: canSeeRustDeclaration(in: path, from: scope)
         }
+    }
+
+    /// Whether a Rust declaration in `path` is in the reader's own crate, which can name it by a path or a `use`.
+    /// Visibility (`pub`) is not modelled. A reader outside test paths ignores declarations in test paths.
+    package func canSeeRustDeclaration(in path: String, from scope: MemberScope) -> Bool {
+        Self.rustCrate(ofPath: path) == Self.rustCrate(ofPath: scope.path)
+            && (scope.isTest || !SourcePathRole.isTest(path))
+    }
+
+    /// The crate a Rust file belongs to, by Cargo's layout: the directory through its last `src` component, such as
+    /// `crates/core/src` for `crates/core/src/model/cart.rs`. A file under `tests`, `examples` or `benches` outside
+    /// `src`, or under `src/bin`, is a crate of its own; any other file belongs to its directory.
+    package static func rustCrate(ofPath path: String) -> String {
+        let parts = path.split(separator: "/", omittingEmptySubsequences: false)
+        if let source = parts.lastIndex(of: "src") {
+            if source + 2 < parts.count, parts[source + 1] == "bin" {
+                return path
+            }
+            return parts[...source].joined(separator: "/")
+        }
+        if parts.dropLast().contains(where: { ["tests", "examples", "benches"].contains($0) }) {
+            return path
+        }
+        return MemberImports.directory(of: path)
     }
 
     package func canSeeGoDeclaration(in path: String, from scope: MemberScope) -> Bool {

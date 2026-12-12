@@ -28,13 +28,14 @@ struct ConflictCallee {
     let end: ConflictEnd
 }
 
-/// A call in a statement's label: a name followed by `(`, and the name before the `.` in front of it, if any.
+/// A call in a statement's label: a name followed by `(`, and the name before the `.`, or Rust's `::`, in front of
+/// it, if any.
 struct ConflictCall {
     let name: String
     let receiver: String?
 
     /// The calls in `label`, in order: each identifier, not part of a longer one, that the next character other
-    /// than a space or tab shows is called.
+    /// than a space or tab shows is called, past a Rust turbofish such as `::<u8>`.
     static func calls(in label: String) -> [ConflictCall] {
         let characters = Array(label)
         var calls: [ConflictCall] = []
@@ -48,22 +49,53 @@ struct ConflictCall {
             while index < characters.count, isIdentifierCharacter(characters[index]) {
                 index += 1
             }
-            var next = index
-            while next < characters.count, characters[next] == " " || characters[next] == "\t" {
-                next += 1
-            }
+            var next = skippingTurbofish(characters, from: skippingBlanks(characters, from: index))
+            next = skippingBlanks(characters, from: next)
             guard next < characters.count, characters[next] == "(" else { continue }
             var receiver: String?
-            if start >= 2, characters[start - 1] == ".", isIdentifierCharacter(characters[start - 2]) {
-                var receiverStart = start - 2
+            let separator = start >= 1 && characters[start - 1] == "." ? 1
+                : start >= 2 && characters[start - 1] == ":" && characters[start - 2] == ":" ? 2 : 0
+            if separator > 0, start > separator, isIdentifierCharacter(characters[start - separator - 1]) {
+                var receiverStart = start - separator - 1
                 while receiverStart > 0, isIdentifierCharacter(characters[receiverStart - 1]) {
                     receiverStart -= 1
                 }
-                receiver = String(characters[receiverStart ..< (start - 1)])
+                receiver = String(characters[receiverStart ..< (start - separator)])
             }
             calls.append(ConflictCall(name: String(characters[start ..< index]), receiver: receiver))
         }
         return calls
+    }
+
+    private static func skippingBlanks(_ characters: [Character], from start: Int) -> Int {
+        var index = start
+        while index < characters.count, characters[index] == " " || characters[index] == "\t" {
+            index += 1
+        }
+        return index
+    }
+
+    /// The index past a turbofish `::<…>` that starts at `start`, its angle brackets balanced, or `start` when
+    /// none does.
+    private static func skippingTurbofish(_ characters: [Character], from start: Int) -> Int {
+        guard start + 2 < characters.count, characters[start] == ":", characters[start + 1] == ":",
+              characters[start + 2] == "<"
+        else { return start }
+        var depth = 0
+        for index in (start + 2) ..< characters.count {
+            switch characters[index] {
+            case "<":
+                depth += 1
+            case ">":
+                depth -= 1
+                if depth == 0 {
+                    return index + 1
+                }
+            default:
+                break
+            }
+        }
+        return start
     }
 
     static func isIdentifier(_ name: String) -> Bool {
@@ -239,7 +271,7 @@ extension ConflictFinder {
         case .swift: "init"
         case .python: "__init__"
         case .typescript, .javascript: "constructor"
-        case .go: nil
+        case .go, .rust: nil
         }
         return entity.name == name
     }

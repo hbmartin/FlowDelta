@@ -59,8 +59,9 @@ struct LocalUse {
             || grammar.takesAddress(parent)
         guard throughMember else { return !writes }
         // A script or Python local holds a reference, so writing a member of it writes the member of the value. A
-        // Swift or Go local may hold a copy, which a store, `&` or method call (by pointer, or `mutating`) changes.
-        let copiesValues = grammar.language == .swift || grammar.language == .go
+        // Swift, Go or Rust local may hold a copy, which a store, `&` or method call (by pointer, `mutating` or
+        // `&mut self`) changes.
+        let copiesValues = grammar.language == .swift || grammar.language == .go || grammar.language == .rust
         return !(copiesValues && (writes || grammar.isCallee(place, of: parent)))
     }
 
@@ -248,16 +249,23 @@ extension RewriteGrammar {
     /// Kinds that write their `left` or `target`.
     static let writeKinds: Set<String> = [
         "assignment", "assignment_expression", "augmented_assignment_expression", "augmented_assignment",
-        "assignment_statement", "short_var_declaration", "for_in_statement", "for_statement", "range_clause"
+        "assignment_statement", "short_var_declaration", "for_in_statement", "for_statement", "range_clause",
+        "compound_assignment_expr"
     ]
+
+    /// Rust kinds that bind their `pattern`, which writes the names in it.
+    static let patternWriteKinds: Set<String> = ["let_declaration", "let_condition", "for_expression"]
 
     /// Kinds that increment, decrement or delete their operand, as Python's `del t` unbinds `t`.
     static let updateKinds: Set<String> = [
         "update_expression", "inc_statement", "dec_statement", "delete_statement"
     ]
 
-    /// Conditional expressions, whose branches run only on some paths.
-    static let conditionalKinds: Set<String> = ["ternary_expression", "conditional_expression"]
+    /// Conditional expressions, whose branches run only on some paths: everything but their `condition`. A Rust
+    /// `match_arm` is all branch, its guard included.
+    static let conditionalKinds: Set<String> = [
+        "ternary_expression", "conditional_expression", "if_expression", "match_arm"
+    ]
 
     /// Standard Swift functions whose arguments are autoclosures that may never run.
     static let autoclosureFunctions: Set<String> = [
@@ -274,8 +282,11 @@ extension RewriteGrammar {
         switch (parent.kind, child.fieldName) {
         case ("member_expression", "object"?), ("subscript_expression", "object"?), ("attribute", "object"?),
              ("subscript", "value"?), ("selector_expression", "operand"?), ("index_expression", "operand"?),
-             ("slice_expression", "operand"?), ("navigation_expression", "target"?):
+             ("slice_expression", "operand"?), ("navigation_expression", "target"?), ("field_expression", "value"?):
             return .member
+        case ("index_expression", nil) where language == .rust:
+            // tree-sitter-rust gives an index expression's operand and index no fields.
+            return significantChildren(of: parent).first?.id == child.id ? .member : nil
         case ("call_expression", _) where language == .swift:
             // A Swift subscript is a call with brackets.
             let arguments = parent.children.first { $0.kind == "call_suffix" }?.firstDescendant(kind: "value_arguments")
@@ -291,14 +302,21 @@ extension RewriteGrammar {
         if Self.writeKinds.contains(parent.kind), node.fieldName == "left" || node.fieldName == "target" {
             return true
         }
+        if Self.patternWriteKinds.contains(parent.kind), node.fieldName == "pattern" {
+            return true
+        }
         // Swift's `x &= e` and the other compound operators tree-sitter-swift reads as custom infix operators.
         return assignment(parent)?.target.id == node.id
     }
 
-    /// Whether `parent` takes its operand's address or passes it `inout`: Go's `&x`, Swift's `&x`.
+    /// Whether `parent` takes its operand's address or passes it `inout`: Go's `&x`, Swift's `&x`, Rust's `&x` and
+    /// `&mut x`.
     func takesAddress(_ parent: SyntaxNode) -> Bool {
         let children = significantChildren(of: parent)
-        return children.count == 2 && children[0].children.isEmpty && !children[0].isNamed && children[0].text == "&"
+        let isMutableBorrow = parent.kind == "reference_expression" && children.count == 3
+            && children[1].kind == "mutable_specifier"
+        return isMutableBorrow
+            || children.count == 2 && children[0].children.isEmpty && !children[0].isNamed && children[0].text == "&"
     }
 
     /// Whether `node` is the function `parent` calls.

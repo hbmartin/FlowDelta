@@ -46,6 +46,8 @@ struct GenericFlowContext {
     var continueTarget: GenericTransferTarget?
     var errorTarget: GenericTransferTarget
     var finalizers: [SyntaxNode] = []
+    /// The targets of a labeled `break` and `continue`, such as Rust's `break 'outer`, by label.
+    var labeledLoops: [String: (breakTarget: GenericTransferTarget, continueTarget: GenericTransferTarget)] = [:]
 }
 
 struct GenericTransferTarget {
@@ -151,6 +153,12 @@ struct GenericControlFlowBuilder {
         incoming: [GenericPendingExit],
         context: inout GenericFlowContext
     ) throws -> [GenericPendingExit] {
+        if let construct = wrappedConstruct(of: statement) {
+            return try lower(construct, incoming: incoming, context: &context)
+        }
+        if let exits = try lowerDivergingOrGuard(statement, incoming: incoming, context: &context) {
+            return exits
+        }
         if profile.conditionKinds.contains(statement.kind) {
             return try lowerCondition(statement, incoming: incoming, context: context)
         }
@@ -185,7 +193,7 @@ struct GenericControlFlowBuilder {
             return try lowerTransfer(
                 statement,
                 incoming: incoming,
-                target: context.breakTarget,
+                target: labeledTarget(of: statement, in: context)?.breakTarget ?? context.breakTarget,
                 kind: .breakFlow,
                 context: context
             )
@@ -194,7 +202,7 @@ struct GenericControlFlowBuilder {
             return try lowerTransfer(
                 statement,
                 incoming: incoming,
-                target: context.continueTarget,
+                target: labeledTarget(of: statement, in: context)?.continueTarget ?? context.continueTarget,
                 kind: .continueFlow,
                 context: context
             )
@@ -204,6 +212,7 @@ struct GenericControlFlowBuilder {
         }
         let node = try sourceNode(statement, kind: .basicBlock, label: compact(statement.text))
         try connect(incoming, to: node.id)
+        try appendEarlyExit(from: node.id, in: statement, context: context)
         return [.open(node.id)]
     }
 
@@ -244,6 +253,7 @@ struct GenericControlFlowBuilder {
             "\(keyword) \(header)"
         }
         try connect(incoming, to: condition.id)
+        try appendEarlyExit(from: condition.id, in: statement.firstChild(fieldName: "condition"), context: context)
         let consequence = statement.firstChild(fieldName: "consequence")
             ?? statement.firstChild(fieldName: "body")
             ?? statement.children.first { profile.statementContainers.contains($0.kind) }
@@ -284,18 +294,22 @@ struct GenericControlFlowBuilder {
         let header = loopHeader(of: statement)
         let condition = try headerNode(statement, kind: .condition, ranges: header.ranges) { _, _ in header.label }
         try connect(incoming, to: condition.id)
+        try appendEarlyExit(
+            from: condition.id,
+            in: statement.firstChild(fieldName: "value") ?? statement.firstChild(fieldName: "condition"),
+            context: context
+        )
         let afterID = SyntheticFlowRole.loopExit.nodeID(entity: entity.id, syntax: statement.id)
         let body = statement.firstChild(fieldName: "body")
             ?? statement.children.first { profile.statementContainers.contains($0.kind) }
         var loopContext = context
-        loopContext.breakTarget = GenericTransferTarget(
-            nodeID: afterID,
-            finalizerDepth: context.finalizers.count
-        )
-        loopContext.continueTarget = GenericTransferTarget(
-            nodeID: condition.id,
-            finalizerDepth: context.finalizers.count
-        )
+        let breakTarget = GenericTransferTarget(nodeID: afterID, finalizerDepth: context.finalizers.count)
+        let continueTarget = GenericTransferTarget(nodeID: condition.id, finalizerDepth: context.finalizers.count)
+        loopContext.breakTarget = breakTarget
+        loopContext.continueTarget = continueTarget
+        if profile.labeledLoops, let label = statement.children.first(where: { $0.kind == "label" }) {
+            loopContext.labeledLoops[label.text] = (breakTarget, continueTarget)
+        }
         let bodyExits = try lowerBranch(
             body,
             incoming: [GenericPendingExit(nodeID: condition.id, edgeKind: .conditionTrue, label: "body")],
@@ -311,7 +325,10 @@ struct GenericControlFlowBuilder {
             label: "after loop",
             ranges: [statement.range]
         )
-        try appendEdge(source: condition.id, target: after.id, kind: .conditionFalse, label: "done")
+        // A Rust `loop` has no condition: only a `break` leaves it.
+        if statement.kind != "loop_expression" {
+            try appendEdge(source: condition.id, target: after.id, kind: .conditionFalse, label: "done")
+        }
         return [.open(after.id)]
     }
 
@@ -323,7 +340,8 @@ struct GenericControlFlowBuilder {
         if (profile.language == .python && header.last == ":") || (isDoWhile && header.last == ";") {
             header.removeLast()
         }
-        let label = profile.language == .go && header == "for" ? "" : compact(header)
+        let isBare = profile.language == .go && header == "for" || profile.labeledLoops && header == "loop"
+        let label = isBare ? "" : compact(header)
         // A do/while jumps to its trailing condition when the review highlights the header.
         return (label.isEmpty ? "loop" : "loop \(label)", isDoWhile ? Array(ranges.reversed()) : ranges)
     }
@@ -336,18 +354,20 @@ struct GenericControlFlowBuilder {
         let subject = statement.firstChild(fieldName: "value")
             ?? statement.firstChild(fieldName: "condition")
             ?? statement.firstChild(fieldName: "subject")
+        let keyword = profile.language == .rust ? "match" : "switch"
         let decision = try headerNode(statement, anchor: subject, kind: .condition) { header, roots in
             // A switch without a subject, such as Go's `select` or a bare `switch`, is named by its keyword.
-            FlowHeaderSyntax.isKeywordOnly(roots) ? header : "switch \(header)"
+            FlowHeaderSyntax.isKeywordOnly(roots) ? header : "\(keyword) \(header)"
         }
         try connect(incoming, to: decision.id)
+        try appendEarlyExit(from: decision.id, in: subject, context: context)
         let join = try syntheticNode(role: .switchExit, near: statement, label: "after switch")
         let cases = directSwitchCases(in: statement)
         guard !cases.isEmpty else {
             try appendEdge(source: decision.id, target: join.id, kind: .conditionFalse, label: "no cases")
             return [.open(join.id)]
         }
-        let hasDefault = cases.contains { branch in
+        let hasDefault = profile.exhaustiveSwitches || cases.contains { branch in
             branch.kind == "switch_default" || branch.kind == "default_clause"
                 || branch.text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("default")
         }
@@ -368,10 +388,12 @@ struct GenericControlFlowBuilder {
         }
         for (index, branch) in cases.enumerated() {
             var branchContext = context
-            branchContext.breakTarget = GenericTransferTarget(
-                nodeID: join.id,
-                finalizerDepth: context.finalizers.count
-            )
+            if profile.switchCapturesBreak {
+                branchContext.breakTarget = GenericTransferTarget(
+                    nodeID: join.id,
+                    finalizerDepth: context.finalizers.count
+                )
+            }
             let exits = try lowerSequence(
                 switchStatements(in: branch),
                 incoming: [.open(caseNodes[index].id)],
@@ -403,6 +425,7 @@ struct GenericControlFlowBuilder {
     ) throws -> [GenericPendingExit] {
         let node = try sourceNode(statement, kind: .basicBlock, label: compact(statement.text))
         try connect(incoming, to: node.id)
+        try appendEarlyExit(from: node.id, in: statement, context: context)
         if let target {
             let finalizers = Array(context.finalizers.dropFirst(target.finalizerDepth))
             let finalized = try appendFinalizerExecutions(
@@ -492,6 +515,9 @@ struct GenericControlFlowBuilder {
         context: inout GenericFlowContext
     ) throws -> [GenericPendingExit] {
         guard let node else { return incoming }
+        if profile.elseClauseKinds.contains(node.kind) {
+            return try lowerBranch(node.children.first(where: \.isNamed), incoming: incoming, context: &context)
+        }
         if profile.statementContainers.contains(node.kind) {
             return try lowerSequence(statements(in: node), incoming: incoming, context: &context)
         }
@@ -502,7 +528,7 @@ struct GenericControlFlowBuilder {
         let candidates = profile.statementContainers.contains(node.kind)
             ? node.children
             : node.children.first(where: { profile.statementContainers.contains($0.kind) })?.children ?? node.children
-        return candidates.filter { child in child.isNamed && !isComment(child) }
+        return candidates.filter { child in child.isNamed && !isComment(child) && !isAttribute(child) }
     }
 
     func isComment(_ node: SyntaxNode) -> Bool {
@@ -510,10 +536,10 @@ struct GenericControlFlowBuilder {
     }
 
     func directSwitchCases(in statement: SyntaxNode) -> [SyntaxNode] {
-        let caseKinds: Set = [
+        let caseKinds = profile.caseKinds.union([
             "switch_case", "switch_default", "case_clause", "default_clause", "expression_case", "type_case",
             "communication_case", "default_case"
-        ]
+        ])
         func collect(_ node: SyntaxNode) -> [SyntaxNode] {
             var result: [SyntaxNode] = []
             for child in node.children {
@@ -529,6 +555,10 @@ struct GenericControlFlowBuilder {
     }
 
     func switchStatements(in branch: SyntaxNode) -> [SyntaxNode] {
+        if profile.caseKinds.contains(branch.kind), let value = branch.firstChild(fieldName: "value") {
+            // A Rust match arm's value is a block or one expression.
+            return profile.statementContainers.contains(value.kind) ? statements(in: value) : [value]
+        }
         if let container = branch.children.first(where: { profile.statementContainers.contains($0.kind) }) {
             return statements(in: container)
         }

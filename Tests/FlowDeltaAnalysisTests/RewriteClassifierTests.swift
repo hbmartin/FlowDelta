@@ -91,7 +91,9 @@ final class RewriteClassifierTests: XCTestCase {
             (swift, "x = x + 1", "x -= 1", "a different operator"),
             (script, "x = x && b", "x &&= b", "logical assignment short-circuits"),
             (script, "x = x + f()", "x += g()", "a different value"),
-            (RewriteSample.python, "x = x + b", "x += b", "Python's += mutates lists in place")
+            (RewriteSample.python, "x = x + b", "x += b", "Python's += mutates lists in place"),
+            (RewriteSample.rust, "x = x + b", "x += b", "Rust's += calls AddAssign, which a type implements apart"),
+            (RewriteSample.rust, "s.n = s.n + b", "s.n += b", "so does a field's")
         ]
         for (language, old, new, reason) in cases {
             XCTAssertNil(try noise(language.function(old), language.function(new), language), reason)
@@ -111,7 +113,7 @@ final class RewriteClassifierTests: XCTestCase {
         ]
         // Python and scripts compare identifiers only where it cannot call user code; see below and
         // `RewriteSoundnessTests.testAPythonComparisonIsNotCommuted`.
-        for language in [RewriteSample.swift, .go] {
+        for language in [RewriteSample.swift, .go, .rust] {
             for (old, new) in pairs {
                 XCTAssertEqual(
                     try noise(language.condition(old), language.condition(new), language),

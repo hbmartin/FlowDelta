@@ -72,6 +72,20 @@ struct RewriteGrammar {
                 "select_statement", "expression_case", "type_case", "communication_case", "default_case",
                 "func_literal"
             ]
+        case .rust:
+            variableKinds = ["identifier", "self"]
+            // A path's segments name modules, types and items, never variables.
+            nameKinds = [
+                "type_identifier", "scoped_type_identifier", "scoped_identifier", "field_identifier", "type_arguments",
+                "label", "lifetime", "primitive_type"
+            ]
+            nameFields = ["macro_invocation.macro"]
+            // `x += e` calls `AddAssign`, which a type can implement apart from `Add`.
+            assignmentKinds = ["assignment_expression"]
+            scopeKinds = [
+                "block", "for_expression", "while_expression", "loop_expression", "if_expression", "match_arm",
+                "closure_expression"
+            ]
         case .python:
             variableKinds = ["identifier"]
             nameKinds = ["type"]
@@ -95,6 +109,10 @@ struct RewriteGrammar {
         var name = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if language == .swift, name.count > 2, name.hasPrefix("`"), name.hasSuffix("`") {
             name = String(name.dropFirst().dropLast())
+        }
+        // Rust's raw identifier `r#match` names `match`.
+        if language == .rust, name.count > 2, name.hasPrefix("r#") {
+            name = String(name.dropFirst(2))
         }
         guard !name.utf8.allSatisfy({ $0 < 0x80 }) else { return name }
         if language == .python {
@@ -125,7 +143,8 @@ struct RewriteGrammar {
         "assignment", "assignment_expression", "augmented_assignment", "augmented_assignment_expression",
         "assignment_statement", "update_expression", "inc_statement", "dec_statement", "subscript_expression",
         "subscript", "index_expression", "slice_expression", "type_assertion_expression", "named_expression",
-        "try_expression", "send_statement"
+        "try_expression", "send_statement", "macro_invocation", "compound_assignment_expr", "return_expression",
+        "break_expression", "continue_expression"
     ]
 
     /// Tokens that do more than read, wherever they appear.
@@ -137,7 +156,9 @@ struct RewriteGrammar {
     static let deferredKinds: Set<String> = [
         "lambda_literal", "arrow_function", "function_expression", "func_literal", "lambda", "function_declaration",
         "generator_function", "list_comprehension", "set_comprehension", "dictionary_comprehension",
-        "generator_expression", "class_declaration"
+        "generator_expression", "class_declaration", "closure_expression", "async_block", "function_item",
+        // A Rust loop in value position, as in `let x = loop { … }`, runs its body any number of times.
+        "loop_expression", "while_expression", "for_expression"
     ]
 
     /// Operators whose right operand runs only on some paths.
@@ -210,7 +231,7 @@ struct RewriteGrammar {
                 let parts = significantChildren(of: suffix)
                 guard parts.count == 2, parts[0].text == ".", parts[1].children.isEmpty else { return false }
                 node = target
-            case "member_expression", "selector_expression":
+            case "member_expression", "selector_expression", "field_expression":
                 let children = significantChildren(of: node)
                 guard children.count == 3, children[1].text == ".", children[2].children.isEmpty else { return false }
                 node = children[0]

@@ -30,6 +30,8 @@ struct AnalyzeCommand: ContextualCommand {
 
     @OptionGroup var features: AnalyzeFeatureOptions
 
+    @OptionGroup var scip: SCIPOptions
+
     @OptionGroup var gate: GateOptions
 
     @Option(
@@ -72,7 +74,10 @@ struct AnalyzeCommand: ContextualCommand {
         let sourceRoot = try listsRanges
             ? timings.measure("changedPaths") { try self.sourceRoot(context: context) }
             : nil
-        let report = try loadReport(context: context, timings: &timings)
+        let loaded = try loadReport(context: context, timings: &timings)
+        let report = try scip.isEmpty
+            ? loaded
+            : timings.measure("scip") { try scip.enriching(loaded, context: context) }
         let paths = try listsRanges
             ? timings.measure("changedPaths") {
                 try revisionPaths(for: report, sourceRoot: sourceRoot, context: context)
@@ -163,6 +168,7 @@ struct AnalyzeCommand: ContextualCommand {
                 try ReportLoader(context: context).load(
                     report,
                     allowingSummary: output.rendersFromSummary && !features.paths && features.coverage.coverage.isEmpty
+                        && scip.isEmpty
                 )
             }
         }

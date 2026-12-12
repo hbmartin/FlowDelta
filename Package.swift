@@ -11,7 +11,9 @@ var products: [Product] = [
     .library(name: "FlowDeltaAnalysis", targets: ["FlowDeltaAnalysis"]),
     .library(name: "FlowDeltaGit", targets: ["FlowDeltaGit"]),
     .library(name: "FlowDeltaExport", targets: ["FlowDeltaExport"]),
-    .library(name: "FlowDeltaLayout", targets: ["FlowDeltaLayout"])
+    .library(name: "FlowDeltaLayout", targets: ["FlowDeltaLayout"]),
+    // Reads SCIP indexes, such as scip-go's and rust-analyzer's, into call-graph enrichment; pure Swift.
+    .library(name: "FlowDeltaSCIP", targets: ["FlowDeltaSCIP"])
 ]
 #if os(macOS)
     products.append(.library(name: "FlowDeltaUI", targets: ["FlowDeltaUI"]))
@@ -32,7 +34,11 @@ var dependencies: [Package.Dependency] = [
     .package(url: "https://github.com/tree-sitter/tree-sitter-javascript.git", exact: "0.23.1"),
     .package(url: "https://github.com/tree-sitter/tree-sitter-typescript.git", exact: "0.23.2"),
     .package(url: "https://github.com/tree-sitter/tree-sitter-python.git", exact: "0.23.6"),
-    .package(url: "https://github.com/tree-sitter/tree-sitter-go.git", exact: "0.23.4"),
+    // Go 0.25.0 wraps block and case statements in `statement_list`, which `LanguageProfile.flattenedKinds` splices
+    // out, and reads `F[T](x)` as an index expression; its manifest lists no scanner, and Go needs none.
+    .package(url: "https://github.com/tree-sitter/tree-sitter-go.git", exact: "0.25.0"),
+    // Rust 0.24.2's manifest lists its external scanner explicitly, so it builds as a dependency.
+    .package(url: "https://github.com/tree-sitter/tree-sitter-rust.git", exact: "0.24.2"),
     // GitX can still select its pre-1.0 release, while the separately resolved
     // IndexStoreDB extension is free to select its required 1.x release.
     .package(url: "https://github.com/apple/swift-argument-parser.git", "0.4.3" ..< "2.0.0")
@@ -64,7 +70,8 @@ var targets: [Target] = [
             .product(name: "TreeSitterJavaScript", package: "tree-sitter-javascript"),
             .product(name: "TreeSitterTypeScript", package: "tree-sitter-typescript"),
             .product(name: "TreeSitterPython", package: "tree-sitter-python"),
-            .product(name: "TreeSitterGo", package: "tree-sitter-go")
+            .product(name: "TreeSitterGo", package: "tree-sitter-go"),
+            .product(name: "TreeSitterRust", package: "tree-sitter-rust")
         ]
     ),
     .target(name: "FlowDeltaMatch", dependencies: ["FlowDeltaCore"]),
@@ -79,6 +86,7 @@ var targets: [Target] = [
     .target(name: "FlowDeltaGit", dependencies: ["FlowDeltaCore"]),
     .target(name: "FlowDeltaExport", dependencies: ["FlowDeltaCore"]),
     .target(name: "FlowDeltaLayout", dependencies: ["FlowDeltaCore"]),
+    .target(name: "FlowDeltaSCIP", dependencies: ["FlowDeltaCore"]),
     .target(name: "FlowDeltaFileAccess"),
     .target(
         name: "FlowDeltaCommandLine",
@@ -88,6 +96,7 @@ var targets: [Target] = [
             "FlowDeltaExport",
             "FlowDeltaFileAccess",
             "FlowDeltaGit",
+            "FlowDeltaSCIP",
             .product(name: "ArgumentParser", package: "swift-argument-parser")
         ]
     ),
@@ -108,6 +117,11 @@ var targets: [Target] = [
     .testTarget(
         name: "FlowDeltaLayoutTests",
         dependencies: ["FlowDeltaCore", "FlowDeltaLayout"]
+    ),
+    .testTarget(
+        name: "FlowDeltaSCIPTests",
+        dependencies: ["FlowDeltaCore", "FlowDeltaAnalysis", "FlowDeltaSCIP"],
+        resources: [.copy("Fixtures")]
     ),
     .testTarget(
         name: "FlowDeltaGitTests",

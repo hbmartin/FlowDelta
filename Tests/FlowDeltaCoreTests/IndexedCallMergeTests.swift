@@ -1,9 +1,8 @@
 import FlowDeltaCore
-@testable import FlowDeltaIndexStore
 import XCTest
 
-/// The rules by which the index store's calls confirm, add and drop call-graph edges, without an index.
-final class IndexStoreCallMergeTests: XCTestCase {
+/// The rules by which an index's calls confirm, add and drop call-graph edges, without an index.
+final class IndexedCallMergeTests: XCTestCase {
     private func id(_ value: String) -> StableID {
         StableID(namespace: "test", components: [value])
     }
@@ -33,7 +32,7 @@ final class IndexStoreCallMergeTests: XCTestCase {
             calleeName: "render"
         )]
 
-        let merged = IndexStoreCallMerge.merge(
+        let merged = IndexedCallMerge.merge(
             calls,
             into: graph,
             addedNodes: [],
@@ -52,6 +51,34 @@ final class IndexStoreCallMergeTests: XCTestCase {
         ).edges)
     }
 
+    func testAddedNodesJoinTheGraphAndANameMatchYieldsToTheSourcesExternalCall() {
+        let graph = CallGraph(
+            nodes: [node("caller()"), node("log", external: true), node("Logger.log()")],
+            edges: [CallGraphEdge(caller: id("caller()"), callee: id("log"), state: .added)]
+        )
+        let calls = [
+            // The source already calls an external `log`, so a call matched to an internal `log` only by name adds
+            // nothing.
+            IndexedCall(caller: id("caller()"), callee: id("Logger.log()"), resolution: .name, calleeName: "log"),
+            IndexedCall(caller: id("caller()"), callee: id("print"), resolution: .index, calleeName: "print")
+        ]
+
+        // An added node with an ID the graph has leaves the graph's node alone.
+        let duplicate = CallGraphNode(id: id("caller()"), name: "other", state: .added)
+        let merged = IndexedCallMerge.merge(
+            calls,
+            into: graph,
+            addedNodes: [node("print", external: true), duplicate],
+            locatedNodes: []
+        )
+
+        XCTAssertEqual(Set(merged.nodes.map(\.name)), ["caller()", "log", "Logger.log()", "print"])
+        XCTAssertEqual(Set(merged.edges), [
+            CallGraphEdge(caller: id("caller()"), callee: id("log"), state: .added),
+            CallGraphEdge(caller: id("caller()"), callee: id("print"), state: .retained, resolution: .index)
+        ])
+    }
+
     func testAPairIsIndexWhenAnyOfItsCallsIsAndANameMatchConfirmsNothing() {
         let graph = CallGraph(
             nodes: [node("caller()"), node("first()"), node("second()"), node("third()")],
@@ -66,7 +93,7 @@ final class IndexStoreCallMergeTests: XCTestCase {
         ]
 
         for order in [calls, calls.reversed()] {
-            let merged = IndexStoreCallMerge.merge(order, into: graph, addedNodes: [], locatedNodes: [])
+            let merged = IndexedCallMerge.merge(order, into: graph, addedNodes: [], locatedNodes: [])
 
             XCTAssertEqual(merged.edges, CallGraph(nodes: [], edges: [
                 CallGraphEdge(caller: id("caller()"), callee: id("first()"), state: .retained, resolution: .index),

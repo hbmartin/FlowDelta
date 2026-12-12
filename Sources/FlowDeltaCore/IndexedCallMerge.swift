@@ -1,29 +1,44 @@
 import FlowDeltaCore
 
-/// A call that the index store records, between call-graph nodes.
-struct IndexedCall {
-    let caller: StableID
-    let callee: StableID
+/// A call that a compiler or SCIP index records, between call-graph nodes.
+public struct IndexedCall: Hashable, Sendable {
+    public let caller: StableID
+    public let callee: StableID
     /// `.name` when either end matched an internal node only by name; otherwise `.index`, whether an end's symbol
     /// definition located an internal node or the end is external.
-    let resolution: CallResolution
+    public let resolution: CallResolution
     /// The called symbol's simple name, without its type or parameters.
-    let calleeName: String
-}
+    public let calleeName: String
 
-/// The part of a call's identity available even when its definition could not be located.
-struct IndexedNamedCall: Hashable {
-    let caller: StableID
-    let name: String
-
-    init(caller: StableID, name: String) {
+    public init(caller: StableID, callee: StableID, resolution: CallResolution, calleeName: String) {
         self.caller = caller
-        self.name = IndexStoreSymbolResolver.simpleName(name)
+        self.callee = callee
+        self.resolution = resolution
+        self.calleeName = calleeName
     }
 }
 
-/// Merges the index store's calls into a source-derived call graph.
-enum IndexStoreCallMerge {
+/// The part of a call's identity available even when its definition could not be located.
+public struct IndexedNamedCall: Hashable, Sendable {
+    public let caller: StableID
+    public let name: String
+
+    /// The call from `caller` to the callable `name` names, by its simple name (`IndexedCallMerge.simpleName(_:)`).
+    public init(caller: StableID, name: String) {
+        self.caller = caller
+        self.name = IndexedCallMerge.simpleName(name)
+    }
+}
+
+/// Merges an index's calls, from a compiler index store or a SCIP index, into a source-derived call graph.
+public enum IndexedCallMerge {
+    /// The name without its parameter clause and without the types or modules before its last `.`: `add` for
+    /// `Cart.add(n: Int)` or `<Cart as Display>.fmt(&self)`.
+    public static func simpleName(_ name: String) -> String {
+        let withoutParameters = name.split(separator: "(", maxSplits: 1).first.map(String.init) ?? name
+        return withoutParameters.split(separator: ".").last.map(String.init) ?? withoutParameters
+    }
+
     /// The graph with `calls` merged in:
     /// - A call that no edge covers adds a `.retained` edge with the call's resolution. Several calls between one pair
     ///   are `.index` when any is.
@@ -38,7 +53,7 @@ enum IndexStoreCallMerge {
     ///
     ///   Uncertain occurrences protect the caller and name from contradiction. An external node left without edges
     ///   by a dropped edge is dropped with it.
-    static func merge(
+    public static func merge(
         _ calls: [IndexedCall],
         into graph: CallGraph,
         addedNodes: [CallGraphNode],

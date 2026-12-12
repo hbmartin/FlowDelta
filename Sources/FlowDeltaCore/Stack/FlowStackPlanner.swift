@@ -139,7 +139,7 @@ public enum FlowStackPlanner {
         let infersInterface = [old.path, new.path].contains { path in
             switch SourceLanguage(path: path) {
             case .typescript?, .javascript?, .python?: true
-            case .swift?, .go?, nil: false
+            case .swift?, .go?, .rust?, nil: false
             }
         }
         guard !infersInterface, let oldHeader = old.declarationHeader, let newHeader = new.declarationHeader,

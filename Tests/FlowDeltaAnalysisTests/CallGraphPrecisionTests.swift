@@ -200,9 +200,12 @@ final class CallGraphPrecisionTests: XCTestCase {
             "search -> ?find - added",
             "store -> Cache.insert receiver added"
         ])
-        XCTAssertTrue(CallResolver.isCommonCallName("compactMap"))
-        XCTAssertTrue(CallResolver.isCommonCallName("Filter"))
-        XCTAssertFalse(CallResolver.isCommonCallName("memoize"))
+        XCTAssertTrue(CallResolver.isCommonCallName("compactMap", family: .swift))
+        XCTAssertTrue(CallResolver.isCommonCallName("Filter", family: .swift))
+        XCTAssertFalse(CallResolver.isCommonCallName("memoize", family: .swift))
+        // Rust's standard names say nothing in Rust alone.
+        XCTAssertTrue(CallResolver.isCommonCallName("unwrap_or", family: .rust))
+        XCTAssertFalse(CallResolver.isCommonCallName("unwrap_or", family: .swift))
     }
 
     func testACommonNameResolvesByNameWhenItsLabelsNameEveryParameter() throws {

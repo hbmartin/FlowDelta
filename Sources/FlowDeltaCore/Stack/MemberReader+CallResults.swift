@@ -52,6 +52,9 @@ extension MemberReader {
         if family == .swift, let type = typeNames.aliases[callee] {
             return .type(type)
         }
+        if family == .rust, index >= 3, tokens[index - 2].text == "::" {
+            return rustAssociatedCallResult(callee, owner: tokens[index - 3], context: context)
+        }
         if typeNames.declared[family]?.contains(callee) == true || family != .go && callee.first?.isUppercase == true {
             return family == .script ? .scriptType(callee, isStatic: false) : .type(callee)
         }

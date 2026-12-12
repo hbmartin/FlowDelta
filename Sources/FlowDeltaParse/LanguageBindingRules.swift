@@ -52,12 +52,27 @@ public struct LanguageBindingRules: Hashable, Sendable {
     /// Kinds that end the names declared inside them, such as Go blocks, case clauses, and the `if`, `for` and
     /// `switch` statements whose headers declare names. Empty when names live for the whole function, as in Python.
     public let blockScopeKinds: Set<String>
+    /// Kinds whose `targetFields` target always declares new names in the innermost scope, such as Rust's `let`.
+    public var declaringKinds: Set<String> = []
+    /// Kinds that name no variable and read none, such as Rust's paths (`crate::f`), labels and attributes.
+    public var opaqueKinds: Set<String> = []
+    /// Whether a capitalized bare name in a pattern is a constant or a variant it compares, such as Rust's `None`,
+    /// rather than a name it binds.
+    public var capitalizedPatternNamesAreConstants = false
+    /// Kinds that hold a macro's raw tokens, such as Rust's `token_tree`. A name in one reads a variable unless a
+    /// path, a member access, a macro call or a named argument makes it a name of something else.
+    public var tokenTreeKinds: Set<String> = []
+    /// Macros whose first string literal names the variables it formats, such as Rust's `println!("{total}")`.
+    public var formatMacros: Set<String> = []
 
-    /// The names one parameter declares: a bare identifier, its `name` fields, or else the first identifier
-    /// outside its type and default, as in `*args`, `**kwargs` and `name: type`.
+    /// The names one parameter declares: a bare identifier, its `name` fields, the names its `pattern` binds, or else
+    /// the first identifier outside its type and default, as in `*args`, `**kwargs` and `name: type`.
     public func declaredNames(ofParameter parameter: SyntaxNode) -> [String] {
         if identifierKinds.contains(parameter.kind) {
             return [parameter.text]
+        }
+        if capitalizedPatternNamesAreConstants, let pattern = parameter.firstChild(fieldName: "pattern") {
+            return patternNames(pattern)
         }
         let named = parameter.children.filter { $0.fieldName == "name" && identifierKinds.contains($0.kind) }
         if !named.isEmpty {
@@ -75,6 +90,19 @@ public struct LanguageBindingRules: Hashable, Sendable {
             return nil
         }
         return first(parameter).map { [$0] } ?? []
+    }
+
+    /// The names a destructuring pattern binds, in source order: its identifiers outside types, paths and field
+    /// names, without the capitalized constants and variants it compares.
+    public func patternNames(_ pattern: SyntaxNode) -> [String] {
+        if identifierKinds.contains(pattern.kind) {
+            let isConstant = capitalizedPatternNamesAreConstants && pattern.text.first?.isUppercase == true
+            return isConstant || ignoredNames.contains(pattern.text) ? [] : [pattern.text]
+        }
+        guard !opaqueKinds.contains(pattern.kind) else { return [] }
+        return pattern.children
+            .filter { $0.isNamed && !typeFields.contains($0.fieldName ?? "") && $0.fieldName != "name" }
+            .flatMap(patternNames)
     }
 }
 
@@ -153,6 +181,8 @@ public extension LanguageProfile {
                     "select_statement", "expression_case", "default_case", "type_case", "communication_case"
                 ]
             )
+        case .rust:
+            Self.rustBindingRules
         }
     }
 }

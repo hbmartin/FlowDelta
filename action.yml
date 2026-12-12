@@ -75,6 +75,17 @@ inputs:
       Upload needs `security-events: write`.
     required: false
     default: "false"
+  scip:
+    description: >-
+      SCIP indexes of the head revision, such as scip-go or rust-analyzer scip writes, separated by commas, spaces
+      or line breaks, to enrich the call graph with. Paths are relative to the job's working directory, not
+      working-directory.
+    required: false
+    default: ""
+  scip-root:
+    description: The directory of the repository that every scip index's paths are relative to; empty for its root.
+    required: false
+    default: ""
   working-directory:
     description: >-
       The Git repository to analyze, checked out with the history both revisions need (`fetch-depth: 0`).
@@ -131,6 +142,8 @@ runs:
         FLOWDELTA_COMMENT_AUTHOR: ${{ inputs.comment-author }}
         FLOWDELTA_COMMENT_KEY: ${{ inputs.comment-key }}
         FLOWDELTA_SARIF: ${{ inputs.sarif }}
+        FLOWDELTA_SCIP: ${{ inputs.scip }}
+        FLOWDELTA_SCIP_ROOT: ${{ inputs.scip-root }}
         FLOWDELTA_EVENT_NAME: ${{ github.event_name }}
       run: '"$GITHUB_ACTION_PATH/action/validate.sh"'
 
@@ -159,6 +172,8 @@ runs:
         FLOWDELTA_FAIL_ON: ${{ inputs.fail-on }}
         FLOWDELTA_EVENT_NAME: ${{ github.event_name }}
         FLOWDELTA_SARIF: ${{ inputs.sarif }}
+        FLOWDELTA_SCIP: ${{ inputs.scip }}
+        FLOWDELTA_SCIP_ROOT: ${{ inputs.scip-root }}
         FLOWDELTA_PULL_REQUEST_BASE: ${{ github.event.pull_request.base.sha }}
         FLOWDELTA_PULL_REQUEST_HEAD: ${{ github.event.pull_request.head.sha }}
         FLOWDELTA_PUSH_BEFORE: ${{ github.event.before }}

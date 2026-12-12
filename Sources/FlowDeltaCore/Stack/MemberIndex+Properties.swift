@@ -411,6 +411,7 @@ extension MemberIndex {
         case file(String)
         case swiftModule(String)
         case goPackage(GoPackage)
+        case rustCrate(String)
     }
 
     func identityAcrossRevisions(of receiver: MemberReceiver, side: Side) -> ReceiverIdentity {
@@ -431,6 +432,7 @@ extension MemberIndex {
             .map(DeclarationUnit.goPackage) ?? .file(scope.path)
         case .script: .file(scriptTypeIdentity(of: scope).unit)
         case .python: .file(scope.path)
+        case .rust: .rustCrate(Self.rustCrate(ofPath: scope.path))
         }
         let type = scope.family == .script ? scriptTypeIdentity(of: scope).type : scope.typePath
         return .property(scope.family, type, unit)
@@ -470,6 +472,8 @@ extension MemberIndex {
             return path == declaration.path
         case .python:
             return path == declaration.path
+        case .rust:
+            return canSeeRustDeclaration(in: path, from: declaration)
         }
     }
 }

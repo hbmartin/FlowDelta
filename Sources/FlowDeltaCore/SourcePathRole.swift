@@ -22,7 +22,8 @@ public enum SourcePathRole {
 
     private static func isTestFileName(_ name: Substring) -> Bool {
         if name == "conftest.py" || name.hasSuffix("_test.go") || name.hasSuffix("_test.py")
-            || name.hasSuffix("Tests.swift")
+            || name.hasSuffix("Tests.swift") || name == "tests.rs" || name.hasSuffix("_test.rs")
+            || name.hasSuffix("_tests.rs")
         {
             return true
         }

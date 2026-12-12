@@ -168,11 +168,11 @@ package struct MemberReader: Sendable {
     ) -> MemberReads {
         let nested = nestedRanges(of: entity)
         let tokens = MemberDeclarations.leaves(of: entity.body, outside: nested)
-        // A Python or script assignment such as `self.x = 1` can declare its member; a Swift or Go one needs the
-        // declaration, so it uses the member.
+        // A Python or script assignment such as `self.x = 1` can declare its member; a Swift, Go or Rust one needs
+        // the declaration, so it uses the member.
         let writes = switch MemberFamily(language) {
         case .python, .script: MemberSyntax.writtenMembers(in: entity.body, language: language, outside: nested)
-        case .swift, .go: Set<Int>()
+        case .swift, .go, .rust: Set<Int>()
         }
         let context = readingContext(of: entity, language: language, ownerPath: ownerPath)
         var receivers: [String: [MemberReceiver]] = [:]
@@ -197,6 +197,35 @@ package struct MemberReader: Sendable {
                 receivers[member, default: []].append(classified)
             }
         }
+        appendFamilyReads(
+            of: entity,
+            language: language,
+            in: (tokens, nested),
+            context: context,
+            receivers: &receivers,
+            receiverAt: &receiverAt
+        )
+        let names = tokens.map(\.text).filter(MemberReferences.isIdentifier) + (entity.declarationHeader ?? [])
+        return MemberReads(
+            receivers: receivers,
+            receiverAt: receiverAt,
+            selfType: context.selfType,
+            names: Set(names),
+            keyPathMembers: keyPathMembers,
+            bindings: context.bindings
+        )
+    }
+
+    /// The reads only one family's syntax makes: a Swift method's bare member names, a script's destructured
+    /// members, and a Rust path's `Type::new()` or `Self::LIMIT`.
+    private func appendFamilyReads(
+        of entity: SourceEntity,
+        language: SourceLanguage,
+        in body: (tokens: [SyntaxNode], nested: [SourceRange]),
+        context: Context,
+        receivers: inout [String: [MemberReceiver]],
+        receiverAt: inout [Int: MemberReceiver]
+    ) {
         switch context.family {
         case .swift:
             // A bare `width` in a method reads the same member as `self.width`, so rewriting one as the other changes
@@ -207,22 +236,17 @@ package struct MemberReader: Sendable {
                 }
             }
         case .script:
-            let destructured = destructuredReads(of: entity, language: language, in: (tokens, nested), context: context)
-            for read in destructured {
+            for read in destructuredReads(of: entity, language: language, in: body, context: context) {
                 receivers[read.member, default: []].append(read.receiver)
             }
         case .python, .go:
             break
+        case .rust:
+            for (offset, member, receiver) in rustPathReads(in: body.tokens, context: context) {
+                receiverAt[offset] = receiver
+                receivers[member, default: []].append(receiver)
+            }
         }
-        let names = tokens.map(\.text).filter(MemberReferences.isIdentifier) + (entity.declarationHeader ?? [])
-        return MemberReads(
-            receivers: receivers,
-            receiverAt: receiverAt,
-            selfType: context.selfType,
-            names: Set(names),
-            keyPathMembers: keyPathMembers,
-            bindings: context.bindings
-        )
     }
 
     private func readReceiver(
@@ -285,7 +309,7 @@ package struct MemberReader: Sendable {
             }
             guard let selfType else { return nil }
             return switch family {
-            case .swift: .owner(ownerPath)
+            case .swift, .rust: .owner(ownerPath)
             case .script: .scriptType(selfType, isStatic: typeLevel)
             case .python, .go: .type(selfType)
             }

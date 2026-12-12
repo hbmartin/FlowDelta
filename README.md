@@ -1,8 +1,8 @@
 # FlowDelta
 
-FlowDelta is a deterministic Swift library and CLI for explaining how a Git change alters program control and data flow. It parses Swift, TypeScript/JavaScript, Python, and Go into normalized syntax trees; matches declarations and syntax across revisions; constructs statement-level control-flow graphs; and renders matched graph deltas with native AppKit.
+FlowDelta is a deterministic Swift library and CLI for explaining how a Git change alters program control and data flow. It parses Swift, TypeScript/JavaScript, Python, Go, and Rust into normalized syntax trees; matches declarations and syntax across revisions; constructs statement-level control-flow graphs; and renders matched graph deltas with native AppKit.
 
-Every language also includes intraprocedural def-use deltas, explicitly basis-labeled data-context impact, and backward slicing. Swift and TypeScript/JavaScript read definitions and uses from the identifier leaves of each statement's syntax (argument labels, member names and object keys are not uses); Python and Go read them from syntax-tree binding rules. Source-derived call neighborhoods are always available and can be enriched for Swift by the separately resolved IndexStoreDB extension.
+Every language also includes intraprocedural def-use deltas, explicitly basis-labeled data-context impact, and backward slicing. Swift and TypeScript/JavaScript read definitions and uses from the identifier leaves of each statement's syntax (argument labels, member names and object keys are not uses); Python, Go and Rust read them from syntax-tree binding rules. Source-derived call neighborhoods are always available. They can be enriched for Swift by the separately resolved IndexStoreDB extension, and for Go and Rust by SCIP indexes (`analyze --scip`).
 
 ## Install
 
@@ -84,6 +84,8 @@ jobs:
 | `comment` | `true` | Post the comment on pull requests, or update the one the action posted before. Without `pull-requests: write`, as on pull requests from forks, the action only warns. |
 | `comment-author` | `github-actions[bot]` | The login `github-token` comments as. Only that author's marked comment is updated, so a comment someone else starts with the marker is never taken over. Set it for a personal access token or a GitHub App token. |
 | `comment-key` | none | Letters, digits, dots, dashes and underscores that go into the comment's marker, so two uses of the action (say, for two ranges) keep separate comments. |
+| `scip` | none | [SCIP](#output) indexes of the head revision to enrich the call graph with, separated by commas, spaces or line breaks. Paths are relative to the job's working directory, not `working-directory`. |
+| `scip-root` | the repository root | The repository directory every `scip` index's paths are relative to. |
 | `sarif` | `false` | Write the SARIF log and upload it on pull requests (`github/codeql-action/upload-sarif`, category `flowdelta`). The upload uses the analyzed PR head or event merge commit. For other explicit targets, request `formats: sarif` to keep the log locally. |
 | `working-directory` | `.` | The checked-out repository to analyze. |
 | `github-token` | `github.token` | The token that downloads the release and posts the comment and SARIF. |
@@ -149,7 +151,14 @@ Three options shape a review; without them the table, Mermaid, and Markdown outp
 
 Libraries get the same choices through `FlowDeltaExportOptions`, and the pure `FlowNoiseFilter`, `FlowWalkthrough`, and `RevisionFlowDeltaReport.concerns` APIs.
 
-`analyze --paths` and `analyze --coverage FILE` (repeatable; `--coverage-format lcov|go`, otherwise detected) add a Paths or a Coverage section to table and Markdown output, and `appendices.paths` or `appendices.coverage` to JSON. `--coverage-root` is the prefix coverage files put before repository paths: the checkout's absolute path, or a Go module path. Path JSON grows with every path step, so `--json-detail summary` matters there too.
+`analyze --paths` and `analyze --coverage FILE` (repeatable; `--coverage-format lcov|go`, otherwise detected) add a Paths or a Coverage section to table and Markdown output, and `appendices.paths` or `appendices.coverage` to JSON. `--coverage-root` is the prefix coverage files put before repository paths: the checkout's absolute path, or a Go module path. Rust coverage works through lcov, such as `cargo llvm-cov --lcov` writes. Path JSON grows with every path step, so `--json-detail summary` matters there too.
+
+`analyze --scip FILE` (repeatable) enriches the call graph with a [SCIP](https://github.com/scip-code/scip) index of the target revision, such as `scip-go` or `rust-analyzer scip .` writes:
+
+- **Calls.** A call the index records becomes an `index` edge. A source-derived edge that the index contradicts, such as one resolved only by name to a different function, is dropped.
+- **Paths.** `--scip-root DIR` names the repository directory that the index's paths are relative to, such as the crate or module it was run in; by default that is the repository's root.
+- **Stale indexes.** The index must describe the target revision. A document whose function definitions no longer spell their names where the index puts them is skipped with a warning on standard error. So is a document that the report has no target text for.
+- **Formats.** The reader is pure Swift and reads any SCIP index, on macOS and Linux alike. A saved summary report has no source text, so `--scip` needs a full report or revisions.
 
 By default, the table written to standard output or `-o` is colored and fitted to the width only when standard output is a terminal:
 
@@ -264,6 +273,7 @@ Feature commands write text, Markdown or JSON. `explain --at` takes `PATH:LINE`;
   - **Routes** never pass through a node they do not connect, never overlap an unrelated edge, and never bend on an unrelated route.
 - `FlowDeltaUI`: AppKit graph/review/source views; no SwiftUI or WebKit.
 - `FlowDeltaExport`: table, JSON (full and summary), Mermaid, and Markdown rendering; the SARIF, affected-ranges, CodeQL extension and pull request comment exporters; and the `--fail-on` gate.
+- `FlowDeltaSCIP`: call-edge enrichment from SCIP indexes, such as `scip-go` and `rust-analyzer` write. `SCIPCallGraphEnricher` reads an index against the target text of the files it covers, and skips stale documents. The merge it shares with the IndexStore extension is `IndexedCallMerge`, in `FlowDeltaCore`. It is pure Swift, with no protobuf dependency.
 - `Extensions/FlowDeltaIndexStore`: optional precise Swift call-edge enrichment from an existing IndexStoreDB index. It is a separate package so IndexStoreDB's revision-based dependency graph does not prevent exact semantic pins of the core package.
 
 `FDFlowDeltaReviewView`, `FDFlowGraphView`, and `FDFlowSourceView` have Objective-C runtime names for thin host adapters. Package model APIs remain Swift-native.
@@ -283,11 +293,18 @@ The syntax-depth limit is 240 levels, `AnalysisLimits.maximumSyntaxDepth`, far d
 
 Concern grouping and stack ordering are heuristics, built from evidence in the syntax.
 
+Rust is analyzed from syntax alone, without Cargo or the compiler:
+
+- **Names.** Methods are named by their `impl` type, such as `Cart.add(...)`. A trait implementation's methods are named `<Cart as Display>.fmt(...)`, so two traits' `fmt` methods stay apart. A function in an inline `mod` is prefixed with the module's name.
+- **Control flow.** `if`, `match` arms and guards, `loop`, `while`, `for`, labeled `break` and `continue`, `?`, `let … else`, and `panic!`, `unreachable!`, `todo!` and `unimplemented!` all shape the graph. Control flow in value position, such as `let x = match …`, stays one node, as Swift `if` expressions and TypeScript ternaries do.
+- **Crates and modules.** These come from file paths, in Cargo's layout. Each of `src/lib.rs`, `src/main.rs`, `src/bin/*.rs`, `tests/*.rs`, `examples/*.rs` and `benches/*.rs` roots a crate, and `src/a.rs` or `src/a/mod.rs` is module `a`. `Cargo.toml` is not read, so a crate renamed there, a `#[path]` attribute and a module that `#[cfg]` hides are not followed. Calls resolve through modules, `use` and glob imports, `Self` and type paths, and receivers typed by `let`, parameters and constructors.
+- **Not modelled.** Visibility (`pub`), `Deref`, trait default methods and calls made inside macro bodies are not modelled. Inline format arguments such as `{name}` do count as reads. Files named `tests.rs`, `*_test.rs` or `*_tests.rs` and files under `tests/` are tests; an inline `#[cfg(test)] mod tests` is not told apart from other code.
+
 Member uses link one change to another in both. A member is a property, method, enum case or field. The rules:
 
 1. **What links.** A change links to another when its body starts or stops reading `.name`, and the other change adds, changes or removes that member.
    - "Changes" means its signature or type changed. A change to its body or value alone is body-only.
-   - In Python, TypeScript and JavaScript, a plain assignment to `.name` is a write, not a read. In Swift and Go an assignment counts as a read, because the member must already be declared.
+   - In Python, TypeScript and JavaScript, a plain assignment to `.name` is a write, not a read. In Swift, Go and Rust an assignment counts as a read, because the member must already be declared.
 2. **Typed receivers.** A typed receiver links only to its own type, body-only changes included. These are typed receivers:
    - `self`, `this`, `Self` and `cls`, and a Go method's receiver;
    - a type name or a Swift typealias of one;

@@ -128,7 +128,7 @@ public final class IndexStoreCallGraphEnricher: CallGraphEnriching, @unchecked S
     /// matched only by name, whether its symbol's definition located an internal node or the end is external; one
     /// with an end matched only by name is `.name`. A callee's name matches a node in a test path only from a caller
     /// in a test path, judged by the caller's path below its repository: its node's, or else its file's. The calls
-    /// merge into the graph as `IndexStoreCallMerge` describes: they confirm the edges they cover, and drop the edges
+    /// merge into the graph as `IndexedCallMerge` describes: they confirm the edges they cover, and drop the edges
     /// they contradict.
     public func enrich(_ graph: CallGraph, sourceFiles: [String]) throws -> CallGraph {
         lock.lock()
@@ -176,7 +176,7 @@ public final class IndexStoreCallGraphEnricher: CallGraphEnriching, @unchecked S
             ))
         }
         let indexedEndpoints = Set(calls.flatMap { [$0.caller, $0.callee] })
-        let enriched = IndexStoreCallMerge.merge(
+        let enriched = IndexedCallMerge.merge(
             calls,
             into: graph,
             addedNodes: resolver.addedNodes.values.filter { indexedEndpoints.contains($0.id) },

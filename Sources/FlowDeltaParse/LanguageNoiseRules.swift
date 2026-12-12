@@ -83,6 +83,17 @@ public extension LanguageProfile {
                 allowsTrailingCommas: true,
                 literalKinds: ["interpreted_string_literal", "raw_string_literal", "rune_literal"]
             )
+        case .rust:
+            // A `;` after a block's last expression discards its value, so it is never optional.
+            // Conversion reads `line_comment` and `block_comment` as `comment` leaves (`LanguageProfile.leafKinds`).
+            LanguageNoiseRules(
+                commentKinds: ["comment"],
+                optionalTokens: [],
+                optionalReceivers: [],
+                allowsTrailingCommas: true,
+                literalKinds: ["string_literal", "raw_string_literal", "char_literal"],
+                singletonTupleKinds: ["tuple_expression", "tuple_pattern", "tuple_type"]
+            )
         }
     }
 }

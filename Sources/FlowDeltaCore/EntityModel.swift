@@ -115,7 +115,11 @@ public struct SourceEntity: Codable, Hashable, Sendable, Identifiable {
         }
         guard !prefix.isEmpty else { return [] }
         return topLevelComponents(of: prefix).map { component in
-            // A Go receiver reads `*Map[K, V]` in the qualified name and `Map` in the container path.
+            // A Go receiver reads `*Map[K, V]` in the qualified name and `Map` in the container path, and a Rust
+            // trait impl's `<Cart as Display>` reads `Cart`.
+            if component.hasPrefix("<"), let range = component.range(of: " as ") {
+                return String(component[component.index(after: component.startIndex) ..< range.lowerBound])
+            }
             var type = component.drop { $0 == "*" || $0 == "(" }
             if let bracket = type.firstIndex(of: "[") {
                 type = type[..<bracket]

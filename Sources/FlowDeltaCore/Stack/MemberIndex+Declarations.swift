@@ -80,6 +80,7 @@ extension MemberIndex {
         switch family {
         case .swift: swiftUnit(ofPath: path)
         case .go: directory(of: path)
+        case .rust: rustCrate(ofPath: path)
         case .script, .python: path
         }
     }

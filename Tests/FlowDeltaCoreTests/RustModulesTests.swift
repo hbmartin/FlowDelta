@@ -1,0 +1,118 @@
+@testable import FlowDeltaCore
+import XCTest
+
+/// Where Rust items live: crates by Cargo's layout, modules by path and inline `mod`, and what `use` binds.
+final class RustModulesTests: XCTestCase {
+    func testCratesFollowCargosLayout() {
+        XCTAssertEqual(RustModules.crate(ofPath: "src/lib.rs"), "src")
+        XCTAssertEqual(RustModules.crate(ofPath: "src/cart/item.rs"), "src")
+        XCTAssertEqual(RustModules.crate(ofPath: "crates/my-core/src/model.rs"), "crates/my-core/src")
+        // A binary, an integration test, an example and a bench are crates of their own.
+        XCTAssertEqual(RustModules.crate(ofPath: "src/bin/tool.rs"), "src/bin/tool.rs")
+        XCTAssertEqual(RustModules.crate(ofPath: "tests/cart.rs"), "tests/cart.rs")
+        XCTAssertEqual(RustModules.crate(ofPath: "examples/demo.rs"), "examples/demo.rs")
+        XCTAssertEqual(RustModules.crate(ofPath: "scripts/build.rs"), "scripts")
+    }
+
+    func testCrateNamesComeFromTheirDirectories() {
+        XCTAssertEqual(RustModules.crateName(ofCrate: "crates/my-core/src"), "my_core")
+        XCTAssertEqual(RustModules.crateName(ofCrate: "engine/src"), "engine")
+        XCTAssertNil(RustModules.crateName(ofCrate: "src"))
+        XCTAssertNil(RustModules.crateName(ofCrate: "tests/cart.rs"))
+    }
+
+    func testModulesFollowFilePaths() {
+        XCTAssertEqual(RustModules.module(ofPath: "src/lib.rs"), [])
+        XCTAssertEqual(RustModules.module(ofPath: "src/main.rs"), [])
+        XCTAssertEqual(RustModules.module(ofPath: "src/cart.rs"), ["cart"])
+        XCTAssertEqual(RustModules.module(ofPath: "src/cart/mod.rs"), ["cart"])
+        XCTAssertEqual(RustModules.module(ofPath: "src/cart/item.rs"), ["cart", "item"])
+        XCTAssertEqual(RustModules.module(ofPath: "crates/core/src/a/b.rs"), ["a", "b"])
+        XCTAssertEqual(RustModules.module(ofPath: "tests/cart.rs"), [])
+    }
+
+    func testInlineModulesComeFromQualifiedNames() {
+        func entity(_ qualifiedName: String, _ name: String, kind: EntityKind = .function, container: [String] = [])
+            -> SourceEntity
+        {
+            let node = SyntaxNode(
+                id: StableID(rawValue: "n"),
+                kind: "block",
+                fieldName: nil,
+                range: SourceRange(
+                    start: SourceLocation(utf8Offset: 0, utf16Offset: 0, line: 1, utf16Column: 1),
+                    end: SourceLocation(utf8Offset: 0, utf16Offset: 0, line: 1, utf16Column: 1)
+                ),
+                text: "",
+                isNamed: true,
+                children: []
+            )
+            return SourceEntity(
+                id: StableID(rawValue: qualifiedName),
+                kind: kind,
+                name: name,
+                qualifiedName: qualifiedName,
+                path: "src/cart.rs",
+                range: node.range,
+                body: node,
+                containerPath: container
+            )
+        }
+        XCTAssertEqual(RustModules.module(of: entity("helper(x: u8)", "helper")), ["cart"])
+        XCTAssertEqual(RustModules.module(of: entity("tests.helper()", "helper")), ["cart", "tests"])
+        XCTAssertEqual(
+            RustModules.module(of: entity("tests.Cart.total(&self)", "total", kind: .method, container: ["Cart"])),
+            ["cart", "tests"]
+        )
+        XCTAssertEqual(
+            RustModules.module(of: entity("<Cart as Fn(u8)>.call(&self)", "call", kind: .method, container: ["Cart"])),
+            ["cart"]
+        )
+        XCTAssertEqual(RustModules.module(of: entity("a.b.Cart", "Cart", kind: .type)), ["cart", "a", "b"])
+    }
+
+    func testUseDeclarationsBindEachNameAndGlob() {
+        let (names, globs) = RustModules.imports(in: """
+        use std::fmt;
+        pub(crate) use crate::cart::{Cart, item::{self, Item as Line}, total};
+        use super::*;
+        // use ignored::Name;
+        use ::rand as random;
+        use self::util::{};
+        extern crate serde as json;
+        fn f() { let used = 1; }
+        use crate::tax::r#match;
+        """)
+
+        XCTAssertEqual(names.map { "\($0.local)=\($0.path.joined(separator: "::"))" }, [
+            "fmt=std::fmt", "Cart=crate::cart::Cart", "item=crate::cart::item", "Line=crate::cart::item::Item",
+            "total=crate::cart::total", "random=rand", "json=serde", "match=crate::tax::match"
+        ])
+        XCTAssertEqual(globs, [RustModules.Glob(path: ["super"], module: [])])
+    }
+
+    func testEachUseBelongsToTheInlineModuleAroundIt() {
+        let (names, globs) = RustModules.imports(in: """
+        use crate::top;
+        extern "C" { fn abs(x: i32) -> i32; }
+        fn brace() -> char { let c = '{'; '}' }
+        pub(crate) mod outer {
+            use super::*;
+            fn body<'a>(s: &'a str) { use crate::local; }
+            mod inner { use crate::deep::{a, b}; }
+            use crate::after;
+        }
+        use crate::last;
+        """)
+
+        XCTAssertEqual(names.map { "\($0.module.joined(separator: ".")):\($0.local)" }, [
+            ":top", "outer:local", "outer.inner:a", "outer.inner:b", "outer:after", ":last"
+        ])
+        XCTAssertEqual(globs, [RustModules.Glob(path: ["super"], module: ["outer"])])
+    }
+
+    func testUnderscoreImportsBindNothing() {
+        let (names, _) = RustModules.imports(in: "use std::io::Write as _;\nextern crate alloc as _;")
+        XCTAssertEqual(names, [])
+    }
+}

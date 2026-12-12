@@ -72,13 +72,14 @@ extension HeuristicConcernGrouper {
             }
             return node.fieldName == "name" && (parent.kind.hasSuffix("_declaration") ||
                 parent.kind.hasSuffix("_definition") || parent.kind == "variable_declarator" ||
-                parent.kind == "type_spec" || parent.kind == "type_alias")
+                parent.kind == "type_spec" || parent.kind == "type_alias"
+                || language == .rust && parent.kind.hasSuffix("_item"))
         }
 
         private static func isTypeReference(_ node: SyntaxNode, language: SourceLanguage) -> Bool {
             switch language {
             case .swift: node.kind == "type_identifier" || node.kind == "user_type"
-            case .typescript, .go: node.kind == "type_identifier"
+            case .typescript, .go, .rust: node.kind == "type_identifier"
             case .javascript, .python: false
             }
         }
@@ -93,7 +94,7 @@ extension HeuristicConcernGrouper {
                 node.children.filter { $0.kind == "string" }
             case .python:
                 node.children.filter { $0.kind == "interpolation" }.flatMap(pythonInterpolationExpressions)
-            case .go:
+            case .go, .rust:
                 []
             }
         }

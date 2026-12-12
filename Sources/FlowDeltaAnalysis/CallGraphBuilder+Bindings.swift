@@ -60,6 +60,10 @@ extension CallResolver {
         .python: [
             "as_pattern_target": ["*"], "assignment": ["left"], "for_in_clause": ["left"], "for_statement": ["left"],
             "lambda_parameters": ["*"], "named_expression": ["name"]
+        ],
+        .rust: [
+            "closure_parameters": ["*"], "for_expression": ["pattern"], "let_condition": ["pattern"],
+            "let_declaration": ["pattern"], "parameter": ["pattern"]
         ]
     ]
 
@@ -68,7 +72,9 @@ extension CallResolver {
     private static func collectBindings(in target: SyntaxNode, into names: inout Set<String>) {
         var pending = [target]
         while let node = pending.popLast() {
-            if node.kind == "identifier" || node.kind == "shorthand_property_identifier_pattern" {
+            if node.kind == "identifier" || node.kind == "shorthand_property_identifier_pattern"
+                || node.kind == "shorthand_field_identifier"
+            {
                 names.insert(node.text)
                 continue
             }
@@ -81,8 +87,9 @@ extension CallResolver {
     }
 
     private static let patternKinds: Set<String> = [
-        "array_pattern", "assignment_pattern", "default_parameter", "expression_list", "list_pattern",
-        "list_splat_pattern", "object_assignment_pattern", "object_pattern", "pair_pattern", "pattern_list",
-        "rest_pattern", "tuple_pattern"
+        "array_pattern", "assignment_pattern", "captured_pattern", "default_parameter", "expression_list",
+        "field_pattern", "list_pattern", "list_splat_pattern", "mut_pattern", "object_assignment_pattern",
+        "object_pattern", "or_pattern", "pair_pattern", "pattern_list", "ref_pattern", "reference_pattern",
+        "rest_pattern", "slice_pattern", "struct_pattern", "tuple_pattern", "tuple_struct_pattern"
     ]
 }
