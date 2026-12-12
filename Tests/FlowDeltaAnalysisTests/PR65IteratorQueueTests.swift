@@ -332,6 +332,35 @@ final class PR65IteratorQueueTests: XCTestCase {
         XCTAssertTrue(sawCompletion)
     }
 
+    // MARK: A7 (R1-3 coverage)
+
+    func testReturnOnOneBranchLeavesTheNextAdvanceUncertain() throws {
+        func fixture(_ name: String, close: String) -> String {
+            """
+            async function \(name)(flag) {
+                let item = new Slow();
+                async function* gen() { item = new Fast(); yield 0; }
+                const it = gen();
+                \(close)
+                await it.next();
+                return item.charge();
+            }
+            """
+        }
+        let report = try analyzeMembers([
+            ("use.js", .javascript, "", [
+                PR60Script.prelude,
+                fixture("maybe", close: "if (flag) it.return();"),
+                fixture("closed", close: "it.return();"),
+                fixture("open", close: "")
+            ].joined(separator: "\n"))
+        ])
+        XCTAssertEqual(
+            try pr53Edges(report, callers: ["closed", "maybe", "open"], members: ["charge"]),
+            ["closed -> Slow.charge @ use.js", "maybe -> ?charge", "open -> Fast.charge @ use.js"]
+        )
+    }
+
     // MARK: Helpers
 
     private func request(
