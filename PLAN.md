@@ -10,13 +10,13 @@ Given a base revision and target revision, FlowDelta produces:
 
 1. entity triage for added, removed, modified, moved, renamed, and unchanged declarations;
 2. confidence-bearing syntax correspondence and insert/delete/update/move edits;
-3. statement-level control-flow graphs for changed Swift, TypeScript/JavaScript, Python, and Go callables;
+3. statement-level control-flow graphs for changed Swift, TypeScript/JavaScript, Python, Go, and Rust callables;
 4. def-use deltas for every language, plus syntax-derived and optionally index-enriched call graphs;
 5. a matched graph delta with added, removed, retained, modified, and basis-labeled affected nodes;
 6. native AppKit review views and portable table, JSON, Mermaid, and Markdown artifacts, plus SARIF, affected-range, CodeQL and pull request comment exports;
 7. review lenses over the same delta: changed execution paths, interdiffs between iterations, stack plans, conflict previews, coverage gaps and per-node explanations.
 
-`affected` is always basis-labeled. M2 supports control and data context; since M4, control context follows control dependence rather than reachability. Call claims retain their syntax or optional IndexStoreDB-extension provenance.
+`affected` is always basis-labeled. M2 supports control and data context; since M4, control context follows control dependence rather than reachability. Call claims retain their provenance: syntax, the optional IndexStoreDB extension, or a SCIP index.
 
 ## Architecture
 
@@ -27,6 +27,7 @@ Given a base revision and target revision, FlowDelta produces:
 | Parse | `FlowDeltaParse` | Exact-pinned tree-sitter grammars → normalized package-owned IR |
 | Triage/match | `FlowDeltaMatch` | entity cascade and GumTree-style syntax mapping |
 | Flow | `FlowDeltaFlow` | bounded statement-level CFG lowering with recorded synthesis roles, regions and kills; def-use from syntax |
+| Enrichment | `FlowDeltaSCIP` | dependency-free SCIP index reader and call-graph enricher (Go, Rust and any other SCIP indexer) |
 | Delta | `FlowDeltaAnalysis` | staged, lazy and concurrent revision orchestration, CFG/data projection, basis-labeled causality, rewrite noise, concern grouping, call graph, interdiff and conflict analysis |
 | Layout | `FlowDeltaLayout` | deterministic layered layout: dominator-anchored ranks, long edges straightened into few columns, crossing reduction, per-gap route tracks and nested back-edge lanes |
 | Present | `FlowDeltaUI` | AppKit, accessible layer-backed node views, Core Animation, highlighted source |
@@ -153,6 +154,14 @@ Deferred beyond 0.4.0:
 - full Swift, TypeScript and JavaScript binding rules.
 
 Compact JSON (about 4.6× smaller) is also deferred, because the goldens are pretty-printed. GitX adopts 0.4.0 separately.
+
+### Rust, Go 0.25 and SCIP enrichment
+
+- **Rust** is the sixth language, analyzed to Go's depth: tree-sitter-rust 0.24.2, entities, CFG, def-use, rewrite noise, call graph and member stacks. Crates and modules come from paths in Cargo's layout.
+- **Go** moves to tree-sitter-go 0.25.0. Its `statement_list` wrapper is flattened during conversion, so Go trees, node IDs and output are unchanged. Generic instantiation calls such as `Pick[int](x)` now resolve.
+- **SCIP.** `FlowDeltaSCIP` enriches call graphs from SCIP indexes of the target revision (`analyze --scip`, the Action's `scip` input). The merge it shares with the IndexStore extension moved to `FlowDeltaCore` as `IndexedCallMerge`.
+
+Design: `notes/020-rust-go-design.md`.
 
 ## M1 release gate
 
