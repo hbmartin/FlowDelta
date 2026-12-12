@@ -42,6 +42,8 @@ struct ScriptIteratorPrefix {
 
     private let flow: ScriptReceiverFlow
     private let resumeAfter: Int?
+    /// Each resumed `yield` may also throw, as it does when `throw()` resumes the generator.
+    private var resumeThrows = false
     private let isAsync: Bool
     private(set) var canThrowBeforeSuspending = false
     private(set) var mayThrow = false
@@ -80,10 +82,12 @@ struct ScriptIteratorPrefix {
         statements: ArraySlice<SyntaxNode>,
         isAsync: Bool,
         resumeAfter: Int? = nil,
+        resumeThrows: Bool = false,
         includeInitialPrefix: Bool = true
     ) {
         self.flow = flow
         self.resumeAfter = resumeAfter
+        self.resumeThrows = resumeThrows
         self.isAsync = isAsync
         let outcome = visit(statements, from: includeInitialPrefix ? .immediate : .deferred)
         canThrowBeforeSuspending = outcome.throwsFrom.contains(.immediate)
@@ -258,6 +262,9 @@ struct ScriptIteratorPrefix {
             // while walking the shared suffix once, including yields inside compound statements.
             resumePoints.insert(node.id)
             result.next = [.immediate, .deferred]
+            if resumeThrows {
+                result.throwsFrom.insert(.immediate)
+            }
         } else {
             result.next = resumeAfter == nil ? [] : .deferred
         }

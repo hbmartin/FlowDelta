@@ -256,6 +256,57 @@ final class PR65IteratorCleanupTests: XCTestCase {
         }
     }
 
+    // MARK: B5 (R2-6)
+
+    func testIdleAsyncThrowRunsPostCatchCodeBeforeReturning() throws {
+        let generator = "async function* gen() { for (;;) { try { yield 0; } catch {} item = new Fast(); } }"
+        let report = try analyzeMembers([
+            ("use.js", .javascript, "", PR60Script.prelude + "\n" + """
+            async function idle() {
+                let item = new Slow();
+                \(generator)
+                const it = gen();
+                await it.next();
+                item = new Slow();
+                const thrown = it.throw(0);
+                return item.charge();
+            }
+            async function delayed() {
+                let item = new Slow();
+                async function* gen() { try { yield 0; } catch {} item = new Fast(); yield 1; }
+                const it = gen();
+                const first = it.next();
+                const thrown = it.throw(0);
+                item = new Slow();
+                await 0;
+                return item.charge();
+            }
+            async function handled() {
+                let item = new Slow();
+                async function* gen() { for (;;) { try { yield 0; return; } catch {} item = new Fast(); } }
+                const it = gen();
+                await it.next();
+                item = new Slow();
+                const thrown = it.throw(0);
+                return item.charge();
+            }
+            async function running() {
+                let item = new Slow();
+                async function* gen() { try { yield 0; } catch {} item = new Fast(); }
+                const it = gen();
+                const first = it.next();
+                item = new Slow();
+                const thrown = it.throw(0);
+                return item.charge();
+            }
+            """)
+        ])
+        XCTAssertEqual(
+            try pr53Edges(report, callers: ["idle", "delayed", "handled", "running"], members: ["charge"]),
+            ["delayed -> ?charge", "handled -> ?charge", "idle -> ?charge", "running -> Slow.charge @ use.js"]
+        )
+    }
+
     // MARK: Helpers
 
     private func syncReplay(_ source: String) throws
