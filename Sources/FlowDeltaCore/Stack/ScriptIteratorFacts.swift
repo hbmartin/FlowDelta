@@ -270,10 +270,50 @@ struct ScriptIteratorSchedule {
 
     let statements: [Statement]?
     let supportsProtectedResume: Bool
+    /// Some `yield` pauses outside every `finally`, so `return()` there finishes without cleanup.
+    private let hasYieldOutsideFinalizer: Bool
+    /// Some `yield` pauses outside every handler and `finally`, so `throw()` there finishes without cleanup.
+    private let hasYieldOutsideHandler: Bool
 
     init(body: SyntaxNode, isAsync: Bool = false) {
         statements = Self.orderedStatements(in: body)
         supportsProtectedResume = statements == nil && Self.supportsProtectedResume(body, isAsync: isAsync)
+        (hasYieldOutsideFinalizer, hasYieldOutsideHandler) = Self.uncoveredYields(in: body)
+    }
+
+    func mayPauseOutsideCleanup(throwing: Bool) -> Bool {
+        throwing ? hasYieldOutsideHandler : hasYieldOutsideFinalizer
+    }
+
+    private static func uncoveredYields(in body: SyntaxNode) -> (returning: Bool, throwing: Bool) {
+        var returning = false
+        var throwing = false
+        var pending: [(node: SyntaxNode, finalized: Bool, handled: Bool)] = [(body, false, false)]
+        while let (node, finalized, handled) = pending.popLast(), !returning || !throwing {
+            if ScriptReceiverFlow.callables.contains(node.kind) {
+                continue
+            }
+            if node.kind == "yield_expression" {
+                returning = returning || !finalized
+                throwing = throwing || !finalized && !handled
+            }
+            guard node.kind == "try_statement" else {
+                pending += node.children.filter(\.isNamed).map { ($0, finalized, handled) }
+                continue
+            }
+            let finalizer = node.firstChild(fieldName: "finalizer")
+            let handler = node.firstChild(fieldName: "handler")
+            for child in node.children where child.isNamed {
+                if child.id == finalizer?.id {
+                    pending.append((child, finalized, handled))
+                } else if child.id == handler?.id {
+                    pending.append((child, finalized || finalizer != nil, handled))
+                } else {
+                    pending.append((child, finalized || finalizer != nil, handled || handler != nil))
+                }
+            }
+        }
+        return (returning, throwing)
     }
 
     private static let resumableAncestors: Set<String> = [

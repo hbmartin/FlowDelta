@@ -58,6 +58,66 @@ final class PR65IteratorCleanupTests: XCTestCase {
         XCTAssertFalse(result.writes.contains("Caught"))
     }
 
+    // MARK: B2 (R3-3)
+
+    func testReturnAtTopLevelYieldSkipsLaterFinalizer() throws {
+        let sync = try syncReplay("""
+        function run() {
+            let item = new Slow();
+            function* gen() { yield 0; try { flush(); } finally { throw new Error(); } }
+            const it = gen();
+            it.next();
+            try { it.return(); item = new Continued(); } catch { item = new Caught(); }
+        }
+        """)
+        XCTAssertFalse(sync.exhausted)
+        XCTAssertTrue(sync.writes.contains("Continued"))
+        XCTAssertFalse(sync.writes.contains("Caught"))
+
+        let async = try replay("""
+        async function run() {
+            let item = new Slow();
+            async function* gen() { yield 0; try { await flush(); } finally { throw new Error(); } }
+            const it = gen();
+            await it.next();
+            try { await it.return(); item = new Continued(); } catch { item = new Caught(); }
+        }
+        """)
+        XCTAssertFalse(async.exhausted)
+        XCTAssertTrue(async.writes.contains("Continued"))
+    }
+
+    func testReturnFromUncertainPauseKeepsUncoveredYield() throws {
+        let result = try syncReplay("""
+        function run(flag) {
+            let item = new Slow();
+            function* gen() { yield 0; try { yield 1; } finally { throw new Error(); } }
+            const it = gen();
+            it.next();
+            if (flag) it.next();
+            try { it.return(); item = new Continued(); } catch { item = new Caught(); }
+        }
+        """)
+        XCTAssertFalse(result.exhausted)
+        XCTAssertTrue(result.writes.isSuperset(of: ["Continued", "Caught"]))
+    }
+
+    func testReturnFromUncertainPauseInsideFinalizerStillRunsIt() throws {
+        let result = try syncReplay("""
+        function run(flag) {
+            let item = new Slow();
+            function* gen() { try { yield 0; if (flag) { yield 1; } } finally { throw new Error(); } }
+            const it = gen();
+            it.next();
+            if (flag) it.next();
+            try { it.return(); item = new Continued(); } catch { item = new Caught(); }
+        }
+        """)
+        XCTAssertFalse(result.exhausted)
+        XCTAssertTrue(result.writes.contains("Caught"))
+        XCTAssertFalse(result.writes.contains("Continued"))
+    }
+
     // MARK: Helpers
 
     private func syncReplay(_ source: String) throws

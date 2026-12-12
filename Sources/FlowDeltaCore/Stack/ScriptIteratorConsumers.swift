@@ -118,6 +118,7 @@ extension ScriptInvocationEffects {
         canResume: Bool = true
     ) -> [Path] {
         var result = state
+        let schedule = flow.iteratorSchedules[replay.body.id]
         switch progress {
         case .complete:
             return [Path(exit: throwing ? .thrown : .normal, state: result)]
@@ -126,7 +127,8 @@ extension ScriptInvocationEffects {
                 replay, frame: frame, injected: throwing ? .thrown : .returned(.nullish), from: state, context: context
             )
             return finishProtectedIterator(paths, replay: replay, context: context)
-        case let .ready(frame) where frame.statement == 0 && frame.suspension == nil:
+        case let .ready(frame) where frame.suspension == nil && (frame.statement == 0 || schedule?.statements != nil):
+            // Unstarted, or paused at a top-level `yield` with no active cleanup.
             publish(.complete(), replay: replay, state: &result)
             return [Path(exit: throwing ? .thrown : .normal, state: result)]
         default:
@@ -144,7 +146,7 @@ extension ScriptInvocationEffects {
             throwing: throwing,
             from: result
         )
-        if progress.mayBypassCleanup {
+        if progress.mayBypassCleanup || schedule?.mayPauseOutsideCleanup(throwing: throwing) != false {
             publish(.complete(), replay: replay, state: &result)
             return outcomes + [Path(exit: throwing ? .thrown : .normal, state: result)]
         }
