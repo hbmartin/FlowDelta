@@ -162,6 +162,14 @@ extension PythonPackageBindings {
     private mutating func read(
         _ node: Node, text: String, conditional: Bool, scope: EvaluationScope, executes: Bool, work: inout Evaluation
     ) {
+        if node.hasError || node.isMissing {
+            // Only a broken module statement can reach here: an error makes every enclosing node broken too.
+            let names = recoveredBindings(in: node, text: text)
+            if !names.isEmpty {
+                work.pending.append(.invalidate(names, offset: NSMaxRange(node.range)))
+            }
+            return
+        }
         let declaration = node.child(byFieldName: "definition") ?? node
         switch declaration.nodeType {
         case "class_definition", "function_definition", "lambda":
@@ -313,6 +321,52 @@ extension PythonPackageBindings {
             pending.append(.visit(body, conditional: conditional, scope: .packageDiscovery, executes: false))
         }
     }
+
+    /// The names a statement the parser could not fully read may bind in its scope: the names it defines, the
+    /// targets it assigns or imports outside nested scopes, and the names that error recovery leaves after `class`,
+    /// `def`, `for` or `as`, or before an assignment operator.
+    private func recoveredBindings(in statement: Node, text: String) -> Set<String> {
+        var bound: Set<String> = []
+        var pending = [statement]
+        while let node = pending.popLast() {
+            let kind = node.nodeType ?? ""
+            if Self.definitionScopes.contains(kind) {
+                if let name = spelling(node.child(byFieldName: "name"), in: text) {
+                    bound.insert(name)
+                }
+                let body = node.child(byFieldName: "body")
+                if kind == "class_definition", let body {
+                    bound.formUnion(classGlobals(in: body, text: text))
+                }
+                // The body binds in its own scope; the rest runs where the definition does.
+                pending += node.cursorChildren.filter { $0.isNamed && $0.id != body?.id }
+                continue
+            }
+            if kind == "import_statement" || kind == "import_from_statement" {
+                bound.formUnion(importedNames(of: node, text: text))
+                continue
+            }
+            bound.formUnion(targets(in: node).flatMap { names(in: $0, text: text) })
+            let parts = node.cursorChildren
+            if kind == "ERROR" {
+                for (index, part) in parts.enumerated() where part.childCount == 0 {
+                    // Recovery can read a keyword as an identifier.
+                    let token = spelling(part, in: text) ?? ""
+                    if ["class", "def", "for", "as"].contains(token), parts.indices.contains(index + 1) {
+                        bound.formUnion(names(in: parts[index + 1], text: text))
+                    } else if Self.assignmentOperators.contains(token), index > 0 {
+                        bound.formUnion(names(in: parts[index - 1], text: text))
+                    }
+                }
+            }
+            pending += parts.filter(\.isNamed)
+        }
+        return bound
+    }
+
+    private static let assignmentOperators: Set<String> = [
+        "=", ":=", "+=", "-=", "*=", "/=", "//=", "%=", "**=", "@=", ">>=", "<<=", "&=", "^=", "|="
+    ]
 
     private func classGlobals(in body: Node, text: String) -> Set<String> {
         var names: Set<String> = []

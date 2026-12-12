@@ -62,7 +62,8 @@ struct ScriptInvocationEffects {
         let callable: StableID
         let mode: Mode
         let active: Set<StableID>
-        let callSites: [StableID]
+        /// The call path, for a replay whose result depends on it, or nil for one shared by every call path.
+        var callSites: [StableID]?
         let values: [Location: ScriptCallbackValue]
         let receiverHints: [Location: ReceiverTypeHint]
         let initialized: Set<Location>
@@ -105,6 +106,8 @@ struct ScriptInvocationEffects {
     private(set) var wideningInvocationInspections = 0
     private(set) var iteratorPreviewInspections = 0
     private var transfers: [Key: [Path]] = [:]
+    /// Whether the replay in progress has read its call path, which only names the iterators it creates.
+    var readsCallSites = false
     private struct ThrowSummary {
         var state: State
         var changedValues: Set<Location> = []
@@ -211,11 +214,11 @@ struct ScriptInvocationEffects {
         let receiverHints = state.receiverHints.filter { !range.contains($0.key.scope.lowerBound) }
         let initialized = state.initialized.filter { !range.contains($0.scope.lowerBound) }
         let maybeInitialized = state.maybeInitialized.filter { !range.contains($0.scope.lowerBound) }
-        let key = Key(
+        var key = Key(
             callable: closure.id,
             mode: context.mode,
             active: context.active,
-            callSites: context.callSites,
+            callSites: nil,
             values: incoming,
             receiverHints: receiverHints,
             initialized: initialized,
@@ -224,9 +227,11 @@ struct ScriptInvocationEffects {
             generatorArguments: generatorArguments,
             deferredScope: context.deferredScope
         )
-        if let cached = transfers[key] {
+        if let cached = cachedPaths(for: &key, callSites: context.callSites) {
             return applying(cached, to: state)
         }
+        let outerReadsCallSites = readsCallSites
+        readsCallSites = false
 
         var local = State(
             values: incoming.merging(parameters) { _, value in value },
@@ -289,10 +294,32 @@ struct ScriptInvocationEffects {
         paths = merged(paths).map {
             transfer(of: $0, scope: range, incoming: key, closure: closure, context: context)
         }
+        cache(paths, for: key, outerReadsCallSites: outerReadsCallSites)
+        return applying(paths, to: state)
+    }
+
+    /// The paths of an earlier replay with the key, which a replay that never read its call path shares with every
+    /// call path.
+    private mutating func cachedPaths(for key: inout Key, callSites: [StableID]) -> [Path]? {
+        if let shared = transfers[key] {
+            return shared
+        }
+        key.callSites = callSites
+        guard let cached = transfers[key] else { return nil }
+        readsCallSites = true
+        return cached
+    }
+
+    private mutating func cache(_ paths: [Path], for key: Key, outerReadsCallSites: Bool) {
+        var key = key
+        if !readsCallSites {
+            key.callSites = nil
+        }
+        // The caller's call path prefixes this one.
+        readsCallSites = outerReadsCallSites || readsCallSites
         if !exhausted {
             transfers[key] = paths
         }
-        return applying(paths, to: state)
     }
 
     private func applying(_ paths: [Path], to state: State) -> [Path] {
@@ -320,24 +347,6 @@ struct ScriptInvocationEffects {
         result.initialized = result.initialized.filter { !range.contains($0.scope.lowerBound) }
         result.maybeInitialized = result.maybeInitialized.filter { !range.contains($0.scope.lowerBound) }
         return Path(exit: exit, state: result, returnedIterator: path.returnedIterator)
-    }
-
-    func merged(_ paths: [Path]) -> [Path] {
-        var order: [Exit] = []
-        var groups: [Exit: [Path]] = [:]
-        for path in paths {
-            if groups[path.exit] == nil {
-                order.append(path.exit)
-            }
-            groups[path.exit, default: []].append(path)
-        }
-        return order.compactMap { exit in
-            guard let group = groups[exit], let first = group.first else { return nil }
-            let iterator = group.dropFirst().reduce(first.returnedIterator) {
-                ScriptIteratorFact.joined($0, $1.returnedIterator)
-            }
-            return Path(exit: exit, state: joined(group.map(\.state)), returnedIterator: iterator)
-        }
     }
 
     mutating func flushThrows() {
@@ -393,28 +402,6 @@ struct ScriptInvocationEffects {
         stops.removeLast(stops.count - start)
         stops.append(contentsOf: paths.filter { !matches($0.exit) })
         return paths.filter { matches($0.exit) }
-    }
-
-    func applying(_ transfer: State, to initial: State) -> State {
-        var result = initial
-        if flow.hasAsyncIterators {
-            for (location, value) in transfer.values {
-                updateCallback(value, at: location, in: &result)
-            }
-        } else {
-            result.values.merge(transfer.values, uniquingKeysWith: { _, new in new })
-        }
-        result.receiverHints.merge(transfer.receiverHints, uniquingKeysWith: { _, new in new })
-        result.initialized.formUnion(transfer.initialized)
-        result.maybeInitialized.formUnion(transfer.maybeInitialized)
-        result.writes.formUnion(transfer.writes)
-        result.detached.formUnion(transfer.detached)
-        if result.uninterrupted {
-            result.definite.formUnion(transfer.definite)
-        }
-        result.uninterrupted = result.uninterrupted && transfer.uninterrupted
-        result.iteratorFrame = transfer.iteratorFrame
-        return result
     }
 }
 

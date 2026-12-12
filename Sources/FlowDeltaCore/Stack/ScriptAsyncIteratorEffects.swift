@@ -12,6 +12,7 @@ extension ScriptInvocationEffects {
         createdBy closure: SyntaxNode, at node: SyntaxNode, context: Context, in outcomes: inout [Path]
     ) {
         guard Self.isGenerator(closure) else { return }
+        readsCallSites = true
         let reference = ScriptIteratorFact.Reference(
             creation: node.id,
             callable: closure.id,
