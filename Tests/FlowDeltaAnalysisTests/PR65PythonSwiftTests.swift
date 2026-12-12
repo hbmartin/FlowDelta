@@ -42,6 +42,73 @@ final class PR65PythonSwiftTests: XCTestCase {
         )
     }
 
+    // MARK: - Python joined managers
+
+    func testJoinedManagersKeepEveryPhaseAndCallTimeWrites() throws {
+        let report = try analyzeMembers([("managers.py", .python, "", Self.classes + """
+        from contextlib import contextmanager
+
+        def wrap(fn): return fn
+
+        @contextmanager
+        def enter():
+            global entry, exit
+            entry = B()
+            yield
+
+        @contextmanager
+        def leave():
+            global entry, exit
+            yield
+            exit = B()
+
+        @wrap
+        def risky():
+            global entry
+            entry = B()
+            yield
+
+        def conditional_read(flag):
+            global entry, exit
+            entry = A()
+            exit = A()
+            selected = enter if flag else leave
+            with selected():
+                entry.hit()
+            return exit.hit()
+
+        def mixed_read(flag):
+            global entry, exit
+            entry = A()
+            exit = A()
+            if flag:
+                selected = risky
+            else:
+                selected = leave
+            with selected():
+                entry.hit()
+            return exit.hit()
+
+        def same_read(flag):
+            global entry, exit
+            entry = A()
+            exit = A()
+            selected = leave if flag else leave
+            with selected():
+                entry.hit()
+            return exit.hit()
+        """)])
+        XCTAssertEqual(
+            try pr53Edges(report, callers: ["conditional_read", "mixed_read", "same_read"], members: ["hit"]),
+            [
+                "conditional_read -> ?hit",
+                "mixed_read -> ?hit",
+                "same_read -> ?hit",
+                "same_read -> A.hit @ managers.py"
+            ]
+        )
+    }
+
     // MARK: - Python syntax recovery
 
     func testBrokenModuleStatementInvalidatesTheNamesItMayBind() throws {

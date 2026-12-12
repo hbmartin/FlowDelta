@@ -302,12 +302,31 @@ extension PythonReceiverFlow {
         Self.constructor(type) { binding($0, at: offset) ?? namespace.binding($0, at: offset) }
     }
 
-    /// The callable an assignment such as `effect = swap` copies.
+    /// The callable an assignment such as `effect = swap` or `effect = swap if flag else keep` copies.
     func aliasedCallable(_ node: SyntaxNode, in state: Bindings) -> State? {
         guard node.kind == "assignment", node.firstChild(fieldName: "type") == nil,
               node.firstChild(fieldName: "left")?.kind == "identifier",
-              let value = node.firstChild(fieldName: "right"), value.kind == "identifier"
+              let value = node.firstChild(fieldName: "right")
         else { return nil }
+        return callableValue(value, in: state)
+    }
+
+    private func callableValue(_ value: SyntaxNode, in state: Bindings) -> State? {
+        let operands = value.children.filter { $0.isNamed && $0.kind != "comment" }
+        switch value.kind {
+        case "identifier":
+            break
+        case "parenthesized_expression":
+            return operands.count == 1 ? callableValue(operands[0], in: state) : nil
+        case "conditional_expression":
+            // `consequence if condition else alternative`: a name copied from either arm may hold either value.
+            guard operands.count == 3 else { return nil }
+            let arms = [operands[0], operands[2]].map { callableValue($0, in: state) }
+            guard arms.contains(where: { $0 != nil }) else { return nil }
+            return Self.joined(Set(arms.map { $0 ?? .unknown }))
+        default:
+            return nil
+        }
         let offset = value.range.start.utf16Offset
         if let local = expressionState(value.text, in: state) {
             if case .callable = local {
@@ -347,10 +366,11 @@ extension PythonReceiverFlow {
         if !alike {
             let kinds = Set(callables.map(\.effects.kind))
             effects = PythonCallableEffects(kind: kinds.count == 1 ? first.effects.kind : .synchronous, writes: writes)
-            let managers = callables.compactMap(\.effects.managerWrites)
-            if managers.count == states.count {
-                effects.managerWrites = managers.reduce(into: [:]) { phases, manager in
-                    phases.merge(manager) { $0.union($1) }
+            effects.mayRunWhenCalled = callables.contains { $0.effects.mayRunWhenCalled }
+            // A manager's phases replace its execution kind, so every other callable keeps its own kinds beside them.
+            if callables.contains(where: { $0.effects.managerWrites != nil }) {
+                effects.managerWrites = callables.reduce(into: [:]) { phases, callable in
+                    phases.merge(callable.effects.writesByExecutionKind) { $0.union($1) }
                 }
             }
         }

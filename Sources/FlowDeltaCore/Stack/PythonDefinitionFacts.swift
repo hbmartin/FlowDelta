@@ -43,7 +43,7 @@ struct PythonCallableEffects: Hashable, Sendable {
         if let managerWrites {
             return managerWrites
         }
-        return mayRunWhenCalled ? [kind: writes, .synchronous: writes] : [kind: writes]
+        return mayRunWhenCalled && kind != .synchronous ? [kind: writes, .synchronous: writes] : [kind: writes]
     }
 }
 
