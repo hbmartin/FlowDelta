@@ -109,6 +109,51 @@ final class PR65PythonSwiftTests: XCTestCase {
         )
     }
 
+    func testFailedManagerEntryRunsItsCleanup() throws {
+        let report = try analyzeMembers([("managers.py", .python, "", Self.classes + """
+        from contextlib import contextmanager
+
+        def risky(): pass
+
+        @contextmanager
+        def guarded():
+            global shared
+            try:
+                risky()
+                yield
+            finally:
+                shared = B()
+
+        @contextmanager
+        def plain():
+            yield
+
+        def guarded_read():
+            global shared
+            shared = A()
+            try:
+                with guarded():
+                    while True:
+                        pass
+            except:
+                return shared.hit()
+
+        def plain_read():
+            global shared
+            shared = A()
+            try:
+                with plain():
+                    while True:
+                        pass
+            except:
+                return shared.hit()
+        """)])
+        XCTAssertEqual(
+            try pr53Edges(report, callers: ["guarded_read", "plain_read"], members: ["hit"]),
+            ["guarded_read -> ?hit", "plain_read -> A.hit @ managers.py"]
+        )
+    }
+
     // MARK: - Python syntax recovery
 
     func testBrokenModuleStatementInvalidatesTheNamesItMayBind() throws {

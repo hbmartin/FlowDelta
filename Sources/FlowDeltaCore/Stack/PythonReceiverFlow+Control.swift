@@ -262,8 +262,10 @@ extension PythonReceiverFlow {
                 invalidateGlobals(writes, at: item, in: region, state: &state)
             }
             let cleanup = globalWriteDelta(manager?.writes[.managerExit] ?? [], in: region, state: state)
-            // A failed entry bypasses this manager's exit. Target assignment is protected after entry.
-            forward([AbruptExit(kind: .raising(nil), delta: [:])], in: region, state: state)
+            // A failed entry bypasses `__exit__`, but a generator manager that raises before its yield still runs
+            // the finally clauses around it, which its exit phase includes. Target assignment is protected after
+            // entry.
+            forward([AbruptExit(kind: .raising(nil), delta: cleanup)], in: region, state: state)
             let counts = loop.map { (loops[$0].breaks.count, loops[$0].continues.count) } ?? (0, 0)
             var loopValues: Bindings = [:]
             if let loop {
