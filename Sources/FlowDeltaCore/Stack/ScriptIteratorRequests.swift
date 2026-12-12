@@ -265,7 +265,7 @@ extension ScriptInvocationEffects {
             throwing = argument.contains { $0 != .fulfilled && $0 != .never }
         }
         let cleanup: [SyntaxNode] = if pending.ordinaryRequests == 0, pending.tail.count == 1,
-                                       let before = pending.beforeTail, isUnstartedOrComplete(before)
+                                       let before = pending.beforeTail, isUnstartedOrComplete(before, replay: replay)
         {
             []
         } else {
@@ -342,8 +342,8 @@ extension ScriptInvocationEffects {
         }
     }
 
-    private func isUnstartedOrComplete(_ progress: ScriptIteratorFact.Progress) -> Bool {
-        progress.isUnstartedOrComplete
+    private func isUnstartedOrComplete(_ progress: ScriptIteratorFact.Progress, replay: IteratorReplay) -> Bool {
+        progress.isUnstartedOrComplete(ordered: flow.iteratorSchedules[replay.body.id]?.statements != nil)
     }
 
     mutating func settleOrderedRequests(

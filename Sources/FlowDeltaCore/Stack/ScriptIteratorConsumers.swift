@@ -26,7 +26,7 @@ extension ScriptInvocationEffects {
             if case .complete = progress {
                 continue
             }
-            if progress.closesBeforeRunning {
+            if progress.closesBeforeRunning(ordered: flow.iteratorSchedules[body.id]?.statements != nil) {
                 continue
             }
             var possible = restoringIterator(progress.frame, to: state)
@@ -139,7 +139,7 @@ extension ScriptInvocationEffects {
                 replay, frame: frame, injected: throwing ? .thrown : .returned(.nullish), from: state, context: context
             )
             return finishProtectedIterator(paths, replay: replay, context: context)
-        case let .ready(frame) where frame.suspension == nil && (frame.statement == 0 || schedule?.statements != nil):
+        case .ready where progress.isUnstartedOrComplete(ordered: schedule?.statements != nil):
             // Unstarted, or paused at a top-level `yield` with no active cleanup.
             publish(.complete(), replay: replay, state: &result)
             return [Path(exit: throwing ? .thrown : .normal, state: result)]

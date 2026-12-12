@@ -188,20 +188,23 @@ enum ScriptIteratorFact: Hashable, Sendable {
         }
 
         /// A close runs no generator code here: the generator has not started, has finished, or waits at a
-        /// top-level `yield`, where no cleanup is active.
-        var isUnstartedOrComplete: Bool {
+        /// top-level `yield`, where no cleanup is active. Only an `ordered` body (one with a statement schedule)
+        /// pauses between top-level statements; elsewhere a frame without a suspension past statement 0 can be a
+        /// drain's mid-body marker.
+        func isUnstartedOrComplete(ordered: Bool) -> Bool {
             switch self {
             case .complete: true
-            case let .ready(frame): frame.suspension == nil
+            case let .ready(frame): frame.suspension == nil && (frame.statement == 0 || ordered)
             default: false
             }
         }
 
         /// The queue's first request closes the generator where that runs none of its code, so later requests
         /// find it finished.
-        var closesBeforeRunning: Bool {
+        func closesBeforeRunning(ordered: Bool) -> Bool {
             guard case let .pending(pending) = self, pending.ordinaryRequests == 0,
-                  pending.beforeTail?.isUnstartedOrComplete == true, case .control = pending.tail.first
+                  pending.beforeTail?.isUnstartedOrComplete(ordered: ordered) == true,
+                  case .control = pending.tail.first
             else { return false }
             return true
         }
