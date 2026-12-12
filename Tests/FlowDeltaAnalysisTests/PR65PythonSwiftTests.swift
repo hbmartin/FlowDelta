@@ -3,6 +3,53 @@
 import XCTest
 
 final class PR65PythonSwiftTests: XCTestCase {
+    // MARK: - Script replay cache
+
+    func testReplayCacheSharesResultsThatIgnoreTheCallPath() throws {
+        // Each helper calls the one below from two sites, so keying every replay by its call path took 2^12 replays
+        // and over 25,000 visits; sharing them takes under 200.
+        let helpers = (1 ... 12).map { "function h\($0)() { h\($0 - 1)(); h\($0 - 1)(); }" }.joined(separator: "\n")
+        let result = try replay("""
+        async function run() {
+            let item = new Slow();
+            function* unused() { yield 0; }
+            function h0() { item = new Fast(); }
+            \(helpers)
+            h12();
+        }
+        """, visitLimit: 2000)
+        XCTAssertFalse(result.exhausted)
+        XCTAssertTrue(result.continues)
+        XCTAssertTrue(result.writes.contains("Fast"))
+    }
+
+    func testFactoryCallsFromDifferentSitesMakeDistinctIterators() throws {
+        func fixture(_ name: String, second: String) -> String {
+            """
+            async function \(name)() {
+                let item = new Slow();
+                async function* gen() { yield 0; item = new Fast(); yield 1; }
+                function make() { return gen(); }
+                const first = make();
+                const second = \(second);
+                await first.next();
+                item = new Slow();
+                await second.next();
+                return item.charge();
+            }
+            """
+        }
+        let report = try analyzeMembers([
+            ("use.js", .javascript, "", [
+                PR60Script.prelude, fixture("distinct", second: "make()"), fixture("aliased", second: "first")
+            ].joined(separator: "\n"))
+        ])
+        XCTAssertEqual(
+            try pr53Edges(report, callers: ["distinct", "aliased"], members: ["charge"]),
+            ["aliased -> Fast.charge @ use.js", "distinct -> Slow.charge @ use.js"]
+        )
+    }
+
     // MARK: - Python decorated generators
 
     func testUnknownDecoratorGeneratorKeepsCallbackArgumentEffects() throws {
@@ -283,6 +330,31 @@ final class PR65PythonSwiftTests: XCTestCase {
         // Each declaration is seven nodes, so this file is over the default limit, as are the files it skips.
         let large = declarations(AnalysisLimits.default.maximumSyntaxNodesPerFile / 5)
         XCTAssertTrue(MemberImports.aliases(in: large).isEmpty)
+    }
+
+    private func replay(_ source: String, visitLimit: Int) throws
+        -> (continues: Bool, exhausted: Bool, writes: Set<String>)
+    {
+        let fixture = SourceSnapshot(path: "replay.js", revision: .init("test"), language: .javascript, text: source)
+        let parsed = try SourceAnalyzer().parse(fixture, limits: .default)
+        let entity = try XCTUnwrap(parsed.entities.first { $0.name == "run" })
+        let body = entity.body
+        let simple = Dictionary(uniqueKeysWithValues: ["Slow", "Fast"].map { ($0, 0) })
+        var flow = ScriptReceiverFlow(
+            entity: entity,
+            language: .javascript,
+            annotations: [],
+            simpleConstructors: simple
+        )
+        flow.collect(in: body)
+        var replay = ScriptInvocationEffects(flow: flow, node: body, visitLimit: visitLimit, atEntry: true)
+        var state = ScriptInvocationEffects.State(values: [:])
+        let checkpoint = replay.stopCheckpoint()
+        let continues = replay.visit(body, state: &state, context: .init(active: [], mode: .completion, isAsync: true))
+        let paths = replay.takeStops(from: checkpoint)
+        let writes = paths
+            .reduce(into: PR60Script.types(in: state.writes)) { $0.formUnion(PR60Script.types(in: $1.state.writes)) }
+        return (continues, replay.exhausted, writes)
     }
 
     private func moduleReceiver(_ name: String, after code: String) throws -> MemberReceiverBindings
