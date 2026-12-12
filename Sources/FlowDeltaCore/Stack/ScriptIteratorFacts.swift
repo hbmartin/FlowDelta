@@ -179,6 +179,13 @@ enum ScriptIteratorFact: Hashable, Sendable {
             }
         }
 
+        var isReady: Bool {
+            if case .ready = self {
+                return true
+            }
+            return false
+        }
+
         var frame: Frame? {
             switch self {
             case let .ready(frame), let .uncertain(frame?, _, _): frame

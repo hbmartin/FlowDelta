@@ -1,0 +1,175 @@
+@testable import FlowDeltaAnalysis
+@testable import FlowDeltaCore
+import XCTest
+
+final class PR65IteratorQueueTests: XCTestCase {
+    // MARK: A1 (R4-1, R2-4)
+
+    func testUnresumableProtectedSiteStaysUncertainAfterRejection() throws {
+        let result = try replay("""
+        async function run() {
+            let item = new Slow();
+            async function load() { throw 0; }
+            async function* gen() {
+                for await (const x of []) {}
+                const v = await load();
+                yield v;
+            }
+            const it = gen();
+            const p = it.next();
+            try { await p; item = new Unexpected(); } catch { item = new Caught(); }
+            await it.next();
+            item = new Continued();
+        }
+        """)
+        XCTAssertFalse(result.exhausted)
+        XCTAssertTrue(result.writes.contains("Caught"))
+        XCTAssertTrue(result.writes.contains("Continued"))
+    }
+
+    func testResumableProtectedSiteStillRejectsPrecisely() throws {
+        let result = try replay("""
+        async function run() {
+            let item = new Slow();
+            async function load() { throw 0; }
+            async function* gen() {
+                for await (const x of []) {}
+                await load();
+                yield 0;
+            }
+            const it = gen();
+            const p = it.next();
+            try { await p; item = new Unexpected(); } catch { item = new Caught(); }
+        }
+        """)
+        XCTAssertFalse(result.exhausted)
+        XCTAssertTrue(result.writes.contains("Caught"))
+        XCTAssertFalse(result.writes.contains("Unexpected"))
+    }
+
+    func testSettledRequestBeforeQueuedControlKeepsAKnownStart() throws {
+        let (body, flow) = try PR60Script.fixture("""
+        async function run() {
+            async function* gen() { yield 0; yield 1; }
+            const it = gen();
+            const p0 = it.next();
+            const p1 = it.next();
+            it.return();
+        }
+        """)
+        var replay = ScriptInvocationEffects(flow: flow, node: body, atEntry: true)
+        var state = ScriptInvocationEffects.State(values: [:])
+        XCTAssertTrue(replay.visit(body, state: &state, context: .init(active: [], mode: .completion, isAsync: true)))
+        let first = try request(named: "p0", in: state)
+        let location = flow.iteratorLocation(first.iterator)
+        let paths = replay.settleIteratorRequest(first, from: state)
+        XCTAssertEqual(paths.map(\.exit), [.normal])
+        for path in paths {
+            guard case let .pending(pending) = replay.iteratorProgress(at: location, state: path.state) else {
+                return XCTFail("Expected the queued requests to remain pending")
+            }
+            XCTAssertTrue(pending.canStart)
+            XCTAssertNil(pending.beforeTail)
+            XCTAssertEqual(pending.tail, [.control(.returning([.fulfilled]))])
+        }
+    }
+
+    func testSettledRequestBeforeQueuedControlDoesNotStartFromUnknownPosition() throws {
+        let (body, flow) = try PR60Script.fixture("""
+        async function run() {
+            async function load() { throw 0; }
+            async function* gen() {
+                for await (const x of []) {}
+                const v = await load();
+                yield v;
+            }
+            const it = gen();
+            const p0 = it.next();
+            const p1 = it.next();
+            it.return();
+        }
+        """)
+        var replay = ScriptInvocationEffects(flow: flow, node: body, atEntry: true)
+        var state = ScriptInvocationEffects.State(values: [:])
+        XCTAssertTrue(replay.visit(body, state: &state, context: .init(active: [], mode: .completion, isAsync: true)))
+        let first = try request(named: "p0", in: state)
+        let location = flow.iteratorLocation(first.iterator)
+        let paths = replay.settleIteratorRequest(first, from: state)
+        // The rejected `await load()` leaves the generator at a site it cannot resume.
+        XCTAssertTrue(paths.contains { $0.exit == .thrown })
+        for path in paths where path.exit != .blocked {
+            guard case let .pending(pending) = replay.iteratorProgress(at: location, state: path.state) else {
+                XCTFail("Expected the queued requests to remain pending")
+                continue
+            }
+            guard case .uncertain = pending.beforeTail else {
+                XCTFail("Expected the queue to wait behind an unknown position")
+                continue
+            }
+            XCTAssertFalse(pending.canStart)
+            XCTAssertEqual(pending.queued, 0)
+            XCTAssertEqual(pending.tail, [.advance, .control(.returning([.fulfilled]))])
+        }
+    }
+
+    func testUnreplayedRequestBeforeQueuedControlLeavesLaterAdvancesUnknown() throws {
+        // The first request cannot be replayed, so the second must not restart the generator from its old frame.
+        let result = try replay("""
+        async function run() {
+            let item = new Slow();
+            async function* gen() { const v = 1 + (await 0); throw v; }
+            const it = gen();
+            const p0 = it.next();
+            const p1 = it.next();
+            it.return();
+            try { await p0; } catch {}
+            try { await p1; item = new Continued(); } catch {}
+        }
+        """)
+        XCTAssertFalse(result.exhausted)
+        XCTAssertTrue(result.writes.contains("Continued"))
+    }
+
+    // MARK: Helpers
+
+    private func request(
+        named name: String, in state: ScriptInvocationEffects.State
+    ) throws -> ScriptInvocationEffects.IteratorRequest {
+        let value = try XCTUnwrap(state.values.first { $0.key.name == name }?.value.settlements?.first)
+        guard case let .iteratorRequest(request) = value else {
+            XCTFail("Expected an admitted request for \(name)")
+            throw XCTSkip("No request")
+        }
+        return request
+    }
+
+    private func replay(_ source: String, isAsync: Bool = true, visitLimit: Int = 2000) throws
+        -> (continues: Bool, exhausted: Bool, writes: Set<String>, exits: [ScriptInvocationEffects.Exit])
+    {
+        let fixture = SourceSnapshot(path: "replay.js", revision: .init("test"), language: .javascript, text: source)
+        let parsed = try SourceAnalyzer().parse(fixture, limits: .default)
+        let entity = try XCTUnwrap(parsed.entities.first { $0.name == "run" })
+        let body = entity.body
+        let constructors = ["Slow", "Fast", "Continued", "Unexpected", "Caught", "Reached", "Finalized", "Later"]
+        let simple = Dictionary(uniqueKeysWithValues: constructors.map { ($0, 0) })
+        var flow = ScriptReceiverFlow(
+            entity: entity,
+            language: .javascript,
+            annotations: [],
+            simpleConstructors: simple
+        )
+        flow.collect(in: body)
+        var replay = ScriptInvocationEffects(flow: flow, node: body, visitLimit: visitLimit, atEntry: true)
+        var state = ScriptInvocationEffects.State(values: [:])
+        let checkpoint = replay.stopCheckpoint()
+        let continues = replay.visit(
+            body,
+            state: &state,
+            context: .init(active: [], mode: .completion, isAsync: isAsync)
+        )
+        let paths = replay.takeStops(from: checkpoint)
+        let writes = paths
+            .reduce(into: PR60Script.types(in: state.writes)) { $0.formUnion(PR60Script.types(in: $1.state.writes)) }
+        return (continues, replay.exhausted, writes, paths.map(\.exit))
+    }
+}

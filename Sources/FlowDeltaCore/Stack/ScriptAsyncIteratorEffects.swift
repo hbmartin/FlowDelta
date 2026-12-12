@@ -177,6 +177,9 @@ extension ScriptInvocationEffects {
 
         if case let .ready(frame) = progress {
             if protectedResume || precise && frame.suspension != nil {
+                if let unknown = widenUnresumableIterator(replay, frame: frame, from: state) {
+                    return unknown
+                }
                 let paths = runProtectedIterator(replay, frame: frame, from: state, context: context)
                 if !replay.isAsync || context.mode == .completion {
                     return finishProtectedIterator(paths, replay: replay, context: context)
@@ -202,6 +205,9 @@ extension ScriptInvocationEffects {
     ) -> [Path] {
         if let sequence, frame.suspension == nil {
             return runSegment(replay, sequence: sequence, frame: frame, from: state, context: context)
+        }
+        if let unknown = widenUnresumableIterator(replay, frame: frame, from: state) {
+            return unknown
         }
         let paths = runProtectedIterator(replay, frame: frame, from: state, context: context)
         return finishProtectedIterator(paths, replay: replay, context: context)

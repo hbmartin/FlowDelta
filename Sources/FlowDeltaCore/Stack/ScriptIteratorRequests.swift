@@ -353,9 +353,9 @@ extension ScriptInvocationEffects {
         }
         return paths.map { path in
             guard path.exit != .blocked else { return path }
-            let position = iteratorProgress(at: replay.location, state: path.state)
+            let position = Self.settledPosition(iteratorProgress(at: replay.location, state: path.state))
             var output = path
-            let next = ScriptIteratorFact.Pending(
+            var next = ScriptIteratorFact.Pending(
                 frame: position.frame ?? pending.frame,
                 site: nil,
                 origin: request.origin,
@@ -367,18 +367,23 @@ extension ScriptInvocationEffects {
                 tail: tail,
                 beforeTail: remaining == 0 ? position : nil
             )
-            if remaining > 0, case .complete = position {
-                // Completed advances still settle in order before any remaining control requests.
-                var completed = next
-                completed.queued = 0
-                completed.beforeTail = position
-                completed.tail = Array(repeating: .advance, count: remaining) + tail
-                publish(.pending(completed), replay: replay, state: &output.state)
-            } else {
-                publish(.pending(next), replay: replay, state: &output.state)
+            if remaining > 0, !position.isReady {
+                // Only a known frame can start the remaining advances. Behind a finished or unknown
+                // position they settle in order, each from the position the previous one leaves.
+                next.canStart = false
+                next.queued = 0
+                next.beforeTail = position
+                next.tail = Array(repeating: .advance, count: remaining) + tail
             }
+            publish(.pending(next), replay: replay, state: &output.state)
             return output
         }
+    }
+
+    /// The position a settled request leaves. A queue position is never itself pending.
+    private static func settledPosition(_ progress: ScriptIteratorFact.Progress) -> ScriptIteratorFact.Progress {
+        guard case let .pending(pending) = progress else { return progress }
+        return .uncertain(pending.frame, pending.deferred, mayBypassCleanup: progress.mayBypassCleanup)
     }
 
     private mutating func executeQueuedRequest(
