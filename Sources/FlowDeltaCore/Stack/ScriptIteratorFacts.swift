@@ -121,8 +121,9 @@ enum ScriptIteratorFact: Hashable, Sendable {
 
         var yieldedAt: Int?
         var preview: ScriptIteratorPreviews.Cursor?
+        /// An unknown position before the tail, such as an escaped iterator's, may still write before the queue runs.
         var deferred: Set<ScriptReceiverFlow.Mutation> {
-            delayed.writes
+            delayed.writes.union(beforeTail?.deferred ?? [])
         }
 
         static func == (lhs: Self, rhs: Self) -> Bool {
@@ -179,6 +180,32 @@ enum ScriptIteratorFact: Hashable, Sendable {
             }
         }
 
+        var isReady: Bool {
+            if case .ready = self {
+                return true
+            }
+            return false
+        }
+
+        /// A close runs no generator code here: the generator has not started, has finished, or waits at a
+        /// top-level `yield`, where no cleanup is active.
+        var isUnstartedOrComplete: Bool {
+            switch self {
+            case .complete: true
+            case let .ready(frame): frame.suspension == nil
+            default: false
+            }
+        }
+
+        /// The queue's first request closes the generator where that runs none of its code, so later requests
+        /// find it finished.
+        var closesBeforeRunning: Bool {
+            guard case let .pending(pending) = self, pending.ordinaryRequests == 0,
+                  pending.beforeTail?.isUnstartedOrComplete == true, case .control = pending.tail.first
+            else { return false }
+            return true
+        }
+
         var frame: Frame? {
             switch self {
             case let .ready(frame), let .uncertain(frame?, _, _): frame
@@ -209,8 +236,11 @@ enum ScriptIteratorFact: Hashable, Sendable {
                 where lhs.tail == rhs.tail && lhs.beforeTail == rhs.beforeTail
                 && (lhs.tail.isEmpty || lhs.origin == rhs.origin && lhs.firstRequest == rhs.firstRequest
                     && lhs.queued == rhs.queued && lhs.site == rhs.site && lhs.canStart == rhs.canStart
-                    && lhs.frame.statement == rhs.frame.statement):
+                    && lhs.frame.statement == rhs.frame.statement
+                    && lhs.frame.suspension == rhs.frame.suspension):
+                // Frames at different pause points join to a frame without one, which would resume at its statement.
                 let sameRequest = lhs.site == rhs.site && lhs.frame.statement == rhs.frame.statement
+                    && lhs.frame.suspension == rhs.frame.suspension
                     && lhs.queued == rhs.queued && lhs.origin == rhs.origin && lhs.firstRequest == rhs.firstRequest
                     && lhs.canStart == rhs.canStart
                 return .pending(Pending(
@@ -242,6 +272,8 @@ enum ScriptIteratorFact: Hashable, Sendable {
     case references(Set<Reference>, definite: Bool)
     case progress(Progress)
     case requestOutcome(ScriptInvocationEffects.Exit)
+    /// The number the iterator's next request queue starts at. Branches keep the larger one.
+    case nextRequest(Int)
 
     static func joined(_ left: Self?, _ right: Self?) -> Self? {
         if left == right {
@@ -254,6 +286,10 @@ enum ScriptIteratorFact: Hashable, Sendable {
             return .references(references, definite: false)
         case let (.progress(lhs), .progress(rhs)):
             return .progress(lhs.joined(with: rhs))
+        case let (.nextRequest(lhs), .nextRequest(rhs)):
+            return .nextRequest(max(lhs, rhs))
+        case let (.nextRequest(number), nil), let (nil, .nextRequest(number)):
+            return .nextRequest(number)
         case let (.progress(progress), _), let (_, .progress(progress)):
             return .progress(progress.joined(with: nil))
         default:
@@ -439,6 +475,14 @@ extension ScriptReceiverFlow {
         Location(
             name: "\(Self.iteratorRequestPrefix)\(request.iterator.identity):\(request.origin.rawValue):\(request.number)",
             scope: analysisScope
+        )
+    }
+
+    /// Request outcomes are keyed by number, so each iterator numbers its requests once.
+    func iteratorRequestCounterLocation(_ progress: Location) -> Location {
+        Location(
+            name: Self.iteratorRequestPrefix + progress.name.dropFirst(Self.iteratorPrefix.count) + ":next",
+            scope: progress.scope
         )
     }
 

@@ -44,6 +44,16 @@ extension ScriptInvocationEffects {
             definite: false,
             to: &state
         )
+        if case let .progress(.pending(pending)) = fact, pending.origin != nil,
+           nextIteratorRequest(at: location, state: state) <= pending.lastRequest
+        {
+            recordIterator(
+                .nextRequest(pending.lastRequest + 1),
+                at: flow.iteratorRequestCounterLocation(location),
+                site: site,
+                state: &state
+            )
+        }
     }
 
     /// `otherwise` holds the finished paths where the receiver is not one of its possible iterators.
@@ -177,6 +187,9 @@ extension ScriptInvocationEffects {
 
         if case let .ready(frame) = progress {
             if protectedResume || precise && frame.suspension != nil {
+                if let unknown = widenUnresumableIterator(replay, frame: frame, from: state) {
+                    return unknown
+                }
                 let paths = runProtectedIterator(replay, frame: frame, from: state, context: context)
                 if !replay.isAsync || context.mode == .completion {
                     return finishProtectedIterator(paths, replay: replay, context: context)
@@ -202,6 +215,9 @@ extension ScriptInvocationEffects {
     ) -> [Path] {
         if let sequence, frame.suspension == nil {
             return runSegment(replay, sequence: sequence, frame: frame, from: state, context: context)
+        }
+        if let unknown = widenUnresumableIterator(replay, frame: frame, from: state) {
+            return unknown
         }
         let paths = runProtectedIterator(replay, frame: frame, from: state, context: context)
         return finishProtectedIterator(paths, replay: replay, context: context)
@@ -251,8 +267,10 @@ extension ScriptInvocationEffects {
         _ site: Suspension, replay: IteratorReplay, sequence: [IteratorStatement]?, from state: State
     ) -> ScriptIteratorFact.Progress {
         if site.iteratorKind != nil, ScriptIteratorSchedule.canResumeProtectedSite(site, in: replay.body) {
-            var pending = ScriptIteratorFact.Pending(
-                frame: protectedFrame(at: site, replay: replay, from: state), site: site, origin: replay.site
+            var pending = openQueue(
+                .init(frame: protectedFrame(at: site, replay: replay, from: state), site: site),
+                replay: replay,
+                state: state
             )
             if site.adoption != [.never] {
                 lookAhead(&pending, sequence: nil, replay: replay, from: state, adoption: site.adoption)
@@ -265,11 +283,10 @@ extension ScriptInvocationEffects {
             sequence.indices.contains(position.containing)
                 && (site.isYield || Self.isStandaloneAwait(site, in: sequence[position.containing].node))
         } ?? false
-        var pending = ScriptIteratorFact.Pending(
-            frame: frame,
-            site: structurallyResumable ? site : nil,
-            origin: replay.site,
-            yieldedAt: site.isYield ? site.offset : nil
+        var pending = openQueue(
+            .init(frame: frame, site: structurallyResumable ? site : nil, yieldedAt: site.isYield ? site.offset : nil),
+            replay: replay,
+            state: state
         )
         lookAhead(&pending, sequence: sequence, replay: replay, from: state, adoption: site.adoption)
         return .pending(pending)
@@ -470,11 +487,14 @@ extension ScriptInvocationEffects {
         let deferred = progress.deferred.union(later.writes).filter {
             !replay.scope.contains($0.location.scope.lowerBound) && !ScriptReceiverFlow.isIteratorLocation($0.location)
         }
-        let pending = ScriptIteratorFact.Pending(
-            frame: .init(statement: statements.startIndex, scope: replay.scope, state: state),
-            site: nil,
-            origin: replay.site,
-            delayed: .init(deferred)
+        let pending = openQueue(
+            .init(
+                frame: .init(statement: statements.startIndex, scope: replay.scope, state: state),
+                site: nil,
+                delayed: .init(deferred)
+            ),
+            replay: replay,
+            state: state
         )
         recordIterator(.progress(.pending(pending)), at: replay.location, site: replay.site, state: &state)
     }

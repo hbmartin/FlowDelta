@@ -66,6 +66,23 @@ extension ScriptInvocationEffects {
         flow.iteratorSchedules[replay.body.id]?.supportsProtectedResume == true
     }
 
+    /// A saved site that the structured replay cannot resume leaves the generator at an unknown position, as an
+    /// exhausted replay does. Callers check this before `runProtectedIterator`, so no caller can then record the
+    /// fallback as a completed generator.
+    mutating func widenUnresumableIterator(
+        _ replay: IteratorReplay, frame: ScriptIteratorFact.Frame, from state: State
+    ) -> [Path]? {
+        guard let site = frame.suspension, !ScriptIteratorSchedule.canResumeProtectedSite(site, in: replay.body)
+        else { return nil }
+        var widened = restoringIterator(frame, to: state)
+        widen([replay.body], state: &widened)
+        publish(.uncertain(frame, []), replay: replay, state: &widened)
+        return [Path(exit: .normal, state: widened), Path(exit: .thrown, state: widened)]
+    }
+
+    /// Callers resuming an `await`, a return value or a loop step first rule out an unresumable site with
+    /// `widenUnresumableIterator`. A saved `yield` is always resumable: ordered and protected bodies keep every
+    /// `yield` directly in a resumable statement.
     mutating func runProtectedIterator(
         _ replay: IteratorReplay,
         frame: ScriptIteratorFact.Frame,
@@ -81,15 +98,6 @@ extension ScriptInvocationEffects {
         nested.deferredScope = context.deferredScope
         nested.callSites = context.callSites
         if let site = frame.suspension {
-            guard ScriptIteratorSchedule.canResumeProtectedSite(site, in: replay.body) else {
-                return uncertainAdvance(
-                    replay,
-                    progress: .uncertain(frame, []),
-                    from: state,
-                    context: context,
-                    canEnter: false
-                )
-            }
             nested.iteratorResume = IteratorResume(site: site, injected: injected)
             nested.iteratorUnwind = site.iteratorUnwind
         }
@@ -126,8 +134,10 @@ extension ScriptInvocationEffects {
         var output = path
         if case let .suspended(site) = path.exit {
             let frame = protectedFrame(at: site, replay: replay, from: path.state)
-            var pending = ScriptIteratorFact.Pending(
-                frame: frame, site: site, origin: replay.site, yieldedAt: site.isYield ? site.offset : nil
+            var pending = openQueue(
+                .init(frame: frame, site: site, yieldedAt: site.isYield ? site.offset : nil),
+                replay: replay,
+                state: path.state
             )
             if !site.blocked, site.adoption != [.never] {
                 lookAhead(&pending, sequence: nil, replay: replay, from: path.state, adoption: site.adoption)
@@ -222,6 +232,8 @@ extension ScriptInvocationEffects {
                 } else if site.isYield, result.exit == .normal {
                     publish(.ready(resumedFrame), replay: replay, state: &result.state)
                     outcomes.append(result)
+                } else if let unknown = widenUnresumableIterator(replay, frame: resumedFrame, from: result.state) {
+                    outcomes += unknown
                 } else if !consumeVisit() {
                     widen([replay.body], state: &result.state)
                     publish(.uncertain(resumedFrame, []), replay: replay, state: &result.state)
