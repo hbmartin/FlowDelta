@@ -332,6 +332,49 @@ final class PR65IteratorCleanupTests: XCTestCase {
         }
     }
 
+    // MARK: B7 (R1-1, R2-5 coverage on the widening path)
+
+    func testWidenedThrowRunsFinalizerAndRejects() throws {
+        let result = try syncReplay("""
+        function run() {
+            let item = new Slow();
+            function* gen() { for (;;) { try { yield 0; } finally { item = new Finalized(); } } }
+            const it = gen();
+            it.next();
+            try { it.throw(0); item = new Unexpected(); } catch { item = new Caught(); }
+        }
+        """)
+        XCTAssertFalse(result.exhausted)
+        XCTAssertTrue(result.writes.isSuperset(of: ["Caught", "Finalized"]))
+        XCTAssertFalse(result.writes.contains("Unexpected"))
+
+        let report = try analyzeMembers([
+            ("use.js", .javascript, "", PR60Script.prelude + "\n" + """
+            function finalized() {
+                let item = new Slow();
+                function* gen() { for (;;) { try { yield 0; } finally { item = new Fast(); } } }
+                const it = gen();
+                it.next();
+                item = new Slow();
+                try { it.throw(0); } catch { return item.charge(); }
+            }
+            function handled() {
+                let item = new Slow();
+                function* gen() { for (;;) { try { yield 0; } catch {} item = new Fast(); yield 1; } }
+                const it = gen();
+                it.next();
+                item = new Slow();
+                it.throw(0);
+                return item.charge();
+            }
+            """)
+        ])
+        XCTAssertEqual(
+            try pr53Edges(report, callers: ["finalized", "handled"], members: ["charge"]),
+            ["finalized -> ?charge", "handled -> ?charge"]
+        )
+    }
+
     // MARK: Helpers
 
     private func syncReplay(_ source: String) throws
