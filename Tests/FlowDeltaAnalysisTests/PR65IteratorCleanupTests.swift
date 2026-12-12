@@ -256,6 +256,65 @@ final class PR65IteratorCleanupTests: XCTestCase {
         }
     }
 
+    func testReturnFromUnknownPauseWithoutCleanupFinishesTheGenerator() throws {
+        /// After unknown code may have advanced it, return() on a generator with no finally or catch finishes it, so
+        /// a later loop over it runs nothing.
+        func fixture(_ name: String, close: String) -> String {
+            """
+            function \(name)(consume) {
+                let item = new Slow();
+                function* gen() { yield 0; item = new Fast(); yield 1; }
+                const it = gen();
+                consume(it);
+                item = new Slow();
+                \(close)
+                for (const x of it) {}
+                return item.charge();
+            }
+            """
+        }
+        let report = try analyzeMembers([
+            ("use.js", .javascript, "", [
+                PR60Script.prelude, fixture("closed", close: "it.return();"), fixture("open", close: "")
+            ].joined(separator: "\n"))
+        ])
+        XCTAssertEqual(
+            try pr53Edges(report, callers: ["closed", "open"], members: ["charge"]),
+            ["closed -> Slow.charge @ use.js", "open -> ?charge"]
+        )
+    }
+
+    func testCleanupSummarySwitchSkipsCasesWithADifferentLiteral() throws {
+        for (selector, label, mayThrow) in [
+            ("1", "\"a\"", false),
+            ("true", "false", false),
+            ("null", "null", true),
+            ("true", "true", true),
+            ("1", "1", true),
+            ("\"a\"", "\"a\"", true)
+        ] {
+            let (body, flow) = try PR60Script.fixture("""
+            function run() {
+                function* gen() {
+                    try { yield 0; } finally { switch (\(selector)) { case \(label): throw 0; } }
+                }
+            }
+            """)
+            let generator = try XCTUnwrap(body.descendants.first { $0.kind == "generator_function_declaration" })
+            let source = try XCTUnwrap(generator.firstChild(fieldName: "body"))
+            let summary = ScriptIteratorPrefix(
+                flow: flow,
+                body: source,
+                cleanup: ScriptInvocationEffects.iteratorCleanup(in: source, throwing: false),
+                isAsync: false,
+                maximumTransfers: 500
+            )
+            // A literal case either always or never matches its selector.
+            XCTAssertEqual(summary.mayThrow, mayThrow, "switch (\(selector)) case \(label)")
+            XCTAssertEqual(summary.mayFallThrough, !mayThrow, "switch (\(selector)) case \(label)")
+        }
+    }
+
     // MARK: B5 (R2-6)
 
     func testIdleAsyncThrowRunsPostCatchCodeBeforeReturning() throws {
