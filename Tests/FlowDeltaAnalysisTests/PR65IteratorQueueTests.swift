@@ -281,6 +281,57 @@ final class PR65IteratorQueueTests: XCTestCase {
         )
     }
 
+    // MARK: A6 (R1-2 leftover)
+
+    func testExhaustedQueueDoesNotForgetAQueuedReturn() throws {
+        // Every budget either closes the generator or leaves it at an unknown position, never at a drained yield.
+        let (body, flow) = try PR60Script.fixture("""
+        function run(flag) {
+            async function* gen() {
+                try { if (flag) { yield 1; } else { yield 2; } yield 3; item = new Fast(); yield 4; } finally {}
+            }
+        }
+        """)
+        let generator = try XCTUnwrap(body.descendants.first { $0.kind == "generator_function_declaration" })
+        let source = try XCTUnwrap(generator.firstChild(fieldName: "body"))
+        let reference = ScriptIteratorFact.Reference(creation: body.id, callable: generator.id)
+        let location = flow.iteratorLocation(reference)
+        let frame = ScriptIteratorFact.Frame(
+            statement: 0, scope: source.range.utf16Range, state: .init(values: [:])
+        )
+        let pending = ScriptIteratorFact.Pending(
+            frame: frame,
+            site: nil,
+            origin: body.id,
+            tail: [.advance, .advance, .control(.returning([.fulfilled]))],
+            beforeTail: .ready(frame)
+        )
+        let close = ScriptInvocationEffects.IteratorRequest(iterator: reference, origin: body.id, number: 2, active: [])
+        var sawExhaustion = false
+        var sawCompletion = false
+        for limit in 1 ... 60 {
+            var limited = ScriptInvocationEffects(flow: flow, node: body, visitLimit: limit, atEntry: true)
+            var state = ScriptInvocationEffects.State(values: [:])
+            limited.recordIterator(.progress(.pending(pending)), at: location, site: body.id, state: &state)
+            let paths = limited.settleIteratorRequest(close, from: state)
+            for path in paths where path.exit != .blocked {
+                let progress = limited.iteratorProgress(at: location, state: path.state)
+                if limited.exhausted {
+                    sawExhaustion = true
+                    guard case .uncertain = progress else {
+                        return XCTFail("Limit \(limit) left \(progress) after exhausting the queue")
+                    }
+                } else if case .complete = progress {
+                    sawCompletion = true
+                } else {
+                    XCTFail("Limit \(limit) left \(progress) after closing the generator")
+                }
+            }
+        }
+        XCTAssertTrue(sawExhaustion)
+        XCTAssertTrue(sawCompletion)
+    }
+
     // MARK: Helpers
 
     private func request(

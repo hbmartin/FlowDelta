@@ -541,11 +541,8 @@ extension ScriptInvocationEffects {
         for write in pending.deferred {
             applyWrite(write, definite: false, to: &widened)
         }
-        if pending.tail.isEmpty {
-            recordIterator(
-                .progress(.uncertain(pending.frame, [])), at: location, site: request.origin, state: &widened
-            )
-        }
+        // A queue drained only partly before the budget ran out may have lost its queued controls.
+        recordIterator(.progress(.uncertain(pending.frame, [])), at: location, site: request.origin, state: &widened)
         return settle(.unknown, from: widened)
     }
 }
