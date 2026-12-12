@@ -250,6 +250,37 @@ final class PR65IteratorQueueTests: XCTestCase {
         )
     }
 
+    // MARK: A5 (R2-3)
+
+    func testClosingAnUnstartedOrFinishedGeneratorRunsNothingForLaterConsumers() throws {
+        func fixture(_ name: String, before: String) -> String {
+            """
+            async function \(name)() {
+                let item = new Slow();
+                async function* gen() { yield 0; item = new Fast(); yield 1; }
+                const it = gen();
+                \(before)
+                item = new Slow();
+                it.return();
+                for await (const x of it) {}
+                return item.charge();
+            }
+            """
+        }
+        let report = try analyzeMembers([
+            ("use.js", .javascript, "", [
+                PR60Script.prelude,
+                fixture("unstarted", before: ""),
+                fixture("finished", before: "await it.next(); await it.next(); await it.next();"),
+                fixture("advanced", before: "it.next(); it.next();")
+            ].joined(separator: "\n"))
+        ])
+        XCTAssertEqual(
+            try pr53Edges(report, callers: ["advanced", "finished", "unstarted"], members: ["charge"]),
+            ["advanced -> ?charge", "finished -> Slow.charge @ use.js", "unstarted -> Slow.charge @ use.js"]
+        )
+    }
+
     // MARK: Helpers
 
     private func request(

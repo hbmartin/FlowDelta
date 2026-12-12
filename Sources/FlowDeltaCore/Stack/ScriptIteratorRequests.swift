@@ -309,11 +309,7 @@ extension ScriptInvocationEffects {
     }
 
     private func isUnstartedOrComplete(_ progress: ScriptIteratorFact.Progress) -> Bool {
-        switch progress {
-        case .complete: true
-        case let .ready(frame): frame.statement == 0 && frame.suspension == nil
-        default: false
-        }
+        progress.isUnstartedOrComplete
     }
 
     mutating func settleOrderedRequests(

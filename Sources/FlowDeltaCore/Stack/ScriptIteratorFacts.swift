@@ -187,6 +187,25 @@ enum ScriptIteratorFact: Hashable, Sendable {
             return false
         }
 
+        /// A close runs no generator code here: the generator has not started, has finished, or waits at a
+        /// top-level `yield`, where no cleanup is active.
+        var isUnstartedOrComplete: Bool {
+            switch self {
+            case .complete: true
+            case let .ready(frame): frame.suspension == nil
+            default: false
+            }
+        }
+
+        /// The queue's first request closes the generator where that runs none of its code, so later requests
+        /// find it finished.
+        var closesBeforeRunning: Bool {
+            guard case let .pending(pending) = self, pending.ordinaryRequests == 0,
+                  pending.beforeTail?.isUnstartedOrComplete == true, case .control = pending.tail.first
+            else { return false }
+            return true
+        }
+
         var frame: Frame? {
             switch self {
             case let .ready(frame), let .uncertain(frame?, _, _): frame

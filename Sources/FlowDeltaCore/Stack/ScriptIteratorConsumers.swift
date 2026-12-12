@@ -26,6 +26,9 @@ extension ScriptInvocationEffects {
             if case .complete = progress {
                 continue
             }
+            if progress.closesBeforeRunning {
+                continue
+            }
             var possible = restoringIterator(progress.frame, to: state)
             widen([body], state: &possible)
             let added = possible.writes.subtracting(state.writes).filter {
