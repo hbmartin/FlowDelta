@@ -205,11 +205,7 @@ struct ScriptIteratorPrefix {
         case "yield_expression":
             finishYield(node, result: &result)
         case "return_statement":
-            if isAsync {
-                recordAdoption(of: node.children.first(where: ScriptInvocationEffects.isOperand))
-            }
-            result.returnsFrom.formUnion(executing)
-            result.next = []
+            finishReturn(node, result: &result)
         case "throw_statement":
             result.throwsFrom.formUnion(executing)
             result.next = []
@@ -225,6 +221,19 @@ struct ScriptIteratorPrefix {
                 result.throwsFrom.formUnion(executing)
             }
         }
+    }
+
+    private mutating func finishReturn(_ node: SyntaxNode, result: inout Transfer) {
+        let operand = node.children.first(where: ScriptInvocationEffects.isOperand)
+        if isAsync {
+            recordAdoption(of: operand)
+            // An async generator awaits its return value, so a rejected promise throws at the `return`.
+            if let operand, !Self.neverThenable(operand) {
+                result.throwsFrom.insert(.deferred)
+            }
+        }
+        result.returnsFrom.formUnion(result.next)
+        result.next = []
     }
 
     private mutating func finishYield(_ node: SyntaxNode, result: inout Transfer) {

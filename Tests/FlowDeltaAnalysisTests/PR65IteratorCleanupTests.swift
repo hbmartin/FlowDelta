@@ -213,6 +213,49 @@ final class PR65IteratorCleanupTests: XCTestCase {
         )
     }
 
+    // MARK: B4 (R2-8)
+
+    func testAsyncFinalizerReturnCanReject() throws {
+        let result = try replay("""
+        async function run() {
+            let item = new Slow();
+            async function fail() { throw 1; }
+            const failing = fail();
+            async function* gen() { for (;;) { try { yield 0; } finally { return failing; } } }
+            const it = gen();
+            await it.next();
+            try { await it.return(); item = new Continued(); } catch { item = new Caught(); }
+        }
+        """)
+        XCTAssertFalse(result.exhausted)
+        XCTAssertTrue(result.writes.contains("Caught"))
+    }
+
+    func testCleanupSummaryReturnRejectsOnlyInAsyncGenerators() throws {
+        for (operand, isAsync, mayThrow) in [
+            ("failing", true, true),
+            ("failing", false, false),
+            ("1", true, false)
+        ] {
+            let (body, flow) = try PR60Script.fixture("""
+            function run(failing) {
+                function* gen() { for (;;) { try { yield 0; } finally { return \(operand); } } }
+            }
+            """)
+            let generator = try XCTUnwrap(body.descendants.first { $0.kind == "generator_function_declaration" })
+            let source = try XCTUnwrap(generator.firstChild(fieldName: "body"))
+            let summary = ScriptIteratorPrefix(
+                flow: flow,
+                body: source,
+                cleanup: ScriptInvocationEffects.iteratorCleanup(in: source, throwing: false),
+                isAsync: isAsync,
+                maximumTransfers: 500
+            )
+            XCTAssertEqual(summary.mayThrow, mayThrow, "\(operand) async: \(isAsync)")
+            XCTAssertTrue(summary.mayReturn)
+        }
+    }
+
     // MARK: Helpers
 
     private func syncReplay(_ source: String) throws
