@@ -234,6 +234,73 @@ final class LocalRenameTests: XCTestCase {
     }
 
     /// Swift's `String` equality is canonical equivalence, but a literal's scalars are its value.
+    /// A Rust local renames through each construct that binds one: `let`, `if let`, `for`, a match arm and both
+    /// forms of closure parameter.
+    func testRustLocalsRenameThroughEachBindingConstruct() throws {
+        let old = """
+        fn summarize(values: &[u8], limit: u8) -> u8 {
+            let size = values.len() as u8;
+            if let Some(top) = values.first() {
+                return top + size;
+            }
+            for item in values {
+                if *item > limit {
+                    return size;
+                }
+            }
+            let pick = |v: u8| v + size;
+            let bump = |w| w + 1;
+            match limit {
+                n if n > size => pick(bump(n)),
+                _ => size,
+            }
+        }
+        """
+        for (name, replacement) in [
+            ("size", "count"), ("top", "head"), ("item", "entry"), ("v", "value"), ("w", "x"), ("n", "m")
+        ] {
+            let function = try analyze(old, renamed(old, name, to: replacement), .rust)
+            XCTAssertEqual(renames(in: function), [name: replacement], name)
+            XCTAssertEqual(FlowNoiseFilter.noiseLevel(of: function), .rewrite, name)
+        }
+    }
+
+    /// A raw identifier `r#type` names `type`, so renaming it to another name is a rename of `type`.
+    func testARustRawIdentifierRenamesByItsName() throws {
+        let old = "fn run(values: &[u8]) -> usize {\n    let r#type = values.len();\n    r#type + 1\n}\n"
+        let new = old.replacingOccurrences(of: "r#type", with: "kind")
+        let function = try analyze(old, new, .rust)
+        XCTAssertEqual(renames(in: function), ["type": "kind"])
+        XCTAssertEqual(FlowNoiseFilter.noiseLevel(of: function), .rewrite)
+    }
+
+    /// An `if let` binding does not reach its `else`, where the same name is another variable, and a format
+    /// string's `{count}` already uses the name a rename would take.
+    func testRustBindingsReachOnlyWhereTheyHoldAndFormatStringsHoldNames() throws {
+        let conditional = """
+        fn run(v: Option<u8>, a: u8) -> u8 {
+            if let Some(a) = v {
+                return a;
+            } else {
+                return a;
+            }
+        }
+        """
+        let shadowed = try analyze(conditional, renamed(conditional, "a", to: "b"), .rust)
+        XCTAssertEqual(renames(in: shadowed), [:])
+
+        let old = """
+        fn run(values: &[u8]) -> usize {
+            let size = values.len();
+            println!("{count}");
+            size
+        }
+        """
+        let function = try analyze(old, renamed(old, "size", to: "count"), .rust)
+        XCTAssertEqual(renames(in: function), [:])
+        XCTAssertNil(FlowNoiseFilter.noiseLevel(of: function))
+    }
+
     func testLiteralsCompareByScalars() throws {
         let old = "def run(a):\n    label = a\n    return label + \"\u{E9}\"\n"
         let new = "def run(a):\n    name = a\n    return name + \"e\u{301}\"\n"

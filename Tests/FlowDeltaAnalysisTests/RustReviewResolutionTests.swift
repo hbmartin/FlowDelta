@@ -41,6 +41,114 @@ final class RustReviewResolutionTests: XCTestCase {
         ])
     }
 
+    /// Each spelling a receiver's type can take: a declared type (a generic, a pointer or an array element), a
+    /// struct literal, a tuple struct, a turbofish call, a function's or associated function's declared result,
+    /// `Self` and scoped paths. A name bound without a type, by `if let` or a destructuring or match pattern,
+    /// shadows outer names and types nothing.
+    func testReceiversAreTypedByEachSpellingTheirSyntaxGives() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        pub struct Cart { total: u8 }
+        pub struct Other { total: u8 }
+        pub struct Wrapper(u8);
+        pub struct Pair<T> { v: T }
+        pub struct Point { x: u8, y: u8 }
+        pub enum Shape { Circle(u8), Square(u8) }
+        impl Cart {
+            pub fn new() -> Self { Cart { total: 0 } }
+            pub fn build() -> Self { Cart { total: 1 } }
+            pub fn add(&mut self, n: u8) { self.total += n; }
+            pub fn fresh() -> u8 { Self::new().total }
+        }
+        impl Other { pub fn add(&mut self, n: u8) { self.total += n; } }
+        impl Wrapper { pub fn add(&mut self, n: u8) { self.0 += n; } }
+        impl<T> Pair<T> {
+            pub fn new(v: T) -> Self { Pair { v } }
+            pub fn add(&mut self, n: u8) {}
+        }
+        pub fn make() -> Cart { Cart::new() }
+        pub fn pick<T>() -> Cart { Cart::new() }
+        pub fn explicit() { let mut c: Cart = make(); c.add(1); }
+        pub fn generic(v: u8) { let mut c: Pair<u8> = Pair { v }; c.add(1); }
+        pub fn boxed() { let mut c: Box<Cart> = Box::new(make()); c.add(1); }
+        pub fn array(xs: [Cart; 2]) { for mut c in xs { c.add(1); } }
+        pub fn literal() { let mut c = Cart { total: 0 }; c.add(1); }
+        pub fn turbofish() { let mut c = pick::<u8>(); c.add(1); }
+        pub fn tuple() { let mut c = Wrapper(1); c.add(1); }
+        pub fn built() { let mut c = Cart::build(); c.add(1); }
+        pub fn generic_path() { let mut c = Pair::<u8>::new(1); c.add(1); }
+        pub fn scoped_path() { let mut c = crate::Cart::new(); c.add(1); }
+        pub fn qualified(mut c: Other) { let mut c = <Cart as Default>::default(); c.add(1); }
+        pub fn parenthesized(mut c: Other) { let mut c = (make)(); c.add(1); }
+        pub fn conditional(mut c: Other, o: Option<Cart>) { if let Some(mut c) = o { c.add(1); } }
+        pub fn destructure(mut x: Other, p: Point) { let Point { x, y } = p; x.add(y); }
+        pub fn arms(mut r: Other, s: Shape) { match s { Shape::Circle(r) => r.add(1), _ => {} } }
+        pub fn reads() -> u8 { Cart::new().total }
+        pub fn built_read() -> u8 { Cart::build().total }
+        pub fn module_read() -> u8 { util::unknown().total }
+        pub fn macro_paths() { println!("{}", Cart::new().total); assert!(crate::make().total == 0); }
+        """)])
+
+        let callers: Set = [
+            "explicit", "generic", "boxed", "array", "literal", "turbofish", "tuple", "built", "generic_path",
+            "scoped_path", "qualified", "parenthesized", "conditional", "destructure", "arms", "macro_paths"
+        ]
+        // Each untyped binding shadows the `Other` parameter of the same name, so its call stays unresolved.
+        XCTAssertEqual(callEdges(in: report, from: callers).filter { $0.contains("add ") }, [
+            "arms -> ?add - added",
+            "array -> Cart.add receiver added",
+            "boxed -> Cart.add receiver added",
+            "built -> Cart.add receiver added",
+            "conditional -> ?add - added",
+            "destructure -> ?add - added",
+            "explicit -> Cart.add receiver added",
+            "generic -> Pair.add receiver added",
+            "generic_path -> Pair.add receiver added",
+            "literal -> Cart.add receiver added",
+            "parenthesized -> ?add - added",
+            "qualified -> ?add - added",
+            "scoped_path -> Cart.add receiver added",
+            "tuple -> Wrapper.add receiver added",
+            "turbofish -> Cart.add receiver added"
+        ])
+        // An associated call's result is its owner for a constructor, and its declared result otherwise, `Self`
+        // read as the owner.
+        let totals = MemberReferences.references(in: report.files).filter { $0.member == "total" }
+        for user in try ["reads", "built_read"].map({ try changedEntityID($0, in: report) })
+            + [changedEntityID("fresh", in: "Cart", of: report)]
+        {
+            XCTAssertEqual(totals.filter { $0.user == user }.count, 1)
+        }
+        // A module function the analyzed files declare no result for types nothing, and two types declare `total`,
+        // so the read links to neither.
+        let moduleRead = try changedEntityID("module_read", in: report)
+        XCTAssertFalse(totals.contains { $0.user == moduleRead })
+    }
+
+    /// `self::` and imported-module paths resolve by module, a scoped `impl` type names its methods' container, and
+    /// a local of unknown type calls the only method of the name the crate declares.
+    func testSelfPathsImportedModulesAndUniqueMethods() throws {
+        let report = try analyzeMembers([
+            ("src/util.rs", .rust, "", "pub fn helper() {}\n"),
+            ("src/lib.rs", .rust, "", """
+            mod util;
+            use crate::util;
+            use crate::util as tools;
+            pub struct Cart;
+            impl crate::Cart { pub fn checkout(&self) {} }
+            pub fn make() -> Cart { Cart }
+            pub fn self_path() -> Cart { self::make() }
+            pub fn via_use() { util::helper(); tools::helper(); }
+            pub fn hinted(o: Option<Cart>) { if let Some(c) = o { c.checkout(); } }
+            """)
+        ])
+
+        XCTAssertEqual(callEdges(in: report, from: ["self_path", "via_use", "hinted"]), [
+            "hinted -> Cart.checkout name added",
+            "self_path -> make direct added",
+            "via_use -> helper direct added"
+        ])
+    }
+
     func testInlineModulesSeeTheirParentOnlyThroughSuperAndGlobs() throws {
         let report = try analyzeMembers([("src/lib.rs", .rust, "", """
         pub fn helper() {}
