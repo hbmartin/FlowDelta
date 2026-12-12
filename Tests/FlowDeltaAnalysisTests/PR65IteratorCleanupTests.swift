@@ -118,6 +118,101 @@ final class PR65IteratorCleanupTests: XCTestCase {
         XCTAssertFalse(result.writes.contains("Continued"))
     }
 
+    // MARK: B3 (R2-7, R3-4)
+
+    func testThrowRedirectedByFinalizerBreakResumesBody() throws {
+        let result = try syncReplay("""
+        function run() {
+            let item = new Slow();
+            function* gen() {
+                for (;;) { try { yield 0; } finally { break; } }
+                item = new Fast();
+                yield 1;
+                item = new Reached();
+            }
+            const it = gen();
+            it.next();
+            try { it.throw(0); item = new Continued(); } catch {}
+        }
+        """)
+        XCTAssertFalse(result.exhausted)
+        XCTAssertTrue(result.writes.isSuperset(of: ["Continued", "Fast"]))
+    }
+
+    func testReturnRedirectedByFinalizerJumpResumesBody() throws {
+        let report = try analyzeMembers([
+            ("use.js", .javascript, "", PR60Script.prelude + "\n" + """
+            function breaking() {
+                let item = new Slow();
+                function* gen() { for (;;) { try { yield 0; } finally { break; } } item = new Fast(); yield 1; }
+                const it = gen();
+                it.next();
+                item = new Slow();
+                it.return();
+                it.next();
+                return item.charge();
+            }
+            function continuing() {
+                let item = new Slow();
+                function* gen() {
+                    for (let i = 0; i < 2; i++) { try { yield 0; } finally { continue; } }
+                    item = new Fast();
+                }
+                const it = gen();
+                it.next();
+                item = new Slow();
+                it.return();
+                it.next();
+                return item.charge();
+            }
+            async function awaited() {
+                let item = new Slow();
+                async function* gen() { for (;;) { try { yield 0; } finally { break; } } item = new Fast(); yield 1; }
+                const it = gen();
+                await it.next();
+                item = new Slow();
+                await it.return();
+                await it.next();
+                return item.charge();
+            }
+            async function queued() {
+                let item = new Slow();
+                async function* gen() { for (;;) { try { yield 0; } finally { break; } } item = new Fast(); yield 1; }
+                const it = gen();
+                await it.next();
+                item = new Slow();
+                const closed = it.return();
+                await 0;
+                return item.charge();
+            }
+            function plain() {
+                let item = new Slow();
+                function* gen() { for (;;) { try { yield 0; } finally { cleanup(); } } item = new Fast(); yield 1; }
+                const it = gen();
+                it.next();
+                item = new Slow();
+                it.return();
+                it.next();
+                return item.charge();
+            }
+            """)
+        ])
+        XCTAssertEqual(
+            try pr53Edges(
+                report,
+                callers: ["breaking", "continuing", "awaited", "queued", "plain"],
+                members: ["charge"]
+            ),
+            [
+                "awaited -> ?charge",
+                "breaking -> ?charge",
+                "continuing -> ?charge",
+                "plain -> Slow.charge @ use.js",
+                "queued -> ?charge"
+            ]
+        )
+    }
+
     // MARK: Helpers
 
     private func syncReplay(_ source: String) throws

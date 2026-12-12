@@ -260,6 +260,10 @@ extension ScriptInvocationEffects {
                     delegating: summary.delegatedSites
                 )
             }
+            if summary.mayJump {
+                // A `break` or `continue` out of a finalizer resumes the original generator body.
+                widen([replay.body], state: &later)
+            }
             if operation == .throwing, mayBeIdle(progress), !summary.immediate.isEmpty {
                 var prefix = restoringIterator(progress.frame, to: state)
                 widen(summary.immediate, state: &prefix, operationsOnly: true, synchronousOnly: true)

@@ -196,23 +196,23 @@ extension ScriptInvocationEffects {
                 delegating: summary.delegatedSites
             )
         }
-        let canHandle = throwing && cleanup.contains { $0.kind == "catch_clause" }
+        // A catch, or a `break` or `continue` out of a finalizer, can resume the original generator body.
+        let resumes = throwing && cleanup.contains { $0.kind == "catch_clause" } || summary.mayJump
         let cleanupWrites = result.writes.subtracting(state.writes).filter {
             !replay.scope.contains($0.location.scope.lowerBound) && !ScriptReceiverFlow.isIteratorLocation($0.location)
         }
         result = joined([state, removingScope(replay.scope, from: result)])
         var paths: [Path] = []
-        if summary.exhausted || canHandle || summary.mayReturn || summary.mayYield || !throwing && summary
+        if summary.exhausted || resumes || summary.mayReturn || summary.mayYield || !throwing && summary
             .mayFallThrough
         {
             var normal = result
-            if canHandle {
-                // An ambiguous catch entry can fall through into the original generator body.
+            if resumes {
                 var resumed = restoringIterator(progress.frame, to: result)
                 widen([replay.body], state: &resumed)
                 normal = joined([normal, removingScope(replay.scope, from: resumed)])
             }
-            let next: ScriptIteratorFact.Progress = if summary.exhausted || canHandle || summary.mayYield {
+            let next: ScriptIteratorFact.Progress = if summary.exhausted || resumes || summary.mayYield {
                 .uncertain(
                     progress.frame,
                     progress.deferred.union(cleanupWrites),
@@ -224,7 +224,7 @@ extension ScriptInvocationEffects {
             publish(next, replay: replay, state: &normal)
             paths.append(Path(exit: .normal, state: normal))
         }
-        if throwing || summary.mayThrow || summary.exhausted {
+        if throwing || summary.mayThrow || summary.exhausted || resumes {
             var rejected = result
             publish(
                 summary.exhausted ? .uncertain(progress.frame, progress.deferred) : .complete(),
