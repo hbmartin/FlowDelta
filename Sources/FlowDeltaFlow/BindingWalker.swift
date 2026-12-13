@@ -6,6 +6,7 @@ struct BindingWalker {
     let rules: LanguageBindingRules
     private(set) var definitions: Set<String> = []
     private(set) var possibleDefinitions: Set<String> = []
+    private var continues = true
     /// Uses that come before any definition of their name in evaluation order, which a closure captures.
     private(set) var freeUses: Set<String> = []
     /// Definitions that declare a new name in the innermost scope, such as Go's `x := 1` and `var x int`, rather
@@ -13,6 +14,7 @@ struct BindingWalker {
     private(set) var declarations: Set<String> = []
 
     mutating func walk(_ node: SyntaxNode) {
+        guard continues else { return }
         let kind = node.kind
         if rules.identifierKinds.contains(kind) {
             use(node.text)
@@ -22,8 +24,8 @@ struct BindingWalker {
             walkTokenTree(node)
         } else if kind == "conditional_expression" {
             walkConditionalExpression(node)
-        } else if rules.capitalizedPatternNamesAreConstants, kind == "match_expression" || kind == "for_expression" {
-            walkRustValueControl(node)
+        } else if rules.capitalizedPatternNamesAreConstants, walkRustControl(node) {
+            return
         } else if rules.scopedKinds.contains(kind) {
             walkScoped(node)
         } else if kind == "import_statement" || kind == "import_from_statement" {
@@ -121,53 +123,6 @@ struct BindingWalker {
             walkKeyed(node)
         } else {
             walkChildren(of: node)
-        }
-    }
-
-    /// A Rust `match` or `for` used as a value. Its subject runs first. A loop's body may run any number of times,
-    /// so its writes may happen; a write that every arm of a match makes happens, and one that only some arms make
-    /// may. Names the pattern or the body declares stay their own.
-    private mutating func walkRustValueControl(_ node: SyntaxNode) {
-        if let value = node.firstChild(fieldName: "value") {
-            walk(value)
-        }
-        guard let body = node.firstChild(fieldName: "body") else { return }
-        if node.kind == "for_expression" {
-            var iteration = self
-            if let pattern = node.firstChild(fieldName: "pattern") {
-                iteration.bind(pattern, alsoUse: false, declaring: true, rustPattern: true)
-            }
-            iteration.walk(body)
-            freeUses.formUnion(iteration.freeUses)
-            let local = iteration.declarations.subtracting(declarations)
-            possibleDefinitions.formUnion(iteration.definitions.subtracting(definitions).subtracting(local))
-            possibleDefinitions.formUnion(iteration.possibleDefinitions.subtracting(local))
-            return
-        }
-        var armWrites: [Set<String>] = []
-        var possible: Set<String> = []
-        for arm in body.children where arm.kind == "match_arm" {
-            var branch = self
-            if let pattern = arm.firstChild(fieldName: "pattern") {
-                for child in pattern.children where child.isNamed && child.fieldName != "condition" {
-                    branch.bind(child, alsoUse: false, declaring: true, rustPattern: true)
-                }
-                if let condition = pattern.firstChild(fieldName: "condition") {
-                    branch.walk(condition)
-                }
-            }
-            if let value = arm.firstChild(fieldName: "value") {
-                branch.walk(value)
-            }
-            freeUses.formUnion(branch.freeUses)
-            let local = branch.declarations.subtracting(declarations)
-            armWrites.append(branch.definitions.subtracting(definitions).subtracting(local))
-            possible.formUnion(branch.possibleDefinitions.subtracting(local))
-        }
-        let definite = armWrites.dropFirst().reduce(armWrites.first ?? []) { $0.intersection($1) }
-        possibleDefinitions.formUnion(armWrites.reduce(into: possible) { $0.formUnion($1) }.subtracting(definite))
-        for name in definite.sorted() {
-            define(name)
         }
     }
 
@@ -445,5 +400,167 @@ struct BindingWalker {
 
     private func isType(_ node: SyntaxNode) -> Bool {
         rules.typeFields.contains(node.fieldName ?? "")
+    }
+}
+
+extension BindingWalker {
+    private mutating func walkRustControl(_ node: SyntaxNode) -> Bool {
+        switch node.kind {
+        case "return_expression":
+            walkChildren(of: node)
+            continues = false
+        case "if_expression":
+            walkRustIf(node)
+        case "match_expression", "for_expression":
+            walkRustValueControl(node)
+        case "let_chain", "binary_expression":
+            guard isRustShortCircuit(node) else { return false }
+            let branches = rustConditionBranches(node)
+            mergeBranches([branches.success.leavingScope(of: self), branches.failure])
+        default:
+            return false
+        }
+        return true
+    }
+
+    /// Branch facts include the incoming definitions. Only definitions shared by every path can kill an earlier one.
+    private mutating func mergeBranches(_ branches: [Self]) {
+        guard !branches.isEmpty else { return }
+        for branch in branches {
+            freeUses.formUnion(branch.freeUses)
+        }
+        let continuing = branches.filter(\.continues)
+        continues = !continuing.isEmpty
+        guard let first = continuing.first else { return }
+        definitions = continuing.dropFirst().reduce(first.definitions) { $0.intersection($1.definitions) }
+        possibleDefinitions = continuing.reduce(into: []) { possible, branch in
+            possible.formUnion(branch.possibleDefinitions.union(branch.definitions))
+        }
+        possibleDefinitions.subtract(definitions)
+    }
+
+    /// Pattern and condition declarations are local. Restore the surrounding binding for any shadowed name.
+    private func leavingScope(of outer: Self) -> Self {
+        var result = self
+        result.definitions.subtract(declarations)
+        result.definitions.formUnion(outer.definitions.intersection(declarations))
+        result.possibleDefinitions.subtract(declarations)
+        result.possibleDefinitions.formUnion(outer.possibleDefinitions.intersection(declarations))
+        result.declarations = outer.declarations
+        return result
+    }
+
+    private func isRustShortCircuit(_ node: SyntaxNode) -> Bool {
+        if node.kind == "let_chain" {
+            return true
+        }
+        guard node.kind == "binary_expression", let op = node.firstChild(fieldName: "operator") else { return false }
+        return op.text == "&&" || op.text == "||"
+    }
+
+    /// Success and failure both include the effects of evaluating the condition. Only success gets new bindings.
+    private func rustConditionBranches(_ node: SyntaxNode) -> (success: Self, failure: Self) {
+        if node.kind == "let_chain" {
+            var success = self
+            var failures: [Self] = []
+            for term in node.children where term.isNamed && term.kind != "comment" {
+                let branch = success.rustConditionBranches(term)
+                success = branch.success
+                failures.append(branch.failure)
+            }
+            var failure = self
+            failure.mergeBranches(failures)
+            return (success, failure)
+        }
+        if isRustShortCircuit(node), let lhs = node.firstChild(fieldName: "left"),
+           let rhs = node.firstChild(fieldName: "right")
+        {
+            let first = rustConditionBranches(lhs)
+            if node.firstChild(fieldName: "operator")?.text == "&&" {
+                let second = first.success.rustConditionBranches(rhs)
+                var failure = first.failure
+                failure.mergeBranches([first.failure, second.failure])
+                return (second.success, failure)
+            }
+            let second = first.failure.rustConditionBranches(rhs)
+            var success = first.success
+            success.mergeBranches([first.success, second.success])
+            return (success, second.failure)
+        }
+        var success = self
+        success.walk(node)
+        var failure = success
+        let newBindings = success.declarations.subtracting(declarations)
+        failure.definitions.subtract(newBindings)
+        failure.definitions.formUnion(definitions.intersection(newBindings))
+        failure.possibleDefinitions.subtract(newBindings)
+        failure.possibleDefinitions.formUnion(possibleDefinitions.intersection(newBindings))
+        failure.declarations = declarations
+        return (success, failure)
+    }
+
+    private mutating func walkRustIf(_ node: SyntaxNode) {
+        guard let condition = node.firstChild(fieldName: "condition") else {
+            walkChildren(of: node)
+            return
+        }
+        var evaluation = self
+        evaluation.declarations = []
+        var branches = evaluation.rustConditionBranches(condition)
+        if let body = node.firstChild(fieldName: "consequence") {
+            branches.success.walk(body)
+        }
+        if let body = node.firstChild(fieldName: "alternative") {
+            branches.failure.walk(body)
+        }
+        mergeBranches([branches.success.leavingScope(of: self), branches.failure.leavingScope(of: self)])
+    }
+
+    /// A Rust match or loop used as the value of a larger expression.
+    private mutating func walkRustValueControl(_ node: SyntaxNode) {
+        if let value = node.firstChild(fieldName: "value") {
+            walk(value)
+        }
+        guard let body = node.firstChild(fieldName: "body") else { return }
+        if node.kind == "for_expression" {
+            var iteration = self
+            iteration.declarations = []
+            if let pattern = node.firstChild(fieldName: "pattern") {
+                iteration.bind(pattern, alsoUse: false, declaring: true, rustPattern: true)
+            }
+            iteration.walk(body)
+            mergeBranches([self, iteration.leavingScope(of: self)])
+            return
+        }
+
+        var next = self
+        var completed: [Self] = []
+        for arm in body.children where arm.kind == "match_arm" {
+            var branch = next
+            branch.declarations = []
+            if let pattern = arm.firstChild(fieldName: "pattern") {
+                let parts = pattern.children.filter { $0.fieldName != "condition" && $0.kind != "if"
+                    && $0.kind != "comment"
+                }
+                for child in parts where child.isNamed {
+                    branch.bind(child, alsoUse: false, declaring: true, rustPattern: true)
+                }
+                if let condition = pattern.firstChild(fieldName: "condition") {
+                    let guarded = branch.rustConditionBranches(condition)
+                    branch = guarded.success
+                    let failure = guarded.failure.leavingScope(of: next)
+                    if parts.count == 1, parts[0].text == "_" {
+                        next = failure
+                    } else {
+                        next.mergeBranches([next, failure])
+                    }
+                }
+            }
+            if let value = arm.firstChild(fieldName: "value") {
+                branch.walk(value)
+            }
+            completed.append(branch.leavingScope(of: self))
+        }
+        mergeBranches(completed)
     }
 }

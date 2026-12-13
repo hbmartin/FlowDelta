@@ -119,6 +119,20 @@ struct FlowNoiseClassifier {
         newSyntax = SyntaxIndex(entityChange.new?.body)
     }
 
+    /// The parsed match that owns this arm. Syntax ancestry distinguishes nested matches and repeated patterns.
+    func rustMatchOwner(of arm: FlowNode, onTarget: Bool) -> StableID? {
+        guard language == .rust, arm.kind == .switchCase, var id = arm.syntaxIDs.first else { return nil }
+        let index = onTarget ? newSyntax : oldSyntax
+        while let syntax = index.nodes[id] {
+            if syntax.kind == "match_expression" {
+                return id
+            }
+            guard let parent = index.parents[id] else { return nil }
+            id = parent
+        }
+        return nil
+    }
+
     func classify(old: FlowNode, new: FlowNode) -> (state: DeltaState, noise: FlowNoiseLevel?) {
         guard old.kind == new.kind else { return (.modified, nil) }
         guard let rules,
@@ -326,12 +340,6 @@ struct FlowNoiseClassifier {
         return result.tokens
     }
 
-    /// The tokens of a Rust macro's token tree or definition as one text, joined by U+001F. A macro can match on any
-    /// token, so every comma and literal stays as written, but comments and the blanks between tokens do not count.
-    static func opaqueMacroText(of node: SyntaxNode, rules: LanguageNoiseRules) -> String {
-        tokens(of: node, rules: rules).map(\.text).joined(separator: "\u{1F}")
-    }
-
     private static let terminatedStatements: Set<String> = [
         "break_statement", "continue_statement", "debugger_statement", "do_statement", "export_statement",
         "expression_statement", "import_statement", "lexical_declaration", "return_statement", "throw_statement",
@@ -411,8 +419,8 @@ struct FlowNoiseClassifier {
         if rules.commentKinds.contains(node.kind) {
             return
         }
-        if options.language == .rust, RewriteGrammar.opaqueRustMacroKinds.contains(node.kind) {
-            result.tokens.append(Token(opaqueMacroText(of: node, rules: rules), kind: node.kind, role: .literal))
+        if options.language == .rust, let text = node.opaqueRustMacroText {
+            result.tokens.append(Token(text, kind: node.kind, role: .literal))
             return
         }
         if rules.literalKinds.contains(node.kind) {

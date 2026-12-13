@@ -129,6 +129,36 @@ extension MatchedFlowDeltaBuilder {
         return reordered
     }
 
+    /// Rust trials form a chain in the CFG. Detect order changes among paired arms of the same parsed match.
+    static func reorderedRustArms(_ pairs: [NodePair], noise: FlowNoiseClassifier) -> Set<StableID> {
+        var groups: [[StableID]: [NodePair]] = [:]
+        for pair in pairs {
+            guard let old = noise.rustMatchOwner(of: pair.old, onTarget: false),
+                  let new = noise.rustMatchOwner(of: pair.new, onTarget: true)
+            else { continue }
+            groups[[old, new], default: []].append(pair)
+        }
+        var reordered: Set<StableID> = []
+        for group in groups.values where group.count > 1 {
+            let order = group.sorted { $0.old.sourceOrder < $1.old.sourceOrder }
+            var latest = Int.min
+            for pair in order {
+                if pair.new.sourceOrder < latest {
+                    reordered.insert(pair.new.id)
+                }
+                latest = max(latest, pair.new.sourceOrder)
+            }
+            var earliest = Int.max
+            for pair in order.reversed() {
+                if pair.new.sourceOrder > earliest {
+                    reordered.insert(pair.new.id)
+                }
+                earliest = min(earliest, pair.new.sourceOrder)
+            }
+        }
+        return reordered
+    }
+
     private struct ClausePosition {
         let edge: StableID
         let pair: NodePair

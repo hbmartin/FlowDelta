@@ -155,19 +155,17 @@ extension GenericControlFlowBuilder {
         return [.open(after.id)]
     }
 
-    /// Lowers a match's arms in source order. The decision dispatches to each arm, as a switch does to its cases, so
-    /// that reordered arms are seen; an arm whose pattern or guard fails falls to the next arm, which is the order
-    /// in which Rust tries them, and only a successful match carries the arm's bindings into its value.
+    /// Lowers a match's arms in source order. A failed pattern or guard advances to the next arm, carrying any
+    /// effects from evaluating the guard. Only a successful match carries the arm's bindings into its value.
     mutating func lowerRustArms(
         _ arms: [SyntaxNode], from decision: FlowNode, to join: FlowNode, context: GenericFlowContext
     ) throws -> [GenericPendingExit] {
-        var pending: [GenericPendingExit] = []
+        var pending = [GenericPendingExit(nodeID: decision.id, edgeKind: .switchCase, label: "match")]
         for (index, arm) in arms.enumerated() {
             guard let pattern = arm.firstChild(fieldName: "pattern") else { continue }
             let roots = pattern.children.filter { $0.fieldName != "condition" && $0.kind != "if" && !isComment($0) }
             let label = compact(FlowHeaderSyntax.text(of: roots, in: pattern))
             let armNode = try headerNode(arm, kind: .switchCase, roots: roots) { _, _ in label }
-            try appendEdge(source: decision.id, target: armNode.id, kind: .switchCase, label: label)
             try connect(pending, to: armNode.id)
             pending = []
             if index + 1 < arms.count, label != "_" {

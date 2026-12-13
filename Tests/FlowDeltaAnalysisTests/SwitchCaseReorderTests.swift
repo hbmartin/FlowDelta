@@ -51,6 +51,6 @@ final class SwitchCaseReorderTests: XCTestCase {
         XCTAssertNotEqual(FlowNoiseFilter.noiseLevel(of: function), .rewrite)
         let decision = try XCTUnwrap(function.nodes.first { $0.new?.label == "match v" }?.new)
         let dispatches = function.edges.compactMap(\.new).filter { $0.source == decision.id && $0.kind == .switchCase }
-        XCTAssertEqual(dispatches.count, 3)
+        XCTAssertEqual(dispatches.count, 1)
     }
 }
