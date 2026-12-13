@@ -1,6 +1,7 @@
 extension LanguageProfile {
     /// Rust binds names with `let`, `if let`, `while let`, `for` and `match` patterns and closure parameters; a
-    /// `let` declares a new name that shadows any other until its block ends.
+    /// `let` declares a new name that shadows any other until its block ends. A closure and an async block read
+    /// the outer names they capture, and what they bind, write or return stays their own.
     static let rustBindingRules = LanguageBindingRules(
         identifierKinds: ["identifier", "self", "shorthand_field_identifier"],
         ignoredNames: ["_"],
@@ -17,7 +18,7 @@ extension LanguageProfile {
             "captured_pattern", "or_pattern", "slice_pattern", "reference_pattern", "tuple_expression"
         ],
         nonLocalKinds: [],
-        scopedKinds: ["closure_expression"],
+        scopedKinds: ["closure_expression", "async_block"],
         scopedBindingFields: ["parameters"],
         nestedDeclarationKinds: [
             "function_item", "struct_item", "enum_item", "union_item", "trait_item", "impl_item", "mod_item",

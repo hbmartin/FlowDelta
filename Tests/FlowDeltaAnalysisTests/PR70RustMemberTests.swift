@@ -75,7 +75,7 @@ final class PR70RustMemberTests: XCTestCase {
         pub fn sum(a: &Vector, b: &Vector) -> Vector { a.add(b) }
         """)])
 
-        XCTAssertEqual(callEdges(in: report, from: ["sum"]), ["sum -> <&'a Vector as Add>.add receiver added"])
+        XCTAssertEqual(callEdges(in: report, from: ["sum"]), ["sum -> <&Vector as Add>.add receiver added"])
     }
 
     /// An impl's identity includes indirection and specialization, with canonical spacing between type tokens.
@@ -103,7 +103,7 @@ final class PR70RustMemberTests: XCTestCase {
             "method Cart.checkout(&self) [crate::Cart] self",
             "method Pair<crate::Cart>.wrap(&self) [crate::Pair<crate::Cart>] self",
             "method <Box<dyn Shape> as Shape>.area(&self) [Box<dyn Shape>] self",
-            "method <&'a mut Pair<u8> as Shape>.area(&self) [&'a mut Pair<u8>] self",
+            "method <&mut Pair<u8> as Shape>.area(&self) [&mut Pair<u8>] self",
             "method <*const Cart as Shape>.area(&self) [*const Cart] self"
         ])
     }
