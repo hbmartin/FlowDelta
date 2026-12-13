@@ -101,6 +101,7 @@ Every new `LanguageProfile` and `LanguageBindingRules` field defaults to the beh
 - **Enricher** (`SCIPCallGraphEnricher`).
   - **Scope.** The index describes the target revision. Only documents whose repository path (`--scip-root` joined to `relative_path`) holds a live internal node are decoded.
   - **Positions.** These are converted to UTF-16 offsets in the document's encoding. An unspecified encoding is tried as UTF-8, then UTF-16.
+  - **Languages.** Only Go and Rust documents are read. A document in another language is skipped as `unsupportedLanguage` and reported, and its definitions make their calls uncertain. The earlier text heuristic (a reference followed by `(`) is not used for other languages, because it cannot give the per-site evidence that replacing contradicted edges needs.
   - **Stale guard.** In each document, every callable definition must spell its symbol's name at its range (an `r#` prefix is allowed). Otherwise the document is skipped as stale and reported. A document without target text is reported too.
   - **Definitions.** A definition locates the innermost live node of its file that holds it and has the symbol's simple name. A definition that locates no node makes its calls uncertain, which protects the caller's edges of that name.
   - **Calls.** An indexed reference must match the source range of a parsed Go or Rust callee. Where its spelling differs from the indexed symbol, the source must establish the alias.
@@ -121,3 +122,4 @@ Every new `LanguageProfile` and `LanguageBindingRules` field defaults to the beh
 - **New fields.** `LanguageProfile.flattenedKinds`, `LanguageProfile.leafKinds` and the other new profile and binding-rule fields; all default to empty.
 - **Moved API.** `IndexedCallMerge`, `IndexedCall` and `IndexedNamedCall` are public in `FlowDeltaCore` now. The IndexStore extension uses them.
 - **New product.** `FlowDeltaSCIP`.
+- **SCIP skip reasons.** `SCIPSkippedDocument.Reason` has `stale`, `missingSource` and `unsupportedLanguage`, the last for a document in a language other than Go and Rust. An exhaustive switch over it needs every case.
