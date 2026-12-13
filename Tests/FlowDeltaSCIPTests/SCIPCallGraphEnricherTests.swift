@@ -105,7 +105,10 @@ final class SCIPCallGraphEnricherTests: XCTestCase {
         ])])
         let enriched = try SCIPCallGraphEnricher(indexes: [.init(data: index)], sources: [path: source])
             .enrichment(of: XCTUnwrap(report.callGraph))
-        XCTAssertEqual(edges(in: enriched.graph), ["run -> ?spin_loop index added", "run -> spin_loop index added"])
+        XCTAssertEqual(
+            edges(in: enriched.graph),
+            ["run -> ?spin_loop index added", "run -> local.spin_loop index added"]
+        )
     }
 
     func testReferenceSpellingMustMatchEvenWhenDefinitionsStillMatch() throws {
