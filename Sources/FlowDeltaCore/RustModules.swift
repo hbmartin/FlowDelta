@@ -33,6 +33,8 @@ package enum RustModules {
         let external: [[String]]
         let declared: [[String]]
         var unconditional: [[String]]?
+        /// True when an inner `#![cfg(...)]` gates the whole file; absent otherwise and in earlier encodings.
+        var conditional: Bool?
     }
 
     package struct ExpandedImport {

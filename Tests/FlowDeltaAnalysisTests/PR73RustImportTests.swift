@@ -14,4 +14,16 @@ final class PR73RustImportTests: XCTestCase {
         ])
         XCTAssertEqual(callEdges(in: report, from: ["run"]), ["run -> setup direct added"])
     }
+
+    /// A module file that opens with `#![cfg(test)]` is test code even when `mod tests;` has no attribute, so code
+    /// outside tests does not call into it.
+    func testProductionCodeDoesNotCallIntoAnInnerCfgTestModule() throws {
+        let report = try analyzeMembers([
+            ("src/lib.rs", .rust, "", "mod tests;\npub fn run() { tests::helper(); }\n"),
+            ("src/tests/mod.rs", .rust, "", "#![cfg(test)]\npub fn helper() {}\npub fn check() { helper(); }\n")
+        ])
+        XCTAssertEqual(callEdges(in: report, from: ["run", "check"]), [
+            "check -> helper direct added", "run -> ?helper - added"
+        ])
+    }
 }
