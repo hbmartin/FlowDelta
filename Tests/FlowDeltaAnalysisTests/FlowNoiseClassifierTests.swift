@@ -398,44 +398,6 @@ final class FlowNoiseClassifierTests: XCTestCase {
         XCTAssertEqual(commentedGo, .formatting, "Text around a literal is still formatting")
     }
 
-    func testRustMacroArgumentsCompareByTokenNotLayout() throws {
-        func noise(_ old: String, _ new: String) throws -> FlowNoiseLevel? {
-            func source(_ body: String) -> String {
-                "fn run(total: u8, count: u8) {\n    \(body);\n    finish();\n}\n"
-            }
-            let nodes = try changedNodes(old: source(old), new: source(new), path: "src/lib.rs", language: .rust)
-            let node = try XCTUnwrap(nodes.values.first { $0.state == .modified }, "\(nodes.keys)")
-            return node.noise
-        }
-        XCTAssertEqual(
-            try noise(
-                "assert_eq!(total, count, \"totals differ\")",
-                "assert_eq!(\n        total, // expected\n        count,\n        \"totals differ\"\n    )"
-            ),
-            .formatting
-        )
-        XCTAssertEqual(
-            try noise("let items = vec![total, count]", "let items = vec![total, /* the count */ count]"),
-            .formatting
-        )
-        XCTAssertNil(try noise("flag!(1)", "flag!(1,)"), "A macro can match on its trailing comma")
-        XCTAssertNil(try noise("println!(\"a b\")", "println!(\"a  b\")"), "Spaces inside a literal are its value")
-        XCTAssertNil(try noise("stringify!(count)", "stringify!(total)"))
-
-        /// A rename around a macro is still a rewrite when only the macro's layout changed.
-        func renamed(_ stamp: String) throws -> FlowNoiseLevel? {
-            func source(_ name: String, _ stamp: String) -> String {
-                "fn run(values: &[u8]) -> usize {\n    let \(name) = values.len();\n    \(name) + \(stamp)\n}\n"
-            }
-            let old = source("size", "stamp!(values, 1)")
-            let new = source("count", stamp)
-            let report = try analyze(old: old, new: new, path: "src/lib.rs", language: .rust)
-            return try FlowNoiseFilter.noiseLevel(of: XCTUnwrap(report.functionDeltas.first))
-        }
-        XCTAssertEqual(try renamed("stamp!(values, /* one */\n        1)"), .rewrite)
-        XCTAssertNil(try renamed("stamp!(values, 1,)"))
-    }
-
     func testAnEditPastTheLabelsTruncationPointIsAModification() throws {
         let prefix = "let message = [" + (1 ... 40).map { "\"item\($0)\"" }.joined(separator: ", ")
         let nodes = try analyze(
@@ -589,5 +551,52 @@ private extension SyntaxNode {
             text: text,
             children: []
         )
+    }
+}
+
+extension FlowNoiseClassifierTests {
+    func testRustMacroArgumentsPreserveExactInput() throws {
+        func noise(_ old: String, _ new: String) throws -> FlowNoiseLevel? {
+            func source(_ body: String) -> String {
+                "fn run(total: u8, count: u8) {\n    \(body);\n    finish();\n}\n"
+            }
+            let nodes = try changedNodes(old: source(old), new: source(new), path: "src/lib.rs", language: .rust)
+            let node = try XCTUnwrap(nodes.values.first { $0.state == .modified }, "\(nodes.keys)")
+            return node.noise
+        }
+        XCTAssertNil(try noise(
+            "assert_eq!(total, count, \"totals differ\")",
+            "assert_eq!(\n        total, // expected\n        count,\n        \"totals differ\"\n    )"
+        ))
+        XCTAssertNil(try noise("let items = vec![total, count]", "let items = vec![total, /* the count */ count]"))
+        XCTAssertNil(try noise("stringify!(a+b)", "stringify!(a + b)"))
+        XCTAssertNil(try noise("stringify!(a+b)", "stringify!(a/* note */+b)"))
+        XCTAssertNil(try noise("flag!(/** docs */ item)", "flag!(/* docs */ item)"))
+        XCTAssertNil(try noise("flag!(++)", "flag!(+ +)"))
+        let outerFormatting = try analyze(
+            old: "fn run(total: u8, count: u8) { let items=vec![total, count]; }",
+            new: "fn run(total: u8, count: u8) { let items = vec![total, count]; }",
+            path: "src/lib.rs",
+            language: .rust
+        )
+        XCTAssertTrue(outerFormatting.functionDeltas.isEmpty)
+        XCTAssertNil(try noise("flag!(1)", "flag!(1,)"), "A macro can match on its trailing comma")
+        XCTAssertNil(try noise("println!(\"a b\")", "println!(\"a  b\")"), "Spaces inside a literal are its value")
+        XCTAssertNil(try noise("stringify!(count)", "stringify!(total)"))
+
+        func renamed(_ stamp: String) throws -> FlowNoiseLevel? {
+            func source(_ name: String, _ stamp: String) -> String {
+                "fn run(values: &[u8]) -> usize {\n    let \(name) = values.len();\n    \(name) + \(stamp)\n}\n"
+            }
+            let old = source("size", "stamp!(values, 1)")
+            let new = source("count", stamp)
+            let report = try analyze(old: old, new: new, path: "src/lib.rs", language: .rust)
+            return try FlowNoiseFilter.noiseLevel(of: XCTUnwrap(report.functionDeltas.first))
+        }
+        XCTAssertEqual(try renamed("stamp!(values, 1)"), .rewrite)
+        XCTAssertNil(try renamed("stamp!(values, /* one */\n        1)"))
+        XCTAssertNil(try renamed("stamp!(values, /** docs */ 1)"))
+        XCTAssertNil(try renamed("stamp!(values,1)"))
+        XCTAssertNil(try renamed("stamp!(values, 1,)"))
     }
 }

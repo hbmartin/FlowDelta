@@ -61,7 +61,10 @@ extension CallResolver {
                 return pick(local, for: site, as: .direct)
             }
             guard let prefix = segments.first,
-                  visibleRustImport(prefix, in: rustUses(of: caller, at: site.offset)) == nil
+                  visibleRustImport(prefix, in: rustUses(of: caller, at: site.offset)) == nil,
+                  !caller.callables.rustModules.declaresModule(
+                      .init(crate: module.crate, path: module.path + [prefix])
+                  )
             else { return nil }
             let external = Set(otherRustCrates(named: prefix, from: module, for: caller).map {
                 RustModules.Module(crate: $0, path: Array(segments.dropFirst()))
@@ -74,7 +77,9 @@ extension CallResolver {
     }
 
     private func resolveRustType(_ spelling: String, trait: String?, site: CallSite, for caller: Caller) -> Resolved? {
-        let parts = RustModules.pathSegments(spelling)
+        let pointee = RustModules.receiverPointee(spelling)
+        let indirections = RustModules.receiverIndirections(spelling)
+        let parts = RustModules.pathSegments(pointee)
         guard let writtenType = parts.last else { return nil }
         let imports = rustUses(of: caller, at: site.offset)
         let explicit = parts.count == 1 ? visibleRustImport(writtenType, in: imports) : nil
@@ -90,15 +95,21 @@ extension CallResolver {
                 absolute: explicit?.absolute ?? spelling.hasPrefix("::"),
                 importing: explicit != nil
             )
-            let paths = Set(origins.map { $0.path + [type] })
-            let genericPaths = Set(origins.map { $0.path + [base] })
             let candidates = caller.candidates(named: site.name).filter { callable in
-                !callable.isFree && callable.rustModules.contains { origins.map(\.crate).contains($0.crate) }
-                    && (trait == nil || RustModules.pathSegments(callable.rustTrait ?? "").last
-                        == RustModules.pathSegments(trait ?? "").last)
+                !callable.isFree && (trait == nil || RustModules.pathSegments(callable.rustTrait ?? "").last
+                    == RustModules.pathSegments(trait ?? "").last)
             }
-            let specific = candidates.filter { paths.contains($0.containerPath) }
-            let matching = specific.isEmpty ? candidates.filter { genericPaths.contains($0.containerPath) } : specific
+            func matches(_ callable: Callable, owner: String) -> Bool {
+                origins.contains { origin in
+                    callable.rustModules.contains { $0.crate == origin.crate }
+                        && callable.containerPath == origin.path + [owner]
+                }
+            }
+            let applicable = trait == nil ? candidates : candidates.filter {
+                RustModules.receiverIndirections($0.rustImplOwner ?? "") == indirections
+            }
+            let specific = applicable.filter { matches($0, owner: type) }
+            let matching = specific.isEmpty ? applicable.filter { matches($0, owner: base) } : specific
             let inherent = matching.filter { $0.rustTrait == nil }
             return pick(trait == nil && !inherent.isEmpty ? inherent : matching, for: site, as: .receiver)
         }
@@ -148,13 +159,8 @@ extension CallResolver {
         caller.callables.rustModules.externalCrates[name, default: []].subtracting([module.crate])
     }
 
-    /// The modules that leading path segments name, once the head is expanded through the caller's visible `use`
-    /// bindings. A `crate`, `self` or `super` head is relative to the caller's crate and module. Any other head of
-    /// an expression path starts in the caller's module. A `use` path or an expanded binding, as in Rust 2018 and
-    /// later, starts both in the module the `use` is declared in, which is the caller's, and in another crate of
-    /// the head's name, so a head naming both resolves to nothing. An absolute `::` path names another crate only.
-    /// A binary names its package's library by the package's name, so where the layout does not give that name
-    /// (`RustModules.Index.unnamedPackageLibraries(of:)`), a head that names no crate may name that library.
+    /// Resolves a qualifier through the visible imports, with declared local modules and explicit crate paths
+    /// taking precedence over inferred package names.
     private func rustModules(
         _ segments: [String],
         from module: RustModules.Module,
@@ -163,18 +169,22 @@ extension CallResolver {
         absolute: Bool,
         importing: Bool
     ) -> Set<RustModules.Module> {
-        var path = segments
-        var absolute = absolute
-        var importing = importing
-        var visited: Set<String> = []
-        while !absolute, let first = path.first, !["crate", "self", "super"].contains(first),
-              let binding = visibleRustImport(first, in: uses), binding.path.first != first
-        {
-            guard visited.insert(first).inserted else { return [] }
-            path = binding.path + path.dropFirst()
-            absolute = binding.absolute
-            importing = true
-        }
+        let index = caller.callables.rustModules
+        guard let expansion = RustModules.expandImports(
+            segments,
+            imports: uses,
+            absolute: absolute,
+            qualifier: true,
+            localModule: {
+                index.declaresModule(.init(
+                    crate: module.crate, path: module.path + [$0]
+                ))
+            }
+        )
+        else { return [] }
+        let path = expansion.path
+        let absolute = expansion.absolute
+        let importing = importing || expansion.expanded
         guard let first = path.first else { return absolute ? [] : [module] }
         let rest = Array(path.dropFirst())
         if !absolute {
@@ -196,11 +206,13 @@ extension CallResolver {
                 }
             }
         }
-        let index = caller.callables.rustModules
-        let crates = index.externalCrates[first, default: []].isEmpty
-            ? index.unnamedPackageLibraries(of: module.crate)
-            : otherRustCrates(named: first, from: module, for: caller)
-        let external = Set(crates.map { RustModules.Module(crate: $0, path: rest) })
-        return absolute ? external : external.union([.init(crate: module.crate, path: module.path + path)])
+        let local = RustModules.Module(crate: module.crate, path: module.path + path)
+        if !absolute, index.declaresModule(.init(crate: module.crate, path: module.path + [first])) {
+            return [local]
+        }
+        let external = Set(otherRustCrates(named: first, from: module, for: caller).map {
+            RustModules.Module(crate: $0, path: rest)
+        })
+        return absolute || !external.isEmpty ? external : [local]
     }
 }

@@ -9,6 +9,7 @@ struct SCIPCallSyntax {
         let name: String
         let qualifier: [String]
         var goPackage: String?
+        var rustAbsolute = false
 
         func names(_ symbol: SCIPSymbol) -> Bool {
             guard let indexed = symbol.name, name == RustModules.identifier(indexed) else { return false }
@@ -20,9 +21,9 @@ struct SCIPCallSyntax {
             let types = symbol.descriptors.dropLast().filter { $0.suffix == .type || $0.suffix == .typeParameter }
                 .map { RustModules.typeStem($0.name) }.filter { $0 != "impl" }
             let owner = qualifier.map(RustModules.typeStem)
-            var path = namespaces.filter { $0 != "lib" && $0 != "main" }
+            var path = Array(namespaces.drop { $0 == "lib" || $0 == "main" })
             path += types
-            if path.suffix(owner.count).elementsEqual(owner) {
+            if !rustAbsolute, path.suffix(owner.count).elementsEqual(owner) {
                 return true
             }
             // Rust Analyzer uses the defining crate for standard-library re-exports.
@@ -69,7 +70,7 @@ struct SCIPCallSyntax {
             return
         }
         let goImports = language == .go ? Self.goImports(in: tree.root) : [:]
-        let rustImports = snapshot.rustFacts?.imports ?? []
+        let rustFacts = snapshot.rustFacts
         var pending: [(SyntaxNode, [String])] = [(tree.root, [])]
         var result: [Range<Int>: Site] = [:]
         var opaque: [Int: String] = [:]
@@ -97,7 +98,7 @@ struct SCIPCallSyntax {
                    language: language,
                    module: module,
                    goImports: goImports,
-                   rustImports: rustImports
+                   rustFacts: rustFacts
                )
             {
                 result[site.range] = site
@@ -117,7 +118,7 @@ struct SCIPCallSyntax {
         language: SourceLanguage,
         module: [String],
         goImports: [String: String],
-        rustImports: [RustModules.Import]
+        rustFacts: RustModules.FileFacts?
     ) -> Site? {
         var target = callee
         while true {
@@ -133,7 +134,7 @@ struct SCIPCallSyntax {
         return language == .go ? goSite(target, imports: goImports) : rustSite(
             target,
             module: module,
-            imports: rustImports
+            facts: rustFacts
         )
     }
 
@@ -167,7 +168,7 @@ struct SCIPCallSyntax {
     private static func rustSite(
         _ target: SyntaxNode,
         module: [String],
-        imports rustImports: [RustModules.Import]
+        facts: RustModules.FileFacts?
     ) -> Site? {
         switch target.kind {
         case "field_expression":
@@ -176,20 +177,20 @@ struct SCIPCallSyntax {
             return Site(range: name.range.utf16Range, spelling: normalized, name: normalized, qualifier: [])
         case "identifier", "scoped_identifier":
             let name = target.firstChild(fieldName: "name") ?? target
-            let visible = rustImports.filter {
+            let visible = (facts?.imports ?? []).filter {
                 $0.module == module && ($0.scope?.contains(name.range.start.utf16Offset) ?? true)
             }
-            var path = RustModules.pathSegments(target.text)
-            var expanded: Set<String> = []
-            while let first = path.first,
-                  let alias = visible.filter({ $0.local == first })
-                  .min(by: { ($0.scope?.count ?? Int.max) < ($1.scope?.count ?? Int.max) }),
-                  alias.path != [first], path.count == 1 || alias.path.first != first
-            {
-                guard expanded.insert(first).inserted else { return nil }
-                path = alias.path + path.dropFirst()
-            }
-            guard let actual = path.last else { return nil }
+            let segments = RustModules.pathSegments(target.text)
+            guard let expansion = RustModules.expandImports(
+                segments,
+                imports: visible,
+                absolute: target.text.hasPrefix("::"),
+                qualifier: segments.count > 1,
+                localModule: { facts?.declaredModules.contains(module + [$0]) == true }
+            ),
+                let actual = expansion.path.last
+            else { return nil }
+            let path = expansion.path
             var qualifier = Array(path.dropLast())
             if ["crate", "self", "super", "Self"].contains(qualifier.first ?? "") {
                 qualifier.removeFirst()
@@ -198,7 +199,8 @@ struct SCIPCallSyntax {
                 range: name.range.utf16Range,
                 spelling: RustModules.identifier(name.text),
                 name: actual,
-                qualifier: qualifier
+                qualifier: qualifier,
+                rustAbsolute: expansion.absolute
             )
         default:
             return nil

@@ -23,7 +23,7 @@ extension GitComparisonPlan {
             try Task.checkCancellation()
             let paths = Array(Set(pending)).sorted().prefix(remaining).filter { seen.insert($0).inserted }
             remaining -= paths.count
-            let texts = try await scriptImportTexts(paths, source: source, runner: runner, limit: min(limit, 16384))
+            let texts = try await optionalSourceTexts(paths, source: source, runner: runner, limit: min(limit, 16384))
             pending = []
             for (path, text) in texts {
                 guard let language = SourceLanguage(path: path) else { continue }
@@ -69,13 +69,13 @@ extension GitComparisonPlan {
         ) }
     }
 
-    private func scriptImportTexts(
-        _ paths: [String], source: Source, runner: GitCommandRunner, limit: Int
+    func optionalSourceTexts(
+        _ paths: [String], source: Source, runner: GitCommandRunner, limit: Int, fallbackLanguage: SourceLanguage? = nil
     ) async throws -> [(String, String)] {
         if source == .workingTree {
             let reader = WorkingTreeReader(rootURL: topLevel)
             return paths.compactMap { path in
-                guard let language = SourceLanguage(path: path),
+                guard let language = SourceLanguage(path: path) ?? fallbackLanguage,
                       let snapshot = try? reader.snapshot(path: path, language: language, limit: limit)
                 else { return nil }
                 return (path, snapshot.text)

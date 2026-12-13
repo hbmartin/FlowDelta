@@ -139,9 +139,10 @@ struct RewriteEquivalence {
     private func sameSyntax(_ pair: Pair) -> Choice? {
         let (old, new) = (pair.old, pair.new)
         if isOpaqueMacro(pair) {
-            let before = FlowNoiseClassifier.opaqueMacroText(of: old, rules: grammar.rules)
-            let after = FlowNoiseClassifier.opaqueMacroText(of: new, rules: grammar.rules)
-            return old.kind == new.kind && before.utf8.elementsEqual(after.utf8) ? Choice(pairs: [], rules: []) : nil
+            guard old.kind == new.kind, let before = old.opaqueRustMacroText, let after = new.opaqueRustMacroText,
+                  before.utf8.elementsEqual(after.utf8)
+            else { return nil }
+            return Choice(pairs: [], rules: [])
         }
         if isLiteral(pair) {
             // By scalars: `String` equality would take `é` and `e` followed by U+0301 for one value.

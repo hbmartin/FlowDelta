@@ -125,6 +125,7 @@ public struct SourceSnapshot: Codable, Hashable, Sendable {
     let scriptFactsCache: SnapshotFactsCache<ScriptModuleFacts>?
     let swiftAliasesCache: SnapshotFactsCache<[MemberImports.SwiftAlias]>?
     let pythonFactsCache: SnapshotFactsCache<PythonPackageBindings>?
+    package let rustRevisionContext: RustModules.RevisionContext?
     let rustFactsCache: SnapshotFactsCache<RustModules.FileFacts>?
 
     var scriptFacts: ScriptModuleFacts? {
@@ -171,7 +172,8 @@ public struct SourceSnapshot: Codable, Hashable, Sendable {
         goPackageImportPath: String?,
         scriptModuleReexports: [String: [MemberModuleImport]]?,
         scriptModuleExplicitExports: [String: [String]]? = nil,
-        scriptModuleLocalExports: [String: [String: String]]? = nil
+        scriptModuleLocalExports: [String: [String: String]]? = nil,
+        rustRevisionContext: RustModules.RevisionContext? = nil
     ) {
         self.init(
             path: path,
@@ -182,6 +184,7 @@ public struct SourceSnapshot: Codable, Hashable, Sendable {
             scriptModuleReexports: scriptModuleReexports,
             scriptModuleExplicitExports: scriptModuleExplicitExports,
             scriptModuleLocalExports: scriptModuleLocalExports,
+            rustRevisionContext: rustRevisionContext,
             scriptFactsCache: MemberFamily(language) == .script ? SnapshotFactsCache() : nil,
             swiftAliasesCache: language == .swift ? SnapshotFactsCache() : nil,
             pythonFactsCache: language == .python ? SnapshotFactsCache() : nil,
@@ -198,6 +201,7 @@ public struct SourceSnapshot: Codable, Hashable, Sendable {
         scriptModuleReexports: [String: [MemberModuleImport]]?,
         scriptModuleExplicitExports: [String: [String]]?,
         scriptModuleLocalExports: [String: [String: String]]?,
+        rustRevisionContext: RustModules.RevisionContext?,
         scriptFactsCache: SnapshotFactsCache<ScriptModuleFacts>?,
         swiftAliasesCache: SnapshotFactsCache<[MemberImports.SwiftAlias]>?,
         pythonFactsCache: SnapshotFactsCache<PythonPackageBindings>?,
@@ -211,6 +215,7 @@ public struct SourceSnapshot: Codable, Hashable, Sendable {
         self.scriptModuleReexports = scriptModuleReexports
         self.scriptModuleExplicitExports = scriptModuleExplicitExports
         self.scriptModuleLocalExports = scriptModuleLocalExports
+        self.rustRevisionContext = rustRevisionContext
         self.scriptFactsCache = scriptFactsCache
         self.swiftAliasesCache = swiftAliasesCache
         self.pythonFactsCache = pythonFactsCache
@@ -231,6 +236,25 @@ public struct SourceSnapshot: Codable, Hashable, Sendable {
             scriptModuleReexports: scriptModuleReexports,
             scriptModuleExplicitExports: scriptModuleExplicitExports,
             scriptModuleLocalExports: scriptModuleLocalExports,
+            rustRevisionContext: rustRevisionContext,
+            scriptFactsCache: scriptFactsCache,
+            swiftAliasesCache: swiftAliasesCache,
+            pythonFactsCache: pythonFactsCache,
+            rustFactsCache: rustFactsCache
+        )
+    }
+
+    package func with(rustRevisionContext: RustModules.RevisionContext) -> Self {
+        Self(
+            path: path,
+            revision: revision,
+            language: language,
+            text: text,
+            goPackageImportPath: goPackageImportPath,
+            scriptModuleReexports: scriptModuleReexports,
+            scriptModuleExplicitExports: scriptModuleExplicitExports,
+            scriptModuleLocalExports: scriptModuleLocalExports,
+            rustRevisionContext: rustRevisionContext,
             scriptFactsCache: scriptFactsCache,
             swiftAliasesCache: swiftAliasesCache,
             pythonFactsCache: pythonFactsCache,
@@ -245,7 +269,7 @@ public struct SourceSnapshot: Codable, Hashable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case path, revision, language, text, goPackageImportPath
-        case scriptModuleReexports, scriptModuleExplicitExports, scriptModuleLocalExports
+        case scriptModuleReexports, scriptModuleExplicitExports, scriptModuleLocalExports, rustRevisionContext
     }
 
     public init(from decoder: any Decoder) throws {
@@ -267,7 +291,8 @@ public struct SourceSnapshot: Codable, Hashable, Sendable {
             scriptModuleLocalExports: values.decodeIfPresent(
                 [String: [String: String]].self,
                 forKey: .scriptModuleLocalExports
-            )
+            ),
+            rustRevisionContext: values.decodeIfPresent(RustModules.RevisionContext.self, forKey: .rustRevisionContext)
         )
     }
 
@@ -276,6 +301,7 @@ public struct SourceSnapshot: Codable, Hashable, Sendable {
             && lhs.goPackageImportPath == rhs.goPackageImportPath && lhs.scriptModuleReexports == rhs
             .scriptModuleReexports && lhs.scriptModuleExplicitExports == rhs.scriptModuleExplicitExports
             && lhs.scriptModuleLocalExports == rhs.scriptModuleLocalExports
+            && lhs.rustRevisionContext == rhs.rustRevisionContext
     }
 
     public func hash(into hasher: inout Hasher) {
@@ -287,6 +313,7 @@ public struct SourceSnapshot: Codable, Hashable, Sendable {
         hasher.combine(scriptModuleReexports)
         hasher.combine(scriptModuleExplicitExports)
         hasher.combine(scriptModuleLocalExports)
+        hasher.combine(rustRevisionContext)
     }
 }
 

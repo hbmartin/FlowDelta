@@ -1,40 +1,76 @@
 /// Rust types: what a type name means where a reader is, which type an `impl` extends, and which files' types a
 /// reader can name.
 extension MemberIndex {
-    /// The full path of the Rust type that a type name means where the scope is, as `resolve(type:in:)` describes.
-    func resolveRustType(_ name: String, in scope: MemberScope) -> [String]? {
-        let module = RustModules.module(ofPath: scope.path) + scope.rustInlineModule
+    /// The crate and module-relative path of the Rust type named at this site.
+    package func rustTypeOrigin(_ name: String, in scope: MemberScope) -> RustModules.Module? {
+        guard let index = rustModules[scope.side] else { return nil }
+        let written = RustModules.pathSegments(name)
         let imports = reader(forPath: scope.path, side: scope.side)?.rustFacts?.imports.filter {
             $0.module == scope.rustInlineModule && ($0.scope?.contains(scope.rustOffset ?? -1) ?? true)
         } ?? []
-        let written = RustModules.pathSegments(name)
-        guard let qualified = Self.rustExpandingImports(written, imports: imports) else { return nil }
-        let canonical = Self.rustTypePath(qualified, in: module)
-        guard let spelling = canonical.last else { return nil }
-        let stem = RustModules.typeStem(spelling)
-        let known = propertyTables(for: scope).types[.rust]?[stem] ?? []
-        if known.contains(canonical) || known.contains(canonical.dropLast() + [stem]) {
-            return canonical
+        let own = index.modules(at: scope.path)
+        let ownCrates = Set(own.map(\.crate))
+        let libraries = Set(ownCrates.flatMap(index.packageLibraries(of:)))
+        var origins: Set<RustModules.Module> = []
+        for location in own {
+            let module = location.path + scope.rustInlineModule
+            guard let expansion = RustModules.expandImports(
+                written,
+                imports: imports,
+                absolute: name.hasPrefix("::"),
+                qualifier: written.count > 1,
+                localModule: { index.declaresModule(.init(crate: location.crate, path: module + [$0])) }
+            ), let head = expansion.path.first
+            else { continue }
+            let path = expansion.path
+            let canonical = Self.rustTypePath(path, in: module)
+            let localHead = !expansion.absolute
+                && index.declaresModule(.init(crate: location.crate, path: module + [head]))
+            let otherCrates = path.count > 1 && !localHead && !["crate", "self", "super"].contains(head)
+                ? index.externalCrates[head, default: []].subtracting(ownCrates) : []
+            if expansion.absolute || !otherCrates.isEmpty {
+                let relative = Array(path.dropFirst())
+                for crate in otherCrates where declaresRustType(relative, inCrates: [crate], from: scope) {
+                    origins.insert(.init(crate: crate, path: relative))
+                }
+                continue
+            }
+            if declaresRustType(canonical, inCrates: [location.crate], from: scope) {
+                origins.insert(.init(crate: location.crate, path: canonical))
+                continue
+            }
+            let available = scope.rustInlineModule.isEmpty ? libraries : []
+            if path.count == 1, let spelling = canonical.last {
+                let stem = RustModules.typeStem(spelling)
+                let known = propertyTables(for: scope).types[.rust]?[stem] ?? []
+                for candidate in known {
+                    let resolved = Array(candidate.dropLast()) + [spelling]
+                    for crate in Set([location.crate]).union(available)
+                        where declaresRustType(candidate, inCrates: [crate], from: scope)
+                    {
+                        origins.insert(.init(crate: crate, path: resolved))
+                    }
+                }
+            }
         }
-        let crateRelative = Array(qualified.dropFirst())
-        if declaresRustType(crateRelative, inCrates: otherRustCrates(namedBy: qualified, from: scope), from: scope) {
-            return crateRelative
-        }
-        guard qualified.count == 1, known.count == 1, let match = known.first else { return nil }
-        return match.dropLast() + [spelling]
+        return origins.count == 1 ? origins.first : nil
     }
 
-    /// The crates other than the reader's own that the first segment of a path of several names: the crates of that
-    /// name, or, when no crate goes by it, the libraries of the reader's packages whose names the layout does not give
-    /// (`RustModules.Index.unnamedPackageLibraries(of:)`), as a binary names its package's library by the package's
-    /// name. Empty for a `crate`, `self` or `super` path.
-    func otherRustCrates(namedBy path: [String], from scope: MemberScope) -> Set<String> {
-        guard let head = path.first, path.count > 1, !["crate", "self", "super"].contains(head),
-              let modules = rustModules[scope.side]
-        else { return [] }
+    func resolveRustType(_ name: String, in scope: MemberScope) -> [String]? {
+        rustTypeOrigin(name, in: scope)?.path
+    }
+
+    package func isRustCrate(_ crate: String, at path: String, side: Side) -> Bool {
+        rustModules[side]?.modules(at: path).contains { $0.crate == crate } ?? (Self.rustCrate(ofPath: path) == crate)
+    }
+
+    func sameRustCrate(in path: String, as scope: MemberScope) -> Bool {
+        guard scope.isTest || !SourcePathRole.isTest(path) else { return false }
+        guard let modules = rustModules[scope.side] else {
+            return Self.rustCrate(ofPath: path) == Self.rustCrate(ofPath: scope.path)
+        }
         let own = Set(modules.modules(at: scope.path).map(\.crate))
-        let named = modules.externalCrates[head, default: []]
-        return named.isEmpty ? Set(own.flatMap(modules.unnamedPackageLibraries(of:))) : named.subtracting(own)
+        return modules.modules(at: path).contains { own.contains($0.crate) }
     }
 
     /// Whether a file of one of the crates declares the Rust type at the path, as written or, for a specialization
@@ -48,39 +84,22 @@ extension MemberIndex {
         }
     }
 
-    /// A Rust path with its first segment replaced, while it is the name of one of the `use` declarations given, by
-    /// the path that declaration names, the innermost declaration first: `["cart", "Cart"]` for `Cart` after
-    /// `use cart::Cart`, keeping type arguments (`Cart<u8>`). A declaration whose own path starts with the name it
-    /// binds, such as `use parse::parse`, binds an item of a module of that name, so `parse::Parser` still names
-    /// that module's type. Nil when the declarations name each other in a cycle.
-    static func rustExpandingImports(_ segments: [String], imports: [RustModules.Import]) -> [String]? {
-        var qualified = segments
-        var visited: Set<String> = []
-        while let head = qualified.first,
-              let binding = imports.filter({ $0.local == RustModules.typeStem(head) }).min(by: {
-                  ($0.scope?.count ?? Int.max) < ($1.scope?.count ?? Int.max)
-              }), binding.path.first != RustModules.typeStem(head)
-        {
-            guard visited.insert(head).inserted, let tail = binding.path.last else { return nil }
-            let generic = String(head.dropFirst(RustModules.typeStem(head).count))
-            qualified = binding.path.dropLast() + [tail + generic] + qualified.dropFirst()
-        }
-        return qualified
-    }
-
     /// The full path of the type a Rust entity is or is declared in, as `typePath(of:)` gives it, except that a
     /// member's `impl` type is named through the `use` declarations in scope where the member is.
-    static func rustTypePath(of entity: SourceEntity, imports: [RustModules.Import]) -> [String] {
+    static func rustTypePath(of entity: SourceEntity, facts: RustModules.FileFacts) -> [String] {
         guard entity.kind != .type, entity.kind != .typeExtension, let owner = entity.resolvedContainerPath.last
         else { return typePath(of: entity) }
         let inline = RustModules.inlineModules(of: entity)
         let offset = entity.range.start.utf16Offset
-        let visible = imports.filter { $0.module == inline && ($0.scope?.contains(offset) ?? true) }
-        let written = RustModules.pathSegments(owner)
-        return rustTypePath(
-            rustExpandingImports(written, imports: visible) ?? written,
-            in: RustModules.module(of: entity)
+        let visible = facts.imports.filter { $0.module == inline && ($0.scope?.contains(offset) ?? true) }
+        let written = RustModules.pathSegments(RustModules.receiverPointee(owner))
+        let expansion = RustModules.expandImports(
+            written,
+            imports: visible,
+            qualifier: written.count > 1,
+            localModule: { facts.declaredModules.contains(inline + [$0]) }
         )
+        return rustTypePath(expansion?.path ?? written, in: RustModules.module(of: entity))
     }
 
     /// The path from its crate's root of a Rust path written in `module`: `crate::` starts at the root, `self::` at

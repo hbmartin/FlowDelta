@@ -36,7 +36,7 @@ struct RewriteGrammar {
         language == .javascript || language == .typescript
     }
 
-    static let opaqueRustMacroKinds: Set<String> = ["token_tree", "token_tree_pattern", "macro_definition"]
+    static let opaqueRustMacroKinds: Set<String> = SyntaxNode.opaqueRustMacroKinds
 
     init(language: SourceLanguage) {
         self.language = language

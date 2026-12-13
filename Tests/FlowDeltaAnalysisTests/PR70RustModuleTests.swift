@@ -109,6 +109,32 @@ final class PR70RustModuleTests: XCTestCase {
         ])
     }
 
+    func testAbsoluteSameHeadAliasReachesTheImportedModule() throws {
+        let report = try analyzeMembers([
+            ("crates/dep/src/lib.rs", .rust, "", """
+            pub fn hit() {}
+            pub mod nested { pub fn hit() {} }
+            """),
+            ("app/src/main.rs", .rust, "", """
+            use ::dep::nested as dep;
+            fn main() { dep::hit(); }
+            """)
+        ])
+        XCTAssertEqual(callEdges(in: report, from: ["main"]), ["main -> nested.hit direct added"])
+    }
+
+    func testADeclaredLocalModuleDoesNotResolveThroughAnUnrelatedLibrary() throws {
+        let report = try analyzeMembers([
+            ("src/lib.rs", .rust, "", "pub fn hit() {}"),
+            ("src/main.rs", .rust, "", """
+            mod local;
+            use local::hit;
+            fn main() { hit(); }
+            """)
+        ])
+        XCTAssertEqual(callEdges(in: report, from: ["main"]), ["main -> ?hit - added"])
+    }
+
     /// Each direct edge as `caller path -> callee path`, sorted.
     private func directPaths(in report: RevisionFlowDeltaReport) -> [String] {
         let graph = report.callGraph

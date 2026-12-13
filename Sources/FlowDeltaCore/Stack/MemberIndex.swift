@@ -77,8 +77,8 @@ package struct MemberIndex: Sendable {
         let captureIndices = Self.pythonCaptures(in: entities, namespaces: pythonNamespaces)
         let localClasses = ScriptLocalClassIndex(entities: entities, files: files)
         var names: [Side: MemberTypeNames] = [
-            .base: MemberTypeNames(snapshots: files.compactMap(\.comparison.old)),
-            .target: MemberTypeNames(snapshots: files.compactMap(\.comparison.new))
+            .base: MemberTypeNames(snapshots: files.compactMap(\.comparison.old), rustIndex: rustModules[.base]),
+            .target: MemberTypeNames(snapshots: files.compactMap(\.comparison.new), rustIndex: rustModules[.target])
         ]
 
         var pathReaders: [Side: [String: MemberReader]] = [:]
@@ -242,7 +242,7 @@ package struct MemberIndex: Sendable {
         rustFacts: RustModules.FileFacts? = nil
     ) -> [String] {
         if let rustFacts {
-            return rustTypePath(of: entity, imports: rustFacts.imports)
+            return rustTypePath(of: entity, facts: rustFacts)
         }
         let path = typePath(of: entity)
         guard !path.isEmpty else { return path }
@@ -382,7 +382,7 @@ package struct MemberIndex: Sendable {
                 return module + [RustModules.identifier(entity.name)]
             }
             guard let owner = entity.resolvedContainerPath.last else { return [] }
-            return rustTypePath(RustModules.pathSegments(owner), in: module)
+            return rustTypePath(RustModules.pathSegments(RustModules.receiverPointee(owner)), in: module)
         }
         let outer = entity.resolvedContainerPath.flatMap { $0.split(separator: ".").map(String.init) }
         guard entity.kind == .type || entity.kind == .typeExtension else { return outer }
@@ -467,7 +467,12 @@ package struct MemberIndex: Sendable {
             canSeeGoDeclaration(in: path, from: scope)
         case .script: canSeeScriptType(typePath, in: path, from: scope, named: name)
         case .python: canSeeImportedType(typePath, in: path, from: scope, named: name)
-        case .rust: canSeeRustDeclaration(in: path, from: scope, type: typePath)
+        case .rust:
+            if let name, let origin = rustTypeOrigin(name, in: scope) {
+                isRustCrate(origin.crate, at: path, side: scope.side)
+            } else {
+                canSeeRustDeclaration(in: path, from: scope, type: typePath)
+            }
         }
     }
 

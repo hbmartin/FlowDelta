@@ -25,7 +25,7 @@ Every new `LanguageProfile` and `LanguageBindingRules` field defaults to the beh
   - `function_item` is a function, or a method inside an `impl` or `trait`.
   - Structs, enums, unions, traits and type aliases are types.
   - Module-level `const` and `static` items are top-level bindings.
-- **Containers.** `impl` and `mod` are containers only. An `impl` names its methods' container from its type, without generics or references. A trait implementation's methods are named `<Type as Trait>.fn(...)` with the container path `["Type"]`, so `impl Display` and `impl Debug` give two distinct `fmt` methods. An inline `mod` prefixes the qualified name but stays out of the container path, so a type's members do not depend on the module they sit in.
+- **Containers.** An `impl` takes its owner and trait from parsed type syntax. Reference and value implementations have distinct identities for calls such as `<&Type as Trait>::run`. Receiver inference can use the pointee. An inline `mod` qualifies names and contributes to crate-relative lookup.
 - **Test files.** `tests.rs`, `*_test.rs`, `*_tests.rs` and anything under `tests/`.
 
 ### Control flow
@@ -67,9 +67,7 @@ Every new `LanguageProfile` and `LanguageBindingRules` field defaults to the beh
   - a `generic_function`, which is unwrapped first.
 
   Calls inside macro token trees are read from their tokens.
-- **Crates and modules (path-derived, no `Cargo.toml`).** Each of `src/lib.rs`, `src/main.rs`, `src/bin/*.rs`, `tests/*.rs`, `examples/*.rs` and `benches/*.rs` roots a crate. Its name is its directory's, with `-` read as `_`. `src/a.rs` and `src/a/mod.rs` are module `a`.
-  - The plan had a `SourceSnapshot.rustModulePath` that Git loading would fill from `Cargo.toml`. It was not built: paths alone resolve the common layouts without a model change or a new Git read.
-  - A crate renamed in `Cargo.toml`, `#[path]`, and modules hidden by `#[cfg]` are documented limits.
+- **Crates and modules.** Conventional Cargo libraries, binaries, tests, examples, and benches root separate crates. Git comparisons read bounded declaration context and conventional library names from the matching revision, so an unchanged library root can still establish the ownership of a changed module. Snapshot-only comparisons also use conventional paths such as `src/a.rs` and `src/a/mod.rs`. Custom target paths, `#[path]`, and Cargo configuration are outside this model.
 - **Imports** (`RustModules`). `use` trees, with groups, `as`, `self`, globs and `pub use`, and `extern crate … as` are read from tokens. Each import is scoped to the inline module it is declared in, so a `use super::*` inside `mod tests` does not leak into a sibling `mod plain`.
 - **Resolution.**
   - A bare call resolves in its own module, then through `use`d names and globs.

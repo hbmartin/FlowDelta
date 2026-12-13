@@ -17,6 +17,7 @@ struct Callable {
     let parameters: CallParameters?
     var rustModules: Set<RustModules.Module> = []
     var rustTrait: String?
+    var rustImplOwner: String?
 }
 
 /// One side's callables, by family and name, the functions declared inside other callables, and the side's imports.
@@ -107,7 +108,8 @@ struct SideCallables {
                     rustSignature: rustSignatures[entity.path]?[entity.body.range.start.utf16Offset]
                 ),
                 rustModules: language == .rust ? rustModules.modules(of: entity) : [],
-                rustTrait: language == .rust ? RustModules.trait(of: entity) : nil
+                rustTrait: language == .rust ? RustModules.trait(of: entity) : nil,
+                rustImplOwner: language == .rust ? entity.resolvedContainerPath.last : nil
             )
             if MemberFamily(language) == .script, entity.kind == .function {
                 scriptFunctionsByOffset[entity.path, default: [:]][callable.declarationOffset] = callable

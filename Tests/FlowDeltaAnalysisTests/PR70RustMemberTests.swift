@@ -45,17 +45,17 @@ final class PR70RustMemberTests: XCTestCase {
         let report = try analyzeMembers([("src/lib.rs", .rust, "", """
         mod parse {
             pub struct Parser;
-            impl Parser { pub fn run(&self) {} }
             pub fn parse() {}
         }
         use parse::parse;
+        impl parse::Parser { pub fn run(&self) {} }
         pub fn go(p: parse::Parser) { p.run(); }
         pub fn annotated() { let p: parse::Parser = parse::Parser; p.run(); }
         """)])
 
         XCTAssertEqual(callEdges(in: report, from: ["go", "annotated"]), [
-            "annotated -> parse.Parser.run receiver added",
-            "go -> parse.Parser.run receiver added"
+            "annotated -> Parser.run receiver added",
+            "go -> Parser.run receiver added"
         ])
         let index = MemberIndex(files: report.files)
         let scope = MemberScope(path: "src/lib.rs", family: .rust, side: .target)
@@ -75,12 +75,11 @@ final class PR70RustMemberTests: XCTestCase {
         pub fn sum(a: &Vector, b: &Vector) -> Vector { a.add(b) }
         """)])
 
-        XCTAssertEqual(callEdges(in: report, from: ["sum"]), ["sum -> <Vector as Add>.add receiver added"])
+        XCTAssertEqual(callEdges(in: report, from: ["sum"]), ["sum -> <&'a Vector as Add>.add receiver added"])
     }
 
-    /// An `impl` names its owner without references, pointers or lifetimes, a generic owner by its type alone and a
-    /// specialized or qualified owner as written, keeping the spaces between words, so reformatting never renames it.
-    func testImplOwnersKeepTheirSpellingWithoutReferencesOrFormatting() throws {
+    /// An impl's identity includes indirection and specialization, with canonical spacing between type tokens.
+    func testImplOwnersKeepTheirSpellingAcrossFormatting() throws {
         let entities = try rustEntities("""
         pub struct Pair<T>(T);
         pub struct Cart;
@@ -104,8 +103,8 @@ final class PR70RustMemberTests: XCTestCase {
             "method Cart.checkout(&self) [crate::Cart] self",
             "method Pair<crate::Cart>.wrap(&self) [crate::Pair<crate::Cart>] self",
             "method <Box<dyn Shape> as Shape>.area(&self) [Box<dyn Shape>] self",
-            "method <Pair<u8> as Shape>.area(&self) [Pair<u8>] self",
-            "method <Cart as Shape>.area(&self) [Cart] self"
+            "method <&'a mut Pair<u8> as Shape>.area(&self) [&'a mut Pair<u8>] self",
+            "method <*const Cart as Shape>.area(&self) [*const Cart] self"
         ])
     }
 
@@ -179,9 +178,8 @@ final class PR70RustMemberTests: XCTestCase {
         XCTAssertEqual(counts.map(\.definer), [ownCart])
     }
 
-    /// A package at the repository's root has a library whose name only `Cargo.toml` gives, so a binary's `use` of a
-    /// head that names no crate reaches what the library declares at that path.
-    func testABinaryReachesARootPackageLibraryOfUnknownName() throws {
+    /// A snapshot without a package name cannot establish the origin of an unknown import head.
+    func testABinaryDoesNotGuessTheNameOfARootPackageLibrary() throws {
         let report = try analyzeMembers([
             ("src/lib.rs", .rust, "", Self.packageLibrary),
             ("src/main.rs", .rust, "", """
@@ -192,8 +190,8 @@ final class PR70RustMemberTests: XCTestCase {
         ])
 
         XCTAssertEqual(calls(in: report, from: ["main"]), [
-            "main -> App.launch receiver src/lib.rs",
-            "main -> App.new receiver src/lib.rs",
+            "main -> ?launch -",
+            "main -> ?new -",
             "main -> helper direct src/main.rs"
         ])
     }
@@ -219,6 +217,110 @@ final class PR70RustMemberTests: XCTestCase {
             "run -> App.launch receiver mypkg/src/app.rs",
             "run -> App.new receiver mypkg/src/app.rs"
         ])
+    }
+
+    func testExplicitRustReceiversAndConstructorsStayInTheImportedCrate() throws {
+        let report = try analyzeMembers([
+            ("mypkg/src/lib.rs", .rust, "", """
+            pub struct Cart;
+            impl Cart { pub fn open() -> Self { Self } pub fn pack_order(&self) {} }
+            """),
+            ("mypkg/src/main.rs", .rust, "", """
+            use mypkg::Cart as LibraryCart;
+            struct Cart;
+            impl Cart { fn open() -> Self { Self } fn pack_order(&self) {} }
+            struct Shell { part: Cart }
+            fn via_alias(cart: &LibraryCart) { cart.pack_order(); LibraryCart::open(); }
+            fn via_property(cart: &Shell) { cart.part.pack_order(); }
+            fn via_hint(flag: bool) {
+                let cart = if flag { Cart } else { Cart };
+                cart.pack_order();
+            }
+            """)
+        ])
+        XCTAssertEqual(calls(in: report, from: ["via_alias", "via_property", "via_hint"]), [
+            "via_alias -> Cart.open receiver mypkg/src/lib.rs",
+            "via_alias -> Cart.pack_order receiver mypkg/src/lib.rs",
+            "via_hint -> Cart.pack_order name mypkg/src/main.rs",
+            "via_property -> Cart.pack_order receiver mypkg/src/main.rs"
+        ])
+    }
+
+    func testCrateQualifiedReturnLookupDoesNotUseTheLibraryFactory() throws {
+        let report = try analyzeMembers([
+            ("mypkg/src/lib.rs", .rust, "", """
+            pub struct LibraryProduct;
+            impl LibraryProduct { pub fn run(&self) {} }
+            pub fn make() -> LibraryProduct { LibraryProduct }
+            """),
+            ("mypkg/src/main.rs", .rust, "", """
+            struct BinaryProduct;
+            impl BinaryProduct { fn run(&self) {} }
+            fn make() -> BinaryProduct { BinaryProduct }
+            fn direct() { crate::make().run(); }
+            fn bound() { let product = crate::make(); product.run(); }
+            """)
+        ])
+        XCTAssertEqual(calls(in: report, from: ["direct", "bound"]), [
+            "bound -> BinaryProduct.run receiver mypkg/src/main.rs",
+            "bound -> make direct mypkg/src/main.rs",
+            "direct -> BinaryProduct.run receiver mypkg/src/main.rs",
+            "direct -> make direct mypkg/src/main.rs"
+        ])
+    }
+
+    func testUnavailableCrateFactoryDoesNotHintALibraryMethod() throws {
+        let report = try analyzeMembers([
+            ("mypkg/src/lib.rs", .rust, "", """
+            pub struct LibraryProduct;
+            impl LibraryProduct { pub fn pack_order(&self) {} }
+            pub fn make() -> LibraryProduct { LibraryProduct }
+            """),
+            ("mypkg/src/main.rs", .rust, "", """
+            mod factory;
+            pub use factory::make;
+            fn bound() { let product = crate::make(); product.pack_order(); }
+            """)
+        ])
+        XCTAssertEqual(calls(in: report, from: ["bound"]), ["bound -> ?make -", "bound -> ?pack_order -"])
+    }
+
+    func testReferenceTraitImplementationsKeepSeparateQualifiedCallTargets() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        struct Vector;
+        trait Render { fn run(&self); }
+        impl Render for Vector { fn run(&self) {} }
+        impl Render for &Vector { fn run(&self) {} }
+        fn display(value: Vector, reference: &Vector) {
+            <Vector as Render>::run(&value);
+            <&Vector as Render>::run(&reference);
+        }
+        """)])
+        XCTAssertEqual(callEdges(in: report, from: ["display"]), [
+            "display -> <&Vector as Render>.run receiver added",
+            "display -> <Vector as Render>.run receiver added"
+        ])
+    }
+
+    func testImplOwnerSpellingKeepsLiteralsComparisonsAndProjections() throws {
+        let entities = try rustEntities("""
+        struct Count<const N: usize>;
+        struct Flag<const B: bool>;
+        trait Assoc { type Value; }
+        trait Decorate { fn decorate(&self); }
+        struct A;
+        impl Assoc for A { type Value = u8; }
+        struct Wrapper<T>(T);
+        const ENABLED: bool = true;
+        impl Count<{ " a ".len() }> { fn spaced(&self) {} }
+        impl Count<{ "a".len() }> { fn compact(&self) {} }
+        impl Flag<{ 1 > 0 && crate::ENABLED }> { fn flag(&self) {} }
+        impl Decorate for Wrapper<<A as Assoc>::Value> { fn decorate(&self) {} }
+        """)
+        XCTAssertTrue(entities.contains { $0.contains(#"Count<{" a ".len()}>.spaced"#) }, "\(entities)")
+        XCTAssertTrue(entities.contains { $0.contains(#"Count<{"a".len()}>.compact"#) }, "\(entities)")
+        XCTAssertTrue(entities.contains { $0.contains("Flag<{1>0&&crate::ENABLED}>.flag") }, "\(entities)")
+        XCTAssertTrue(entities.contains { $0.contains("[Wrapper<<A as Assoc>::Value>]") }, "\(entities)")
     }
 
     private static let packageLibrary = """

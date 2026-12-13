@@ -40,7 +40,7 @@ public struct MatchedFlowDeltaBuilder: Sendable {
                   edge.old?.label == new.label
             else { return nil }
             return new.target
-        })
+        }).union(Self.reorderedRustArms(pairs, noise: noise))
         var nodeDeltas = buildNodeDeltas(
             pairs: pairs,
             oldGraph: oldGraph.map(Self.firstNodeOfEachID),

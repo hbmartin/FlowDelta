@@ -8,6 +8,7 @@ package extension RustModules {
         package var globs: [Glob] = []
         /// External modules by their enclosing inline path, including the module's own name.
         package var externalModules: [[String]] = []
+        package var declaredModules: [[String]] = []
         package var macros: [Macro] = []
         package var signatures: [Int: CallableSignature] = [:]
     }
@@ -23,6 +24,10 @@ package extension RustModules {
         package let module: [String]
         package let scope: Range<Int>?
         package let visibleAfter: Int
+    }
+
+    static func moduleDeclarations(in text: String) -> ModuleDeclarations? {
+        facts(in: text).map { ModuleDeclarations(external: $0.externalModules, declared: $0.declaredModules) }
     }
 
     static func identifier(_ spelling: String) -> String {
@@ -83,6 +88,7 @@ private struct RustFileSyntax {
             case "mod_item":
                 guard let name = spelling(node.child(byFieldName: "name")) else { continue }
                 children.module.append(name)
+                facts.declaredModules.append(children.module)
                 children.scope = nil
                 if let body = node.child(byFieldName: "body") {
                     pending.append((body, children))

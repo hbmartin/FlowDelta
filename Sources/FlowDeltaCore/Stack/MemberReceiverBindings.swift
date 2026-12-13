@@ -189,6 +189,7 @@ extension MemberReceiverBindings {
                     successEnd: rustSuccessEnd,
                     typeNames: typeNames,
                     module: rustModule,
+                    file: path,
                     into: &bindings
                 )
             case .typescript, .javascript, .python:

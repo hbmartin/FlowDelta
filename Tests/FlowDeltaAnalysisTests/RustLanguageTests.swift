@@ -90,12 +90,12 @@ final class RustLanguageTests: XCTestCase {
             flow.successors(of: "if n > 9"),
             ["conditionFalse(false) other();", "conditionTrue(true) log();"]
         )
-        // A match in value position stays one node. A statement match dispatches to each arm, and an arm whose
-        // pattern or guard fails falls to the next one; the last arm has no "no match" edge.
+        // A match in value position stays one node. A statement match starts at the first arm and advances on
+        // pattern or guard failure.
         XCTAssertTrue(flow.labels.contains { $0.hasPrefix("let label = match n {") })
         XCTAssertEqual(
             flow.successors(of: "match input"),
-            ["switchCase(None) None", "switchCase(Some(_)) Some(_)", "switchCase(Some(v)) Some(v)"]
+            ["switchCase(match) Some(v)"]
         )
         XCTAssertEqual(
             flow.successors(of: "Some(v)"),
@@ -385,6 +385,69 @@ final class RustLanguageTests: XCTestCase {
             let parameters = (entity.parameterNames ?? []).joined(separator: ",")
             return "\(entity.kind) \(entity.qualifiedName) [\(container)]\(parameters.isEmpty ? "" : " \(parameters)")"
         }
+    }
+
+    func testMatchGuardEffectsReachFallbackWithoutABypass() throws {
+        let flow = try rustFlow("""
+        fn f(mut out: u8) {
+            match () {
+                _ if { out = 3; out == 0 } => (),
+                _ => { black_box(out); }
+            }
+        }
+        """)
+        let reaching = flow.data.filter { $0.hasPrefix("out:") && $0.hasSuffix("black_box(out);") }
+        XCTAssertEqual(reaching.count, 1, "\(flow.data)")
+        XCTAssertTrue(reaching.first?.contains("out = 3") == true)
+    }
+
+    func testConditionalMatchWritesKeepTheEarlierDefinition() throws {
+        let flow = try rustFlow("""
+        fn f(mut out: u8, flag: bool) {
+            let value = match flag {
+                true => { if flag { out = 3; } 1 },
+                false => { if flag { out = 4; } 0 },
+            };
+            black_box((out, value));
+        }
+        """)
+        let reaching = flow.data.filter { $0.hasPrefix("out:") && $0.hasSuffix("black_box((out, value));") }
+        XCTAssertEqual(reaching.count, 2, "\(flow.data)")
+        XCTAssertTrue(reaching.contains("out: Entry -> black_box((out, value));"))
+        XCTAssertTrue(reaching.contains { $0.contains("let value = match flag") })
+    }
+
+    func testOnlyContinuingMatchPathsCountForDefiniteWrites() throws {
+        let flow = try rustFlow("""
+        fn f(mut out: u8, flag: bool) {
+            let value = match flag {
+                _ => { if flag { return; } else { out = 3; } 1 },
+            };
+            black_box((out, value));
+        }
+        """)
+        let reaching = flow.data.filter { $0.hasPrefix("out:") && $0.hasSuffix("black_box((out, value));") }
+        XCTAssertEqual(reaching.count, 1, "\(flow.data)")
+        XCTAssertTrue(reaching.first?.contains("let value = match flag") == true)
+    }
+
+    func testMatchValueRespectsShortCircuitWritesAndLetChainBindings() throws {
+        let flow = try rustFlow("""
+        fn f(mut out: u8, flag: bool, input: Option<u8>) {
+            let value = match input {
+                _ if flag && { out = 3; false } => 1,
+                _ => {
+                    if let Some(inner) = input && (inner > 2 || flag) { out += inner; }
+                    0
+                }
+            };
+            black_box((out, value));
+        }
+        """)
+        let reaching = flow.data.filter { $0.hasPrefix("out:") && $0.hasSuffix("black_box((out, value));") }
+        XCTAssertEqual(reaching.count, 2, "\(flow.data)")
+        XCTAssertTrue(reaching.contains("out: Entry -> black_box((out, value));"))
+        XCTAssertFalse(flow.data.contains { $0.hasPrefix("inner: Entry") })
     }
 
     private func rustFlow(_ source: String, function: String = "f") throws -> RustFlow {

@@ -68,8 +68,15 @@ public struct SyntaxNode: Codable, Hashable, Sendable, Identifiable {
         return tokens
     }
 
-    /// A digest of the node's kinds, text and shape. Two subtrees with equal digests differ at most in whitespace
-    /// between tokens and the text of `comment` nodes.
+    /// Opaque Rust macro syntax can observe comments and token spacing, including punctuation adjacency.
+    package var opaqueRustMacroText: String? {
+        Self.opaqueRustMacroKinds.contains(kind) ? text : nil
+    }
+
+    package static let opaqueRustMacroKinds: Set<String> = ["token_tree", "token_tree_pattern", "macro_definition"]
+
+    /// A digest of the node's kinds, text and shape. Opaque macro syntax contributes its exact source text.
+    /// Elsewhere comments and whitespace between tokens are ignored.
     ///
     /// A leaf contributes its kind and `structuralLeafText`; an inner node its kind, its children's digests and,
     /// when there is any, its `uncoveredTextLabel`.
@@ -95,7 +102,9 @@ public struct SyntaxNode: Codable, Hashable, Sendable, Identifiable {
     /// The node's structural digest from its children's, in order: the one formula behind `structuralDigest` and
     /// `SyntaxDigestIndex`.
     public func combinedDigest(childDigests: [String]) -> String {
-        let body = if children.isEmpty {
+        let body = if let opaqueRustMacroText {
+            "\(kind):\(opaqueRustMacroText)"
+        } else if children.isEmpty {
             "\(kind):\(structuralLeafText)"
         } else {
             "\(kind)[\(childDigests.joined(separator: ","))]\(uncoveredTextLabel ?? "")"
