@@ -71,6 +71,25 @@ final class RustModulesTests: XCTestCase {
         XCTAssertEqual(RustModules.module(of: entity("a.b.Cart", "Cart", kind: .type)), ["cart", "a", "b"])
     }
 
+    func testConstTypePathsPreserveRawAndEscapedLiterals() {
+        let generic = ####"crate::Count::<{ r##"a::<b as c"##.len() }>::run"####
+        XCTAssertEqual(RustModules.pathSegments(generic), [
+            "crate", ####"Count<{r##"a::<b as c"##.len()}>"####, "run"
+        ])
+
+        let qualified = ####"<Count<{ ('\'' as usize) + " a\\b ".len() }> as module::Trait>"####
+        let implementation = RustModules.qualifiedTrait(in: qualified)
+        XCTAssertEqual(implementation?.owner, ####"Count<{ ('\'' as usize) + " a\\b ".len() }>"####)
+        XCTAssertEqual(implementation?.trait, "module::Trait")
+        XCTAssertNil(RustModules.qualifiedTrait(in: "<Count<{1>0}>"))
+    }
+
+    func testIndirectionKeepsMutabilitySeparateFromThePointee() {
+        let spelling = "  &'a mut *const crate::Item<u8>"
+        XCTAssertEqual(RustModules.receiverIndirections(spelling), ["&mut", "*const"])
+        XCTAssertEqual(RustModules.receiverPointee(spelling), "crate::Item<u8>")
+    }
+
     func testUseDeclarationsBindEachNameAndGlob() {
         let (names, globs) = RustModules.imports(in: """
         use std::fmt;

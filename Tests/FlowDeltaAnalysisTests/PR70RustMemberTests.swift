@@ -54,8 +54,8 @@ final class PR70RustMemberTests: XCTestCase {
         """)])
 
         XCTAssertEqual(callEdges(in: report, from: ["go", "annotated"]), [
-            "annotated -> parse.Parser.run receiver added",
-            "go -> parse.Parser.run receiver added"
+            "annotated -> Parser.run receiver added",
+            "go -> Parser.run receiver added"
         ])
         let index = MemberIndex(files: report.files)
         let scope = MemberScope(path: "src/lib.rs", family: .rust, side: .target)

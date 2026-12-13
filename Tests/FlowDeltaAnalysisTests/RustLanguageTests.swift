@@ -431,6 +431,25 @@ final class RustLanguageTests: XCTestCase {
         XCTAssertTrue(reaching.first?.contains("let value = match flag") == true)
     }
 
+    func testMatchValueRespectsShortCircuitWritesAndLetChainBindings() throws {
+        let flow = try rustFlow("""
+        fn f(mut out: u8, flag: bool, input: Option<u8>) {
+            let value = match input {
+                _ if flag && { out = 3; false } => 1,
+                _ => {
+                    if let Some(inner) = input && (inner > 2 || flag) { out += inner; }
+                    0
+                }
+            };
+            black_box((out, value));
+        }
+        """)
+        let reaching = flow.data.filter { $0.hasPrefix("out:") && $0.hasSuffix("black_box((out, value));") }
+        XCTAssertEqual(reaching.count, 2, "\(flow.data)")
+        XCTAssertTrue(reaching.contains("out: Entry -> black_box((out, value));"))
+        XCTAssertFalse(flow.data.contains { $0.hasPrefix("inner: Entry") })
+    }
+
     private func rustFlow(_ source: String, function: String = "f") throws -> RustFlow {
         let snapshot = SourceSnapshot(
             path: "src/lib.rs",
