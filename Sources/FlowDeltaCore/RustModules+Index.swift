@@ -63,12 +63,14 @@ extension RustModules {
             }
             let layouts = sources.mapValues { RustModules.layout(of: $0.path) }
             var rootsByDirectory: [String: Set<String>] = [:]
+            var declaredByRoot: [String: [[String]]] = [:]
             var named: [String: Set<String>] = [:]
             var pending: [(file: String, module: Module, childrenIn: String)] = []
             var resolved: [String: Set<Module>] = [:]
             for (path, layout) in layouts {
                 if let root = layout.root {
                     rootsByDirectory[layout.directory, default: []].insert(root)
+                    declaredByRoot[root] = sources[path]?.rustFacts?.externalModules ?? []
                     pending.append((path, Module(crate: root, path: []), MemberImports.directory(of: path)))
                 }
                 let defaultCrate = layout.root ?? layout.directory
@@ -87,11 +89,15 @@ extension RustModules {
                     pending.append((target, Module(crate: module.crate, path: module.path + child), stem))
                 }
             }
+            // A file no changed `mod` tree reaches belongs to the roots of its directory that declare its top module,
+            // or to all of them when none does, as a library and a binary share `src/`.
             for (path, layout) in layouts where resolved[path] == nil {
                 let roots = rootsByDirectory[layout.directory, default: []]
-                let crate = roots.count == 1 ? roots.first ?? layout.directory
-                    : roots.isEmpty ? layout.directory : path
-                resolved[path] = [Module(crate: crate, path: layout.module)]
+                let declaring = roots.filter { root in
+                    declaredByRoot[root, default: []].contains { layout.module.starts(with: $0) }
+                }
+                let crates = roots.isEmpty ? [layout.directory] : declaring.isEmpty ? roots : declaring
+                resolved[path] = Set(crates.map { Module(crate: $0, path: layout.module) })
             }
             // A known library root supersedes the provisional root used when only its child files are available.
             for (name, crates) in named {
