@@ -323,6 +323,105 @@ final class PR70RustMemberTests: XCTestCase {
         XCTAssertTrue(entities.contains { $0.contains("[Wrapper<<A as Assoc>::Value>]") }, "\(entities)")
     }
 
+    func testReferenceGenericImplResolvesBothCallForms() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        struct Pair<T>(T);
+        trait Render { fn render_pick(self); }
+        impl<T> Render for &Pair<T> { fn render_pick(self) {} }
+        fn dot(pair: &Pair<u8>) { pair.render_pick(); }
+        fn qualified(pair: &Pair<u8>) { <&Pair<u8> as Render>::render_pick(pair); }
+        """)])
+        XCTAssertEqual(callEdges(in: report, from: ["dot", "qualified"]), [
+            "dot -> <&Pair as Render>.render_pick receiver added",
+            "qualified -> <&Pair as Render>.render_pick receiver added"
+        ])
+    }
+
+    func testReferencePathsKeepAbsoluteCrateNamesThroughWrappers() throws {
+        let dep = "crates/dep/src/lib.rs"
+        let app = "crates/app/src/lib.rs"
+        let report = try analyzeMembers([
+            (dep, .rust, "", """
+            pub struct T;
+            pub trait Picker { fn pick_value(); }
+            impl Picker for T { fn pick_value() {} }
+            impl Picker for &T { fn pick_value() {} }
+            """),
+            (app, .rust, "", """
+            mod dep {
+                pub struct T;
+                impl ::dep::Picker for &T { fn pick_value() {} }
+            }
+            fn relative() { <&dep::T as ::dep::Picker>::pick_value(); }
+            fn absolute() { <&::dep::T as ::dep::Picker>::pick_value(); }
+            fn plain() { <::dep::T as ::dep::Picker>::pick_value(); }
+            """),
+            ("crates/other/src/lib.rs", .rust, "", """
+            fn relative_external() { <&dep::T as dep::Picker>::pick_value(); }
+            """)
+        ])
+        XCTAssertEqual(calls(in: report, from: ["relative", "absolute", "plain", "relative_external"]), [
+            "absolute -> <&T as Picker>.pick_value receiver \(dep)",
+            "plain -> <T as Picker>.pick_value receiver \(dep)",
+            "relative -> dep.<&T as ::dep::Picker>.pick_value receiver \(app)",
+            "relative_external -> <&T as Picker>.pick_value receiver \(dep)"
+        ])
+    }
+
+    func testFactoriesResolveTheirOwnResultTypesDespiteCallerShadows() throws {
+        let dep = "crates/dep/src/lib.rs"
+        let app = "crates/app/src/lib.rs"
+        let other = "crates/other/src/lib.rs"
+        let report = try analyzeMembers([
+            (dep, .rust, "", """
+            pub struct Cart;
+            impl Cart { pub fn pack_order(&self) {} }
+            pub fn make() -> Cart { Cart }
+            pub mod api {
+                use crate::Cart as Product;
+                pub fn make() -> Product { Product }
+            }
+            """),
+            (app, .rust, "", """
+            mod dep {
+                pub mod api {
+                    pub struct Cart;
+                    impl Cart { pub fn pack_order(&self) {} }
+                    pub fn make() -> Cart { Cart }
+                }
+            }
+            struct Cart;
+            impl Cart { fn pack_order(&self) {} }
+            fn relative() { dep::api::make().pack_order(); }
+            fn absolute() { ::dep::api::make().pack_order(); }
+            fn bound() { let cart = ::dep::api::make(); cart.pack_order(); }
+            """),
+            (other, .rust, "", """
+            struct Cart;
+            impl Cart { fn pack_order(&self) {} }
+            fn single() { dep::make().pack_order(); }
+            fn single_bound() { let cart = dep::make(); cart.pack_order(); }
+            fn orphan() { dep::api::make().pack_order(); }
+            """),
+            ("crates/other/src/dep.rs", .rust, "", "pub struct Orphan;")
+        ])
+        let callers = ["absolute", "bound", "orphan", "relative", "single", "single_bound"]
+        XCTAssertEqual(calls(in: report, from: Set(callers)), [
+            "absolute -> Cart.pack_order receiver \(dep)",
+            "absolute -> api.make direct \(dep)",
+            "bound -> Cart.pack_order receiver \(dep)",
+            "bound -> api.make direct \(dep)",
+            "orphan -> Cart.pack_order receiver \(dep)",
+            "orphan -> api.make direct \(dep)",
+            "relative -> dep.api.Cart.pack_order receiver \(app)",
+            "relative -> dep.api.make direct \(app)",
+            "single -> Cart.pack_order receiver \(dep)",
+            "single -> make direct \(dep)",
+            "single_bound -> Cart.pack_order receiver \(dep)",
+            "single_bound -> make direct \(dep)"
+        ])
+    }
+
     private static let packageLibrary = """
     pub struct App { pub name: u8 }
     impl App {

@@ -450,6 +450,56 @@ final class RustLanguageTests: XCTestCase {
         XCTAssertFalse(flow.data.contains { $0.hasPrefix("inner: Entry") })
     }
 
+    func testWhileInMatchKeepsReadsAfterAZeroIterationPath() throws {
+        let flow = try rustFlow("""
+        fn f(flag: bool, input: u8, mut changed: u8) {
+            let value = match () {
+                _ => {
+                    while flag { return; }
+                    black_box(input);
+                    while flag { changed = 1; }
+                    changed
+                }
+            };
+            black_box((value, changed));
+        }
+        """)
+        let match = try XCTUnwrap(flow.labels.first { $0.hasPrefix("let value = match") })
+        XCTAssertTrue(flow.data.contains("input: Entry -> \(match)"))
+        let later = "black_box((value, changed));"
+        XCTAssertEqual(flow.data.filter { $0.hasPrefix("changed:") && $0.hasSuffix(later) }, [
+            "changed: Entry -> \(later)", "changed: \(match) -> \(later)"
+        ])
+    }
+
+    func testLetChainFailureKeepsOuterWritesAndDropsShadowedPatternBindings() throws {
+        let flow = try rustFlow("""
+        fn f(input: Option<u8>, flag: bool, untouched: u8, mut written: u8) {
+            let value = match () {
+                _ => {
+                    if { written = 3; flag } && let Some(written) = input && flag {
+                        black_box(written);
+                    }
+                    if let Some(untouched) = input && flag {
+                        black_box(untouched);
+                    }
+                    while let Some(untouched) = input && flag {
+                        black_box(untouched);
+                        return;
+                    }
+                    0
+                }
+            };
+            black_box((untouched, written, value));
+        }
+        """)
+        let match = try XCTUnwrap(flow.labels.first { $0.hasPrefix("let value = match") })
+        let later = "black_box((untouched, written, value));"
+        XCTAssertEqual(flow.data.filter { $0.hasSuffix(later) }, [
+            "untouched: Entry -> \(later)", "value: \(match) -> \(later)", "written: \(match) -> \(later)"
+        ])
+    }
+
     private func rustFlow(_ source: String, function: String = "f") throws -> RustFlow {
         let snapshot = SourceSnapshot(
             path: "src/lib.rs",

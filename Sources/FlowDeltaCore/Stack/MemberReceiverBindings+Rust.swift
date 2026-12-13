@@ -83,7 +83,8 @@ extension MemberReceiverBindings {
             ? pattern.children.first { $0.kind == "identifier" } : nil
         if let bare {
             guard allowUppercase || pattern.kind != "identifier" || bare.text.first?.isUppercase != true else { return }
-            let known = explicit || hint.type != nil || hint.iteration != nil
+            let known = explicit || hint.type != nil || hint.iteration != nil || hint.rustResult != nil
+                || hint.ambiguousRustResult
             addBinding(
                 RustModules.identifier(bare.text),
                 hint: hint,
@@ -174,11 +175,11 @@ extension MemberReceiverBindings {
         case "scoped_identifier":
             guard let path = callee.firstChild(fieldName: "path"), let name = callee.firstChild(fieldName: "name")
             else { return ReceiverTypeHint() }
-            let owner = rustTypeName(of: path)
+            let owner = rustTypeName(of: path) == nil ? nil : path.text
             if let result = typeNames.rustResult(
                 of: name.text, through: path.text, in: module, file: file, at: name.range.start.utf16Offset
             ) {
-                return ReceiverTypeHint(type: result == "Self" ? owner : result)
+                return ReceiverTypeHint(rustResult: result, ambiguousRustResult: result == nil)
             }
             return ReceiverTypeHint(type: MemberReader.isRustConstructorName(name.text) ? owner : nil)
         case "field_expression":

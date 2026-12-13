@@ -37,6 +37,9 @@ extension MemberReceiverBindings {
             if let localClass = scriptClassDeclaration {
                 return .scriptLocalClass(localClass, isStatic: true)
             }
+            if let result = hint.rustResult {
+                return .rustResult(result)
+            }
             if let type {
                 return family == .script ? .scriptType(type, isStatic: false) : .type(type)
             }

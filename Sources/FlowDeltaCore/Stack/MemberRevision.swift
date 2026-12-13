@@ -19,11 +19,20 @@ package struct ScriptLocalClassID: Hashable, Sendable {
     package let offset: Int
 }
 
+/// A callable's declared result, read in the callable's own crate and lexical scope.
+package struct RustResultType: Hashable, Sendable {
+    let spelling: String
+    let module: RustModules.Module
+    let scope: MemberScope
+    let owner: RustModules.Module
+}
+
 /// What a member read's receiver says about the type it reads.
 package enum MemberReceiver: Hashable, Sendable {
     /// A known or capitalized type name
     /// or a Swift alias of one; or a constructor call or a call whose result type the analyzed files declare.
     case type(String)
+    case rustResult(RustResultType)
     /// The lexical owner of Swift's `self` and `Self`, already resolved to a declaration path.
     case owner([String])
     /// A field's value type, including the declaration's unit even when the caller cannot name that type directly.
@@ -67,7 +76,7 @@ package struct MemberTypeNames: Equatable, Sendable {
 
     private struct RustCallableResult: Hashable, Sendable {
         let owner: RustModules.Module
-        let result: String?
+        let result: RustResultType?
     }
 
     struct PythonCallable: Hashable, Sendable {
@@ -122,6 +131,14 @@ package struct MemberTypeNames: Equatable, Sendable {
         declared[family, default: []].insert(type)
     }
 
+    func rustModule(of entity: SourceEntity) -> [String]? {
+        SourceLanguage(path: entity.path) == .rust ? rustIndex?.agreedPath(of: entity) : nil
+    }
+
+    func isTest(_ path: String, family: MemberFamily) -> Bool {
+        (family == .rust ? rustIndex?.isTest(path) : nil) ?? SourcePathRole.isTest(path)
+    }
+
     mutating func recordResult(
         of entity: SourceEntity, language: SourceLanguage, scope: MemberScope, enclosed: Bool
     ) {
@@ -147,7 +164,7 @@ package struct MemberTypeNames: Equatable, Sendable {
                 )
                 rustResults[RustModules.identifier(entity.name), default: []].insert(.init(
                     owner: owner,
-                    result: result
+                    result: result.map { RustResultType(spelling: $0, module: module, scope: scope, owner: owner) }
                 ))
             }
         }
@@ -234,52 +251,44 @@ package struct MemberTypeNames: Equatable, Sendable {
 
     /// Searches within the crate named by the call. A suffix can identify a re-exported owner in that same crate.
     func rustResult(of callable: String, through owner: String, in module: [String], file: String, at offset: Int)
-        -> String??
+        -> RustResultType??
     {
+        guard let rustIndex else { return nil }
         let written = RustModules.pathSegments(owner)
         let inline = Array(module.dropFirst(RustModules.module(ofPath: file).count))
-        let locations = rustIndex?.modules(at: file) ?? [
-            .init(crate: RustModules.crate(ofPath: file), path: RustModules.module(ofPath: file))
-        ]
+        let locations = rustIndex.modules(at: file)
         let imports = rustImports[file, default: []].filter {
             $0.module == inline && ($0.scope?.contains(offset) ?? true)
         }
-        let ownCrates = Set(locations.map(\.crate))
         let named = rustResults[RustModules.identifier(callable), default: []]
         var exact: Set<RustCallableResult> = []
         var fallback: Set<RustCallableResult> = []
         for location in locations {
-            let local = location.path + inline
-            guard let expansion = RustModules.expandImports(
+            let local = RustModules.Module(crate: location.crate, path: location.path + inline)
+            let owners = rustIndex.qualifierModules(
                 written,
+                from: local,
                 imports: imports,
-                absolute: owner.hasPrefix("::"),
-                qualifier: true,
-                localModule: { rustIndex?.declaresModule(.init(crate: location.crate, path: local + [$0])) == true }
-            ), let first = expansion.path.first
-            else { continue }
-            let segments = expansion.path
-            let relative = ["crate", "self", "super"].contains(first)
-            let external = !relative && (segments.count > 1 || expansion.absolute)
-                && rustIndex?.declaresModule(.init(crate: location.crate, path: local + [first])) != true
-                ? rustIndex?.externalCrates[first, default: []].subtracting(ownCrates) ?? [] : []
-            let crates = expansion.absolute || !external.isEmpty ? external : [location.crate]
-            let path = expansion.absolute || !external.isEmpty
-                ? Array(segments.dropFirst()) : MemberIndex.rustTypePath(segments, in: local)
-            let suffix = Array(segments.drop { ["crate", "self", "super"].contains($0) })
-            let nominal = suffix.map(RustModules.typeStem)
-            for result in named where crates.contains(result.owner.crate) {
-                if result.owner.path == path {
-                    exact.insert(result)
-                } else if !suffix.isEmpty, result.owner.path.suffix(suffix.count).elementsEqual(suffix)
-                    || result.owner.path.suffix(nominal.count).elementsEqual(nominal)
-                {
-                    fallback.insert(result)
+                absolute: owner.hasPrefix("::")
+            )
+            for qualified in owners {
+                let path = qualified.path
+                let relative = written.drop(while: { ["crate", "self", "super"].contains($0) })
+                let suffix = qualified.crate == location.crate && !owner.hasPrefix("::") ? Array(relative) : path
+                let nominal = suffix.map(RustModules.typeStem)
+                for result in named where qualified.crate == result.owner.crate {
+                    if result.owner.path == path {
+                        exact.insert(result)
+                    } else if !suffix.isEmpty, result.owner.path.suffix(suffix.count).elementsEqual(suffix)
+                        || result.owner.path.suffix(nominal.count).elementsEqual(nominal)
+                    {
+                        fallback.insert(result)
+                    }
                 }
             }
         }
-        let results = Set((exact.isEmpty ? fallback : exact).map(\.result))
-        return results.isEmpty ? nil : .some(results.count == 1 ? results.first.flatMap(\.self) : nil)
+        let results = exact.isEmpty ? fallback : exact
+        return results.isEmpty ? nil : .some(results.count == 1 ? results.first?.result : nil)
     }
 }
 
@@ -450,7 +459,7 @@ struct MemberRevision {
                 scriptAccessLevels: accessLevels,
                 change: kind,
                 isModified: change.old != nil && change.new != nil,
-                isTest: SourcePathRole.isTest(entity.path)
+                isTest: index.typeNames(on: kind == .removed ? .base : .target).isTest(entity.path, family: family)
             )
         }
     }

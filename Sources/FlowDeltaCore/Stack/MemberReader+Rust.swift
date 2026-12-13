@@ -35,7 +35,7 @@ extension MemberReader {
         let ownerType: MemberReceiver? = if owner.text == "Self" {
             context.selfReceiver(at: owner.range.start.utf16Offset)
         } else if owner.text.first?.isUppercase == true, MemberReferences.isIdentifier(owner.text) {
-            .type(owner.text)
+            .type(path)
         } else {
             nil
         }
@@ -44,7 +44,7 @@ extension MemberReader {
             of: callee, through: origin, in: context.rustModule, file: context.path, at: owner.range.start.utf16Offset
         ) {
             guard let declared else { return .opaque }
-            return declared == "Self" ? ownerType ?? .opaque : .type(declared)
+            return .rustResult(declared)
         }
         return Self.isRustConstructorName(callee) ? ownerType ?? .opaque : .opaque
     }

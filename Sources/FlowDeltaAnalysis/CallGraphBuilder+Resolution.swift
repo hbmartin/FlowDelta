@@ -110,10 +110,11 @@ struct CallResolver {
             bound = Self.callerBindings(of: entity, language: language, hasCalls: !sites.isEmpty)
         }
         let reads = sites.contains(where: \.isMember) ? index.reads(of: entity, side: side) : nil
+        let scope = index.scope(of: entity, family: MemberFamily(language), side: side)
         return CallerBody(
             sites: sites,
-            scope: index.scope(of: entity, family: MemberFamily(language), side: side),
-            isTest: SourcePathRole.isTest(entity.path),
+            scope: scope,
+            isTest: scope.isTest,
             bound: bound,
             reads: reads,
             imports: index.imports(ofPath: entity.path, side: side),
@@ -328,7 +329,9 @@ struct CallResolver {
             }
         }
     }
+}
 
+extension CallResolver {
     // MARK: Member calls
 
     private func resolveMember(_ site: CallSite, at offset: Int, operand: String?, for caller: Caller) -> Resolved? {
@@ -343,6 +346,10 @@ struct CallResolver {
             return resolveRustPath(operand, site: site, for: caller)
         }
         guard let receiver = caller.body.reads?.receiverAt[offset] else { return nil }
+        if case let .rustResult(result) = receiver {
+            guard let origin = index.rustResultOrigin(result, from: caller.scope) else { return nil }
+            return resolveTypePath(origin.path, written: nil, site: site, for: caller, rustCrate: origin.crate)
+        }
         return resolveReceiver(
             receiver, site: site, operand: operand, canResolveModule: !isComprehensionTarget, for: caller
         )
@@ -370,21 +377,29 @@ struct CallResolver {
         case let .type(type):
             return resolveType(Self.typeName(type, operand: operand), site: site, for: caller)
         case let .variable(variable):
-            if let operand, canResolveModule, !caller.binds(variable, at: site),
-               caller.family != .python || caller.body.reads?.bindings.contains(variable, at: site.offset) != true,
-               let imported = caller.imports(binding: operand, at: site),
-               imported.aliases[operand] != nil
-            {
-                return resolveModule(operand, site: site, for: caller)
-            }
-            return resolveVariable(variable, site: site, for: caller)
+            return resolveVariableReceiver(
+                variable, site: site, operand: operand, canResolveModule: canResolveModule, for: caller
+            )
         case .weakLocal:
             return resolveGoMemberHint(site, for: caller)
         case .opaque:
             return canResolveModule ? resolveModule(operand, site: site, for: caller) : nil
-        case .implicit:
+        case .implicit, .rustResult:
             return nil
         }
+    }
+
+    private func resolveVariableReceiver(
+        _ variable: String, site: CallSite, operand: String?, canResolveModule: Bool, for caller: Caller
+    ) -> Resolved? {
+        if let operand, canResolveModule, !caller.binds(variable, at: site),
+           caller.family != .python || caller.body.reads?.bindings.contains(variable, at: site.offset) != true,
+           let imported = caller.imports(binding: operand, at: site),
+           imported.aliases[operand] != nil
+        {
+            return resolveModule(operand, site: site, for: caller)
+        }
+        return resolveVariable(variable, site: site, for: caller)
     }
 
     private func resolvePythonImportedReceiver(
@@ -454,19 +469,25 @@ struct CallResolver {
     }
 
     private func resolveTypePath(
-        _ path: [String], written name: String?, site: CallSite, for caller: Caller, isStatic: Bool? = nil
+        _ path: [String],
+        written name: String?,
+        site: CallSite,
+        for caller: Caller,
+        isStatic: Bool? = nil,
+        rustCrate: String? = nil
     ) -> Resolved? {
         let base: [String]? = caller.family == .rust ? path.last
             .map { Array(path.dropLast()) + [RustModules.typeStem($0)] } : nil
         let members = caller.candidates(named: site.name).filter { callable in
             (callable.containerPath == path || callable.containerPath == base)
                 && (isStatic == nil || isStatic == callable.isStatic)
-                && index.canSee(
-                    type: callable.containerPath,
-                    in: callable.path,
-                    from: caller.scope.atRustOffset(site.offset),
-                    named: name
-                )
+                && (rustCrate.map { index.isRustCrate($0, at: callable.path, side: caller.scope.side) }
+                    ?? index.canSee(
+                        type: callable.containerPath,
+                        in: callable.path,
+                        from: caller.scope.atRustOffset(site.offset),
+                        named: name
+                    ))
                 && pythonMethodIsEffective(callable, named: site.name, for: caller)
         }
         let exact = members.filter { $0.containerPath == path }

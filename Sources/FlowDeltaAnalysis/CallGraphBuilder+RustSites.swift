@@ -112,12 +112,15 @@ extension CallGraphBuilder {
     static func rustPathText(_ path: SyntaxNode) -> String {
         switch path.kind {
         case "bracketed_type":
-            path.text
+            return path.text
         case "scoped_identifier", "scoped_type_identifier":
-            [path.firstChild(fieldName: "path").map(rustPathText), path.firstChild(fieldName: "name")?.text]
-                .compactMap(\.self).joined(separator: "::")
+            let name = path.firstChild(fieldName: "name")?.text ?? ""
+            if let owner = path.firstChild(fieldName: "path") {
+                return rustPathText(owner) + "::" + name
+            }
+            return path.children.first?.text == "::" ? "::" + name : name
         default:
-            path.text.filter { !$0.isWhitespace }
+            return path.text.filter { !$0.isWhitespace }
         }
     }
 }

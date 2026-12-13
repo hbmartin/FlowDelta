@@ -148,7 +148,7 @@ extension MemberIndex {
                 continue
             }
             let family = MemberFamily(language)
-            let isTest = isTestPath[entity.path] ?? SourcePathRole.isTest(entity.path)
+            let isTest = isTestPath[entity.path] ?? typeNames.isTest(entity.path, family: family)
             isTestPath[entity.path] = isTest
             if language == .go, entity.kind == .topLevelBinding, !isTest {
                 typeNames.insert(goBinding: entity)
@@ -163,9 +163,13 @@ extension MemberIndex {
                 typeNames.insertGoResults(of: entity, isTest: isTest)
             }
             let typePath = indexedTypePath(
-                of: entity, facts: file.reader?.scriptFacts, paths: file.scriptPaths, rustFacts: file.reader?.rustFacts
+                of: entity,
+                facts: file.reader?.scriptFacts,
+                paths: file.scriptPaths,
+                rustFacts: file.reader?.rustFacts,
+                rustModule: typeNames.rustModule(of: entity)
             )
-            let scope = MemberScope(of: entity, family: family, side: side, typePath: typePath)
+            let scope = MemberScope(of: entity, family: family, side: side, typePath: typePath, isTest: isTest)
             typeNames.recordResult(of: entity, language: language, scope: scope, enclosed: enclosed.contains(entity.id))
             guard !typePath.isEmpty else { continue }
             // Only a type's declaration, not an extension or a member, says which unit declares it.
