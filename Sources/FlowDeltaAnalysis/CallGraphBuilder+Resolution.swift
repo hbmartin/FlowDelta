@@ -360,7 +360,9 @@ extension CallResolver {
     ) -> Resolved? {
         switch receiver {
         case let .owner(path):
-            return resolveTypePath(path, written: nil, site: site, for: caller)
+            // `self` in a Rust impl for a reference is that reference, whose own impl comes first.
+            let own = caller.family == .rust ? rustOwnIndirections(of: caller) : []
+            return resolveTypePath(path, written: nil, site: site, for: caller, rustIndirections: own)
         case let .pythonImportedType(imported):
             return resolvePythonImportedReceiver(
                 imported, site: site, operand: operand, canResolveModule: canResolveModule, for: caller
@@ -474,7 +476,8 @@ extension CallResolver {
         site: CallSite,
         for caller: Caller,
         isStatic: Bool? = nil,
-        rustCrate: String? = nil
+        rustCrate: String? = nil,
+        rustIndirections: [String] = []
     ) -> Resolved? {
         let base: [String]? = caller.family == .rust ? path.last
             .map { Array(path.dropLast()) + [RustModules.typeStem($0)] } : nil
@@ -494,7 +497,8 @@ extension CallResolver {
         guard caller.family == .rust else { return pick(exact, for: site, as: .receiver) }
         let matching = exact.isEmpty ? members.filter { $0.containerPath == base } : exact
         let inherent = matching.filter { $0.rustTrait == nil }
-        return pick(inherent.isEmpty ? matching : inherent, for: site, as: .receiver)
+        let impls = rustImpls(inherent.isEmpty ? matching : inherent, preferring: rustIndirections)
+        return pick(impls, for: site, as: .receiver)
     }
 
     /// The callable of the type named after the variable, or else of the only type that declares the member.

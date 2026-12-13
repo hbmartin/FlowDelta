@@ -35,7 +35,11 @@ extension CallResolver {
                 .filter { !$0.isFree && $0.containerPath == caller.scope.typePath }
             let ownTrait = RustModules.trait(of: caller.entity)
             let matching = candidates.filter { $0.rustTrait == ownTrait }
-            return pick(matching.isEmpty ? candidates : matching, for: site, as: .receiver)
+            return pick(
+                rustImpls(matching.isEmpty ? candidates : matching, preferring: rustOwnIndirections(of: caller)),
+                for: site,
+                as: .receiver
+            )
         }
         if let typed = RustModules.qualifiedTrait(in: operand) {
             return resolveRustType(typed.owner, trait: typed.trait, site: site, for: caller)
@@ -83,13 +87,34 @@ extension CallResolver {
             }
             let specific = applicable.filter { matches($0, owner: type) }
             let matching = specific.isEmpty ? applicable.filter { matches($0, owner: base) } : specific
+            guard trait == nil else { return pick(matching, for: site, as: .receiver) }
             let inherent = matching.filter { $0.rustTrait == nil }
-            return pick(trait == nil && !inherent.isEmpty ? inherent : matching, for: site, as: .receiver)
+            return pick(rustImpls(inherent.isEmpty ? matching : inherent), for: site, as: .receiver)
         }
         if owners != nil || explicit != nil || effective.count > 1 || trait != nil || absolute {
             return owners
         }
         return resolveType(type, site: site, for: caller)
+    }
+
+    /// A type and a reference to it share the type as their container, so their impls' methods of one name are told
+    /// apart by the indirection of the impl's owner. A method call tries the type itself first: `set.into_iter()` and
+    /// `Set::into_iter(set)` take `impl IntoIterator for Set`, not the one `for &Set`. `self` and `Self` in an impl
+    /// for a reference are that reference, so the caller passes its own indirections to prefer. Impls for references
+    /// alone stay, so that the only one is taken.
+    func rustImpls(_ candidates: [Callable], preferring indirections: [String] = []) -> [Callable] {
+        for preferred in [indirections, []] {
+            let impls = candidates.filter { RustModules.receiverIndirections($0.rustImplOwner ?? "") == preferred }
+            if !impls.isEmpty {
+                return impls
+            }
+        }
+        return candidates
+    }
+
+    /// The indirections of the owner of the impl that the caller is declared in: `["&"]` in `impl Tr for &Set`.
+    func rustOwnIndirections(of caller: Caller) -> [String] {
+        RustModules.receiverIndirections(caller.entity.resolvedContainerPath.last ?? "")
     }
 
     private func agreedRustTarget(

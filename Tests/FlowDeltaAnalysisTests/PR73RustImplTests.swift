@@ -4,7 +4,7 @@
 import XCTest
 
 /// Rust `impl` blocks for a reference after PR #73: the names of their methods, which leave out the name of the
-/// reference's lifetime.
+/// reference's lifetime, and the calls that choose between a type's own impl and the impl for a reference to it.
 final class PR73RustImplTests: XCTestCase {
     /// A reference's lifetime is a name the `impl` chooses, so it is no part of the impl's owner or of the names of
     /// its methods; the indirection and its `mut` stay.
@@ -62,6 +62,114 @@ final class PR73RustImplTests: XCTestCase {
             "unchanged <&Vector as Add>.add(self, other: &Vector) => <&Vector as Add>.add(self, other: &Vector)",
             "unchanged <&mut Vector as Shape>.area(&self) => <&mut Vector as Shape>.area(&self)",
             "unchanged Shape.area(&self) => Shape.area(&self)"
+        ])
+    }
+
+    /// A type and a reference to it may both implement a trait. A value's method call takes the impl for the type
+    /// itself, as it did before both impls shared the type as their container; a path through the type does too.
+    func testAValueReceiverTakesTheValueImplBesideReferenceImpls() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        pub struct Set<T>(Vec<T>);
+        impl<T> IntoIterator for Set<T> {
+            type Item = T;
+            type IntoIter = std::vec::IntoIter<T>;
+            fn into_iter(self) -> Self::IntoIter { todo!() }
+        }
+        impl<'a, T> IntoIterator for &'a Set<T> {
+            type Item = &'a T;
+            type IntoIter = std::slice::Iter<'a, T>;
+            fn into_iter(self) -> Self::IntoIter { todo!() }
+        }
+        impl<'a, T> IntoIterator for &'a mut Set<T> {
+            type Item = &'a mut T;
+            type IntoIter = std::slice::IterMut<'a, T>;
+            fn into_iter(self) -> Self::IntoIter { todo!() }
+        }
+        pub fn drain(s: Set<u8>) { s.into_iter(); }
+        pub fn bound(owned: Set<u8>) { let s: Set<u8> = owned; s.into_iter(); }
+        pub fn path(s: Set<u8>) { Set::into_iter(s); }
+        pub fn qualified(s: &Set<u8>) { <&Set<u8> as IntoIterator>::into_iter(s); }
+        // Known limit: a receiver's declared reference is not carried to the call, so the value impl is taken.
+        pub fn borrowed(s: &Set<u8>) { s.into_iter(); }
+        """)])
+
+        XCTAssertEqual(callEdges(in: report, from: ["drain", "bound", "path", "qualified", "borrowed"]), [
+            "borrowed -> <Set as IntoIterator>.into_iter receiver added",
+            "bound -> <Set as IntoIterator>.into_iter receiver added",
+            "drain -> <Set as IntoIterator>.into_iter receiver added",
+            "path -> <Set as IntoIterator>.into_iter receiver added",
+            "qualified -> <&Set as IntoIterator>.into_iter receiver added"
+        ])
+    }
+
+    /// `self` and `Self` in an impl for a reference are the reference, so they reach that impl's own items, and
+    /// those of the impl for the type itself reach its own.
+    func testSelfStaysInItsOwnValueOrReferenceImpl() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        pub struct Set;
+        pub trait Shape { fn area(&self) -> u8; fn unit() -> u8; fn side_len(&self) -> u8; }
+        impl Shape for Set {
+            fn area(&self) -> u8 { Self::unit() * self.side_len() }
+            fn unit() -> u8 { 1 }
+            fn side_len(&self) -> u8 { 1 }
+        }
+        impl<'a> Shape for &'a Set {
+            fn area(&self) -> u8 { Self::unit() * self.side_len() }
+            fn unit() -> u8 { 2 }
+            fn side_len(&self) -> u8 { 2 }
+        }
+        """)])
+
+        XCTAssertEqual(callEdges(in: report.callGraph), [
+            "<&Set as Shape>.area -> <&Set as Shape>.side_len receiver added",
+            "<&Set as Shape>.area -> <&Set as Shape>.unit receiver added",
+            "<Set as Shape>.area -> <Set as Shape>.side_len receiver added",
+            "<Set as Shape>.area -> <Set as Shape>.unit receiver added"
+        ])
+    }
+
+    /// The type's own impl comes first whatever trait the impl for its reference is of, while two impls for the
+    /// type itself stay ambiguous beside one for its reference.
+    func testAValueImplComesBeforeAReferenceImplOfAnotherTrait() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        pub struct Set;
+        pub trait Owned { fn seal_all(self); }
+        pub trait Shared { fn seal_all(self); }
+        pub trait Packed { fn pack_all(self); }
+        pub trait Boxed { fn pack_all(self); }
+        impl Owned for Set { fn seal_all(self) {} }
+        impl Shared for &Set { fn seal_all(self) {} }
+        impl Packed for Set { fn pack_all(self) {} }
+        impl Boxed for Set { fn pack_all(self) {} }
+        impl Packed for &Set { fn pack_all(self) {} }
+        pub fn seal(s: Set) { s.seal_all(); }
+        pub fn pack(s: Set) { s.pack_all(); }
+        """)])
+
+        XCTAssertEqual(callEdges(in: report, from: ["seal", "pack"]), [
+            "pack -> ?pack_all - added",
+            "seal -> <Set as Owned>.seal_all receiver added"
+        ])
+    }
+
+    /// An impl for a reference alone still extends the type it points to (PR #73 fixed this; the test pins it):
+    /// a value, a shared and a mutable reference all reach its methods.
+    func testAReferenceImplAloneIsStillTaken() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        pub struct Pair<T>(T);
+        pub trait Render { fn render_pick(self); }
+        pub trait Reset { fn reset_pick(self); }
+        impl<T> Render for &Pair<T> { fn render_pick(self) {} }
+        impl<'a, T> Reset for &'a mut Pair<T> { fn reset_pick(self) {} }
+        pub fn value(p: Pair<u8>) { p.render_pick(); }
+        pub fn shared(p: &Pair<u8>) { p.render_pick(); }
+        pub fn exclusive(p: &mut Pair<u8>) { p.reset_pick(); }
+        """)])
+
+        XCTAssertEqual(callEdges(in: report, from: ["value", "shared", "exclusive"]), [
+            "exclusive -> <&mut Pair as Reset>.reset_pick receiver added",
+            "shared -> <&Pair as Render>.render_pick receiver added",
+            "value -> <&Pair as Render>.render_pick receiver added"
         ])
     }
 
