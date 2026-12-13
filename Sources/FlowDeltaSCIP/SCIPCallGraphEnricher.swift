@@ -52,37 +52,47 @@ public struct SCIPCallGraphEnricher: CallGraphEnriching {
         let nodes = NodeLocator(graph)
         var skipped: [SCIPSkippedDocument] = []
         var documents: [ReadDocument] = []
+        var unavailable: Set<String> = []
+        var callSyntax: [String: SCIPCallSyntax] = [:]
         for index in indexes {
             let decoded = try SCIPIndex(decoding: index.data) { nodes.hasFile(Self.path(index.root, $0)) }
             for document in decoded.documents {
                 let path = Self.path(index.root, document.relativePath)
                 guard let source = sources[path] else {
+                    unavailable.formUnion(document.definedSymbols)
                     skipped.append(SCIPSkippedDocument(path: path, reason: .missingSource))
                     continue
                 }
                 var symbols = SymbolCache()
                 let text = SCIPSourceText(source)
                 guard let encoding = Self.verifiedEncoding(of: document, in: text, symbols: &symbols) else {
+                    unavailable.formUnion(document.definedSymbols)
                     skipped.append(SCIPSkippedDocument(path: path, reason: .stale))
                     continue
                 }
-                documents.append(ReadDocument(path: path, document: document, text: text, encoding: encoding))
+                if callSyntax[path] == nil {
+                    callSyntax[path] = try SCIPCallSyntax(source: source, path: path)
+                }
+                guard let syntax = callSyntax[path] else { continue }
+                documents.append(ReadDocument(
+                    path: path,
+                    document: document,
+                    text: text,
+                    encoding: encoding,
+                    syntax: syntax
+                ))
             }
         }
         documents.sort { $0.path < $1.path }
-        var calls = CallCollector(graph: graph, nodes: nodes)
+        var calls = CallCollector(graph: graph, nodes: nodes, unavailable: unavailable)
         for document in documents {
             calls.readDefinitions(in: document)
         }
         for document in documents {
             calls.readCalls(in: document)
         }
-        let merged = IndexedCallMerge.merge(
-            calls.calls,
-            into: graph,
-            addedNodes: calls.addedNodes,
-            locatedNodes: calls.locatedNodes,
-            uncertainCalls: calls.uncertainCalls
+        let merged = IndexedCallMerge.mergeVerifiedTarget(
+            calls.verifiedCalls, into: graph, addedNodes: calls.addedNodes, replacingEdges: calls.replacingEdges
         )
         return Enrichment(
             graph: merged,
@@ -145,6 +155,13 @@ private struct ReadDocument {
     let document: SCIPDocument
     let text: SCIPSourceText
     let encoding: SCIPPositionEncoding
+    let syntax: SCIPCallSyntax
+}
+
+private extension SCIPDocument {
+    var definedSymbols: [String] {
+        occurrences.filter { $0.roles.contains(.definition) }.map(\.symbol)
+    }
 }
 
 /// Symbols by their string form, each parsed once.
@@ -196,9 +213,17 @@ private struct NodeLocator {
 private struct CallCollector {
     let graph: CallGraph
     let nodes: NodeLocator
-    private(set) var calls: [IndexedCall] = []
-    private(set) var uncertainCalls: Set<IndexedNamedCall> = []
-    private(set) var locatedNodes: Set<StableID> = []
+    private struct SiteKey: Hashable {
+        let path: String
+        let range: Range<Int>
+    }
+
+    let unavailable: Set<String>
+    private var sites: [IndexedNamedCall: Set<SiteKey>] = [:]
+    private var evidence: [SiteKey: Set<IndexedCall>] = [:]
+    private var uncertain: Set<SiteKey> = []
+    private var opaque: Set<IndexedNamedCall> = []
+    private var locatedNodes: Set<StableID> = []
     private var added: [StableID: CallGraphNode] = [:]
     /// For each callable symbol defined in a read document, the node each of its definitions located, or nil for
     /// a definition that located none.
@@ -206,9 +231,10 @@ private struct CallCollector {
     private var symbols = SymbolCache()
     private let externalsByName: [String: StableID]
 
-    init(graph: CallGraph, nodes: NodeLocator) {
+    init(graph: CallGraph, nodes: NodeLocator, unavailable: Set<String>) {
         self.graph = graph
         self.nodes = nodes
+        self.unavailable = unavailable
         var externals: [String: StableID] = [:]
         for node in graph.nodes where node.external {
             let name = IndexedCallMerge.simpleName(node.name)
@@ -236,25 +262,73 @@ private struct CallCollector {
     }
 
     mutating func readCalls(in read: ReadDocument) {
+        for (offset, spelling) in read.syntax.opaqueRustNames {
+            if let caller = nodes.innermost(in: read.path, at: offset) {
+                opaque.insert(IndexedNamedCall(caller: caller.id, name: spelling))
+            }
+        }
+        for site in read.syntax.sites.values {
+            if let caller = nodes.innermost(in: read.path, at: site.range.lowerBound) {
+                let name = IndexedNamedCall(caller: caller.id, name: site.spelling)
+                sites[name, default: []].insert(SiteKey(path: read.path, range: site.range))
+            }
+        }
         for occurrence in read.document.occurrences where !occurrence.roles.contains(.definition) {
             guard let symbol = symbols.symbol(occurrence.symbol), symbol.isCallable, let name = symbol.name,
                   let offsets = read.text.offsets(of: occurrence.range, encoding: read.encoding),
-                  Self.isName(read.text.text(offsets)), read.text.isCall(after: offsets.upperBound),
-                  let caller = nodes.innermost(in: read.path, at: offsets.lowerBound)
+                  let site = read.syntax.sites[offsets], let caller = nodes.innermost(
+                      in: read.path,
+                      at: offsets.lowerBound
+                  )
             else { continue }
+            let key = SiteKey(path: read.path, range: offsets)
+            guard site.names(symbol) else {
+                uncertain.insert(key)
+                continue
+            }
             let callee: StableID
             if let located = definitions[occurrence.symbol] {
                 guard located.count == 1, let only = located.first, let node = only else {
-                    uncertainCalls.insert(IndexedNamedCall(caller: caller.id, name: name))
+                    uncertain.insert(key)
                     continue
                 }
                 callee = node
+            } else if unavailable.contains(occurrence.symbol) {
+                uncertain.insert(key)
+                continue
             } else {
                 callee = external(named: name)
             }
             guard callee != caller.id else { continue }
-            calls.append(IndexedCall(caller: caller.id, callee: callee, resolution: .index, calleeName: name))
+            evidence[key, default: []].insert(IndexedCall(
+                caller: caller.id,
+                callee: callee,
+                resolution: .index,
+                calleeName: name
+            ))
         }
+    }
+
+    private func verifiedCall(at site: SiteKey) -> IndexedCall? {
+        guard !uncertain.contains(site), let candidates = evidence[site], candidates.count == 1 else { return nil }
+        return candidates.first
+    }
+
+    var verifiedCalls: [IndexedCall] {
+        evidence.keys.compactMap(verifiedCall(at:))
+    }
+
+    var replacingEdges: Set<StableID> {
+        let graphNodes = Dictionary(graph.nodes.map { ($0.id, $0) }) { first, _ in first }
+        return Set(graph.edges.compactMap { edge in
+            guard edge.state != .removed, let callee = graphNodes[edge.callee],
+                  callee.external || edge.resolution == .name && locatedNodes.contains(callee.id),
+                  !opaque.contains(IndexedNamedCall(caller: edge.caller, name: callee.name)),
+                  let matching = sites[IndexedNamedCall(caller: edge.caller, name: callee.name)], !matching.isEmpty,
+                  matching.allSatisfy({ verifiedCall(at: $0).map { $0.callee != edge.callee } == true })
+            else { return nil }
+            return edge.id
+        })
     }
 
     /// The graph's external node of `name`, or one added with the ID the call-graph builder gives it.
@@ -267,15 +341,5 @@ private struct CallCollector {
             added[id] = CallGraphNode(id: id, name: name, state: .retained, external: true)
         }
         return id
-    }
-
-    /// Whether `text` is an identifier, as a call's name is, rather than an operator such as `+` that the index
-    /// attributes to the trait method it calls.
-    private static func isName(_ text: String) -> Bool {
-        guard let first = text.unicodeScalars.first, first == "_" || first.properties.isAlphabetic else {
-            return false
-        }
-        return text.unicodeScalars
-            .allSatisfy { $0 == "_" || $0 == "#" || $0.properties.isAlphabetic || $0.properties.numericType != nil }
     }
 }

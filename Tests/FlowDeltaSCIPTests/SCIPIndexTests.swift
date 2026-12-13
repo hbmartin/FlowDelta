@@ -37,7 +37,13 @@ final class SCIPIndexTests: XCTestCase {
                 }
                 occurrence.string(2, "a b c d e.")
             }
-            // An unpacked range and occurrences without a symbol or a valid range are dropped.
+            document.message(2) { occurrence in
+                occurrence.varint(1, 0)
+                occurrence.packed(1, [2])
+                occurrence.varint(1, 3)
+                occurrence.string(2, "local 1")
+            }
+            // An occurrence without a symbol or a complete range is dropped.
             document.message(2) { occurrence in
                 occurrence.varint(1, 1)
                 occurrence.string(2, "dropped")
@@ -72,6 +78,10 @@ final class SCIPIndexTests: XCTestCase {
                 SCIPOccurrence(
                     range: SCIPRange(startLine: 2, startCharacter: 0, endLine: 2, endCharacter: 3),
                     symbol: "a b c d e."
+                ),
+                SCIPOccurrence(
+                    range: SCIPRange(startLine: 0, startCharacter: 2, endLine: 0, endCharacter: 3),
+                    symbol: "local 1"
                 )
             ]
         )])

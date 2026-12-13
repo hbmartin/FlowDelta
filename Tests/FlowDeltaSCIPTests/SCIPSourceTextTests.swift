@@ -30,20 +30,23 @@ final class SCIPSourceTextTests: XCTestCase {
         ))
     }
 
-    func testACallOpensAParenthesisPastBlanksAndTypeArguments() {
-        func isCall(_ source: String) -> Bool {
-            SCIPSourceText(source).isCall(after: 1)
+    func testCallSyntaxRespectsLanguageSpecificStatementBoundaries() throws {
+        let rust = try SCIPCallSyntax(source: """
+        fn run() {
+            f /* first /* nested */ last */
+                ::<fn() -> u8>(x);
         }
-        XCTAssertTrue(isCall("f(x)"))
-        XCTAssertTrue(isCall("f \n (x)"))
-        XCTAssertTrue(isCall("f::<Vec<u8>>(x)"))
-        XCTAssertTrue(isCall("f::<fn() -> u8>(x)"))
-        XCTAssertTrue(isCall("f[int, string](x)"))
-        XCTAssertFalse(isCall("f"))
-        XCTAssertFalse(isCall("f.x"))
-        XCTAssertFalse(isCall("f!(x)"))
-        XCTAssertFalse(isCall("f::<u8"))
-        XCTAssertFalse(isCall("f[int"))
-        XCTAssertFalse(isCall("f::x(y)"))
+        """, path: "lib.rs")
+        XCTAssertEqual(rust.sites.values.map(\.name), ["f"])
+
+        let go = try SCIPCallSyntax(source: """
+        package example
+        func Run() {
+            x := Value
+            (Other)()
+            Call /* comment */ (x)
+        }
+        """, path: "main.go")
+        XCTAssertEqual(go.sites.values.map(\.name).sorted(), ["Call", "Other"])
     }
 }

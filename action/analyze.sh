@@ -81,15 +81,18 @@ for condition in $(words "${FLOWDELTA_FAIL_ON:-}"); do
 done
 
 indexes=()
-for index in $(words "${FLOWDELTA_SCIP:-}"); do
+while IFS= read -r index; do
     is_path "$index" || usage_error "Invalid scip index '$index': a path must not start with -."
     indexes+=(--scip "$index")
-done
+done < <(words "${FLOWDELTA_SCIP:-}")
 scip_root=${FLOWDELTA_SCIP_ROOT:-}
 is_scip_root "$scip_root" || usage_error "Invalid scip-root '$scip_root': use a path without whitespace or a leading -."
 if [[ -n $scip_root ]]; then
     (( ${#indexes[@]} > 0 )) || usage_error "scip-root applies to scip indexes, so set scip."
     indexes+=(--scip-root "$scip_root")
+fi
+if [[ ${indexes[0]:-} == --scip ]]; then
+    indexes+=(--group-by-concern)
 fi
 
 base=${FLOWDELTA_BASE:-}
