@@ -3,8 +3,8 @@
 @testable import FlowDeltaParse
 import XCTest
 
-/// Rust types and members after PR #70: `impl` owners named through a `use`, modules named like their items, and
-/// `impl` owners behind a reference or a pointer.
+/// Rust types and members after PR #70: `impl` owners named through a `use`, modules named like their items, `impl`
+/// owners behind a reference or a pointer, and the results of `crate::`, `self::` and `super::` calls.
 final class PR70RustMemberTests: XCTestCase {
     /// An `impl` in another module names its type through the file's `use`, so its methods belong to the type that
     /// the struct's own module declares, and a path in that file reaches them.
@@ -106,6 +106,44 @@ final class PR70RustMemberTests: XCTestCase {
             "method <Pair<u8> as Shape>.area(&self) [Pair<u8>] self",
             "method <Cart as Shape>.area(&self) [Cart] self"
         ])
+    }
+
+    /// A `crate::`, `self::` or `super::` call's result is the one its module's function declares, even when another
+    /// module declares a function of the same name with another result, chained or bound by `let`. A type that the
+    /// path names through a re-export still gives its function's result.
+    func testModulePathCallsAreTypedByTheirOwnModulesFunction() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        pub struct Cart { pub total: u8 }
+        pub struct Other { pub total: u8 }
+        pub fn make() -> Cart { Cart { total: 0 } }
+        pub fn crate_read() -> u8 { crate::make().total }
+        pub fn self_read() -> u8 { self::make().total }
+        pub fn let_read() -> u8 { let c = crate::make(); c.total }
+        pub fn nested_read() -> u8 { crate::inner::make().total }
+        mod shop { pub struct Till { pub total: u8 } impl Till { pub fn open() -> Till { Till { total: 2 } } } }
+        pub use shop::Till;
+        pub fn reexported() -> u8 { crate::Till::open().total }
+        mod inner {
+            use super::Other;
+            pub fn make() -> Other { Other { total: 1 } }
+            pub fn super_read() -> u8 { super::make().total }
+            pub fn own_read() -> u8 { self::make().total }
+            pub fn own_let() -> u8 { let o = self::make(); o.total }
+        }
+        """)])
+
+        let totals = MemberReferences.references(in: report.files).filter { $0.member == "total" }
+        let cart = try changedEntityID("Cart", in: report)
+        let other = try changedEntityID("Other", in: report)
+        let till = try changedEntityID("Till", in: report)
+        let expected = [
+            "crate_read": cart, "self_read": cart, "let_read": cart, "nested_read": other,
+            "super_read": cart, "own_read": other, "own_let": other, "reexported": till
+        ]
+        for (reader, definer) in expected {
+            let user = try changedEntityID(reader, in: report)
+            XCTAssertEqual(totals.filter { $0.user == user }.map(\.definer), [definer], reader)
+        }
     }
 
     /// Each entity of a `src/lib.rs` with the source, as `kind qualifiedName [container] parameters`.

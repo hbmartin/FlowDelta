@@ -296,6 +296,9 @@ package struct MemberReader: Sendable {
         let isStatic: Bool
         let scriptClass: ScriptLocalClassID?
         let staticFields: [Range<Int>]
+        /// The Rust module the entity is declared in, from its crate's root (`RustModules.module(of:)`); empty for
+        /// other languages.
+        let rustModule: [String]
 
         func selfReceiver(at offset: Int? = nil) -> MemberReceiver? {
             let staticInitializer = offset.map { position in staticFields.contains { $0.contains(position) } }
@@ -345,7 +348,8 @@ package struct MemberReader: Sendable {
                 } == true,
             scriptClass: scriptClasses[entity.id],
             staticFields: MemberFamily(language) == .script && entity.kind == .type
-                ? entity.body.children.filter(MemberSyntax.isStaticField).map(\.range.utf16Range) : []
+                ? entity.body.children.filter(MemberSyntax.isStaticField).map(\.range.utf16Range) : [],
+            rustModule: language == .rust ? RustModules.module(of: entity) : []
         )
     }
 
