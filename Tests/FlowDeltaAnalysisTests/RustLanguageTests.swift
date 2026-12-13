@@ -90,9 +90,13 @@ final class RustLanguageTests: XCTestCase {
             flow.successors(of: "if n > 9"),
             ["conditionFalse(false) other();", "conditionTrue(true) log();"]
         )
-        // A match in value position stays one node; a statement match lowers each arm, with no "no match" edge.
+        // A match in value position stays one node. A statement match dispatches to each arm, and an arm whose
+        // pattern or guard fails falls to the next one; the last arm has no "no match" edge.
         XCTAssertTrue(flow.labels.contains { $0.hasPrefix("let label = match n {") })
-        XCTAssertEqual(flow.successors(of: "match input"), ["switchCase(match) Some(v)"])
+        XCTAssertEqual(
+            flow.successors(of: "match input"),
+            ["switchCase(None) None", "switchCase(Some(_)) Some(_)", "switchCase(Some(v)) Some(v)"]
+        )
         XCTAssertEqual(
             flow.successors(of: "Some(v)"),
             ["conditionFalse(no match) Some(_)", "conditionTrue(matched) v > 3"]
