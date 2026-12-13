@@ -208,7 +208,11 @@ extension RustModules {
                 imports: imports,
                 absolute: absolute,
                 qualifier: true,
-                localModule: { declaresModule(.init(crate: module.crate, path: module.path + [$0])) }
+                localModule: { declaresModule(.init(crate: module.crate, path: module.path + [$0])) },
+                importsModule: { binding in
+                    qualifierModules(binding.path, from: module, imports: [], absolute: binding.absolute)
+                        .contains(where: declaresModule)
+                }
             ) else { return [] }
             let path = expansion.path
             guard let first = path.first else { return expansion.absolute ? [] : [module] }

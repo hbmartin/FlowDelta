@@ -26,4 +26,50 @@ final class PR73RustImportTests: XCTestCase {
             "check -> helper direct added", "run -> ?helper - added"
         ])
     }
+
+    /// `use trace::trace;` imports the crate's function, so `trace::` still names the crate: its types, its other
+    /// functions and the imported function itself all resolve, and so does a receiver typed through the crate.
+    func testImportNamedLikeItsCrateLeavesPathsThroughTheCrateAlone() throws {
+        let report = try analyzeMembers([
+            ("crates/trace/src/lib.rs", .rust, "", """
+            pub struct Span;
+            impl Span {
+                pub fn new() -> Span { Span }
+                pub fn finish(&self) {}
+            }
+            pub fn emit() {}
+            pub fn trace() {}
+            """),
+            ("app/src/main.rs", .rust, "", """
+            use trace::trace;
+            fn main() { trace::Span::new(); trace::emit(); trace(); }
+            fn typed(span: trace::Span) { span.finish(); }
+            """)
+        ])
+        XCTAssertEqual(callEdges(in: report, from: ["main", "typed"]), [
+            "main -> Span.new receiver added", "main -> emit direct added", "main -> trace direct added",
+            "typed -> Span.finish receiver added"
+        ])
+    }
+
+    /// When the crate does declare a module of its own name, the import names that module and paths go through it.
+    func testImportOfAModuleNamedLikeItsCrateStillExpands() throws {
+        let report = try analyzeMembers([
+            ("crates/trace/src/lib.rs", .rust, "", """
+            pub mod trace {
+                pub struct Span;
+                impl Span { pub fn new() -> Span { Span } }
+                pub fn emit() {}
+            }
+            pub fn emit() {}
+            """),
+            ("app/src/main.rs", .rust, "", """
+            use trace::trace;
+            fn main() { trace::Span::new(); trace::emit(); }
+            """)
+        ])
+        XCTAssertEqual(callEdges(in: report, from: ["main"]), [
+            "main -> trace.Span.new receiver added", "main -> trace.emit direct added"
+        ])
+    }
 }

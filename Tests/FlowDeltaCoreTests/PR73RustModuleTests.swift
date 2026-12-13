@@ -116,4 +116,45 @@ final class PR73RustModuleTests: XCTestCase {
         )
         XCTAssertEqual(earlier.external, [["a"]])
     }
+
+    /// `use trace::trace;` binds a function or a macro of the crate `trace` far more often than a module, and only a
+    /// module can be a path's qualifier. Without evidence of a module the qualifier keeps naming the crate; the bare
+    /// name still expands, and so does an alias that reuses its target's head.
+    func testSelfNamedImportLeavesAQualifierAlone() {
+        let binding = RustModules.Import(path: ["trace", "trace"], local: "trace")
+        let qualifier = RustModules.expandImports(["trace", "Span"], imports: [binding], qualifier: true)
+        XCTAssertEqual(qualifier?.path, ["trace", "Span"])
+        XCTAssertEqual(qualifier?.expanded, false)
+        let name = RustModules.expandImports(["trace"], imports: [binding], qualifier: false)
+        XCTAssertEqual(name?.path, ["trace", "trace"])
+
+        let alias = RustModules.Import(path: ["net", "tcp"], local: "net")
+        let aliased = RustModules.expandImports(["net", "connect"], imports: [alias], qualifier: true)
+        XCTAssertEqual(aliased?.path, ["net", "tcp", "connect"])
+        let single = RustModules.Import(path: ["trace"], local: "trace", absolute: true)
+        let external = RustModules.expandImports(["trace", "Span"], imports: [single], qualifier: true)
+        XCTAssertEqual(external?.path, ["trace", "Span"])
+        XCTAssertEqual(external?.absolute, true)
+    }
+
+    /// The revision's modules are the evidence: the qualifier expands when the crate declares a module of its own
+    /// name, in a block or in a file, and not when it declares only a function of that name.
+    func testSelfNamedImportExpandsAQualifierWhenTheCrateDeclaresThatModule() {
+        let library = "crates/trace/src/lib.rs"
+        let app = RustModules.Module(crate: "app/src/main.rs", path: [])
+        let imports = [RustModules.Import(path: ["trace", "trace"], local: "trace")]
+        func owners(_ source: String, absolute: Bool = false) -> Set<RustModules.Module> {
+            let uses = imports.map { binding -> RustModules.Import in
+                var binding = binding
+                binding.absolute = absolute
+                return binding
+            }
+            return index([library: source, "app/src/main.rs": "use trace::trace;\nfn main() {}"])
+                .qualifierModules(["trace"], from: app, imports: uses, absolute: false)
+        }
+        XCTAssertEqual(owners("pub fn trace() {}\npub fn emit() {}"), [.init(crate: library, path: [])])
+        XCTAssertEqual(owners("pub fn trace() {}", absolute: true), [.init(crate: library, path: [])])
+        XCTAssertEqual(owners("pub mod trace { pub fn emit() {} }"), [.init(crate: library, path: ["trace"])])
+        XCTAssertEqual(owners("pub mod trace;", absolute: true), [.init(crate: library, path: ["trace"])])
+    }
 }
