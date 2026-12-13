@@ -1,8 +1,15 @@
 extension MemberTypeNames {
-    private struct RustLookup {
+    private struct RustLookup: Hashable {
         let file: String
         let inline: [String]
         let offset: Int
+        var skipping: String?
+    }
+
+    private enum RustVisit: Hashable {
+        case child(RustModules.Module)
+        case binding(RustModules.Module, String, RustModules.Import)
+        case glob(RustModules.Module, String, RustModules.Glob)
     }
 
     func rustTypeOrigins(
@@ -22,6 +29,85 @@ extension MemberTypeNames {
             file: scope.path, inline: scope.rustInlineModule, offset: scope.rustOffset ?? -1
         ))
     }
+
+    package func rustEffectiveReceiver(
+        _ signature: RustModules.CallableSignature, owner: String, modules: Set<RustModules.Module>, scope: MemberScope
+    ) -> [String]? {
+        if let prefix = signature.receiverIndirections {
+            return prefix + RustModules.receiverIndirections(owner)
+        }
+        guard let explicit = signature.explicitReceiver else { return nil }
+        let actual = RustModules.receiverIndirections(explicit)
+        let pointee = RustModules.receiverPointee(explicit)
+        let implementing = RustModules.receiverPointee(owner)
+        guard actual.allSatisfy({ $0 == "&" || $0 == "&mut" }),
+              actual.count >= RustModules.receiverIndirections(owner).count
+        else { return nil }
+        if pointee == implementing {
+            return actual
+        }
+        guard !modules.isEmpty, modules.allSatisfy({ module in
+            let declared = rustQualifiedOwners(implementing, in: module, scope: scope)
+            return declared.count == 1 && declared == rustQualifiedOwners(pointee, in: module, scope: scope)
+        }) else { return nil }
+        return actual
+    }
+
+    package func rustTraitOrigins(
+        _ trait: String, in module: RustModules.Module, scope: MemberScope
+    ) -> Set<RustModules.Module> {
+        let lookup = RustLookup(file: scope.path, inline: scope.rustInlineModule, offset: scope.rustOffset ?? -1)
+        return rustTraitOrigins(trait, in: module, lookup: lookup)
+    }
+
+    package func rustTraitIsVisible(
+        _ origins: Set<RustModules.Module>, in module: RustModules.Module, scope: MemberScope
+    ) -> Bool {
+        guard !origins.isEmpty else { return false }
+        let lookup = RustLookup(file: scope.path, inline: scope.rustInlineModule, offset: scope.rustOffset ?? -1)
+        let imports = visibleRustImports(lookup)
+        let names = Set(origins.compactMap(\.path.last)).union(imports.map(\.local))
+        if names.contains(where: { rustTraitOrigins($0, in: module, lookup: lookup).isSubsetOfTrait(origins) }) {
+            return true
+        }
+        let anonymous = rustAnonymousImports[lookup.file] ?? rustIndex?.declarations[lookup.file]?
+            .anonymousImports ?? []
+        return anonymous.contains { binding in
+            guard binding.module == lookup.inline, binding.scope?.contains(lookup.offset) ?? true else { return false }
+            let written = (binding.absolute ? "::" : "") + binding.path.joined(separator: "::")
+            return rustTraitOrigins(written, in: module, lookup: rustImportLookup(binding, file: lookup.file))
+                .isSubsetOfTrait(origins)
+        }
+    }
+
+    private func rustTraitOrigins(
+        _ trait: String, in module: RustModules.Module, lookup: RustLookup
+    ) -> Set<RustModules.Module> {
+        let resolved = rustOwners(trait, in: module, lookup: lookup)
+        if !resolved.isEmpty {
+            return Set(resolved.map(Self.nominalRustOwner))
+        }
+        let path = RustModules.pathSegments(trait).map(RustModules.typeStem)
+        let imports = visibleRustImports(lookup).filter { $0.local != lookup.skipping }
+        guard let expanded = RustModules.expandImports(
+            path, imports: imports, absolute: trait.hasPrefix("::"), qualifier: false
+        ), let name = expanded.path.last
+        else { return [] }
+        if !expanded.expanded, !expanded.absolute, path.count == 1, Self.preludeTraits.contains(name) {
+            return [.init(crate: "", path: [name])]
+        }
+        if let root = expanded.path.first, ["std", "core", "alloc"].contains(root), expanded.path.count > 1 {
+            let identity = Self.preludeTraits.contains(name) ? [name] : Array(expanded.path.dropFirst())
+            return [.init(crate: "", path: identity)]
+        }
+        return []
+    }
+
+    private static let preludeTraits: Set<String> = [
+        "AsMut", "AsRef", "Clone", "Copy", "Default", "DoubleEndedIterator", "Drop", "Eq", "ExactSizeIterator",
+        "Extend", "Fn", "FnMut", "FnOnce", "From", "FromIterator", "Into", "IntoIterator", "Iterator", "Ord",
+        "PartialEq", "PartialOrd", "ToOwned", "ToString", "TryFrom", "TryInto"
+    ]
 
     private func rustOwners(_ spelling: String, in module: RustModules.Module, lookup: RustLookup?)
         -> Set<RustModules.Module>
@@ -43,9 +129,9 @@ extension MemberTypeNames {
         absolute: Bool,
         in module: RustModules.Module,
         lookup: RustLookup?,
-        visiting: Set<RustModules.Module>
+        visiting: Set<RustVisit>
     ) -> Set<RustModules.Module> {
-        guard let index = rustIndex else { return [] }
+        guard let index = rustIndex, visiting.count < 64 else { return [] }
         guard let first = path.first else { return absolute ? [] : [module] }
         let head = RustModules.typeStem(first)
         let tail = Array(path.dropFirst())
@@ -76,25 +162,23 @@ extension MemberTypeNames {
         _ spelling: String,
         in module: RustModules.Module,
         lookup: RustLookup?,
-        visiting: Set<RustModules.Module>
+        visiting: Set<RustVisit>
     ) -> Set<RustModules.Module> {
         let name = RustModules.typeStem(spelling)
         if let lookup {
-            let visible = rustImports[lookup.file, default: []].filter {
-                $0.local == name && $0.module == lookup.inline && ($0.scope?.contains(lookup.offset) ?? true)
-            }
+            let visible = visibleRustImports(lookup).filter { $0.local == name && $0.local != lookup.skipping }
             if let closest = visible.map({ $0.scope?.count ?? Int.max }).min() {
                 let bindings = visible.filter { ($0.scope?.count ?? Int.max) == closest }
                 let targets = Set(bindings.flatMap { binding in
-                    rustPath(
-                        binding.path, absolute: binding.absolute, in: module, lookup: nil, visiting: visiting
-                    )
+                    rustImportTargets(binding, file: lookup.file, in: module, visiting: visiting)
                 })
                 if !targets.isEmpty {
                     return specialize(targets, written: spelling)
                 }
-                // A value imported as the name of its crate leaves that crate available in the type namespace.
-                if !bindings.allSatisfy({ $0.path.first == name && $0.path.last == name && $0.path.count > 1 }) {
+                if !bindings.allSatisfy({
+                    rustImportIsValue($0, file: lookup.file, in: module, visiting: visiting)
+                        || ($0.path.first == name && $0.path.last == name && $0.path.count > 1)
+                }) {
                     return []
                 }
             }
@@ -104,9 +188,7 @@ extension MemberTypeNames {
             return local
         }
         if let lookup {
-            let globs = rustGlobs[lookup.file, default: []].filter {
-                $0.module == lookup.inline && ($0.scope?.contains(lookup.offset) ?? true)
-            }
+            let globs = visibleRustGlobs(lookup).map { RustModules.LocatedUse(file: lookup.file, entry: $0) }
             let imported = rustGlobChildren(spelling, globs: globs, in: module, visiting: visiting)
             if !imported.isEmpty {
                 return imported
@@ -119,24 +201,88 @@ extension MemberTypeNames {
         return rustChild(spelling, of: module, visiting: visiting)
     }
 
+    private func visibleRustImports(_ lookup: RustLookup) -> [RustModules.Import] {
+        let imports = rustImports[lookup.file] ?? rustIndex?.declarations[lookup.file]?.imports ?? []
+        return imports.filter { $0.module == lookup.inline && ($0.scope?.contains(lookup.offset) ?? true) }
+    }
+
+    private func visibleRustGlobs(_ lookup: RustLookup) -> [RustModules.Glob] {
+        let globs = rustGlobs[lookup.file] ?? rustIndex?.declarations[lookup.file]?.globs ?? []
+        return globs.filter { $0.module == lookup.inline && ($0.scope?.contains(lookup.offset) ?? true) }
+    }
+
+    private func rustImportLookup(_ binding: RustModules.Import, file: String) -> RustLookup {
+        RustLookup(
+            file: file,
+            inline: binding.module,
+            offset: binding.scope?.lowerBound ?? -1,
+            skipping: binding.path.first == binding.local ? binding.local : nil
+        )
+    }
+
+    private func rustImportTargets(
+        _ binding: RustModules.Import, file: String, in module: RustModules.Module, visiting: Set<RustVisit>
+    ) -> Set<RustModules.Module> {
+        let key = RustVisit.binding(module, file, binding)
+        guard !visiting.contains(key) else { return [] }
+        return rustPath(
+            binding.path,
+            absolute: binding.absolute,
+            in: module,
+            lookup: rustImportLookup(binding, file: file),
+            visiting: visiting.union([key])
+        )
+    }
+
+    private func rustImportIsValue(
+        _ binding: RustModules.Import, file: String, in module: RustModules.Module, visiting: Set<RustVisit>
+    ) -> Bool {
+        let key = RustVisit.binding(module, file, binding)
+        guard let name = binding.path.last, let index = rustIndex, !visiting.contains(key), visiting.count < 64
+        else { return false }
+        let visited = visiting.union([key])
+        let parents = rustPath(
+            Array(binding.path.dropLast()),
+            absolute: binding.absolute,
+            in: module,
+            lookup: rustImportLookup(binding, file: file),
+            visiting: visited
+        )
+        return !parents.isEmpty && parents.allSatisfy { parent in
+            let value = RustModules.Module(crate: parent.crate, path: parent.path + [name])
+            if index.valuePaths.contains(value) {
+                return true
+            }
+            let exports = index.exports[parent, default: []].filter { $0.entry.local == name }
+            return !exports.isEmpty && exports.allSatisfy {
+                rustImportIsValue($0.entry, file: $0.file, in: parent, visiting: visited)
+            }
+        }
+    }
+
     private func rustChild(
         _ spelling: String,
         of module: RustModules.Module,
-        visiting: Set<RustModules.Module>,
+        visiting: Set<RustVisit>,
         includingInferred: Bool = true
     ) -> Set<RustModules.Module> {
         let name = RustModules.typeStem(spelling)
         let key = RustModules.Module(crate: module.crate, path: module.path + [name])
-        guard let index = rustIndex, visiting.count < 64, !visiting.contains(key) else { return [] }
-        if rustTypes[key] != nil || index.declaresModule(key) {
+        let visit = RustVisit.child(key)
+        guard let index = rustIndex, visiting.count < 64, !visiting.contains(visit) else { return [] }
+        if rustTypes[key] != nil || index.typePaths.contains(key) || index.declaresModule(key) {
             return specialize([key], written: spelling)
         }
-        let visited = visiting.union([key])
-        let exports = index.exports[module, default: []].filter { $0.local == name }
-        if !exports.isEmpty {
-            return specialize(Set(exports.flatMap {
-                rustPath($0.path, absolute: $0.absolute, in: module, lookup: nil, visiting: visited)
-            }), written: spelling)
+        let visited = visiting.union([visit])
+        let exports = index.exports[module, default: []].filter { $0.entry.local == name }
+        let explicit = Set(exports.flatMap {
+            rustImportTargets($0.entry, file: $0.file, in: module, visiting: visited)
+        })
+        if !explicit.isEmpty {
+            return specialize(explicit, written: spelling)
+        }
+        if !exports.allSatisfy({ rustImportIsValue($0.entry, file: $0.file, in: module, visiting: visited) }) {
+            return []
         }
         let globbed = rustGlobChildren(
             spelling, globs: index.exportGlobs[module, default: []], in: module, visiting: visited
@@ -149,15 +295,20 @@ extension MemberTypeNames {
 
     private func rustGlobChildren(
         _ spelling: String,
-        globs: some Sequence<RustModules.Glob>,
+        globs: some Sequence<RustModules.LocatedUse<RustModules.Glob>>,
         in module: RustModules.Module,
-        visiting: Set<RustModules.Module>
+        visiting: Set<RustVisit>
     ) -> Set<RustModules.Module> {
-        Set(globs.flatMap { glob in
-            rustPath(glob.path, absolute: glob.absolute, in: module, lookup: nil, visiting: visiting).flatMap {
-                rustChild(spelling, of: $0, visiting: visiting)
-            }
-        })
+        Set(globs.flatMap { located -> [RustModules.Module] in
+            let glob = located.entry
+            let visit = RustVisit.glob(module, located.file, glob)
+            guard !visiting.contains(visit) else { return [] }
+            let lookup = RustLookup(file: located.file, inline: glob.module, offset: glob.scope?.lowerBound ?? -1)
+            let visited = visiting.union([visit])
+            return rustPath(glob.path, absolute: glob.absolute, in: module, lookup: lookup, visiting: visited)
+                .flatMap { rustChild(spelling, of: $0, visiting: visited) }
+        }
+        )
     }
 
     private func specialize(_ modules: Set<RustModules.Module>, written: String) -> Set<RustModules.Module> {
@@ -317,5 +468,11 @@ extension MemberTypeNames {
         guard physical.count == 1, Set(origins.map(\.path)).count == 1 else { return nil }
         selected.origins = origins
         return selected
+    }
+}
+
+private extension Set<RustModules.Module> {
+    func isSubsetOfTrait(_ origins: Self) -> Bool {
+        count == 1 && isSubset(of: origins)
     }
 }

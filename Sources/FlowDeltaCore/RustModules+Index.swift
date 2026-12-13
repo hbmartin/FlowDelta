@@ -57,13 +57,21 @@ extension RustModules {
 
     private typealias PendingModule = (file: String, module: Module, directory: String, unconditional: Bool)
 
+    struct LocatedUse<Entry: Hashable & Sendable>: Hashable, Sendable {
+        let file: String
+        let entry: Entry
+    }
+
     /// The modules a file belongs to on one revision. A file can be included by more than one root.
     package struct Index: Equatable, Sendable {
         private let files: [String: Set<Module>]
         private let declaredModules: Set<Module>
         let inferredModules: Set<Module>
-        let exports: [Module: Set<Import>]
-        let exportGlobs: [Module: Set<Glob>]
+        let exports: [Module: Set<LocatedUse<Import>>]
+        let exportGlobs: [Module: Set<LocatedUse<Glob>>]
+        let declarations: [String: ModuleDeclarations]
+        let valuePaths: Set<Module>
+        let typePaths: Set<Module>
         private let productionTestNamedFiles: Set<String>
         package let externalCrates: [String: Set<String>]
         /// The library crates of each binary, test, example or bench crate's package (`packageLibraries(of:)`).
@@ -75,6 +83,7 @@ extension RustModules {
             }
             let context = Self.declarationContext(for: sources)
             let declarations = context.modules
+            self.declarations = declarations
             let libraryNames = context.libraryNames
             let targets = context.targetPackages ?? [:]
             let packageSources = Self.packageSources(declarations: declarations, libraryNames: libraryNames)
@@ -146,6 +155,8 @@ extension RustModules {
                 }
             })
             inferredModules = Set(resolved.values.joined()).subtracting(declaredModules)
+            valuePaths = Self.indexPaths(resolved, declarations: declarations, entries: \.valuePaths)
+            typePaths = Self.indexPaths(resolved, declarations: declarations, entries: \.typePaths)
             exports = Self.indexExports(resolved, declarations: declarations, entries: \.exports, inline: \.module)
             exportGlobs = Self.indexExports(
                 resolved, declarations: declarations, entries: \.exportGlobs, inline: \.module
@@ -159,18 +170,32 @@ extension RustModules {
             )
         }
 
-        private static func indexExports<Entry: Hashable>(
+        private static func indexPaths(
+            _ modules: [String: Set<Module>],
+            declarations: [String: ModuleDeclarations],
+            entries: KeyPath<ModuleDeclarations, [[String]]?>
+        ) -> Set<Module> {
+            Set(modules.flatMap { file, owners in
+                owners.flatMap { owner in
+                    (declarations[file]?[keyPath: entries] ?? []).map {
+                        Module(crate: owner.crate, path: owner.path + $0)
+                    }
+                }
+            })
+        }
+
+        private static func indexExports<Entry: Hashable & Sendable>(
             _ modules: [String: Set<Module>],
             declarations: [String: ModuleDeclarations],
             entries: KeyPath<ModuleDeclarations, [Entry]?>,
             inline: KeyPath<Entry, [String]>
-        ) -> [Module: Set<Entry>] {
-            var exports: [Module: Set<Entry>] = [:]
+        ) -> [Module: Set<LocatedUse<Entry>>] {
+            var exports: [Module: Set<LocatedUse<Entry>>] = [:]
             for (file, locations) in modules {
                 for entry in declarations[file]?[keyPath: entries] ?? [] {
                     for module in locations {
                         let owner = Module(crate: module.crate, path: module.path + entry[keyPath: inline])
-                        exports[owner, default: []].insert(entry)
+                        exports[owner, default: []].insert(.init(file: file, entry: entry))
                     }
                 }
             }

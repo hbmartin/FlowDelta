@@ -39,6 +39,11 @@ package enum RustModules {
         var conditional: Bool?
         var exports: [Import]?
         var exportGlobs: [Glob]?
+        var imports: [Import]?
+        var anonymousImports: [Import]?
+        var globs: [Glob]?
+        var valuePaths: [[String]]?
+        var typePaths: [[String]]?
     }
 
     package struct ExpandedImport {
@@ -159,7 +164,8 @@ package enum RustModules {
         while let symbol = type.first, symbol == "&" || symbol == "*" {
             type = type.dropFirst().drop(while: \.isWhitespace)
             if symbol == "&", type.first == "'" {
-                type = type.dropFirst().drop { $0.isLetter || $0.isNumber || $0 == "_" }.drop(while: \.isWhitespace)
+                type = type.dropFirst().drop(while: \.isWhitespace)
+                    .drop { $0.isLetter || $0.isNumber || $0 == "_" }.drop(while: \.isWhitespace)
             }
             let qualifier = ["mut", "const"].first {
                 type.hasPrefix($0) && type.dropFirst($0.count).first

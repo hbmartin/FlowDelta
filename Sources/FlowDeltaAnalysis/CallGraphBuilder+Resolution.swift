@@ -511,7 +511,10 @@ extension CallResolver {
         guard caller.family == .rust else {
             return pick(members, for: site, as: .receiver)
         }
-        let impls = rustImpls(members, receiver: rustIndirections)
+        let impls = rustImpls(
+            members.filter { rustDotEligible($0, site: site, for: caller) },
+            receiver: rustIndirections
+        )
         let exact = impls.filter { $0.containerPath == path }
         return pick(rustIndirections == nil || exact.isEmpty ? impls : exact, for: site, as: .receiver)
     }
@@ -541,6 +544,7 @@ extension CallResolver {
         let members = caller.candidates(named: site.name).filter { callable in
             callable.containerPath == only && (caller.family != .script || !callable.isStatic)
                 && index.canSee(type: only, in: callable.path, from: caller.scope)
+                && (caller.family != .rust || rustDotEligible(callable, site: site, for: caller))
                 && pythonMethodIsEffective(callable, named: site.name, for: caller)
         }
         // A method calling its own name through a variable calls another type's method.
@@ -565,7 +569,8 @@ extension CallResolver {
         let members = caller.candidates(named: site.name).filter {
             !$0.containerPath.isEmpty && $0.node != caller.node
                 && (caller.family == .go ? index.canSeeGoDeclaration(in: $0.path, from: caller.scope)
-                    : index.canSeeRustDeclaration(in: $0.path, from: caller.scope, type: $0.containerPath))
+                    : index.canSeeRustDeclaration(in: $0.path, from: caller.scope, type: $0.containerPath)
+                    && rustDotEligible($0, site: site, for: caller))
         }
         guard members.count == 1 else { return nil }
         return pick(members, for: site, as: .name)

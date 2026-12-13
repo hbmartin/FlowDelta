@@ -83,6 +83,7 @@ package struct MemberTypeNames: Equatable, Sendable {
     /// The Rust types' full paths, each in the crates that include its file.
     var rustTypes: [RustModules.Module: Set<RustDeclaration>] = [:]
     var rustImports: [String: [RustModules.Import]] = [:]
+    var rustAnonymousImports: [String: [RustModules.Import]] = [:]
     var rustGlobs: [String: [RustModules.Glob]] = [:]
     var rustAssociatedTypes: [String: [RustModules.AssociatedType]] = [:]
     var rustSelfContexts: [String: [RustSelfContext]] = [:]
@@ -131,6 +132,7 @@ package struct MemberTypeNames: Equatable, Sendable {
                 let facts = snapshot.rustFacts
                 rustSignatures[snapshot.path] = facts?.signatures
                 rustImports[snapshot.path] = facts?.imports
+                rustAnonymousImports[snapshot.path] = facts?.anonymousImports
                 rustGlobs[snapshot.path] = facts?.globs
                 rustAssociatedTypes[snapshot.path] = facts?.associatedTypes
             case .swift:

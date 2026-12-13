@@ -17,8 +17,28 @@ struct Callable {
     let parameters: CallParameters?
     var rustModules: Set<RustModules.Module> = []
     var rustTrait: String?
+    var rustTraitOrigins: Set<RustModules.Module> = []
     var rustImplOwner: String?
     var rustReceiverIndirections: [String]?
+
+    fileprivate mutating func recordRustReceiver(
+        for entity: SourceEntity,
+        signature: RustModules.CallableSignature?,
+        index: MemberIndex,
+        side: MemberIndex.Side
+    ) {
+        guard let owner = rustImplOwner else { return }
+        let names = index.typeNames(on: side)
+        let scope = MemberScope(of: entity, family: .rust, side: side)
+        if let signature {
+            rustReceiverIndirections = names.rustEffectiveReceiver(
+                signature, owner: owner, modules: rustModules, scope: scope
+            )
+        }
+        if let trait = rustTrait {
+            rustTraitOrigins = Set(rustModules.flatMap { names.rustTraitOrigins(trait, in: $0, scope: scope) })
+        }
+    }
 }
 
 /// One side's callables, by family and name, the functions declared inside other callables, and the side's imports.
@@ -93,7 +113,8 @@ struct SideCallables {
                     builtinVoid: index.hasUnshadowedSwiftVoid(for: entity, side: side)
                 ) :
                 nil
-            let callable = Callable(
+            let signature = rustSignatures[entity.path]?[entity.body.range.start.utf16Offset]
+            var callable = Callable(
                 node: node,
                 path: entity.path,
                 declarationOffset: entity.range.start.utf16Offset,
@@ -106,14 +127,13 @@ struct SideCallables {
                 parameters: CallParameters(
                     of: entity,
                     language: language,
-                    rustSignature: rustSignatures[entity.path]?[entity.body.range.start.utf16Offset]
+                    rustSignature: signature
                 ),
                 rustModules: language == .rust ? rustModules.modules(of: entity) : [],
                 rustTrait: language == .rust ? RustModules.trait(of: entity) : nil,
-                rustImplOwner: language == .rust ? entity.resolvedContainerPath.last : nil,
-                rustReceiverIndirections: rustSignatures[entity.path]?[entity.body.range.start.utf16Offset]?
-                    .receiverIndirections
+                rustImplOwner: language == .rust ? entity.resolvedContainerPath.last : nil
             )
+            callable.recordRustReceiver(for: entity, signature: signature, index: index, side: side)
             if MemberFamily(language) == .script, entity.kind == .function {
                 scriptFunctionsByOffset[entity.path, default: [:]][callable.declarationOffset] = callable
             }

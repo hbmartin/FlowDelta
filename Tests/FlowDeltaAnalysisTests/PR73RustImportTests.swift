@@ -22,6 +22,62 @@ final class PR73RustImportTests: XCTestCase {
         ])
     }
 
+    func testChainedImportsKeepTheirDeclarationScopeAcrossReexportsAndGlobs() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        mod models { pub struct Cart; impl Cart { pub fn save(&self) {} } }
+        mod decoy { pub struct Cart; impl Cart { pub fn save(&self) {} } }
+        mod api {
+            use crate::models as m;
+            pub use m::Cart;
+        }
+        use crate::models as m;
+        use m::Cart;
+        fn direct(c: Cart) {
+            use crate::decoy as m;
+            c.save();
+            let _ = std::marker::PhantomData::<m::Cart>;
+        }
+        fn exported(c: api::Cart) { c.save(); }
+        mod client {
+            use crate::models as m;
+            use m::*;
+            pub fn glob(c: Cart) { c.save(); }
+        }
+        """)])
+        XCTAssertEqual(
+            callEdges(in: report, from: ["direct", "exported", "client.glob"])
+                .filter { $0.contains(".save ") },
+            [
+                "client.glob -> models.Cart.save receiver added",
+                "direct -> models.Cart.save receiver added",
+                "exported -> models.Cart.save receiver added"
+            ]
+        )
+    }
+
+    func testValueAliasLeavesTheLocalModuleAvailableInTheTypeNamespace() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        mod helper { pub fn marker() {} }
+        mod api { pub struct Cart; impl Cart { pub fn save(&self) {} } }
+        mod decoy { pub struct Cart; impl Cart { pub fn save(&self) {} } }
+        use helper::marker as api;
+        fn both(c: api::Cart) { api(); c.save(); }
+        """)])
+        XCTAssertEqual(callEdges(in: report, from: ["both"]), [
+            "both -> api.Cart.save receiver added", "both -> helper.marker direct added"
+        ])
+    }
+
+    func testImportCyclesLeaveTheReceiverUnresolved() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        mod decoy { pub struct Cart; impl Cart { pub fn save(&self) {} } }
+        use second as first;
+        use first as second;
+        fn read(c: first::Cart) { c.save(); }
+        """)])
+        XCTAssertEqual(callEdges(in: report, from: ["read"]), ["read -> ?save - added"])
+    }
+
     /// A test of a package nested under `examples/` is a crate root, so the module it declares beside itself is its
     /// child and a path through that module resolves.
     func testTestOfANestedExamplePackageCallsItsOwnModule() throws {

@@ -5,9 +5,12 @@ import TreeSitterRust
 package extension RustModules {
     struct FileFacts: Sendable {
         package var imports: [Import] = []
+        var anonymousImports: [Import] = []
         package var globs: [Glob] = []
         var exports: [Import] = []
         var exportGlobs: [Glob] = []
+        var valuePaths: [[String]] = []
+        var typePaths: [[String]] = []
         var associatedTypes: [AssociatedType] = []
         /// External modules by their enclosing inline path, including the module's own name.
         package var externalModules: [[String]] = []
@@ -25,10 +28,12 @@ package extension RustModules {
         let result: String?
         let typeParameters: Set<String>
         package let receiverIndirections: [String]?
+        package let explicitReceiver: String?
     }
 
     struct AssociatedType: Equatable, Sendable {
         let module: [String]
+        let offset: Int
         let owner: String
         let trait: String
         let name: String
@@ -54,7 +59,14 @@ package extension RustModules {
             unconditional: facts?.unconditionalModules,
             conditional: facts?.isConditional == true ? true : nil,
             exports: facts.flatMap { $0.exports.isEmpty ? nil : $0.exports },
-            exportGlobs: facts.flatMap { $0.exportGlobs.isEmpty ? nil : $0.exportGlobs }
+            exportGlobs: facts.flatMap { $0.exportGlobs.isEmpty ? nil : $0.exportGlobs },
+            imports: facts.flatMap { $0.imports.isEmpty ? nil : $0.imports.filter { $0.scope == nil } },
+            anonymousImports: facts.flatMap {
+                $0.anonymousImports.isEmpty ? nil : $0.anonymousImports.filter { $0.scope == nil }
+            },
+            globs: facts.flatMap { $0.globs.isEmpty ? nil : $0.globs.filter { $0.scope == nil } },
+            valuePaths: facts.flatMap { $0.valuePaths.isEmpty ? nil : $0.valuePaths },
+            typePaths: facts.flatMap { $0.typePaths.isEmpty ? nil : $0.typePaths }
         )
     }
 
@@ -225,6 +237,7 @@ private struct RustFileSyntax {
     private func record(
         _ node: Node, location: Location, remaining: inout Int, into facts: inout RustModules.FileFacts
     ) -> Bool {
+        recordItemNamespace(node, in: location.module, into: &facts)
         switch node.nodeType {
         case "use_declaration":
             let importsStart = facts.imports.count
@@ -257,6 +270,7 @@ private struct RustFileSyntax {
             {
                 facts.associatedTypes.append(.init(
                     module: location.module,
+                    offset: node.range.location,
                     owner: written(owner),
                     trait: written(trait),
                     name: written(name),
@@ -277,12 +291,27 @@ private struct RustFileSyntax {
         return true
     }
 
+    private func recordItemNamespace(_ node: Node, in module: [String], into facts: inout RustModules.FileFacts) {
+        guard let parent = node.parent, parent.nodeType == "source_file" || parent.parent?.nodeType == "mod_item",
+              let name = node.child(byFieldName: "name")
+        else { return }
+        let path = module + [RustModules.identifier(written(name))]
+        switch node.nodeType {
+        case "function_item", "const_item", "static_item", "macro_definition":
+            facts.valuePaths.append(path)
+        case "struct_item", "enum_item", "union_item", "trait_item", "type_item":
+            facts.typePaths.append(path)
+        default: break
+        }
+    }
+
     private func signature(of node: Node, remaining: inout Int) -> RustModules.CallableSignature? {
         guard let parameters = node.child(byFieldName: "parameters") else { return nil }
         var parameter = parameters.namedChild(at: 0)
         var count = 0
         var receiver = false
         var receiverIndirections: [String]?
+        var explicitReceiver: String?
         while let current = parameter {
             guard remaining > 0 else { return nil }
             remaining -= 1
@@ -292,10 +321,11 @@ private struct RustFileSyntax {
                     let spelling = written(type)
                     if RustModules.receiverPointee(spelling) == "Self" {
                         receiverIndirections = RustModules.receiverIndirections(spelling)
+                    } else {
+                        explicitReceiver = spelling
                     }
                 } else if current.nodeType == "self_parameter" {
-                    let spelling = written(current)
-                    receiverIndirections = spelling.hasPrefix("&") ? RustModules.receiverIndirections(spelling) : []
+                    receiverIndirections = shorthandReceiver(current)
                 }
             } else if current.nodeType == "parameter" || current.nodeType == "variadic_parameter" {
                 count += 1
@@ -312,8 +342,21 @@ private struct RustFileSyntax {
             takesReceiver: receiver,
             result: result,
             typeParameters: genericNames,
-            receiverIndirections: receiverIndirections
+            receiverIndirections: receiverIndirections,
+            explicitReceiver: explicitReceiver
         )
+    }
+
+    private func shorthandReceiver(_ node: Node) -> [String] {
+        var child = node.firstChild
+        var borrowed = false
+        var mutable = false
+        while let token = child {
+            borrowed = borrowed || token.nodeType == "&"
+            mutable = mutable || token.nodeType == "mutable_specifier" || token.nodeType == "mut"
+            child = token.nextSibling
+        }
+        return borrowed ? [mutable ? "&mut" : "&"] : []
     }
 
     private func typeParameters(of node: Node) -> Set<String> {
@@ -321,7 +364,7 @@ private struct RustFileSyntax {
         var result: Set<String> = []
         while let parameter = child {
             if parameter.nodeType == "type_parameter", let name = parameter.child(byFieldName: "name") {
-                result.insert(written(name))
+                result.insert(RustModules.identifier(written(name)))
             }
             child = parameter.nextNamedSibling
         }
@@ -360,9 +403,10 @@ private struct RustFileSyntax {
                 ))
             case "use_as_clause":
                 guard let path = path(of: node.child(byFieldName: "path"), remaining: &remaining),
-                      let alias = spelling(node.child(byFieldName: "alias"))
+                      let aliasNode = node.child(byFieldName: "alias"),
+                      let alias = spelling(aliasNode) ?? (written(aliasNode) == "_" ? "_" : nil)
                 else { continue }
-                addImport(prefix.appending(path), as: alias, at: location, into: &facts)
+                addImport(prefix.appending(path), as: alias, allowsAnonymous: true, at: location, into: &facts)
             default:
                 guard let path = path(of: node, remaining: &remaining) else { continue }
                 addImport(prefix.appending(path), at: location, into: &facts)
@@ -372,16 +416,25 @@ private struct RustFileSyntax {
     }
 
     private func addImport(
-        _ path: UsePath, as alias: String? = nil, at location: Location, into facts: inout RustModules.FileFacts
+        _ path: UsePath,
+        as alias: String? = nil,
+        allowsAnonymous: Bool = false,
+        at location: Location,
+        into facts: inout RustModules.FileFacts
     ) {
         var segments = path.segments
         if segments.last == "self", segments.count > 1 {
             segments.removeLast()
         }
-        guard let local = alias ?? segments.last, local != "_", local != "self" else { return }
-        facts.imports.append(RustModules.Import(
+        guard let local = alias ?? segments.last, local != "self" else { return }
+        let binding = RustModules.Import(
             path: segments, local: local, module: location.module, scope: location.scope, absolute: path.absolute
-        ))
+        )
+        if local != "_" {
+            facts.imports.append(binding)
+        } else if allowsAnonymous {
+            facts.anonymousImports.append(binding)
+        }
     }
 
     private func path(of root: Node?, remaining: inout Int) -> UsePath? {
