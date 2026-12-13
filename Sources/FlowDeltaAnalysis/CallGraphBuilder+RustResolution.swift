@@ -166,7 +166,7 @@ extension CallResolver {
         var importing = importing
         var visited: Set<String> = []
         while !absolute, let first = path.first, !["crate", "self", "super"].contains(first),
-              let binding = visibleRustImport(first, in: uses), binding.path != [first]
+              let binding = visibleRustImport(first, in: uses), binding.path.first != first
         {
             guard visited.insert(first).inserted else { return [] }
             path = binding.path + path.dropFirst()

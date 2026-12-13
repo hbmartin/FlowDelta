@@ -93,6 +93,22 @@ final class PR70RustModuleTests: XCTestCase {
         ])
     }
 
+    /// A `use` that imports an item named like its own module expands once: the bare name calls the item and a path
+    /// through the name calls into the module. Aliases that name each other still resolve nothing.
+    func testImportNamedLikeItsModuleExpandsOnce() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        mod parse { pub fn parse() {} pub fn helper() {} }
+        pub use parse::parse;
+        use second as first;
+        use first as second;
+        fn run() { parse(); parse::helper(); }
+        fn loops() { first::go(); }
+        """)])
+        XCTAssertEqual(callEdges(in: report, from: ["run", "loops"]), [
+            "loops -> ?go - added", "run -> parse.helper direct added", "run -> parse.parse direct added"
+        ])
+    }
+
     /// Each direct edge as `caller path -> callee path`, sorted.
     private func directPaths(in report: RevisionFlowDeltaReport) -> [String] {
         let graph = report.callGraph

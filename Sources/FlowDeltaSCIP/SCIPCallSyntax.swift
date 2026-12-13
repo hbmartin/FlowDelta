@@ -175,7 +175,7 @@ struct SCIPCallSyntax {
             while let first = path.first,
                   let alias = visible.filter({ $0.local == first })
                   .min(by: { ($0.scope?.count ?? Int.max) < ($1.scope?.count ?? Int.max) }),
-                  alias.path != [first]
+                  alias.path != [first], path.count == 1 || alias.path.first != first
             {
                 guard expanded.insert(first).inserted else { return nil }
                 path = alias.path + path.dropFirst()
