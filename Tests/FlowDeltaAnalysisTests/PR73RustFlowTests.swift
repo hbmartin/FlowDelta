@@ -70,7 +70,6 @@ final class PR73RustFlowTests: XCTestCase {
         let labeled = try XCTUnwrap(flow.labels.first { $0.hasPrefix("let labeled = ('outer: loop") })
         let later = "black_box((value, labeled, changed));"
         XCTAssertEqual(flow.data, [
-            "changed: Entry -> \(later)",
             "changed: \(value) -> \(later)",
             "flag: Entry -> \(value)",
             "flag: Entry -> \(labeled)",
@@ -91,6 +90,8 @@ final class PR73RustFlowTests: XCTestCase {
             "let check = || loop { break; }; return;",
             "let later = async { loop { break; } }; return;",
             "'inner: { if flag { break 'inner; } } return;",
+            "return; break;",
+            "break return;",
             "fn nested() { loop { break; } } return;",
             "return;"
         ] {
@@ -102,6 +103,29 @@ final class PR73RustFlowTests: XCTestCase {
             """)
             XCTAssertFalse(flow.data.contains { $0.hasPrefix("input:") }, "\(body): \(flow.data)")
         }
+    }
+
+    func testALabelShadowedByABlockDoesNotBreakTheLoop() throws {
+        let flow = try rustFlow("""
+        fn f(input: u8) {
+            let pair = ('same: loop { 'same: { break 'same; } return; }, input);
+            black_box(pair);
+        }
+        """)
+        XCTAssertFalse(flow.data.contains { $0.hasPrefix("input:") })
+    }
+
+    func testAnAwaitedAsyncBlockPublishesCapturedWritesOnLocalReturn() throws {
+        let flow = try rustFlow("""
+        async fn f(input: u8, mut changed: u8) {
+            let marker = (async { changed = input; return 1; }).await;
+            black_box((marker, changed));
+        }
+        """)
+        let marker = try XCTUnwrap(flow.labels.first { $0.hasPrefix("let marker =") })
+        let later = "black_box((marker, changed));"
+        XCTAssertTrue(flow.data.contains("changed: \(marker) -> \(later)"))
+        XCTAssertFalse(flow.data.contains("changed: Entry -> \(later)"))
     }
 
     private func rustFlow(_ source: String, function: String = "f") throws -> RustFlowData {

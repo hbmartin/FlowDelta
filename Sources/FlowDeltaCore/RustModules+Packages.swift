@@ -51,6 +51,11 @@ extension RustModules {
         (parts[..<index] + ["src"]).joined(separator: "/")
     }
 
+    static func isProvisionalTarget(in parts: [String], at index: Int, packageSources: Set<String>) -> Bool {
+        !packageSources.contains(targetPackageSource(in: parts, at: index))
+            && parts[..<index].contains(where: targetDirectories.contains)
+    }
+
     /// A target under an ancestor called src needs evidence of a separate package with its own source directory.
     /// With no src on the path and no known package, the innermost target directory holds the crate, as a package
     /// nested under `examples/` has `tests/` of its own.

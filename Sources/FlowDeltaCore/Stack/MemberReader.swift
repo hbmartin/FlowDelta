@@ -183,7 +183,9 @@ package struct MemberReader: Sendable {
             let member = MemberReferences.identifier(token.text)
             guard token.isNamed, dot.text == "." || dot.text == "?.", MemberReferences.isIdentifier(member)
             else { continue }
-            let classified = readReceiver(
+            let classified = context.rustReferences[token.range.start.utf16Offset].flatMap {
+                rustReferenceReceiver($0, context: context)
+            } ?? readReceiver(
                 ofDotAt: index - 1, in: tokens, context: context, earlier: receiverAt, resolveProperty: resolveProperty
             )
             receiverAt[token.range.start.utf16Offset] = classified
@@ -302,6 +304,8 @@ package struct MemberReader: Sendable {
         /// The Rust module the entity is declared in, from its crate's root (`RustModules.module(of:)`); empty for
         /// other languages.
         let rustModule: [String]
+        let rustCalls: [Int: RustAssociatedCall]
+        let rustReferences: [Int: SyntaxNode]
 
         func selfReceiver(at offset: Int? = nil) -> MemberReceiver? {
             let staticInitializer = offset.map { position in staticFields.contains { $0.contains(position) } }
@@ -327,6 +331,7 @@ package struct MemberReader: Sendable {
         of entity: SourceEntity, language: SourceLanguage, ownerPath: [String]? = nil
     ) -> Context {
         let namespace = pythonNamespace(for: entity)
+        let rust = language == .rust ? Self.rustExpressionSites(in: entity.body) : RustExpressionSites()
         return Context(
             family: MemberFamily(language),
             selfType: MemberDeclarations.container(of: entity, language: language),
@@ -352,7 +357,9 @@ package struct MemberReader: Sendable {
             scriptClass: scriptClasses[entity.id],
             staticFields: MemberFamily(language) == .script && entity.kind == .type
                 ? entity.body.children.filter(MemberSyntax.isStaticField).map(\.range.utf16Range) : [],
-            rustModule: language == .rust ? RustModules.module(of: entity) : []
+            rustModule: language == .rust ? RustModules.module(of: entity) : [],
+            rustCalls: rust.calls,
+            rustReferences: rust.references
         )
     }
 
@@ -493,7 +500,7 @@ package struct MemberReader: Sendable {
         return namedReceiver(text, at: token.range.start.utf16Offset, context: context)
     }
 
-    private func namedReceiver(_ text: String, at offset: Int, context: Context) -> MemberReceiver {
+    func namedReceiver(_ text: String, at offset: Int, context: Context) -> MemberReceiver {
         if let binding = context.bindings.binding(named: text, at: offset)
             ?? context.pythonNamespace.nonImportBinding(text, at: offset)
         {

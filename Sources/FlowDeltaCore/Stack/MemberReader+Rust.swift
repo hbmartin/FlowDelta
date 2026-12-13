@@ -24,72 +24,96 @@ extension MemberReader {
 }
 
 extension MemberReader {
-    /// The type of a Rust associated call `Owner::callee(…)`: the owner's own type for a constructor by convention
-    /// (`new`, `default`, `with_…` or `from…`), or the result that the analyzed files declare for `callee`, where
-    /// `Self` is the owner. A lowercase owner is a module, whose functions' results the analyzed files declare; `path`
-    /// is the owner's whole path when it starts with `crate`, `self` or `super`, such as `crate::util` for
-    /// `crate::util::make()`, which names its module exactly.
-    func rustAssociatedCallResult(
-        _ callee: String, owner: SyntaxNode, path: String, context: Context
-    ) -> MemberReceiver {
-        let ownerType: MemberReceiver? = if owner.text == "Self" {
-            context.selfReceiver(at: owner.range.start.utf16Offset)
-        } else if owner.text.first?.isUppercase == true, MemberReferences.isIdentifier(owner.text) {
-            .type(path)
-        } else {
-            nil
-        }
-        let origin = owner.text == "Self" ? context.selfType ?? owner.text : path
-        if let declared = typeNames.rustResult(
-            of: callee, through: origin, in: context.rustModule, file: context.path, at: owner.range.start.utf16Offset
-        ) {
-            guard let declared else { return .opaque }
-            return .rustResult(declared)
-        }
-        return Self.isRustConstructorName(callee) ? ownerType ?? .opaque : .opaque
+    struct RustAssociatedCall: Sendable {
+        let name: String
+        let owner: String
+        let offset: Int
     }
 
-    /// The qualified path ending at the owner token, absolute when `::` starts it. A turbofish between segments, as
-    /// in `Outer::<T>::Inner`, is part of the path; a qualified-self prefix, as in `<Cart as Shop>::Item`, is not, and
-    /// the path after it is relative.
-    static func rustOwnerPath(endingAt owner: Int, in tokens: [SyntaxNode]) -> String {
-        var start = owner
-        while true {
-            while start >= 2, tokens[start - 1].text == "::", tokens[start - 2].isNamed {
-                start -= 2
-            }
-            guard start >= 2, tokens[start - 1].text == "::",
-                  let open = rustAngleOpening(closedAt: start - 2, in: tokens)
-            else { break }
-            guard open >= 2, tokens[open - 1].text == "::", tokens[open - 2].isNamed else {
-                return tokens[start ... owner].map(\.text).joined()
-            }
-            start = open - 2
-        }
-        let absolute = start > 0 && tokens[start - 1].text == "::"
-        return (absolute ? "::" : "") + tokens[start ... owner].map(\.text).joined()
+    package static func rustOwner(of function: SyntaxNode) -> SyntaxNode? {
+        let callee = function.kind == "generic_function"
+            ? function.firstChild(fieldName: "function") ?? function : function
+        guard callee.kind == "scoped_identifier" else { return nil }
+        return callee.firstChild(fieldName: "path")
     }
 
-    /// The `<` that the `>` at `close` closes, when the token there is one and no `;`, `{` or `}` comes between them.
-    private static func rustAngleOpening(closedAt close: Int, in tokens: [SyntaxNode]) -> Int? {
-        guard tokens[close].text == ">", !tokens[close].isNamed else { return nil }
-        var depth = 0
-        for index in stride(from: close, through: 0, by: -1) where !tokens[index].isNamed {
-            switch tokens[index].text {
-            case ">":
-                depth += 1
-            case "<":
-                depth -= 1
-                if depth == 0 {
-                    return index
+    struct RustExpressionSites {
+        var calls: [Int: RustAssociatedCall] = [:]
+        var references: [Int: SyntaxNode] = [:]
+    }
+
+    static func rustExpressionSites(in body: SyntaxNode) -> RustExpressionSites {
+        var pending = [body]
+        var sites = RustExpressionSites()
+        while let node = pending.popLast() {
+            if node.kind == "call_expression", let function = node.firstChild(fieldName: "function"),
+               let owner = rustOwner(of: function)
+            {
+                let callee = function.kind == "generic_function"
+                    ? function.firstChild(fieldName: "function") ?? function : function
+                if let name = callee.firstChild(fieldName: "name") {
+                    sites.calls[node.range.end.utf16Offset] = RustAssociatedCall(
+                        name: name.text, owner: owner.text, offset: name.range.start.utf16Offset
+                    )
                 }
-            case ";", "{", "}":
-                return nil
-            default:
+            }
+            if node.kind == "field_expression", let value = node.firstChild(fieldName: "value"),
+               ["parenthesized_expression", "reference_expression"].contains(value.kind),
+               let field = node.firstChild(fieldName: "field")
+            {
+                sites.references[field.range.start.utf16Offset] = value
+            }
+            pending.append(contentsOf: node.children)
+        }
+        return sites
+    }
+
+    func rustAssociatedCallResult(_ call: RustAssociatedCall, context: Context) -> MemberReceiver {
+        if let declared = typeNames.rustResult(
+            of: call.name, through: call.owner, in: context.rustModule, file: context.path, at: call.offset
+        ) {
+            return declared.map(MemberReceiver.rustResult) ?? .opaque
+        }
+        guard Self.isRustConstructorName(call.name) else { return .opaque }
+        return call.owner == "Self"
+            ? context.selfReceiver(at: call.offset) ?? .opaque : .type(call.owner)
+    }
+
+    func rustReferenceReceiver(_ node: SyntaxNode, context: Context) -> MemberReceiver? {
+        var value = node
+        var borrowed: [String] = []
+        while true {
+            if value.kind == "parenthesized_expression",
+               let child = value.children.first(where: { $0.isNamed && !$0.kind.hasSuffix("comment") })
+            {
+                value = child
+            } else if value.kind == "reference_expression", let child = value.firstChild(fieldName: "value") {
+                borrowed.append(value.children.contains { $0.kind == "mutable_specifier" } ? "&mut" : "&")
+                value = child
+            } else {
                 break
             }
         }
-        return nil
+        let receiver: MemberReceiver
+        if value.kind == "identifier" {
+            receiver = namedReceiver(value.text, at: value.range.start.utf16Offset, context: context)
+        } else if let call = context.rustCalls[value.range.end.utf16Offset], value.kind == "call_expression" {
+            receiver = rustAssociatedCallResult(call, context: context)
+        } else {
+            return nil
+        }
+        if borrowed.isEmpty {
+            return receiver
+        }
+        switch receiver {
+        case let .type(name):
+            return .type(borrowed.map { $0 == "&" ? $0 : $0 + " " }.joined() + name)
+        case var .rustResult(result):
+            result.borrowedIndirections.insert(contentsOf: borrowed, at: 0)
+            return .rustResult(result)
+        default:
+            return .opaque
+        }
     }
 
     /// Whether a Rust associated function's name says it builds its own type, by convention.

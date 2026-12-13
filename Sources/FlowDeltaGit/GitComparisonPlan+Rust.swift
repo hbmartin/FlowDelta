@@ -59,14 +59,13 @@ extension GitComparisonPlan {
         return result
     }
 
-    /// A package's manifest, then the crate roots in its source directory.
+    /// The crate roots in a package's source directory, then its manifest.
     private static func rustPackagePaths(of directory: String) -> [String] {
-        [String(directory.dropLast(3)) + "Cargo.toml", directory + "/lib.rs", directory + "/main.rs"]
+        [directory + "/lib.rs", directory + "/main.rs", String(directory.dropLast(3)) + "Cargo.toml"]
     }
 
-    /// The unchanged paths to ask about, most useful first: every package's manifest, then every crate root, then
-    /// the files that may declare a changed file's modules, one per package in turn and nearest the root first, so
-    /// that no package goes without its name and root because others sort before it.
+    /// Ask about roots and the manifest together for each package, so manifests cannot exhaust the text budget
+    /// before any crate root is loaded. Then ask about module files in turns, nearest the root first.
     static func rustContextPaths(
         for directories: [String], guesses: [String: Set<String>], excluding changed: Set<String>
     ) -> [String] {
@@ -77,9 +76,7 @@ extension GitComparisonPlan {
                 paths.append(path)
             }
         }
-        let packages = directories.map(rustPackagePaths(of:))
-        packages.compactMap(\.first).forEach(add)
-        packages.flatMap { $0.dropFirst() }.forEach(add)
+        directories.flatMap(rustPackagePaths(of:)).forEach(add)
         let chains = directories.map { directory in
             guesses[directory, default: []].subtracting(changed)
                 .map { (depth: $0.split(separator: "/").count, path: $0) }

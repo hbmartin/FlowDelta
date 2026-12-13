@@ -52,8 +52,7 @@ final class PR73RustContextTests: XCTestCase {
         }
     }
 
-    /// Manifests come first, then crate roots, then module guesses in turns across packages with the shallowest
-    /// first; changed files are not asked about, and no path is asked about twice.
+    /// Each package's roots and manifest precede module guesses. Changed files and duplicates are skipped.
     func testContextPathsPutManifestsAndRootsBeforeModuleGuessesInTurns() {
         let paths = GitComparisonPlan.rustContextPaths(
             for: ["a/src", "src", "z/src"],
@@ -64,8 +63,8 @@ final class PR73RustContextTests: XCTestCase {
             excluding: ["src/main.rs", "z/src/m.rs"]
         )
         XCTAssertEqual(paths, [
-            "a/Cargo.toml", "Cargo.toml", "z/Cargo.toml",
-            "a/src/lib.rs", "a/src/main.rs", "src/lib.rs", "z/src/lib.rs", "z/src/main.rs",
+            "a/src/lib.rs", "a/src/main.rs", "a/Cargo.toml", "src/lib.rs", "Cargo.toml",
+            "z/src/lib.rs", "z/src/main.rs", "z/Cargo.toml",
             "a/src/x.rs", "a/src/x/mod.rs", "z/src/m/mod.rs", "a/src/x/y.rs", "a/src/x/y/mod.rs"
         ])
     }
@@ -78,13 +77,44 @@ final class PR73RustContextTests: XCTestCase {
             for: directories, guesses: ["p0000/src": ["p0000/src/a.rs"]], excluding: []
         )
         XCTAssertEqual(wide.count, maximum)
-        XCTAssertEqual(wide.first, "p0000/Cargo.toml")
-        XCTAssertEqual(wide.last, String(format: "p%04d/Cargo.toml", maximum - 1))
+        XCTAssertEqual(wide.first, "p0000/src/lib.rs")
+        XCTAssertEqual(wide.last, String(format: "p%04d/src/main.rs", maximum / 3))
 
         let modules = Set((0 ..< maximum).map { "src/m\($0).rs" })
         let deep = GitComparisonPlan.rustContextPaths(for: ["src"], guesses: ["src": modules], excluding: [])
         XCTAssertEqual(deep.count, maximum)
-        XCTAssertEqual(Array(deep.prefix(4)), ["Cargo.toml", "src/lib.rs", "src/main.rs", "src/m0.rs"])
+        XCTAssertEqual(Array(deep.prefix(4)), ["src/lib.rs", "src/main.rs", "Cargo.toml", "src/m0.rs"])
+    }
+
+    func testManyExistingManifestsCannotCrowdOutTheFirstCrateRoot() async throws {
+        let repository = try TemporaryGitRepository()
+        let packages = (0 ..< GitComparisonPlan.maximumRustContextTexts).map { String(format: "p%03d", $0) }
+        for package in packages {
+            try repository.write("[package]\nname = \"\(package)\"\nversion = \"0.0.0\"", to: "\(package)/Cargo.toml")
+            try repository.write("mod tests;", to: "\(package)/src/lib.rs")
+        }
+        for revision in 1 ... 3 {
+            for package in packages {
+                try repository.write("pub fn hit() -> u8 { \(revision) }", to: "\(package)/src/tests/mod.rs")
+            }
+            if revision < 3 {
+                try repository.commit("revision \(revision)")
+            }
+        }
+        let provider = GitCLIRevisionProvider()
+        let commits = try await provider.comparison(repositoryURL: repository.url, base: "HEAD^", target: "HEAD")
+        let working = try await provider.comparison(
+            repositoryURL: repository.url, spec: RevisionSpec(base: .commit("HEAD"), target: .workingTree)
+        )
+        let path = "p000/src/tests/mod.rs"
+        for comparison in [commits, working] {
+            let file = try XCTUnwrap(comparison.files.first { $0.path == path })
+            for snapshot in [file.old, file.new] {
+                let index = try RustModules.Index(snapshots: [XCTUnwrap(snapshot)])
+                XCTAssertEqual(index.modules(at: path), [.init(crate: "p000/src/lib.rs", path: ["tests"])])
+                XCTAssertFalse(index.isTest(path))
+            }
+        }
     }
 
     /// A cap on texts counts the files that exist, in the order asked, on a commit and in the working tree.

@@ -30,6 +30,17 @@ final class PR73RustModuleTests: XCTestCase {
         XCTAssertEqual(linked.packageLibraries(of: test), [library])
     }
 
+    func testExplicitModuleTakesPrecedenceOverAnInferredNestedTarget() {
+        let root = "examples/demo/main.rs"
+        let child = "examples/demo/benches/mod.rs"
+        let modules = index([root: "mod benches;\nfn main() {}", child: "pub fn hit() {}"])
+        XCTAssertEqual(modules.modules(at: child), [.init(crate: "examples/demo", path: ["benches"])])
+
+        let library = "examples/demo/src/lib.rs"
+        let nested = index([root: "mod benches;\nfn main() {}", child: "pub fn hit() {}", library: "pub fn other() {}"])
+        XCTAssertEqual(nested.modules(at: child), [.init(crate: child, path: [])])
+    }
+
     /// A directory called `tests` below a package's `src` is a module of that package, with or without the files
     /// that declare it.
     func testTargetNamedDirectoryUnderSourceStaysAModule() {
@@ -69,6 +80,9 @@ final class PR73RustModuleTests: XCTestCase {
             mod lints;
             mod applied;
             mod blocks;
+            mod docs;
+            mod nested;
+            mod outer;
             """,
             "src/tests/mod.rs": "//! Helpers.\n#![cfg(test)]\npub fn helper() {}",
             "src/support/tests/mod.rs": "pub fn helper() {}",
@@ -80,6 +94,12 @@ final class PR73RustModuleTests: XCTestCase {
             "src/lints/tests/mod.rs": "#![cfg_attr(test, allow(unused))]\npub fn helper() {}",
             "src/applied/mod.rs": "mod tests;",
             "src/applied/tests/mod.rs": "#![cfg_attr(feature = \"slow\", cfg(test))]\npub fn helper() {}",
+            "src/docs/mod.rs": "mod tests;",
+            "src/docs/tests/mod.rs": "#![cfg_attr(test, doc = \"Use cfg(flag) in examples\")]\npub fn helper() {}",
+            "src/nested/mod.rs": "mod tests;",
+            "src/nested/tests/mod.rs": "#![cfg_attr(unix, cfg_attr(test, cfg /* comment */ (test)))]",
+            "src/outer/mod.rs": "#[cfg_attr(test, allow(unused))] mod tests;",
+            "src/outer/tests/mod.rs": "pub fn helper() {}",
             // An inner attribute of a function or an `impl` gates that item, not the file around it.
             "src/blocks/mod.rs": "fn only() { #![cfg(test)] }\nimpl Kind { #![cfg(test)] }\nmod tests;",
             "src/blocks/tests/mod.rs": "pub fn helper() {}"
@@ -90,6 +110,9 @@ final class PR73RustModuleTests: XCTestCase {
         XCTAssertTrue(index.isTest("src/gated/tests/mod.rs"))
         XCTAssertFalse(index.isTest("src/lints/tests/mod.rs"))
         XCTAssertTrue(index.isTest("src/applied/tests/mod.rs"))
+        XCTAssertFalse(index.isTest("src/docs/tests/mod.rs"))
+        XCTAssertTrue(index.isTest("src/nested/tests/mod.rs"))
+        XCTAssertFalse(index.isTest("src/outer/tests/mod.rs"))
         XCTAssertFalse(index.isTest("src/blocks/tests/mod.rs"))
     }
 

@@ -25,7 +25,7 @@ final class PR73RustImplTests: XCTestCase {
             "method <&Vector as Shape>.area(&self) [&Vector] self",
             "method <&mut Pair<u8> as Shape>.area(&self) [&mut Pair<u8>] self",
             "method <&&mut Vector as Shape>.area(&self) [&&mut Vector] self",
-            "method <&str as Shape>.area(&self) [&str] self",
+            "method <&'static str as Shape>.area(&self) [&'static str] self",
             // A lifetime among the type's own arguments is part of the type that the impl names.
             "method <Pair<&'a Vector> as Shape>.area(&self) [Pair<&'a Vector>] self"
         ])
@@ -89,14 +89,18 @@ final class PR73RustImplTests: XCTestCase {
         pub fn bound(owned: Set<u8>) { let s: Set<u8> = owned; s.into_iter(); }
         pub fn path(s: Set<u8>) { Set::into_iter(s); }
         pub fn qualified(s: &Set<u8>) { <&Set<u8> as IntoIterator>::into_iter(s); }
-        // Known limit: a receiver's declared reference is not carried to the call, so the value impl is taken.
         pub fn borrowed(s: &Set<u8>) { s.into_iter(); }
+        pub fn directly_borrowed(s: Set<u8>) { (&s).into_iter(); }
+        pub fn locally_borrowed(s: Set<u8>) { let borrowed = &s; borrowed.into_iter(); }
         """)])
 
-        XCTAssertEqual(callEdges(in: report, from: ["drain", "bound", "path", "qualified", "borrowed"]), [
-            "borrowed -> <Set as IntoIterator>.into_iter receiver added",
+        let callers: Set = ["drain", "bound", "path", "qualified", "borrowed", "locally_borrowed", "directly_borrowed"]
+        XCTAssertEqual(callEdges(in: report, from: callers), [
+            "borrowed -> <&Set as IntoIterator>.into_iter receiver added",
             "bound -> <Set as IntoIterator>.into_iter receiver added",
+            "directly_borrowed -> <&Set as IntoIterator>.into_iter receiver added",
             "drain -> <Set as IntoIterator>.into_iter receiver added",
+            "locally_borrowed -> <&Set as IntoIterator>.into_iter receiver added",
             "path -> <Set as IntoIterator>.into_iter receiver added",
             "qualified -> <&Set as IntoIterator>.into_iter receiver added"
         ])
@@ -139,6 +143,11 @@ final class PR73RustImplTests: XCTestCase {
         pub trait Boxed { fn pack_all(self); }
         impl Owned for Set { fn seal_all(self) {} }
         impl Shared for &Set { fn seal_all(self) {} }
+        pub struct Number<T>(T);
+        pub trait Pick { fn choose(self); }
+        impl<T> Pick for Number<T> { fn choose(self) {} }
+        impl Pick for &Number<u8> { fn choose(self) {} }
+        pub fn specialized(s: Number<u8>) { s.choose(); }
         impl Packed for Set { fn pack_all(self) {} }
         impl Boxed for Set { fn pack_all(self) {} }
         impl Packed for &Set { fn pack_all(self) {} }
@@ -146,10 +155,55 @@ final class PR73RustImplTests: XCTestCase {
         pub fn pack(s: Set) { s.pack_all(); }
         """)])
 
-        XCTAssertEqual(callEdges(in: report, from: ["seal", "pack"]), [
+        XCTAssertEqual(callEdges(in: report, from: ["seal", "pack", "specialized"]), [
             "pack -> ?pack_all - added",
-            "seal -> <Set as Owned>.seal_all receiver added"
+            "seal -> <Set as Owned>.seal_all receiver added",
+            "specialized -> <Number as Pick>.choose receiver added"
         ])
+    }
+
+    func testEffectiveReceiverAndSelfReturnIndirection() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        pub struct Set;
+        pub trait Owned { fn seal_all(&mut self); }
+        pub trait Shared { fn seal_all(self); }
+        impl Owned for Set { fn seal_all(&mut self) {} }
+        impl Shared for &Set { fn seal_all(self) {} }
+        pub trait Keep {
+            fn keep(self) -> Self;
+            fn mark(self);
+            fn check_here(self);
+            fn bound_here(self);
+        }
+        impl Keep for Set {
+            fn keep(self) -> Self { self }
+            fn mark(self) {}
+            fn check_here(self) {}
+            fn bound_here(self) {}
+        }
+        impl Keep for &Set {
+            fn keep(self) -> Self { self }
+            fn mark(self) {}
+            fn check_here(self) { Self::keep(self).mark(); }
+            fn bound_here(self) { let kept = Self::keep(self); kept.mark(); }
+        }
+        pub fn ranked(s: Set) { s.seal_all(); }
+        """)])
+        let edges = callEdges(in: report.callGraph)
+        XCTAssertTrue(edges.contains("ranked -> <&Set as Shared>.seal_all receiver added"))
+        XCTAssertTrue(edges.contains("<&Set as Keep>.check_here -> <&Set as Keep>.mark receiver added"))
+        XCTAssertTrue(edges.contains("<&Set as Keep>.bound_here -> <&Set as Keep>.mark receiver added"))
+        XCTAssertFalse(edges.contains("<&Set as Keep>.check_here -> <Set as Keep>.mark receiver added"))
+    }
+
+    func testStaticLifetimeChangeIsReported() throws {
+        let prefix = "pub struct Set; pub trait Shape { fn area(self); } "
+        let old = prefix + "impl Shape for &'static Set { fn area(self) {} }"
+        let new = prefix + "impl Shape for &Set { fn area(self) {} }"
+        let report = try analyzeMembers([("src/lib.rs", .rust, old, new)])
+        let changed = report.entityChanges.filter { ($0.new ?? $0.old)?.kind == .method && $0.kind != .unchanged }
+        XCTAssertEqual(changed.count, 2)
+        XCTAssertTrue(changed.contains { $0.old?.qualifiedName.contains("'static") == true })
     }
 
     /// An impl for a reference alone still extends the type it points to (PR #73 fixed this; the test pins it):

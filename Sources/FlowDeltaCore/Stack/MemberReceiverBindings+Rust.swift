@@ -141,12 +141,21 @@ extension MemberReceiverBindings {
         bindings: [String: [Binding]]
     ) -> ReceiverTypeHint {
         var value = expression
-        while ["reference_expression", "parenthesized_expression", "try_expression"].contains(value.kind),
+        while ["parenthesized_expression", "try_expression"].contains(value.kind),
               let inner = value.firstChild(fieldName: "value") ?? value.children.first(where: \.isNamed)
         {
             value = inner
         }
         switch value.kind {
+        case "reference_expression":
+            guard let operand = value.firstChild(fieldName: "value") else { return ReceiverTypeHint() }
+            let mutable = value.children.contains { $0.kind == "mutable_specifier" }
+            var hint = rustInitializerType(
+                operand, typeNames: typeNames, module: module, file: file, bindings: bindings
+            )
+            hint.type = hint.type.map { (mutable ? "&mut " : "&") + $0 }
+            hint.rustResult?.borrowedIndirections.insert(mutable ? "&mut" : "&", at: 0)
+            return hint
         case "struct_expression":
             return ReceiverTypeHint(type: value.firstChild(fieldName: "name").flatMap(rustTypeName(of:)))
         case "identifier":
@@ -214,10 +223,11 @@ extension MemberReceiverBindings {
 }
 
 extension ReceiverTypeHint {
-    /// A Rust type spelling: references, `mut`, lifetimes, `dyn` and `impl` drop away, a smart pointer such as
+    /// A Rust type spelling preserves references for lookup. A smart pointer such as
     /// `Box<T>` gives `T`, a collection such as `Vec<T>`, `[T]` or `HashSet<T>` iterates `T`, and a path gives its last
     /// segment.
     static func rust(_ tokens: [String]) -> Self {
+        let indirections = RustModules.receiverIndirections(tokens.joined(separator: " "))
         var start = tokens.startIndex
         while start + 1 < tokens.endIndex, ["&", "&&"].contains(tokens[start]), tokens[start + 1] == "'" {
             guard start + 2 < tokens.endIndex else { return Self() }
@@ -245,7 +255,9 @@ extension ReceiverTypeHint {
         let path = RustModules.pathSegments(spelling.joined())
         guard let last = path.last, last != "Self", MemberReferences.isIdentifier(RustModules.typeStem(last))
         else { return Self() }
-        return Self(type: path.joined(separator: "::"))
+        let prefix = indirections.map { $0 == "&" ? $0 : $0 + " " }.joined()
+        let absolute = spelling.first == "::" ? "::" : ""
+        return Self(type: prefix + absolute + path.joined(separator: "::"))
     }
 
     private static let rustPointers: Set<String> = ["Arc", "Box", "Cell", "Cow", "Mutex", "Rc", "RefCell", "RwLock"]

@@ -347,8 +347,12 @@ extension CallResolver {
         }
         guard let receiver = caller.body.reads?.receiverAt[offset] else { return nil }
         if case let .rustResult(result) = receiver {
-            guard let origin = index.rustResultOrigin(result, from: caller.scope) else { return nil }
-            return resolveTypePath(origin.path, written: nil, site: site, for: caller, rustCrate: origin.crate)
+            return resolveRustReceiver(
+                index.rustResultOrigins(result, from: caller.scope),
+                indirections: result.indirections,
+                site: site,
+                for: caller
+            )
         }
         return resolveReceiver(
             receiver, site: site, operand: operand, canResolveModule: !isComprehensionTarget, for: caller
@@ -361,7 +365,7 @@ extension CallResolver {
         switch receiver {
         case let .owner(path):
             // `self` in a Rust impl for a reference is that reference, whose own impl comes first.
-            let own = caller.family == .rust ? rustOwnIndirections(of: caller) : []
+            let own = caller.family == .rust ? rustOwnIndirections(of: caller) : nil
             return resolveTypePath(path, written: nil, site: site, for: caller, rustIndirections: own)
         case let .pythonImportedType(imported):
             return resolvePythonImportedReceiver(
@@ -377,6 +381,9 @@ extension CallResolver {
             let methods = caller.callables.scriptLocalMethods[local]?[site.name] ?? []
             return pick(methods.filter { $0.isStatic == isStatic }, for: site, as: .receiver)
         case let .type(type):
+            if caller.family == .rust {
+                return resolveType(type, site: site, for: caller)
+            }
             return resolveType(Self.typeName(type, operand: operand), site: site, for: caller)
         case let .variable(variable):
             return resolveVariableReceiver(
@@ -462,6 +469,14 @@ extension CallResolver {
     func resolveType(
         _ name: String, site: CallSite, for caller: Caller, isStatic: Bool? = nil
     ) -> Resolved? {
+        if caller.family == .rust {
+            return resolveRustReceiver(
+                index.rustTypeOrigins(name, in: caller.scope.atRustOffset(site.offset)),
+                indirections: RustModules.receiverIndirections(name),
+                site: site,
+                for: caller
+            )
+        }
         guard let path = index.resolve(type: name, in: caller.scope.atRustOffset(site.offset)) else { return nil }
         if caller.family == .go {
             guard let owner = index.goMemberOwner(site.name, receiver: path, scope: caller.scope) else { return nil }
@@ -470,14 +485,14 @@ extension CallResolver {
         return resolveTypePath(path, written: name, site: site, for: caller, isStatic: isStatic)
     }
 
-    private func resolveTypePath(
+    func resolveTypePath(
         _ path: [String],
         written name: String?,
         site: CallSite,
         for caller: Caller,
         isStatic: Bool? = nil,
         rustCrate: String? = nil,
-        rustIndirections: [String] = []
+        rustIndirections: [String]? = nil
     ) -> Resolved? {
         let base: [String]? = caller.family == .rust ? path.last
             .map { Array(path.dropLast()) + [RustModules.typeStem($0)] } : nil
@@ -493,12 +508,12 @@ extension CallResolver {
                     ))
                 && pythonMethodIsEffective(callable, named: site.name, for: caller)
         }
-        let exact = members.filter { $0.containerPath == path }
-        guard caller.family == .rust else { return pick(exact, for: site, as: .receiver) }
-        let matching = exact.isEmpty ? members.filter { $0.containerPath == base } : exact
-        let inherent = matching.filter { $0.rustTrait == nil }
-        let impls = rustImpls(inherent.isEmpty ? matching : inherent, preferring: rustIndirections)
-        return pick(impls, for: site, as: .receiver)
+        guard caller.family == .rust else {
+            return pick(members, for: site, as: .receiver)
+        }
+        let impls = rustImpls(members, receiver: rustIndirections)
+        let exact = impls.filter { $0.containerPath == path }
+        return pick(rustIndirections == nil || exact.isEmpty ? impls : exact, for: site, as: .receiver)
     }
 
     /// The callable of the type named after the variable, or else of the only type that declares the member.
@@ -506,6 +521,12 @@ extension CallResolver {
         guard caller.family != .go else { return nil }
         // A variable named after a type is that type, which may have no such callable.
         let type = variable.prefix(1).uppercased() + variable.dropFirst()
+        if caller.family == .rust {
+            let origins = index.rustTypeOrigins(type, in: caller.scope.atRustOffset(site.offset))
+            if !origins.isEmpty {
+                return resolveRustReceiver(origins, indirections: nil, site: site, for: caller)
+            }
+        }
         if index.resolve(type: type, in: caller.scope) != nil {
             return resolveType(type, site: site, for: caller, isStatic: caller.family == .script ? false : nil)
         }
