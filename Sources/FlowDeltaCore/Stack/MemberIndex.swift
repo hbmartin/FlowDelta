@@ -242,7 +242,7 @@ package struct MemberIndex: Sendable {
         rustFacts: RustModules.FileFacts? = nil
     ) -> [String] {
         if let rustFacts {
-            return rustTypePath(of: entity, imports: rustFacts.imports)
+            return rustTypePath(of: entity, facts: rustFacts)
         }
         let path = typePath(of: entity)
         guard !path.isEmpty else { return path }

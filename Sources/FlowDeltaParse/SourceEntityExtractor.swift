@@ -29,11 +29,17 @@ public struct SourceEntityExtractor: Sendable {
     private func visit(_ root: SyntaxNode, language: SourceLanguage, path: String, result: inout [SourceEntity]) {
         // The items of Rust `impl` and `trait` bodies, which are methods and associated items.
         var typeMembers: Set<StableID> = []
+        var rustImpls: [String: RustImplScope] = [:]
         DeclarationScopeWalk.walk(root) { node, containers, insideCallable in
             if language == .rust {
                 Self.recordRustTypeMembers(of: node, into: &typeMembers)
-                if let scope = Self.rustContainerOnlyScope(of: node, containers: containers) {
-                    return (scope, insideCallable)
+                if let impl = Self.rustImplScope(of: node) {
+                    let key = "impl " + node.id.rawValue
+                    rustImpls[key] = impl
+                    return (containers + [key], insideCallable)
+                }
+                if let name = Self.rustInlineScope(of: node) {
+                    return (containers + [name], insideCallable)
                 }
             }
             guard let declaration = declaration(
@@ -42,6 +48,7 @@ public struct SourceEntityExtractor: Sendable {
                 containers: containers,
                 insideCallable: insideCallable,
                 isTypeMember: typeMembers.contains(node.id),
+                rustImpls: rustImpls,
                 path: path
             ) else {
                 return (containers, insideCallable)
@@ -57,6 +64,7 @@ public struct SourceEntityExtractor: Sendable {
         containers: [String],
         insideCallable: Bool,
         isTypeMember: Bool,
+        rustImpls: [String: RustImplScope],
         path: String
     ) -> (entity: SourceEntity, childContainers: [String], callable: Bool)? {
         let classification = language == .rust
@@ -70,7 +78,7 @@ public struct SourceEntityExtractor: Sendable {
         let receiver = language == .go && node.kind == "method_declaration"
             ? goReceiverType(in: node)
             : nil
-        let qualifiers = language == .rust ? containers.map(Self.rustQualifier) : containers
+        let qualifiers = language == .rust ? containers.map { Self.rustQualifier($0, impls: rustImpls) } : containers
         let qualifiedName = (qualifiers + (receiver.map { [$0] } ?? []) + [name + parameters])
             .joined(separator: ".")
         let directBody = node.firstChild(fieldName: "body")
@@ -98,7 +106,7 @@ public struct SourceEntityExtractor: Sendable {
                 body: body,
                 rules: LanguageProfile.profile(for: language).noise
             ),
-            containerPath: language == .rust ? Self.rustContainerPath(containers)
+            containerPath: language == .rust ? Self.rustContainerPath(containers, impls: rustImpls)
                 : containers + (receiver.map { [Self.receiverTypeName($0)] } ?? []),
             scriptIsStatic: scriptMethod ? node.children.contains { !$0.isNamed && $0.kind == "static" } : nil,
             scriptLocalMethod: lexicalMethod ? true : nil

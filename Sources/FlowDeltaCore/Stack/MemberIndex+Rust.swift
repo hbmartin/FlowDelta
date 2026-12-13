@@ -86,17 +86,20 @@ extension MemberIndex {
 
     /// The full path of the type a Rust entity is or is declared in, as `typePath(of:)` gives it, except that a
     /// member's `impl` type is named through the `use` declarations in scope where the member is.
-    static func rustTypePath(of entity: SourceEntity, imports: [RustModules.Import]) -> [String] {
+    static func rustTypePath(of entity: SourceEntity, facts: RustModules.FileFacts) -> [String] {
         guard entity.kind != .type, entity.kind != .typeExtension, let owner = entity.resolvedContainerPath.last
         else { return typePath(of: entity) }
         let inline = RustModules.inlineModules(of: entity)
         let offset = entity.range.start.utf16Offset
-        let visible = imports.filter { $0.module == inline && ($0.scope?.contains(offset) ?? true) }
+        let visible = facts.imports.filter { $0.module == inline && ($0.scope?.contains(offset) ?? true) }
         let written = RustModules.pathSegments(RustModules.receiverPointee(owner))
-        return rustTypePath(
-            RustModules.expandImports(written, imports: visible, qualifier: written.count > 1)?.path ?? written,
-            in: RustModules.module(of: entity)
+        let expansion = RustModules.expandImports(
+            written,
+            imports: visible,
+            qualifier: written.count > 1,
+            localModule: { facts.declaredModules.contains(inline + [$0]) }
         )
+        return rustTypePath(expansion?.path ?? written, in: RustModules.module(of: entity))
     }
 
     /// The path from its crate's root of a Rust path written in `module`: `crate::` starts at the root, `self::` at
