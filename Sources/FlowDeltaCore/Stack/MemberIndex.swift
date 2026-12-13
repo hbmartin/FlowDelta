@@ -222,12 +222,15 @@ package struct MemberIndex: Sendable {
 
     package func indexedTypePath(of entity: SourceEntity, side: Side) -> [String] {
         let reader = reader(forPath: entity.path, side: side)
+        // A Rust file's module comes from its crate's `mod` tree whether or not its own syntax facts were read, as
+        // the declarations index places it (`MemberTypeNames.rustModule(of:)`); no other language asks that index.
+        let isRust = reader?.isRust ?? (SourceLanguage(path: entity.path) == .rust)
         return Self.indexedTypePath(
             of: entity,
             facts: reader?.scriptFacts,
             paths: scriptModulePaths[side],
             rustFacts: reader?.rustFacts,
-            rustModule: reader?.rustFacts == nil ? nil : rustModules[side]?.agreedPath(of: entity)
+            rustModule: isRust ? rustModules[side]?.agreedPath(of: entity) : nil
         )
     }
 
