@@ -49,14 +49,47 @@ extension MemberReader {
         return Self.isRustConstructorName(callee) ? ownerType ?? .opaque : .opaque
     }
 
-    /// The qualified path ending at the owner token, including an absolute prefix when present.
+    /// The qualified path ending at the owner token, absolute when `::` starts it. A turbofish between segments, as
+    /// in `Outer::<T>::Inner`, is part of the path; a qualified-self prefix, as in `<Cart as Shop>::Item`, is not, and
+    /// the path after it is relative.
     static func rustOwnerPath(endingAt owner: Int, in tokens: [SyntaxNode]) -> String {
         var start = owner
-        while start >= 2, tokens[start - 1].text == "::", tokens[start - 2].isNamed {
-            start -= 2
+        while true {
+            while start >= 2, tokens[start - 1].text == "::", tokens[start - 2].isNamed {
+                start -= 2
+            }
+            guard start >= 2, tokens[start - 1].text == "::",
+                  let open = rustAngleOpening(closedAt: start - 2, in: tokens)
+            else { break }
+            guard open >= 2, tokens[open - 1].text == "::", tokens[open - 2].isNamed else {
+                return tokens[start ... owner].map(\.text).joined()
+            }
+            start = open - 2
         }
         let absolute = start > 0 && tokens[start - 1].text == "::"
         return (absolute ? "::" : "") + tokens[start ... owner].map(\.text).joined()
+    }
+
+    /// The `<` that the `>` at `close` closes, when the token there is one and no `;`, `{` or `}` comes between them.
+    private static func rustAngleOpening(closedAt close: Int, in tokens: [SyntaxNode]) -> Int? {
+        guard tokens[close].text == ">", !tokens[close].isNamed else { return nil }
+        var depth = 0
+        for index in stride(from: close, through: 0, by: -1) where !tokens[index].isNamed {
+            switch tokens[index].text {
+            case ">":
+                depth += 1
+            case "<":
+                depth -= 1
+                if depth == 0 {
+                    return index
+                }
+            case ";", "{", "}":
+                return nil
+            default:
+                break
+            }
+        }
+        return nil
     }
 
     /// Whether a Rust associated function's name says it builds its own type, by convention.

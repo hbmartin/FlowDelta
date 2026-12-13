@@ -1,5 +1,6 @@
 @testable import FlowDeltaAnalysis
 @testable import FlowDeltaCore
+@testable import FlowDeltaParse
 import XCTest
 
 /// Rust result and type origins after PR #73: the results that several declarations of one owner agree on, files that
@@ -307,6 +308,57 @@ final class PR73RustMemberTests: XCTestCase {
         """),
         ("src/api.rs", .rust, "", "pub use crate::models::User;\n")
     ]
+
+    // MARK: Qualified-self paths
+
+    /// The path after a qualified-self prefix is relative, so a factory called through an associated type of that
+    /// name keeps its declared result, whatever generic arguments the prefix nests.
+    func testAFactoryAfterAQualifiedSelfPrefixGivesItsResult() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        pub struct Cart;
+        pub struct Bag<T>(T);
+        pub struct Item;
+        pub struct Receipt;
+        impl Receipt { pub fn print_slip(&self) {} }
+        impl Item { pub fn load() -> Receipt { Receipt } }
+        pub trait Shop { type Item; }
+        impl Shop for Cart { type Item = Item; }
+        impl<T> Shop for Bag<T> { type Item = Item; }
+        pub fn projected() { <Cart as Shop>::Item::load().print_slip(); }
+        pub fn nested() { <Bag<Bag<Cart>> as Shop>::Item::load().print_slip(); }
+        """)])
+
+        XCTAssertEqual(calls(in: report, from: ["projected", "nested"], to: ["print_slip"]), [
+            "nested -> Receipt.print_slip receiver src/lib.rs",
+            "projected -> Receipt.print_slip receiver src/lib.rs"
+        ])
+    }
+
+    /// An owner's path is absolute only when `::` starts it: a turbofish between segments is part of the path, a
+    /// qualified-self prefix is not, and a `>` that closes nothing leaves the path absolute.
+    func testAnOwnerPathIsAbsoluteOnlyFromItsStart() throws {
+        XCTAssertEqual(try ownerPath(of: "Item", in: "<Cart as Shop>::Item::load()"), "Item")
+        XCTAssertEqual(try ownerPath(of: "Item", in: "<Bag<Bag<Cart>> as Shop>::Item::load()"), "Item")
+        XCTAssertEqual(try ownerPath(of: "Inner", in: "Outer::<u8>::Inner::make()"), "Outer::<u8>::Inner")
+        XCTAssertEqual(
+            try ownerPath(of: "Inner", in: "crate::Outer::<u8, u16>::Inner::make()"), "crate::Outer::<u8,u16>::Inner"
+        )
+        XCTAssertEqual(try ownerPath(of: "Type", in: "::std_like::Type::make()"), "::std_like::Type")
+        XCTAssertEqual(try ownerPath(of: "Type", in: "limit > ::std_like::Type::make()"), "::std_like::Type")
+        XCTAssertEqual(try ownerPath(of: "Type", in: "{ a < b }; c > ::Type::make()"), "::Type")
+        XCTAssertEqual(try ownerPath(of: "Type", in: "util::Type::make()"), "util::Type")
+    }
+
+    /// The owner path that a reader gives the token `owner` of an expression in a function's body.
+    private func ownerPath(of owner: String, in expression: String) throws -> String {
+        let snapshot = SourceSnapshot(
+            path: "src/lib.rs", revision: RevisionIdentity("r"), language: .rust, text: "fn probe() { \(expression); }"
+        )
+        let entities = try SourceEntityExtractor().entities(in: SourceSyntaxParser().parse(snapshot))
+        let tokens = try MemberDeclarations.leaves(of: XCTUnwrap(entities.first { $0.name == "probe" }).body)
+        let index = try XCTUnwrap(tokens.lastIndex { $0.text == owner }, expression)
+        return MemberReader.rustOwnerPath(endingAt: index, in: tokens)
+    }
 
     // MARK: Support
 
