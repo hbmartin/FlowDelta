@@ -115,6 +115,82 @@ final class PR73RustFlowTests: XCTestCase {
         XCTAssertFalse(flow.data.contains { $0.hasPrefix("input:") })
     }
 
+    func testALabeledBreakResumesAfterItsBlock() throws {
+        let flow = try rustFlow("""
+        fn f(input: u8) {
+            let pair = ('inner: { break 'inner 1u8; }, input);
+            black_box(pair);
+        }
+        """)
+        let pair = try XCTUnwrap(flow.labels.first { $0.hasPrefix("let pair") })
+        XCTAssertTrue(flow.data.contains("input: Entry -> \(pair)"))
+    }
+
+    func testOnlyReachableMatchArmsLetTheNextTupleOperandRun() throws {
+        let source = """
+        enum Void {}
+        fn wildcard(input: u8) {
+            let pair: ((), u8) = (match () { _ => return, _ => () }, input);
+            black_box(pair);
+        }
+        fn guarded(input: u8, flag: bool) {
+            let pair: ((), u8) = (match () { _ if flag => return, _ => () }, input);
+            black_box(pair);
+        }
+        fn empty(input: u8, empty: Void) {
+            let pair: ((), u8) = (match empty {}, input);
+            black_box(pair);
+        }
+        fn transfer(input: u8) {
+            let pair = ('out: { let _: u8 = match { break 'out 1u8; } {}; }, input);
+            black_box(pair);
+        }
+        """
+        for function in ["wildcard", "empty"] {
+            let flow = try rustFlow(source, function: function)
+            XCTAssertFalse(flow.data.contains { $0.hasPrefix("input:") }, function)
+        }
+        for function in ["guarded", "transfer"] {
+            let flow = try rustFlow(source, function: function)
+            let pair = try XCTUnwrap(flow.labels.first { $0.hasPrefix("let pair") })
+            XCTAssertTrue(flow.data.contains("input: Entry -> \(pair)"), function)
+        }
+    }
+
+    func testMatchGuardWritesSurviveIrrefutablePatternsAndLaterShadowing() throws {
+        let source = """
+        fn irrefutable(input: u8, flag: bool) {
+            let mut changed = 0u8;
+            let pair = (match 1 { mut _whole if { changed = input; flag } => (), _ => () }, ());
+            black_box((pair, changed));
+        }
+        fn refutable(input: u8, flag: bool, value: Option<u8>) {
+            let mut changed = 0u8;
+            let pair = (match value { Some(_) if { changed = input; flag } => (), _ => () }, ());
+            black_box((pair, changed));
+        }
+        fn shadowed(input: u8, flag: bool) {
+            let mut changed = 0u8;
+            let pair = (match 2u8 {
+                _ if { changed = input; flag } => return,
+                changed => { black_box(changed); }
+            }, ());
+            black_box((pair, changed));
+        }
+        """
+        let later = "black_box((pair, changed));"
+        for function in ["irrefutable", "refutable", "shadowed"] {
+            let flow = try rustFlow(source, function: function)
+            let pair = try XCTUnwrap(flow.labels.first { $0.hasPrefix("let pair") })
+            XCTAssertTrue(flow.data.contains("changed: \(pair) -> \(later)"), function)
+            XCTAssertEqual(
+                flow.data.contains("changed: let mut changed = 0u8; -> \(later)"),
+                function == "refutable",
+                function
+            )
+        }
+    }
+
     func testAnAwaitedAsyncBlockPublishesCapturedWritesOnLocalReturn() throws {
         let flow = try rustFlow("""
         async fn f(input: u8, mut changed: u8) {
