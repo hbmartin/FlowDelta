@@ -143,6 +143,84 @@ final class PR73RustMemberTests: XCTestCase {
         XCTAssertNil(index.rustTypeOrigin("util::Cart", in: scope))
     }
 
+    // MARK: Types behind a glob or a re-export
+
+    /// A factory's result that a glob or a re-export brings into its file is the crate's only type of that name.
+    func testAFactoryResultThroughAGlobOrAReexportResolves() throws {
+        let report = try analyzeMembers([
+            ("src/lib.rs", .rust, "", """
+            pub mod models;
+            pub mod factory;
+            pub mod depot;
+            pub use models::Parcel;
+            pub fn chained() { factory::make().pack_order(); }
+            pub fn bound() { let cart = factory::make(); cart.pack_order(); }
+            pub fn reexported() { depot::wrap().seal_lid(); }
+            """),
+            ("src/models.rs", .rust, "", """
+            pub struct Cart;
+            impl Cart { pub fn pack_order(&self) {} }
+            pub struct Parcel;
+            impl Parcel { pub fn seal_lid(&self) {} }
+            """),
+            ("src/factory.rs", .rust, "", "use crate::models::*;\npub fn make() -> Cart { Cart }\n"),
+            ("src/depot.rs", .rust, "", "use crate::Parcel;\npub fn wrap() -> Parcel { Parcel }\n")
+        ])
+
+        let callers: Set = ["chained", "bound", "reexported"]
+        XCTAssertEqual(calls(in: report, from: callers, to: ["pack_order", "seal_lid"]), [
+            "bound -> Cart.pack_order receiver src/models.rs",
+            "chained -> Cart.pack_order receiver src/models.rs",
+            "reexported -> Parcel.seal_lid receiver src/models.rs"
+        ])
+    }
+
+    /// A path through a crate that re-exports the type at its root names that crate's only type of the name, for a
+    /// constructor, an annotation and a `use`.
+    func testAPathToAReexportedTypeResolvesWithinItsCrate() throws {
+        let report = try analyzeMembers(Self.reexportingLibrary + [("mylib/tests/api.rs", .rust, "", """
+        use mylib::Cart as Basket;
+        fn built() { mylib::Cart::default().pack_order(); }
+        fn annotated(cart: &mylib::Cart) { cart.pack_order(); }
+        fn imported(basket: &Basket) { basket.pack_order(); }
+        """)])
+
+        XCTAssertEqual(calls(in: report, from: ["built", "annotated", "imported"], to: ["pack_order"]), [
+            "annotated -> Cart.pack_order receiver mylib/src/models.rs",
+            "built -> Cart.pack_order receiver mylib/src/models.rs",
+            "imported -> Cart.pack_order receiver mylib/src/models.rs"
+        ])
+        let index = MemberIndex(files: report.files)
+        let scope = MemberScope(path: "mylib/tests/api.rs", family: .rust, side: .target)
+        XCTAssertEqual(
+            index.rustTypeOrigin("mylib::Cart", in: scope), .init(crate: "mylib/src/lib.rs", path: ["models", "Cart"])
+        )
+    }
+
+    /// Two types of the name in the crate leave a re-exported path unresolved, and a path through a name that is no
+    /// crate or module of the analyzed files never means the reader's own type of that name.
+    func testAPathToAnAmbiguousOrUnknownTypeStaysUnresolved() throws {
+        let report = try analyzeMembers(Self.reexportingLibrary + [
+            ("mylib/src/legacy.rs", .rust, "", "pub struct Cart;\nimpl Cart { pub fn pack_order(&self) {} }\n"),
+            ("mylib/tests/api.rs", .rust, "", """
+            pub struct Formatter;
+            impl Formatter { pub fn pad_left(&self) {} }
+            fn built() { mylib::Cart::default().pack_order(); }
+            fn foreign(formatter: &std::fmt::Formatter) { formatter.pad_left(); }
+            """)
+        ])
+
+        XCTAssertEqual(calls(in: report, from: ["built", "foreign"], to: ["pack_order", "pad_left"]), [
+            "built -> ?pack_order -",
+            "foreign -> ?pad_left -"
+        ])
+    }
+
+    private static let reexportingLibrary: [MemberSource] = [
+        ("mylib/src/lib.rs", .rust, "", "mod models;\nmod legacy;\npub use models::Cart;\n"),
+        ("mylib/src/models.rs", .rust, "", "pub struct Cart;\nimpl Cart { pub fn pack_order(&self) {} }\n")
+    ]
+
     // MARK: Support
 
     /// Each call from the callers whose short names are listed to a callee whose short name is, as
