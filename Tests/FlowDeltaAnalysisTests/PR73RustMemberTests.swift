@@ -92,6 +92,57 @@ final class PR73RustMemberTests: XCTestCase {
         ])
     }
 
+    // MARK: Type origins
+
+    /// A file that a library and a binary both include names its types once per crate, which is one type: a
+    /// parameter's annotation, a field read and a path all reach it.
+    func testATypeNameInAFileOfTwoCratesResolves() throws {
+        let report = try analyzeMembers([
+            ("src/lib.rs", .rust, "", "pub mod config;\n"),
+            ("src/main.rs", .rust, "", "mod config;\nfn main() {}\n"),
+            ("src/config.rs", .rust, "", """
+            pub struct Config { pub retries: u8 }
+            impl Config {
+                pub fn apply_settings(&self) {}
+                pub fn reset_all() {}
+            }
+            pub fn annotated(settings: &Config) -> u8 { settings.apply_settings(); settings.retries }
+            pub fn path() { Config::reset_all(); }
+            """)
+        ])
+
+        XCTAssertEqual(calls(in: report, from: ["annotated", "path"], to: ["apply_settings", "reset_all"]), [
+            "annotated -> Config.apply_settings receiver src/config.rs",
+            "path -> Config.reset_all receiver src/config.rs"
+        ])
+        let index = MemberIndex(files: report.files)
+        let scope = MemberScope(path: "src/config.rs", family: .rust, side: .target)
+        XCTAssertEqual(
+            index.rustTypeOrigin("Config", in: scope), .init(crate: "src/lib.rs", path: ["config", "Config"])
+        )
+        let reads = MemberReferences.references(in: report.files).filter { $0.member == "retries" }
+        XCTAssertEqual(reads.map(\.user), try [changedEntityID("annotated", in: report)])
+        XCTAssertEqual(reads.map(\.definer), try [changedEntityID("Config", in: report)])
+    }
+
+    /// Two crates of one name that each declare a type at one path are two types, so the name stays unresolved.
+    func testATypeOfTwoCratesWithOneNameStaysUnresolved() throws {
+        let library = """
+        pub struct Cart;
+        impl Cart { pub fn pack_order(&self) {} }
+        """
+        let report = try analyzeMembers([
+            ("first/util/src/lib.rs", .rust, "", library),
+            ("second/util/src/lib.rs", .rust, "", library),
+            ("app/src/lib.rs", .rust, "", "pub fn ship(cart: &util::Cart) { cart.pack_order(); }\n")
+        ])
+
+        XCTAssertEqual(calls(in: report, from: ["ship"], to: ["pack_order"]), ["ship -> ?pack_order -"])
+        let index = MemberIndex(files: report.files)
+        let scope = MemberScope(path: "app/src/lib.rs", family: .rust, side: .target)
+        XCTAssertNil(index.rustTypeOrigin("util::Cart", in: scope))
+    }
+
     // MARK: Support
 
     /// Each call from the callers whose short names are listed to a callee whose short name is, as

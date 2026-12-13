@@ -53,7 +53,7 @@ extension MemberIndex {
                 }
             }
         }
-        return origins.count == 1 ? origins.first : nil
+        return agreedRustOrigin(origins, on: scope.side, includingTests: scope.isTest)
     }
 
     package func rustResultOrigin(_ result: RustResultType, from reader: MemberScope) -> RustModules.Module? {
@@ -91,7 +91,21 @@ extension MemberIndex {
             ) else { return nil }
             return .init(crate: origin.crate, path: path)
         }
-        return matches.count == 1 ? matches.first : nil
+        return agreedRustOrigin(Set(matches), on: side, includingTests: includingTests)
+    }
+
+    /// The one type that the origins are: the only one, or one declaration that several crates include, as a library
+    /// and a binary both include a file of `src/`, by its smallest crate. Types at different paths, and types that
+    /// different files declare at one path of different crates, are several, which is nil.
+    private func agreedRustOrigin(
+        _ origins: Set<RustModules.Module>, on side: Side, includingTests: Bool
+    ) -> RustModules.Module? {
+        guard origins.count > 1 else { return origins.first }
+        let files = Set(origins.map { origin in
+            rustTypeFiles(origin.path, inCrates: [origin.crate], on: side, includingTests: includingTests)
+        })
+        guard Set(origins.map(\.path)).count == 1, files.count == 1 else { return nil }
+        return origins.min { $0.crate < $1.crate }
     }
 
     func resolveRustType(_ name: String, in scope: MemberScope) -> [String]? {
@@ -122,12 +136,26 @@ extension MemberIndex {
     private func declaresRustType(
         _ typePath: [String], inCrates crates: Set<String>, on side: Side, includingTests: Bool
     ) -> Bool {
-        guard let modules = rustModules[side], let last = typePath.last, !crates.isEmpty else { return false }
-        let definitions = declarations(side).tables(includingTests: includingTests).definitionScopes[.rust] ?? [:]
-        let nominal = Array(typePath.dropLast()) + [RustModules.typeStem(last)]
-        return definitions[typePath, default: []].union(definitions[nominal, default: []]).contains { definition in
+        guard let modules = rustModules[side], !crates.isEmpty else { return false }
+        return rustTypeDefinitions(typePath, on: side, includingTests: includingTests).contains { definition in
             modules.modules(at: definition.path).contains { crates.contains($0.crate) }
         }
+    }
+
+    /// The files of the crates that declare the Rust type at the path, as `declaresRustType` reads it.
+    private func rustTypeFiles(
+        _ typePath: [String], inCrates crates: Set<String>, on side: Side, includingTests: Bool
+    ) -> Set<String> {
+        guard let modules = rustModules[side] else { return [] }
+        let files = rustTypeDefinitions(typePath, on: side, includingTests: includingTests).map(\.path)
+        return Set(files.filter { path in modules.modules(at: path).contains { crates.contains($0.crate) } })
+    }
+
+    private func rustTypeDefinitions(_ typePath: [String], on side: Side, includingTests: Bool) -> Set<MemberScope> {
+        guard let last = typePath.last else { return [] }
+        let definitions = declarations(side).tables(includingTests: includingTests).definitionScopes[.rust] ?? [:]
+        let nominal = Array(typePath.dropLast()) + [RustModules.typeStem(last)]
+        return definitions[typePath, default: []].union(definitions[nominal, default: []])
     }
 
     /// The full path of the type a Rust entity is or is declared in, as `typePath(of:)` gives it, except that a
