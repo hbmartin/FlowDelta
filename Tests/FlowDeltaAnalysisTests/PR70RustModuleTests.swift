@@ -32,4 +32,75 @@ final class PR70RustModuleTests: XCTestCase {
             "start -> ?shared - added", "start -> run direct added"
         ])
     }
+
+    /// As in Rust 2018, a `use` path or glob in a nested module starts in that module, not at the crate root, even when
+    /// the crate root declares a module of the same name.
+    func testNestedUseStartsInItsOwnModule() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        mod tcp { pub fn connect() {} }
+        mod h { pub fn go() {} }
+        mod net {
+            mod tcp { pub fn connect() {} }
+            use tcp::connect;
+            fn dial() { connect(); }
+        }
+        mod globbed {
+            mod h { pub fn go() {} }
+            use h::*;
+            fn f() { go(); }
+        }
+        """)])
+        XCTAssertEqual(callEdges(in: report, from: ["net.dial", "globbed.f"]), [
+            "globbed.f -> globbed.h.go direct added", "net.dial -> net.tcp.connect direct added"
+        ])
+    }
+
+    /// The same for a module file and its child file, beside a crate-root file of the child's name.
+    func testNestedModuleFileUseStartsInItsOwnModule() throws {
+        let report = try analyzeMembers([
+            ("src/tcp.rs", .rust, "", "pub fn connect() {}\n"),
+            ("src/net/mod.rs", .rust, "", "mod tcp;\nuse tcp::connect;\npub fn dial() { connect(); }\n"),
+            ("src/net/tcp.rs", .rust, "", "pub fn connect() {}\n")
+        ])
+        XCTAssertEqual(directPaths(in: report), ["src/net/mod.rs -> src/net/tcp.rs"])
+    }
+
+    /// A crate's own name is not another crate: a module of that name in a nested `use` resolves in the module, and a
+    /// path through an unchanged module of that name never falls back to the crate's root.
+    func testOwnCrateNameIsNotAnotherCrate() throws {
+        let report = try analyzeMembers([
+            ("crates/config/src/lib.rs", .rust, "", """
+            mod config;
+            pub fn load() {}
+            fn run() { config::load(); }
+            mod outer {
+                mod config { pub fn load() {} }
+                use config::load;
+                fn run() { load(); }
+            }
+            """),
+            ("crates/app/src/main.rs", .rust, "", """
+            use ::config::load;
+            fn main() { load(); }
+            fn absolute() { ::config::load(); }
+            """)
+        ])
+        XCTAssertEqual(callEdges(in: report, from: ["run", "outer.run", "main", "absolute"]), [
+            "absolute -> load direct added",
+            "main -> load direct added",
+            "outer.run -> outer.config.load direct added",
+            "run -> ?load - added"
+        ])
+    }
+
+    /// Each direct edge as `caller path -> callee path`, sorted.
+    private func directPaths(in report: RevisionFlowDeltaReport) -> [String] {
+        let graph = report.callGraph
+        let nodes = Dictionary(graph?.nodes.map { ($0.id, $0) } ?? [], uniquingKeysWith: { first, _ in first })
+        return (graph?.edges ?? []).compactMap { edge in
+            guard edge.resolution == .direct, let from = nodes[edge.caller]?.path, let to = nodes[edge.callee]?.path
+            else { return nil }
+            return "\(from) -> \(to)"
+        }.sorted()
+    }
 }
