@@ -10,17 +10,18 @@ extension GitComparisonPlan {
         let changed = Set(rust.map(\.path))
         var candidates: [String: Set<String>] = [:]
         for snapshot in rust {
-            guard let directory = RustModules.packageSource(ofFile: snapshot.path) else { continue }
-            let package = String(directory.dropLast(3))
-            candidates[directory, default: []].formUnion([
-                directory + "/lib.rs", directory + "/main.rs", package + "Cargo.toml"
-            ])
-            let prefix = directory + "/"
-            guard snapshot.path.hasPrefix(prefix) else { continue }
-            var stem = directory
-            for component in snapshot.path.dropFirst(prefix.count).split(separator: "/").dropLast() {
-                stem += "/" + component
-                candidates[directory, default: []].formUnion([stem + ".rs", stem + "/mod.rs"])
+            for directory in RustModules.packageSources(ofFile: snapshot.path) {
+                let package = String(directory.dropLast(3))
+                candidates[directory, default: []].formUnion([
+                    directory + "/lib.rs", directory + "/main.rs", package + "Cargo.toml"
+                ])
+                let prefix = directory + "/"
+                guard snapshot.path.hasPrefix(prefix) else { continue }
+                var stem = directory
+                for component in snapshot.path.dropFirst(prefix.count).split(separator: "/").dropLast() {
+                    stem += "/" + component
+                    candidates[directory, default: []].formUnion([stem + ".rs", stem + "/mod.rs"])
+                }
             }
         }
 
@@ -52,10 +53,15 @@ extension GitComparisonPlan {
     static func attachRustContext(_ contexts: [String: RustModules.RevisionContext], to snapshot: SourceSnapshot)
         -> SourceSnapshot
     {
-        guard snapshot.language == .rust, let directory = RustModules.packageSource(ofFile: snapshot.path),
-              let context = contexts[directory]
-        else { return snapshot }
-        return snapshot.with(rustRevisionContext: context)
+        guard snapshot.language == .rust else { return snapshot }
+        var combined = RustModules.RevisionContext()
+        for directory in RustModules.packageSources(ofFile: snapshot.path).sorted() {
+            guard let context = contexts[directory] else { continue }
+            combined.modules.merge(context.modules) { first, _ in first }
+            combined.libraryNames.merge(context.libraryNames) { first, _ in first }
+        }
+        return combined.modules.isEmpty && combined.libraryNames.isEmpty
+            ? snapshot : snapshot.with(rustRevisionContext: combined)
     }
 
     private static func rustLibraryName(in manifest: String) -> String? {

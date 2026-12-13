@@ -2,6 +2,8 @@
 struct ReceiverTypeHint: Hashable, Sendable {
     var type: String?
     var iteration: [String?]?
+    var rustResult: RustResultType?
+    var ambiguousRustResult = false
     var scriptClass: ScriptLocalClassID?
     var scriptElementClass: ScriptLocalClassID?
     var pythonImport: PythonReceiverImport?

@@ -153,6 +153,8 @@ package enum MemberReferences {
                 let instances = use.family == .script ? candidates
                     .filter { $0.scriptAccessLevels.contains(false) } : candidates
                 linked += variableMatches(instances, variable: name, use: use, index: index)
+            case let .rustResult(result):
+                linked += rustResultMatches(result, candidates: candidates, scope: use.scope, index: index)
             default:
                 linked += typedMatches(receiver, in: use, candidates: candidates, available: available, index: index)
             }
@@ -208,6 +210,16 @@ package enum MemberReferences {
         default:
             return []
         }
+    }
+
+    private static func rustResultMatches(
+        _ result: RustResultType, candidates: [MemberDefinition], scope: MemberScope, index: MemberIndex
+    ) -> [MemberDefinition] {
+        guard let origin = index.rustResultOrigin(result, from: scope) else { return [] }
+        let stem = origin.path.last.map { Array(origin.path.dropLast()) + [RustModules.typeStem($0)] }
+        let matches = candidates.filter { index.isRustCrate(origin.crate, at: $0.path, side: scope.side) }
+        let exact = matches.filter { $0.typePath == origin.path }
+        return exact.isEmpty ? matches.filter { $0.typePath == stem } : exact
     }
 
     /// The candidates whose type the variable is named after, when that name means their type where the reader is,

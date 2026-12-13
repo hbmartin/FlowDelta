@@ -32,6 +32,7 @@ package enum RustModules {
     package struct ModuleDeclarations: Codable, Hashable, Sendable {
         let external: [[String]]
         let declared: [[String]]
+        var unconditional: [[String]]?
     }
 
     package struct ExpandedImport {

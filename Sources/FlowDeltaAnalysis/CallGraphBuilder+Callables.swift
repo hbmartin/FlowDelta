@@ -99,7 +99,7 @@ struct SideCallables {
                 containerPath: index.indexedTypePath(of: entity, side: side),
                 isFree: entity.kind == .function && entity.resolvedContainerPath.isEmpty,
                 isStatic: MemberReader.isStatic(entity),
-                isTest: SourcePathRole.isTest(entity.path),
+                isTest: language == .rust ? rustModules.isTest(entity.path) : SourcePathRole.isTest(entity.path),
                 isSwiftProtocolRequirement: requirement,
                 swiftRequirementSignature: swiftSignature,
                 parameters: CallParameters(

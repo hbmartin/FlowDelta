@@ -9,6 +9,7 @@ package extension RustModules {
         /// External modules by their enclosing inline path, including the module's own name.
         package var externalModules: [[String]] = []
         package var declaredModules: [[String]] = []
+        var unconditionalModules: [[String]] = []
         package var macros: [Macro] = []
         package var signatures: [Int: CallableSignature] = [:]
     }
@@ -27,7 +28,11 @@ package extension RustModules {
     }
 
     static func moduleDeclarations(in text: String) -> ModuleDeclarations? {
-        facts(in: text).map { ModuleDeclarations(external: $0.externalModules, declared: $0.declaredModules) }
+        facts(in: text).map {
+            ModuleDeclarations(
+                external: $0.externalModules, declared: $0.declaredModules, unconditional: $0.unconditionalModules
+            )
+        }
     }
 
     static func identifier(_ spelling: String) -> String {
@@ -56,6 +61,7 @@ private struct RustFileSyntax {
     private struct Location {
         var module: [String] = []
         var scope: Range<Int>?
+        var conditionalModule = false
     }
 
     private struct UsePath {
@@ -86,14 +92,8 @@ private struct RustFileSyntax {
             var children = location
             switch node.nodeType {
             case "mod_item":
-                guard let name = spelling(node.child(byFieldName: "name")) else { continue }
-                children.module.append(name)
-                facts.declaredModules.append(children.module)
-                children.scope = nil
-                if let body = node.child(byFieldName: "body") {
-                    pending.append((body, children))
-                } else {
-                    facts.externalModules.append(children.module)
+                if let body = recordModule(node, at: location, into: &facts) {
+                    pending.append(body)
                 }
                 continue
             case "block":
@@ -113,6 +113,40 @@ private struct RustFileSyntax {
             }
         }
         return facts
+    }
+
+    private func recordModule(
+        _ node: Node, at location: Location, into facts: inout RustModules.FileFacts
+    ) -> (node: Node, location: Location)? {
+        guard let name = spelling(node.child(byFieldName: "name")) else { return nil }
+        var children = location
+        children.module.append(name)
+        facts.declaredModules.append(children.module)
+        children.scope = nil
+        children.conditionalModule = location.conditionalModule || hasConditionalAttribute(node)
+        if let body = node.child(byFieldName: "body") {
+            return (body, children)
+        }
+        facts.externalModules.append(children.module)
+        if !children.conditionalModule {
+            facts.unconditionalModules.append(children.module)
+        }
+        return nil
+    }
+
+    private func hasConditionalAttribute(_ node: Node) -> Bool {
+        var previous = node.previousNamedSibling
+        while let sibling = previous,
+              ["attribute_item", "line_comment", "block_comment"].contains(sibling.nodeType ?? "")
+        {
+            if sibling.nodeType == "attribute_item", let attribute = sibling.namedChild(at: 0),
+               let name = spelling(attribute.namedChild(at: 0)), name == "cfg" || name == "cfg_attr"
+            {
+                return true
+            }
+            previous = sibling.previousNamedSibling
+        }
+        return false
     }
 
     private func record(

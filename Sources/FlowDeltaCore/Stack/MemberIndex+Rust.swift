@@ -56,6 +56,44 @@ extension MemberIndex {
         return origins.count == 1 ? origins.first : nil
     }
 
+    package func rustResultOrigin(_ result: RustResultType, from reader: MemberScope) -> RustModules.Module? {
+        guard reader.side == result.scope.side else { return nil }
+        return rustResultOrigin(result, includingTests: reader.isTest)
+    }
+
+    func rustResultOrigin(_ result: RustResultType, includingTests: Bool) -> RustModules.Module? {
+        let side = result.scope.side
+        guard let index = rustModules[side] else { return nil }
+        if result.spelling == "Self" {
+            return result.scope.typePath.isEmpty ? nil : result.owner
+        }
+        let spelling = RustModules.receiverPointee(result.spelling)
+        let written = RustModules.pathSegments(spelling)
+        let imports = reader(forPath: result.scope.path, side: side)?.rustFacts?.imports.filter { binding in
+            binding.module == result.scope.rustInlineModule
+                && (result.scope.rustOffset.map { binding.scope?.contains($0) ?? true } ?? (binding.scope == nil))
+        } ?? []
+        guard let expansion = RustModules.expandImports(
+            written,
+            imports: imports,
+            absolute: spelling.hasPrefix("::"),
+            qualifier: written.count > 1,
+            localModule: { index.declaresModule(.init(crate: result.module.crate, path: result.module.path + [$0])) }
+        ), let name = expansion.path.last
+        else { return nil }
+        let origins = index.qualifierModules(
+            Array(expansion.path.dropLast()), from: result.module, imports: [], absolute: expansion.absolute
+        )
+        let matches = origins.compactMap { origin -> RustModules.Module? in
+            let path = origin.path + [name]
+            guard declaresRustType(
+                path, inCrates: [origin.crate], on: side, includingTests: includingTests
+            ) else { return nil }
+            return .init(crate: origin.crate, path: path)
+        }
+        return matches.count == 1 ? matches.first : nil
+    }
+
     func resolveRustType(_ name: String, in scope: MemberScope) -> [String]? {
         rustTypeOrigin(name, in: scope)?.path
     }
@@ -65,7 +103,9 @@ extension MemberIndex {
     }
 
     func sameRustCrate(in path: String, as scope: MemberScope) -> Bool {
-        guard scope.isTest || !SourcePathRole.isTest(path) else { return false }
+        guard scope.isTest || !(rustModules[scope.side]?.isTest(path) ?? SourcePathRole.isTest(path)) else {
+            return false
+        }
         guard let modules = rustModules[scope.side] else {
             return Self.rustCrate(ofPath: path) == Self.rustCrate(ofPath: scope.path)
         }
@@ -76,8 +116,14 @@ extension MemberIndex {
     /// Whether a file of one of the crates declares the Rust type at the path, as written or, for a specialization
     /// such as `Pair<u8>`, by its name alone.
     func declaresRustType(_ typePath: [String], inCrates crates: Set<String>, from scope: MemberScope) -> Bool {
-        guard let modules = rustModules[scope.side], let last = typePath.last, !crates.isEmpty else { return false }
-        let definitions = propertyTables(for: scope).definitionScopes[.rust] ?? [:]
+        declaresRustType(typePath, inCrates: crates, on: scope.side, includingTests: scope.isTest)
+    }
+
+    private func declaresRustType(
+        _ typePath: [String], inCrates crates: Set<String>, on side: Side, includingTests: Bool
+    ) -> Bool {
+        guard let modules = rustModules[side], let last = typePath.last, !crates.isEmpty else { return false }
+        let definitions = declarations(side).tables(includingTests: includingTests).definitionScopes[.rust] ?? [:]
         let nominal = Array(typePath.dropLast()) + [RustModules.typeStem(last)]
         return definitions[typePath, default: []].union(definitions[nominal, default: []]).contains { definition in
             modules.modules(at: definition.path).contains { crates.contains($0.crate) }
@@ -86,20 +132,22 @@ extension MemberIndex {
 
     /// The full path of the type a Rust entity is or is declared in, as `typePath(of:)` gives it, except that a
     /// member's `impl` type is named through the `use` declarations in scope where the member is.
-    static func rustTypePath(of entity: SourceEntity, facts: RustModules.FileFacts) -> [String] {
-        guard entity.kind != .type, entity.kind != .typeExtension, let owner = entity.resolvedContainerPath.last
-        else { return typePath(of: entity) }
+    static func rustTypePath(of entity: SourceEntity, facts: RustModules.FileFacts?, module: [String]) -> [String] {
+        if entity.kind == .type || entity.kind == .typeExtension {
+            return module + [RustModules.identifier(entity.name)]
+        }
+        guard let owner = entity.resolvedContainerPath.last else { return [] }
         let inline = RustModules.inlineModules(of: entity)
         let offset = entity.range.start.utf16Offset
-        let visible = facts.imports.filter { $0.module == inline && ($0.scope?.contains(offset) ?? true) }
+        let visible = facts?.imports.filter { $0.module == inline && ($0.scope?.contains(offset) ?? true) } ?? []
         let written = RustModules.pathSegments(RustModules.receiverPointee(owner))
         let expansion = RustModules.expandImports(
             written,
             imports: visible,
             qualifier: written.count > 1,
-            localModule: { facts.declaredModules.contains(inline + [$0]) }
+            localModule: { facts?.declaredModules.contains(inline + [$0]) == true }
         )
-        return rustTypePath(expansion?.path ?? written, in: RustModules.module(of: entity))
+        return rustTypePath(expansion?.path ?? written, in: module)
     }
 
     /// The path from its crate's root of a Rust path written in `module`: `crate::` starts at the root, `self::` at
@@ -123,7 +171,9 @@ extension MemberIndex {
     package func canSeeRustDeclaration(in path: String, from scope: MemberScope, type typePath: [String]? = nil)
         -> Bool
     {
-        guard scope.isTest || !SourcePathRole.isTest(path) else { return false }
+        guard scope.isTest || !(rustModules[scope.side]?.isTest(path) ?? SourcePathRole.isTest(path)) else {
+            return false
+        }
         guard let modules = rustModules[scope.side] else {
             return Self.rustCrate(ofPath: path) == Self.rustCrate(ofPath: scope.path)
         }

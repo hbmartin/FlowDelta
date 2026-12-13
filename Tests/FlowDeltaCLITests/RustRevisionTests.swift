@@ -62,6 +62,38 @@ final class RustRevisionTests: XCTestCase {
         XCTAssertEqual(Set(receiverPaths), Set(targets.map { package + "/" + $0 }))
     }
 
+    func testNestedCargoNamesAreSourceModulesThroughUnchangedParents() throws {
+        let fixture = try temporaryGitFixture()
+        try fixture.write("[package]\nname = \"sample\"\n", to: "pkg/Cargo.toml")
+        try fixture.write("mod domain; fn probe() {}", to: "pkg/src/lib.rs")
+        try fixture.write("pub mod tests; pub mod examples; pub mod benches;", to: "pkg/src/domain/mod.rs")
+        let modules = ["tests", "examples", "benches"]
+        for module in modules {
+            try fixture.write("pub fn hit() -> usize { 1 }", to: "pkg/src/domain/\(module)/mod.rs")
+        }
+        try fixture.commit("base")
+        for module in modules {
+            try fixture.write("pub fn hit() -> usize { 2 }", to: "pkg/src/domain/\(module)/mod.rs")
+        }
+        try fixture.write("""
+        mod domain;
+        fn probe() {
+            crate::domain::tests::hit();
+            crate::domain::examples::hit();
+            crate::domain::benches::hit();
+        }
+        """, to: "pkg/src/lib.rs")
+        try fixture.commit("target")
+
+        let graph = try XCTUnwrap(fixture.report(["HEAD~1"]).callGraph)
+        let byID = Dictionary(uniqueKeysWithValues: graph.nodes.map { ($0.id, $0) })
+        let paths = graph.edges.compactMap { edge -> String? in
+            guard byID[edge.caller]?.name == "probe()", edge.resolution == .direct else { return nil }
+            return byID[edge.callee]?.path
+        }
+        XCTAssertEqual(Set(paths), Set(modules.map { "pkg/src/domain/\($0)/mod.rs" }))
+    }
+
     func testLongRustMatchHasOnlyItsSequentialPaths() throws {
         let fixture = try temporaryGitFixture()
         func source(_ value: Int) -> String {

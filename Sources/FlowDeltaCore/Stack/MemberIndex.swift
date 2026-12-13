@@ -223,12 +223,22 @@ package struct MemberIndex: Sendable {
     package func indexedTypePath(of entity: SourceEntity, side: Side) -> [String] {
         let reader = reader(forPath: entity.path, side: side)
         return Self.indexedTypePath(
-            of: entity, facts: reader?.scriptFacts, paths: scriptModulePaths[side], rustFacts: reader?.rustFacts
+            of: entity,
+            facts: reader?.scriptFacts,
+            paths: scriptModulePaths[side],
+            rustFacts: reader?.rustFacts,
+            rustModule: rustModules[side]?.agreedPath(of: entity)
         )
     }
 
     package func scope(of entity: SourceEntity, family: MemberFamily, side: Side) -> MemberScope {
-        MemberScope(of: entity, family: family, side: side, typePath: indexedTypePath(of: entity, side: side))
+        MemberScope(
+            of: entity,
+            family: family,
+            side: side,
+            typePath: indexedTypePath(of: entity, side: side),
+            isTest: family == .rust ? rustModules[side]?.isTest(entity.path) : nil
+        )
     }
 
     /// The full path of the type an entity is or is declared in (`typePath(of:)`), as its file's facts place it: in
@@ -239,10 +249,11 @@ package struct MemberIndex: Sendable {
         of entity: SourceEntity,
         facts: ScriptModuleFacts?,
         paths: ScriptModulePaths? = nil,
-        rustFacts: RustModules.FileFacts? = nil
+        rustFacts: RustModules.FileFacts? = nil,
+        rustModule: [String]? = nil
     ) -> [String] {
-        if let rustFacts {
-            return rustTypePath(of: entity, facts: rustFacts)
+        if SourceLanguage(path: entity.path) == .rust {
+            return rustTypePath(of: entity, facts: rustFacts, module: rustModule ?? RustModules.module(of: entity))
         }
         let path = typePath(of: entity)
         guard !path.isEmpty else { return path }
@@ -377,12 +388,7 @@ package struct MemberIndex: Sendable {
     /// its extensions and their members: `["Outer", "Inner"]`.
     package static func typePath(of entity: SourceEntity) -> [String] {
         if SourceLanguage(path: entity.path) == .rust {
-            let module = RustModules.module(of: entity)
-            if entity.kind == .type || entity.kind == .typeExtension {
-                return module + [RustModules.identifier(entity.name)]
-            }
-            guard let owner = entity.resolvedContainerPath.last else { return [] }
-            return rustTypePath(RustModules.pathSegments(RustModules.receiverPointee(owner)), in: module)
+            return rustTypePath(of: entity, facts: nil, module: RustModules.module(of: entity))
         }
         let outer = entity.resolvedContainerPath.flatMap { $0.split(separator: ".").map(String.init) }
         guard entity.kind == .type || entity.kind == .typeExtension else { return outer }
@@ -541,7 +547,7 @@ package struct MemberIndex: Sendable {
         declarations(scope.side).tables(includingTests: scope.isTest).units[scope.family]?[typePath] ?? []
     }
 
-    private func declarations(_ side: Side) -> Declarations {
+    func declarations(_ side: Side) -> Declarations {
         side == .base ? base : target
     }
 }
@@ -585,12 +591,18 @@ package struct MemberScope: Hashable, Sendable {
         rustOffset = nil
     }
 
-    package init(of entity: SourceEntity, family: MemberFamily, side: MemberIndex.Side, typePath: [String]? = nil) {
+    package init(
+        of entity: SourceEntity,
+        family: MemberFamily,
+        side: MemberIndex.Side,
+        typePath: [String]? = nil,
+        isTest: Bool? = nil
+    ) {
         path = entity.path
         self.typePath = typePath ?? MemberIndex.typePath(of: entity)
         self.family = family
         self.side = side
-        isTest = SourcePathRole.isTest(entity.path)
+        self.isTest = isTest ?? SourcePathRole.isTest(entity.path)
         rustInlineModule = family == .rust ? RustModules.inlineModules(of: entity) : []
         rustOffset = family == .rust ? entity.range.start.utf16Offset : nil
     }

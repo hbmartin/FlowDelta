@@ -139,6 +139,32 @@ final class SCIPCallGraphEnricherTests: XCTestCase {
         )
     }
 
+    func testRustIndexedCallsPreserveRealLibAndMainNamespaces() throws {
+        let path = "src/lib.rs"
+        let source = """
+        mod lib { pub fn save() {} }
+        mod main { pub fn save() {} }
+        fn library() { crate::lib::save(); }
+        fn binary() { crate::main::save(); }
+        fn stale() { crate::lib::save(); }
+        """
+        let lib = "rust-analyzer cargo app 1 lib/lib/save()."
+        let main = "rust-analyzer cargo app 1 main/main/save()."
+        let index = testIndex([(path: path, occurrences: [
+            TestOccurrence(range: [0, 17, 21], symbol: lib, definition: true),
+            TestOccurrence(range: [1, 18, 22], symbol: main, definition: true),
+            TestOccurrence(range: [2, 27, 31], symbol: lib),
+            TestOccurrence(range: [3, 27, 31], symbol: main),
+            TestOccurrence(range: [4, 25, 29], symbol: main)
+        ])])
+        let report = try analyze([(path, .rust, source)])
+        let enriched = try SCIPCallGraphEnricher(indexes: [.init(data: index)], sources: [path: source])
+            .enrichment(of: XCTUnwrap(report.callGraph))
+        XCTAssertEqual(edges(in: enriched.graph), [
+            "binary -> main.save index added", "library -> lib.save index added", "stale -> lib.save direct added"
+        ])
+    }
+
     func testReferenceSpellingMustMatchEvenWhenDefinitionsStillMatch() throws {
         let source = """
         fn foo() {}

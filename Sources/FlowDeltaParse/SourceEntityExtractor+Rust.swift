@@ -44,11 +44,17 @@ extension SourceEntityExtractor {
         let parameters = Set(node.firstChild(fieldName: "type_parameters")?.children.compactMap {
             $0.firstChild(fieldName: "name")?.text
         } ?? [])
-        let generic = type.firstChild(fieldName: "type_arguments")?.children.filter(\.isNamed) ?? []
-        let ownerType = !generic.isEmpty && generic.allSatisfy { parameters.contains($0.text) }
-            ? type.firstChild(fieldName: "type") ?? type : type
-        let owner = rustSpelling(of: ownerType)
-        let outer = rustOuterSpelling(of: ownerType)
+        var nominal = type
+        while ["reference_type", "pointer_type"].contains(nominal.kind),
+              let inner = nominal.firstChild(fieldName: "type")
+        {
+            nominal = inner
+        }
+        let generic = nominal.firstChild(fieldName: "type_arguments")
+        let arguments = generic?.children.filter { $0.isNamed && !$0.kind.hasSuffix("comment") } ?? []
+        let omitted = !arguments.isEmpty && arguments.allSatisfy { parameters.contains($0.text) } ? generic?.id : nil
+        let owner = rustSpelling(of: type, omitting: omitted)
+        let outer = rustOuterSpelling(of: type, omitting: omitted)
         let qualifier = node.firstChild(fieldName: "trait").map { "<\(outer) as \(rustSpelling(of: $0))>" } ?? outer
         return RustImplScope(owner: owner, qualifier: qualifier)
     }
@@ -61,14 +67,16 @@ extension SourceEntityExtractor {
     }
 
     /// Select the outer name from its syntax, before rendering const arguments or reference qualifiers.
-    private static func rustOuterSpelling(of type: SyntaxNode) -> String {
+    private static func rustOuterSpelling(of type: SyntaxNode, omitting arguments: StableID?) -> String {
         var outer = type
         while ["generic_type", "reference_type", "pointer_type"].contains(outer.kind),
               let inner = outer.firstChild(fieldName: "type")
         {
             outer = inner
         }
-        return rustSpelling(of: type, shortening: outer.kind == "scoped_type_identifier" ? outer.id : nil)
+        return rustSpelling(
+            of: type, shortening: outer.kind == "scoped_type_identifier" ? outer.id : nil, omitting: arguments
+        )
     }
 
     /// Marks a module among the containers, which a name can never start with.
@@ -76,10 +84,13 @@ extension SourceEntityExtractor {
 
     /// A type's tokens as written, with a space only between two adjacent words, so that `Box< dyn  Shape >` reads
     /// `Box<dyn Shape>` and `Pair<u8 , u16>` reads `Pair<u8,u16>`, however the source is formatted. Comments drop.
-    static func rustSpelling(of type: SyntaxNode, shortening outer: StableID? = nil) -> String {
+    static func rustSpelling(
+        of type: SyntaxNode, shortening outer: StableID? = nil, omitting omitted: StableID? = nil
+    ) -> String {
         var spelling = ""
         var pending = [type]
         while let node = pending.popLast() {
+            guard node.id != omitted else { continue }
             if node.id == outer, let name = node.firstChild(fieldName: "name") {
                 pending.append(name)
                 continue

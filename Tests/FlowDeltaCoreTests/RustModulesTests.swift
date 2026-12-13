@@ -14,6 +14,27 @@ final class RustModulesTests: XCTestCase {
         XCTAssertEqual(RustModules.crate(ofPath: "scripts/build.rs"), "scripts")
     }
 
+    func testDeclaredTestNamedModulesNeedAnUnconditionalPathToProduction() {
+        let sources = [
+            "src/lib.rs": """
+            mod ordinary;
+            #[cfg(test)]
+            mod gated;
+            """,
+            "src/ordinary/mod.rs": "mod tests;",
+            "src/ordinary/tests/mod.rs": "pub fn ordinary() {}",
+            "src/gated/mod.rs": "mod tests;",
+            "src/gated/tests/mod.rs": "pub fn gated() {}",
+            "tests/integration.rs": "fn integration() {}"
+        ]
+        let index = RustModules.Index(snapshots: sources.map {
+            SourceSnapshot(path: $0.key, revision: RevisionIdentity("r"), language: .rust, text: $0.value)
+        })
+        XCTAssertFalse(index.isTest("src/ordinary/tests/mod.rs"))
+        XCTAssertTrue(index.isTest("src/gated/tests/mod.rs"))
+        XCTAssertTrue(index.isTest("tests/integration.rs"))
+    }
+
     func testCrateNamesComeFromTheirDirectories() {
         XCTAssertEqual(RustModules.crateName(ofCrate: "crates/my-core/src"), "my_core")
         XCTAssertEqual(RustModules.crateName(ofCrate: "engine/src"), "engine")

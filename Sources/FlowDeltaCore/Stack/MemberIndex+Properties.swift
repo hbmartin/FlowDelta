@@ -14,12 +14,17 @@ extension MemberIndex {
         let root: [String]
         let written: String?
         let exact: MemberScope?
+        var rustCrate: String?
         switch owner {
         case let .type(name), let .scriptType(name, _):
             guard let path = resolve(type: name, in: scope) else { return nil }
             (root, written, exact) = (path, name, nil)
         case let .owner(path):
             (root, written, exact) = (path, nil, nil)
+        case let .rustResult(result):
+            guard let origin = rustResultOrigin(result, from: scope) else { return nil }
+            (root, written, exact) = (origin.path, nil, nil)
+            rustCrate = origin.crate
         case let .propertyType(declaration), let .scriptImportedType(declaration, _):
             (root, written, exact) = (declaration.typePath, nil, declaration)
         case let .pythonImportedType(imported):
@@ -34,7 +39,8 @@ extension MemberIndex {
             if let exact {
                 return sameUnit(path: property.scope.path, as: exact)
             }
-            return canSee(type: path, in: property.scope.path, from: scope, named: written)
+            return rustCrate.map { isRustCrate($0, at: property.scope.path, side: scope.side) }
+                ?? canSee(type: path, in: property.scope.path, from: scope, named: written)
         } ?? []
         let candidates = scope.family == .python ? Self.pythonProperties(visible, isStatic: isStatic) : visible
         return commonPropertyReceiver(candidates, tables: tables, scope: scope)
@@ -424,6 +430,11 @@ extension MemberIndex {
         }
         if case let .pythonImportedType(type) = receiver, case let .localClass(declaration) = type.origin {
             return .property(.python, type.typePath, .file(declaration.path))
+        }
+        if case let .rustResult(result) = receiver {
+            return rustResultOrigin(result, includingTests: true).map {
+                .property(.rust, $0.path, .rustCrate($0.crate))
+            } ?? .receiver(.opaque)
         }
         guard case let .propertyType(scope) = receiver else { return .receiver(receiver) }
         let unit: DeclarationUnit = switch scope.family {

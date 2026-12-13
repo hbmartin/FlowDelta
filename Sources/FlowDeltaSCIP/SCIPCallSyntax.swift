@@ -21,8 +21,8 @@ struct SCIPCallSyntax {
             let types = symbol.descriptors.dropLast().filter { $0.suffix == .type || $0.suffix == .typeParameter }
                 .map { RustModules.typeStem($0.name) }.filter { $0 != "impl" }
             let owner = qualifier.map(RustModules.typeStem)
-            var path = Array(namespaces.drop { $0 == "lib" || $0 == "main" })
-            path += types
+            let syntheticRoot = namespaces.first == "lib" || namespaces.first == "main"
+            let path = Array(namespaces.dropFirst(syntheticRoot ? 1 : 0)) + types
             if !rustAbsolute, path.suffix(owner.count).elementsEqual(owner) {
                 return true
             }
