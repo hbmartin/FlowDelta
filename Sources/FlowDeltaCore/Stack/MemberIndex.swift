@@ -454,6 +454,8 @@ package struct MemberIndex: Sendable {
     ///   or through a namespace or default import, or Python's `import m`, that the file qualifies it with
     ///   (`Util.Props`); never when the reader's own file declares a type of that path.
     /// - Go: only a type in the reader's own package.
+    /// - Rust: a type in the reader's own crate, or in its package's library unless its own crate declares a type of
+    ///   the same path (`canSeeRustDeclaration(in:from:type:)`).
     ///
     /// A reader outside test paths ignores the declarations in test paths.
     package func canSee(type typePath: [String], in path: String, from scope: MemberScope, named name: String? = nil)
@@ -465,7 +467,7 @@ package struct MemberIndex: Sendable {
             canSeeGoDeclaration(in: path, from: scope)
         case .script: canSeeScriptType(typePath, in: path, from: scope, named: name)
         case .python: canSeeImportedType(typePath, in: path, from: scope, named: name)
-        case .rust: canSeeRustDeclaration(in: path, from: scope)
+        case .rust: canSeeRustDeclaration(in: path, from: scope, type: typePath)
         }
     }
 

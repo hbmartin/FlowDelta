@@ -56,6 +56,8 @@ extension RustModules {
     package struct Index: Sendable {
         private let files: [String: Set<Module>]
         package let externalCrates: [String: Set<String>]
+        /// The library crates of each binary, test, example or bench crate's package (`packageLibraries(of:)`).
+        let librariesByCrate: [String: Set<String>]
 
         package init(snapshots: [SourceSnapshot]) {
             let sources = Dictionary(snapshots.lazy.filter { $0.language == .rust }.map { ($0.path, $0) }) { first, _ in
@@ -108,6 +110,7 @@ extension RustModules {
             }
             files = resolved
             externalCrates = named
+            librariesByCrate = Self.packageLibraries(among: Set(resolved.values.joined().map(\.crate)))
         }
 
         package func modules(at path: String) -> Set<Module> {

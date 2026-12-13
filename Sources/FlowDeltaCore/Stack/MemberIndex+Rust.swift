@@ -16,8 +16,36 @@ extension MemberIndex {
         if known.contains(canonical) || known.contains(canonical.dropLast() + [stem]) {
             return canonical
         }
+        let crateRelative = Array(qualified.dropFirst())
+        if declaresRustType(crateRelative, inCrates: otherRustCrates(namedBy: qualified, from: scope), from: scope) {
+            return crateRelative
+        }
         guard qualified.count == 1, known.count == 1, let match = known.first else { return nil }
         return match.dropLast() + [spelling]
+    }
+
+    /// The crates other than the reader's own that the first segment of a path of several names: the crates of that
+    /// name, or, when no crate goes by it, the libraries of the reader's packages whose names the layout does not give
+    /// (`RustModules.Index.unnamedPackageLibraries(of:)`), as a binary names its package's library by the package's
+    /// name. Empty for a `crate`, `self` or `super` path.
+    func otherRustCrates(namedBy path: [String], from scope: MemberScope) -> Set<String> {
+        guard let head = path.first, path.count > 1, !["crate", "self", "super"].contains(head),
+              let modules = rustModules[scope.side]
+        else { return [] }
+        let own = Set(modules.modules(at: scope.path).map(\.crate))
+        let named = modules.externalCrates[head, default: []]
+        return named.isEmpty ? Set(own.flatMap(modules.unnamedPackageLibraries(of:))) : named.subtracting(own)
+    }
+
+    /// Whether a file of one of the crates declares the Rust type at the path, as written or, for a specialization
+    /// such as `Pair<u8>`, by its name alone.
+    func declaresRustType(_ typePath: [String], inCrates crates: Set<String>, from scope: MemberScope) -> Bool {
+        guard let modules = rustModules[scope.side], let last = typePath.last, !crates.isEmpty else { return false }
+        let definitions = propertyTables(for: scope).definitionScopes[.rust] ?? [:]
+        let nominal = Array(typePath.dropLast()) + [RustModules.typeStem(last)]
+        return definitions[typePath, default: []].union(definitions[nominal, default: []]).contains { definition in
+            modules.modules(at: definition.path).contains { crates.contains($0.crate) }
+        }
     }
 
     /// A Rust path with its first segment replaced, while it is the name of one of the `use` declarations given, by
@@ -68,15 +96,24 @@ extension MemberIndex {
         }
     }
 
-    /// Whether a Rust declaration in `path` is in the reader's own crate, which can name it by a path or a `use`.
-    /// Visibility (`pub`) is not modelled. A reader outside test paths ignores declarations in test paths.
-    package func canSeeRustDeclaration(in path: String, from scope: MemberScope) -> Bool {
+    /// Whether a Rust declaration in `path` is in a crate the reader can name it in: its own, by a path or a `use`,
+    /// or, for a binary, test, example or bench, its package's library (`RustModules.Index.packageLibraries(of:)`),
+    /// by the package's name. A type of the reader's own crates hides the library's type of the same path, `typePath`
+    /// when given, as the reader's own names mean its own. Visibility (`pub`) is not modelled. A reader outside test
+    /// paths ignores declarations in test paths.
+    package func canSeeRustDeclaration(in path: String, from scope: MemberScope, type typePath: [String]? = nil)
+        -> Bool
+    {
         guard scope.isTest || !SourcePathRole.isTest(path) else { return false }
         guard let modules = rustModules[scope.side] else {
             return Self.rustCrate(ofPath: path) == Self.rustCrate(ofPath: scope.path)
         }
-        let crates = Set(modules.modules(at: scope.path).map(\.crate))
-        return modules.modules(at: path).contains { crates.contains($0.crate) }
+        let own = Set(modules.modules(at: scope.path).map(\.crate))
+        let declaring = Set(modules.modules(at: path).map(\.crate))
+        guard own.isDisjoint(with: declaring) else { return true }
+        let libraries = Set(own.flatMap(modules.packageLibraries(of:)))
+        return !libraries.isDisjoint(with: declaring)
+            && typePath.map { !declaresRustType($0, inCrates: own, from: scope) } != false
     }
 
     package static func rustCrate(ofPath path: String) -> String {

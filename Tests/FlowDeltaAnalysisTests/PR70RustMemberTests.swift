@@ -4,7 +4,8 @@
 import XCTest
 
 /// Rust types and members after PR #70: `impl` owners named through a `use`, modules named like their items, `impl`
-/// owners behind a reference or a pointer, and the results of `crate::`, `self::` and `super::` calls.
+/// owners behind a reference or a pointer, the results of `crate::`, `self::` and `super::` calls, and a binary's
+/// view of its package's library.
 final class PR70RustMemberTests: XCTestCase {
     /// An `impl` in another module names its type through the file's `use`, so its methods belong to the type that
     /// the struct's own module declares, and a path in that file reaches them.
@@ -144,6 +145,107 @@ final class PR70RustMemberTests: XCTestCase {
             let user = try changedEntityID(reader, in: report)
             XCTAssertEqual(totals.filter { $0.user == user }.map(\.definer), [definer], reader)
         }
+    }
+
+    /// A binary names its package's library by the package's name, so the library's types and their methods reach
+    /// it, while its own items still come first: its own `helper` and its own `Cart` beat the library's. A head that
+    /// names no crate, as `tcp` here, never falls back to the library, whose name is known.
+    func testABinaryReachesItsPackageLibraryByThePackageName() throws {
+        let report = try analyzeMembers([
+            ("mypkg/src/lib.rs", .rust, "", Self.packageLibrary),
+            ("mypkg/src/main.rs", .rust, "", """
+            use mypkg::App;
+            use tcp::connect;
+            pub struct Cart { pub count: u8 }
+            impl Cart { pub fn total(&self) -> u8 { self.count } }
+            fn helper() {}
+            fn tally(c: &Cart) -> u8 { c.total() + c.count }
+            fn main() { let app = App::new(); app.launch(); helper(); connect(); }
+            """)
+        ])
+
+        XCTAssertEqual(calls(in: report, from: ["main", "tally"]), [
+            "main -> ?connect -",
+            "main -> App.launch receiver mypkg/src/lib.rs",
+            "main -> App.new receiver mypkg/src/lib.rs",
+            "main -> helper direct mypkg/src/main.rs",
+            "tally -> Cart.total receiver mypkg/src/main.rs"
+        ])
+        let ownCart = try XCTUnwrap(report.entityChanges.first {
+            $0.new?.name == "Cart" && $0.new?.path == "mypkg/src/main.rs"
+        }?.entityID)
+        let tally = try changedEntityID("tally", in: report)
+        let counts = MemberReferences.references(in: report.files).filter { $0.member == "count" && $0.user == tally }
+        XCTAssertEqual(counts.map(\.definer), [ownCart])
+    }
+
+    /// A package at the repository's root has a library whose name only `Cargo.toml` gives, so a binary's `use` of a
+    /// head that names no crate reaches what the library declares at that path.
+    func testABinaryReachesARootPackageLibraryOfUnknownName() throws {
+        let report = try analyzeMembers([
+            ("src/lib.rs", .rust, "", Self.packageLibrary),
+            ("src/main.rs", .rust, "", """
+            use mypkg::App;
+            fn helper() {}
+            fn main() { let app = App::new(); app.launch(); helper(); }
+            """)
+        ])
+
+        XCTAssertEqual(calls(in: report, from: ["main"]), [
+            "main -> App.launch receiver src/lib.rs",
+            "main -> App.new receiver src/lib.rs",
+            "main -> helper direct src/main.rs"
+        ])
+    }
+
+    /// A binary in `src/bin` and an integration test reach their package's library through the provisional `src`
+    /// crate when no `lib.rs` is analyzed.
+    func testABinaryReachesItsPackageLibraryWithoutItsRoot() throws {
+        let report = try analyzeMembers([
+            ("mypkg/src/app.rs", .rust, "", Self.packageLibrary),
+            ("mypkg/src/bin/tool.rs", .rust, "", """
+            use mypkg::app::App;
+            fn run() { let app = App::new(); app.launch(); }
+            """),
+            ("mypkg/tests/api.rs", .rust, "", """
+            use mypkg::app::App;
+            fn check() { let app = App::new(); app.launch(); }
+            """)
+        ])
+
+        XCTAssertEqual(calls(in: report, from: ["run", "check"]), [
+            "check -> App.launch receiver mypkg/src/app.rs",
+            "check -> App.new receiver mypkg/src/app.rs",
+            "run -> App.launch receiver mypkg/src/app.rs",
+            "run -> App.new receiver mypkg/src/app.rs"
+        ])
+    }
+
+    private static let packageLibrary = """
+    pub struct App { pub name: u8 }
+    impl App {
+        pub fn new() -> App { App { name: 0 } }
+        pub fn launch(&self) {}
+    }
+    pub struct Cart { pub count: u8 }
+    impl Cart { pub fn total(&self) -> u8 { self.count } }
+    pub fn helper() {}
+    pub fn connect() {}
+    """
+
+    /// Each call from the callers whose short names are listed, as `caller -> callee resolution path`, where an
+    /// external callee reads as `?name` with no path.
+    private func calls(in report: RevisionFlowDeltaReport, from callers: Set<String>) -> [String] {
+        guard let graph = report.callGraph else { return [] }
+        let nodes = Dictionary(graph.nodes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return graph.edges.compactMap { edge -> String? in
+            guard let caller = nodes[edge.caller], let callee = nodes[edge.callee] else { return nil }
+            let from = String(caller.name.prefix { $0 != "(" })
+            guard callers.contains(from) else { return nil }
+            let name = String(callee.name.prefix { $0 != "(" })
+            let target = callee.external ? "?\(name) -" : "\(name) \(edge.resolution?.rawValue ?? "-")"
+            return "\(from) -> \(target)\(callee.path.map { " " + $0 } ?? "")"
+        }.sorted()
     }
 
     /// Each entity of a `src/lib.rs` with the source, as `kind qualifiedName [container] parameters`.
