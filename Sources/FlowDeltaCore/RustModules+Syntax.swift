@@ -10,6 +10,8 @@ package extension RustModules {
         package var externalModules: [[String]] = []
         package var declaredModules: [[String]] = []
         var unconditionalModules: [[String]] = []
+        /// Whether an inner `#![cfg(...)]` or `#![cfg_attr(...)]` gates the whole file.
+        var isConditional = false
         package var macros: [Macro] = []
         package var signatures: [Int: CallableSignature] = [:]
     }
@@ -30,7 +32,10 @@ package extension RustModules {
     static func moduleDeclarations(in text: String) -> ModuleDeclarations? {
         facts(in: text).map {
             ModuleDeclarations(
-                external: $0.externalModules, declared: $0.declaredModules, unconditional: $0.unconditionalModules
+                external: $0.externalModules,
+                declared: $0.declaredModules,
+                unconditional: $0.unconditionalModules,
+                conditional: $0.isConditional ? true : nil
             )
         }
     }
@@ -83,9 +88,10 @@ private struct RustFileSyntax {
         var facts = RustModules.FileFacts()
         var remaining = AnalysisLimits.default.maximumSyntaxNodesPerFile
         var pending = [(node: root, location: Location())]
-        while let (node, location) = pending.popLast() {
+        while let (node, entered) = pending.popLast() {
             guard remaining > 0 else { return nil }
             remaining -= 1
+            let location = innerCondition(node, at: entered, into: &facts)
             if let next = node.nextNamedSibling {
                 pending.append((next, location))
             }
@@ -139,14 +145,34 @@ private struct RustFileSyntax {
         while let sibling = previous,
               ["attribute_item", "line_comment", "block_comment"].contains(sibling.nodeType ?? "")
         {
-            if sibling.nodeType == "attribute_item", let attribute = sibling.namedChild(at: 0),
-               let name = spelling(attribute.namedChild(at: 0)), name == "cfg" || name == "cfg_attr"
-            {
+            if sibling.nodeType == "attribute_item", isConditional(sibling) {
                 return true
             }
             previous = sibling.previousNamedSibling
         }
         return false
+    }
+
+    /// Whether an outer or inner attribute item is `cfg` or `cfg_attr`.
+    private func isConditional(_ item: Node) -> Bool {
+        guard let attribute = item.namedChild(at: 0), let name = spelling(attribute.namedChild(at: 0)) else {
+            return false
+        }
+        return name == "cfg" || name == "cfg_attr"
+    }
+
+    /// The location of the items after a node. An inner `#![cfg(...)]` gates the file, the inline module or the
+    /// other item it is in, like the same attribute written outside that item.
+    private func innerCondition(_ node: Node, at location: Location, into facts: inout RustModules.FileFacts)
+        -> Location
+    {
+        guard node.nodeType == "inner_attribute_item", isConditional(node) else { return location }
+        if node.parent?.nodeType == "source_file" {
+            facts.isConditional = true
+        }
+        var gated = location
+        gated.conditionalModule = true
+        return gated
     }
 
     private func record(

@@ -69,17 +69,28 @@ extension GitComparisonPlan {
         ) }
     }
 
+    /// The texts of the paths that exist on a comparison side and fit the byte limit, in the order asked, stopping
+    /// after `maximumTexts` of them when given. Paths that do not exist cost a lookup and no read.
     func optionalSourceTexts(
-        _ paths: [String], source: Source, runner: GitCommandRunner, limit: Int, fallbackLanguage: SourceLanguage? = nil
+        _ paths: [String],
+        source: Source,
+        runner: GitCommandRunner,
+        limit: Int,
+        fallbackLanguage: SourceLanguage? = nil,
+        maximumTexts: Int? = nil
     ) async throws -> [(String, String)] {
+        let maximumTexts = maximumTexts ?? paths.count
         if source == .workingTree {
             let reader = WorkingTreeReader(rootURL: topLevel)
-            return paths.compactMap { path in
-                guard let language = SourceLanguage(path: path) ?? fallbackLanguage,
-                      let snapshot = try? reader.snapshot(path: path, language: language, limit: limit)
-                else { return nil }
-                return (path, snapshot.text)
+            var texts: [(String, String)] = []
+            for path in paths where texts.count < maximumTexts {
+                if let language = SourceLanguage(path: path) ?? fallbackLanguage,
+                   let snapshot = try? reader.snapshot(path: path, language: language, limit: limit)
+                {
+                    texts.append((path, snapshot.text))
+                }
             }
+            return texts
         }
         let safePaths = paths.filter { !$0.contains(where: \.isNewline) }
         guard !safePaths.isEmpty else { return [] }
@@ -93,13 +104,14 @@ extension GitComparisonPlan {
             )
             let lines = String(data: descriptions, encoding: .utf8)?.split(whereSeparator: \.isNewline) ?? []
             guard lines.count == safePaths.count else { return [] }
-            let blobs = zip(safePaths, lines).compactMap { path, line -> GitBlobRequest? in
+            let existing = zip(safePaths, lines).compactMap { path, line -> GitBlobRequest? in
                 let fields = line.split(separator: " ")
                 guard fields.count == 3, fields[1] == "blob", let count = Int(fields[2]), count <= limit else {
                     return nil
                 }
                 return GitBlobRequest(objectID: String(fields[0]), path: path)
             }
+            let blobs = Array(existing.prefix(maximumTexts))
             let objects = try await GitObjectBatch(runner: runner, repositoryURL: topLevel).texts(
                 for: blobs,
                 limit: limit

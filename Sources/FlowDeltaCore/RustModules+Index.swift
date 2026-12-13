@@ -171,6 +171,7 @@ extension RustModules {
                         continue
                     }
                     let included = always && declarations[file]?.unconditional?.contains(child) == true
+                        && declarations[target]?.conditional != true
                     pending.append((target, Module(crate: module.crate, path: module.path + child), stem, included))
                 }
             }
@@ -191,7 +192,8 @@ extension RustModules {
                 declarations[snapshot.path] = ModuleDeclarations(
                     external: facts?.externalModules ?? [],
                     declared: facts?.declaredModules ?? [],
-                    unconditional: facts?.unconditionalModules
+                    unconditional: facts?.unconditionalModules,
+                    conditional: facts?.isConditional == true ? true : nil
                 )
             }
             return (declarations, libraryNames)
@@ -206,7 +208,11 @@ extension RustModules {
                 imports: imports,
                 absolute: absolute,
                 qualifier: true,
-                localModule: { declaresModule(.init(crate: module.crate, path: module.path + [$0])) }
+                localModule: { declaresModule(.init(crate: module.crate, path: module.path + [$0])) },
+                importsModule: { binding in
+                    qualifierModules(binding.path, from: module, imports: [], absolute: binding.absolute)
+                        .contains(where: declaresModule)
+                }
             ) else { return [] }
             let path = expansion.path
             guard let first = path.first else { return expansion.absolute ? [] : [module] }
