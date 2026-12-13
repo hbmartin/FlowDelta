@@ -417,6 +417,8 @@ extension BindingWalker {
             walkRustConditionalControl(node)
         case "match_expression", "for_expression":
             walkRustValueControl(node)
+        case "loop_expression":
+            walkRustLoop(node)
         case "let_chain", "binary_expression":
             guard isRustShortCircuit(node) else { return false }
             let branches = rustConditionBranches(node)
@@ -425,6 +427,19 @@ extension BindingWalker {
             return false
         }
         return true
+    }
+
+    /// Only its own `break` leaves a `loop`, so a body that returns after one still goes on to what follows the
+    /// loop, where its writes may reach. A body that returns without one ends the walk.
+    private mutating func walkRustLoop(_ node: SyntaxNode) {
+        var iteration = self
+        iteration.walkChildren(of: node)
+        guard !iteration.continues, Self.rustLoopBreaks(node) else {
+            self = iteration
+            return
+        }
+        iteration.continues = true
+        mergeBranches([self, iteration])
     }
 
     /// Branch facts include the incoming definitions. Only definitions shared by every path can kill an earlier one.

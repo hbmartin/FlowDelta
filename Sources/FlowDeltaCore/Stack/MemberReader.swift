@@ -47,6 +47,8 @@ package struct MemberReader: Sendable {
     let hasSupplementalScriptExports: Bool
     package let scriptFacts: ScriptModuleFacts?
     let rustFacts: RustModules.FileFacts?
+    /// Whether the reader's path is a Rust file's, whether or not its syntax facts were read.
+    let isRust: Bool
     let isAmbientScript: Bool
     let scriptGlobalTypes: Set<[String]>
 
@@ -70,6 +72,7 @@ package struct MemberReader: Sendable {
         let facts = snapshot?.scriptFacts
         scriptFacts = facts
         rustFacts = snapshot?.rustFacts
+        isRust = (snapshot?.path ?? entities.first?.path).flatMap(SourceLanguage.init(path:)) == .rust
         hasSupplementalScriptExports = snapshot == nil && entities.isEmpty && supplementalLocalExports != nil
         scriptFileNames = Set(entities.filter { entity in
             entity.kind == .topLevelBinding || entity.kind == .function || entity.kind == .type
@@ -326,7 +329,7 @@ package struct MemberReader: Sendable {
         let namespace = pythonNamespace(for: entity)
         return Context(
             family: MemberFamily(language),
-            selfType: MemberDeclarations.container(of: entity),
+            selfType: MemberDeclarations.container(of: entity, language: language),
             selfNames: selfNames(of: entity, language: language),
             ownerPath: ownerPath ?? MemberIndex.indexedTypePath(of: entity, facts: scriptFacts, rustFacts: rustFacts),
             bindings: MemberReceiverBindings(
@@ -415,21 +418,6 @@ package struct MemberReader: Sendable {
         case let .scriptImportedType(scope, _): .scriptImportedType(scope, isStatic: false)
         case let .scriptLocalClass(type, _): .scriptLocalClass(type, isStatic: false)
         default: receiver
-        }
-    }
-
-    /// The expression that a destructured value reads its members from: the value when it is a name, a member
-    /// access, a call, `new`, `this` or an `as` or `satisfies` cast, or the operand of `await`, of a non-null `!` or
-    /// of parentheses. Nil for any other value, such as `a ?? b` or `c ? a : b`, whose last token need not be its
-    /// type's.
-    private static func receiverExpression(in value: SyntaxNode) -> SyntaxNode? {
-        switch value.kind {
-        case "identifier", "member_expression", "call_expression", "new_expression", "this", "as_expression":
-            value
-        case "parenthesized_expression", "await_expression", "non_null_expression", "satisfies_expression":
-            value.children.first { $0.isNamed && !$0.kind.hasSuffix("comment") }.flatMap(receiverExpression(in:))
-        default:
-            nil
         }
     }
 
@@ -593,5 +581,20 @@ extension MemberReader {
     /// Returns `local` when no named import supplies another name.
     func importedName(of local: String) -> String {
         moduleImports.lazy.compactMap { $0.names[local] }.first { $0 != "default" } ?? local
+    }
+
+    /// The expression that a destructured value reads its members from: the value when it is a name, a member
+    /// access, a call, `new`, `this` or an `as` or `satisfies` cast, or the operand of `await`, of a non-null `!` or
+    /// of parentheses. Nil for any other value, such as `a ?? b` or `c ? a : b`, whose last token need not be its
+    /// type's.
+    private static func receiverExpression(in value: SyntaxNode) -> SyntaxNode? {
+        switch value.kind {
+        case "identifier", "member_expression", "call_expression", "new_expression", "this", "as_expression":
+            value
+        case "parenthesized_expression", "await_expression", "non_null_expression", "satisfies_expression":
+            value.children.first { $0.isNamed && !$0.kind.hasSuffix("comment") }.flatMap(receiverExpression(in:))
+        default:
+            nil
+        }
     }
 }

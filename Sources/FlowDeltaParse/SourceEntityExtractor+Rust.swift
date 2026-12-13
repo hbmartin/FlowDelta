@@ -45,14 +45,19 @@ extension SourceEntityExtractor {
             $0.firstChild(fieldName: "name")?.text
         } ?? [])
         var nominal = type
+        // A reference's lifetime is a name the `impl` chooses, so `&'a Vector` and `&Vector` are one owner.
+        var omitted: Set<StableID> = []
         while ["reference_type", "pointer_type"].contains(nominal.kind),
               let inner = nominal.firstChild(fieldName: "type")
         {
+            omitted.formUnion(nominal.children.filter { $0.kind == "lifetime" }.map(\.id))
             nominal = inner
         }
         let generic = nominal.firstChild(fieldName: "type_arguments")
         let arguments = generic?.children.filter { $0.isNamed && !$0.kind.hasSuffix("comment") } ?? []
-        let omitted = !arguments.isEmpty && arguments.allSatisfy { parameters.contains($0.text) } ? generic?.id : nil
+        if let generic, !arguments.isEmpty, arguments.allSatisfy({ parameters.contains($0.text) }) {
+            omitted.insert(generic.id)
+        }
         let owner = rustSpelling(of: type, omitting: omitted)
         let outer = rustOuterSpelling(of: type, omitting: omitted)
         let qualifier = node.firstChild(fieldName: "trait").map { "<\(outer) as \(rustSpelling(of: $0))>" } ?? outer
@@ -67,7 +72,7 @@ extension SourceEntityExtractor {
     }
 
     /// Select the outer name from its syntax, before rendering const arguments or reference qualifiers.
-    private static func rustOuterSpelling(of type: SyntaxNode, omitting arguments: StableID?) -> String {
+    private static func rustOuterSpelling(of type: SyntaxNode, omitting omitted: Set<StableID>) -> String {
         var outer = type
         while ["generic_type", "reference_type", "pointer_type"].contains(outer.kind),
               let inner = outer.firstChild(fieldName: "type")
@@ -75,7 +80,7 @@ extension SourceEntityExtractor {
             outer = inner
         }
         return rustSpelling(
-            of: type, shortening: outer.kind == "scoped_type_identifier" ? outer.id : nil, omitting: arguments
+            of: type, shortening: outer.kind == "scoped_type_identifier" ? outer.id : nil, omitting: omitted
         )
     }
 
@@ -85,12 +90,12 @@ extension SourceEntityExtractor {
     /// A type's tokens as written, with a space only between two adjacent words, so that `Box< dyn  Shape >` reads
     /// `Box<dyn Shape>` and `Pair<u8 , u16>` reads `Pair<u8,u16>`, however the source is formatted. Comments drop.
     static func rustSpelling(
-        of type: SyntaxNode, shortening outer: StableID? = nil, omitting omitted: StableID? = nil
+        of type: SyntaxNode, shortening outer: StableID? = nil, omitting omitted: Set<StableID> = []
     ) -> String {
         var spelling = ""
         var pending = [type]
         while let node = pending.popLast() {
-            guard node.id != omitted else { continue }
+            guard !omitted.contains(node.id) else { continue }
             if node.id == outer, let name = node.firstChild(fieldName: "name") {
                 pending.append(name)
                 continue

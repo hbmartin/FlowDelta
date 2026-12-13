@@ -171,6 +171,7 @@ extension RustModules {
                         continue
                     }
                     let included = always && declarations[file]?.unconditional?.contains(child) == true
+                        && declarations[target]?.conditional != true
                     pending.append((target, Module(crate: module.crate, path: module.path + child), stem, included))
                 }
             }
@@ -191,7 +192,8 @@ extension RustModules {
                 declarations[snapshot.path] = ModuleDeclarations(
                     external: facts?.externalModules ?? [],
                     declared: facts?.declaredModules ?? [],
-                    unconditional: facts?.unconditionalModules
+                    unconditional: facts?.unconditionalModules,
+                    conditional: facts?.isConditional == true ? true : nil
                 )
             }
             return (declarations, libraryNames)
@@ -206,7 +208,8 @@ extension RustModules {
                 imports: imports,
                 absolute: absolute,
                 qualifier: true,
-                localModule: { declaresModule(.init(crate: module.crate, path: module.path + [$0])) }
+                localModule: { declaresModule(.init(crate: module.crate, path: module.path + [$0])) },
+                importsModule: { importsModule($0, from: module) }
             ) else { return [] }
             let path = expansion.path
             guard let first = path.first else { return expansion.absolute ? [] : [module] }
@@ -234,6 +237,13 @@ extension RustModules {
                 return Set(external.map { Module(crate: $0, path: rest) })
             }
             return [local]
+        }
+
+        /// Whether a `use` declaration in the module names a module the analyzed files declare, which lets a
+        /// qualifier expand through an import named like its own head (`RustModules.expandImports`).
+        func importsModule(_ binding: Import, from module: Module) -> Bool {
+            qualifierModules(binding.path, from: module, imports: [], absolute: binding.absolute)
+                .contains(where: declaresModule)
         }
 
         package func isTest(_ path: String) -> Bool {

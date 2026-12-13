@@ -52,6 +52,8 @@ extension RustModules {
     }
 
     /// A target under an ancestor called src needs evidence of a separate package with its own source directory.
+    /// With no src on the path and no known package, the innermost target directory holds the crate, as a package
+    /// nested under `examples/` has `tests/` of its own.
     static func targetContainer(in parts: [String], packageSources: Set<String>) -> Int? {
         let candidates = parts.indices.filter { targetDirectories.contains(parts[$0]) }
         let source = sourceDirectory(in: parts, packageSources: packageSources)
@@ -61,7 +63,7 @@ extension RustModules {
         }) {
             return known
         }
-        return source == nil ? candidates.first : nil
+        return source == nil ? candidates.last : nil
     }
 
     /// Before reading the revision, both the enclosing src and a potential target's sibling src are candidates.
