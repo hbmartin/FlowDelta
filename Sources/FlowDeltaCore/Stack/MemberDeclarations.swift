@@ -34,9 +34,17 @@ enum MemberDeclarations {
     }
 
     /// The type the entity is or is declared in, by its last name component, such as `Inner` for a method in an
-    /// `extension Outer.Inner`, or nil when it is neither.
+    /// `extension Outer.Inner`, or nil when it is neither. A Rust `impl` for a reference or a pointer, such as
+    /// `impl Add for &'a Vector`, extends the type it points to, `Vector`.
     static func container(of entity: SourceEntity) -> String? {
-        ownType(of: entity) ?? entity.resolvedContainerPath.last?.split(separator: ".").last.map(String.init)
+        if let own = ownType(of: entity) {
+            return own
+        }
+        guard let owner = entity.resolvedContainerPath.last else { return nil }
+        if SourceLanguage(path: entity.path) == .rust {
+            return RustModules.receiverPointee(owner)
+        }
+        return owner.split(separator: ".").last.map(String.init)
     }
 
     /// The member a method entity is: its name, or nil when it is not a method.

@@ -360,10 +360,65 @@ final class PR73RustMemberTests: XCTestCase {
         return MemberReader.rustOwnerPath(endingAt: index, in: tokens)
     }
 
+    // MARK: Reference impls
+
+    /// `Self` in an `impl` for a reference is the type it points to, whose factories give their declared results.
+    func testSelfInAReferenceImplFindsItsFactoryResult() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        pub struct Vector;
+        pub struct Matrix;
+        pub struct Span;
+        impl Span { pub fn measure_len(&self) -> u8 { 0 } }
+        pub trait Measure {
+            fn make() -> Span;
+            fn total(self) -> u8;
+        }
+        impl<'a> Measure for &'a Vector {
+            fn make() -> Span { Span }
+            fn total(self) -> u8 { Self::make().measure_len() }
+        }
+        impl Measure for &mut Matrix {
+            fn make() -> Span { Span }
+            fn total(self) -> u8 { Self::make().measure_len() }
+        }
+        """)])
+
+        XCTAssertEqual(calls(in: report, from: ["total"], to: ["measure_len"]), [
+            "total -> Span.measure_len receiver src/lib.rs",
+            "total -> Span.measure_len receiver src/lib.rs"
+        ])
+    }
+
+    /// A variable named after a type reads the members of that type's reference `impl`s, among the types that
+    /// declare a member of the name.
+    func testAVariableNamedAfterATypeReachesItsReferenceImpl() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        pub struct Vector;
+        pub struct Matrix;
+        pub trait Scale { fn scale_by(self, factor: u8); }
+        impl<'a> Scale for &'a Vector { fn scale_by(self, factor: u8) {} }
+        impl Scale for &mut Matrix { fn scale_by(self, factor: u8) {} }
+        pub fn through_vector(list: Unknown) { each!(vector in list => vector.scale_by(2)); }
+        pub fn through_matrix(list: Unknown) { select! { matrix = list.recv() => { matrix.scale_by(3); } } }
+        """)])
+
+        let links = MemberReferences.references(in: report.files).filter { $0.member == "scale_by" }
+        let expected = try [("through_matrix", "Matrix"), ("through_vector", "Vector")].map { reader, type in
+            let method = try XCTUnwrap(report.entityChanges.first { change in
+                change.new?.name == "scale_by"
+                    && change.new?.resolvedContainerPath.last.map(RustModules.receiverPointee) == type
+            }?.entityID, type)
+            return try [changedEntityID(reader, in: report), method]
+        }
+        XCTAssertEqual(Set(links.map { [$0.user, $0.definer] }), Set(expected))
+        XCTAssertEqual(links.count, 2)
+    }
+
     // MARK: Support
 
     /// Each call from the callers whose short names are listed to a callee whose short name is, as
-    /// `caller -> callee resolution path`, where an external callee reads as `?name` with no path.
+    /// `caller -> callee resolution path`, where the caller reads as its short name, which no lifetime or reference
+    /// of an `impl` is part of, and an external callee as `?name` with no path.
     private func calls(
         in report: RevisionFlowDeltaReport, from callers: Set<String>, to callees: Set<String>
     ) -> [String] {
@@ -373,10 +428,11 @@ final class PR73RustMemberTests: XCTestCase {
             guard let caller = nodes[edge.caller], let callee = nodes[edge.callee] else { return nil }
             let from = String(caller.name.prefix { $0 != "(" })
             let name = String(callee.name.prefix { $0 != "(" })
-            guard callers.contains(from), let short = name.split(separator: ".").last, callees.contains(String(short))
+            guard let reader = from.split(separator: ".").last, callers.contains(String(reader)),
+                  let short = name.split(separator: ".").last, callees.contains(String(short))
             else { return nil }
             let target = callee.external ? "?\(name) -" : "\(name) \(edge.resolution?.rawValue ?? "-")"
-            return "\(from) -> \(target)\(callee.path.map { " " + $0 } ?? "")"
+            return "\(reader) -> \(target)\(callee.path.map { " " + $0 } ?? "")"
         }.sorted()
     }
 }
