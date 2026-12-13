@@ -102,11 +102,12 @@ final class CallGraphBuilderTests: XCTestCase {
         let sites = try callSites(of: .go, at: "p/f.go", """
         package p
         func f() {
-            Make[T](); Make[time.Duration](); Make[string](); funcs[i](); funcs[0](); funcs[key()]()
+            Make[T](); Make[time.Duration](); Make[string](); Make[*int](); Make[(int)]()
+            funcs[i](); funcs[0](); funcs[key()]()
         }
         """)
 
-        XCTAssertEqual(sites, ["Make", "Make", "Make", "key"])
+        XCTAssertEqual(sites, ["Make", "Make", "Make", "Make", "Make", "key"])
     }
 
     func testRustCallShapes() throws {

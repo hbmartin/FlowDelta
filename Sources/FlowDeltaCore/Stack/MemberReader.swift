@@ -46,6 +46,7 @@ package struct MemberReader: Sendable {
     /// Git export metadata for a module whose declarations were not analyzed.
     let hasSupplementalScriptExports: Bool
     package let scriptFacts: ScriptModuleFacts?
+    let rustFacts: RustModules.FileFacts?
     let isAmbientScript: Bool
     let scriptGlobalTypes: Set<[String]>
 
@@ -68,6 +69,7 @@ package struct MemberReader: Sendable {
         self.pythonNamespace = pythonNamespace
         let facts = snapshot?.scriptFacts
         scriptFacts = facts
+        rustFacts = snapshot?.rustFacts
         hasSupplementalScriptExports = snapshot == nil && entities.isEmpty && supplementalLocalExports != nil
         scriptFileNames = Set(entities.filter { entity in
             entity.kind == .topLevelBinding || entity.kind == .function || entity.kind == .type
@@ -144,12 +146,6 @@ package struct MemberReader: Sendable {
         }
         guard name != "default" else { return (scriptLocalExports[name], []) }
         return (name, scriptReexports.filter(\.importsAll).map { ($0.module, [name] + tail) })
-    }
-
-    /// The original name imported as `local`, such as `Props` in `{ Props as P }`.
-    /// Returns `local` when no named import supplies another name.
-    func importedName(of local: String) -> String {
-        moduleImports.lazy.compactMap { $0.names[local] }.first { $0 != "default" } ?? local
     }
 
     package static func isStatic(_ entity: SourceEntity) -> Bool {
@@ -585,5 +581,13 @@ package struct MemberReader: Sendable {
     private func textNamesType(_ token: SyntaxNode, family: MemberFamily) -> Bool {
         let name = MemberReferences.identifier(token.text)
         return typeNames.declared[family]?.contains(name) == true || name.first?.isUppercase == true
+    }
+}
+
+extension MemberReader {
+    /// The original name imported as `local`, such as `Props` in `{ Props as P }`.
+    /// Returns `local` when no named import supplies another name.
+    func importedName(of local: String) -> String {
+        moduleImports.lazy.compactMap { $0.names[local] }.first { $0 != "default" } ?? local
     }
 }

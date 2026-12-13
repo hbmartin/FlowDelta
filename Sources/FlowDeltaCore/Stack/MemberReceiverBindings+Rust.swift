@@ -5,7 +5,11 @@ extension MemberReceiverBindings {
     /// gives its name that type; a `for` over a typed collection gives the element type; any other name only
     /// shadows outer ones.
     static func collectRust(
-        _ node: SyntaxNode, in range: Range<Int>, typeNames: MemberTypeNames, into bindings: inout [String: [Binding]]
+        _ node: SyntaxNode,
+        in range: Range<Int>,
+        successEnd: Int?,
+        typeNames: MemberTypeNames,
+        into bindings: inout [String: [Binding]]
     ) {
         switch node.kind {
         case "let_declaration":
@@ -18,10 +22,18 @@ extension MemberReceiverBindings {
             } else {
                 ReceiverTypeHint()
             }
-            bindRustPattern(pattern, hint: hint, explicit: declared != nil, in: range, into: &bindings)
+            bindRustPattern(
+                pattern,
+                hint: hint,
+                explicit: declared != nil,
+                allowUppercase: true,
+                in: range,
+                into: &bindings
+            )
         case "let_condition":
-            guard let pattern = node.firstChild(fieldName: "pattern") else { return }
-            bindRustPattern(pattern, hint: ReceiverTypeHint(), explicit: false, in: range, into: &bindings)
+            guard let pattern = node.firstChild(fieldName: "pattern"), let successEnd else { return }
+            let scope = range.lowerBound ..< max(range.lowerBound, successEnd)
+            bindRustPattern(pattern, hint: ReceiverTypeHint(), explicit: false, in: scope, into: &bindings)
         case "for_expression":
             guard let pattern = node.firstChild(fieldName: "pattern"), let body = node.firstChild(fieldName: "body")
             else { return }
@@ -32,7 +44,8 @@ extension MemberReceiverBindings {
             bindRustPattern(pattern, hint: ReceiverTypeHint(type: element), explicit: false, in: scope, into: &bindings)
         case "match_arm":
             guard let pattern = node.firstChild(fieldName: "pattern") else { return }
-            let scope = pattern.range.end.utf16Offset ..< node.range.end.utf16Offset
+            let start = pattern.firstChild(fieldName: "condition")?.range.start ?? pattern.range.end
+            let scope = start.utf16Offset ..< node.range.end.utf16Offset
             bindRustPattern(pattern, hint: ReceiverTypeHint(), explicit: false, in: scope, into: &bindings)
         default:
             return
@@ -45,6 +58,7 @@ extension MemberReceiverBindings {
         _ pattern: SyntaxNode,
         hint: ReceiverTypeHint,
         explicit: Bool,
+        allowUppercase: Bool = false,
         in range: Range<Int>,
         into bindings: inout [String: [Binding]]
     ) {
@@ -52,13 +66,25 @@ extension MemberReceiverBindings {
             : pattern.kind == "mut_pattern" || pattern.kind == "ref_pattern"
             ? pattern.children.first { $0.kind == "identifier" } : nil
         if let bare {
-            guard bare.text.first?.isUppercase != true else { return }
+            guard allowUppercase || pattern.kind != "identifier" || bare.text.first?.isUppercase != true else { return }
             let known = explicit || hint.type != nil || hint.iteration != nil
-            addBinding(bare.text, hint: hint, evidence: known ? .known : .weak, in: range, into: &bindings)
+            addBinding(
+                RustModules.identifier(bare.text),
+                hint: hint,
+                evidence: known ? .known : .weak,
+                in: range,
+                into: &bindings
+            )
             return
         }
         for name in rustPatternNames(pattern) {
-            addBinding(name, hint: ReceiverTypeHint(), evidence: .weak, in: range, into: &bindings)
+            addBinding(
+                RustModules.identifier(name),
+                hint: ReceiverTypeHint(),
+                evidence: .weak,
+                in: range,
+                into: &bindings
+            )
         }
     }
 
@@ -68,6 +94,9 @@ extension MemberReceiverBindings {
         var names: [String] = []
         var pending = [pattern]
         while let node = pending.popLast() {
+            if node.fieldName == "condition" {
+                continue
+            }
             switch node.kind {
             case "identifier":
                 if node.fieldName != "type", node.fieldName != "name", node.text.first?.isUppercase != true {
@@ -123,14 +152,13 @@ extension MemberReceiverBindings {
         case "identifier" where visibleBinding(callee.text, at: callee, in: bindings) == nil:
             return ReceiverTypeHint(type: typeNames.result(of: callee.text, family: .rust))
         case "scoped_identifier":
-            guard let path = callee.firstChild(fieldName: "path"), let name = callee.firstChild(fieldName: "name"),
-                  let owner = rustTypeName(of: path)
+            guard let path = callee.firstChild(fieldName: "path"), let name = callee.firstChild(fieldName: "name")
             else { return ReceiverTypeHint() }
-            if MemberReader.isRustConstructorName(name.text) {
-                return ReceiverTypeHint(type: owner)
+            let owner = rustTypeName(of: path)
+            if let result = typeNames.rustResult(of: name.text, through: path.text) {
+                return ReceiverTypeHint(type: result == "Self" ? owner : result)
             }
-            let result = typeNames.result(of: name.text, family: .rust)
-            return ReceiverTypeHint(type: result == "Self" ? owner : result)
+            return ReceiverTypeHint(type: MemberReader.isRustConstructorName(name.text) ? owner : nil)
         case "field_expression":
             // `v.iter()` and its kin iterate what `v` holds, so `for x in v.iter()` reads as `for x in v`.
             guard let field = callee.firstChild(fieldName: "field"), rustIterationAdapters.contains(field.text),
@@ -148,22 +176,11 @@ extension MemberReceiverBindings {
     /// The name of the type a path or type node names, by its last segment, such as `Cart` for `crate::cart::Cart`
     /// or `Cart<T>`; nil for a lowercase segment, which names a module or a function, and for `Self`.
     static func rustTypeName(of node: SyntaxNode) -> String? {
-        var current = node
-        while true {
-            switch current.kind {
-            case "generic_type", "generic_type_with_turbofish":
-                guard let type = current.firstChild(fieldName: "type") else { return nil }
-                current = type
-            case "scoped_identifier", "scoped_type_identifier":
-                guard let name = current.firstChild(fieldName: "name") else { return nil }
-                current = name
-            case "identifier", "type_identifier":
-                let text = current.text
-                return text.first?.isUppercase == true && text != "Self" ? text : nil
-            default:
-                return nil
-            }
+        let path = RustModules.pathSegments(node.text)
+        guard let type = path.last, RustModules.typeStem(type).first?.isUppercase == true, type != "Self" else {
+            return nil
         }
+        return node.text.hasPrefix("::") ? "::" + path.joined(separator: "::") : path.joined(separator: "::")
     }
 }
 
@@ -172,7 +189,12 @@ extension ReceiverTypeHint {
     /// `Box<T>` gives `T`, a collection such as `Vec<T>`, `[T]` or `HashSet<T>` iterates `T`, and a path gives its last
     /// segment.
     static func rust(_ tokens: [String]) -> Self {
-        var spelling = Array(tokens.drop {
+        var start = tokens.startIndex
+        while start + 1 < tokens.endIndex, ["&", "&&"].contains(tokens[start]), tokens[start + 1] == "'" {
+            guard start + 2 < tokens.endIndex else { return Self() }
+            start += 3
+        }
+        var spelling = Array(tokens[start...].drop {
             $0 == ":" || $0 == "&" || $0 == "&&" || $0 == "mut" || $0 == "dyn" || $0 == "impl" || $0.hasPrefix("'")
         })
         if spelling.first == "[", let end = spelling.lastIndex(of: "]") {
@@ -189,12 +211,12 @@ extension ReceiverTypeHint {
             if rustSequences.contains(head) {
                 return Self(iteration: [rust(argument).type])
             }
-            spelling = Array(spelling[..<open])
+            break
         }
-        guard let last = spelling.last, spelling.count == 1 || spelling.dropLast().last == "::",
-              last.first?.isUppercase == true, last != "Self", MemberReferences.isIdentifier(last)
+        let path = RustModules.pathSegments(spelling.joined())
+        guard let last = path.last, last != "Self", MemberReferences.isIdentifier(RustModules.typeStem(last))
         else { return Self() }
-        return Self(type: last)
+        return Self(type: path.joined(separator: "::"))
     }
 
     private static let rustPointers: Set<String> = ["Arc", "Box", "Cell", "Cow", "Mutex", "Rc", "RefCell", "RwLock"]

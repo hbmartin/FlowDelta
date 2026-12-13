@@ -58,7 +58,7 @@ package struct MemberReceiverBindings: Sendable {
         let parameters = language == .go ? Self.goParameterBindings(of: entity)
             : Self.parameters(of: entity, language: language)
         for (name, hint) in parameters {
-            result[name, default: []].append(Binding(
+            result[language == .rust ? RustModules.identifier(name) : name, default: []].append(Binding(
                 hint: hint,
                 evidence: .annotated,
                 from: start,
@@ -132,12 +132,17 @@ extension MemberReceiverBindings {
         bindings: inout [String: [Binding]]
     ) {
         let bodyScope = body.range.start.utf16Offset ..< body.range.end.utf16Offset
-        var pending: [(SyntaxNode, Range<Int>, SyntaxNode?)] = body.children.reversed().map { ($0, bodyScope, nil) }
-        while let (node, enclosingScope, switchAlias) = pending.popLast() {
+        var pending: [(SyntaxNode, Range<Int>, SyntaxNode?, Int?)] = body.children.reversed().map { (
+            $0,
+            bodyScope,
+            nil,
+            nil
+        ) }
+        while let (node, enclosingScope, switchAlias, rustSuccessEnd) = pending.popLast() {
             if functions.contains(node.kind) {
                 if let nested = bindNestedCallable(node, language: language, into: &bindings) {
                     let range = nested.range.utf16Range
-                    pending.append(contentsOf: nested.children.reversed().map { ($0, range, nil) })
+                    pending.append(contentsOf: nested.children.reversed().map { ($0, range, nil, nil) })
                 }
                 continue
             }
@@ -176,13 +181,21 @@ extension MemberReceiverBindings {
             case .swift:
                 collectSwift(node, through: enclosingScope.upperBound, into: &bindings)
             case .rust:
-                collectRust(node, in: range, typeNames: typeNames, into: &bindings)
+                collectRust(node, in: range, successEnd: rustSuccessEnd, typeNames: typeNames, into: &bindings)
             case .typescript, .javascript, .python:
                 break
             }
             let alias = language == .go && node.kind == "type_switch_statement"
                 ? node.firstChild(fieldName: "alias") : nil
-            pending.append(contentsOf: node.children.reversed().map { ($0, scope, alias) })
+            let rustBranches = language == .rust && ["if_expression", "while_expression", "match_pattern"]
+                .contains(node.kind)
+            let successEnd = rustBranches
+                ? (node.firstChild(fieldName: "consequence") ?? node.firstChild(fieldName: "body") ?? node).range.end
+                .utf16Offset
+                : rustSuccessEnd
+            pending.append(contentsOf: node.children.reversed().map { child in
+                (child, scope, alias, !rustBranches || child.fieldName == "condition" ? successEnd : nil)
+            })
         }
     }
 

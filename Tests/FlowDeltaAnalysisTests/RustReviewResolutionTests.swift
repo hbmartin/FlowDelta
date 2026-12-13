@@ -5,6 +5,72 @@ import XCTest
 /// How Rust calls resolve: modules by file path and inline `mod`, `use` and glob imports, `Self` and type paths,
 /// receivers typed by `let`, parameters and constructors, and crates by Cargo's layout.
 final class RustReviewResolutionTests: XCTestCase {
+    func testRustCrateRootsAndDirectoryBinaryKeepTheirOwnCalls() throws {
+        let report = try analyzeMembers([
+            ("src/lib.rs", .rust, "", "fn helper() {} pub fn from_lib() { helper(); }"),
+            ("src/main.rs", .rust, "", "fn helper() {} fn from_main() { helper(); } fn main() {}"),
+            ("src/bin/tool/main.rs", .rust, "", "mod worker; fn main() { worker::run(); }"),
+            ("src/bin/tool/worker.rs", .rust, "", "pub fn run() {}")
+        ])
+        let graph = try XCTUnwrap(report.callGraph)
+        let nodes = Dictionary(uniqueKeysWithValues: graph.nodes.map { ($0.id, $0) })
+        let paths = graph.edges.compactMap { edge -> String? in
+            guard edge.resolution == .direct, let caller = nodes[edge.caller],
+                  let from = caller.path, let to = nodes[edge.callee]?.path
+            else { return nil }
+            return "\(from) -> \(to)"
+        }.sorted()
+        XCTAssertEqual(paths, [
+            "src/bin/tool/main.rs -> src/bin/tool/worker.rs", "src/lib.rs -> src/lib.rs", "src/main.rs -> src/main.rs"
+        ])
+    }
+
+    func testRustScopeAndQualifiedTypesDriveTheTarget() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        mod a { pub fn work() {} pub struct Item; impl Item { pub fn step(&self) {} } }
+        mod b { pub fn work() {} pub struct Item; impl Item { pub fn step(&self) {} } }
+        use crate::a as first;
+        use crate::a::Item as Alias;
+        fn work() {}
+        fn scoped(value: &Alias) {
+            { use first::work; work(); }
+            work();
+            value.step();
+            crate::b::Item::step(&b::Item);
+        }
+        """)])
+        XCTAssertEqual(callEdges(in: report, from: ["scoped"]), [
+            "scoped -> a.Item.step receiver added", "scoped -> a.work direct added",
+            "scoped -> b.Item.step receiver added", "scoped -> work direct added"
+        ])
+    }
+
+    func testRustDeclaredReturnTypesAndTraitQualificationDriveDispatch() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        struct Host;
+        struct Builder;
+        struct Other;
+        trait Rate { fn measure(&self); }
+        impl Host {
+            fn new_builder() -> Builder { Builder }
+            fn measure(&self) {}
+        }
+        impl Other { fn new_builder() -> Other { Other } }
+        impl Rate for Host { fn measure(&self) {} }
+        impl Builder { fn measure(&self) {} }
+        fn run(host: &Host) {
+            host.measure();
+            <Host as Rate>::measure(host);
+            let tool = Host::new_builder();
+            tool.measure();
+        }
+        """)])
+        XCTAssertEqual(callEdges(in: report, from: ["run"]), [
+            "run -> <Host as Rate>.measure receiver added", "run -> Builder.measure receiver added",
+            "run -> Host.measure receiver added", "run -> Host.new_builder receiver added"
+        ])
+    }
+
     func testCallsResolveThroughModulesUsesAndTypePaths() throws {
         let report = try analyzeMembers([
             ("src/util.rs", .rust, "", "pub fn helper() -> u8 { 1 }\npub fn other() {}\n"),

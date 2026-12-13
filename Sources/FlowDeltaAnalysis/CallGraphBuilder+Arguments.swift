@@ -104,7 +104,7 @@ enum CallParameters: Sendable {
 
     /// The parameters of a Swift or Go callable; nil in the other languages, whose defaults, keyword arguments and
     /// optional parameters let a call pass almost any arguments.
-    init?(of entity: SourceEntity, language: SourceLanguage) {
+    init?(of entity: SourceEntity, language: SourceLanguage, rustSignature: RustModules.CallableSignature? = nil) {
         switch language {
         case .swift:
             let parameters = CallGraphBuilder.swiftParameters(
@@ -118,12 +118,16 @@ enum CallParameters: Sendable {
             else { return nil }
             self = .counted(clause.count, isVariadic: clause.last?.contains("...") == true)
         case .rust:
+            if let rustSignature {
+                self = .receiverCounted(rustSignature.parameterCount, takesReceiver: rustSignature.takesReceiver)
+                return
+            }
             // A trait's type, such as `<Cart as Fn(u8)>`, can hold parentheses before the parameters.
             let name = entity.qualifiedName
             guard let start = name.range(of: entity.name + "(", options: .backwards)?.lowerBound,
                   let clause = CallGraphBuilder.parameterClause(ofQualifiedName: String(name[start...]))
             else { return nil }
-            let parameters = clause.filter { !$0.hasPrefix("#") }
+            let parameters = clause.map(Self.rustParameterWithoutAttributes).filter { !$0.isEmpty }
             let takesReceiver = parameters.first.map(Self.isRustReceiver) ?? false
             self = .receiverCounted(parameters.count - (takesReceiver ? 1 : 0), takesReceiver: takesReceiver)
         case .typescript, .javascript, .python:
@@ -136,6 +140,23 @@ enum CallParameters: Sendable {
     private static func isRustReceiver(_ parameter: Substring) -> Bool {
         let words = parameter.split { $0 == " " || $0 == "&" || $0 == ":" }.filter { !$0.hasPrefix("'") && $0 != "mut" }
         return words.first == "self"
+    }
+
+    private static func rustParameterWithoutAttributes(_ parameter: Substring) -> Substring {
+        var remainder = parameter.drop(while: \.isWhitespace)
+        while remainder.hasPrefix("#[") {
+            var depth = 0
+            guard let end = remainder.indices.dropFirst().first(where: { index in
+                switch remainder[index] {
+                case "[": depth += 1
+                case "]": depth -= 1
+                default: break
+                }
+                return depth == 0
+            }) else { return remainder }
+            remainder = remainder[remainder.index(after: end)...].drop(while: \.isWhitespace)
+        }
+        return remainder
     }
 
     /// Whether the call passes exactly one argument in parentheses for each of these Swift parameters, in order, by

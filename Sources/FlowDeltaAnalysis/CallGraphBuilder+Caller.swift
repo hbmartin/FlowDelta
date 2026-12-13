@@ -17,7 +17,7 @@ struct CallerBody {
     let reads: MemberReads?
     /// The names the entity's file imports, by `MemberIndex.imports(ofPath:side:)`.
     let imports: Set<String>
-    let goBindings: MemberReceiverBindings?
+    let scopedBindings: MemberReceiverBindings?
 }
 
 /// One side of a callable whose calls are being resolved, with that side's callables and what its body says.
@@ -50,7 +50,8 @@ struct Caller {
         if let binding = pythonClassBinding(named: name, at: site) {
             return binding.imports(for: name) == nil
         }
-        return body.goBindings?.contains(name, at: site.offset) ?? body.bound.contains(name)
+        let name = family == .rust ? RustModules.identifier(name) : name
+        return body.scopedBindings?.contains(name, at: site.offset) ?? body.bound.contains(name)
     }
 
     func pythonClassBinding(named name: String, at site: CallSite) -> PythonNamespaceBinding? {

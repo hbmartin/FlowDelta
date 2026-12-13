@@ -35,11 +35,12 @@ extension MemberReader {
         } else {
             nil
         }
-        if let ownerType, Self.isRustConstructorName(callee) {
-            return ownerType
+        let origin = owner.text == "Self" ? context.selfType ?? owner.text : owner.text
+        if let declared = typeNames.rustResult(of: callee, through: origin) {
+            guard let declared else { return .opaque }
+            return declared == "Self" ? ownerType ?? .opaque : .type(declared)
         }
-        guard let result = typeNames.result(of: callee, family: .rust) else { return .opaque }
-        return result == "Self" ? ownerType ?? .opaque : .type(result)
+        return Self.isRustConstructorName(callee) ? ownerType ?? .opaque : .opaque
     }
 
     /// Whether a Rust associated function's name says it builds its own type, by convention.

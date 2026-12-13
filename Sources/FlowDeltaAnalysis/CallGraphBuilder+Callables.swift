@@ -15,29 +15,8 @@ struct Callable {
     let swiftRequirementSignature: SwiftRequirementSignature?
     /// What the callable's declaration says about the arguments it takes, in Swift, Go and Rust.
     let parameters: CallParameters?
-    /// The crate and module of a Rust callable.
-    var rustModule: RustModuleKey?
-}
-
-/// A Rust module: its crate (`RustModules.crate(ofPath:)`) and its path from the crate's root.
-struct RustModuleKey: Hashable, Sendable {
-    let crate: String
-    let path: [String]
-
-    init(crate: String, path: [String]) {
-        self.crate = crate
-        self.path = path
-    }
-
-    init(of entity: SourceEntity) {
-        self.init(crate: RustModules.crate(ofPath: entity.path), path: RustModules.module(of: entity))
-    }
-
-    /// The module of a Rust entity; nil for an entity of another language.
-    init?(ofRust entity: SourceEntity) {
-        guard SourceLanguage(path: entity.path) == .rust else { return nil }
-        self.init(of: entity)
-    }
+    var rustModules: Set<RustModules.Module> = []
+    var rustTrait: String?
 }
 
 /// One side's callables, by family and name, the functions declared inside other callables, and the side's imports.
@@ -54,22 +33,10 @@ struct SideCallables {
     let imports: [String: CallImports]
     let scriptModulesByStem: [String: [String: ScriptModuleFacts]]
     let goPackagePaths: [String: String]
-    /// The Rust crates of the side's files, by the name other crates use for them (`RustModules.crateName(ofCrate:)`).
-    let rustCrates: [String: Set<String>]
+    let rustModules: RustModules.Index
     let modulePythonImports: [String: PythonModuleImports]
     private(set) var pythonImports: [StableID: [ScopedPythonImport]] = [:]
     private(set) var pythonClassScopes: [StableID: [PythonClassScope]] = [:]
-
-    /// The crates of the Rust snapshots, by the name other crates use for them.
-    private static func rustCrates(of snapshots: [SourceSnapshot]) -> [String: Set<String>] {
-        snapshots.reduce(into: [:]) { result, snapshot in
-            guard snapshot.language == .rust else { return }
-            let crate = RustModules.crate(ofPath: snapshot.path)
-            if let name = RustModules.crateName(ofCrate: crate) {
-                result[name, default: []].insert(crate)
-            }
-        }
-    }
 
     init(
         _ entries: [(entity: SourceEntity, node: StableID)],
@@ -79,23 +46,17 @@ struct SideCallables {
         side: MemberIndex.Side
     ) {
         self.modulePythonImports = modulePythonImports
-        imports = snapshots.reduce(into: [:]) { result, snapshot in
-            guard !snapshot.path.isEmpty, snapshot.language != .swift else { return }
-            if let facts = index.reader(forPath: snapshot.path, side: side)?.scriptFacts {
-                result[snapshot.path] = CallImports(scriptFacts: facts)
-            } else {
-                result[snapshot.path] = snapshot.language == .python
-                    ? modulePythonImports[snapshot.path]?.imports
-                    : CallImports(text: snapshot.text, language: snapshot.language)
-            }
-        }
+        imports = Self.snapshotImports(snapshots, index: index, side: side, python: modulePythonImports)
         scriptModulesByStem = snapshots.reduce(into: [:]) { result, snapshot in
             guard let facts = index.reader(forPath: snapshot.path, side: side)?.scriptFacts else { return }
             let stem = MemberImports.scriptStem(of: snapshot.path)
             result[stem, default: [:]][snapshot.path] = facts
         }
         goPackagePaths = snapshots.reduce(into: [:]) { $0[$1.path] = $1.goPackageImportPath }
-        rustCrates = Self.rustCrates(of: snapshots)
+        rustModules = index.rustModules[side] ?? RustModules.Index(snapshots: snapshots)
+        let rustSignatures = Dictionary(snapshots.compactMap { snapshot in
+            snapshot.rustFacts.map { (snapshot.path, $0.signatures) }
+        }) { first, _ in first }
         for (_, group) in Dictionary(grouping: entries, by: \.entity.path) {
             // Outer callables first, so the open ones on the stack are the ones that contain the next.
             let sorted = group.map(\.entity).sorted {
@@ -140,19 +101,46 @@ struct SideCallables {
                 isTest: SourcePathRole.isTest(entity.path),
                 isSwiftProtocolRequirement: requirement,
                 swiftRequirementSignature: swiftSignature,
-                parameters: CallParameters(of: entity, language: language),
-                rustModule: RustModuleKey(ofRust: entity)
+                parameters: CallParameters(
+                    of: entity,
+                    language: language,
+                    rustSignature: rustSignatures[entity.path]?[entity.body.range.start.utf16Offset]
+                ),
+                rustModules: language == .rust ? rustModules.modules(of: entity) : [],
+                rustTrait: language == .rust ? RustModules.trait(of: entity) : nil
             )
             if MemberFamily(language) == .script, entity.kind == .function {
                 scriptFunctionsByOffset[entity.path, default: [:]][callable.declarationOffset] = callable
             }
+            let entityName = language == .rust ? RustModules.identifier(entity.name) : MemberReferences
+                .identifier(entity.name)
             add(
                 callable,
-                named: MemberReferences.identifier(entity.name),
+                named: entityName,
                 family: MemberFamily(language),
                 entity: entity,
                 localClass: index.scriptLocalClass(of: entity, side: side)
             )
+        }
+    }
+
+    private static func snapshotImports(
+        _ snapshots: [SourceSnapshot],
+        index: MemberIndex,
+        side: MemberIndex.Side,
+        python: [String: PythonModuleImports]
+    ) -> [String: CallImports] {
+        snapshots.reduce(into: [:]) { result, snapshot in
+            guard !snapshot.path.isEmpty, snapshot.language != .swift else { return }
+            if let facts = index.reader(forPath: snapshot.path, side: side)?.scriptFacts {
+                result[snapshot.path] = CallImports(scriptFacts: facts)
+            } else if snapshot.language == .rust {
+                result[snapshot.path] = CallImports(rustFacts: snapshot.rustFacts)
+            } else {
+                result[snapshot.path] = snapshot.language == .python
+                    ? python[snapshot.path]?.imports
+                    : CallImports(text: snapshot.text, language: snapshot.language)
+            }
         }
     }
 
