@@ -304,6 +304,34 @@ final class RustLanguageTests: XCTestCase {
         ])
     }
 
+    /// A match or `for` used as a value may run an arm's or the body's writes, so they reach later uses alongside
+    /// the definitions before it, unless every arm writes; a `let` inside an arm declares a new local instead.
+    func testWritesInAMatchOrForUsedAsAValueMayReachLaterUses() throws {
+        let flow = try rustFlow("""
+        fn f(n: u8, values: Vec<u8>, mut count: u8, mut total: u8, mut seen: u8) {
+            let label = match n {
+                0 => { count += 1; "zero" }
+                k => { let count = k; "other" }
+            };
+            let done = for value in values { total += value; };
+            let flag = match n { 0 => { seen = 1; true } _ => { seen = 2; false } };
+            report(label, count, total, seen);
+        }
+        """)
+        let match = try XCTUnwrap(flow.labels.first { $0.hasPrefix("let label = match n") })
+        let loop = try XCTUnwrap(flow.labels.first { $0.hasPrefix("let done = for value") })
+        let everyArm = try XCTUnwrap(flow.labels.first { $0.hasPrefix("let flag = match n") })
+        let report = "report(label, count, total, seen);"
+        XCTAssertEqual(flow.data.filter { $0.hasSuffix("-> \(report)") }, [
+            "count: Entry -> \(report)",
+            "count: \(match) -> \(report)",
+            "label: \(match) -> \(report)",
+            "seen: \(everyArm) -> \(report)",
+            "total: Entry -> \(report)",
+            "total: \(loop) -> \(report)"
+        ])
+    }
+
     func testMacroTokensFormatArgumentsAndClosuresRead() throws {
         let flow = try rustFlow("""
         fn f(width: usize, name: &str, items: Vec<u8>) {

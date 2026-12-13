@@ -124,6 +124,9 @@ struct BindingWalker {
         }
     }
 
+    /// A Rust `match` or `for` used as a value. Its subject runs first. A loop's body may run any number of times,
+    /// so its writes may happen; a write that every arm of a match makes happens, and one that only some arms make
+    /// may. Names the pattern or the body declares stay their own.
     private mutating func walkRustValueControl(_ node: SyntaxNode) {
         if let value = node.firstChild(fieldName: "value") {
             walk(value)
@@ -136,22 +139,35 @@ struct BindingWalker {
             }
             iteration.walk(body)
             freeUses.formUnion(iteration.freeUses)
-        } else {
-            for arm in body.children where arm.kind == "match_arm" {
-                var branch = self
-                if let pattern = arm.firstChild(fieldName: "pattern") {
-                    for child in pattern.children where child.isNamed && child.fieldName != "condition" {
-                        branch.bind(child, alsoUse: false, declaring: true, rustPattern: true)
-                    }
-                    if let condition = pattern.firstChild(fieldName: "condition") {
-                        branch.walk(condition)
-                    }
+            let local = iteration.declarations.subtracting(declarations)
+            possibleDefinitions.formUnion(iteration.definitions.subtracting(definitions).subtracting(local))
+            possibleDefinitions.formUnion(iteration.possibleDefinitions.subtracting(local))
+            return
+        }
+        var armWrites: [Set<String>] = []
+        var possible: Set<String> = []
+        for arm in body.children where arm.kind == "match_arm" {
+            var branch = self
+            if let pattern = arm.firstChild(fieldName: "pattern") {
+                for child in pattern.children where child.isNamed && child.fieldName != "condition" {
+                    branch.bind(child, alsoUse: false, declaring: true, rustPattern: true)
                 }
-                if let value = arm.firstChild(fieldName: "value") {
-                    branch.walk(value)
+                if let condition = pattern.firstChild(fieldName: "condition") {
+                    branch.walk(condition)
                 }
-                freeUses.formUnion(branch.freeUses)
             }
+            if let value = arm.firstChild(fieldName: "value") {
+                branch.walk(value)
+            }
+            freeUses.formUnion(branch.freeUses)
+            let local = branch.declarations.subtracting(declarations)
+            armWrites.append(branch.definitions.subtracting(definitions).subtracting(local))
+            possible.formUnion(branch.possibleDefinitions.subtracting(local))
+        }
+        let definite = armWrites.dropFirst().reduce(armWrites.first ?? []) { $0.intersection($1) }
+        possibleDefinitions.formUnion(armWrites.reduce(into: possible) { $0.formUnion($1) }.subtracting(definite))
+        for name in definite.sorted() {
+            define(name)
         }
     }
 
