@@ -145,7 +145,7 @@ private struct RustFileSyntax {
         while let sibling = previous,
               ["attribute_item", "line_comment", "block_comment"].contains(sibling.nodeType ?? "")
         {
-            if sibling.nodeType == "attribute_item", isConditional(sibling) {
+            if sibling.nodeType == "attribute_item", gatesItsItem(sibling) {
                 return true
             }
             previous = sibling.previousNamedSibling
@@ -153,22 +153,41 @@ private struct RustFileSyntax {
         return false
     }
 
-    /// Whether an outer or inner attribute item is `cfg` or `cfg_attr`.
-    private func isConditional(_ item: Node) -> Bool {
-        guard let attribute = item.namedChild(at: 0), let name = spelling(attribute.namedChild(at: 0)) else {
-            return false
-        }
-        return name == "cfg" || name == "cfg_attr"
-    }
-
-    /// Whether an inner attribute removes its item: `#![cfg(...)]` does, while `#![cfg_attr(...)]`, which most
-    /// crate roots use for lints and `no_std`, does only when the attribute it applies is a `cfg`.
+    /// A cfg_attr only gates its item if one of the attributes it applies is a cfg.
     private func gatesItsItem(_ item: Node) -> Bool {
-        guard let attribute = item.namedChild(at: 0), spelling(attribute.namedChild(at: 0)) == "cfg_attr" else {
+        guard let attribute = item.namedChild(at: 0) else { return false }
+        if spelling(attribute.namedChild(at: 0)) == "cfg" {
             return true
         }
-        let written = text.substring(with: attribute.range)
-        return written.range(of: #"[,\s(]cfg\s*\("#, options: .regularExpression) != nil
+        guard spelling(attribute.namedChild(at: 0)) == "cfg_attr",
+              let arguments = attribute.child(byFieldName: "arguments")
+        else { return false }
+
+        var pending = [arguments]
+        while let list = pending.popLast() {
+            var child = list.firstChild
+            var atAttribute = false
+            while let token = child {
+                child = token.nextSibling
+                if token.nodeType == "," {
+                    atAttribute = true
+                } else if atAttribute, !["line_comment", "block_comment"].contains(token.nodeType ?? "") {
+                    atAttribute = false
+                    var arguments = child
+                    while let comment = arguments, ["line_comment", "block_comment"].contains(comment.nodeType ?? "") {
+                        arguments = comment.nextSibling
+                    }
+                    guard let arguments, arguments.nodeType == "token_tree" else { continue }
+                    if spelling(token) == "cfg" {
+                        return true
+                    }
+                    if spelling(token) == "cfg_attr" {
+                        pending.append(arguments)
+                    }
+                }
+            }
+        }
+        return false
     }
 
     /// The location of the items after a node. An inner `#![cfg(...)]` gates the file, the inline module or the
@@ -176,7 +195,7 @@ private struct RustFileSyntax {
     private func innerCondition(_ node: Node, at location: Location, into facts: inout RustModules.FileFacts)
         -> Location
     {
-        guard node.nodeType == "inner_attribute_item", isConditional(node), gatesItsItem(node) else { return location }
+        guard node.nodeType == "inner_attribute_item", gatesItsItem(node) else { return location }
         if node.parent?.nodeType == "source_file" {
             facts.isConditional = true
         }
