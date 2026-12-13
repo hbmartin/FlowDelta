@@ -414,6 +414,53 @@ final class PR73RustMemberTests: XCTestCase {
         XCTAssertEqual(links.count, 2)
     }
 
+    // MARK: Files without syntax facts
+
+    /// A Rust file with more syntax than its facts are read from still has one path for each of its types, the one
+    /// its crate's `mod` tree gives: its members, its readers and its callables agree, so calls into it resolve.
+    func testARustFileWithoutSyntaxFactsKeepsOneTypePath() throws {
+        let count = AnalysisLimits.default.maximumSyntaxNodesPerFile + 1
+        let common = """
+        pub struct Helper;
+        impl Helper {
+            pub fn new() -> Self { Helper }
+            pub fn run_checks(&self) {}
+            pub fn again(&self) { Self::new().run_checks(); }
+        }
+        pub fn typed(helper: &Helper) { helper.run_checks(); }
+        pub const TABLE: [u8; \(count)] = [\(String(repeating: "0,", count: count))];
+        """
+        let sources: [MemberSource] = [
+            ("tests/api.rs", .rust, "", "mod common;\nfn check() { common::Helper::new().run_checks(); }\n"),
+            ("tests/common/mod.rs", .rust, "", common)
+        ]
+        let base = RevisionIdentity("base")
+        let target = RevisionIdentity("target")
+        let comparison = RevisionComparison(base: base, target: target, files: sources.map { source in
+            FileComparison(
+                old: SourceSnapshot(path: source.path, revision: base, language: source.language, text: source.old),
+                new: SourceSnapshot(path: source.path, revision: target, language: source.language, text: source.new)
+            )
+        })
+        let limits = AnalysisLimits(maximumSyntaxNodesPerFile: 16 * count)
+        let report = try FlowDeltaAnalyzer().analyze(comparison, limits: limits)
+
+        let snapshot = try XCTUnwrap(report.files.compactMap(\.comparison.new).first { $0.path == sources[1].path })
+        XCTAssertNil(snapshot.rustFacts)
+        let index = MemberIndex(files: report.files)
+        let method = try XCTUnwrap(report.entityChanges.compactMap(\.new).first { $0.name == "run_checks" })
+        XCTAssertEqual(index.indexedTypePath(of: method, side: .target), ["common", "Helper"])
+        XCTAssertEqual(index.scope(of: method, family: .rust, side: .target).typePath, ["common", "Helper"])
+        XCTAssertEqual(index.typePaths(declaring: "run_checks", family: .rust, side: .target), [["common", "Helper"]])
+        XCTAssertEqual(calls(in: report, from: ["again", "typed", "check"], to: ["new", "run_checks"]), [
+            "again -> Helper.new receiver tests/common/mod.rs",
+            "again -> Helper.run_checks receiver tests/common/mod.rs",
+            "check -> Helper.new receiver tests/common/mod.rs",
+            "check -> Helper.run_checks receiver tests/common/mod.rs",
+            "typed -> Helper.run_checks receiver tests/common/mod.rs"
+        ])
+    }
+
     // MARK: Support
 
     /// Each call from the callers whose short names are listed to a callee whose short name is, as
