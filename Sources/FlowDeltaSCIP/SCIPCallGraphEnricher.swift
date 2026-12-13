@@ -6,15 +6,17 @@ import Foundation
 ///
 /// An index describes one revision, the target: only nodes the target has are read, and a document is read only
 /// when its text in the target is given. A callable symbol's definition locates the innermost node of its file
-/// whose range holds it and whose simple name is the symbol's. A reference to a callable symbol is a call when the
-/// text after it, past blanks and a Rust turbofish `::<…>` or Go type arguments `[…]`, opens a parenthesis; its
-/// caller is the innermost node that holds it, and its callee the node its definition located, or else the external
-/// node of its name when the definition lies outside the graph's files. A definition in a graph's file that locates
-/// no single node makes its calls uncertain, which protects the caller's edges of that name. The calls merge as
-/// `IndexedCallMerge` describes, all of them `.index`.
+/// whose range holds it and whose simple name is the symbol's. A reference to a callable symbol is a call when its
+/// range is the callee of a call that the target's Go or Rust syntax parses, and its spelling names the symbol or
+/// an alias the source establishes; its caller is the innermost node that holds it, and its callee the node its
+/// definition located, or else the external node of its name when the definition lies outside the graph's files. A
+/// definition in a graph's file that locates no single node makes its calls uncertain, which protects the caller's
+/// edges of that name. The calls merge as `IndexedCallMerge` describes, all of them `.index`.
 ///
-/// A document whose callable definitions do not spell their symbols' names at their ranges was indexed from other
-/// text, and is skipped as stale.
+/// A document in a language other than Go and Rust has no call syntax to match its references against, and is
+/// skipped as unsupported. A document whose callable definitions do not spell their symbols' names at their ranges
+/// was indexed from other text, and is skipped as stale. The definitions of a skipped document make their calls
+/// uncertain.
 public struct SCIPCallGraphEnricher: CallGraphEnriching {
     /// An index's bytes, and the directory of the repository its documents' paths are relative to: empty for the
     /// repository's root.
@@ -58,6 +60,11 @@ public struct SCIPCallGraphEnricher: CallGraphEnriching {
             let decoded = try SCIPIndex(decoding: index.data) { nodes.hasFile(Self.path(index.root, $0)) }
             for document in decoded.documents {
                 let path = Self.path(index.root, document.relativePath)
+                guard SCIPCallSyntax.supports(path: path) else {
+                    unavailable.formUnion(document.definedSymbols)
+                    skipped.append(SCIPSkippedDocument(path: path, reason: .unsupportedLanguage))
+                    continue
+                }
                 guard let source = sources[path] else {
                     unavailable.formUnion(document.definedSymbols)
                     skipped.append(SCIPSkippedDocument(path: path, reason: .missingSource))
@@ -137,6 +144,8 @@ public struct SCIPSkippedDocument: Hashable, Sendable {
         case stale
         /// No text of the document's path was given.
         case missingSource
+        /// Its language is neither Go nor Rust, whose call syntax its references must match.
+        case unsupportedLanguage
     }
 
     /// The document's repository-relative path.

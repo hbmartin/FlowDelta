@@ -3,12 +3,14 @@ extension MemberReceiverBindings {
     /// the binding to the end of its scope. A `let` with a type, or with a value whose type its syntax spells, such
     /// as `Cart::new()`, `Cart { … }`, `Cart(…)` or a call to a function the analyzed files declare a result for,
     /// gives its name that type; a `for` over a typed collection gives the element type; any other name only
-    /// shadows outer ones.
+    /// shadows outer ones. `module` is the module the body is in, which `crate::`, `self::` and `super::` paths
+    /// start from.
     static func collectRust(
         _ node: SyntaxNode,
         in range: Range<Int>,
         successEnd: Int?,
         typeNames: MemberTypeNames,
+        module: [String],
         into bindings: inout [String: [Binding]]
     ) {
         switch node.kind {
@@ -18,7 +20,7 @@ extension MemberReceiverBindings {
             let hint: ReceiverTypeHint = if let declared {
                 ReceiverTypeHint.read(MemberDeclarations.leaves(of: declared).map(\.text), language: .rust)
             } else if let value = node.firstChild(fieldName: "value") {
-                rustInitializerType(value, typeNames: typeNames, bindings: bindings)
+                rustInitializerType(value, typeNames: typeNames, module: module, bindings: bindings)
             } else {
                 ReceiverTypeHint()
             }
@@ -38,7 +40,7 @@ extension MemberReceiverBindings {
             guard let pattern = node.firstChild(fieldName: "pattern"), let body = node.firstChild(fieldName: "body")
             else { return }
             let source = node.firstChild(fieldName: "value")
-                .map { rustInitializerType($0, typeNames: typeNames, bindings: bindings) }
+                .map { rustInitializerType($0, typeNames: typeNames, module: module, bindings: bindings) }
             let element = source?.iteration.flatMap { $0.count == 1 ? $0[0] : nil }
             let scope = body.range.start.utf16Offset ..< body.range.end.utf16Offset
             bindRustPattern(pattern, hint: ReceiverTypeHint(type: element), explicit: false, in: scope, into: &bindings)
@@ -117,7 +119,7 @@ extension MemberReceiverBindings {
     /// struct expression `Type { … }`, a tuple struct `Type(…)`, a reference `&x` to a typed value, a typed local,
     /// or a call to a function whose analyzed declarations all return one type.
     private static func rustInitializerType(
-        _ expression: SyntaxNode, typeNames: MemberTypeNames, bindings: [String: [Binding]]
+        _ expression: SyntaxNode, typeNames: MemberTypeNames, module: [String], bindings: [String: [Binding]]
     ) -> ReceiverTypeHint {
         var value = expression
         while ["reference_expression", "parenthesized_expression", "try_expression"].contains(value.kind),
@@ -131,7 +133,7 @@ extension MemberReceiverBindings {
         case "identifier":
             return visibleBinding(value.text, at: value, in: bindings)?.hint ?? ReceiverTypeHint()
         case "call_expression":
-            return rustCallResultType(value, typeNames: typeNames, bindings: bindings)
+            return rustCallResultType(value, typeNames: typeNames, module: module, bindings: bindings)
         default:
             return ReceiverTypeHint()
         }
@@ -140,7 +142,7 @@ extension MemberReceiverBindings {
     /// The type a Rust call's syntax spells: a constructor by convention, a tuple struct, a function's declared
     /// result, or the collection an iteration adapter such as `v.iter()` iterates.
     private static func rustCallResultType(
-        _ call: SyntaxNode, typeNames: MemberTypeNames, bindings: [String: [Binding]]
+        _ call: SyntaxNode, typeNames: MemberTypeNames, module: [String], bindings: [String: [Binding]]
     ) -> ReceiverTypeHint {
         guard var callee = call.firstChild(fieldName: "function") else { return ReceiverTypeHint() }
         if callee.kind == "generic_function", let function = callee.firstChild(fieldName: "function") {
@@ -155,7 +157,7 @@ extension MemberReceiverBindings {
             guard let path = callee.firstChild(fieldName: "path"), let name = callee.firstChild(fieldName: "name")
             else { return ReceiverTypeHint() }
             let owner = rustTypeName(of: path)
-            if let result = typeNames.rustResult(of: name.text, through: path.text) {
+            if let result = typeNames.rustResult(of: name.text, through: path.text, in: module) {
                 return ReceiverTypeHint(type: result == "Self" ? owner : result)
             }
             return ReceiverTypeHint(type: MemberReader.isRustConstructorName(name.text) ? owner : nil)
@@ -164,7 +166,7 @@ extension MemberReceiverBindings {
             guard let field = callee.firstChild(fieldName: "field"), rustIterationAdapters.contains(field.text),
                   let receiver = callee.firstChild(fieldName: "value")
             else { return ReceiverTypeHint() }
-            let hint = rustInitializerType(receiver, typeNames: typeNames, bindings: bindings)
+            let hint = rustInitializerType(receiver, typeNames: typeNames, module: module, bindings: bindings)
             return hint.iteration == nil ? ReceiverTypeHint() : hint
         default:
             return ReceiverTypeHint()

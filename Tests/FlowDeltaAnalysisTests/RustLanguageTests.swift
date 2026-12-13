@@ -90,9 +90,13 @@ final class RustLanguageTests: XCTestCase {
             flow.successors(of: "if n > 9"),
             ["conditionFalse(false) other();", "conditionTrue(true) log();"]
         )
-        // A match in value position stays one node; a statement match lowers each arm, with no "no match" edge.
+        // A match in value position stays one node. A statement match dispatches to each arm, and an arm whose
+        // pattern or guard fails falls to the next one; the last arm has no "no match" edge.
         XCTAssertTrue(flow.labels.contains { $0.hasPrefix("let label = match n {") })
-        XCTAssertEqual(flow.successors(of: "match input"), ["switchCase(match) Some(v)"])
+        XCTAssertEqual(
+            flow.successors(of: "match input"),
+            ["switchCase(None) None", "switchCase(Some(_)) Some(_)", "switchCase(Some(v)) Some(v)"]
+        )
         XCTAssertEqual(
             flow.successors(of: "Some(v)"),
             ["conditionFalse(no match) Some(_)", "conditionTrue(matched) v > 3"]
@@ -297,6 +301,34 @@ final class RustLanguageTests: XCTestCase {
         XCTAssertEqual(flow.successors(of: assignment), ["fallthrough after(value);"])
         XCTAssertEqual(flow.data, [
             "scale: Entry -> \(assignment)", "value: Entry -> after(value);", "values: Entry -> \(assignment)"
+        ])
+    }
+
+    /// A match or `for` used as a value may run an arm's or the body's writes, so they reach later uses alongside
+    /// the definitions before it, unless every arm writes; a `let` inside an arm declares a new local instead.
+    func testWritesInAMatchOrForUsedAsAValueMayReachLaterUses() throws {
+        let flow = try rustFlow("""
+        fn f(n: u8, values: Vec<u8>, mut count: u8, mut total: u8, mut seen: u8) {
+            let label = match n {
+                0 => { count += 1; "zero" }
+                k => { let count = k; "other" }
+            };
+            let done = for value in values { total += value; };
+            let flag = match n { 0 => { seen = 1; true } _ => { seen = 2; false } };
+            report(label, count, total, seen);
+        }
+        """)
+        let match = try XCTUnwrap(flow.labels.first { $0.hasPrefix("let label = match n") })
+        let loop = try XCTUnwrap(flow.labels.first { $0.hasPrefix("let done = for value") })
+        let everyArm = try XCTUnwrap(flow.labels.first { $0.hasPrefix("let flag = match n") })
+        let report = "report(label, count, total, seen);"
+        XCTAssertEqual(flow.data.filter { $0.hasSuffix("-> \(report)") }, [
+            "count: Entry -> \(report)",
+            "count: \(match) -> \(report)",
+            "label: \(match) -> \(report)",
+            "seen: \(everyArm) -> \(report)",
+            "total: Entry -> \(report)",
+            "total: \(loop) -> \(report)"
         ])
     }
 

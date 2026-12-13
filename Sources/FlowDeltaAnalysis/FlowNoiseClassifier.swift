@@ -326,6 +326,12 @@ struct FlowNoiseClassifier {
         return result.tokens
     }
 
+    /// The tokens of a Rust macro's token tree or definition as one text, joined by U+001F. A macro can match on any
+    /// token, so every comma and literal stays as written, but comments and the blanks between tokens do not count.
+    static func opaqueMacroText(of node: SyntaxNode, rules: LanguageNoiseRules) -> String {
+        tokens(of: node, rules: rules).map(\.text).joined(separator: "\u{1F}")
+    }
+
     private static let terminatedStatements: Set<String> = [
         "break_statement", "continue_statement", "debugger_statement", "do_statement", "export_statement",
         "expression_statement", "import_statement", "lexical_declaration", "return_statement", "throw_statement",
@@ -406,7 +412,7 @@ struct FlowNoiseClassifier {
             return
         }
         if options.language == .rust, RewriteGrammar.opaqueRustMacroKinds.contains(node.kind) {
-            result.tokens.append(Token(node.text, kind: node.kind, role: .literal))
+            result.tokens.append(Token(opaqueMacroText(of: node, rules: rules), kind: node.kind, role: .literal))
             return
         }
         if rules.literalKinds.contains(node.kind) {

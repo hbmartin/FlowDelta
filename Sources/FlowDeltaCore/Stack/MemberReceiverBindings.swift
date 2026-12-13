@@ -72,6 +72,7 @@ package struct MemberReceiverBindings: Sendable {
             path: entity.path,
             typeNames: typeNames,
             goImports: goImports,
+            rustModule: language == .rust ? RustModules.module(of: entity) : [],
             bindings: &result
         )
         byName = result
@@ -129,6 +130,7 @@ extension MemberReceiverBindings {
         path: String,
         typeNames: MemberTypeNames,
         goImports: Set<String>,
+        rustModule: [String],
         bindings: inout [String: [Binding]]
     ) {
         let bodyScope = body.range.start.utf16Offset ..< body.range.end.utf16Offset
@@ -181,7 +183,14 @@ extension MemberReceiverBindings {
             case .swift:
                 collectSwift(node, through: enclosingScope.upperBound, into: &bindings)
             case .rust:
-                collectRust(node, in: range, successEnd: rustSuccessEnd, typeNames: typeNames, into: &bindings)
+                collectRust(
+                    node,
+                    in: range,
+                    successEnd: rustSuccessEnd,
+                    typeNames: typeNames,
+                    module: rustModule,
+                    into: &bindings
+                )
             case .typescript, .javascript, .python:
                 break
             }
@@ -626,25 +635,5 @@ extension MemberReceiverBindings {
         guard node.kind == "property_declaration" else { return nil }
         let name = node.firstChild(fieldName: "name")?.firstDescendant(kind: "simple_identifier")
         return name.map { MemberReferences.identifier($0.text) }
-    }
-}
-
-extension MemberReceiverBindings {
-    static func lexicalBinding(
-        in candidates: [Binding], at offset: Int, in scope: Range<Int>? = nil, excluding excluded: Range<Int>? = nil
-    ) -> Binding? {
-        var best: Binding?
-        for candidate in candidates.reversed() {
-            guard candidate.from <= offset, offset < candidate.through,
-                  let lexical = candidate.scriptScope, excluded != lexical, scope == nil || scope == lexical
-            else { continue }
-            if scope != nil {
-                return candidate
-            }
-            if best?.scriptScope.map({ $0.count > lexical.count }) ?? true {
-                best = candidate
-            }
-        }
-        return best
     }
 }

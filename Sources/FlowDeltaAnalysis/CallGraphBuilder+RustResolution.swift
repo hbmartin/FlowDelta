@@ -63,7 +63,7 @@ extension CallResolver {
             guard let prefix = segments.first,
                   visibleRustImport(prefix, in: rustUses(of: caller, at: site.offset)) == nil
             else { return nil }
-            let external = Set(caller.callables.rustModules.externalCrates[prefix, default: []].map {
+            let external = Set(otherRustCrates(named: prefix, from: module, for: caller).map {
                 RustModules.Module(crate: $0, path: Array(segments.dropFirst()))
             })
             return pick(rustFunctions(named: site.name, in: external, for: caller), for: site, as: .direct)
@@ -141,8 +141,20 @@ extension CallResolver {
         imports.filter { $0.local == name }.min { ($0.scope?.count ?? Int.max) < ($1.scope?.count ?? Int.max) }
     }
 
-    /// Expand aliases in their original import context. Explicit imports never fall through to a similarly
-    /// spelled module in the caller. Unqualified expression paths start in the current module.
+    /// The crates other than the module's own that go by the name, as a crate never refers to itself by its name.
+    private func otherRustCrates(
+        named name: String, from module: RustModules.Module, for caller: Caller
+    ) -> Set<String> {
+        caller.callables.rustModules.externalCrates[name, default: []].subtracting([module.crate])
+    }
+
+    /// The modules that leading path segments name, once the head is expanded through the caller's visible `use`
+    /// bindings. A `crate`, `self` or `super` head is relative to the caller's crate and module. Any other head of
+    /// an expression path starts in the caller's module. A `use` path or an expanded binding, as in Rust 2018 and
+    /// later, starts both in the module the `use` is declared in, which is the caller's, and in another crate of
+    /// the head's name, so a head naming both resolves to nothing. An absolute `::` path names another crate only.
+    /// A binary names its package's library by the package's name, so where the layout does not give that name
+    /// (`RustModules.Index.unnamedPackageLibraries(of:)`), a head that names no crate may name that library.
     private func rustModules(
         _ segments: [String],
         from module: RustModules.Module,
@@ -156,7 +168,7 @@ extension CallResolver {
         var importing = importing
         var visited: Set<String> = []
         while !absolute, let first = path.first, !["crate", "self", "super"].contains(first),
-              let binding = visibleRustImport(first, in: uses), binding.path != [first]
+              let binding = visibleRustImport(first, in: uses), binding.path.first != first
         {
             guard visited.insert(first).inserted else { return [] }
             path = binding.path + path.dropFirst()
@@ -184,10 +196,11 @@ extension CallResolver {
                 }
             }
         }
-        let crates = caller.callables.rustModules.externalCrates[first, default: []]
-        if !crates.isEmpty {
-            return Set(crates.map { .init(crate: $0, path: rest) })
-        }
-        return absolute ? [] : [.init(crate: module.crate, path: path)]
+        let index = caller.callables.rustModules
+        let crates = index.externalCrates[first, default: []].isEmpty
+            ? index.unnamedPackageLibraries(of: module.crate)
+            : otherRustCrates(named: first, from: module, for: caller)
+        let external = Set(crates.map { RustModules.Module(crate: $0, path: rest) })
+        return absolute ? external : external.union([.init(crate: module.crate, path: module.path + path)])
     }
 }

@@ -67,6 +67,7 @@ struct SCIPOptions: ParsableArguments {
             let reason = switch skipped.reason {
             case .stale: "its text differs from the indexed text"
             case .missingSource: "the report has no target text for it"
+            case .unsupportedLanguage: "only Go and Rust documents are read"
             }
             let message = "warning: --scip skipped \(skipped.path): \(reason)."
             try? context.standardError.write(TextTable.escapingControlCharacters(message) + "\n")

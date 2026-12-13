@@ -78,6 +78,25 @@ final class SCIPSourceTextTests: XCTestCase {
         XCTAssertNil(sites["nested"])
     }
 
+    func testRustSiteExpandsAnImportNamedLikeItsModuleOnce() throws {
+        let syntax = try SCIPCallSyntax(source: """
+        mod parse { pub fn parse() {} pub fn helper() {} }
+        pub use parse::parse;
+        use second as first;
+        use first as second;
+        fn run() { parse(); parse::helper(); first::go(); }
+        """, path: "src/lib.rs")
+        let sites = Dictionary(uniqueKeysWithValues: syntax.sites.values.map { ($0.spelling, $0) })
+        let parse = try XCTUnwrap(sites["parse"])
+        XCTAssertEqual(parse.name, "parse")
+        XCTAssertEqual(parse.qualifier, ["parse"])
+        XCTAssertTrue(try parse.names(XCTUnwrap(SCIPSymbol("rust-analyzer cargo app 1 lib/parse/parse()."))))
+        let helper = try XCTUnwrap(sites["helper"])
+        XCTAssertEqual(helper.name, "helper")
+        XCTAssertEqual(helper.qualifier, ["parse"])
+        XCTAssertNil(sites["go"], "aliases that name each other")
+    }
+
     func testGoVersionedImportsRequireTheFullPackagePath() throws {
         let syntax = try SCIPCallSyntax(source: """
         package app
