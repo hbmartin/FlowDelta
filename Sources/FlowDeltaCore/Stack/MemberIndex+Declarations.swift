@@ -162,7 +162,9 @@ extension MemberIndex {
             if language == .go, entity.kind == .function {
                 typeNames.insertGoResults(of: entity, isTest: isTest)
             }
-            let typePath = indexedTypePath(of: entity, facts: file.reader?.scriptFacts, paths: file.scriptPaths)
+            let typePath = indexedTypePath(
+                of: entity, facts: file.reader?.scriptFacts, paths: file.scriptPaths, rustFacts: file.reader?.rustFacts
+            )
             let scope = MemberScope(of: entity, family: family, side: side, typePath: typePath)
             typeNames.recordResult(of: entity, language: language, scope: scope, enclosed: enclosed.contains(entity.id))
             guard !typePath.isEmpty else { continue }

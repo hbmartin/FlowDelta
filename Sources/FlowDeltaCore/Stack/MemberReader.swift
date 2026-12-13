@@ -325,7 +325,7 @@ package struct MemberReader: Sendable {
             family: MemberFamily(language),
             selfType: MemberDeclarations.container(of: entity),
             selfNames: selfNames(of: entity, language: language),
-            ownerPath: ownerPath ?? MemberIndex.indexedTypePath(of: entity, facts: scriptFacts),
+            ownerPath: ownerPath ?? MemberIndex.indexedTypePath(of: entity, facts: scriptFacts, rustFacts: rustFacts),
             bindings: MemberReceiverBindings(
                 entity: entity,
                 language: language,

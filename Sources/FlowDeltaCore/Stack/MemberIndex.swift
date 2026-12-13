@@ -221,8 +221,9 @@ package struct MemberIndex: Sendable {
     }
 
     package func indexedTypePath(of entity: SourceEntity, side: Side) -> [String] {
-        Self.indexedTypePath(
-            of: entity, facts: reader(forPath: entity.path, side: side)?.scriptFacts, paths: scriptModulePaths[side]
+        let reader = reader(forPath: entity.path, side: side)
+        return Self.indexedTypePath(
+            of: entity, facts: reader?.scriptFacts, paths: scriptModulePaths[side], rustFacts: reader?.rustFacts
         )
     }
 
@@ -230,9 +231,19 @@ package struct MemberIndex: Sendable {
         MemberScope(of: entity, family: family, side: side, typePath: indexedTypePath(of: entity, side: side))
     }
 
+    /// The full path of the type an entity is or is declared in (`typePath(of:)`), as its file's facts place it: in
+    /// a script's ambient module, under its canonical module path, or for a Rust member, the type its `impl` names
+    /// through the `use` declarations of its file that are in scope there, so `impl Cart` after `use super::Cart`
+    /// in `src/cart/ops.rs` extends `["cart", "Cart"]`.
     static func indexedTypePath(
-        of entity: SourceEntity, facts: ScriptModuleFacts?, paths: ScriptModulePaths? = nil
+        of entity: SourceEntity,
+        facts: ScriptModuleFacts?,
+        paths: ScriptModulePaths? = nil,
+        rustFacts: RustModules.FileFacts? = nil
     ) -> [String] {
+        if let rustFacts {
+            return rustTypePath(of: entity, imports: rustFacts.imports)
+        }
         let path = typePath(of: entity)
         guard !path.isEmpty else { return path }
         let raw = facts?.ambientModule(at: entity.range.start.utf16Offset).map { [ambientModuleComponent($0)] + path }
@@ -371,7 +382,7 @@ package struct MemberIndex: Sendable {
                 return module + [RustModules.identifier(entity.name)]
             }
             guard let owner = entity.resolvedContainerPath.last else { return [] }
-            return rustTypePath(owner, in: module)
+            return rustTypePath(RustModules.pathSegments(owner), in: module)
         }
         let outer = entity.resolvedContainerPath.flatMap { $0.split(separator: ".").map(String.init) }
         guard entity.kind == .type || entity.kind == .typeExtension else { return outer }
@@ -429,45 +440,6 @@ package struct MemberIndex: Sendable {
         return named.count == 1 ? named.first : nil
     }
 
-    private func resolveRustType(_ name: String, in scope: MemberScope) -> [String]? {
-        let module = RustModules.module(ofPath: scope.path) + scope.rustInlineModule
-        let imports = reader(forPath: scope.path, side: scope.side)?.rustFacts?.imports.filter {
-            $0.module == scope.rustInlineModule && ($0.scope?.contains(scope.rustOffset ?? -1) ?? true)
-        } ?? []
-        var qualified = RustModules.pathSegments(name)
-        var visited: Set<String> = []
-        while let head = qualified.first,
-              let binding = imports.filter({ $0.local == RustModules.typeStem(head) }).min(by: {
-                  ($0.scope?.count ?? Int.max) < ($1.scope?.count ?? Int.max)
-              }), binding.path != [head]
-        {
-            guard visited.insert(head).inserted, let tail = binding.path.last else { return nil }
-            let generic = String(head.dropFirst(RustModules.typeStem(head).count))
-            qualified = binding.path.dropLast() + [tail + generic] + qualified.dropFirst()
-        }
-        let canonical = Self.rustTypePath(qualified.joined(separator: "::"), in: module)
-        guard let spelling = canonical.last else { return nil }
-        let stem = RustModules.typeStem(spelling)
-        let known = declarations(scope.side).tables(includingTests: scope.isTest).types[.rust]?[stem] ?? []
-        if known.contains(canonical) || known.contains(canonical.dropLast() + [stem]) {
-            return canonical
-        }
-        guard qualified.count == 1, known.count == 1, let match = known.first else { return nil }
-        return match.dropLast() + [spelling]
-    }
-
-    private static func rustTypePath(_ spelling: String, in module: [String]) -> [String] {
-        let segments = RustModules.pathSegments(spelling)
-        switch segments.first {
-        case "crate": return Array(segments.dropFirst())
-        case "self": return module + segments.dropFirst()
-        case "super":
-            let levels = segments.prefix { $0 == "super" }.count
-            return Array(module.dropLast(levels)) + segments.dropFirst(levels)
-        default: return module + segments
-        }
-    }
-
     /// Whether the scope can name the type at the path as the one that the file at `path` declares or extends, when it
     /// names it `name` (nil for a read that names no type, such as one through a variable that only one type's members
     /// fit).
@@ -495,21 +467,6 @@ package struct MemberIndex: Sendable {
         case .python: canSeeImportedType(typePath, in: path, from: scope, named: name)
         case .rust: canSeeRustDeclaration(in: path, from: scope)
         }
-    }
-
-    /// Whether a Rust declaration in `path` is in the reader's own crate, which can name it by a path or a `use`.
-    /// Visibility (`pub`) is not modelled. A reader outside test paths ignores declarations in test paths.
-    package func canSeeRustDeclaration(in path: String, from scope: MemberScope) -> Bool {
-        guard scope.isTest || !SourcePathRole.isTest(path) else { return false }
-        guard let modules = rustModules[scope.side] else {
-            return Self.rustCrate(ofPath: path) == Self.rustCrate(ofPath: scope.path)
-        }
-        let crates = Set(modules.modules(at: scope.path).map(\.crate))
-        return modules.modules(at: path).contains { crates.contains($0.crate) }
-    }
-
-    package static func rustCrate(ofPath path: String) -> String {
-        RustModules.crate(ofPath: path)
     }
 
     package func canSeeGoDeclaration(in path: String, from scope: MemberScope) -> Bool {
