@@ -73,7 +73,7 @@ private struct RustFileSyntax {
         var remaining = AnalysisLimits.default.maximumSyntaxNodesPerFile
         var pending = [(node: root, location: Location())]
         while let (node, location) = pending.popLast() {
-            guard remaining > 0, !Task.isCancelled else { return nil }
+            guard remaining > 0 else { return nil }
             remaining -= 1
             if let next = node.nextNamedSibling {
                 pending.append((next, location))
@@ -181,7 +181,7 @@ private struct RustFileSyntax {
     ) -> Bool {
         var pending = [(node: root, prefix: UsePath(), siblings: false)]
         while let (node, prefix, siblings) = pending.popLast() {
-            guard remaining > 0, !Task.isCancelled else { return false }
+            guard remaining > 0 else { return false }
             remaining -= 1
             if siblings, let next = node.nextNamedSibling {
                 pending.append((next, prefix, true))

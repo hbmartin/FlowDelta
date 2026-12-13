@@ -127,4 +127,22 @@ final class RustModulesTests: XCTestCase {
         XCTAssertNil(names.first?.scope)
         XCTAssertNotNil(names.last?.scope)
     }
+
+    /// A snapshot caches its facts for good, so a read in a cancelled task still reads them whole.
+    func testFactsReadInACancelledTaskAreComplete() async {
+        let snapshot = SourceSnapshot(
+            path: "src/lib.rs",
+            revision: RevisionIdentity("r"),
+            language: .rust,
+            text: "mod cart;\nuse crate::cart::Cart;\n"
+        )
+        let cancelled = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return snapshot.rustFacts?.imports.map(\.local)
+        }
+        let read = await cancelled.value
+        XCTAssertEqual(read, ["Cart"])
+        XCTAssertEqual(snapshot.rustFacts?.imports.map(\.local), ["Cart"])
+        XCTAssertEqual(snapshot.rustFacts?.externalModules, [["cart"]])
+    }
 }
