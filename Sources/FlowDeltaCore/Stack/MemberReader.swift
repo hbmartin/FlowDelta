@@ -329,7 +329,7 @@ package struct MemberReader: Sendable {
         let namespace = pythonNamespace(for: entity)
         return Context(
             family: MemberFamily(language),
-            selfType: MemberDeclarations.container(of: entity),
+            selfType: MemberDeclarations.container(of: entity, language: language),
             selfNames: selfNames(of: entity, language: language),
             ownerPath: ownerPath ?? MemberIndex.indexedTypePath(of: entity, facts: scriptFacts, rustFacts: rustFacts),
             bindings: MemberReceiverBindings(

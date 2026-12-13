@@ -502,7 +502,7 @@ struct MemberRevision {
             guard let kind = changes[name],
                   let entity = kind == .removed ? old : new,
                   let language = kind == .removed ? oldLanguage : newLanguage,
-                  let container = MemberDeclarations.container(of: entity)
+                  let container = MemberDeclarations.container(of: entity, language: language)
             else { return nil }
             let declaration = kind == .removed ? before[name] : after[name]
             let isMethod = methods.contains(name)
