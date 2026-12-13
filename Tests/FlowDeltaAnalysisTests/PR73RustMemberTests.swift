@@ -267,18 +267,22 @@ final class PR73RustMemberTests: XCTestCase {
         ])
     }
 
-    /// Two owners of the name that declare the factory with different results leave the call's result unknown, and
-    /// a type that the path's own module declares is never another module's type of that name: its constructor
-    /// builds its own type.
+    /// Two owners of the name that declare the factory with different results leave the call's result unknown. A
+    /// type that the path's own module declares is never another module's type of that name: its constructor builds
+    /// its own type. A path into a crate that the analyzed files do not have names none of their owners.
     func testAFactoryOfAnAmbiguousOrDeclaredOwnerIsNotGuessed() throws {
         let report = try analyzeMembers(Self.reexportedOwner + [
             ("src/lib.rs", .rust, "", """
             mod models;
             mod admin;
+            mod guest;
             pub mod api;
             pub mod local;
+            use serde_like::User as Foreign;
             pub fn ambiguous() { crate::api::User::find(1).save_record(); }
             pub fn declared() { crate::local::User::new().save_record(); }
+            pub fn foreign() { Foreign::new().save_record(); }
+            pub fn outside() { serde_like::User::new().save_record(); }
             """),
             ("src/admin.rs", .rust, "", """
             pub struct Audit;
@@ -289,12 +293,17 @@ final class PR73RustMemberTests: XCTestCase {
                 pub fn new() -> Audit { Audit }
             }
             """),
-            ("src/local.rs", .rust, "", "pub struct User;\nimpl User { pub fn save_record(&self) {} }\n")
+            ("src/local.rs", .rust, "", "pub struct User;\nimpl User { pub fn save_record(&self) {} }\n"),
+            ("src/guest.rs", .rust, "", "use serde_like::User;\npub fn imported() { User::new().save_record(); }\n")
         ])
 
-        XCTAssertEqual(calls(in: report, from: ["ambiguous", "declared"], to: ["save_record"]), [
+        let callers: Set = ["ambiguous", "declared", "foreign", "outside", "imported"]
+        XCTAssertEqual(calls(in: report, from: callers, to: ["save_record"]), [
             "ambiguous -> ?save_record -",
-            "declared -> User.save_record receiver src/local.rs"
+            "declared -> User.save_record receiver src/local.rs",
+            "foreign -> ?save_record -",
+            "imported -> ?save_record -",
+            "outside -> ?save_record -"
         ])
     }
 

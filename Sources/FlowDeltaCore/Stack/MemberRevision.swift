@@ -275,21 +275,24 @@ package struct MemberTypeNames: Equatable, Sendable {
         for location in rustIndex.modules(at: file) {
             let local = RustModules.Module(crate: location.crate, path: location.path + inline)
             // The path that the visible imports make of the written one, as `qualifierModules` expands it.
-            let expanded = RustModules.expandImports(
+            let expansion = RustModules.expandImports(
                 written,
                 imports: imports,
                 absolute: absolute,
                 qualifier: true,
                 localModule: { rustIndex.declaresModule(.init(crate: local.crate, path: local.path + [$0])) }
-            )?.path ?? written
+            )
+            let expanded = expansion?.path ?? written
             let relative = Array(expanded.drop { ["crate", "self", "super"].contains($0) })
+            let placed = rustIndex.placesHead(of: expanded, absolute: expansion?.absolute ?? absolute, from: local)
             for qualified in rustIndex.qualifierModules(written, from: local, imports: imports, absolute: absolute) {
                 let suffix = qualified.crate == location.crate && !absolute ? relative : qualified.path
                 let nominal = Array(qualified.path.dropLast()) + qualified.path.suffix(1).map(RustModules.typeStem)
-                let declared = rustTypes.contains(.init(crate: qualified.crate, path: nominal))
+                // Only a path into the analyzed files that declares no type itself can be a re-export of one.
+                let reexports = placed && !rustTypes.contains(.init(crate: qualified.crate, path: nominal))
                 for result in named where qualified.crate == result.owner.crate {
                     let tier = Self.rustOwnerTier(
-                        result.owner.path, path: qualified.path, suffix: suffix, declaresType: declared
+                        result.owner.path, path: qualified.path, suffix: suffix, reexports: reexports
                     )
                     if let tier {
                         tiers[tier].insert(result)
@@ -304,11 +307,9 @@ package struct MemberTypeNames: Equatable, Sendable {
     /// How well a callable's owner answers a call through a path that resolves to `path`, lower first: 0 for that
     /// path itself; 1 for an owner that ends with `suffix`, the path as its imports expand it, or with its type
     /// stems, which a re-export of the owner or of a module around it brings there; 2 for an owner whose name alone
-    /// is the path's type, which a re-export in the path's module brings there, unless a type is declared at the
-    /// path itself. Nil for any other owner.
-    private static func rustOwnerTier(
-        _ owner: [String], path: [String], suffix: [String], declaresType: Bool
-    ) -> Int? {
+    /// is the path's type, when the path `reexports`: it starts in the analyzed files and declares no type itself, so
+    /// its module can only re-export the type. Nil for any other owner.
+    private static func rustOwnerTier(_ owner: [String], path: [String], suffix: [String], reexports: Bool) -> Int? {
         if owner == path {
             return 0
         }
@@ -317,7 +318,7 @@ package struct MemberTypeNames: Equatable, Sendable {
         if owner.suffix(suffix.count).elementsEqual(suffix) || owner.suffix(nominal.count).elementsEqual(nominal) {
             return 1
         }
-        return !declaresType && type.first?.isUppercase == true && owner.last == type ? 2 : nil
+        return reexports && type.first?.isUppercase == true && owner.last == type ? 2 : nil
     }
 
     /// What decides the type that a declared result names: the owner alone for `Self`, and otherwise the spelling

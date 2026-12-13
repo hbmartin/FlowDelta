@@ -79,15 +79,11 @@ extension MemberIndex {
         }
         guard exact.isEmpty else { return Set(exact) }
         let crates: Set<String>
-        if let head = qualifier.first {
-            // A head that names nothing the analyzed files declare, such as `std`, says nothing about their types.
-            guard expansion.absolute || ["crate", "self", "super"].contains(head)
-                || index.declaresModule(.init(crate: module.crate, path: module.path + [head]))
-                || !index.externalCrates[head, default: []].subtracting([module.crate]).isEmpty
-            else { return [] }
-            crates = Set(owners.map(\.crate))
-        } else {
+        if qualifier.isEmpty {
             crates = expansion.absolute ? [] : Set([module.crate]).union(libraries)
+        } else {
+            guard index.placesHead(of: qualifier, absolute: expansion.absolute, from: module) else { return [] }
+            crates = Set(owners.map(\.crate))
         }
         return rustTypes(named: name, inCrates: crates, on: side, includingTests: includingTests)
     }
@@ -230,5 +226,18 @@ extension MemberIndex {
 
     package static func rustCrate(ofPath path: String) -> String {
         RustModules.crate(ofPath: path)
+    }
+}
+
+extension RustModules.Index {
+    /// Whether a path's head says where in the analyzed files the path starts: a crate's name for an absolute path,
+    /// and otherwise `crate`, `self`, `super`, a module that `module` declares or the name of another crate of the
+    /// analyzed files. Any other head, such as `std`, leads outside them, where `qualifierModules` only guesses a
+    /// module, so the path says nothing about their types.
+    func placesHead(of path: [String], absolute: Bool, from module: RustModules.Module) -> Bool {
+        guard let head = path.first else { return false }
+        return absolute || ["crate", "self", "super"].contains(head)
+            || declaresModule(.init(crate: module.crate, path: module.path + [head]))
+            || !externalCrates[head, default: []].subtracting([module.crate]).isEmpty
     }
 }
