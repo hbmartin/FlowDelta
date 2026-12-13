@@ -67,6 +67,7 @@ final class PR73RustModuleTests: XCTestCase {
             mod plain { #![allow(dead_code)] mod tests; }
             mod gated;
             mod lints;
+            mod applied;
             mod blocks;
             """,
             "src/tests/mod.rs": "//! Helpers.\n#![cfg(test)]\npub fn helper() {}",
@@ -75,7 +76,10 @@ final class PR73RustModuleTests: XCTestCase {
             "src/gated/mod.rs": "#![cfg(any(test, feature = \"testing\"))]\nmod tests;",
             "src/gated/tests/mod.rs": "pub fn helper() {}",
             "src/lints/mod.rs": "mod tests;",
+            // A `cfg_attr` gates only when the attribute it applies is a `cfg`.
             "src/lints/tests/mod.rs": "#![cfg_attr(test, allow(unused))]\npub fn helper() {}",
+            "src/applied/mod.rs": "mod tests;",
+            "src/applied/tests/mod.rs": "#![cfg_attr(feature = \"slow\", cfg(test))]\npub fn helper() {}",
             // An inner attribute of a function or an `impl` gates that item, not the file around it.
             "src/blocks/mod.rs": "fn only() { #![cfg(test)] }\nimpl Kind { #![cfg(test)] }\nmod tests;",
             "src/blocks/tests/mod.rs": "pub fn helper() {}"
@@ -84,7 +88,8 @@ final class PR73RustModuleTests: XCTestCase {
         XCTAssertTrue(index.isTest("src/support/tests/mod.rs"))
         XCTAssertFalse(index.isTest("src/plain/tests/mod.rs"))
         XCTAssertTrue(index.isTest("src/gated/tests/mod.rs"))
-        XCTAssertTrue(index.isTest("src/lints/tests/mod.rs"))
+        XCTAssertFalse(index.isTest("src/lints/tests/mod.rs"))
+        XCTAssertTrue(index.isTest("src/applied/tests/mod.rs"))
         XCTAssertFalse(index.isTest("src/blocks/tests/mod.rs"))
     }
 

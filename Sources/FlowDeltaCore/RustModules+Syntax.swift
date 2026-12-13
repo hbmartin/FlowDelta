@@ -161,12 +161,22 @@ private struct RustFileSyntax {
         return name == "cfg" || name == "cfg_attr"
     }
 
+    /// Whether an inner attribute removes its item: `#![cfg(...)]` does, while `#![cfg_attr(...)]`, which most
+    /// crate roots use for lints and `no_std`, does only when the attribute it applies is a `cfg`.
+    private func gatesItsItem(_ item: Node) -> Bool {
+        guard let attribute = item.namedChild(at: 0), spelling(attribute.namedChild(at: 0)) == "cfg_attr" else {
+            return true
+        }
+        let written = text.substring(with: attribute.range)
+        return written.range(of: #"[,\s(]cfg\s*\("#, options: .regularExpression) != nil
+    }
+
     /// The location of the items after a node. An inner `#![cfg(...)]` gates the file, the inline module or the
     /// other item it is in, like the same attribute written outside that item.
     private func innerCondition(_ node: Node, at location: Location, into facts: inout RustModules.FileFacts)
         -> Location
     {
-        guard node.nodeType == "inner_attribute_item", isConditional(node) else { return location }
+        guard node.nodeType == "inner_attribute_item", isConditional(node), gatesItsItem(node) else { return location }
         if node.parent?.nodeType == "source_file" {
             facts.isConditional = true
         }
