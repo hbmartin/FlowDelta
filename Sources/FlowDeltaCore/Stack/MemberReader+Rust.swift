@@ -37,6 +37,23 @@ extension MemberReader {
         return callee.firstChild(fieldName: "path")
     }
 
+    /// Macro arguments have token trees where a parsed call would name its owner.
+    static func rustTokenOwner(endingAt end: Int, in tokens: [SyntaxNode]) -> String? {
+        guard tokens[end].isNamed, MemberReferences.isIdentifier(RustModules.identifier(tokens[end].text))
+        else { return nil }
+        var start = end
+        while start >= 2, tokens[start - 1].text == "::", tokens[start - 2].isNamed,
+              MemberReferences.isIdentifier(RustModules.identifier(tokens[start - 2].text))
+        {
+            start -= 2
+        }
+        if start > 0, tokens[start - 1].text == "::" {
+            guard start < 2 || tokens[start - 2].text != ">" else { return nil }
+            start -= 1
+        }
+        return tokens[start ... end].map(\.text).joined()
+    }
+
     struct RustExpressionSites {
         var calls: [Int: RustAssociatedCall] = [:]
         var references: [Int: SyntaxNode] = [:]

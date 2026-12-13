@@ -85,9 +85,14 @@ package struct MemberTypeNames: Equatable, Sendable {
     var rustImports: [String: [RustModules.Import]] = [:]
     var rustAnonymousImports: [String: [RustModules.Import]] = [:]
     var rustGlobs: [String: [RustModules.Glob]] = [:]
-    var rustAssociatedTypes: [String: [RustModules.AssociatedType]] = [:]
+    var rustAssociatedTypes: [String: [RustAssociatedTypeEntry]] = [:]
     var rustSelfContexts: [String: [RustSelfContext]] = [:]
     let rustIndex: RustModules.Index?
+
+    struct RustAssociatedTypeEntry: Equatable, Sendable {
+        let file: String
+        let declaration: RustModules.AssociatedType
+    }
 
     struct RustDeclaration: Hashable, Sendable {
         let file: String
@@ -134,7 +139,11 @@ package struct MemberTypeNames: Equatable, Sendable {
                 rustImports[snapshot.path] = facts?.imports
                 rustAnonymousImports[snapshot.path] = facts?.anonymousImports
                 rustGlobs[snapshot.path] = facts?.globs
-                rustAssociatedTypes[snapshot.path] = facts?.associatedTypes
+                for declaration in facts?.associatedTypes ?? [] {
+                    rustAssociatedTypes[declaration.name, default: []].append(.init(
+                        file: snapshot.path, declaration: declaration
+                    ))
+                }
             case .swift:
                 for alias in snapshot.swiftAliases {
                     swiftAliasNames.insert(alias.name)

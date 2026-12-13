@@ -56,7 +56,11 @@ extension MemberReader {
             return .type(type)
         }
         if family == .rust, index >= 3, tokens[index - 2].text == "::" {
-            return .opaque
+            return Self.rustTokenOwner(endingAt: index - 3, in: tokens).map { owner in
+                rustAssociatedCallResult(.init(
+                    name: callee, owner: owner, offset: token.range.start.utf16Offset
+                ), context: context)
+            } ?? .opaque
         }
         if typeNames.declared[family]?.contains(callee) == true || family != .go && callee.first?.isUppercase == true {
             return family == .script ? .scriptType(callee, isStatic: false) : .type(callee)

@@ -346,45 +346,84 @@ extension MemberTypeNames {
         guard owners.count == 1, traits.count == 1, let owner = owners.first, let trait = traits.first
         else { return [] }
         var matching: [Set<RustModules.Module>] = []
-        for (file, entries) in rustAssociatedTypes {
-            for location in index.modules(at: file) where location.crate == owner.crate {
-                for entry in entries where entry.name == projection.member {
-                    let context = RustModules.Module(crate: location.crate, path: location.path + entry.module)
-                    let local = RustLookup(file: file, inline: entry.module, offset: -1)
-                    let declaredOwners = rustPath(
-                        RustModules.pathSegments(entry.owner),
-                        absolute: entry.owner.hasPrefix("::"),
-                        in: context,
-                        lookup: local,
-                        visiting: []
-                    )
-                    guard declaredOwners.count == 1, let declared = declaredOwners.first,
-                          declared == owner || Self.isRustBlanket(entry, declared: declared, owner: owner),
-                          rustOwners(entry.trait, in: context, lookup: local) == [trait]
-                    else { continue }
-                    let path = RustModules.pathSegments(entry.target)
-                    guard path.first.map(entry.typeParameters.contains) != true else { return [] }
-                    matching.append(rustPath(
-                        path,
-                        absolute: entry.target.hasPrefix("::"),
-                        in: context,
-                        lookup: local,
-                        visiting: []
-                    ))
+        for located in rustAssociatedTypes[projection.member, default: []] {
+            let file = located.file
+            let entry = located.declaration
+            for location in index.modules(at: file) {
+                let context = RustModules.Module(crate: location.crate, path: location.path + entry.module)
+                let local = RustLookup(file: file, inline: entry.module, offset: entry.offset)
+                let declaredOwners = rustPath(
+                    RustModules.pathSegments(entry.owner),
+                    absolute: entry.owner.hasPrefix("::"),
+                    in: context,
+                    lookup: local,
+                    visiting: []
+                )
+                guard declaredOwners.count == 1, let declared = declaredOwners.first,
+                      rustOwners(entry.trait, in: context, lookup: local) == [trait]
+                else { continue }
+                let bindings = rustProjectionBindings(
+                    entry, declared: declared, owner: owner, reader: (module, lookup), declaration: (context, local)
+                )
+                guard declared == owner || bindings != nil else { continue }
+                let path = RustModules.pathSegments(entry.target)
+                if path.first.map(entry.typeParameters.contains) == true {
+                    guard path.count == 1, let parameter = path.first, let argument = bindings?[parameter]
+                    else { return [] }
+                    matching.append(rustOwners(argument, in: module, lookup: lookup))
+                } else {
+                    matching.append(rustOwners(entry.target, in: context, lookup: local))
                 }
             }
         }
         return matching.count == 1 ? matching[0] : []
     }
 
-    private static func isRustBlanket(
-        _ entry: RustModules.AssociatedType, declared: RustModules.Module, owner: RustModules.Module
+    private typealias RustTypeLocation = (module: RustModules.Module, lookup: RustLookup?)
+
+    private func rustProjectionBindings(
+        _ entry: RustModules.AssociatedType,
+        declared: RustModules.Module,
+        owner: RustModules.Module,
+        reader: RustTypeLocation,
+        declaration: RustTypeLocation
+    ) -> [String: String]? {
+        guard Self.nominalRustOwner(declared) == Self.nominalRustOwner(owner),
+              let parameters = Self.rustArguments(of: declared), let arguments = Self.rustArguments(of: owner),
+              !parameters.isEmpty, parameters.count == arguments.count
+        else { return nil }
+        var bindings: [String: String] = [:]
+        for (parameter, actual) in zip(parameters, arguments) {
+            let binder = RustModules.identifier(parameter)
+            if entry.typeParameters.contains(binder) {
+                if let previous = bindings[binder], !sameRustArgument(previous, reader, actual, reader) {
+                    return nil
+                }
+                bindings[binder] = actual
+            } else if !sameRustArgument(parameter, declaration, actual, reader) {
+                return nil
+            }
+        }
+        return bindings
+    }
+
+    private func sameRustArgument(
+        _ expected: String, _ declaration: RustTypeLocation, _ actual: String, _ reader: RustTypeLocation
     ) -> Bool {
-        guard nominalRustOwner(declared) == nominalRustOwner(owner), let last = declared.path.last,
-              let open = last.firstIndex(of: "<"), last.last == ">"
-        else { return false }
-        let arguments = last[last.index(after: open) ..< last.index(before: last.endIndex)].split(separator: ",")
-        return !arguments.isEmpty && arguments.allSatisfy { entry.typeParameters.contains(String($0)) }
+        let declared = rustOwners(expected, in: declaration.module, lookup: declaration.lookup)
+        let written = rustOwners(actual, in: reader.module, lookup: reader.lookup)
+        if !declared.isEmpty || !written.isEmpty {
+            return declared.count == 1 && declared == written
+        }
+        return expected == actual
+    }
+
+    private static func rustArguments(of module: RustModules.Module) -> [String]? {
+        guard let last = module.path.last, let open = last.firstIndex(of: "<"), last.last == ">" else { return nil }
+        let syntax = RustTypeSpelling(String(last[last.index(after: open) ..< last.index(before: last.endIndex)]))
+        let separators = syntax.topLevelOffsets().filter { syntax.matches(",", at: $0) }
+        return zip([0] + separators.map { $0 + 1 }, separators + [syntax.count])
+            .map { start, end in syntax.normalized(start ..< end) }.filter { !$0.isEmpty }
     }
 
     private static func nominalRustOwner(_ module: RustModules.Module) -> RustModules.Module {
@@ -426,9 +465,11 @@ extension MemberTypeNames {
                 if let own {
                     matched = matched.filter {
                         let actual = RustModules.receiverIndirections($0.ownerSpelling)
-                        return actual == RustModules.receiverIndirections(own.spelling) && $0.trait == own.trait
+                        return actual == RustModules.receiverIndirections(own.spelling)
+                            && ($0.trait == nil || $0.trait == own.trait)
                     }
-                } else if let inherent = Self.inherentRustResults(in: matched) {
+                }
+                if let inherent = Self.inherentRustResults(in: matched) {
                     matched = inherent
                 }
                 missing = missing || matched.isEmpty
