@@ -71,6 +71,8 @@ package struct MemberTypeNames: Equatable, Sendable {
     private var results: [MemberFamily: [String: Set<String>]] = [:]
     private var rustSignatures: [String: [Int: RustModules.CallableSignature]] = [:]
     private var rustResults: [String: Set<RustCallableResult>] = [:]
+    /// The Rust types' full paths, each in the crates that include its file.
+    private var rustTypes: Set<RustModules.Module> = []
     private var rustImports: [String: [RustModules.Import]] = [:]
     private let rustIndex: RustModules.Index?
 
@@ -153,20 +155,8 @@ package struct MemberTypeNames: Equatable, Sendable {
         if let result, !(language == .python && enclosed) {
             results[scope.family, default: [:]][entity.name, default: []].insert(result)
         }
-        if language == .rust, MemberDeclarations.isCallable(entity.kind), !enclosed {
-            let modules = rustIndex?.modules(of: entity) ?? [
-                .init(crate: RustModules.crate(ofPath: entity.path), path: RustModules.module(of: entity))
-            ]
-            for module in modules {
-                let owner = scope.typePath.isEmpty ? module : RustModules.Module(
-                    crate: module.crate,
-                    path: scope.typePath
-                )
-                rustResults[RustModules.identifier(entity.name), default: []].insert(.init(
-                    owner: owner,
-                    result: result.map { RustResultType(spelling: $0, module: module, scope: scope, owner: owner) }
-                ))
-            }
+        if language == .rust, !enclosed {
+            recordRust(entity, result: result, scope: scope)
         }
         if language == .python, entity.kind == .function, scope.typePath.isEmpty, !enclosed {
             let callable = PythonCallable(
@@ -175,6 +165,24 @@ package struct MemberTypeNames: Equatable, Sendable {
                 declarationOffset: entity.range.start.utf16Offset
             )
             pythonCallables[entity.name, default: []].insert(callable)
+        }
+    }
+
+    /// Records a Rust type's path, or a Rust callable's result under its owner, once for each crate of its file.
+    private mutating func recordRust(_ entity: SourceEntity, result: String?, scope: MemberScope) {
+        let modules = rustIndex?.modules(of: entity) ?? [
+            .init(crate: RustModules.crate(ofPath: entity.path), path: RustModules.module(of: entity))
+        ]
+        if entity.kind == .type {
+            rustTypes.formUnion(modules.map { .init(crate: $0.crate, path: scope.typePath) })
+        }
+        guard MemberDeclarations.isCallable(entity.kind) else { return }
+        for module in modules {
+            let owner = scope.typePath.isEmpty ? module : RustModules.Module(crate: module.crate, path: scope.typePath)
+            rustResults[RustModules.identifier(entity.name), default: []].insert(.init(
+                owner: owner,
+                result: result.map { RustResultType(spelling: $0, module: module, scope: scope, owner: owner) }
+            ))
         }
     }
 
@@ -249,46 +257,67 @@ package struct MemberTypeNames: Equatable, Sendable {
         return types.first
     }
 
-    /// Searches within the crate named by the call. A suffix can identify a re-exported owner in that same crate.
+    /// The result of the callable that a call names through an owner's path, within the crate that the path names;
+    /// nil when no callable of the name answers, and `.some(nil)` when those that do disagree. The owners at the path
+    /// itself answer first, then those a re-export can bring there (`rustOwnerTier`).
     func rustResult(of callable: String, through owner: String, in module: [String], file: String, at offset: Int)
         -> RustResultType??
     {
         guard let rustIndex else { return nil }
         let written = RustModules.pathSegments(owner)
+        let absolute = owner.hasPrefix("::")
         let inline = Array(module.dropFirst(RustModules.module(ofPath: file).count))
-        let locations = rustIndex.modules(at: file)
         let imports = rustImports[file, default: []].filter {
             $0.module == inline && ($0.scope?.contains(offset) ?? true)
         }
         let named = rustResults[RustModules.identifier(callable), default: []]
-        var exact: Set<RustCallableResult> = []
-        var fallback: Set<RustCallableResult> = []
-        for location in locations {
+        var tiers: [Set<RustCallableResult>] = [[], [], []]
+        for location in rustIndex.modules(at: file) {
             let local = RustModules.Module(crate: location.crate, path: location.path + inline)
-            let owners = rustIndex.qualifierModules(
+            // The path that the visible imports make of the written one, as `qualifierModules` expands it.
+            let expanded = RustModules.expandImports(
                 written,
-                from: local,
                 imports: imports,
-                absolute: owner.hasPrefix("::")
-            )
-            for qualified in owners {
-                let path = qualified.path
-                let relative = written.drop(while: { ["crate", "self", "super"].contains($0) })
-                let suffix = qualified.crate == location.crate && !owner.hasPrefix("::") ? Array(relative) : path
-                let nominal = suffix.map(RustModules.typeStem)
+                absolute: absolute,
+                qualifier: true,
+                localModule: { rustIndex.declaresModule(.init(crate: local.crate, path: local.path + [$0])) }
+            )?.path ?? written
+            let relative = Array(expanded.drop { ["crate", "self", "super"].contains($0) })
+            for qualified in rustIndex.qualifierModules(written, from: local, imports: imports, absolute: absolute) {
+                let suffix = qualified.crate == location.crate && !absolute ? relative : qualified.path
+                let nominal = Array(qualified.path.dropLast()) + qualified.path.suffix(1).map(RustModules.typeStem)
+                let declared = rustTypes.contains(.init(crate: qualified.crate, path: nominal))
                 for result in named where qualified.crate == result.owner.crate {
-                    if result.owner.path == path {
-                        exact.insert(result)
-                    } else if !suffix.isEmpty, result.owner.path.suffix(suffix.count).elementsEqual(suffix)
-                        || result.owner.path.suffix(nominal.count).elementsEqual(nominal)
-                    {
-                        fallback.insert(result)
+                    let tier = Self.rustOwnerTier(
+                        result.owner.path, path: qualified.path, suffix: suffix, declaresType: declared
+                    )
+                    if let tier {
+                        tiers[tier].insert(result)
                     }
                 }
             }
         }
-        let results = exact.isEmpty ? fallback : exact
-        return results.isEmpty ? nil : .some(agreedRustResult(of: results))
+        guard let results = tiers.first(where: { !$0.isEmpty }) else { return nil }
+        return .some(agreedRustResult(of: results))
+    }
+
+    /// How well a callable's owner answers a call through a path that resolves to `path`, lower first: 0 for that
+    /// path itself; 1 for an owner that ends with `suffix`, the path as its imports expand it, or with its type
+    /// stems, which a re-export of the owner or of a module around it brings there; 2 for an owner whose name alone
+    /// is the path's type, which a re-export in the path's module brings there, unless a type is declared at the
+    /// path itself. Nil for any other owner.
+    private static func rustOwnerTier(
+        _ owner: [String], path: [String], suffix: [String], declaresType: Bool
+    ) -> Int? {
+        if owner == path {
+            return 0
+        }
+        let nominal = suffix.map(RustModules.typeStem)
+        guard let type = nominal.last else { return nil }
+        if owner.suffix(suffix.count).elementsEqual(suffix) || owner.suffix(nominal.count).elementsEqual(nominal) {
+            return 1
+        }
+        return !declaresType && type.first?.isUppercase == true && owner.last == type ? 2 : nil
     }
 
     /// What decides the type that a declared result names: the owner alone for `Self`, and otherwise the spelling

@@ -221,6 +221,93 @@ final class PR73RustMemberTests: XCTestCase {
         ("mylib/src/models.rs", .rust, "", "pub struct Cart;\nimpl Cart { pub fn pack_order(&self) {} }\n")
     ]
 
+    // MARK: Renamed and re-exported owners
+
+    /// A call through a renamed import of a re-exported type finds the type's factory by the path the import names.
+    func testAFactoryThroughARenamedImportOfAReexportGivesItsResult() throws {
+        let report = try analyzeMembers([
+            ("src/lib.rs", .rust, "", "mod shop;\nmod app;\npub use shop::Cart;\n"),
+            ("src/shop.rs", .rust, "", """
+            pub struct Cart;
+            impl Cart {
+                pub fn open() -> Self { Cart }
+                pub fn pack_order(&self) {}
+            }
+            """),
+            ("src/app.rs", .rust, "", """
+            use crate::Cart as Product;
+            pub fn chained() { Product::open().pack_order(); }
+            pub fn bound() { let product = Product::open(); product.pack_order(); }
+            """)
+        ])
+
+        XCTAssertEqual(calls(in: report, from: ["chained", "bound"], to: ["pack_order"]), [
+            "bound -> Cart.pack_order receiver src/shop.rs",
+            "chained -> Cart.pack_order receiver src/shop.rs"
+        ])
+    }
+
+    /// A path through a module that re-exports the owner finds the factory of the crate's only owner of that name,
+    /// also under a renamed import of that path.
+    func testAFactoryThroughAModuleThatReexportsItsOwnerGivesItsResult() throws {
+        let report = try analyzeMembers(Self.reexportedOwner + [("src/lib.rs", .rust, "", """
+        mod models;
+        pub mod api;
+        use crate::api::User as Account;
+        pub fn chained() { crate::api::User::find(1).save_record(); }
+        pub fn bound() { let user = api::User::find(2); user.save_record(); }
+        pub fn renamed() { Account::find(3).save_record(); }
+        """)])
+
+        XCTAssertEqual(calls(in: report, from: ["chained", "bound", "renamed"], to: ["save_record"]), [
+            "bound -> User.save_record receiver src/models.rs",
+            "chained -> User.save_record receiver src/models.rs",
+            "renamed -> User.save_record receiver src/models.rs"
+        ])
+    }
+
+    /// Two owners of the name that declare the factory with different results leave the call's result unknown, and
+    /// a type that the path's own module declares is never another module's type of that name: its constructor
+    /// builds its own type.
+    func testAFactoryOfAnAmbiguousOrDeclaredOwnerIsNotGuessed() throws {
+        let report = try analyzeMembers(Self.reexportedOwner + [
+            ("src/lib.rs", .rust, "", """
+            mod models;
+            mod admin;
+            pub mod api;
+            pub mod local;
+            pub fn ambiguous() { crate::api::User::find(1).save_record(); }
+            pub fn declared() { crate::local::User::new().save_record(); }
+            """),
+            ("src/admin.rs", .rust, "", """
+            pub struct Audit;
+            impl Audit { pub fn save_record(&self) {} }
+            pub struct User;
+            impl User {
+                pub fn find(id: u8) -> Audit { Audit }
+                pub fn new() -> Audit { Audit }
+            }
+            """),
+            ("src/local.rs", .rust, "", "pub struct User;\nimpl User { pub fn save_record(&self) {} }\n")
+        ])
+
+        XCTAssertEqual(calls(in: report, from: ["ambiguous", "declared"], to: ["save_record"]), [
+            "ambiguous -> ?save_record -",
+            "declared -> User.save_record receiver src/local.rs"
+        ])
+    }
+
+    private static let reexportedOwner: [MemberSource] = [
+        ("src/models.rs", .rust, "", """
+        pub struct User;
+        impl User {
+            pub fn find(id: u8) -> User { User }
+            pub fn save_record(&self) {}
+        }
+        """),
+        ("src/api.rs", .rust, "", "pub use crate::models::User;\n")
+    ]
+
     // MARK: Support
 
     /// Each call from the callers whose short names are listed to a callee whose short name is, as
