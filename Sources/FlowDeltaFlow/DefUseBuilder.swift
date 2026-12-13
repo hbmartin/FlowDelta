@@ -24,7 +24,8 @@ public struct DefUseBuilder: Sendable {
         })
         let predecessors = Dictionary(grouping: graph.edges, by: \.target)
         let edgeEffects = syntaxFacts?.edgeEffects(for: graph) ?? lexicalFacts?.edgeEffects(for: graph) ?? [:]
-        let parameters = entity.parameterNames.map(Set.init) ?? parameterNames(in: entity, language: language)
+        let displayedParameters = entity.parameterNames.map(Set.init) ?? parameterNames(in: entity, language: language)
+        let parameters = language == .rust ? Set(displayedParameters.map(RustModules.identifier)) : displayedParameters
         let scopes = syntaxFacts?.scopes(for: orderedNodes, function: entity.body.id)
             ?? BindingScopes(function: entity.body.id)
         let parameterState = Dictionary(uniqueKeysWithValues: parameters.map {

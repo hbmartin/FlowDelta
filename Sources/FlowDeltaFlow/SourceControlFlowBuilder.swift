@@ -15,13 +15,20 @@ public struct SourceControlFlowBuilder: Sendable {
         language: SourceLanguage,
         limits: AnalysisLimits = .default
     ) throws -> ControlFlowGraph {
+        try build(for: entity, language: language, limits: limits, rustFacts: nil)
+    }
+
+    package func build(
+        for entity: SourceEntity, language: SourceLanguage, limits: AnalysisLimits, rustFacts: RustModules.FileFacts?
+    ) throws -> ControlFlowGraph {
         if language == .swift {
             return try SwiftControlFlowBuilder().build(for: entity, limits: limits)
         }
         var builder = GenericControlFlowBuilder(
             entity: entity,
             profile: LanguageProfile.profile(for: language),
-            limits: limits
+            limits: limits,
+            rustFacts: rustFacts
         )
         let graph = try builder.build()
         Self.logger.debug(
@@ -47,7 +54,7 @@ struct GenericFlowContext {
     var errorTarget: GenericTransferTarget
     var finalizers: [SyntaxNode] = []
     /// The targets of a labeled `break` and `continue`, such as Rust's `break 'outer`, by label.
-    var labeledLoops: [String: (breakTarget: GenericTransferTarget, continueTarget: GenericTransferTarget)] = [:]
+    var labeledLoops: [String: (breakTarget: GenericTransferTarget, continueTarget: GenericTransferTarget?)] = [:]
 }
 
 struct GenericTransferTarget {
@@ -64,6 +71,7 @@ enum SyntheticFlowRole: String {
     case tryExit = "try-exit"
     case catchDispatch = "catch-dispatch"
     case nextExceptionGroup = "next-exception-group"
+    case labeledBlockExit = "labeled-block-exit"
 
     var synthesis: String {
         switch self {
@@ -73,6 +81,7 @@ enum SyntheticFlowRole: String {
         case .tryExit: FlowNodeSynthesis.tryJoin
         case .catchDispatch: FlowNodeSynthesis.catchDispatch
         case .nextExceptionGroup: FlowNodeSynthesis.exceptionGroupGate
+        case .labeledBlockExit: FlowNodeSynthesis.doJoin
         }
     }
 
@@ -88,15 +97,22 @@ struct GenericControlFlowBuilder {
     let entryID: StableID
     let exitID: StableID
     let errorExitID: StableID
+    let rustFacts: RustModules.FileFacts?
     var nodes: [FlowNode] = []
     var edges: [FlowEdge] = []
     var sourceOrder = 0
     var regions = FlowRegionRecorder()
 
-    init(entity: SourceEntity, profile: LanguageProfile, limits: AnalysisLimits) {
+    init(
+        entity: SourceEntity,
+        profile: LanguageProfile,
+        limits: AnalysisLimits,
+        rustFacts: RustModules.FileFacts? = nil
+    ) {
         self.entity = entity
         self.profile = profile
         self.limits = limits
+        self.rustFacts = rustFacts
         entryID = StableID(namespace: "flow", components: [entity.id.rawValue, "entry"])
         exitID = StableID(namespace: "flow", components: [entity.id.rawValue, "exit"])
         errorExitID = StableID(namespace: "flow", components: [entity.id.rawValue, "error-exit"])
@@ -208,7 +224,7 @@ struct GenericControlFlowBuilder {
             )
         }
         if profile.statementContainers.contains(statement.kind) {
-            return try lowerSequence(statements(in: statement), incoming: incoming, context: &context)
+            return try lowerBranch(statement, incoming: incoming, context: &context)
         }
         let node = try sourceNode(statement, kind: .basicBlock, label: compact(statement.text))
         try connect(incoming, to: node.id)
@@ -221,6 +237,20 @@ struct GenericControlFlowBuilder {
         incoming: [GenericPendingExit],
         context: GenericFlowContext
     ) throws -> [GenericPendingExit] {
+        if profile.language == .rust, let chain = statement.firstChild(fieldName: "condition"),
+           chain.kind == "let_chain"
+        {
+            let exits = try lowerRustCondition(chain, incoming: incoming, context: context)
+            var thenContext = context
+            var elseContext = context
+            let success = try lowerBranch(
+                statement.firstChild(fieldName: "consequence"), incoming: [exits.success], context: &thenContext
+            )
+            let failure = try lowerBranch(
+                statement.firstChild(fieldName: "alternative"), incoming: exits.failures, context: &elseContext
+            )
+            return success + failure
+        }
         let arm = try lowerConditionArm(statement, incoming: incoming, context: context)
         if profile.language == .python, statement.kind == "if_statement" {
             return try lowerPythonAlternatives(
@@ -291,6 +321,11 @@ struct GenericControlFlowBuilder {
         incoming: [GenericPendingExit],
         context: GenericFlowContext
     ) throws -> [GenericPendingExit] {
+        if profile.language == .rust, let chain = statement.firstChild(fieldName: "condition"),
+           chain.kind == "let_chain"
+        {
+            return try lowerRustWhileChain(statement, condition: chain, incoming: incoming, context: context)
+        }
         let header = loopHeader(of: statement)
         let condition = try headerNode(statement, kind: .condition, ranges: header.ranges) { _, _ in header.label }
         try connect(incoming, to: condition.id)
@@ -366,6 +401,9 @@ struct GenericControlFlowBuilder {
         guard !cases.isEmpty else {
             try appendEdge(source: decision.id, target: join.id, kind: .conditionFalse, label: "no cases")
             return [.open(join.id)]
+        }
+        if profile.language == .rust {
+            return try lowerRustArms(cases, from: decision, to: join, context: context)
         }
         let hasDefault = profile.exhaustiveSwitches || cases.contains { branch in
             branch.kind == "switch_default" || branch.kind == "default_clause"
@@ -516,9 +554,20 @@ struct GenericControlFlowBuilder {
     ) throws -> [GenericPendingExit] {
         guard let node else { return incoming }
         if profile.elseClauseKinds.contains(node.kind) {
-            return try lowerBranch(node.children.first(where: \.isNamed), incoming: incoming, context: &context)
+            let body = node.children.first { $0.isNamed && !isComment($0) }
+            return try lowerBranch(body, incoming: incoming, context: &context)
         }
         if profile.statementContainers.contains(node.kind) {
+            if profile.language == .rust, let label = node.children.first(where: { $0.kind == "label" }) {
+                let join = try syntheticNode(role: .labeledBlockExit, near: node, label: "after block")
+                var block = context
+                block.labeledLoops[label.text] = (GenericTransferTarget(
+                    nodeID: join.id, finalizerDepth: context.finalizers.count
+                ), nil)
+                let exits = try lowerSequence(statements(in: node), incoming: incoming, context: &block)
+                try connect(exits, to: join.id)
+                return [.open(join.id)]
+            }
             return try lowerSequence(statements(in: node), incoming: incoming, context: &context)
         }
         return try lower(node, incoming: incoming, context: &context)
@@ -528,46 +577,14 @@ struct GenericControlFlowBuilder {
         let candidates = profile.statementContainers.contains(node.kind)
             ? node.children
             : node.children.first(where: { profile.statementContainers.contains($0.kind) })?.children ?? node.children
-        return candidates.filter { child in child.isNamed && !isComment(child) && !isAttribute(child) }
+        return candidates.filter { child in
+            child
+                .isNamed && !isComment(child) && !isAttribute(child) &&
+                !(profile.language == .rust && child.kind == "label")
+        }
     }
 
     func isComment(_ node: SyntaxNode) -> Bool {
         profile.noise.commentKinds.contains(node.kind) || node.kind == "line_comment" || node.kind == "block_comment"
-    }
-
-    func directSwitchCases(in statement: SyntaxNode) -> [SyntaxNode] {
-        let caseKinds = profile.caseKinds.union([
-            "switch_case", "switch_default", "case_clause", "default_clause", "expression_case", "type_case",
-            "communication_case", "default_case"
-        ])
-        func collect(_ node: SyntaxNode) -> [SyntaxNode] {
-            var result: [SyntaxNode] = []
-            for child in node.children {
-                if caseKinds.contains(child.kind) {
-                    result.append(child)
-                } else if !profile.switchKinds.contains(child.kind) {
-                    result.append(contentsOf: collect(child))
-                }
-            }
-            return result
-        }
-        return collect(statement)
-    }
-
-    func switchStatements(in branch: SyntaxNode) -> [SyntaxNode] {
-        if profile.caseKinds.contains(branch.kind), let value = branch.firstChild(fieldName: "value") {
-            // A Rust match arm's value is a block or one expression.
-            return profile.statementContainers.contains(value.kind) ? statements(in: value) : [value]
-        }
-        if let container = branch.children.first(where: { profile.statementContainers.contains($0.kind) }) {
-            return statements(in: container)
-        }
-        return branch.children.filter { child in
-            child.isNamed
-                && !isComment(child)
-                && child.fieldName != "value"
-                && child.fieldName != "condition"
-                && child.fieldName != "pattern"
-        }
     }
 }

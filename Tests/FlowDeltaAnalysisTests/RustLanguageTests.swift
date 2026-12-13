@@ -91,11 +91,12 @@ final class RustLanguageTests: XCTestCase {
         )
         // A match in value position stays one node; a statement match lowers each arm, with no "no match" edge.
         XCTAssertTrue(flow.labels.contains { $0.hasPrefix("let label = match n {") })
-        XCTAssertEqual(flow.successors(of: "match input"), [
-            "switchCase(None) None", "switchCase(Some ( _ )) Some(_)",
-            "switchCase(Some ( v ) if v > 3) Some(v) if v > 3"
-        ])
-        XCTAssertEqual(flow.successors(of: "Some(v) if v > 3"), ["fallthrough return v"])
+        XCTAssertEqual(flow.successors(of: "match input"), ["switchCase(match) Some(v)"])
+        XCTAssertEqual(
+            flow.successors(of: "Some(v)"),
+            ["conditionFalse(no match) Some(_)", "conditionTrue(matched) v > 3"]
+        )
+        XCTAssertEqual(flow.successors(of: "v > 3"), ["conditionFalse(false) Some(_)", "conditionTrue(true) return v"])
         XCTAssertEqual(flow.successors(of: "let Some(x) = input"), [
             "conditionFalse(false) return 0", "conditionTrue(true) x + label"
         ])
@@ -154,6 +155,43 @@ final class RustLanguageTests: XCTestCase {
         XCTAssertEqual(flow.successors(of: "unreachable!()"), ["throwFlow Error Exit"])
     }
 
+    func testRustFailurePathsKeepOuterBindingsAndGuardErrors() throws {
+        let flow = try rustFlow("""
+        fn f(x: i32, v: Option<i32>, guard: Result<bool, Error>) -> Result<i32, Error> {
+            if let Some(x) = v && positive(x) { success(x); } else /* reason */ { failure(x); }
+            match v {
+                Some(x) if guard? => return Ok(x),
+                _ => fallback(x),
+            }
+            let Some(x) = v else { return Ok(x); };
+            Ok(x)
+        }
+        """)
+        XCTAssertTrue(flow.data.contains("x: Entry -> failure(x);"))
+        XCTAssertTrue(flow.data.contains("x: Entry -> return Ok(x)"))
+        XCTAssertTrue(flow.data.contains("x: let Some(x) = v -> positive(x)"))
+        XCTAssertTrue(flow.successors(of: "guard?").contains("throwFlow(?) Error Exit"))
+        XCTAssertTrue(flow.successors(of: "guard?").contains("conditionFalse(false) _"))
+    }
+
+    func testRustLabeledBlocksAndMacroBindings() throws {
+        let flow = try rustFlow("""
+        fn f() {
+            macro_rules! panic { () => { () } }
+            'out: {
+                panic!();
+                break 'out;
+                skipped();
+            }
+            std::panic!("stop");
+        }
+        """)
+        XCTAssertEqual(flow.successors(of: "break 'out"), ["breakFlow after block"])
+        XCTAssertTrue(flow.successors(of: "panic!();").contains("fallthrough break 'out"))
+        XCTAssertEqual(flow.successors(of: "std::panic!(\"stop\")"), ["throwFlow Error Exit"])
+        XCTAssertFalse(flow.labels.contains("skipped();"))
+    }
+
     func testPatternsBindOnlyTheirNamesAndShadowingReadsTheOuterBinding() throws {
         let flow = try rustFlow("""
         fn f(input: Option<u8>, pair: (u8, u8), point: Point) -> u8 {
@@ -172,9 +210,10 @@ final class RustLanguageTests: XCTestCase {
         // `Point`, `Some` and `None` name a type and variants, not variables; a guard reads its arm's own binding.
         XCTAssertEqual(flow.data, [
             "a: let (a, b) = pair; -> x + px + y + a",
-            "b: let (a, b) = pair; -> Some(n) if n > b",
+            "b: let (a, b) = pair; -> n > b",
             "input: Entry -> match input",
-            "n: Some(n) if n > b -> n",
+            "n: Some(n) -> n",
+            "n: Some(n) -> n > b",
             "pair: Entry -> let (a, b) = pair;",
             "point: Entry -> let Point { x: px, y } = point;",
             "px: let Point { x: px, y } = point; -> x + px + y + a",

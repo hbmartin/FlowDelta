@@ -48,18 +48,26 @@ struct AnalysisPipeline: Sendable {
         var newEntities: [SourceEntity] = []
         var oldLanguages: [String: SourceLanguage] = [:]
         var newLanguages: [String: SourceLanguage] = [:]
+        var oldRust: [String: RustModules.FileFacts] = [:]
+        var newRust: [String: RustModules.FileFacts] = [:]
         var targetAnalyses: [String: SourceFileAnalysis] = [:]
         for file in files {
             let matches = !file.failedOnEitherSide
             if let analysis = file.old.analysis, let snapshot = file.comparison.old {
                 oldLanguages[snapshot.path] = analysis.tree.snapshot.language
                 if matches {
+                    if let facts = snapshot.rustFacts {
+                        oldRust[snapshot.path] = facts
+                    }
                     oldEntities.append(contentsOf: analysis.entities)
                 }
             }
             if let analysis = file.new.analysis, let snapshot = file.comparison.new {
                 newLanguages[snapshot.path] = analysis.tree.snapshot.language
                 if matches {
+                    if let facts = snapshot.rustFacts {
+                        newRust[snapshot.path] = facts
+                    }
                     targetAnalyses[snapshot.path] = analysis
                     newEntities.append(contentsOf: analysis.entities)
                 }
@@ -77,7 +85,9 @@ struct AnalysisPipeline: Sendable {
                     fileIndex: index,
                     change: change,
                     oldLanguage: change.old.flatMap { oldLanguages[$0.path] },
-                    newLanguage: change.new.flatMap { newLanguages[$0.path] }
+                    newLanguage: change.new.flatMap { newLanguages[$0.path] },
+                    oldRustFacts: change.old.flatMap { oldRust[$0.path] },
+                    newRustFacts: change.new.flatMap { newRust[$0.path] }
                 ))
             }
         }
@@ -108,8 +118,8 @@ struct AnalysisPipeline: Sendable {
         let old: EntityFlow?
         let new: EntityFlow?
         do {
-            old = try oldSide.map { try stages.buildFlow($0.entity, $0.language, limits) }
-            new = try newSide.map { try stages.buildFlow($0.entity, $0.language, limits) }
+            old = try oldSide.map { try buildFlow($0.entity, language: $0.language, rustFacts: request.oldRustFacts) }
+            new = try newSide.map { try buildFlow($0.entity, language: $0.language, rustFacts: request.newRustFacts) }
         } catch let error where !(error is CancellationError) {
             return ChangeFlow(delta: nil, old: nil, new: nil, diagnostic: AnalysisDiagnostic(
                 severity: .error,
@@ -142,6 +152,15 @@ struct AnalysisPipeline: Sendable {
             newDataGraph: new?.dataGraph
         )
         return ChangeFlow(delta: delta, old: old, new: new, diagnostic: nil)
+    }
+
+    private func buildFlow(
+        _ entity: SourceEntity, language: SourceLanguage, rustFacts: RustModules.FileFacts?
+    ) throws -> EntityFlow {
+        if language == .rust {
+            return try SourceAnalyzer().flow(for: entity, language: language, limits: limits, rustFacts: rustFacts)
+        }
+        return try stages.buildFlow(entity, language, limits)
     }
 
     /// The call graph of every entity change, which reads each file's snapshots and changes but no function delta.
@@ -381,6 +400,8 @@ struct FlowRequest: Sendable {
     let change: EntityChange
     let oldLanguage: SourceLanguage?
     let newLanguage: SourceLanguage?
+    let oldRustFacts: RustModules.FileFacts?
+    let newRustFacts: RustModules.FileFacts?
 }
 
 /// A revision after triage: every change, each file's changes, and the changes that need a function delta.

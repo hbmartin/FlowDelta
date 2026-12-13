@@ -89,6 +89,11 @@ struct SyntaxBindingFacts {
         var seen: Set<StableID> = []
         let roots = FlowHeaderSyntax.outermost(node.syntaxIDs, syntaxByID: syntaxByID, parentByID: parentByID)
         return roots.compactMap { root -> SyntaxNode? in
+            if profile.language == .rust, node.kind == .switchCase,
+               let pattern = parentByID[root.id], pattern.kind == "match_pattern", let arm = parentByID[pattern.id]
+            {
+                return seen.insert(arm.id).inserted ? arm : nil
+            }
             let construct: SyntaxNode = switch node.kind {
             case .condition:
                 header(containing: root)
@@ -103,7 +108,20 @@ struct SyntaxBindingFacts {
     }
 
     private func walkCondition(_ statement: SyntaxNode, with walker: inout BindingWalker) {
-        if profile.language == .python, statement.kind == "conditional_expression" {
+        if profile.language == .rust, let binding = rustConditionalBinding(in: statement) {
+            if let value = binding.firstChild(fieldName: "value") {
+                walker.walk(value)
+            }
+            if let pattern = binding.firstChild(fieldName: "pattern") {
+                var names = BindingWalker(rules: rules)
+                names.bind(pattern, alsoUse: false, declaring: true, rustPattern: true)
+                walker.read(names.freeUses)
+            }
+        } else if profile.language == .rust, let parent = parentByID[statement.id],
+                  parent.kind == "let_chain" || parent.kind == "match_pattern"
+        {
+            walker.walk(statement)
+        } else if profile.language == .python, statement.kind == "conditional_expression" {
             walker.walk(statement)
         } else if let loop = loopHeader(statement) {
             if loop.kind == "for_clause", let condition = loop.firstChild(fieldName: "condition") {
@@ -118,7 +136,7 @@ struct SyntaxBindingFacts {
 
     private func walkCase(_ root: SyntaxNode, with walker: inout BindingWalker) {
         if root.kind == "match_arm" {
-            walkMatchArm(root, with: &walker)
+            walker.read(rustArmBindings(root).freeUses)
             return
         }
         if let parent = parentByID[root.id], parent.kind == "type_switch_statement",
@@ -138,14 +156,37 @@ struct SyntaxBindingFacts {
     }
 
     /// A Rust match arm declares what its pattern binds, then reads its guard; its value is a node of its own.
-    private func walkMatchArm(_ arm: SyntaxNode, with walker: inout BindingWalker) {
-        guard let pattern = arm.firstChild(fieldName: "pattern") else { return }
+    private func rustArmBindings(_ arm: SyntaxNode) -> BindingWalker {
+        var walker = BindingWalker(rules: rules)
+        guard let pattern = arm.firstChild(fieldName: "pattern") else { return walker }
         for child in pattern.children where child.isNamed && child.fieldName != "condition" {
-            walker.bind(child, alsoUse: false, declaring: true)
+            walker.bind(child, alsoUse: false, declaring: true, rustPattern: true)
         }
-        if let guardCondition = pattern.firstChild(fieldName: "condition") {
-            walker.walk(guardCondition)
+        return walker
+    }
+
+    private func rustConditionalBinding(in syntax: SyntaxNode) -> SyntaxNode? {
+        if syntax.kind == "let_condition" || syntax.kind == "let_declaration" {
+            return syntax
         }
+        return syntax.firstChild(fieldName: "condition").flatMap { $0.kind == "let_condition" ? $0 : nil }
+    }
+
+    private func rustSuccessFacts(for node: FlowNode) -> LexicalFacts? {
+        let roots = factRoots(of: node)
+        let names: BindingWalker
+        if node.kind == .switchCase, let arm = roots.first(where: { $0.kind == "match_arm" }) {
+            names = rustArmBindings(arm)
+        } else if node.kind == .condition, let binding = roots.lazy.compactMap(rustConditionalBinding).first,
+                  let pattern = binding.firstChild(fieldName: "pattern")
+        {
+            var walker = BindingWalker(rules: rules)
+            walker.bind(pattern, alsoUse: false, declaring: true, rustPattern: true)
+            names = walker
+        } else {
+            return nil
+        }
+        return LexicalFacts(definitions: names.definitions, uses: [], declarations: names.declarations)
     }
 
     private func lexicalFacts(from walker: BindingWalker) -> LexicalFacts {
@@ -162,8 +203,12 @@ struct SyntaxBindingFacts {
     func edgeEffects(for graph: ControlFlowGraph) -> [StableID: EdgeBindingEffects] {
         var loopEffects: [StableID: LoopBindingEffects] = [:]
         var handlers: [StableID: [StableID: Set<String>]] = [:]
+        var rustSuccess: [StableID: LexicalFacts] = [:]
         for node in graph.nodes {
             let syntax = node.syntaxIDs.first.flatMap { syntaxByID[$0] }
+            if profile.language == .rust, let facts = rustSuccessFacts(for: node) {
+                rustSuccess[node.id] = facts
+            }
             if node.kind == .condition, let syntax, let loop = loopHeader(header(containing: syntax)) {
                 loopEffects[node.id] = effects(for: loop)
             }
@@ -177,6 +222,9 @@ struct SyntaxBindingFacts {
         var effects: [StableID: EdgeBindingEffects] = [:]
         for edge in graph.edges {
             var effect = EdgeBindingEffects()
+            if edge.kind == .conditionTrue, let facts = rustSuccess[edge.source] {
+                effect.transfers.append(.init(origin: edge.source, facts: facts))
+            }
             if let loop = loopEffects[edge.source], loop.iterates(on: edge) {
                 effect.transfers.append(.init(origin: edge.source, facts: loop.iteration))
             }
@@ -298,7 +346,17 @@ struct SyntaxBindingFacts {
                 }
                 current = parentByID[syntax.id]
             }
-            enclosing[node.id] = Set(chain.map(\.id))
+            enclosing[node.id] = Set(chain.filter { syntax in
+                guard profile.language == .rust else { return true }
+                if syntax.kind == "if_expression", let alternative = syntax.firstChild(fieldName: "alternative") {
+                    return !alternative.range.contains(utf16Offset: root.range.start.utf16Offset)
+                }
+                if syntax.kind == "while_expression", let condition = syntax.firstChild(fieldName: "condition") {
+                    return root.id != syntax.id && root.id != condition.id
+                        && (condition.kind != "let_chain" || condition.children.first(where: \.isNamed)?.id != root.id)
+                }
+                return true
+            }.map(\.id))
             for (index, scope) in chain.enumerated() {
                 depth[scope.id] = chain.count - index
             }
@@ -316,6 +374,11 @@ struct SyntaxBindingFacts {
             return syntax
         }
         if let parent = parentByID[syntax.id], headers.contains(parent.kind) {
+            return parent
+        }
+        if profile.language == .rust, let parent = parentByID[syntax.id], parent.kind == "let_declaration",
+           parent.firstChild(fieldName: "alternative") != nil
+        {
             return parent
         }
         return syntax
