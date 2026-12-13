@@ -55,6 +55,34 @@ final class SCIPCallGraphEnricherTests: XCTestCase {
         XCTAssertEqual(edges(in: enrichment.graph), edges(in: graph))
     }
 
+    /// Calls are read only from the Go and Rust syntax an index's ranges must match, so a document in any other
+    /// language is skipped and reported, and the graph keeps its own edges.
+    func testADocumentInAnotherLanguageIsSkippedAsUnsupported() throws {
+        let path = "web/app.ts"
+        let source = "function save() {}\nfunction run() { save(); }\n"
+        let report = try analyze([(path, .typescript, source)])
+        let graph = try XCTUnwrap(report.callGraph)
+        let save = "scip-typescript npm app 1.0.0 `app.ts`/save()."
+        let run = "scip-typescript npm app 1.0.0 `app.ts`/run()."
+        let index = testIndex([(path: path, occurrences: [
+            TestOccurrence(range: [0, 9, 13], symbol: save, definition: true),
+            TestOccurrence(range: [1, 9, 12], symbol: run, definition: true),
+            TestOccurrence(range: [1, 17, 21], symbol: save)
+        ])])
+
+        let enrichment = try SCIPCallGraphEnricher(indexes: [.init(data: index)], sources: [path: source])
+            .enrichment(of: graph)
+
+        XCTAssertEqual(enrichment.skippedDocuments, [.init(path: path, reason: .unsupportedLanguage)])
+        XCTAssertEqual(edges(in: enrichment.graph), edges(in: graph))
+        XCTAssertEqual(edges(in: graph), ["run -> save direct added"])
+        XCTAssertTrue(SCIPCallSyntax.supports(path: "src/lib.rs"))
+        XCTAssertTrue(SCIPCallSyntax.supports(path: "app.go"))
+        XCTAssertFalse(SCIPCallSyntax.supports(path: path))
+        XCTAssertFalse(SCIPCallSyntax.supports(path: "README"))
+        XCTAssertTrue(try SCIPCallSyntax(source: source, path: path).sites.isEmpty)
+    }
+
     func testASkippedDefinitionDoesNotInventAnExternalCallee() throws {
         var sources = try cartSources()
         let util = cartRoot + "/src/util.rs"

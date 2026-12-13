@@ -158,6 +158,7 @@ Libraries get the same choices through `FlowDeltaExportOptions`, and the pure `F
 - **Calls.** A verified target call becomes an `index` edge. FlowDelta replaces contradicted heuristic edges when the index accounts for their call sites. Concern grouping and gates use the enriched graph. Full JSON includes individual call edges.
 - **Paths.** `--scip-root DIR` names the repository directory that the index's paths are relative to, such as the crate or module it was run in; by default that is the repository's root.
 - **Stale indexes.** The index must describe the target revision. A document whose function definitions no longer spell their names where the index puts them is skipped with a warning on standard error. So is a document that the report has no target text for.
+- **Languages.** Calls are read only from Go and Rust documents, whose parsed call sites confirm each indexed call. A document in any other language, such as one `scip-typescript` writes, is skipped with a warning on standard error.
 - **Formats.** The wire reader uses no protobuf runtime. Go and Rust call enrichment runs on macOS and Linux. A saved summary report has no source text, so `--scip` needs a full report or revisions.
 
 By default, the table written to standard output or `-o` is colored and fitted to the width only when standard output is a terminal:

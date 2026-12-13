@@ -46,6 +46,26 @@ final class SCIPOptionTests: XCTestCase {
         )
     }
 
+    func testADocumentInAnotherLanguageWarnsThatItIsUnsupported() throws {
+        let fixture = try temporaryGitFixture()
+        try fixture.write("function save() {}\nfunction run() {}\n", to: "app.ts")
+        try fixture.commit("base")
+        try fixture.write("function save() {}\nfunction run() { save(); }\n", to: "app.ts")
+        try fixture.commit("target")
+        let save = "scip-typescript npm app 1.0.0 `app.ts`/save()."
+        let definition = Self.occurrence([0, 9, 13], save, definition: true)
+        let document = Self.field(1, Array("app.ts".utf8)) + Self.field(2, definition)
+        try Data(Self.field(2, document)).write(to: fixture.directory.appending(path: "index.scip"))
+
+        let result = fixture.run(["analyze", "--scip", "index.scip", "--format", "json", "HEAD~1"])
+
+        XCTAssertEqual(result.status, 0, result.error)
+        XCTAssertEqual(result.error, "warning: --scip skipped app.ts: only Go and Rust documents are read.\n")
+        try XCTAssertEqual(resolutions(in: decode(FlowDeltaJSONDocument.self, from: result.output).report), [
+            "run -> save: direct"
+        ])
+    }
+
     func testUnreadableIndexesExitWith1AndMisusedOptionsWith64() throws {
         let fixture = try goFixture()
         try Data([0x0B]).write(to: fixture.directory.appending(path: "bad.scip"))

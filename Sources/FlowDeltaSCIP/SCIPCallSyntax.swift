@@ -39,8 +39,17 @@ struct SCIPCallSyntax {
     let sites: [Range<Int>: Site]
     let opaqueRustNames: [Int: String]
 
+    /// The languages whose parsed callees an index's references are matched against.
+    private static let languages: Set<SourceLanguage> = [.go, .rust]
+
+    /// Whether calls are read from the document at `path`: only Go and Rust syntax gives the per-site evidence that
+    /// confirming or replacing an edge needs.
+    static func supports(path: String) -> Bool {
+        SourceLanguage(path: path).map(languages.contains) ?? false
+    }
+
     init(source: String, path: String) throws {
-        guard let language = SourceLanguage(path: path), language == .go || language == .rust else {
+        guard let language = SourceLanguage(path: path), Self.languages.contains(language) else {
             sites = [:]
             opaqueRustNames = [:]
             return
