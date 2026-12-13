@@ -72,7 +72,10 @@ extension LanguageBindingRules {
                 let specification = placeholder[placeholder.index(after: colon)...]
                 for piece in specification.split(separator: "$", omittingEmptySubsequences: false).dropLast() {
                     let name = piece.reversed().prefix { $0 == "_" || $0.isLetter || $0.isNumber }
-                    let spelling = String(name.reversed())
+                    var spelling = String(name.reversed())
+                    if spelling.first == "0", spelling.dropFirst().first?.isNumber == false {
+                        spelling.removeFirst()
+                    }
                     if isIdentifier(Substring(spelling)) {
                         names.insert(spelling)
                     }

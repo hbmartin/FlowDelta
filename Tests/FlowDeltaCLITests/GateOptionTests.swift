@@ -12,6 +12,41 @@ import XCTest
 #endif
 
 final class GateOptionTests: XCTestCase {
+    func testRustBehavioralGateKeepsMacroAndTraitChangesVisible() throws {
+        let pairs = [
+            ("macro_rules! flag { (1) => { false }; (1,) => { true }; }", "flag!(1)", "flag!(1,)"),
+            ("", "let count = 1; stringify!(count)", "let total = 1; stringify!(total)"),
+            ("struct Probe(i32);", "a < b", "b > a")
+        ]
+        for (index, pair) in pairs.enumerated() {
+            let fixture = try temporaryGitFixture()
+            let declaration = index == 2 ? "fn run(a: Probe, b: Probe) -> bool" : "fn run()"
+            let terminator = index == 2 ? "" : ";"
+            let impl = "impl PartialEq for Probe { fn eq(&self, other: &Self) -> bool { self.0 == other.0 } }\n"
+                + "impl PartialOrd for Probe { fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> { "
+                + "self.0.partial_cmp(&other.0) } "
+                + "fn lt(&self, other: &Self) -> bool { print!(\"lt\"); self.0 < other.0 } }\n"
+            let preamble = pair.0 + "\n" + (index == 2 ? impl : "")
+            try fixture.write("\(preamble)\(declaration) { \(pair.1)\(terminator) }\n", to: "src/lib.rs")
+            try fixture.commit("base")
+            try fixture.write("\(preamble)\(declaration) { \(pair.2)\(terminator) }\n", to: "src/lib.rs")
+            try fixture.commit("target")
+            let result = fixture.run(["analyze", "--noise", "hide-cosmetic", "--fail-on", "behavioral", "HEAD^"])
+            XCTAssertEqual(result.status, 2, result.output)
+        }
+    }
+
+    func testRustAssociatedConstantChangesTripTheAnyGate() throws {
+        let fixture = try temporaryGitFixture()
+        try fixture.write("pub struct Cart; impl Cart { pub const LIMIT: u8 = 10; }\n", to: "src/lib.rs")
+        try fixture.commit("base")
+        try fixture.write("pub struct Cart; impl Cart { pub const LIMIT: u8 = 20; }\n", to: "src/lib.rs")
+        try fixture.commit("target")
+        let result = fixture.run(["analyze", "--fail-on", "any", "HEAD^"])
+        XCTAssertEqual(result.status, 2, result.error)
+        XCTAssertTrue(result.output.contains("Cart.LIMIT"))
+    }
+
     func testTheBehavioralGateKeepsAnOptionalCallArgumentChangeVisible() throws {
         let fixture = try temporaryGitFixture()
         try fixture.write(

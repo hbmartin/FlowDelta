@@ -30,20 +30,63 @@ final class SCIPSourceTextTests: XCTestCase {
         ))
     }
 
-    func testACallOpensAParenthesisPastBlanksAndTypeArguments() {
-        func isCall(_ source: String) -> Bool {
-            SCIPSourceText(source).isCall(after: 1)
+    func testCallSyntaxRespectsLanguageSpecificStatementBoundaries() throws {
+        let rust = try SCIPCallSyntax(source: """
+        fn run() {
+            f /* first /* nested */ last */
+                ::<fn() -> u8>(x);
         }
-        XCTAssertTrue(isCall("f(x)"))
-        XCTAssertTrue(isCall("f \n (x)"))
-        XCTAssertTrue(isCall("f::<Vec<u8>>(x)"))
-        XCTAssertTrue(isCall("f::<fn() -> u8>(x)"))
-        XCTAssertTrue(isCall("f[int, string](x)"))
-        XCTAssertFalse(isCall("f"))
-        XCTAssertFalse(isCall("f.x"))
-        XCTAssertFalse(isCall("f!(x)"))
-        XCTAssertFalse(isCall("f::<u8"))
-        XCTAssertFalse(isCall("f[int"))
-        XCTAssertFalse(isCall("f::x(y)"))
+        """, path: "lib.rs")
+        XCTAssertEqual(rust.sites.values.map(\.name), ["f"])
+
+        let go = try SCIPCallSyntax(source: """
+        package example
+        func Run() {
+            x := Value
+            (Other)()
+            Call /* comment */ (x)
+        }
+        """, path: "main.go")
+        XCTAssertEqual(go.sites.values.map(\.name).sorted(), ["Call", "Other"])
+    }
+
+    func testRustSiteMatchesTheExpandedNameAndOwner() throws {
+        let syntax = try SCIPCallSyntax(source: """
+        use crate::data::save as persist;
+        use crate::data as layer;
+        fn run() {
+            persist();
+            layer::load();
+            core::mem::drop(1);
+            wrapper!(nested());
+        }
+        """, path: "src/lib.rs")
+        let sites = Dictionary(uniqueKeysWithValues: syntax.sites.values.map { ($0.spelling, $0) })
+        let persist = try XCTUnwrap(sites["persist"])
+        XCTAssertEqual(persist.name, "save")
+        XCTAssertEqual(persist.qualifier, ["data"])
+        XCTAssertTrue(try persist.names(XCTUnwrap(SCIPSymbol("rust-analyzer cargo app 1 lib/data/save()."))))
+        XCTAssertFalse(try persist.names(XCTUnwrap(SCIPSymbol("rust-analyzer cargo app 1 lib/cache/save()."))))
+
+        let load = try XCTUnwrap(sites["load"])
+        XCTAssertTrue(try load.names(XCTUnwrap(SCIPSymbol("rust-analyzer cargo app 1 lib/data/load()."))))
+
+        let drop = try XCTUnwrap(sites["drop"])
+        XCTAssertTrue(try drop.names(XCTUnwrap(SCIPSymbol("rust-analyzer cargo core 1 lib/mem/drop()."))))
+        XCTAssertFalse(try drop.names(XCTUnwrap(SCIPSymbol("rust-analyzer cargo core 1 lib/ptr/drop()."))))
+        XCTAssertTrue(syntax.opaqueRustNames.values.contains("nested"))
+        XCTAssertNil(sites["nested"])
+    }
+
+    func testGoVersionedImportsRequireTheFullPackagePath() throws {
+        let syntax = try SCIPCallSyntax(source: """
+        package app
+        import "example.org/store/v2"
+        func run() { store.Save() }
+        """, path: "main.go")
+        let site = try XCTUnwrap(syntax.sites.values.first)
+        XCTAssertEqual(site.goPackage, "example.org/store/v2")
+        XCTAssertTrue(try site.names(XCTUnwrap(SCIPSymbol("scip-go gomod app 1 `example.org/store/v2`/Save()."))))
+        XCTAssertFalse(try site.names(XCTUnwrap(SCIPSymbol("scip-go gomod app 1 `example.org/store`/Save()."))))
     }
 }

@@ -51,6 +51,32 @@ final class IndexedCallMergeTests: XCTestCase {
         ).edges)
     }
 
+    func testVerifiedTargetRestoresConfirmedRemovedEdgeAndKeepsUncoveredEdges() {
+        let caller = id("caller()")
+        let removed = CallGraphEdge(caller: caller, callee: id("save()"), state: .removed, resolution: .direct)
+        let alias = CallGraphEdge(caller: caller, callee: id("renamed"), state: .added)
+        let uncovered = CallGraphEdge(caller: caller, callee: id("sideEffect"), state: .added)
+        let graph = CallGraph(
+            nodes: [
+                node("caller()"),
+                node("save()"),
+                node("renamed", external: true),
+                node("sideEffect", external: true)
+            ],
+            edges: [removed, alias, uncovered]
+        )
+        let merged = IndexedCallMerge.mergeVerifiedTarget(
+            [.init(caller: caller, callee: id("save()"), resolution: .index, calleeName: "save")],
+            into: graph,
+            addedNodes: [],
+            replacingEdges: [alias.id]
+        )
+        XCTAssertEqual(Set(merged.edges), [uncovered, .init(
+            id: removed.id, caller: caller, callee: id("save()"), state: .retained, resolution: .index
+        )])
+        XCTAssertFalse(merged.nodes.contains(where: { $0.id == id("renamed") }))
+    }
+
     func testAddedNodesJoinTheGraphAndANameMatchYieldsToTheSourcesExternalCall() {
         let graph = CallGraph(
             nodes: [node("caller()"), node("log", external: true), node("Logger.log()")],

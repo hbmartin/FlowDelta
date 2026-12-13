@@ -58,7 +58,8 @@ var targets: [Target] = [
             .product(name: "TreeSitterSwift", package: "tree-sitter-swift"),
             .product(name: "TreeSitterJavaScript", package: "tree-sitter-javascript"),
             .product(name: "TreeSitterTypeScript", package: "tree-sitter-typescript"),
-            .product(name: "TreeSitterPython", package: "tree-sitter-python")
+            .product(name: "TreeSitterPython", package: "tree-sitter-python"),
+            .product(name: "TreeSitterRust", package: "tree-sitter-rust")
         ]
     ),
     .target(
@@ -86,7 +87,7 @@ var targets: [Target] = [
     .target(name: "FlowDeltaGit", dependencies: ["FlowDeltaCore"]),
     .target(name: "FlowDeltaExport", dependencies: ["FlowDeltaCore"]),
     .target(name: "FlowDeltaLayout", dependencies: ["FlowDeltaCore"]),
-    .target(name: "FlowDeltaSCIP", dependencies: ["FlowDeltaCore"]),
+    .target(name: "FlowDeltaSCIP", dependencies: ["FlowDeltaCore", "FlowDeltaParse"]),
     .target(name: "FlowDeltaFileAccess"),
     .target(
         name: "FlowDeltaCommandLine",

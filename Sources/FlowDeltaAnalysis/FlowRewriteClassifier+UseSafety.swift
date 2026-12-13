@@ -79,6 +79,11 @@ struct LocalUse {
             if RewriteGrammar.conditionalKinds.contains(ancestor.kind), child.fieldName != "condition" {
                 return true
             }
+            if ancestor.kind == "let_chain",
+               grammar.significantChildren(of: ancestor).first(where: \.isNamed)?.id != child.id
+            {
+                return true
+            }
             if ancestor.kind == "nil_coalescing_expression", child.fieldName == "if_nil" {
                 return true
             }
@@ -312,6 +317,9 @@ extension RewriteGrammar {
     /// Whether `parent` takes its operand's address or passes it `inout`: Go's `&x`, Swift's `&x`, Rust's `&x` and
     /// `&mut x`.
     func takesAddress(_ parent: SyntaxNode) -> Bool {
+        if language == .rust, parent.kind == "reference_expression" {
+            return true
+        }
         let children = significantChildren(of: parent)
         let isMutableBorrow = parent.kind == "reference_expression" && children.count == 3
             && children[1].kind == "mutable_specifier"

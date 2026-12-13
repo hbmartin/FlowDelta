@@ -108,8 +108,7 @@ final class RewriteClassifierTests: XCTestCase {
             ("a <= b", "b >= a"),
             ("a > b", "b < a"),
             ("a == b", "b == a"),
-            ("a != b", "b != a"),
-            ("a.count >= limit", "limit <= a.count")
+            ("a != b", "b != a")
         ]
         // Python and scripts compare identifiers only where it cannot call user code; see below and
         // `RewriteSoundnessTests.testAPythonComparisonIsNotCommuted`.
@@ -122,8 +121,14 @@ final class RewriteClassifierTests: XCTestCase {
                 )
             }
         }
+        for language in [RewriteSample.swift, .go] {
+            XCTAssertEqual(
+                try noise(language.condition("a.count >= limit"), language.condition("limit <= a.count"), language),
+                .rewrite
+            )
+        }
         for language in [RewriteSample.typescript, .javascript, .python] {
-            for (old, new) in pairs {
+            for (old, new) in pairs + [("a.count >= limit", "limit <= a.count")] {
                 XCTAssertNil(try noise(language.condition(old), language.condition(new), language))
             }
             XCTAssertEqual(try noise(language.condition("1 < 2"), language.condition("2 > 1"), language), .rewrite)
@@ -136,6 +141,33 @@ final class RewriteClassifierTests: XCTestCase {
             .rewrite,
             "a commuted comparison inside a larger condition"
         )
+    }
+
+    func testRustRequiresPrimitiveEvidenceForFieldComparisons() throws {
+        let source = """
+        #[derive(PartialEq, PartialOrd)]
+        struct Measure(u32);
+        struct Record { count: Measure }
+        fn run(a: Record, limit: Measure) -> bool { a.count >= limit }
+        """
+        let commuted = source.replacingOccurrences(of: "a.count >= limit", with: "limit <= a.count")
+        XCTAssertNil(try noise(source, commuted, .rust))
+    }
+
+    func testRustCommutesPrimitiveLiteralComparisons() throws {
+        let pairs = [
+            ("false == true", "true == false"),
+            ("'a' < 'b'", "'b' > 'a'"),
+            ("1u8 < 2u8", "2u8 > 1u8"),
+            ("1.0f64 < 2.0f64", "2.0f64 > 1.0f64")
+        ]
+        for (old, new) in pairs {
+            XCTAssertEqual(
+                try noise(RewriteSample.rust.condition(old), RewriteSample.rust.condition(new), .rust),
+                .rewrite,
+                old
+            )
+        }
     }
 
     func testCommutedComparisonsWithEffectsOrWrongOperatorsStayRealChanges() throws {

@@ -60,6 +60,14 @@ package struct MemberTypeNames: Equatable, Sendable {
     private(set) var swiftAliasNames: Set<String> = []
     /// The result types each callable name declares, by family.
     private var results: [MemberFamily: [String: Set<String>]] = [:]
+    private var rustSignatures: [String: [Int: RustModules.CallableSignature]] = [:]
+    private var rustResults: [String: Set<RustCallableResult>] = [:]
+
+    private struct RustCallableResult: Hashable, Sendable {
+        let owner: [String]
+        let result: String?
+    }
+
     struct PythonCallable: Hashable, Sendable {
         let scope: MemberScope
         let result: String?
@@ -78,6 +86,8 @@ package struct MemberTypeNames: Equatable, Sendable {
         var ambiguous: Set<String> = []
         for snapshot in snapshots {
             switch snapshot.language {
+            case .rust:
+                rustSignatures[snapshot.path] = snapshot.rustFacts?.signatures
             case .swift:
                 for alias in snapshot.swiftAliases {
                     swiftAliasNames.insert(alias.name)
@@ -111,10 +121,20 @@ package struct MemberTypeNames: Equatable, Sendable {
     mutating func recordResult(
         of entity: SourceEntity, language: SourceLanguage, scope: MemberScope, enclosed: Bool
     ) {
-        let result = MemberDeclarations.resultType(of: entity, language: language)
+        let result: String? = if language == .rust,
+                                 let signature = rustSignatures[entity.path]?[entity.body.range.start.utf16Offset]
+        {
+            signature.result
+        } else {
+            MemberDeclarations.resultType(of: entity, language: language)
+        }
         // A Python function nested in another body is no name a bare call elsewhere can reach.
         if let result, !(language == .python && enclosed) {
             results[scope.family, default: [:]][entity.name, default: []].insert(result)
+        }
+        if language == .rust, MemberDeclarations.isCallable(entity.kind), !enclosed {
+            let owner = scope.typePath.isEmpty ? RustModules.module(of: entity) : scope.typePath
+            rustResults[RustModules.identifier(entity.name), default: []].insert(.init(owner: owner, result: result))
         }
         if language == .python, entity.kind == .function, scope.typePath.isEmpty, !enclosed {
             let callable = PythonCallable(
@@ -195,6 +215,21 @@ package struct MemberTypeNames: Equatable, Sendable {
     package func result(of callable: String, family: MemberFamily) -> String? {
         guard let types = results[family]?[callable], types.count == 1 else { return nil }
         return types.first
+    }
+
+    /// The declared Rust result through an owner, or an unavailable type if a matching declaration has no
+    /// usable result. A missing declaration can still use a constructor naming convention.
+    func rustResult(of callable: String, through owner: String) -> String?? {
+        let origin = RustModules.pathSegments(owner).drop(while: { ["crate", "self", "super"].contains($0) })
+        guard !origin.isEmpty else { return nil }
+        let named = rustResults[RustModules.identifier(callable), default: []]
+        let exact = Set(named.filter { $0.owner.suffix(origin.count).elementsEqual(origin) }.map(\.result))
+        if !exact.isEmpty {
+            return .some(exact.count == 1 ? exact.first.flatMap(\.self) : nil)
+        }
+        let nominal = origin.map(RustModules.typeStem)
+        let generic = Set(named.filter { $0.owner.suffix(nominal.count).elementsEqual(nominal) }.map(\.result))
+        return generic.isEmpty ? nil : .some(generic.count == 1 ? generic.first.flatMap(\.self) : nil)
     }
 }
 

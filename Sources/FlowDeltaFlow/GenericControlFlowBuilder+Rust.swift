@@ -37,7 +37,9 @@ extension GenericControlFlowBuilder {
         let elseStart = statement.children.first { !$0.isNamed && $0.kind == "else" }?.range.start ?? otherwise.range
             .start
         let header = statement.text.utf16Substring(0 ..< elseStart.utf16Offset - start)
-        let condition = try sourceNode(statement, kind: .condition, label: compact(header))
+        let roots = statement.children.filter { $0.range.start < elseStart && !isComment($0) }
+        let label = compact(header)
+        let condition = try headerNode(statement, kind: .condition, roots: roots) { _, _ in label }
         try connect(incoming, to: condition.id)
         try appendEarlyExit(from: condition.id, in: statement.firstChild(fieldName: "value"), context: context)
         var elseContext = context
@@ -53,7 +55,7 @@ extension GenericControlFlowBuilder {
     /// that names no loop around the statement.
     func labeledTarget(
         of statement: SyntaxNode, in context: GenericFlowContext
-    ) -> (breakTarget: GenericTransferTarget, continueTarget: GenericTransferTarget)? {
+    ) -> (breakTarget: GenericTransferTarget, continueTarget: GenericTransferTarget?)? {
         guard profile.labeledLoops, let label = statement.children.first(where: { $0.kind == "label" }) else {
             return nil
         }
@@ -70,7 +72,7 @@ extension GenericControlFlowBuilder {
                 try appendEdge(source: node, target: context.errorTarget.nodeID, kind: .throwFlow, label: "?")
                 return
             }
-            if current.id != syntax.id, Self.ownFlowKinds.contains(current.kind) || current.kind.hasSuffix("_item") {
+            if Self.ownFlowKinds.contains(current.kind) || current.kind.hasSuffix("_item") {
                 continue
             }
             pending.append(contentsOf: current.children)
@@ -84,7 +86,101 @@ extension GenericControlFlowBuilder {
         guard let call, call.kind == "macro_invocation", let name = call.firstChild(fieldName: "macro") else {
             return false
         }
-        return profile.divergingMacros.contains(name.text)
+        let path = RustModules.pathSegments(name.text)
+        guard let spelling = path.last, profile.divergingMacros.contains(spelling) else { return false }
+        if path.count > 1 {
+            return path.count == 2 && (path[0] == "std" || path[0] == "core")
+        }
+        let position = name.range.start.utf16Offset
+        let module = RustModules.inlineModules(of: entity)
+        if let rustFacts {
+            if rustFacts.macros.contains(where: {
+                $0.name == spelling && module.starts(with: $0.module) && $0.visibleAfter <= position
+                    && ($0.scope?.contains(position) ?? true)
+            }) {
+                return false
+            }
+            if let imported = rustFacts.imports.first(where: {
+                $0.local == spelling && $0.module == module && ($0.scope?.contains(position) ?? true)
+            }) {
+                return imported.path.count == 2 && ["std", "core"].contains(imported.path[0])
+                    && profile.divergingMacros.contains(imported.path[1])
+            }
+        } else if entity.body.descendants.contains(where: { macro in
+            macro.kind == "macro_definition" && macro.range.end.utf16Offset <= position
+                && macro.firstChild(fieldName: "name")?.text == spelling
+        }) {
+            return false
+        }
+        return true
+    }
+
+    /// Each operand of a Rust let-chain is evaluated only after the previous operand succeeds.
+    mutating func lowerRustCondition(
+        _ syntax: SyntaxNode, incoming: [GenericPendingExit], context: GenericFlowContext
+    ) throws -> (first: StableID, success: GenericPendingExit, failures: [GenericPendingExit]) {
+        let terms = syntax.kind == "let_chain" ? syntax.children.filter { $0.isNamed && !isComment($0) } : [syntax]
+        var first: StableID?
+        var pending = incoming
+        var failures: [GenericPendingExit] = []
+        for term in terms.isEmpty ? [syntax] : terms {
+            let condition = try sourceNode(term, kind: .condition, label: compact(term.text))
+            first = first ?? condition.id
+            try connect(pending, to: condition.id)
+            try appendEarlyExit(from: condition.id, in: term, context: context)
+            pending = [GenericPendingExit(nodeID: condition.id, edgeKind: .conditionTrue, label: "true")]
+            failures.append(GenericPendingExit(nodeID: condition.id, edgeKind: .conditionFalse, label: "false"))
+        }
+        return (first ?? entryID, pending[0], failures)
+    }
+
+    mutating func lowerRustWhileChain(
+        _ statement: SyntaxNode, condition: SyntaxNode, incoming: [GenericPendingExit], context: GenericFlowContext
+    ) throws -> [GenericPendingExit] {
+        let chain = try lowerRustCondition(condition, incoming: incoming, context: context)
+        let after = try syntheticNode(role: .loopExit, near: statement, label: "after loop", ranges: [statement.range])
+        var body = context
+        let breakTarget = GenericTransferTarget(nodeID: after.id, finalizerDepth: context.finalizers.count)
+        let continueTarget = GenericTransferTarget(nodeID: chain.first, finalizerDepth: context.finalizers.count)
+        body.breakTarget = breakTarget
+        body.continueTarget = continueTarget
+        if let label = statement.children.first(where: { $0.kind == "label" }) {
+            body.labeledLoops[label.text] = (breakTarget, continueTarget)
+        }
+        let exits = try lowerBranch(statement.firstChild(fieldName: "body"), incoming: [chain.success], context: &body)
+        for exit in exits {
+            try appendEdge(source: exit.nodeID, target: chain.first, kind: .loopBack, label: "next")
+        }
+        try connect(chain.failures, to: after.id)
+        return [.open(after.id)]
+    }
+
+    mutating func lowerRustArms(
+        _ arms: [SyntaxNode], from decision: FlowNode, to join: FlowNode, context: GenericFlowContext
+    ) throws -> [GenericPendingExit] {
+        var pending = [GenericPendingExit(nodeID: decision.id, edgeKind: .switchCase, label: "match")]
+        for (index, arm) in arms.enumerated() {
+            guard let pattern = arm.firstChild(fieldName: "pattern") else { continue }
+            let roots = pattern.children.filter { $0.fieldName != "condition" && $0.kind != "if" && !isComment($0) }
+            let label = compact(FlowHeaderSyntax.text(of: roots, in: pattern))
+            let armNode = try headerNode(arm, kind: .switchCase, roots: roots) { _, _ in label }
+            try connect(pending, to: armNode.id)
+            pending = []
+            if index + 1 < arms.count, label != "_" {
+                pending.append(GenericPendingExit(nodeID: armNode.id, edgeKind: .conditionFalse, label: "no match"))
+            }
+            var entering = [GenericPendingExit(nodeID: armNode.id, edgeKind: .conditionTrue, label: "matched")]
+            if let guardCondition = pattern.firstChild(fieldName: "condition") {
+                let lowered = try lowerRustCondition(guardCondition, incoming: entering, context: context)
+                entering = [lowered.success]
+                pending += lowered.failures
+            }
+            var armContext = context
+            let exits = try lowerSequence(switchStatements(in: arm), incoming: entering, context: &armContext)
+            try connect(exits, to: join.id)
+        }
+        try connect(pending, to: join.id)
+        return [.open(join.id)]
     }
 
     /// Whether a node is an attribute or an empty statement, such as Rust's `#[allow(unused)]` or a stray `;`,

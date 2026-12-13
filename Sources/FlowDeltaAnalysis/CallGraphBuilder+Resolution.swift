@@ -117,7 +117,7 @@ struct CallResolver {
             bound: bound,
             reads: reads,
             imports: index.imports(ofPath: entity.path, side: side),
-            goBindings: language == .go && !sites.isEmpty
+            scopedBindings: (language == .go || language == .rust) && !sites.isEmpty
                 ? reads?.bindings ?? MemberReceiverBindings(
                     entity: entity,
                     language: language,
@@ -139,13 +139,16 @@ struct CallResolver {
     {
         guard hasCalls else { return [] }
         let parameters = boundNames(of: entity, language: language)
-        guard language != .swift, language != .go else { return parameters }
+        guard language != .swift, language != .go, language != .rust else { return parameters }
         return parameters.union(localBindings(in: entity.body, language: language))
     }
 
     /// Where each call in one side of a callable's body goes.
     private func callees(in caller: Caller) -> [Callee] {
-        caller.body.sites.map { site in
+        caller.body.sites.compactMap { site in
+            if let name = site.goTypeIndex, caller.binds(name, at: site) {
+                return nil
+            }
             let resolved: Resolved? = switch site.shape {
             case .bare: resolveBare(site, for: caller)
             case let .member(offset, operand): resolveMember(site, at: offset, operand: operand, for: caller)
@@ -336,9 +339,7 @@ struct CallResolver {
             guard case .imported = binding else { return nil }
             return resolveModule(operand, site: site, for: caller)
         }
-        if caller.family == .rust, site.isRustPath, let operand,
-           caller.body.reads?.receiverAt[offset] == nil || Self.isRustModulePath(operand)
-        {
+        if caller.family == .rust, site.isRustPath, let operand {
             return resolveRustPath(operand, site: site, for: caller)
         }
         guard let receiver = caller.body.reads?.receiverAt[offset] else { return nil }
@@ -444,7 +445,7 @@ struct CallResolver {
     func resolveType(
         _ name: String, site: CallSite, for caller: Caller, isStatic: Bool? = nil
     ) -> Resolved? {
-        guard let path = index.resolve(type: name, in: caller.scope) else { return nil }
+        guard let path = index.resolve(type: name, in: caller.scope.atRustOffset(site.offset)) else { return nil }
         if caller.family == .go {
             guard let owner = index.goMemberOwner(site.name, receiver: path, scope: caller.scope) else { return nil }
             return resolveTypePath(owner, written: name, site: site, for: caller, isStatic: isStatic)
@@ -455,12 +456,19 @@ struct CallResolver {
     private func resolveTypePath(
         _ path: [String], written name: String?, site: CallSite, for caller: Caller, isStatic: Bool? = nil
     ) -> Resolved? {
+        let base: [String]? = caller.family == .rust ? path.last
+            .map { Array(path.dropLast()) + [RustModules.typeStem($0)] } : nil
         let members = caller.candidates(named: site.name).filter { callable in
-            callable.containerPath == path && (isStatic == nil || isStatic == callable.isStatic)
-                && index.canSee(type: path, in: callable.path, from: caller.scope, named: name)
+            (callable.containerPath == path || callable.containerPath == base)
+                && (isStatic == nil || isStatic == callable.isStatic)
+                && index.canSee(type: callable.containerPath, in: callable.path, from: caller.scope, named: name)
                 && pythonMethodIsEffective(callable, named: site.name, for: caller)
         }
-        return pick(members, for: site, as: .receiver)
+        let exact = members.filter { $0.containerPath == path }
+        guard caller.family == .rust else { return pick(exact, for: site, as: .receiver) }
+        let matching = exact.isEmpty ? members.filter { $0.containerPath == base } : exact
+        let inherent = matching.filter { $0.rustTrait == nil }
+        return pick(inherent.isEmpty ? matching : inherent, for: site, as: .receiver)
     }
 
     /// The callable of the type named after the variable, or else of the only type that declares the member.

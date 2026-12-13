@@ -22,6 +22,8 @@ struct CallSite: Hashable, Sendable {
     /// Whether a Rust call names its callee by a path, such as `Cart::new()` or `cart::total()`, which passes a
     /// method's receiver as its first argument, rather than by a method call such as `cart.total()`.
     var isRustPath = false
+    /// A Go type argument parsed in an index expression, whose spelling could also name a value.
+    var goTypeIndex: String?
     var offset = 0
     var expectedType: String?
     /// Nil in the enclosing scope, even if the call is in a comprehension's first iterable.
@@ -201,6 +203,11 @@ extension CallGraphBuilder {
         guard node.kind == "call_expression", !indexesValue(node),
               var site = callSite(callee: goInstantiatedCallee(node.firstChild(fieldName: "function")))
         else { return nil }
+        if let function = node.firstChild(fieldName: "function"), function.kind == "index_expression",
+           let index = function.firstChild(fieldName: "index")
+        {
+            site.goTypeIndex = goAmbiguousTypeName(index)
+        }
         let arguments = node.firstChild(fieldName: "arguments")?.children.filter { $0.isNamed && $0.kind != "comment" }
         if let arguments {
             site.arity = CallArity(
@@ -344,16 +351,41 @@ extension CallGraphBuilder {
         guard let operand = callee.firstChild(fieldName: "operand"),
               let index = callee.firstChild(fieldName: "index")
         else { return nil }
-        let namesType: Bool = switch index.kind {
+        return goIndexNamesType(index) ? operand : nil
+    }
+
+    private static func goIndexNamesType(_ index: SyntaxNode) -> Bool {
+        switch index.kind {
         case "identifier":
             goPredeclaredTypes.contains(index.text) || index.text.first?.isUppercase == true
         case "selector_expression":
             index.firstChild(fieldName: "operand")?.kind == "identifier"
                 && index.firstChild(fieldName: "field")?.text.first?.isUppercase == true
+        case "unary_expression", "parenthesized_expression":
+            goInnerTypeIndex(index).map(goIndexNamesType) ?? false
         default:
             false
         }
-        return namesType ? operand : nil
+    }
+
+    private static func goAmbiguousTypeName(_ index: SyntaxNode) -> String? {
+        if index.kind == "identifier" {
+            return index.text
+        }
+        if index.kind == "selector_expression" {
+            return index.firstChild(fieldName: "operand")?.text
+        }
+        return goInnerTypeIndex(index).flatMap(goAmbiguousTypeName)
+    }
+
+    private static func goInnerTypeIndex(_ index: SyntaxNode) -> SyntaxNode? {
+        if index.kind == "unary_expression", index.firstChild(fieldName: "operator")?.text == "*" {
+            return index.firstChild(fieldName: "operand")
+        }
+        if index.kind == "parenthesized_expression" {
+            return index.children.first { $0.isNamed && $0.kind != "comment" }
+        }
+        return nil
     }
 
     /// Whether a Go call's bracketed arguments index a value rather than instantiate a generic function: the

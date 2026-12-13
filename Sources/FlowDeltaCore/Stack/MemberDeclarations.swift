@@ -185,6 +185,9 @@ enum MemberDeclarations {
     /// TypeScript's `): Name` and Go's `) Name` or `) *Name`. Nil for any other result.
     static func resultType(of entity: SourceEntity, language: SourceLanguage) -> String? {
         guard isCallable(entity.kind), var header = entity.declarationHeader else { return nil }
+        if language == .rust, let bounds = header.firstIndex(of: "where") {
+            header.removeSubrange(bounds...)
+        }
         while let last = header.last, ["?", "!", ":", "{"].contains(last) {
             header.removeLast()
         }

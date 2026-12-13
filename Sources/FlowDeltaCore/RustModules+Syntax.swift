@@ -1,0 +1,259 @@
+import Foundation
+import SwiftTreeSitter
+import TreeSitterRust
+
+package extension RustModules {
+    struct FileFacts: Sendable {
+        package var imports: [Import] = []
+        package var globs: [Glob] = []
+        /// External modules by their enclosing inline path, including the module's own name.
+        package var externalModules: [[String]] = []
+        package var macros: [Macro] = []
+        package var signatures: [Int: CallableSignature] = [:]
+    }
+
+    struct CallableSignature: Equatable, Sendable {
+        package let parameterCount: Int
+        package let takesReceiver: Bool
+        let result: String?
+    }
+
+    struct Macro: Sendable {
+        package let name: String
+        package let module: [String]
+        package let scope: Range<Int>?
+        package let visibleAfter: Int
+    }
+
+    static func identifier(_ spelling: String) -> String {
+        spelling.hasPrefix("r#") ? String(spelling.dropFirst(2)) : spelling
+    }
+
+    static func imports(in text: String) -> (names: [Import], globs: [Glob]) {
+        let facts = facts(in: text)
+        return (facts?.imports ?? [], facts?.globs ?? [])
+    }
+
+    internal static func facts(in text: String) -> FileFacts? {
+        let parser = Parser()
+        guard (try? parser.setLanguage(Language(language: tree_sitter_rust()))) != nil,
+              let root = parser.parse(text)?.rootNode
+        else { return nil }
+        return facts(in: text, from: root)
+    }
+
+    internal static func facts(in text: String, from root: Node) -> FileFacts? {
+        RustFileSyntax(text: text).read(root)
+    }
+}
+
+private struct RustFileSyntax {
+    private struct Location {
+        var module: [String] = []
+        var scope: Range<Int>?
+    }
+
+    private struct UsePath {
+        var segments: [String] = []
+        var absolute = false
+
+        func appending(_ path: Self) -> Self {
+            Self(segments: segments + path.segments, absolute: absolute || path.absolute)
+        }
+    }
+
+    let text: NSString
+
+    init(text: String) {
+        self.text = text as NSString
+    }
+
+    func read(_ root: Node) -> RustModules.FileFacts? {
+        var facts = RustModules.FileFacts()
+        var remaining = AnalysisLimits.default.maximumSyntaxNodesPerFile
+        var pending = [(node: root, location: Location())]
+        while let (node, location) = pending.popLast() {
+            guard remaining > 0, !Task.isCancelled else { return nil }
+            remaining -= 1
+            if let next = node.nextNamedSibling {
+                pending.append((next, location))
+            }
+            var children = location
+            switch node.nodeType {
+            case "mod_item":
+                guard let name = spelling(node.child(byFieldName: "name")) else { continue }
+                children.module.append(name)
+                children.scope = nil
+                if let body = node.child(byFieldName: "body") {
+                    pending.append((body, children))
+                } else {
+                    facts.externalModules.append(children.module)
+                }
+                continue
+            case "block":
+                children.scope = node.range.location ..< NSMaxRange(node.range)
+            case "token_tree", "attribute_item", "inner_attribute_item", "ERROR":
+                continue
+            default:
+                break
+            }
+            if ["use_declaration", "extern_crate_declaration", "macro_definition"].contains(node.nodeType ?? "") {
+                guard record(node, location: location, remaining: &remaining, into: &facts) else { return nil }
+                continue
+            }
+            _ = record(node, location: location, remaining: &remaining, into: &facts)
+            if let child = node.namedChild(at: 0) {
+                pending.append((child, children))
+            }
+        }
+        return facts
+    }
+
+    private func record(
+        _ node: Node, location: Location, remaining: inout Int, into facts: inout RustModules.FileFacts
+    ) -> Bool {
+        switch node.nodeType {
+        case "use_declaration":
+            if let argument = node.child(byFieldName: "argument"),
+               !readUse(argument, at: location, remaining: &remaining, into: &facts)
+            {
+                return false
+            }
+            return true
+        case "extern_crate_declaration":
+            if let name = spelling(node.child(byFieldName: "name")) {
+                let local = spelling(node.child(byFieldName: "alias")) ?? name
+                addImport(UsePath(segments: [name], absolute: true), as: local, at: location, into: &facts)
+            }
+            return true
+        case "function_item", "function_signature_item":
+            if let signature = signature(of: node, remaining: &remaining) {
+                let body = node.child(byFieldName: "body") ?? node
+                facts.signatures[body.range.location] = signature
+            }
+        case "macro_definition":
+            if let name = spelling(node.child(byFieldName: "name")) {
+                facts.macros.append(RustModules.Macro(
+                    name: name, module: location.module, scope: location.scope, visibleAfter: NSMaxRange(node.range)
+                ))
+            }
+            return true
+        default:
+            break
+        }
+        return true
+    }
+
+    private func signature(of node: Node, remaining: inout Int) -> RustModules.CallableSignature? {
+        guard let parameters = node.child(byFieldName: "parameters") else { return nil }
+        var parameter = parameters.namedChild(at: 0)
+        var count = 0
+        var receiver = false
+        while let current = parameter {
+            guard remaining > 0 else { return nil }
+            remaining -= 1
+            if current.nodeType == "self_parameter" || current.child(byFieldName: "pattern")?.nodeType == "self" {
+                receiver = true
+            } else if current.nodeType == "parameter" || current.nodeType == "variadic_parameter" {
+                count += 1
+            }
+            parameter = current.nextNamedSibling
+        }
+        var result: String?
+        if var type = node.child(byFieldName: "return_type") {
+            while type.nodeType == "reference_type", let inner = type.child(byFieldName: "type") {
+                guard remaining > 0 else { return nil }
+                remaining -= 1
+                type = inner
+            }
+            switch type.nodeType {
+            case "type_identifier", "scoped_type_identifier", "generic_type", "primitive_type":
+                result = RustModules.pathSegments(text.substring(with: type.range)).joined(separator: "::")
+            default:
+                break
+            }
+        }
+        return RustModules.CallableSignature(parameterCount: count, takesReceiver: receiver, result: result)
+    }
+
+    private func readUse(
+        _ root: Node, at location: Location, remaining: inout Int, into facts: inout RustModules.FileFacts
+    ) -> Bool {
+        var pending = [(node: root, prefix: UsePath(), siblings: false)]
+        while let (node, prefix, siblings) = pending.popLast() {
+            guard remaining > 0, !Task.isCancelled else { return false }
+            remaining -= 1
+            if siblings, let next = node.nextNamedSibling {
+                pending.append((next, prefix, true))
+            }
+            switch node.nodeType {
+            case "scoped_use_list":
+                guard let list = node.child(byFieldName: "list") else { continue }
+                let path = path(of: node.child(byFieldName: "path"), remaining: &remaining)
+                let absolutePrefix = path ?? UsePath(absolute: node.firstChild?.nodeType == "::")
+                pending.append((list, prefix.appending(absolutePrefix), false))
+            case "use_list":
+                if let first = node.namedChild(at: 0) {
+                    pending.append((first, prefix, true))
+                }
+            case "use_wildcard":
+                let path = path(of: node.namedChild(at: 0), remaining: &remaining) ?? UsePath()
+                let full = prefix.appending(path)
+                facts.globs.append(RustModules.Glob(
+                    path: full.segments, module: location.module, scope: location.scope, absolute: full.absolute
+                ))
+            case "use_as_clause":
+                guard let path = path(of: node.child(byFieldName: "path"), remaining: &remaining),
+                      let alias = spelling(node.child(byFieldName: "alias"))
+                else { continue }
+                addImport(prefix.appending(path), as: alias, at: location, into: &facts)
+            default:
+                guard let path = path(of: node, remaining: &remaining) else { continue }
+                addImport(prefix.appending(path), at: location, into: &facts)
+            }
+        }
+        return true
+    }
+
+    private func addImport(
+        _ path: UsePath, as alias: String? = nil, at location: Location, into facts: inout RustModules.FileFacts
+    ) {
+        var segments = path.segments
+        if segments.last == "self", segments.count > 1 {
+            segments.removeLast()
+        }
+        guard let local = alias ?? segments.last, local != "_", local != "self" else { return }
+        facts.imports.append(RustModules.Import(
+            path: segments, local: local, module: location.module, scope: location.scope, absolute: path.absolute
+        ))
+    }
+
+    private func path(of root: Node?, remaining: inout Int) -> UsePath? {
+        var reversed: [String] = []
+        var current = root
+        while let node = current {
+            guard remaining > 0 else { return nil }
+            remaining -= 1
+            if node.nodeType == "scoped_identifier" {
+                guard let name = spelling(node.child(byFieldName: "name")) else { return nil }
+                reversed.append(name)
+                current = node.child(byFieldName: "path")
+                if current == nil {
+                    return UsePath(segments: reversed.reversed(), absolute: node.firstChild?.nodeType == "::")
+                }
+            } else {
+                guard let name = spelling(node) else { return nil }
+                reversed.append(name)
+                return UsePath(segments: reversed.reversed())
+            }
+        }
+        return nil
+    }
+
+    private func spelling(_ node: Node?) -> String? {
+        guard let node, !node.isMissing, let kind = node.nodeType,
+              ["identifier", "crate", "self", "super"].contains(kind)
+        else { return nil }
+        return RustModules.identifier(text.substring(with: node.range))
+    }
+}

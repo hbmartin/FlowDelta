@@ -33,6 +33,8 @@ struct RewriteEquivalence {
     let renames: LocalRenameMap
     let oldLocal: (SyntaxNode) -> Bool
     let newLocal: (SyntaxNode) -> Bool
+    var oldRustPrimitive: (SyntaxNode) -> String? = { _ in nil }
+    var newRustPrimitive: (SyntaxNode) -> String? = { _ in nil }
     var substitution: Substitution?
 
     private struct Pair {
@@ -126,10 +128,20 @@ struct RewriteEquivalence {
 
     private func isLiteral(_ pair: Pair) -> Bool {
         grammar.rules.literalKinds.contains(pair.old.kind) || grammar.rules.literalKinds.contains(pair.new.kind)
+            || isOpaqueMacro(pair)
+    }
+
+    private func isOpaqueMacro(_ pair: Pair) -> Bool {
+        grammar.language == .rust && (RewriteGrammar.opaqueRustMacroKinds.contains(pair.old.kind)
+            || RewriteGrammar.opaqueRustMacroKinds.contains(pair.new.kind))
     }
 
     private func sameSyntax(_ pair: Pair) -> Choice? {
         let (old, new) = (pair.old, pair.new)
+        if isOpaqueMacro(pair) {
+            return old.kind == new.kind && old.text.utf8.elementsEqual(new.text.utf8)
+                ? Choice(pairs: [], rules: []) : nil
+        }
         if isLiteral(pair) {
             // By scalars: `String` equality would take `é` and `e` followed by U+0301 for one value.
             let before = FlowNoiseClassifier.literalToken(of: old).map { Array($0.unicodeScalars) }
@@ -220,6 +232,11 @@ struct RewriteEquivalence {
               RewriteGrammar.mirroredComparisons[before.op] == after.op,
               allowsComparison(before, isLocal: oldLocal), allowsComparison(after, isLocal: newLocal)
         else { return nil }
+        if grammar.language == .rust {
+            guard let type = oldRustPrimitive(before.left), type == oldRustPrimitive(before.right),
+                  type == newRustPrimitive(after.left), type == newRustPrimitive(after.right)
+            else { return nil }
+        }
         return Choice(
             pairs: [Pair(old: before.left, new: after.right), Pair(old: before.right, new: after.left)],
             rules: .commutedComparison

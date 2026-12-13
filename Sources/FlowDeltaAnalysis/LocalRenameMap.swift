@@ -150,6 +150,17 @@ struct RewriteBodyScan {
             if grammar.rules.commentKinds.contains(node.kind) {
                 continue
             }
+            if grammar.language == .rust, RewriteGrammar.opaqueRustMacroKinds.contains(node.kind) {
+                for token in node.descendants {
+                    if grammar.variableKinds.contains(token.kind) {
+                        nonLocalNames.insert(grammar.nameKey(token.text))
+                    } else if token.kind == "string_literal" || token.kind == "raw_string_literal" {
+                        nonLocalNames
+                            .formUnion(LanguageBindingRules.formatArgumentNames(in: token.text).map(grammar.nameKey))
+                    }
+                }
+                continue
+            }
             if grammar.isScript, node.kind == "with_statement" {
                 hasDynamicScope = true
             }
@@ -309,7 +320,7 @@ struct RewriteBodyScan {
     /// (nor an `if let`'s `else`), a `for`, a match arm, or a closure's parameters. A capitalized name in a pattern is
     /// a constant or a variant it compares.
     private func rustDeclaration(of leaf: SyntaxNode, ancestors: [SyntaxNode]) -> Site? {
-        guard leaf.kind == "identifier", leaf.text.first?.isUppercase != true else { return nil }
+        guard leaf.kind == "identifier" else { return nil }
         var index = ancestors.count - 1
         var top = leaf
         while index >= 0, Self.rustPatternKinds.contains(ancestors[index].kind), top.fieldName != "type" {
@@ -318,9 +329,15 @@ struct RewriteBodyScan {
         }
         guard index >= 0, top.fieldName != "type", top.fieldName != "name" else { return nil }
         let construct = ancestors[index]
+        if leaf.text.first?.isUppercase == true, construct.kind != "let_declaration",
+           !ancestors[index...].contains(where: { $0.kind == "mut_pattern" || $0.kind == "ref_pattern" })
+        {
+            return nil
+        }
         switch construct.kind {
         case "let_declaration" where top.fieldName == "pattern":
-            return Site(initializer: construct.firstChild(fieldName: "value"))
+            return Site(excluded: ["value", "alternative"].compactMap { construct.firstChild(fieldName: $0) }
+                .map { Self.offsets($0.range) })
         case "let_condition" where top.fieldName == "pattern":
             var excluded = construct.firstChild(fieldName: "value").map { [Self.offsets($0.range)] } ?? []
             if let statement = ancestors[..<index].last(where: { $0.kind == "if_expression" }),

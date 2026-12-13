@@ -86,7 +86,7 @@ struct ConflictCall {
             switch characters[index] {
             case "<":
                 depth += 1
-            case ">":
+            case ">" where characters[index - 1] != "-":
                 depth -= 1
                 if depth == 0 {
                     return index + 1
@@ -170,13 +170,28 @@ extension ConflictFinder {
         for function in callers.functions {
             let changes = callers.changes(of: function)
             let container = (function.entityChange.old ?? function.entityChange.new)?.resolvedContainerPath ?? []
+            let rustTargets = Self.rustTargets(of: function, in: callers)
             for node in function.nodes where node.noise == nil && (node.state == .added || node.state == .modified) {
                 guard let new = node.new, !new.isStructural else { continue }
                 for calleeIndex in index.callees(calledBy: new.label, from: container) {
-                    recordCall(branch, callee: index.callees[calleeIndex], node: node, in: function, changes: changes)
+                    let callee = index.callees[calleeIndex]
+                    if let targets = rustTargets[callee.symbol], !targets.contains(where: {
+                        $0.external || $0.path == callee.path && $0.name == callee.qualifiedName
+                    }) {
+                        continue
+                    }
+                    recordCall(branch, callee: callee, node: node, in: function, changes: changes)
                 }
             }
         }
+    }
+
+    private static func rustTargets(of caller: FunctionFlowDelta, in side: ConflictSide) -> [String: [CallGraphNode]] {
+        guard SourceLanguage(path: caller.path) == .rust,
+              let id = side.callNodeIdentities.node(for: caller.entityChange)
+        else { return [:] }
+        let targets = (side.calleesByCaller[id] ?? []).compactMap { side.callGraphNodes[$0] }
+        return Dictionary(grouping: targets) { RustModules.identifier(IndexedCallMerge.simpleName($0.name)) }
     }
 
     private mutating func recordCall(

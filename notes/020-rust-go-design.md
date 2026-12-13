@@ -86,7 +86,7 @@ Every new `LanguageProfile` and `LanguageBindingRules` field defaults to the beh
 
 ## SCIP enrichment
 
-- **Why SCIP.** `scip-go` and `rust-analyzer scip` both write SCIP, so one reader covers both languages, and any other SCIP indexer too.
+- **Why SCIP.** `scip-go` and `rust-analyzer scip` both write SCIP, so one wire reader serves both languages.
 - **No protobuf dependency.** The reader is a small, pure-Swift wire decoder (`SCIPWireReader`), so the root package keeps its exact pins and builds on Linux.
 - **Fields read** (checked against `scip.proto`):
   - `Index`: `metadata` 1 and `documents` 2.
@@ -103,17 +103,17 @@ Every new `LanguageProfile` and `LanguageBindingRules` field defaults to the beh
   - **Positions.** These are converted to UTF-16 offsets in the document's encoding. An unspecified encoding is tried as UTF-8, then UTF-16.
   - **Stale guard.** In each document, every callable definition must spell its symbol's name at its range (an `r#` prefix is allowed). Otherwise the document is skipped as stale and reported. A document without target text is reported too.
   - **Definitions.** A definition locates the innermost live node of its file that holds it and has the symbol's simple name. A definition that locates no node makes its calls uncertain, which protects the caller's edges of that name.
-  - **Calls.** A reference is a call when its text is an identifier and the text after it, past blanks and a Rust turbofish or Go type arguments, opens a parenthesis. So operators that the index attributes to trait methods (`+` to `Add::add`) and function values are not calls.
-  - **Callers and callees.** The caller is the innermost live node holding the reference. A callee defined outside the read documents is the graph's external node of that name, or a new one with the builder's ID (`external-call-node`).
-- **Merge.** The merge is the IndexStore extension's, moved to `FlowDeltaCore` as `IndexedCallMerge` with its tests:
-  - Index calls confirm edges as `.index` and keep their state.
+  - **Calls.** An indexed reference must match the source range of a parsed Go or Rust callee. Where its spelling differs from the indexed symbol, the source must establish the alias.
+  - **Callers and callees.** The caller is the innermost live node holding the reference. A callee with no definition in the graph documents can be external. A definition in a skipped document leaves the reference uncertain.
+- **Merge.** Both enrichers use `IndexedCallMerge` in `FlowDeltaCore`. The SCIP path overlays verified target evidence:
+  - Index calls confirm edges as `.index`. A base edge previously marked removed becomes retained when the target index confirms it.
   - Calls the source missed are added as `.retained`, since the index knows only the target.
-  - Precise calls drop the heuristic edges they contradict.
+  - The merge drops contradicted heuristic edges only when every corresponding target site has verified evidence.
 - **Diagnostics.** No `DiagnosticCode` case was added, because GitX decodes that enum. Skipped documents are warnings on the CLI's standard error, and `SCIPCallGraphEnricher.enrichment(of:)` returns them to library callers.
 - **CLI.** `analyze --scip FILE` (repeatable) and `--scip-root DIR`. A saved summary report has no source text, so `--scip` turns off the summary read-back path, as `--coverage` does. The Action takes validated `scip` and `scip-root` inputs.
 - **Fixtures.**
   - `Tests/FlowDeltaSCIPTests/Fixtures/rust-cart` holds a real `rust-analyzer scip` index of a two-file crate. Its `README.md` says how to regenerate it.
-  - The Go index is written by hand in `scip-go`'s symbol syntax, because `scip-go` was not installed. A real `scip-go` fixture is a follow-up.
+  - `Tests/FlowDeltaSCIPTests/Fixtures/go-calls` holds a scip-go v0.2.9 index with a Go generic call through an import alias.
 
 ## Public API changes (relevant to GitX)
 

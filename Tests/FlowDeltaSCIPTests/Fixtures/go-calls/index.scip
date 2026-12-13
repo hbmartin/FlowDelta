@@ -1,0 +1,16 @@
+
+Óq
+scip-go0.2.9index--skip-tests--module-version=v0.0.01--repository-remote=example.com/flowdelta-fixture\file:///private/tmp/flowdelta-pr69-implementation/Tests/FlowDeltaSCIPTests/Fixtures/go-calls º
+app.go]Sscip-go gomod example.com/flowdelta-fixture v0.0.0 `example.com/flowdelta-fixture`/BeYscip-go gomod example.com/flowdelta-fixture v0.0.0 `example.com/flowdelta-fixture/store`/BeYscip-go gomod example.com/flowdelta-fixture v0.0.0 `example.com/flowdelta-fixture/store`/B
+-mYscip-go gomod example.com/flowdelta-fixture v0.0.0 `example.com/flowdelta-fixture`/Run().BZ local 0B	
+eYscip-go gomod example.com/flowdelta-fixture v0.0.0 `example.com/flowdelta-fixture/store`/B	l`scip-go gomod example.com/flowdelta-fixture v0.0.0 `example.com/flowdelta-fixture/store`/Pick().B
+local 0B}
+Yscip-go gomod example.com/flowdelta-fixture v0.0.0 `example.com/flowdelta-fixture`/Run().(2Run:"go*func Run(n int) into
+Sscip-go gomod example.com/flowdelta-fixture v0.0.0 `example.com/flowdelta-fixture`/(#2app:"go*package app
+local 0(=2n:"go*	var n int"go0®
+store/store.gocYscip-go gomod example.com/flowdelta-fixture v0.0.0 `example.com/flowdelta-fixture/store`/Bt`scip-go gomod example.com/flowdelta-fixture v0.0.0 `example.com/flowdelta-fixture/store`/Pick().B	Z local 0B
+local 1Blocal 0Blocal 0Blocal 1B	Š
+`scip-go gomod example.com/flowdelta-fixture v0.0.0 `example.com/flowdelta-fixture/store`/Pick().(2Pick:"go*func Pick[T ~int](n T) Ty
+Yscip-go gomod example.com/flowdelta-fixture v0.0.0 `example.com/flowdelta-fixture/store`/(#2store:"go*package store+
+local 0(2T:"go*type parameter T ~int
+local 1(=2n:"go*var n T"go0

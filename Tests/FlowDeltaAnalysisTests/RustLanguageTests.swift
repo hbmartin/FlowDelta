@@ -1,3 +1,4 @@
+import FlowDeltaAnalysis
 import FlowDeltaCore
 import FlowDeltaFlow
 @testable import FlowDeltaParse
@@ -91,11 +92,12 @@ final class RustLanguageTests: XCTestCase {
         )
         // A match in value position stays one node; a statement match lowers each arm, with no "no match" edge.
         XCTAssertTrue(flow.labels.contains { $0.hasPrefix("let label = match n {") })
-        XCTAssertEqual(flow.successors(of: "match input"), [
-            "switchCase(None) None", "switchCase(Some ( _ )) Some(_)",
-            "switchCase(Some ( v ) if v > 3) Some(v) if v > 3"
-        ])
-        XCTAssertEqual(flow.successors(of: "Some(v) if v > 3"), ["fallthrough return v"])
+        XCTAssertEqual(flow.successors(of: "match input"), ["switchCase(match) Some(v)"])
+        XCTAssertEqual(
+            flow.successors(of: "Some(v)"),
+            ["conditionFalse(no match) Some(_)", "conditionTrue(matched) v > 3"]
+        )
+        XCTAssertEqual(flow.successors(of: "v > 3"), ["conditionFalse(false) Some(_)", "conditionTrue(true) return v"])
         XCTAssertEqual(flow.successors(of: "let Some(x) = input"), [
             "conditionFalse(false) return 0", "conditionTrue(true) x + label"
         ])
@@ -154,6 +156,105 @@ final class RustLanguageTests: XCTestCase {
         XCTAssertEqual(flow.successors(of: "unreachable!()"), ["throwFlow Error Exit"])
     }
 
+    func testLabeledWhileLetChainRetriesFromItsFirstCondition() throws {
+        let flow = try rustFlow("""
+        fn f(value: u8) -> Result<(), Error> {
+            'scan: while let Some(value) = next()? && keep(value) {
+                if skip(value) { continue 'scan; }
+                if stop(value) { break 'scan; }
+                output(value);
+            }
+            finished(value);
+            Ok(())
+        }
+        """)
+
+        let first = "let Some(value) = next()?"
+        XCTAssertEqual(flow.successors(of: first), [
+            "conditionFalse(false) after loop", "conditionTrue(true) keep(value)", "throwFlow(?) Error Exit"
+        ])
+        XCTAssertEqual(flow.successors(of: "continue 'scan"), ["continueFlow \(first)"])
+        XCTAssertEqual(flow.successors(of: "break 'scan"), ["breakFlow after loop"])
+        XCTAssertEqual(flow.successors(of: "output(value);"), ["loopBack(next) \(first)"])
+        XCTAssertTrue(flow.data.contains("value: \(first) -> keep(value)"))
+        XCTAssertTrue(flow.data.contains("value: Entry -> finished(value);"))
+    }
+
+    func testFileMacroFactsDistinguishLocalImportedAndStandardPanic() throws {
+        let snapshot = SourceSnapshot(
+            path: "src/lib.rs",
+            revision: RevisionIdentity("r"),
+            language: .rust,
+            text: """
+            mod helpers {
+                macro_rules! continue_work { () => { () } }
+                pub(crate) use continue_work;
+            }
+            mod imported {
+                use crate::helpers::continue_work as panic;
+                fn f() { panic!(); after(); }
+            }
+            mod defined {
+                macro_rules! panic { () => { () } }
+                fn f() { panic!(); after(); }
+            }
+            mod standard {
+                use core::panic;
+                fn f() { panic!("stop"); }
+            }
+            """
+        )
+        let analysis = try SourceAnalyzer().analyze(snapshot)
+        let functions = analysis.entities.filter { $0.name == "f" }
+        XCTAssertEqual(functions.count, 3)
+        for function in functions {
+            let graph = try XCTUnwrap(analysis.graphs[function.id])
+            let flow = RustFlow(graph: graph, dataEdges: [])
+            if function.qualifiedName == "standard.f()" {
+                XCTAssertEqual(flow.successors(of: "panic!(\"stop\")"), ["throwFlow Error Exit"])
+            } else {
+                XCTAssertEqual(flow.successors(of: "panic!();"), ["fallthrough after();"])
+            }
+        }
+    }
+
+    func testRustFailurePathsKeepOuterBindingsAndGuardErrors() throws {
+        let flow = try rustFlow("""
+        fn f(x: i32, v: Option<i32>, guard: Result<bool, Error>) -> Result<i32, Error> {
+            if let Some(x) = v && positive(x) { success(x); } else /* reason */ { failure(x); }
+            match v {
+                Some(x) if guard? => return Ok(x),
+                _ => fallback(x),
+            }
+            let Some(x) = v else { return Ok(x); };
+            Ok(x)
+        }
+        """)
+        XCTAssertTrue(flow.data.contains("x: Entry -> failure(x);"))
+        XCTAssertTrue(flow.data.contains("x: Entry -> return Ok(x)"))
+        XCTAssertTrue(flow.data.contains("x: let Some(x) = v -> positive(x)"))
+        XCTAssertTrue(flow.successors(of: "guard?").contains("throwFlow(?) Error Exit"))
+        XCTAssertTrue(flow.successors(of: "guard?").contains("conditionFalse(false) _"))
+    }
+
+    func testRustLabeledBlocksAndMacroBindings() throws {
+        let flow = try rustFlow("""
+        fn f() {
+            macro_rules! panic { () => { () } }
+            'out: {
+                panic!();
+                break 'out;
+                skipped();
+            }
+            std::panic!("stop");
+        }
+        """)
+        XCTAssertEqual(flow.successors(of: "break 'out"), ["breakFlow after block"])
+        XCTAssertTrue(flow.successors(of: "panic!();").contains("fallthrough break 'out"))
+        XCTAssertEqual(flow.successors(of: "std::panic!(\"stop\")"), ["throwFlow Error Exit"])
+        XCTAssertFalse(flow.labels.contains("skipped();"))
+    }
+
     func testPatternsBindOnlyTheirNamesAndShadowingReadsTheOuterBinding() throws {
         let flow = try rustFlow("""
         fn f(input: Option<u8>, pair: (u8, u8), point: Point) -> u8 {
@@ -172,15 +273,30 @@ final class RustLanguageTests: XCTestCase {
         // `Point`, `Some` and `None` name a type and variants, not variables; a guard reads its arm's own binding.
         XCTAssertEqual(flow.data, [
             "a: let (a, b) = pair; -> x + px + y + a",
-            "b: let (a, b) = pair; -> Some(n) if n > b",
+            "b: let (a, b) = pair; -> n > b",
             "input: Entry -> match input",
-            "n: Some(n) if n > b -> n",
+            "n: Some(n) -> n",
+            "n: Some(n) -> n > b",
             "pair: Entry -> let (a, b) = pair;",
             "point: Entry -> let Point { x: px, y } = point;",
             "px: let Point { x: px, y } = point; -> x + px + y + a",
             "x: let x = 1; -> let x = x + 1;",
             "x: let x = x + 1; -> x + px + y + a",
             "y: let Point { x: px, y } = point; -> x + px + y + a"
+        ])
+    }
+
+    func testForInValuePositionKeepsTheIterationBindingLocal() throws {
+        let flow = try rustFlow("""
+        fn f(value: u8, values: Vec<u8>, scale: u8) {
+            let done = for value in values { output(value * scale); };
+            after(value);
+        }
+        """)
+        let assignment = "let done = for value in values { output(value * scale); };"
+        XCTAssertEqual(flow.successors(of: assignment), ["fallthrough after(value);"])
+        XCTAssertEqual(flow.data, [
+            "scale: Entry -> \(assignment)", "value: Entry -> after(value);", "values: Entry -> \(assignment)"
         ])
     }
 
@@ -204,6 +320,16 @@ final class RustLanguageTests: XCTestCase {
             "width: Entry -> assert_eq!(add(1), width as u8, \"{{name}}\");",
             "width: Entry -> println!(\"{name}: {total:>width$} {}\", self::count(items.first()));"
         ])
+    }
+
+    func testNestedFormatMacroReadsTheExplicitValueAndImplicitWidth() throws {
+        let flow = try rustFlow("""
+        fn f(value: u8, shown: u8, width: usize) {
+            log!(format!(r"{value:0width$}", value = shown));
+        }
+        """)
+        let label = #"log!(format!(r"{value:0width$}", value = shown));"#
+        XCTAssertEqual(flow.data, ["shown: Entry -> \(label)", "width: Entry -> \(label)"])
     }
 
     func testFormatArgumentNamesReadImplicitCaptures() {

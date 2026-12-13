@@ -55,6 +55,100 @@ final class SCIPCallGraphEnricherTests: XCTestCase {
         XCTAssertEqual(edges(in: enrichment.graph), edges(in: graph))
     }
 
+    func testASkippedDefinitionDoesNotInventAnExternalCallee() throws {
+        var sources = try cartSources()
+        let util = cartRoot + "/src/util.rs"
+        sources[util] = "\n" + (sources[util] ?? "")
+        let report = try analyze(sources.map { ($0.key, .rust, $0.value) })
+        let enrichment = try SCIPCallGraphEnricher(
+            indexes: [.init(data: fixture("rust-cart/index.scip"), root: cartRoot)], sources: sources
+        ).enrichment(of: XCTUnwrap(report.callGraph))
+        XCTAssertEqual(enrichment.skippedDocuments, [.init(path: util, reason: .stale)])
+        XCTAssertTrue(edges(in: enrichment.graph).contains("Cart.new -> start direct added"))
+        XCTAssertFalse(edges(in: enrichment.graph).contains { $0.contains("-> ?start") || $0.contains("-> ?checked") })
+    }
+
+    func testRealGoIndexResolvesTheGenericCall() throws {
+        let paths = ["app.go", "store/store.go"]
+        let sources = try Dictionary(uniqueKeysWithValues: paths.map { path in
+            let source = try XCTUnwrap(String(bytes: fixture("go-calls/" + path), encoding: .utf8))
+            return (path, source)
+        })
+        let report = try analyze(sources.map { ($0.key, .go, $0.value) })
+        let enriched = try SCIPCallGraphEnricher(
+            indexes: [.init(data: fixture("go-calls/index.scip"))],
+            sources: sources
+        )
+        .enrichment(of: XCTUnwrap(report.callGraph))
+        XCTAssertEqual(enriched.skippedDocuments, [])
+        XCTAssertEqual(edges(in: enriched.graph), ["Run -> Pick index retained"])
+    }
+
+    func testCommentsBetweenCalleeAndArgumentsPreserveSameNamedCalls() throws {
+        let source = """
+        mod local {
+            pub fn spin_loop() {}
+        }
+        fn run() {
+            local::spin_loop();
+            std::hint::spin_loop /* backend */ ();
+        }
+        """
+        let path = "src/lib.rs"
+        let report = try analyze([(path, .rust, source)])
+        let internalSymbol = "scip-rust-analyzer cargo example v1 lib/local/spin_loop()."
+        let externalSymbol = "scip-rust-analyzer cargo core v1 lib/hint/spin_loop()."
+        let index = testIndex([(path: path, occurrences: [
+            TestOccurrence(range: [1, 11, 20], symbol: internalSymbol, definition: true),
+            TestOccurrence(range: [4, 11, 20], symbol: internalSymbol),
+            TestOccurrence(range: [5, 15, 24], symbol: externalSymbol)
+        ])])
+        let enriched = try SCIPCallGraphEnricher(indexes: [.init(data: index)], sources: [path: source])
+            .enrichment(of: XCTUnwrap(report.callGraph))
+        XCTAssertEqual(
+            edges(in: enriched.graph),
+            ["run -> ?spin_loop index added", "run -> local.spin_loop index added"]
+        )
+    }
+
+    func testReferenceSpellingMustMatchEvenWhenDefinitionsStillMatch() throws {
+        let source = """
+        fn foo() {}
+        fn bar() {}
+        fn run() { bar(); }
+        """
+        let path = "src/lib.rs"
+        let symbol = "scip-rust-analyzer cargo example v1 lib/foo()."
+        let index = testIndex([(path: path, occurrences: [
+            TestOccurrence(range: [0, 3, 6], symbol: symbol, definition: true),
+            TestOccurrence(range: [2, 11, 14], symbol: symbol)
+        ])])
+        let report = try analyze([(path, .rust, source)])
+        let enriched = try SCIPCallGraphEnricher(indexes: [.init(data: index)], sources: [path: source])
+            .enrichment(of: XCTUnwrap(report.callGraph))
+        XCTAssertEqual(edges(in: enriched.graph), ["run -> bar direct added"])
+    }
+
+    func testIndexedCallPreservesSameNamedCallInsideMacroTokens() throws {
+        let path = "src/lib.rs"
+        let source = """
+        mod local { pub fn save() {} }
+        fn run() {
+            local::save();
+            wrapper!(remote::save());
+        }
+        """
+        let symbol = "scip-rust-analyzer cargo example v1 lib/local/save()."
+        let index = testIndex([(path: path, occurrences: [
+            TestOccurrence(range: [0, 19, 23], symbol: symbol, definition: true),
+            TestOccurrence(range: [2, 11, 15], symbol: symbol)
+        ])])
+        let report = try analyze([(path, .rust, source)])
+        let enrichment = try SCIPCallGraphEnricher(indexes: [.init(data: index)], sources: [path: source])
+            .enrichment(of: XCTUnwrap(report.callGraph))
+        XCTAssertEqual(edges(in: enrichment.graph), ["run -> ?save - added", "run -> local.save index added"])
+    }
+
     /// A scip-go index, written by hand in its symbol syntax: calls through a package alias and type arguments,
     /// which the heuristics leave unresolved without the package's import path, resolve to the functions they name,
     /// and a function value that is not called adds nothing. The index knows only the target revision, so the calls

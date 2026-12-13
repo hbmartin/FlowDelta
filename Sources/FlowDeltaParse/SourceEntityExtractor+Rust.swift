@@ -16,7 +16,7 @@ extension SourceEntityExtractor {
             .callable(kind: .method, identifier: "identifier")
         case "struct_item", "enum_item", "union_item", "trait_item":
             .type(identifier: "type_identifier")
-        case "const_item" where !insideCallable && !isTypeMember, "static_item" where !insideCallable && !isTypeMember:
+        case "const_item" where !insideCallable, "static_item" where !insideCallable && !isTypeMember:
             .binding(identifier: "identifier")
         default:
             nil
@@ -38,7 +38,13 @@ extension SourceEntityExtractor {
         switch node.kind {
         case "impl_item":
             guard let type = node.firstChild(fieldName: "type") else { return containers }
-            let owner = rustTypeName(of: type)
+            let parameters = Set(node.firstChild(fieldName: "type_parameters")?.children.compactMap {
+                $0.firstChild(fieldName: "name")?.text
+            } ?? [])
+            let generic = type.firstChild(fieldName: "type_arguments")?.children.filter(\.isNamed) ?? []
+            let owner = !generic.isEmpty && generic.allSatisfy { parameters.contains($0.text) }
+                ? type.firstChild(fieldName: "type")?.text ?? rustTypeName(of: type)
+                : type.text.filter { !$0.isWhitespace }
             guard let trait = node.firstChild(fieldName: "trait") else { return containers + [owner] }
             let traitName = trait.text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
             return containers + ["<\(owner) as \(traitName)>"]
@@ -57,7 +63,14 @@ extension SourceEntityExtractor {
 
     /// How a container qualifies the names inside it: a module by its name.
     static func rustQualifier(_ container: String) -> String {
-        container.hasPrefix(moduleMarker) ? String(container.dropFirst(moduleMarker.count)) : container
+        if container.hasPrefix(moduleMarker) {
+            return String(container.dropFirst(moduleMarker.count))
+        }
+        if let qualified = RustModules.qualifiedTrait(in: container) {
+            let owner = RustModules.pathSegments(qualified.owner).last ?? qualified.owner
+            return "<\(owner) as \(qualified.trait)>"
+        }
+        return RustModules.pathSegments(container).last ?? container
     }
 
     /// The types among the containers, without modules: `Cart` for a trait implementation's `<Cart as Display>`.

@@ -97,6 +97,44 @@ public enum IndexedCallMerge {
     private static func upgraded(_ edge: CallGraphEdge) -> CallGraphEdge {
         CallGraphEdge(id: edge.id, caller: edge.caller, callee: edge.callee, state: edge.state, resolution: .index)
     }
+
+    /// Overlays verified target calls. A caller may remove only the heuristic edges whose sites it accounted for.
+    package static func mergeVerifiedTarget(
+        _ calls: [IndexedCall], into graph: CallGraph, addedNodes: [CallGraphNode], replacingEdges: Set<StableID>
+    ) -> CallGraph {
+        var nodes = Dictionary(graph.nodes.map { ($0.id, $0) }) { first, _ in first }
+        var edges = Dictionary(graph.edges.map { ($0.id, $0) }) { first, _ in first }
+        var displaced: Set<StableID> = []
+        for id in replacingEdges {
+            guard let edge = edges[id], edge.state != .removed else { continue }
+            edges[id] = nil
+            displaced.insert(edge.callee)
+        }
+        for call in calls {
+            let candidate = CallGraphEdge(
+                caller: call.caller,
+                callee: call.callee,
+                state: .retained,
+                resolution: .index
+            )
+            let state = edges[candidate.id]?.state
+            edges[candidate.id] = CallGraphEdge(
+                id: candidate.id,
+                caller: call.caller,
+                callee: call.callee,
+                state: state == .removed ? .retained : state ?? .retained,
+                resolution: .index
+            )
+        }
+        let endpoints = Set(edges.values.flatMap { [$0.caller, $0.callee] })
+        for node in addedNodes where nodes[node.id] == nil && endpoints.contains(node.id) {
+            nodes[node.id] = node
+        }
+        for id in displaced where nodes[id]?.external == true && !endpoints.contains(id) {
+            nodes[id] = nil
+        }
+        return CallGraph(nodes: Array(nodes.values), edges: Array(edges.values))
+    }
 }
 
 private struct IndexedEvidence {

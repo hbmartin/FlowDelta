@@ -53,6 +53,8 @@ struct FlowRewriteClassifier {
         let newScan: RewriteBodyScan
         let oldParameters: Set<String>
         let newParameters: Set<String>
+        let oldRustParameterTypes: [String: String]
+        let newRustParameterTypes: [String: String]
 
         func graph(onTarget: Bool) -> GraphIndex {
             onTarget ? newGraph : oldGraph
@@ -75,6 +77,18 @@ struct FlowRewriteClassifier {
             guard !bodyScan.hasDynamicScope else { return false }
             return parameters.contains(name) || bodyScan.bindings[name, default: []]
                 .contains { $0.covers(offset) }
+        }
+
+        func rustPrimitive(_ node: SyntaxNode, onTarget: Bool) -> String? {
+            let parameterTypes = onTarget ? newRustParameterTypes : oldRustParameterTypes
+            let scan = scan(onTarget: onTarget)
+            return grammar.rustPrimitive(of: node) { identifier in
+                let name = grammar.nameKey(identifier.text)
+                let offset = identifier.range.start.utf16Offset
+                guard !scan.hasDynamicScope, !scan.bindings[name, default: []].contains(where: { $0.covers(offset) })
+                else { return nil }
+                return parameterTypes[name]
+            }
         }
     }
 
@@ -143,7 +157,9 @@ struct FlowRewriteClassifier {
             oldScan: oldScan,
             newScan: newScan,
             oldParameters: Set((old.parameterNames ?? []).map(grammar.nameKey)),
-            newParameters: Set((new.parameterNames ?? []).map(grammar.nameKey))
+            newParameters: Set((new.parameterNames ?? []).map(grammar.nameKey)),
+            oldRustParameterTypes: grammar.rustParameterTypes(of: old),
+            newRustParameterTypes: grammar.rustParameterTypes(of: new)
         )
     }
 
@@ -192,6 +208,8 @@ struct FlowRewriteClassifier {
             renames: renames,
             oldLocal: { context.isLocal($0, onTarget: false) },
             newLocal: { context.isLocal($0, onTarget: true) },
+            oldRustPrimitive: { context.rustPrimitive($0, onTarget: false) },
+            newRustPrimitive: { context.rustPrimitive($0, onTarget: true) },
             substitution: substitution
         )
         var result: RewriteEquivalence.Rules = []

@@ -22,6 +22,8 @@ struct BindingWalker {
             walkTokenTree(node)
         } else if kind == "conditional_expression" {
             walkConditionalExpression(node)
+        } else if rules.capitalizedPatternNamesAreConstants, kind == "match_expression" || kind == "for_expression" {
+            walkRustValueControl(node)
         } else if rules.scopedKinds.contains(kind) {
             walkScoped(node)
         } else if kind == "import_statement" || kind == "import_from_statement" {
@@ -48,12 +50,14 @@ struct BindingWalker {
     }
 
     private mutating func use(_ name: String) {
+        let name = rules.capitalizedPatternNamesAreConstants ? RustModules.identifier(name) : name
         if !definitions.contains(name) {
             freeUses.insert(name)
         }
     }
 
     private mutating func define(_ name: String, declaring: Bool = false) {
+        let name = rules.capitalizedPatternNamesAreConstants ? RustModules.identifier(name) : name
         definitions.insert(name)
         possibleDefinitions.remove(name)
         if declaring {
@@ -106,8 +110,8 @@ struct BindingWalker {
             }
         } else if rules.aliasKinds.contains(kind) {
             bind(node, alsoUse: false)
-        } else if let macro = node.firstChild(fieldName: "macro"), rules.formatMacros.contains(macro.text) {
-            readFormatArguments(of: node)
+        } else if let macro = node.firstChild(fieldName: "macro"), !rules.formatMacros.isEmpty {
+            readFormatArguments(of: node, named: macro.text)
             walkChildren(of: node, skipping: macro)
         } else if let member = rules.memberFields[kind] {
             for child in node.children where child.fieldName != member {
@@ -117,6 +121,37 @@ struct BindingWalker {
             walkKeyed(node)
         } else {
             walkChildren(of: node)
+        }
+    }
+
+    private mutating func walkRustValueControl(_ node: SyntaxNode) {
+        if let value = node.firstChild(fieldName: "value") {
+            walk(value)
+        }
+        guard let body = node.firstChild(fieldName: "body") else { return }
+        if node.kind == "for_expression" {
+            var iteration = self
+            if let pattern = node.firstChild(fieldName: "pattern") {
+                iteration.bind(pattern, alsoUse: false, declaring: true, rustPattern: true)
+            }
+            iteration.walk(body)
+            freeUses.formUnion(iteration.freeUses)
+        } else {
+            for arm in body.children where arm.kind == "match_arm" {
+                var branch = self
+                if let pattern = arm.firstChild(fieldName: "pattern") {
+                    for child in pattern.children where child.isNamed && child.fieldName != "condition" {
+                        branch.bind(child, alsoUse: false, declaring: true, rustPattern: true)
+                    }
+                    if let condition = pattern.firstChild(fieldName: "condition") {
+                        branch.walk(condition)
+                    }
+                }
+                if let value = arm.firstChild(fieldName: "value") {
+                    branch.walk(value)
+                }
+                freeUses.formUnion(branch.freeUses)
+            }
         }
     }
 
@@ -228,7 +263,9 @@ struct BindingWalker {
         targetField field: String,
         skipping isSkipped: (SyntaxNode) -> Bool = { _ in false }
     ) {
-        if let valueField = rules.valueFields[node.kind], node.firstChild(fieldName: valueField) == nil {
+        if node.kind != "let_declaration", let valueField = rules.valueFields[node.kind],
+           node.firstChild(fieldName: valueField) == nil
+        {
             // An annotation without a value, such as `x: int`, writes nothing.
             return
         }
@@ -244,22 +281,27 @@ struct BindingWalker {
             walk(child)
         }
         if let target, !isType(target), !isSkipped(target) {
-            bind(target, alsoUse: compound, declaring: declaring)
+            bind(
+                target, alsoUse: compound, declaring: declaring, rustPattern: node.kind == "let_condition"
+            )
         }
     }
 
     /// Binds the identifiers a target names; member and index targets only read their operands.
-    mutating func bind(_ target: SyntaxNode, alsoUse: Bool, declaring: Bool = false) {
+    mutating func bind(_ target: SyntaxNode, alsoUse: Bool, declaring: Bool = false, rustPattern: Bool = false) {
         if rules.identifierKinds.contains(target.kind) {
-            if alsoUse || rules.capitalizedPatternNamesAreConstants && target.text.first?.isUppercase == true {
+            let constant = rustPattern && rules.capitalizedPatternNamesAreConstants
+                && target.kind == "identifier" && target.text.first?.isUppercase == true
+            if alsoUse || constant {
                 use(target.text)
             }
-            if !rules.capitalizedPatternNamesAreConstants || target.text.first?.isUppercase != true {
+            if !constant {
                 define(target.text, declaring: declaring)
             }
         } else if rules.targetGroupKinds.contains(target.kind) || rules.aliasKinds.contains(target.kind) {
             for child in target.children where child.isNamed && !isPatternLabel(child, of: target) {
-                bind(child, alsoUse: alsoUse, declaring: declaring)
+                let explicit = target.kind == "mut_pattern" || target.kind == "ref_pattern"
+                bind(child, alsoUse: alsoUse, declaring: declaring, rustPattern: rustPattern && !explicit)
             }
         } else {
             walk(target)

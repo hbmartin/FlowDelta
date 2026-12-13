@@ -32,9 +32,10 @@ extension MatchedFlowDeltaBuilder {
         })
         rewrites?.classify(&drafts)
         for index in drafts.indices {
-            guard let id = drafts[index].new?.id, reorderedClauses.contains(id) else { continue }
-            drafts[index].state = .modified
-            drafts[index].noise = nil
+            if let id = drafts[index].new?.id, reorderedClauses.contains(id) {
+                drafts[index].state = .modified
+                drafts[index].noise = nil
+            }
         }
 
         applyControlCausality(to: &drafts, analyses: analyses)

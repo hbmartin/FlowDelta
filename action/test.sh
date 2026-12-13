@@ -317,6 +317,28 @@ check "analyze.sh names each index and the root" grep -qF -- "--scip $scratch/em
     "$scratch/analyze.log"
 check "analyze.sh records exit code 0 with an index" test "$(output_value "$GITHUB_OUTPUT" exit-code)" = 0
 
+runner scip-report
+scip_fixture="$root/Tests/FlowDeltaSCIPTests/Fixtures/go-calls"
+scip_repository="$scratch/go-repository"
+mkdir -p "$scip_repository/store"
+git_in "$scip_repository" init -q --template=
+cp "$scip_fixture/go.mod" "$scip_repository/go.mod"
+printf 'package app\nfunc Run(n int) int { return n }\n' > "$scip_repository/app.go"
+printf 'package store\nfunc Pick[T ~int](n T) T { return n }\n' > "$scip_repository/store/store.go"
+git_in "$scip_repository" add -A
+git_in "$scip_repository" commit -qm base
+cp "$scip_fixture/app.go" "$scip_repository/app.go"
+cp "$scip_fixture/store/store.go" "$scip_repository/store/store.go"
+git_in "$scip_repository" add -A
+git_in "$scip_repository" commit -qm target
+cp "$scip_fixture/index.scip" "$scratch/go[1].scip"
+: > "$scratch/go1.scip"
+check "analyze.sh uses the literal index path" analyze FLOWDELTA_WORKING_DIRECTORY="$scip_repository" \
+    FLOWDELTA_BASE=HEAD~1 FLOWDELTA_HEAD=HEAD FLOWDELTA_SCIP="$scratch/go[1].scip" FLOWDELTA_FORMATS=json
+check "analyze.sh records exit code 0 with real index evidence" test "$(output_value "$GITHUB_OUTPUT" exit-code)" = 0
+check "analyze.sh includes the newly indexed concern link in summary JSON" \
+    grep -q '"reason" : "call"' "$(output_value "$GITHUB_OUTPUT" json-file)"
+
 runner push
 check "analyze.sh compares a push from the commit before it" analyze FLOWDELTA_EVENT_NAME=push \
     FLOWDELTA_PUSH_BEFORE="$base" FLOWDELTA_SHA="$head"

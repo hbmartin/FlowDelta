@@ -94,7 +94,7 @@ public struct SourceAnalyzer: Sendable {
                 ))
                 continue
             }
-            let flow = try flow(for: entity, language: snapshot.language, limits: limits)
+            let flow = try flow(for: entity, language: snapshot.language, limits: limits, rustFacts: snapshot.rustFacts)
             if let graph = flow.graph {
                 graphs[entity.id] = graph
                 dataGraphs[entity.id] = flow.dataGraph
@@ -148,9 +148,14 @@ public struct SourceAnalyzer: Sendable {
 
     /// Builds an entity's control flow graph and the def-use graph over it. A graph over a flow limit is skipped
     /// with a `.resourceLimit` warning instead.
-    func flow(for entity: SourceEntity, language: SourceLanguage, limits: AnalysisLimits) throws -> EntityFlow {
+    func flow(
+        for entity: SourceEntity,
+        language: SourceLanguage,
+        limits: AnalysisLimits,
+        rustFacts: RustModules.FileFacts? = nil
+    ) throws -> EntityFlow {
         do {
-            let graph = try flowBuilder.build(for: entity, language: language, limits: limits)
+            let graph = try flowBuilder.build(for: entity, language: language, limits: limits, rustFacts: rustFacts)
             let dataGraph = defUseBuilder.build(for: entity, graph: graph, language: language)
             return EntityFlow(graph: graph, dataGraph: dataGraph, diagnostic: nil)
         } catch let error as ControlFlowBuilderError {

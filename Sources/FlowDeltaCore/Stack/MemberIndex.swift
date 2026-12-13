@@ -41,6 +41,7 @@ package struct MemberIndex: Sendable {
 
     let pythonDeclarations: [Side: [String: PythonDeclarations]]
     let pythonNamespaces: [Side: [String: PythonPackageBindings]]
+    package let rustModules: [Side: RustModules.Index]
     let pythonModuleCandidates: [Side: [String: Set<String>]]
 
     struct LocatedProperty: Hashable, Sendable {
@@ -69,6 +70,7 @@ package struct MemberIndex: Sendable {
                 }
             }
         }
+        rustModules = snapshots.mapValues { RustModules.Index(snapshots: Array($0.values)) }
         let pythonNamespaces = PythonPackageBindings.byRevision(snapshots)
         self.pythonNamespaces = pythonNamespaces
         pythonDeclarations = Self.indexPythonDeclarations(entities, namespaces: pythonNamespaces)
@@ -138,9 +140,7 @@ package struct MemberIndex: Sendable {
         base = declarations[.base] ?? Declarations()
         target = declarations[.target] ?? Declarations()
         entitiesByPath = entities
-        swiftProtocols = entities.mapValues { paths in
-            Dictionary(grouping: paths.values.joined().filter { $0.body.kind == "protocol_body" }, by: \.name)
-        }
+        swiftProtocols = Self.protocols(in: entities)
         swiftContainers = entities.mapValues { $0.compactMapValues(SwiftMemberContainers.init) }
         readers = pathReaders
         localScriptClasses = localClasses
@@ -212,6 +212,12 @@ package struct MemberIndex: Sendable {
             .reads(of: entity, language: language, ownerPath: scope.typePath) { owner, member, isStatic in
                 propertyReceiver(member, on: owner, isStatic: isStatic, from: scope)
             }
+    }
+
+    private static func protocols(in entities: [Side: [String: [SourceEntity]]]) -> [Side: [String: [SourceEntity]]] {
+        entities.mapValues { paths in
+            Dictionary(grouping: paths.values.joined().filter { $0.body.kind == "protocol_body" }, by: \.name)
+        }
     }
 
     package func indexedTypePath(of entity: SourceEntity, side: Side) -> [String] {
@@ -359,6 +365,14 @@ package struct MemberIndex: Sendable {
     /// `extension Outer.Inner`'s split into their parts; empty for an entity in no type. It is the same for a type,
     /// its extensions and their members: `["Outer", "Inner"]`.
     package static func typePath(of entity: SourceEntity) -> [String] {
+        if SourceLanguage(path: entity.path) == .rust {
+            let module = RustModules.module(of: entity)
+            if entity.kind == .type || entity.kind == .typeExtension {
+                return module + [RustModules.identifier(entity.name)]
+            }
+            guard let owner = entity.resolvedContainerPath.last else { return [] }
+            return rustTypePath(owner, in: module)
+        }
         let outer = entity.resolvedContainerPath.flatMap { $0.split(separator: ".").map(String.init) }
         guard entity.kind == .type || entity.kind == .typeExtension else { return outer }
         return outer + entity.name.split(separator: ".").map(String.init)
@@ -370,6 +384,9 @@ package struct MemberIndex: Sendable {
     /// declare by that name. Nil when they declare none or several. A reader outside test paths ignores the types
     /// that only test paths declare.
     package func resolve(type name: String, in scope: MemberScope) -> [String]? {
+        if scope.family == .rust {
+            return resolveRustType(name, in: scope)
+        }
         // A script or Python file can import a type under another name.
         if scope.family == .script, let reader = reader(forPath: scope.path, side: scope.side),
            reader.importedScriptTypes[name] != nil || reader.scriptTypeImports.contains(where: {
@@ -412,6 +429,45 @@ package struct MemberIndex: Sendable {
         return named.count == 1 ? named.first : nil
     }
 
+    private func resolveRustType(_ name: String, in scope: MemberScope) -> [String]? {
+        let module = RustModules.module(ofPath: scope.path) + scope.rustInlineModule
+        let imports = reader(forPath: scope.path, side: scope.side)?.rustFacts?.imports.filter {
+            $0.module == scope.rustInlineModule && ($0.scope?.contains(scope.rustOffset ?? -1) ?? true)
+        } ?? []
+        var qualified = RustModules.pathSegments(name)
+        var visited: Set<String> = []
+        while let head = qualified.first,
+              let binding = imports.filter({ $0.local == RustModules.typeStem(head) }).min(by: {
+                  ($0.scope?.count ?? Int.max) < ($1.scope?.count ?? Int.max)
+              }), binding.path != [head]
+        {
+            guard visited.insert(head).inserted, let tail = binding.path.last else { return nil }
+            let generic = String(head.dropFirst(RustModules.typeStem(head).count))
+            qualified = binding.path.dropLast() + [tail + generic] + qualified.dropFirst()
+        }
+        let canonical = Self.rustTypePath(qualified.joined(separator: "::"), in: module)
+        guard let spelling = canonical.last else { return nil }
+        let stem = RustModules.typeStem(spelling)
+        let known = declarations(scope.side).tables(includingTests: scope.isTest).types[.rust]?[stem] ?? []
+        if known.contains(canonical) || known.contains(canonical.dropLast() + [stem]) {
+            return canonical
+        }
+        guard qualified.count == 1, known.count == 1, let match = known.first else { return nil }
+        return match.dropLast() + [spelling]
+    }
+
+    private static func rustTypePath(_ spelling: String, in module: [String]) -> [String] {
+        let segments = RustModules.pathSegments(spelling)
+        switch segments.first {
+        case "crate": return Array(segments.dropFirst())
+        case "self": return module + segments.dropFirst()
+        case "super":
+            let levels = segments.prefix { $0 == "super" }.count
+            return Array(module.dropLast(levels)) + segments.dropFirst(levels)
+        default: return module + segments
+        }
+    }
+
     /// Whether the scope can name the type at the path as the one that the file at `path` declares or extends, when it
     /// names it `name` (nil for a read that names no type, such as one through a variable that only one type's members
     /// fit).
@@ -444,25 +500,16 @@ package struct MemberIndex: Sendable {
     /// Whether a Rust declaration in `path` is in the reader's own crate, which can name it by a path or a `use`.
     /// Visibility (`pub`) is not modelled. A reader outside test paths ignores declarations in test paths.
     package func canSeeRustDeclaration(in path: String, from scope: MemberScope) -> Bool {
-        Self.rustCrate(ofPath: path) == Self.rustCrate(ofPath: scope.path)
-            && (scope.isTest || !SourcePathRole.isTest(path))
+        guard scope.isTest || !SourcePathRole.isTest(path) else { return false }
+        guard let modules = rustModules[scope.side] else {
+            return Self.rustCrate(ofPath: path) == Self.rustCrate(ofPath: scope.path)
+        }
+        let crates = Set(modules.modules(at: scope.path).map(\.crate))
+        return modules.modules(at: path).contains { crates.contains($0.crate) }
     }
 
-    /// The crate a Rust file belongs to, by Cargo's layout: the directory through its last `src` component, such as
-    /// `crates/core/src` for `crates/core/src/model/cart.rs`. A file under `tests`, `examples` or `benches` outside
-    /// `src`, or under `src/bin`, is a crate of its own; any other file belongs to its directory.
     package static func rustCrate(ofPath path: String) -> String {
-        let parts = path.split(separator: "/", omittingEmptySubsequences: false)
-        if let source = parts.lastIndex(of: "src") {
-            if source + 2 < parts.count, parts[source + 1] == "bin" {
-                return path
-            }
-            return parts[...source].joined(separator: "/")
-        }
-        if parts.dropLast().contains(where: { ["tests", "examples", "benches"].contains($0) }) {
-            return path
-        }
-        return MemberImports.directory(of: path)
+        RustModules.crate(ofPath: path)
     }
 
     package func canSeeGoDeclaration(in path: String, from scope: MemberScope) -> Bool {
@@ -561,6 +608,8 @@ package struct MemberScope: Hashable, Sendable {
     package let side: MemberIndex.Side
     /// Whether the reader is in a test path (`SourcePathRole.isTest`), so that it sees test declarations too.
     package let isTest: Bool
+    let rustInlineModule: [String]
+    private(set) var rustOffset: Int?
 
     package init(path: String, family: MemberFamily, side: MemberIndex.Side, typePath: [String] = []) {
         self.path = path
@@ -568,6 +617,8 @@ package struct MemberScope: Hashable, Sendable {
         self.family = family
         self.side = side
         isTest = SourcePathRole.isTest(path)
+        rustInlineModule = []
+        rustOffset = nil
     }
 
     package init(of entity: SourceEntity, family: MemberFamily, side: MemberIndex.Side, typePath: [String]? = nil) {
@@ -576,5 +627,14 @@ package struct MemberScope: Hashable, Sendable {
         self.family = family
         self.side = side
         isTest = SourcePathRole.isTest(entity.path)
+        rustInlineModule = family == .rust ? RustModules.inlineModules(of: entity) : []
+        rustOffset = family == .rust ? entity.range.start.utf16Offset : nil
+    }
+
+    package func atRustOffset(_ offset: Int) -> Self {
+        guard family == .rust else { return self }
+        var result = self
+        result.rustOffset = offset
+        return result
     }
 }

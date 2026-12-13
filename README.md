@@ -84,7 +84,7 @@ jobs:
 | `comment` | `true` | Post the comment on pull requests, or update the one the action posted before. Without `pull-requests: write`, as on pull requests from forks, the action only warns. |
 | `comment-author` | `github-actions[bot]` | The login `github-token` comments as. Only that author's marked comment is updated, so a comment someone else starts with the marker is never taken over. Set it for a personal access token or a GitHub App token. |
 | `comment-key` | none | Letters, digits, dots, dashes and underscores that go into the comment's marker, so two uses of the action (say, for two ranges) keep separate comments. |
-| `scip` | none | [SCIP](#output) indexes of the head revision to enrich the call graph with, separated by commas, spaces or line breaks. Paths are relative to the job's working directory, not `working-directory`. |
+| `scip` | none | [SCIP](#output) indexes of the head revision to enrich the call graph with, separated by commas, spaces or line breaks. Paths are relative to the job's working directory. SCIP also refreshes concerns and enables concern grouping in the Action reports. |
 | `scip-root` | the repository root | The repository directory every `scip` index's paths are relative to. |
 | `sarif` | `false` | Write the SARIF log and upload it on pull requests (`github/codeql-action/upload-sarif`, category `flowdelta`). The upload uses the analyzed PR head or event merge commit. For other explicit targets, request `formats: sarif` to keep the log locally. |
 | `working-directory` | `.` | The checked-out repository to analyze. |
@@ -155,10 +155,10 @@ Libraries get the same choices through `FlowDeltaExportOptions`, and the pure `F
 
 `analyze --scip FILE` (repeatable) enriches the call graph with a [SCIP](https://github.com/scip-code/scip) index of the target revision, such as `scip-go` or `rust-analyzer scip .` writes:
 
-- **Calls.** A call the index records becomes an `index` edge. A source-derived edge that the index contradicts, such as one resolved only by name to a different function, is dropped.
+- **Calls.** A verified target call becomes an `index` edge. FlowDelta replaces contradicted heuristic edges when the index accounts for their call sites. Concern grouping and gates use the enriched graph. Full JSON includes individual call edges.
 - **Paths.** `--scip-root DIR` names the repository directory that the index's paths are relative to, such as the crate or module it was run in; by default that is the repository's root.
 - **Stale indexes.** The index must describe the target revision. A document whose function definitions no longer spell their names where the index puts them is skipped with a warning on standard error. So is a document that the report has no target text for.
-- **Formats.** The reader is pure Swift and reads any SCIP index, on macOS and Linux alike. A saved summary report has no source text, so `--scip` needs a full report or revisions.
+- **Formats.** The wire reader uses no protobuf runtime. Go and Rust call enrichment runs on macOS and Linux. A saved summary report has no source text, so `--scip` needs a full report or revisions.
 
 By default, the table written to standard output or `-o` is colored and fitted to the width only when standard output is a terminal:
 
@@ -297,7 +297,7 @@ Rust is analyzed from syntax alone, without Cargo or the compiler:
 
 - **Names.** Methods are named by their `impl` type, such as `Cart.add(...)`. A trait implementation's methods are named `<Cart as Display>.fmt(...)`, so two traits' `fmt` methods stay apart. A function in an inline `mod` is prefixed with the module's name.
 - **Control flow.** `if`, `match` arms and guards, `loop`, `while`, `for`, labeled `break` and `continue`, `?`, `let … else`, and `panic!`, `unreachable!`, `todo!` and `unimplemented!` all shape the graph. Control flow in value position, such as `let x = match …`, stays one node, as Swift `if` expressions and TypeScript ternaries do.
-- **Crates and modules.** These come from file paths, in Cargo's layout. Each of `src/lib.rs`, `src/main.rs`, `src/bin/*.rs`, `tests/*.rs`, `examples/*.rs` and `benches/*.rs` roots a crate, and `src/a.rs` or `src/a/mod.rs` is module `a`. `Cargo.toml` is not read, so a crate renamed there, a `#[path]` attribute and a module that `#[cfg]` hides are not followed. Calls resolve through modules, `use` and glob imports, `Self` and type paths, and receivers typed by `let`, parameters and constructors.
+- **Crates and modules.** These come from file paths, in Cargo's layout. The library and default binary have separate roots. Directory-based targets under `src/bin`, `tests`, `examples` and `benches` collect their modules through `mod` declarations in the available snapshots. For a partial comparison, conventional paths can identify a module such as `src/a.rs` or `src/a/mod.rs` as `a`. `Cargo.toml` is not read, so a crate renamed there, a `#[path]` attribute and a module that `#[cfg]` hides are not followed. Calls resolve through modules, `use` and glob imports, `Self` and type paths, and receivers typed by `let`, parameters and constructors.
 - **Not modelled.** Visibility (`pub`), `Deref`, trait default methods and calls made inside macro bodies are not modelled. Inline format arguments such as `{name}` do count as reads. Files named `tests.rs`, `*_test.rs` or `*_tests.rs` and files under `tests/` are tests; an inline `#[cfg(test)] mod tests` is not told apart from other code.
 
 Member uses link one change to another in both. A member is a property, method, enum case or field. The rules:

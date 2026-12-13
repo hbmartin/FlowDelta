@@ -1,4 +1,5 @@
 @preconcurrency import ArgumentParser
+import FlowDeltaAnalysis
 import FlowDeltaCore
 import FlowDeltaExport
 import FlowDeltaSCIP
@@ -70,7 +71,9 @@ struct SCIPOptions: ParsableArguments {
             let message = "warning: --scip skipped \(skipped.path): \(reason)."
             try? context.standardError.write(TextTable.escapingControlCharacters(message) + "\n")
         }
-        return try report.enrichingCallGraph(using: EnrichedCallGraph(graph: enrichment.graph), sourceFiles: [])
+        guard enrichment.graph != graph else { return report }
+        let enriched = try report.enrichingCallGraph(using: EnrichedCallGraph(graph: enrichment.graph), sourceFiles: [])
+        return try enriched.with(concerns: HeuristicConcernGrouper().regroupedConcerns(for: enriched))
     }
 }
 

@@ -12,11 +12,11 @@ extension CallGraphBuilder {
         var site: CallSite
         switch callee.kind {
         case "identifier":
-            site = CallSite(name: callee.text, shape: .bare, labels: nil)
+            site = CallSite(name: RustModules.identifier(callee.text), shape: .bare, labels: nil)
         case "field_expression":
             guard let name = callee.firstChild(fieldName: "field"), name.kind == "field_identifier" else { return nil }
             site = CallSite(
-                name: name.text,
+                name: RustModules.identifier(name.text),
                 shape: .member(
                     nameOffset: name.range.start.utf16Offset,
                     operand: rustOperand(callee.firstChild(fieldName: "value"))
@@ -26,8 +26,9 @@ extension CallGraphBuilder {
         case "scoped_identifier":
             guard let name = callee.firstChild(fieldName: "name"), name.kind == "identifier" else { return nil }
             let path = callee.firstChild(fieldName: "path").map(rustPathText)
+                ?? (callee.children.first?.text == "::" ? "::" : nil)
             site = CallSite(
-                name: name.text,
+                name: RustModules.identifier(name.text),
                 shape: path.map { .member(nameOffset: name.range.start.utf16Offset, operand: $0) } ?? .bare,
                 labels: nil
             )
@@ -69,8 +70,9 @@ extension CallGraphBuilder {
                 {
                     start -= 2
                 }
-                let path = tokens[(start + 1) ..< (index - 1)].map(\.text).joined()
-                guard !path.isEmpty else { continue }
+                let pathStart = start + 1
+                let pathEnd = index - 1
+                let path = pathStart < pathEnd ? tokens[pathStart ..< pathEnd].map(\.text).joined() : "::"
                 site = CallSite(
                     name: name.text,
                     shape: .member(nameOffset: name.range.start.utf16Offset, operand: path),
@@ -81,16 +83,21 @@ extension CallGraphBuilder {
                 site = CallSite(name: name.text, shape: .bare, labels: nil)
             }
             site.offset = name.range.start.utf16Offset
-            site.arity = CallArity(count: tokenArgumentCount(arguments), spreads: false, isOneCall: false)
+            site.arity = tokenArgumentCount(arguments).map {
+                CallArity(count: $0, spreads: false, isOneCall: false)
+            }
             sites.append(site)
         }
         return sites
     }
 
     /// The number of comma-separated arguments in a parenthesized token tree, a trailing comma aside.
-    private static func tokenArgumentCount(_ tree: SyntaxNode) -> Int {
-        let inner = tree.children.dropFirst().dropLast()
+    private static func tokenArgumentCount(_ tree: SyntaxNode) -> Int? {
+        let inner = tree.children.dropFirst().dropLast().filter { $0.kind != "comment" }
         guard !inner.isEmpty else { return 0 }
+        if inner.contains(where: { ["|", "||", "<", ">", ">>"].contains($0.kind) }) {
+            return nil
+        }
         let commas = inner.filter { !$0.isNamed && $0.text == "," }.count
         return inner.last?.text == "," ? commas : commas + 1
     }
@@ -104,8 +111,8 @@ extension CallGraphBuilder {
     /// A path's text without spaces or type arguments, such as `crate::cart` or `Vec` for `Vec::<u8>`.
     static func rustPathText(_ path: SyntaxNode) -> String {
         switch path.kind {
-        case "generic_type", "generic_type_with_turbofish":
-            path.firstChild(fieldName: "type").map(rustPathText) ?? path.text
+        case "bracketed_type":
+            path.text
         case "scoped_identifier", "scoped_type_identifier":
             [path.firstChild(fieldName: "path").map(rustPathText), path.firstChild(fieldName: "name")?.text]
                 .compactMap(\.self).joined(separator: "::")

@@ -29,6 +29,11 @@ struct CallImports: Sendable {
 
     init() {}
 
+    init(rustFacts: RustModules.FileFacts?) {
+        rustImports = rustFacts?.imports ?? []
+        rustGlobs = rustFacts?.globs ?? []
+    }
+
     init(scriptFacts: ScriptModuleFacts) {
         scriptBindings = scriptFacts.importBindings
         for (local, binding) in scriptBindings where binding.name == nil {

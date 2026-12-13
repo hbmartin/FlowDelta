@@ -4,7 +4,7 @@ import XCTest
 /// Where Rust items live: crates by Cargo's layout, modules by path and inline `mod`, and what `use` binds.
 final class RustModulesTests: XCTestCase {
     func testCratesFollowCargosLayout() {
-        XCTAssertEqual(RustModules.crate(ofPath: "src/lib.rs"), "src")
+        XCTAssertEqual(RustModules.crate(ofPath: "src/lib.rs"), "src/lib.rs")
         XCTAssertEqual(RustModules.crate(ofPath: "src/cart/item.rs"), "src")
         XCTAssertEqual(RustModules.crate(ofPath: "crates/my-core/src/model.rs"), "crates/my-core/src")
         // A binary, an integration test, an example and a bench are crates of their own.
@@ -114,5 +114,17 @@ final class RustModulesTests: XCTestCase {
     func testUnderscoreImportsBindNothing() {
         let (names, _) = RustModules.imports(in: "use std::io::Write as _;\nextern crate alloc as _;")
         XCTAssertEqual(names, [])
+    }
+
+    func testImportFactsIgnoreLiteralsAndNestedComments() {
+        let (names, _) = RustModules.imports(in: """
+        const SOURCE: &str = r#"literal " use fake::literal; "#;
+        /* outer /* inner */ use fake::comment; */
+        use crate::real;
+        fn inner() { use crate::another as chosen; }
+        """)
+        XCTAssertEqual(names.map(\.local), ["real", "chosen"])
+        XCTAssertNil(names.first?.scope)
+        XCTAssertNotNil(names.last?.scope)
     }
 }

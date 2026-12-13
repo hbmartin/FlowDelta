@@ -29,9 +29,10 @@ extension GenericControlFlowBuilder {
         anchor: SyntaxNode? = nil,
         kind: FlowNodeKind,
         ranges: [SourceRange]? = nil,
+        roots explicitRoots: [SyntaxNode]? = nil,
         label: (_ header: String, _ roots: [SyntaxNode]) -> String
     ) throws -> FlowNode {
-        let header = FlowHeaderSyntax.roots(of: construct, language: profile.language)
+        let header = explicitRoots ?? FlowHeaderSyntax.roots(of: construct, language: profile.language)
         let roots = header.isEmpty ? [construct] : header
         let text = header.isEmpty ? construct.text : FlowHeaderSyntax.text(of: roots, in: construct)
         let identity = anchor ?? construct
@@ -101,5 +102,41 @@ extension GenericControlFlowBuilder {
             .split(whereSeparator: { $0.isWhitespace })
             .joined(separator: " ")
         return compacted.count > 88 ? String(compacted.prefix(85)) + "…" : compacted
+    }
+
+    func directSwitchCases(in statement: SyntaxNode) -> [SyntaxNode] {
+        let caseKinds = profile.caseKinds.union([
+            "switch_case", "switch_default", "case_clause", "default_clause", "expression_case", "type_case",
+            "communication_case", "default_case"
+        ])
+        func collect(_ node: SyntaxNode) -> [SyntaxNode] {
+            var result: [SyntaxNode] = []
+            for child in node.children {
+                if caseKinds.contains(child.kind) {
+                    result.append(child)
+                } else if !profile.switchKinds.contains(child.kind) {
+                    result.append(contentsOf: collect(child))
+                }
+            }
+            return result
+        }
+        return collect(statement)
+    }
+
+    func switchStatements(in branch: SyntaxNode) -> [SyntaxNode] {
+        if profile.caseKinds.contains(branch.kind), let value = branch.firstChild(fieldName: "value") {
+            // A Rust match arm's value is a block or one expression.
+            return profile.statementContainers.contains(value.kind) ? statements(in: value) : [value]
+        }
+        if let container = branch.children.first(where: { profile.statementContainers.contains($0.kind) }) {
+            return statements(in: container)
+        }
+        return branch.children.filter { child in
+            child.isNamed
+                && !isComment(child)
+                && child.fieldName != "value"
+                && child.fieldName != "condition"
+                && child.fieldName != "pattern"
+        }
     }
 }
