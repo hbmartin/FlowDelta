@@ -83,4 +83,22 @@ extension MemberReceiverBindings {
             }
         }
     }
+
+    static func lexicalBinding(
+        in candidates: [Binding], at offset: Int, in scope: Range<Int>? = nil, excluding excluded: Range<Int>? = nil
+    ) -> Binding? {
+        var best: Binding?
+        for candidate in candidates.reversed() {
+            guard candidate.from <= offset, offset < candidate.through,
+                  let lexical = candidate.scriptScope, excluded != lexical, scope == nil || scope == lexical
+            else { continue }
+            if scope != nil {
+                return candidate
+            }
+            if best?.scriptScope.map({ $0.count > lexical.count }) ?? true {
+                best = candidate
+            }
+        }
+        return best
+    }
 }

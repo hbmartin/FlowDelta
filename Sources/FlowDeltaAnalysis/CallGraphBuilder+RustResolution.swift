@@ -153,6 +153,8 @@ extension CallResolver {
     /// an expression path starts in the caller's module. A `use` path or an expanded binding, as in Rust 2018 and
     /// later, starts both in the module the `use` is declared in, which is the caller's, and in another crate of
     /// the head's name, so a head naming both resolves to nothing. An absolute `::` path names another crate only.
+    /// A binary names its package's library by the package's name, so where the layout does not give that name
+    /// (`RustModules.Index.unnamedPackageLibraries(of:)`), a head that names no crate may name that library.
     private func rustModules(
         _ segments: [String],
         from module: RustModules.Module,
@@ -194,9 +196,11 @@ extension CallResolver {
                 }
             }
         }
-        let external = Set(otherRustCrates(named: first, from: module, for: caller).map {
-            RustModules.Module(crate: $0, path: rest)
-        })
+        let index = caller.callables.rustModules
+        let crates = index.externalCrates[first, default: []].isEmpty
+            ? index.unnamedPackageLibraries(of: module.crate)
+            : otherRustCrates(named: first, from: module, for: caller)
+        let external = Set(crates.map { RustModules.Module(crate: $0, path: rest) })
         return absolute ? external : external.union([.init(crate: module.crate, path: module.path + path)])
     }
 }

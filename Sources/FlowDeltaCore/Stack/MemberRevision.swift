@@ -217,19 +217,34 @@ package struct MemberTypeNames: Equatable, Sendable {
         return types.first
     }
 
-    /// The declared Rust result through an owner, or an unavailable type if a matching declaration has no
-    /// usable result. A missing declaration can still use a constructor naming convention.
-    func rustResult(of callable: String, through owner: String) -> String?? {
-        let origin = RustModules.pathSegments(owner).drop(while: { ["crate", "self", "super"].contains($0) })
-        guard !origin.isEmpty else { return nil }
-        let named = rustResults[RustModules.identifier(callable), default: []]
-        let exact = Set(named.filter { $0.owner.suffix(origin.count).elementsEqual(origin) }.map(\.result))
-        if !exact.isEmpty {
-            return .some(exact.count == 1 ? exact.first.flatMap(\.self) : nil)
+    /// The declared Rust result through an owner written in `module`, or an unavailable type if a matching
+    /// declaration has no usable result. A missing declaration can still use a constructor naming convention.
+    ///
+    /// An owner path that starts with `crate`, `self` or `super` names one module or type from the crate's root, so
+    /// the callables of that very owner match first: `crate::make` is the root module's `make`, never another
+    /// module's. Otherwise, as for a re-exported type, the callables match whose owners end with the path after those
+    /// keywords, with or without its type arguments.
+    func rustResult(of callable: String, through owner: String, in module: [String]) -> String?? {
+        let segments = RustModules.pathSegments(owner)
+        let origin = Array(segments.drop { ["crate", "self", "super"].contains($0) })
+        var owners: [([String]) -> Bool] = []
+        if origin.count < segments.count {
+            let path = MemberIndex.rustTypePath(segments, in: module)
+            owners.append { $0 == path }
         }
-        let nominal = origin.map(RustModules.typeStem)
-        let generic = Set(named.filter { $0.owner.suffix(nominal.count).elementsEqual(nominal) }.map(\.result))
-        return generic.isEmpty ? nil : .some(generic.count == 1 ? generic.first.flatMap(\.self) : nil)
+        if !origin.isEmpty {
+            let nominal = origin.map(RustModules.typeStem)
+            owners.append { $0.suffix(origin.count).elementsEqual(origin) }
+            owners.append { $0.suffix(nominal.count).elementsEqual(nominal) }
+        }
+        let named = rustResults[RustModules.identifier(callable), default: []]
+        for matches in owners {
+            let results = Set(named.filter { matches($0.owner) }.map(\.result))
+            if !results.isEmpty {
+                return .some(results.count == 1 ? results.first.flatMap(\.self) : nil)
+            }
+        }
+        return nil
     }
 }
 
