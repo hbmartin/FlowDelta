@@ -76,7 +76,8 @@ public struct SCIPDocument: Hashable, Sendable {
             case (2, .lengthDelimited):
                 try occurrenceReaders.append(reader.message())
             case (6, .varint):
-                encoding = try SCIPPositionEncoding(rawValue: Int(reader.varint())) ?? .unspecified
+                let value = try reader.varint()
+                encoding = Int(exactly: value).flatMap(SCIPPositionEncoding.init(rawValue:)) ?? .unspecified
             default:
                 try reader.skip(type)
             }
@@ -161,14 +162,14 @@ public struct SCIPOccurrence: Hashable, Sendable {
     /// The occurrence `reader` holds, or nil when it has no symbol or no well-formed range. A typed range
     /// (`single_line_range`, `multi_line_range`) takes precedence over the deprecated packed one.
     init?(decoding reader: inout SCIPWireReader) throws {
-        var packed: SCIPRange?
+        var rangeValues: [Int32] = []
         var typed: SCIPRange?
         var symbol = ""
         var roles: Int32 = 0
         while let (number, type) = try reader.nextField() {
             switch (number, type) {
-            case (1, _):
-                packed = try SCIPRange(packed: reader.int32s(as: type))
+            case (1, .lengthDelimited), (1, .varint):
+                try rangeValues.append(contentsOf: reader.int32s(as: type))
             case (2, .lengthDelimited):
                 symbol = try reader.string()
             case (3, .varint):
@@ -181,7 +182,7 @@ public struct SCIPOccurrence: Hashable, Sendable {
                 try reader.skip(type)
             }
         }
-        guard !symbol.isEmpty, let range = typed ?? packed else { return nil }
+        guard !symbol.isEmpty, let range = typed ?? SCIPRange(packed: rangeValues) else { return nil }
         self.init(range: range, symbol: symbol, roles: SCIPSymbolRoles(rawValue: roles))
     }
 

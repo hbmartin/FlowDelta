@@ -47,6 +47,9 @@ package extension MemberImports {
         snapshot.pythonFactsCache?.facts {
             PythonPackageBindings(snapshot: snapshot, parsedRoot: root)
         }
+        snapshot.rustFactsCache?.facts {
+            RustModules.facts(in: snapshot.text, from: root)
+        }
     }
 
     fileprivate static func scriptParser(language: SourceLanguage, path: String) -> Parser? {

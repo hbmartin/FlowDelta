@@ -405,6 +405,10 @@ struct FlowNoiseClassifier {
         if rules.commentKinds.contains(node.kind) {
             return
         }
+        if options.language == .rust, RewriteGrammar.opaqueRustMacroKinds.contains(node.kind) {
+            result.tokens.append(Token(node.text, kind: node.kind, role: .literal))
+            return
+        }
         if rules.literalKinds.contains(node.kind) {
             if let text = literalToken(of: node) {
                 result.tokens.append(Token(text, kind: node.kind, role: .literal))

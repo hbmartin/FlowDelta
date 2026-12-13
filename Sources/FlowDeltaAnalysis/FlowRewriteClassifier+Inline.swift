@@ -43,6 +43,7 @@ extension FlowRewriteClassifier {
         guard declaration.kind == .basicBlock, !declaration.isStructural, outgoing.count == 1,
               let roots = context.noise.comparedSyntax(of: declaration, onTarget: onTarget), roots.count == 1,
               let local = context.grammar.localDeclaration(roots[0].node), context.grammar.isPure(local.value),
+              context.grammar.language != .rust || context.rustPrimitive(local.value, onTarget: onTarget) != nil,
               let useNode = graph.nodes[outgoing[0].target], !useNode.isStructural,
               graph.incoming(to: useNode.id).count == 1,
               let useIndex = partners.index(of: useNode.id, onTarget: onTarget),

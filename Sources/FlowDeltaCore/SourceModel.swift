@@ -125,6 +125,7 @@ public struct SourceSnapshot: Codable, Hashable, Sendable {
     let scriptFactsCache: SnapshotFactsCache<ScriptModuleFacts>?
     let swiftAliasesCache: SnapshotFactsCache<[MemberImports.SwiftAlias]>?
     let pythonFactsCache: SnapshotFactsCache<PythonPackageBindings>?
+    let rustFactsCache: SnapshotFactsCache<RustModules.FileFacts>?
 
     var scriptFacts: ScriptModuleFacts? {
         scriptFactsCache?.facts {
@@ -139,6 +140,10 @@ public struct SourceSnapshot: Codable, Hashable, Sendable {
 
     var pythonFacts: PythonPackageBindings? {
         pythonFactsCache?.facts { PythonPackageBindings(snapshot: self) }
+    }
+
+    package var rustFacts: RustModules.FileFacts? {
+        rustFactsCache?.facts { RustModules.facts(in: text) }
     }
 
     public init(path: String, revision: RevisionIdentity, language: SourceLanguage, text: String) {
@@ -179,7 +184,8 @@ public struct SourceSnapshot: Codable, Hashable, Sendable {
             scriptModuleLocalExports: scriptModuleLocalExports,
             scriptFactsCache: MemberFamily(language) == .script ? SnapshotFactsCache() : nil,
             swiftAliasesCache: language == .swift ? SnapshotFactsCache() : nil,
-            pythonFactsCache: language == .python ? SnapshotFactsCache() : nil
+            pythonFactsCache: language == .python ? SnapshotFactsCache() : nil,
+            rustFactsCache: language == .rust ? SnapshotFactsCache() : nil
         )
     }
 
@@ -194,7 +200,8 @@ public struct SourceSnapshot: Codable, Hashable, Sendable {
         scriptModuleLocalExports: [String: [String: String]]?,
         scriptFactsCache: SnapshotFactsCache<ScriptModuleFacts>?,
         swiftAliasesCache: SnapshotFactsCache<[MemberImports.SwiftAlias]>?,
-        pythonFactsCache: SnapshotFactsCache<PythonPackageBindings>?
+        pythonFactsCache: SnapshotFactsCache<PythonPackageBindings>?,
+        rustFactsCache: SnapshotFactsCache<RustModules.FileFacts>?
     ) {
         self.path = path
         self.revision = revision
@@ -207,6 +214,7 @@ public struct SourceSnapshot: Codable, Hashable, Sendable {
         self.scriptFactsCache = scriptFactsCache
         self.swiftAliasesCache = swiftAliasesCache
         self.pythonFactsCache = pythonFactsCache
+        self.rustFactsCache = rustFactsCache
     }
 
     package func with(
@@ -225,7 +233,8 @@ public struct SourceSnapshot: Codable, Hashable, Sendable {
             scriptModuleLocalExports: scriptModuleLocalExports,
             scriptFactsCache: scriptFactsCache,
             swiftAliasesCache: swiftAliasesCache,
-            pythonFactsCache: pythonFactsCache
+            pythonFactsCache: pythonFactsCache,
+            rustFactsCache: rustFactsCache
         )
     }
 
