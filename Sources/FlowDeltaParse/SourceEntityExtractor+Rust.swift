@@ -1,4 +1,5 @@
 import FlowDeltaCore
+import Foundation
 
 /// Rust items: functions, and methods inside `impl` and `trait` bodies; structs, enums, unions and traits as types;
 /// module-level `const` and `static` items as bindings. An `impl` block and an inline `mod` are scopes but not
@@ -33,18 +34,26 @@ extension SourceEntityExtractor {
         }
     }
 
-    /// The containers inside an `impl` block or an inline `mod`, which declare no entity of their own.
+    /// The containers inside an `impl` block or an inline `mod`, which declare no entity of their own. An `impl`'s
+    /// owner is the type it implements for, behind any reference or pointer: its name alone when its type arguments
+    /// are the `impl`'s own parameters (`Pair` for `impl<T> Pair<T>`), and otherwise its spelling (`Pair<u8>`,
+    /// `crate::Cart`, `Box<dyn Shape>`).
     static func rustContainerOnlyScope(of node: SyntaxNode, containers: [String]) -> [String]? {
         switch node.kind {
         case "impl_item":
-            guard let type = node.firstChild(fieldName: "type") else { return containers }
+            guard var type = node.firstChild(fieldName: "type") else { return containers }
+            while type.kind == "reference_type" || type.kind == "pointer_type",
+                  let pointee = type.firstChild(fieldName: "type")
+            {
+                type = pointee
+            }
             let parameters = Set(node.firstChild(fieldName: "type_parameters")?.children.compactMap {
                 $0.firstChild(fieldName: "name")?.text
             } ?? [])
             let generic = type.firstChild(fieldName: "type_arguments")?.children.filter(\.isNamed) ?? []
             let owner = !generic.isEmpty && generic.allSatisfy { parameters.contains($0.text) }
-                ? type.firstChild(fieldName: "type")?.text ?? rustTypeName(of: type)
-                : type.text.filter { !$0.isWhitespace }
+                ? type.firstChild(fieldName: "type").map(rustSpelling) ?? rustTypeName(of: type)
+                : rustSpelling(of: type)
             guard let trait = node.firstChild(fieldName: "trait") else { return containers + [owner] }
             let traitName = trait.text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
             return containers + ["<\(owner) as \(traitName)>"]
@@ -61,16 +70,67 @@ extension SourceEntityExtractor {
     /// Marks a module among the containers, which a name can never start with.
     private static let moduleMarker = "mod "
 
-    /// How a container qualifies the names inside it: a module by its name.
+    /// A type's tokens as written, with a space only between two adjacent words, so that `Box< dyn  Shape >` reads
+    /// `Box<dyn Shape>` and `Pair<u8 , u16>` reads `Pair<u8,u16>`, however the source is formatted. Comments drop.
+    static func rustSpelling(of type: SyntaxNode) -> String {
+        var spelling = ""
+        var pending = [type]
+        while let node = pending.popLast() {
+            guard !node.kind.hasSuffix("comment") else { continue }
+            guard node.children.isEmpty else {
+                pending.append(contentsOf: node.children.reversed())
+                continue
+            }
+            let token = node.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let last = spelling.last, let first = token.first, isWordCharacter(last), isWordCharacter(first) {
+                spelling.append(" ")
+            }
+            spelling += token
+        }
+        return spelling
+    }
+
+    private static func isWordCharacter(_ character: Character) -> Bool {
+        character == "_" || character.isLetter || character.isNumber
+    }
+
+    /// How a container qualifies the names inside it: a module by its name, and a type, also as a trait
+    /// implementation's owner, by the last segment of its path as written: `Box<dyn Shape>` for
+    /// `crate::Box<dyn Shape>`.
     static func rustQualifier(_ container: String) -> String {
         if container.hasPrefix(moduleMarker) {
             return String(container.dropFirst(moduleMarker.count))
         }
         if let qualified = RustModules.qualifiedTrait(in: container) {
-            let owner = RustModules.pathSegments(qualified.owner).last ?? qualified.owner
-            return "<\(owner) as \(qualified.trait)>"
+            return "<\(lastRustSegment(of: qualified.owner)) as \(qualified.trait)>"
         }
-        return RustModules.pathSegments(container).last ?? container
+        return lastRustSegment(of: container)
+    }
+
+    /// The part of a path after its last `::` outside brackets, as written: `Pair<crate::Cart>` for
+    /// `crate::Pair<crate::Cart>`.
+    private static func lastRustSegment(of path: String) -> String {
+        var depth = 0
+        var start = path.startIndex
+        var previous: Character?
+        var index = path.startIndex
+        while index < path.endIndex {
+            let character = path[index]
+            let next = path.index(after: index)
+            switch character {
+            case "<", "(", "[":
+                depth += 1
+            case ">" where previous != "-", ")", "]":
+                depth = max(0, depth - 1)
+            case ":" where depth == 0 && previous == ":":
+                start = next
+            default:
+                break
+            }
+            previous = character
+            index = next
+        }
+        return RustModules.identifier(String(path[start...]))
     }
 
     /// The types among the containers, without modules: `Cart` for a trait implementation's `<Cart as Display>`.
