@@ -13,6 +13,10 @@ struct BindingWalker {
     /// than assign an existing one.
     private(set) var declarations: Set<String> = []
 
+    init(rules: LanguageBindingRules) {
+        self.rules = rules
+    }
+
     mutating func walk(_ node: SyntaxNode) {
         guard continues else { return }
         let kind = node.kind
