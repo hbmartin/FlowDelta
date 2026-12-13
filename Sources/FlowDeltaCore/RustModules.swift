@@ -1,6 +1,6 @@
 /// Where Rust items live: crates by Cargo's layout, modules by file path and inline `mod` blocks, and the names a
-/// file's `use` declarations bring in. Read from paths and text alone: `Cargo.toml` and `#[path]` are not read, so
-/// a crate is named after its directory.
+/// file's `use` declarations bring in. Git comparisons can supplement changed source with revision-specific
+/// conventional Cargo package names and module declarations.
 package enum RustModules {
     /// One name a `use` declaration binds: the full path it names, segment by segment, the name it binds, which is
     /// the path's last segment or its `as` alias, and the inline modules of its file it is declared in, outermost
@@ -19,6 +19,58 @@ package enum RustModules {
         package let module: [String]
         package var scope: Range<Int>?
         package var absolute = false
+    }
+
+    /// Optional declaration context from unchanged files on the same revision.
+    package struct RevisionContext: Codable, Hashable, Sendable {
+        package var modules: [String: ModuleDeclarations] = [:]
+        package var libraryNames: [String: String] = [:]
+
+        package init() {}
+    }
+
+    package struct ModuleDeclarations: Codable, Hashable, Sendable {
+        let external: [[String]]
+        let declared: [[String]]
+    }
+
+    package struct ExpandedImport {
+        package let path: [String]
+        package let absolute: Bool
+        package let expanded: Bool
+    }
+
+    /// Expands the visible import at a path's head. A same-name value import can coexist with a local module.
+    /// A same-head module alias expands once, preserving the full target and the absolute marker.
+    package static func expandImports(
+        _ segments: [String],
+        imports: [Import],
+        absolute: Bool = false,
+        qualifier: Bool,
+        localModule: (String) -> Bool = { _ in false }
+    ) -> ExpandedImport? {
+        var path = segments
+        var absolute = absolute
+        var visited: Set<String> = []
+        while !absolute, let first = path.first {
+            let head = typeStem(first)
+            guard !["crate", "self", "super", "Self"].contains(head),
+                  let binding = imports.filter({ $0.local == head })
+                  .min(by: { ($0.scope?.count ?? Int.max) < ($1.scope?.count ?? Int.max) }),
+                  let last = binding.path.last
+            else { break }
+            let sameHead = binding.path.first == head
+            if qualifier, sameHead, localModule(head) {
+                break
+            }
+            guard visited.insert(head).inserted else { return nil }
+            path = binding.path.dropLast() + [last + String(first.dropFirst(head.count))] + path.dropFirst()
+            absolute = binding.absolute
+            if sameHead {
+                break
+            }
+        }
+        return ExpandedImport(path: path, absolute: absolute, expanded: !visited.isEmpty)
     }
 
     /// A file's conventional crate identity when no other snapshots are available.
@@ -58,37 +110,52 @@ package enum RustModules {
     }
 
     package static func pathSegments(_ spelling: String) -> [String] {
-        let characters = Array(spelling)
+        let syntax = RustTypeSpelling(spelling)
         var result: [String] = []
-        var segment = ""
-        var depth = 0
-        var index = 0
-        while index < characters.count {
-            let character = characters[index]
-            if character == ":", depth == 0, index + 1 < characters.count, characters[index + 1] == ":" {
-                if index + 2 >= characters.count || characters[index + 2] != "<" {
-                    if !segment.isEmpty {
-                        result.append(identifier(segment))
-                    }
-                    segment = ""
+        var turbofish: Set<Int> = []
+        var start = 0
+        for index in syntax.topLevelOffsets() where syntax.matches("::", at: index) && index >= start {
+            if syntax.matches("::<", at: index) {
+                turbofish.formUnion([index, index + 1])
+            } else {
+                let segment = syntax.normalized(start ..< index, omitting: turbofish)
+                if !segment.isEmpty {
+                    result.append(identifier(segment))
                 }
-                index += 2
-                continue
+                start = index + 2
             }
-            if character == "<" {
-                depth += 1
-            } else if character == ">", index == 0 || characters[index - 1] != "-" {
-                depth = max(0, depth - 1)
-            }
-            if !character.isWhitespace {
-                segment.append(character)
-            }
-            index += 1
         }
-        if !segment.isEmpty {
-            result.append(identifier(segment))
+        let tail = syntax.normalized(start ..< syntax.count, omitting: turbofish)
+        if !tail.isEmpty {
+            result.append(identifier(tail))
         }
         return result
+    }
+
+    package static func receiverPointee(_ spelling: String) -> String {
+        receiverType(spelling).pointee
+    }
+
+    package static func receiverIndirections(_ spelling: String) -> [String] {
+        receiverType(spelling).indirections
+    }
+
+    private static func receiverType(_ spelling: String) -> (pointee: String, indirections: [String]) {
+        var type = spelling.drop(while: \.isWhitespace)
+        var indirections: [String] = []
+        while let symbol = type.first, symbol == "&" || symbol == "*" {
+            type = type.dropFirst().drop(while: \.isWhitespace)
+            if symbol == "&", type.first == "'" {
+                type = type.dropFirst().drop { $0.isLetter || $0.isNumber || $0 == "_" }.drop(while: \.isWhitespace)
+            }
+            let qualifier = ["mut", "const"].first {
+                type.hasPrefix($0) && type.dropFirst($0.count).first
+                    .map { !$0.isLetter && !$0.isNumber && $0 != "_" } == true
+            } ?? ""
+            type = type.dropFirst(qualifier.count).drop(while: \.isWhitespace)
+            indirections.append(String(symbol) + qualifier)
+        }
+        return (String(type), indirections)
     }
 
     package static func typeStem(_ type: String) -> String {
@@ -96,39 +163,28 @@ package enum RustModules {
     }
 
     package static func qualifiedTrait(in spelling: String) -> (owner: String, trait: String)? {
-        guard spelling.hasPrefix("<"), spelling.hasSuffix(">"),
-              let split = spelling.range(of: " as ") else { return nil }
-        return (
-            String(spelling[spelling.index(after: spelling.startIndex) ..< split.lowerBound]),
-            String(spelling[split.upperBound ..< spelling.index(before: spelling.endIndex)])
-        )
+        guard spelling.hasPrefix("<"), spelling.hasSuffix(">") else { return nil }
+        let inner = RustTypeSpelling(String(spelling.dropFirst().dropLast()))
+        guard let split = inner.topLevelOffsets().first(where: { inner.matches(" as ", at: $0) }) else {
+            return nil
+        }
+        return (inner.text(0 ..< split), inner.text(split + 4 ..< inner.count))
     }
 
     package static func trait(of entity: SourceEntity) -> String? {
         qualifiers(of: entity.qualifiedName).dropLast().last.flatMap { qualifiedTrait(in: $0)?.trait }
     }
 
-    /// The dot-separated parts of a qualified name, leaving dots inside `<…>` and `(…)` alone.
+    /// The dot-separated parts of a qualified name, leaving nested type syntax and literals intact.
     private static func qualifiers(of name: String) -> [String] {
+        let spelling = RustTypeSpelling(name)
         var parts: [String] = []
-        var depth = 0
-        var current = ""
-        for character in name {
-            switch character {
-            case "<", "(", "[":
-                depth += 1
-            case ">", ")", "]":
-                depth = max(depth - 1, 0)
-            case "." where depth == 0:
-                parts.append(current)
-                current = ""
-                continue
-            default:
-                break
-            }
-            current.append(character)
+        var start = 0
+        for dot in spelling.topLevelOffsets() where spelling.matches(".", at: dot) {
+            parts.append(spelling.text(start ..< dot))
+            start = dot + 1
         }
-        parts.append(current)
+        parts.append(spelling.text(start ..< spelling.count))
         return parts
     }
 }

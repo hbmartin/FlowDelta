@@ -97,6 +97,18 @@ final class SCIPSourceTextTests: XCTestCase {
         XCTAssertNil(sites["go"], "aliases that name each other")
     }
 
+    func testSameHeadRustAliasRequiresTheFullModuleAndCrate() throws {
+        let syntax = try SCIPCallSyntax(source: """
+        use ::remote::new_api as remote;
+        fn run() { remote::save(); }
+        """, path: "src/main.rs")
+        let site = try XCTUnwrap(syntax.sites.values.first)
+        XCTAssertEqual(site.qualifier, ["remote", "new_api"])
+        XCTAssertTrue(try site.names(XCTUnwrap(SCIPSymbol("rust-analyzer cargo remote 1 lib/new_api/save()."))))
+        XCTAssertFalse(try site.names(XCTUnwrap(SCIPSymbol("rust-analyzer cargo remote 1 lib/old_api/save()."))))
+        XCTAssertFalse(try site.names(XCTUnwrap(SCIPSymbol("rust-analyzer cargo other 1 lib/remote/new_api/save()."))))
+    }
+
     func testGoVersionedImportsRequireTheFullPackagePath() throws {
         let syntax = try SCIPCallSyntax(source: """
         package app

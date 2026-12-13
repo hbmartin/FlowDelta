@@ -202,11 +202,17 @@ struct GitComparisonPlan: Sendable {
         async let targetReexports = supplementalScriptReexports(
             in: snapshots.compactMap(\.new), source: target, runner: runner, limit: limit
         )
-        let reexports = try await (baseReexports, targetReexports)
+        async let baseRust = supplementalRustContext(
+            in: snapshots.compactMap(\.old), source: base, runner: runner, limit: limit
+        )
+        async let targetRust = supplementalRustContext(
+            in: snapshots.compactMap(\.new), source: target, runner: runner, limit: limit
+        )
+        let (reexports, rust) = try await ((baseReexports, targetReexports), (baseRust, targetRust))
         return snapshots.map {
             (
-                $0.old.map { Self.attachScriptReexports(reexports.0, to: $0) },
-                $0.new.map { Self.attachScriptReexports(reexports.1, to: $0) }
+                $0.old.map { Self.attachRustContext(rust.0, to: Self.attachScriptReexports(reexports.0, to: $0)) },
+                $0.new.map { Self.attachRustContext(rust.1, to: Self.attachScriptReexports(reexports.1, to: $0)) }
             )
         }
     }

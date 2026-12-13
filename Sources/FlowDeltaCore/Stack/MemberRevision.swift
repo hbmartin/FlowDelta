@@ -62,9 +62,11 @@ package struct MemberTypeNames: Equatable, Sendable {
     private var results: [MemberFamily: [String: Set<String>]] = [:]
     private var rustSignatures: [String: [Int: RustModules.CallableSignature]] = [:]
     private var rustResults: [String: Set<RustCallableResult>] = [:]
+    private var rustImports: [String: [RustModules.Import]] = [:]
+    private let rustIndex: RustModules.Index?
 
     private struct RustCallableResult: Hashable, Sendable {
-        let owner: [String]
+        let owner: RustModules.Module
         let result: String?
     }
 
@@ -82,12 +84,14 @@ package struct MemberTypeNames: Equatable, Sendable {
     private var goEmbeddings: [GoPackage: [String: Set<String>]] = [:]
     private var goBindings: [GoPackage: [String: Set<String>]] = [:]
 
-    init(snapshots: some Sequence<SourceSnapshot>) {
+    init(snapshots: some Sequence<SourceSnapshot>, rustIndex: RustModules.Index? = nil) {
+        self.rustIndex = rustIndex
         var ambiguous: Set<String> = []
         for snapshot in snapshots {
             switch snapshot.language {
             case .rust:
                 rustSignatures[snapshot.path] = snapshot.rustFacts?.signatures
+                rustImports[snapshot.path] = snapshot.rustFacts?.imports
             case .swift:
                 for alias in snapshot.swiftAliases {
                     swiftAliasNames.insert(alias.name)
@@ -133,8 +137,19 @@ package struct MemberTypeNames: Equatable, Sendable {
             results[scope.family, default: [:]][entity.name, default: []].insert(result)
         }
         if language == .rust, MemberDeclarations.isCallable(entity.kind), !enclosed {
-            let owner = scope.typePath.isEmpty ? RustModules.module(of: entity) : scope.typePath
-            rustResults[RustModules.identifier(entity.name), default: []].insert(.init(owner: owner, result: result))
+            let modules = rustIndex?.modules(of: entity) ?? [
+                .init(crate: RustModules.crate(ofPath: entity.path), path: RustModules.module(of: entity))
+            ]
+            for module in modules {
+                let owner = scope.typePath.isEmpty ? module : RustModules.Module(
+                    crate: module.crate,
+                    path: scope.typePath
+                )
+                rustResults[RustModules.identifier(entity.name), default: []].insert(.init(
+                    owner: owner,
+                    result: result
+                ))
+            }
         }
         if language == .python, entity.kind == .function, scope.typePath.isEmpty, !enclosed {
             let callable = PythonCallable(
@@ -217,34 +232,54 @@ package struct MemberTypeNames: Equatable, Sendable {
         return types.first
     }
 
-    /// The declared Rust result through an owner written in `module`, or an unavailable type if a matching
-    /// declaration has no usable result. A missing declaration can still use a constructor naming convention.
-    ///
-    /// An owner path that starts with `crate`, `self` or `super` names one module or type from the crate's root, so
-    /// the callables of that very owner match first: `crate::make` is the root module's `make`, never another
-    /// module's. Otherwise, as for a re-exported type, the callables match whose owners end with the path after those
-    /// keywords, with or without its type arguments.
-    func rustResult(of callable: String, through owner: String, in module: [String]) -> String?? {
-        let segments = RustModules.pathSegments(owner)
-        let origin = Array(segments.drop { ["crate", "self", "super"].contains($0) })
-        var owners: [([String]) -> Bool] = []
-        if origin.count < segments.count {
-            let path = MemberIndex.rustTypePath(segments, in: module)
-            owners.append { $0 == path }
+    /// Searches within the crate named by the call. A suffix can identify a re-exported owner in that same crate.
+    func rustResult(of callable: String, through owner: String, in module: [String], file: String, at offset: Int)
+        -> String??
+    {
+        let written = RustModules.pathSegments(owner)
+        let inline = Array(module.dropFirst(RustModules.module(ofPath: file).count))
+        let locations = rustIndex?.modules(at: file) ?? [
+            .init(crate: RustModules.crate(ofPath: file), path: RustModules.module(ofPath: file))
+        ]
+        let imports = rustImports[file, default: []].filter {
+            $0.module == inline && ($0.scope?.contains(offset) ?? true)
         }
-        if !origin.isEmpty {
-            let nominal = origin.map(RustModules.typeStem)
-            owners.append { $0.suffix(origin.count).elementsEqual(origin) }
-            owners.append { $0.suffix(nominal.count).elementsEqual(nominal) }
-        }
+        let ownCrates = Set(locations.map(\.crate))
         let named = rustResults[RustModules.identifier(callable), default: []]
-        for matches in owners {
-            let results = Set(named.filter { matches($0.owner) }.map(\.result))
-            if !results.isEmpty {
-                return .some(results.count == 1 ? results.first.flatMap(\.self) : nil)
+        var exact: Set<RustCallableResult> = []
+        var fallback: Set<RustCallableResult> = []
+        for location in locations {
+            let local = location.path + inline
+            guard let expansion = RustModules.expandImports(
+                written,
+                imports: imports,
+                absolute: owner.hasPrefix("::"),
+                qualifier: true,
+                localModule: { rustIndex?.declaresModule(.init(crate: location.crate, path: local + [$0])) == true }
+            ), let first = expansion.path.first
+            else { continue }
+            let segments = expansion.path
+            let relative = ["crate", "self", "super"].contains(first)
+            let external = !relative && (segments.count > 1 || expansion.absolute)
+                && rustIndex?.declaresModule(.init(crate: location.crate, path: local + [first])) != true
+                ? rustIndex?.externalCrates[first, default: []].subtracting(ownCrates) ?? [] : []
+            let crates = expansion.absolute || !external.isEmpty ? external : [location.crate]
+            let path = expansion.absolute || !external.isEmpty
+                ? Array(segments.dropFirst()) : MemberIndex.rustTypePath(segments, in: local)
+            let suffix = Array(segments.drop { ["crate", "self", "super"].contains($0) })
+            let nominal = suffix.map(RustModules.typeStem)
+            for result in named where crates.contains(result.owner.crate) {
+                if result.owner.path == path {
+                    exact.insert(result)
+                } else if !suffix.isEmpty, result.owner.path.suffix(suffix.count).elementsEqual(suffix)
+                    || result.owner.path.suffix(nominal.count).elementsEqual(nominal)
+                {
+                    fallback.insert(result)
+                }
             }
         }
-        return nil
+        let results = Set((exact.isEmpty ? fallback : exact).map(\.result))
+        return results.isEmpty ? nil : .some(results.count == 1 ? results.first.flatMap(\.self) : nil)
     }
 }
 

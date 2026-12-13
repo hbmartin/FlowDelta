@@ -104,6 +104,43 @@ final class SCIPOptionTests: XCTestCase {
         XCTAssertTrue(rootAlone.error.contains("--scip-root applies to --scip indexes"), rootAlone.error)
     }
 
+    func testRustSameHeadAliasRejectsStaleModuleAndAcceptsItsCurrentTarget() throws {
+        let fixture = try temporaryGitFixture()
+        let lib = "crates/remote/src/lib.rs"
+        let main = "app/src/main.rs"
+        let old = "pub mod old_api { pub fn save() {} }"
+        let new = "pub mod new_api { pub fn save() {} }"
+        let call = "fn main() { remote::save(); }"
+        try fixture.write(old + "\n" + new + "\n", to: lib)
+        try fixture.write("use ::remote::old_api as remote;\n" + call + "\n", to: main)
+        try fixture.commit("base")
+        try fixture.write(old + "\n" + new.replacingOccurrences(of: "{}", with: "{ let _ = 1; }") + "\n", to: lib)
+        try fixture.write("use ::remote::new_api as remote;\n" + call + "\n", to: main)
+        try fixture.commit("target")
+
+        let stale = "rust-analyzer cargo remote 1 lib/old_api/save()."
+        let fresh = "rust-analyzer cargo remote 1 lib/new_api/save()."
+        func document(_ path: String, _ occurrences: [[UInt8]]) -> [UInt8] {
+            Self.field(2, Self.field(1, Array(path.utf8)) + occurrences.flatMap { Self.field(2, $0) })
+        }
+        let definitions = document(lib, [
+            Self.occurrence([0, 25, 29], stale, definition: true),
+            Self.occurrence([1, 25, 29], fresh, definition: true)
+        ])
+        for (symbol, expected) in [(stale, "direct"), (fresh, "index")] {
+            let index = Data(definitions + document(main, [Self.occurrence([1, 20, 24], symbol, definition: false)]))
+            try index.write(to: fixture.directory.appending(path: "alias.scip"))
+            let result = fixture.run(["analyze", "--scip", "alias.scip", "--format", "json", "HEAD~1"])
+            XCTAssertEqual(result.status, 0, result.error)
+            let report = try decode(FlowDeltaJSONDocument.self, from: result.output).report
+            let graph = try XCTUnwrap(report.callGraph)
+            let names = Dictionary(graph.nodes.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+            let targetEdges = graph.edges.filter { $0.state != .removed }
+            XCTAssertEqual(targetEdges.map { names[$0.callee] }, ["new_api.save()"])
+            XCTAssertEqual(targetEdges.map { $0.resolution?.rawValue }, [expected])
+        }
+    }
+
     // MARK: - Support
 
     /// A repository whose last commit makes `Run` call `Save`.

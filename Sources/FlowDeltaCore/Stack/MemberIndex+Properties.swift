@@ -473,7 +473,7 @@ extension MemberIndex {
         case .python:
             return path == declaration.path
         case .rust:
-            return canSeeRustDeclaration(in: path, from: declaration)
+            return sameRustCrate(in: path, as: declaration)
         }
     }
 }

@@ -40,22 +40,23 @@ extension MemberReader {
             nil
         }
         let origin = owner.text == "Self" ? context.selfType ?? owner.text : path
-        if let declared = typeNames.rustResult(of: callee, through: origin, in: context.rustModule) {
+        if let declared = typeNames.rustResult(
+            of: callee, through: origin, in: context.rustModule, file: context.path, at: owner.range.start.utf16Offset
+        ) {
             guard let declared else { return .opaque }
             return declared == "Self" ? ownerType ?? .opaque : .type(declared)
         }
         return Self.isRustConstructorName(callee) ? ownerType ?? .opaque : .opaque
     }
 
-    /// The path that ends at the owner token of an associated call: from its first segment when that is `crate`,
-    /// `self` or `super`, such as `super::super` or `crate::util`, and otherwise the owner token alone.
+    /// The qualified path ending at the owner token, including an absolute prefix when present.
     static func rustOwnerPath(endingAt owner: Int, in tokens: [SyntaxNode]) -> String {
         var start = owner
         while start >= 2, tokens[start - 1].text == "::", tokens[start - 2].isNamed {
             start -= 2
         }
-        guard ["crate", "self", "super"].contains(tokens[start].text) else { return tokens[owner].text }
-        return tokens[start ... owner].map(\.text).joined()
+        let absolute = start > 0 && tokens[start - 1].text == "::"
+        return (absolute ? "::" : "") + tokens[start ... owner].map(\.text).joined()
     }
 
     /// Whether a Rust associated function's name says it builds its own type, by convention.

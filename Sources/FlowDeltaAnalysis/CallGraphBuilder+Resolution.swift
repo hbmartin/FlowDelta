@@ -461,7 +461,12 @@ struct CallResolver {
         let members = caller.candidates(named: site.name).filter { callable in
             (callable.containerPath == path || callable.containerPath == base)
                 && (isStatic == nil || isStatic == callable.isStatic)
-                && index.canSee(type: callable.containerPath, in: callable.path, from: caller.scope, named: name)
+                && index.canSee(
+                    type: callable.containerPath,
+                    in: callable.path,
+                    from: caller.scope.atRustOffset(site.offset),
+                    named: name
+                )
                 && pythonMethodIsEffective(callable, named: site.name, for: caller)
         }
         let exact = members.filter { $0.containerPath == path }
@@ -514,7 +519,7 @@ struct CallResolver {
         let members = caller.candidates(named: site.name).filter {
             !$0.containerPath.isEmpty && $0.node != caller.node
                 && (caller.family == .go ? index.canSeeGoDeclaration(in: $0.path, from: caller.scope)
-                    : index.canSeeRustDeclaration(in: $0.path, from: caller.scope))
+                    : index.canSeeRustDeclaration(in: $0.path, from: caller.scope, type: $0.containerPath))
         }
         guard members.count == 1 else { return nil }
         return pick(members, for: site, as: .name)
