@@ -227,7 +227,7 @@ package struct MemberIndex: Sendable {
             facts: reader?.scriptFacts,
             paths: scriptModulePaths[side],
             rustFacts: reader?.rustFacts,
-            rustModule: rustModules[side]?.agreedPath(of: entity)
+            rustModule: reader?.rustFacts == nil ? nil : rustModules[side]?.agreedPath(of: entity)
         )
     }
 
@@ -252,7 +252,7 @@ package struct MemberIndex: Sendable {
         rustFacts: RustModules.FileFacts? = nil,
         rustModule: [String]? = nil
     ) -> [String] {
-        if SourceLanguage(path: entity.path) == .rust {
+        if rustFacts != nil || rustModule != nil {
             return rustTypePath(of: entity, facts: rustFacts, module: rustModule ?? RustModules.module(of: entity))
         }
         let path = typePath(of: entity)
