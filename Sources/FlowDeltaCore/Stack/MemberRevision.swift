@@ -288,7 +288,46 @@ package struct MemberTypeNames: Equatable, Sendable {
             }
         }
         let results = exact.isEmpty ? fallback : exact
-        return results.isEmpty ? nil : .some(results.count == 1 ? results.first?.result : nil)
+        return results.isEmpty ? nil : .some(agreedRustResult(of: results))
+    }
+
+    /// What decides the type that a declared result names: the owner alone for `Self`, and otherwise the spelling
+    /// and where it is read, which are the file, its inline module and the block-scoped `use` declarations around
+    /// the callable.
+    private struct RustResultMeaning: Hashable {
+        let spelling: String
+        let owner: [String]
+        var file: String?
+        var inlineModule: [String] = []
+        var blockImports: Set<RustModules.Import> = []
+    }
+
+    /// The result that every one of the callables declares, or nil when one declares none or two name different
+    /// types. Several `impl From<_> for Cart` each declare `from`, and a file that two crates include declares each
+    /// of its callables once per crate; the one read through the smallest crate, then the first in its file, stands
+    /// for those that agree.
+    private func agreedRustResult(of callables: Set<RustCallableResult>) -> RustResultType? {
+        let declared = callables.compactMap(\.result)
+        guard declared.count == callables.count, Set(declared.map(rustMeaning)).count == 1 else { return nil }
+        return declared.min { first, second in
+            (first.module.crate, first.scope.path, first.scope.rustOffset ?? -1)
+                < (second.module.crate, second.scope.path, second.scope.rustOffset ?? -1)
+        }
+    }
+
+    private func rustMeaning(of result: RustResultType) -> RustResultMeaning {
+        guard result.spelling != "Self" else { return RustResultMeaning(spelling: "Self", owner: result.owner.path) }
+        let scope = result.scope
+        let offset = scope.rustOffset ?? -1
+        return RustResultMeaning(
+            spelling: result.spelling,
+            owner: result.owner.path,
+            file: scope.path,
+            inlineModule: scope.rustInlineModule,
+            blockImports: Set(rustImports[scope.path, default: []].filter { binding in
+                binding.module == scope.rustInlineModule && binding.scope?.contains(offset) == true
+            })
+        )
     }
 }
 
