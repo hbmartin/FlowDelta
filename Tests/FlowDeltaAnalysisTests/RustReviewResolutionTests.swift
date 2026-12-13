@@ -5,6 +5,27 @@ import XCTest
 /// How Rust calls resolve: modules by file path and inline `mod`, `use` and glob imports, `Self` and type paths,
 /// receivers typed by `let`, parameters and constructors, and crates by Cargo's layout.
 final class RustReviewResolutionTests: XCTestCase {
+    func testRustParameterFallbackReadsAttributedReceiverAndTraitPath() throws {
+        let snapshot = SourceSnapshot(
+            path: "src/lib.rs",
+            revision: RevisionIdentity("r"),
+            language: .rust,
+            text: """
+            impl Callback<fn(u8) -> u8> for Handler {
+                fn set<'a>(&'a mut self, #[cfg_attr(test, allow(unused))] value: u8) {}
+            }
+            """
+        )
+        let analyzed = try SourceAnalyzer().analyze(snapshot)
+        let method = try XCTUnwrap(analyzed.entities.first { $0.name == "set" })
+        let parameters = try XCTUnwrap(CallParameters(of: method, language: .rust))
+        guard case let .receiverCounted(count, takesReceiver) = parameters else {
+            return XCTFail("Expected a Rust method parameter count")
+        }
+        XCTAssertEqual(count, 1)
+        XCTAssertTrue(takesReceiver)
+    }
+
     func testRustCrateRootsAndDirectoryBinaryKeepTheirOwnCalls() throws {
         let report = try analyzeMembers([
             ("src/lib.rs", .rust, "", "fn helper() {} pub fn from_lib() { helper(); }"),
@@ -43,6 +64,59 @@ final class RustReviewResolutionTests: XCTestCase {
             "scoped -> a.Item.step receiver added", "scoped -> a.work direct added",
             "scoped -> b.Item.step receiver added", "scoped -> work direct added"
         ])
+    }
+
+    func testRustMemberLookupUsesTheMostLocalModuleAlias() throws {
+        let source = """
+        mod model { pub struct Item<T>(T); }
+        mod other { pub struct Item<T>(T); }
+        mod consumer {
+            use super::model as current;
+            fn read() {
+                { use super::other as current; let inner: current::Item<u8>; }
+                let outer: current::Item<u8>;
+            }
+        }
+        """
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", source)])
+        let index = MemberIndex(files: report.files)
+        let reader = try XCTUnwrap(report.entityChanges.compactMap(\.new).first { $0.name == "read" })
+        let scope = MemberScope(of: reader, family: .rust, side: .target)
+        let inner = try XCTUnwrap(reader.body.descendants.first { $0.text == "inner" })
+        let outer = try XCTUnwrap(reader.body.descendants.first { $0.text == "outer" })
+        XCTAssertEqual(
+            index.resolve(type: "current::Item<u8>", in: scope.atRustOffset(inner.range.start.utf16Offset)),
+            ["other", "Item<u8>"]
+        )
+        XCTAssertEqual(
+            index.resolve(type: "current::Item<u8>", in: scope.atRustOffset(outer.range.start.utf16Offset)),
+            ["model", "Item<u8>"]
+        )
+    }
+
+    func testRustConflictPreviewUsesTheResolvedTargetForSameNamedFunctions() throws {
+        let base = """
+        mod alpha { pub fn work() -> u8 { 1 } }
+        mod beta { pub fn work() -> u8 { 2 } }
+        fn run() -> u8 { 0 }
+        """
+        let left = try analyzeMembers([(
+            "src/lib.rs",
+            .rust,
+            base,
+            base.replacingOccurrences(of: "{ 1 }", with: "{ 3 }")
+        )])
+        let callsAlpha = try analyzeMembers([("src/lib.rs", .rust, base, base.replacingOccurrences(
+            of: "{ 0 }", with: "{ alpha::work() }"
+        ))])
+        let callsBeta = try analyzeMembers([("src/lib.rs", .rust, base, base.replacingOccurrences(
+            of: "{ 0 }", with: "{ beta::work() }"
+        ))])
+        XCTAssertEqual(
+            try FlowConflictPreview.make(left: left, right: callsAlpha).findings.map(\.kind),
+            [.callInterference]
+        )
+        XCTAssertTrue(try FlowConflictPreview.make(left: left, right: callsBeta).findings.isEmpty)
     }
 
     func testRustDeclaredReturnTypesAndTraitQualificationDriveDispatch() throws {

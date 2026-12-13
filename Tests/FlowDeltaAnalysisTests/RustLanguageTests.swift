@@ -1,3 +1,4 @@
+import FlowDeltaAnalysis
 import FlowDeltaCore
 import FlowDeltaFlow
 @testable import FlowDeltaParse
@@ -155,6 +156,68 @@ final class RustLanguageTests: XCTestCase {
         XCTAssertEqual(flow.successors(of: "unreachable!()"), ["throwFlow Error Exit"])
     }
 
+    func testLabeledWhileLetChainRetriesFromItsFirstCondition() throws {
+        let flow = try rustFlow("""
+        fn f(value: u8) -> Result<(), Error> {
+            'scan: while let Some(value) = next()? && keep(value) {
+                if skip(value) { continue 'scan; }
+                if stop(value) { break 'scan; }
+                output(value);
+            }
+            finished(value);
+            Ok(())
+        }
+        """)
+
+        let first = "let Some(value) = next()?"
+        XCTAssertEqual(flow.successors(of: first), [
+            "conditionFalse(false) after loop", "conditionTrue(true) keep(value)", "throwFlow(?) Error Exit"
+        ])
+        XCTAssertEqual(flow.successors(of: "continue 'scan"), ["continueFlow \(first)"])
+        XCTAssertEqual(flow.successors(of: "break 'scan"), ["breakFlow after loop"])
+        XCTAssertEqual(flow.successors(of: "output(value);"), ["loopBack(next) \(first)"])
+        XCTAssertTrue(flow.data.contains("value: \(first) -> keep(value)"))
+        XCTAssertTrue(flow.data.contains("value: Entry -> finished(value);"))
+    }
+
+    func testFileMacroFactsDistinguishLocalImportedAndStandardPanic() throws {
+        let snapshot = SourceSnapshot(
+            path: "src/lib.rs",
+            revision: RevisionIdentity("r"),
+            language: .rust,
+            text: """
+            mod helpers {
+                macro_rules! continue_work { () => { () } }
+                pub(crate) use continue_work;
+            }
+            mod imported {
+                use crate::helpers::continue_work as panic;
+                fn f() { panic!(); after(); }
+            }
+            mod defined {
+                macro_rules! panic { () => { () } }
+                fn f() { panic!(); after(); }
+            }
+            mod standard {
+                use core::panic;
+                fn f() { panic!("stop"); }
+            }
+            """
+        )
+        let analysis = try SourceAnalyzer().analyze(snapshot)
+        let functions = analysis.entities.filter { $0.name == "f" }
+        XCTAssertEqual(functions.count, 3)
+        for function in functions {
+            let graph = try XCTUnwrap(analysis.graphs[function.id])
+            let flow = RustFlow(graph: graph, dataEdges: [])
+            if function.qualifiedName == "standard.f()" {
+                XCTAssertEqual(flow.successors(of: "panic!(\"stop\")"), ["throwFlow Error Exit"])
+            } else {
+                XCTAssertEqual(flow.successors(of: "panic!();"), ["fallthrough after();"])
+            }
+        }
+    }
+
     func testRustFailurePathsKeepOuterBindingsAndGuardErrors() throws {
         let flow = try rustFlow("""
         fn f(x: i32, v: Option<i32>, guard: Result<bool, Error>) -> Result<i32, Error> {
@@ -223,6 +286,20 @@ final class RustLanguageTests: XCTestCase {
         ])
     }
 
+    func testForInValuePositionKeepsTheIterationBindingLocal() throws {
+        let flow = try rustFlow("""
+        fn f(value: u8, values: Vec<u8>, scale: u8) {
+            let done = for value in values { output(value * scale); };
+            after(value);
+        }
+        """)
+        let assignment = "let done = for value in values { output(value * scale); };"
+        XCTAssertEqual(flow.successors(of: assignment), ["fallthrough after(value);"])
+        XCTAssertEqual(flow.data, [
+            "scale: Entry -> \(assignment)", "value: Entry -> after(value);", "values: Entry -> \(assignment)"
+        ])
+    }
+
     func testMacroTokensFormatArgumentsAndClosuresRead() throws {
         let flow = try rustFlow("""
         fn f(width: usize, name: &str, items: Vec<u8>) {
@@ -243,6 +320,16 @@ final class RustLanguageTests: XCTestCase {
             "width: Entry -> assert_eq!(add(1), width as u8, \"{{name}}\");",
             "width: Entry -> println!(\"{name}: {total:>width$} {}\", self::count(items.first()));"
         ])
+    }
+
+    func testNestedFormatMacroReadsTheExplicitValueAndImplicitWidth() throws {
+        let flow = try rustFlow("""
+        fn f(value: u8, shown: u8, width: usize) {
+            log!(format!(r"{value:0width$}", value = shown));
+        }
+        """)
+        let label = #"log!(format!(r"{value:0width$}", value = shown));"#
+        XCTAssertEqual(flow.data, ["shown: Entry -> \(label)", "width: Entry -> \(label)"])
     }
 
     func testFormatArgumentNamesReadImplicitCaptures() {

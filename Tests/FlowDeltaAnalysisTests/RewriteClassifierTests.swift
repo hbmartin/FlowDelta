@@ -154,6 +154,22 @@ final class RewriteClassifierTests: XCTestCase {
         XCTAssertNil(try noise(source, commuted, .rust))
     }
 
+    func testRustCommutesPrimitiveLiteralComparisons() throws {
+        let pairs = [
+            ("false == true", "true == false"),
+            ("'a' < 'b'", "'b' > 'a'"),
+            ("1u8 < 2u8", "2u8 > 1u8"),
+            ("1.0f64 < 2.0f64", "2.0f64 > 1.0f64")
+        ]
+        for (old, new) in pairs {
+            XCTAssertEqual(
+                try noise(RewriteSample.rust.condition(old), RewriteSample.rust.condition(new), .rust),
+                .rewrite,
+                old
+            )
+        }
+    }
+
     func testCommutedComparisonsWithEffectsOrWrongOperatorsStayRealChanges() throws {
         let script = RewriteSample.typescript
         let cases = [

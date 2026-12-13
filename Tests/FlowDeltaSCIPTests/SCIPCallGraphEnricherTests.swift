@@ -129,6 +129,26 @@ final class SCIPCallGraphEnricherTests: XCTestCase {
         XCTAssertEqual(edges(in: enriched.graph), ["run -> bar direct added"])
     }
 
+    func testIndexedCallPreservesSameNamedCallInsideMacroTokens() throws {
+        let path = "src/lib.rs"
+        let source = """
+        mod local { pub fn save() {} }
+        fn run() {
+            local::save();
+            wrapper!(remote::save());
+        }
+        """
+        let symbol = "scip-rust-analyzer cargo example v1 lib/local/save()."
+        let index = testIndex([(path: path, occurrences: [
+            TestOccurrence(range: [0, 19, 23], symbol: symbol, definition: true),
+            TestOccurrence(range: [2, 11, 15], symbol: symbol)
+        ])])
+        let report = try analyze([(path, .rust, source)])
+        let enrichment = try SCIPCallGraphEnricher(indexes: [.init(data: index)], sources: [path: source])
+            .enrichment(of: XCTUnwrap(report.callGraph))
+        XCTAssertEqual(edges(in: enrichment.graph), ["run -> ?save - added", "run -> local.save index added"])
+    }
+
     /// A scip-go index, written by hand in its symbol syntax: calls through a package alias and type arguments,
     /// which the heuristics leave unresolved without the package's import path, resolve to the functions they name,
     /// and a function value that is not called adds nothing. The index knows only the target revision, so the calls
