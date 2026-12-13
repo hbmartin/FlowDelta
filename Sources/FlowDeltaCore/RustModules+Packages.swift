@@ -10,13 +10,15 @@ package extension RustModules.Index {
     /// Each crate's package library (`packageLibraries(of:)`), among the crates of one revision.
     internal static func packageLibraries(
         among crates: Set<String>,
-        packageSources: Set<String>
+        packageSources: Set<String>,
+        targetPackages: [String: String] = [:]
     ) -> [String: Set<String>] {
         crates.reduce(into: [:]) { result, crate in
-            guard let source = RustModules.packageSource(ofTarget: crate, packageSources: packageSources)
+            guard let source = targetPackages[crate]
+                ?? RustModules.packageSource(ofTarget: crate, packageSources: packageSources)
             else { return }
             let library = source + "/lib.rs"
-            if crates.contains(library) {
+            if crate != library, crates.contains(library) {
                 result[crate] = [library]
             } else if crates.contains(source) {
                 result[crate] = [source]
@@ -49,11 +51,6 @@ extension RustModules {
 
     private static func targetPackageSource(in parts: [String], at index: Int) -> String {
         (parts[..<index] + ["src"]).joined(separator: "/")
-    }
-
-    static func isProvisionalTarget(in parts: [String], at index: Int, packageSources: Set<String>) -> Bool {
-        !packageSources.contains(targetPackageSource(in: parts, at: index))
-            && parts[..<index].contains(where: targetDirectories.contains)
     }
 
     /// A target under an ancestor called src needs evidence of a separate package with its own source directory.

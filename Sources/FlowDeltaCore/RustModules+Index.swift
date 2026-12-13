@@ -42,14 +42,13 @@ extension RustModules {
         }
         if let container {
             let inner = Array(directories.dropFirst(container + 1))
-            let provisional = isProvisionalTarget(in: directories, at: container, packageSources: packageSources)
             if inner.isEmpty {
-                return Layout(directory: path, root: path, module: [], provisionalRoot: provisional)
+                return Layout(directory: path, root: path, module: [], provisionalRoot: true)
             }
             let rootDirectory = parts[...container].joined(separator: "/") + "/" + inner[0]
             let nested = Array(inner.dropFirst())
             if nested.isEmpty, stem == "main" {
-                return Layout(directory: rootDirectory, root: rootDirectory, module: [], provisionalRoot: provisional)
+                return Layout(directory: rootDirectory, root: rootDirectory, module: [], provisionalRoot: true)
             }
             return Layout(directory: rootDirectory, root: nil, module: stem == "mod" ? nested : nested + [stem])
         }
@@ -74,15 +73,28 @@ extension RustModules {
             let sources = Dictionary(snapshots.lazy.filter { $0.language == .rust }.map { ($0.path, $0) }) { first, _ in
                 first
             }
-            let (declarations, libraryNames) = Self.declarationContext(for: sources)
+            let context = Self.declarationContext(for: sources)
+            let declarations = context.modules
+            let libraryNames = context.libraryNames
+            let targets = context.targetPackages ?? [:]
             let packageSources = Self.packageSources(declarations: declarations, libraryNames: libraryNames)
+                .union(targets.values)
             let layouts = Dictionary(uniqueKeysWithValues: declarations.keys.map {
-                ($0, RustModules.layout(of: $0, packageSources: packageSources))
+                let path = $0
+                var layout = RustModules.layout(of: path, packageSources: packageSources)
+                if targets[path] != nil {
+                    layout = Layout(directory: layout.directory, root: path, module: [])
+                }
+                return (path, layout)
             })
             var rootsByDirectory: [String: Set<String>] = [:]
             var declaredByRoot: [String: [[String]]] = [:]
             var named: [String: Set<String>] = [:]
-            let pending: [PendingModule] = layouts.keys.sorted { ($0.count, $0) > ($1.count, $1) }.compactMap { path in
+            let roots = layouts.keys.sorted {
+                (layouts[$0]?.provisionalRoot == true ? 1 : 0, $0.count, $0)
+                    > (layouts[$1]?.provisionalRoot == true ? 1 : 0, $1.count, $1)
+            }
+            let pending: [PendingModule] = roots.compactMap { path in
                 guard let root = layouts[path]?.root else { return nil }
                 let production = !SourcePathRole.isTest(path) && declarations[path]?.conditional != true
                 return (path, .init(crate: root, path: []), MemberImports.directory(of: path), production)
@@ -141,7 +153,9 @@ extension RustModules {
             files = resolved
             externalCrates = named
             librariesByCrate = Self.packageLibraries(
-                among: Set(resolved.values.joined().map(\.crate)), packageSources: packageSources
+                among: Set(resolved.values.joined().map(\.crate)),
+                packageSources: packageSources,
+                targetPackages: targets
             )
         }
 
@@ -201,11 +215,7 @@ extension RustModules {
                 for child in declarations[file]?.external ?? [] {
                     let stem = ([directory].filter { !$0.isEmpty } + child).joined(separator: "/")
                     let candidates = [stem + ".rs", stem + "/mod.rs"].filter { declarations[$0] != nil }
-                    guard candidates.count == 1, let target = candidates.first,
-                          layouts[target]?.root == nil || layouts[target]?.provisionalRoot == true
-                    else {
-                        continue
-                    }
+                    guard candidates.count == 1, let target = candidates.first else { continue }
                     let included = always && declarations[file]?.unconditional?.contains(child) == true
                         && declarations[target]?.conditional != true
                     pending.append((target, Module(crate: module.crate, path: module.path + child), stem, included))
@@ -214,19 +224,21 @@ extension RustModules {
             return (resolved, unconditional)
         }
 
-        private static func declarationContext(for sources: [String: SourceSnapshot])
-            -> ([String: ModuleDeclarations], [String: String])
-        {
-            var declarations: [String: ModuleDeclarations] = [:]
-            var libraryNames: [String: String] = [:]
+        private static func declarationContext(for sources: [String: SourceSnapshot]) -> RevisionContext {
+            var result = RevisionContext()
             for snapshot in sources.values.sorted(by: { $0.path < $1.path }) {
                 if let context = snapshot.rustRevisionContext {
-                    declarations.merge(context.modules) { first, _ in first }
-                    libraryNames.merge(context.libraryNames) { first, _ in first }
+                    result.modules.merge(context.modules) { first, _ in first }
+                    result.libraryNames.merge(context.libraryNames) { first, _ in first }
+                    if let targets = context.targetPackages {
+                        result.targetPackages = (result.targetPackages ?? [:]).merging(targets) { first, _ in first }
+                    }
                 }
-                declarations[snapshot.path] = RustModules.declarations(from: snapshot.rustFacts)
             }
-            return (declarations, libraryNames)
+            for snapshot in sources.values {
+                result.modules[snapshot.path] = RustModules.declarations(from: snapshot.rustFacts)
+            }
+            return result
         }
 
         /// Resolves the owner of a qualified call or type within this revision.

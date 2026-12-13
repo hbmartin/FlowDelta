@@ -25,6 +25,8 @@ package enum RustModules {
     package struct RevisionContext: Codable, Hashable, Sendable {
         package var modules: [String: ModuleDeclarations] = [:]
         package var libraryNames: [String: String] = [:]
+        /// A Cargo target source file and the conventional source directory of its package.
+        package var targetPackages: [String: String]?
 
         package init() {}
     }

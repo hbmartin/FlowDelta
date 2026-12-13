@@ -38,7 +38,22 @@ final class PR73RustModuleTests: XCTestCase {
 
         let library = "examples/demo/src/lib.rs"
         let nested = index([root: "mod benches;\nfn main() {}", child: "pub fn hit() {}", library: "pub fn other() {}"])
-        XCTAssertEqual(nested.modules(at: child), [.init(crate: child, path: [])])
+        XCTAssertEqual(nested.modules(at: child), [.init(crate: "examples/demo", path: ["benches"])])
+    }
+
+    func testAmbiguousModuleFilesDoNotCreateAnExplicitEdge() {
+        let root = "examples/demo/main.rs"
+        let ambiguous = index([
+            root: "mod benches;\nfn main() {}",
+            "examples/demo/benches.rs": "mod flat_child;",
+            "examples/demo/benches/mod.rs": "mod directory_child;",
+            "examples/demo/benches/flat_child.rs": "",
+            "examples/demo/benches/directory_child.rs": ""
+        ])
+        for name in ["flat_child", "directory_child"] {
+            let module = RustModules.Module(crate: "examples/demo", path: ["benches", name])
+            XCTAssertFalse(ambiguous.modules(at: "examples/demo/benches/\(name).rs").contains(module))
+        }
     }
 
     /// A directory called `tests` below a package's `src` is a module of that package, with or without the files
@@ -143,6 +158,10 @@ final class PR73RustModuleTests: XCTestCase {
             RustModules.ModuleDeclarations.self, from: Data(#"{"external":[["a"]],"declared":[["a"]]}"#.utf8)
         )
         XCTAssertEqual(earlier.external, [["a"]])
+        let earlierContext = try JSONDecoder().decode(
+            RustModules.RevisionContext.self, from: Data(#"{"modules":{},"libraryNames":{}}"#.utf8)
+        )
+        XCTAssertNil(earlierContext.targetPackages)
     }
 
     /// `use trace::trace;` binds a function or a macro of the crate `trace` far more often than a module, and only a

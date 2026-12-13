@@ -13,15 +13,23 @@ extension GitComparisonPlan {
         let rust = snapshots.filter { $0.language == .rust }
         var candidates: [String: Set<String>] = [:]
         var guesses: [String: Set<String>] = [:]
+        var packageFiles: [String: Set<String>] = [:]
         for snapshot in rust {
             for directory in RustModules.packageSources(ofFile: snapshot.path) {
+                packageFiles[directory, default: []].insert(snapshot.path)
                 candidates[directory, default: []].formUnion(Self.rustPackagePaths(of: directory))
                 let prefix = directory + "/"
-                guard snapshot.path.hasPrefix(prefix) else { continue }
-                var stem = directory
-                for component in snapshot.path.dropFirst(prefix.count).split(separator: "/").dropLast() {
-                    stem += "/" + component
-                    guesses[directory, default: []].formUnion([stem + ".rs", stem + "/mod.rs"])
+                if snapshot.path.hasPrefix(prefix) {
+                    var stem = directory
+                    for component in snapshot.path.dropFirst(prefix.count).split(separator: "/").dropLast() {
+                        stem += "/" + component
+                        guesses[directory, default: []].formUnion([stem + ".rs", stem + "/mod.rs"])
+                    }
+                } else {
+                    let package = String(directory.dropLast(3))
+                    if !package.isEmpty, snapshot.path.hasPrefix(package) {
+                        guesses[directory, default: []].insert(package + "main.rs")
+                    }
                 }
             }
         }
@@ -47,12 +55,19 @@ extension GitComparisonPlan {
             for path in paths.sorted() {
                 guard let text = available[path] else { continue }
                 if path.hasSuffix("Cargo.toml") {
-                    context.libraryNames[directory] = Self.rustLibraryName(in: text)
+                    let manifest = RustCargoManifest(text)
+                    context.libraryNames[directory] = manifest.libraryName
+                    let targets = manifest.targets(
+                        in: directory, files: packageFiles[directory, default: []].union(paths)
+                    )
+                    if !targets.isEmpty {
+                        context.targetPackages = Dictionary(uniqueKeysWithValues: targets.map { ($0, directory) })
+                    }
                 } else {
                     context.modules[path] = RustModules.moduleDeclarations(in: text)
                 }
             }
-            if !context.modules.isEmpty || !context.libraryNames.isEmpty {
+            if !context.modules.isEmpty || !context.libraryNames.isEmpty || context.targetPackages != nil {
                 result[directory] = context
             }
         }
@@ -104,36 +119,11 @@ extension GitComparisonPlan {
             guard let context = contexts[directory] else { continue }
             combined.modules.merge(context.modules) { first, _ in first }
             combined.libraryNames.merge(context.libraryNames) { first, _ in first }
+            if let targets = context.targetPackages {
+                combined.targetPackages = (combined.targetPackages ?? [:]).merging(targets) { _, nested in nested }
+            }
         }
-        return combined.modules.isEmpty && combined.libraryNames.isEmpty
+        return combined.modules.isEmpty && combined.libraryNames.isEmpty && combined.targetPackages == nil
             ? snapshot : snapshot.with(rustRevisionContext: combined)
-    }
-
-    private static func rustLibraryName(in manifest: String) -> String? {
-        var section: String?
-        var package: String?
-        var library: String?
-        for line in manifest.split(whereSeparator: \.isNewline) {
-            let text = (line.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first ?? "")
-                .trimmingCharacters(in: .whitespaces)
-            if text.hasPrefix("[") {
-                section = text
-                continue
-            }
-            guard section == "[package]" || section == "[lib]" else { continue }
-            let parts = text.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
-            guard parts.count == 2, parts[0] == "name", let quote = parts[1].first,
-                  quote == "\"" || quote == "'", parts[1].last == quote, parts[1].count > 2
-            else { continue }
-            let name = parts[1].dropFirst().dropLast()
-            guard name.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }) else { continue }
-            let normalized = name.replacingOccurrences(of: "-", with: "_")
-            if section == "[lib]" {
-                library = normalized
-            } else {
-                package = normalized
-            }
-        }
-        return library ?? package
     }
 }
