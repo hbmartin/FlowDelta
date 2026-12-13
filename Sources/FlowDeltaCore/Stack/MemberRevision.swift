@@ -280,7 +280,8 @@ package struct MemberTypeNames: Equatable, Sendable {
                 imports: imports,
                 absolute: absolute,
                 qualifier: true,
-                localModule: { rustIndex.declaresModule(.init(crate: local.crate, path: local.path + [$0])) }
+                localModule: { rustIndex.declaresModule(.init(crate: local.crate, path: local.path + [$0])) },
+                importsModule: { rustIndex.importsModule($0, from: local) }
             )
             let expanded = expansion?.path ?? written
             let relative = Array(expanded.drop { ["crate", "self", "super"].contains($0) })

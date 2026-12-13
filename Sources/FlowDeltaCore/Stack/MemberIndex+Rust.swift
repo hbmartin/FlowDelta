@@ -69,7 +69,8 @@ extension MemberIndex {
             imports: imports,
             absolute: spelling.hasPrefix("::"),
             qualifier: written.count > 1,
-            localModule: { index.declaresModule(.init(crate: module.crate, path: module.path + [$0])) }
+            localModule: { index.declaresModule(.init(crate: module.crate, path: module.path + [$0])) },
+            importsModule: { index.importsModule($0, from: module) }
         ), let name = expansion.path.last
         else { return [] }
         let qualifier = Array(expansion.path.dropLast())

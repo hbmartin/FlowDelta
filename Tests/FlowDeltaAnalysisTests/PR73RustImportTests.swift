@@ -58,7 +58,10 @@ final class PR73RustImportTests: XCTestCase {
             ("crates/trace/src/lib.rs", .rust, "", """
             pub mod trace {
                 pub struct Span;
-                impl Span { pub fn new() -> Span { Span } }
+                impl Span {
+                    pub fn new() -> Span { Span }
+                    pub fn finish(&self) {}
+                }
                 pub fn emit() {}
             }
             pub fn emit() {}
@@ -66,10 +69,22 @@ final class PR73RustImportTests: XCTestCase {
             ("app/src/main.rs", .rust, "", """
             use trace::trace;
             fn main() { trace::Span::new(); trace::emit(); }
+            fn typed(span: trace::Span) { span.finish(); }
+            fn bound() {
+                let span: trace::Span = trace::Span::new();
+                span.finish();
+            }
+            fn chained() { trace::Span::new().finish(); }
             """)
         ])
         XCTAssertEqual(callEdges(in: report, from: ["main"]), [
             "main -> trace.Span.new receiver added", "main -> trace.emit direct added"
+        ])
+        // A type annotation and a factory's result read the import as the qualifier of a call does.
+        XCTAssertEqual(callEdges(in: report, from: ["typed", "bound", "chained"]), [
+            "bound -> trace.Span.finish receiver added", "bound -> trace.Span.new receiver added",
+            "chained -> trace.Span.finish receiver added", "chained -> trace.Span.new receiver added",
+            "typed -> trace.Span.finish receiver added"
         ])
     }
 }

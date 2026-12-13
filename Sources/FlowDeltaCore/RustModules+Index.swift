@@ -209,10 +209,7 @@ extension RustModules {
                 absolute: absolute,
                 qualifier: true,
                 localModule: { declaresModule(.init(crate: module.crate, path: module.path + [$0])) },
-                importsModule: { binding in
-                    qualifierModules(binding.path, from: module, imports: [], absolute: binding.absolute)
-                        .contains(where: declaresModule)
-                }
+                importsModule: { importsModule($0, from: module) }
             ) else { return [] }
             let path = expansion.path
             guard let first = path.first else { return expansion.absolute ? [] : [module] }
@@ -240,6 +237,13 @@ extension RustModules {
                 return Set(external.map { Module(crate: $0, path: rest) })
             }
             return [local]
+        }
+
+        /// Whether a `use` declaration in the module names a module the analyzed files declare, which lets a
+        /// qualifier expand through an import named like its own head (`RustModules.expandImports`).
+        func importsModule(_ binding: Import, from module: Module) -> Bool {
+            qualifierModules(binding.path, from: module, imports: [], absolute: binding.absolute)
+                .contains(where: declaresModule)
         }
 
         package func isTest(_ path: String) -> Bool {
