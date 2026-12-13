@@ -5,6 +5,23 @@ import XCTest
 /// Calls that depend on which crate a Cargo target is, on a module's inner `cfg`, and on what a `use` named like its
 /// own crate binds.
 final class PR73RustImportTests: XCTestCase {
+    func testAnImportNamedLikeItsCrateCanNameAType() throws {
+        let report = try analyzeMembers([
+            ("crates/widget/src/lib.rs", .rust, "", """
+            pub struct widget;
+            impl widget {
+                pub fn make() -> Self { Self }
+                pub fn finish(&self) {}
+            }
+            pub fn make() -> u8 { 1 }
+            """),
+            ("app/src/main.rs", .rust, "", "use widget::widget;\nfn main() { widget::make().finish(); }")
+        ])
+        XCTAssertEqual(callEdges(in: report, from: ["main"]), [
+            "main -> widget.finish receiver added", "main -> widget.make receiver added"
+        ])
+    }
+
     /// A test of a package nested under `examples/` is a crate root, so the module it declares beside itself is its
     /// child and a path through that module resolves.
     func testTestOfANestedExamplePackageCallsItsOwnModule() throws {

@@ -62,6 +62,9 @@ extension RustModules {
     package struct Index: Equatable, Sendable {
         private let files: [String: Set<Module>]
         private let declaredModules: Set<Module>
+        let inferredModules: Set<Module>
+        let exports: [Module: Set<Import>]
+        let exportGlobs: [Module: Set<Glob>]
         private let productionTestNamedFiles: Set<String>
         package let externalCrates: [String: Set<String>]
         /// The library crates of each binary, test, example or bench crate's package (`packageLibraries(of:)`).
@@ -130,11 +133,34 @@ extension RustModules {
                     }
                 }
             })
+            inferredModules = Set(resolved.values.joined()).subtracting(declaredModules)
+            exports = Self.indexExports(resolved, declarations: declarations, entries: \.exports, inline: \.module)
+            exportGlobs = Self.indexExports(
+                resolved, declarations: declarations, entries: \.exportGlobs, inline: \.module
+            )
             files = resolved
             externalCrates = named
             librariesByCrate = Self.packageLibraries(
                 among: Set(resolved.values.joined().map(\.crate)), packageSources: packageSources
             )
+        }
+
+        private static func indexExports<Entry: Hashable>(
+            _ modules: [String: Set<Module>],
+            declarations: [String: ModuleDeclarations],
+            entries: KeyPath<ModuleDeclarations, [Entry]?>,
+            inline: KeyPath<Entry, [String]>
+        ) -> [Module: Set<Entry>] {
+            var exports: [Module: Set<Entry>] = [:]
+            for (file, locations) in modules {
+                for entry in declarations[file]?[keyPath: entries] ?? [] {
+                    for module in locations {
+                        let owner = Module(crate: module.crate, path: module.path + entry[keyPath: inline])
+                        exports[owner, default: []].insert(entry)
+                    }
+                }
+            }
+            return exports
         }
 
         private static func packageSources(
@@ -198,13 +224,7 @@ extension RustModules {
                     declarations.merge(context.modules) { first, _ in first }
                     libraryNames.merge(context.libraryNames) { first, _ in first }
                 }
-                let facts = snapshot.rustFacts
-                declarations[snapshot.path] = ModuleDeclarations(
-                    external: facts?.externalModules ?? [],
-                    declared: facts?.declaredModules ?? [],
-                    unconditional: facts?.unconditionalModules,
-                    conditional: facts?.isConditional == true ? true : nil
-                )
+                declarations[snapshot.path] = RustModules.declarations(from: snapshot.rustFacts)
             }
             return (declarations, libraryNames)
         }

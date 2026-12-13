@@ -5,7 +5,7 @@ package enum RustModules {
     /// One name a `use` declaration binds: the full path it names, segment by segment, the name it binds, which is
     /// the path's last segment or its `as` alias, and the inline modules of its file it is declared in, outermost
     /// first, as a `use` binds only in its own module.
-    package struct Import: Hashable, Sendable {
+    package struct Import: Codable, Hashable, Sendable {
         package let path: [String]
         package let local: String
         package var module: [String] = []
@@ -14,7 +14,7 @@ package enum RustModules {
     }
 
     /// A glob `use a::*`: the path it reads every name of, and the inline modules it is declared in.
-    package struct Glob: Hashable, Sendable {
+    package struct Glob: Codable, Hashable, Sendable {
         package let path: [String]
         package let module: [String]
         package var scope: Range<Int>?
@@ -35,6 +35,8 @@ package enum RustModules {
         var unconditional: [[String]]?
         /// True when an inner `#![cfg(...)]` gates the whole file; absent otherwise and in earlier encodings.
         var conditional: Bool?
+        var exports: [Import]?
+        var exportGlobs: [Glob]?
     }
 
     package struct ExpandedImport {

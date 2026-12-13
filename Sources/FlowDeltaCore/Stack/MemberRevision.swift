@@ -25,6 +25,15 @@ package struct RustResultType: Hashable, Sendable {
     let module: RustModules.Module
     let scope: MemberScope
     let owner: RustModules.Module
+    let ownerSpelling: String
+    var origins: Set<RustModules.Module> = []
+    var borrowedIndirections: [String] = []
+
+    package var indirections: [String] {
+        let written = borrowedIndirections + RustModules.receiverIndirections(spelling)
+        return RustModules.receiverPointee(spelling) == "Self"
+            ? written + RustModules.receiverIndirections(ownerSpelling) : written
+    }
 }
 
 /// What a member read's receiver says about the type it reads.
@@ -70,15 +79,33 @@ package struct MemberTypeNames: Equatable, Sendable {
     /// The result types each callable name declares, by family.
     private var results: [MemberFamily: [String: Set<String>]] = [:]
     private var rustSignatures: [String: [Int: RustModules.CallableSignature]] = [:]
-    private var rustResults: [String: Set<RustCallableResult>] = [:]
+    var rustResults: [String: Set<RustCallableResult>] = [:]
     /// The Rust types' full paths, each in the crates that include its file.
-    private var rustTypes: Set<RustModules.Module> = []
-    private var rustImports: [String: [RustModules.Import]] = [:]
-    private let rustIndex: RustModules.Index?
+    var rustTypes: [RustModules.Module: Set<RustDeclaration>] = [:]
+    var rustImports: [String: [RustModules.Import]] = [:]
+    var rustGlobs: [String: [RustModules.Glob]] = [:]
+    var rustAssociatedTypes: [String: [RustModules.AssociatedType]] = [:]
+    var rustSelfContexts: [String: [RustSelfContext]] = [:]
+    let rustIndex: RustModules.Index?
 
-    private struct RustCallableResult: Hashable, Sendable {
+    struct RustDeclaration: Hashable, Sendable {
+        let file: String
+        let offset: Int
+    }
+
+    struct RustCallableResult: Hashable, Sendable {
         let owner: RustModules.Module
+        let ownerSpelling: String
+        let trait: String?
+        let scope: MemberScope
         let result: RustResultType?
+    }
+
+    struct RustSelfContext: Equatable, Sendable {
+        let body: Range<Int>
+        let path: [String]
+        let spelling: String
+        let trait: String?
     }
 
     struct PythonCallable: Hashable, Sendable {
@@ -101,8 +128,11 @@ package struct MemberTypeNames: Equatable, Sendable {
         for snapshot in snapshots {
             switch snapshot.language {
             case .rust:
-                rustSignatures[snapshot.path] = snapshot.rustFacts?.signatures
-                rustImports[snapshot.path] = snapshot.rustFacts?.imports
+                let facts = snapshot.rustFacts
+                rustSignatures[snapshot.path] = facts?.signatures
+                rustImports[snapshot.path] = facts?.imports
+                rustGlobs[snapshot.path] = facts?.globs
+                rustAssociatedTypes[snapshot.path] = facts?.associatedTypes
             case .swift:
                 for alias in snapshot.swiftAliases {
                     swiftAliasNames.insert(alias.name)
@@ -147,7 +177,10 @@ package struct MemberTypeNames: Equatable, Sendable {
         let result: String? = if language == .rust,
                                  let signature = rustSignatures[entity.path]?[entity.body.range.start.utf16Offset]
         {
-            signature.result
+            signature.result.flatMap { result in
+                let head = RustModules.pathSegments(RustModules.receiverPointee(result)).first
+                return head.map(signature.typeParameters.contains) == true ? nil : result
+            }
         } else {
             MemberDeclarations.resultType(of: entity, language: language)
         }
@@ -174,14 +207,30 @@ package struct MemberTypeNames: Equatable, Sendable {
             .init(crate: RustModules.crate(ofPath: entity.path), path: RustModules.module(of: entity))
         ]
         if entity.kind == .type {
-            rustTypes.formUnion(modules.map { .init(crate: $0.crate, path: scope.typePath) })
+            let declaration = RustDeclaration(file: entity.path, offset: entity.range.start.utf16Offset)
+            for module in modules {
+                let path = module.path + [RustModules.identifier(entity.name)]
+                rustTypes[.init(crate: module.crate, path: path), default: []].insert(declaration)
+            }
         }
         guard MemberDeclarations.isCallable(entity.kind) else { return }
+        let spelling = entity.resolvedContainerPath.last ?? ""
+        let trait = RustModules.trait(of: entity)
+        if !spelling.isEmpty {
+            rustSelfContexts[entity.path, default: []].append(.init(
+                body: entity.body.range.utf16Range, path: scope.typePath, spelling: spelling, trait: trait
+            ))
+        }
         for module in modules {
             let owner = scope.typePath.isEmpty ? module : RustModules.Module(crate: module.crate, path: scope.typePath)
             rustResults[RustModules.identifier(entity.name), default: []].insert(.init(
                 owner: owner,
-                result: result.map { RustResultType(spelling: $0, module: module, scope: scope, owner: owner) }
+                ownerSpelling: spelling,
+                trait: trait,
+                scope: scope,
+                result: result.map {
+                    RustResultType(spelling: $0, module: module, scope: scope, owner: owner, ownerSpelling: spelling)
+                }
             ))
         }
     }
@@ -255,110 +304,6 @@ package struct MemberTypeNames: Equatable, Sendable {
     package func result(of callable: String, family: MemberFamily) -> String? {
         guard let types = results[family]?[callable], types.count == 1 else { return nil }
         return types.first
-    }
-
-    /// The result of the callable that a call names through an owner's path, within the crate that the path names;
-    /// nil when no callable of the name answers, and `.some(nil)` when those that do disagree. The owners at the path
-    /// itself answer first, then those a re-export can bring there (`rustOwnerTier`).
-    func rustResult(of callable: String, through owner: String, in module: [String], file: String, at offset: Int)
-        -> RustResultType??
-    {
-        guard let rustIndex else { return nil }
-        let written = RustModules.pathSegments(owner)
-        let absolute = owner.hasPrefix("::")
-        let inline = Array(module.dropFirst(RustModules.module(ofPath: file).count))
-        let imports = rustImports[file, default: []].filter {
-            $0.module == inline && ($0.scope?.contains(offset) ?? true)
-        }
-        let named = rustResults[RustModules.identifier(callable), default: []]
-        var tiers: [Set<RustCallableResult>] = [[], [], []]
-        for location in rustIndex.modules(at: file) {
-            let local = RustModules.Module(crate: location.crate, path: location.path + inline)
-            // The path that the visible imports make of the written one, as `qualifierModules` expands it.
-            let expansion = RustModules.expandImports(
-                written,
-                imports: imports,
-                absolute: absolute,
-                qualifier: true,
-                localModule: { rustIndex.declaresModule(.init(crate: local.crate, path: local.path + [$0])) },
-                importsModule: { rustIndex.importsModule($0, from: local) }
-            )
-            let expanded = expansion?.path ?? written
-            let relative = Array(expanded.drop { ["crate", "self", "super"].contains($0) })
-            let placed = rustIndex.placesHead(of: expanded, absolute: expansion?.absolute ?? absolute, from: local)
-            for qualified in rustIndex.qualifierModules(written, from: local, imports: imports, absolute: absolute) {
-                let suffix = qualified.crate == location.crate && !absolute ? relative : qualified.path
-                let nominal = Array(qualified.path.dropLast()) + qualified.path.suffix(1).map(RustModules.typeStem)
-                // Only a path into the analyzed files that declares no type itself can be a re-export of one.
-                let reexports = placed && !rustTypes.contains(.init(crate: qualified.crate, path: nominal))
-                for result in named where qualified.crate == result.owner.crate {
-                    let tier = Self.rustOwnerTier(
-                        result.owner.path, path: qualified.path, suffix: suffix, reexports: reexports
-                    )
-                    if let tier {
-                        tiers[tier].insert(result)
-                    }
-                }
-            }
-        }
-        guard let results = tiers.first(where: { !$0.isEmpty }) else { return nil }
-        return .some(agreedRustResult(of: results))
-    }
-
-    /// How well a callable's owner answers a call through a path that resolves to `path`, lower first: 0 for that
-    /// path itself; 1 for an owner that ends with `suffix`, the path as its imports expand it, or with its type
-    /// stems, which a re-export of the owner or of a module around it brings there; 2 for an owner whose name alone
-    /// is the path's type, when the path `reexports`: it starts in the analyzed files and declares no type itself, so
-    /// its module can only re-export the type. Nil for any other owner.
-    private static func rustOwnerTier(_ owner: [String], path: [String], suffix: [String], reexports: Bool) -> Int? {
-        if owner == path {
-            return 0
-        }
-        let nominal = suffix.map(RustModules.typeStem)
-        guard let type = nominal.last else { return nil }
-        if owner.suffix(suffix.count).elementsEqual(suffix) || owner.suffix(nominal.count).elementsEqual(nominal) {
-            return 1
-        }
-        return reexports && type.first?.isUppercase == true && owner.last == type ? 2 : nil
-    }
-
-    /// What decides the type that a declared result names: the owner alone for `Self`, and otherwise the spelling
-    /// and where it is read, which are the file, its inline module and the block-scoped `use` declarations around
-    /// the callable.
-    private struct RustResultMeaning: Hashable {
-        let spelling: String
-        let owner: [String]
-        var file: String?
-        var inlineModule: [String] = []
-        var blockImports: Set<RustModules.Import> = []
-    }
-
-    /// The result that every one of the callables declares, or nil when one declares none or two name different
-    /// types. Several `impl From<_> for Cart` each declare `from`, and a file that two crates include declares each
-    /// of its callables once per crate; the one read through the smallest crate, then the first in its file, stands
-    /// for those that agree.
-    private func agreedRustResult(of callables: Set<RustCallableResult>) -> RustResultType? {
-        let declared = callables.compactMap(\.result)
-        guard declared.count == callables.count, Set(declared.map(rustMeaning)).count == 1 else { return nil }
-        return declared.min { first, second in
-            (first.module.crate, first.scope.path, first.scope.rustOffset ?? -1)
-                < (second.module.crate, second.scope.path, second.scope.rustOffset ?? -1)
-        }
-    }
-
-    private func rustMeaning(of result: RustResultType) -> RustResultMeaning {
-        guard result.spelling != "Self" else { return RustResultMeaning(spelling: "Self", owner: result.owner.path) }
-        let scope = result.scope
-        let offset = scope.rustOffset ?? -1
-        return RustResultMeaning(
-            spelling: result.spelling,
-            owner: result.owner.path,
-            file: scope.path,
-            inlineModule: scope.rustInlineModule,
-            blockImports: Set(rustImports[scope.path, default: []].filter { binding in
-                binding.module == scope.rustInlineModule && binding.scope?.contains(offset) == true
-            })
-        )
     }
 }
 

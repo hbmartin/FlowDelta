@@ -198,9 +198,8 @@ final class PR73RustMemberTests: XCTestCase {
         )
     }
 
-    /// Two types of the name in the crate leave a re-exported path unresolved, and a path through a name that is no
-    /// crate or module of the analyzed files never means the reader's own type of that name.
-    func testAPathToAnAmbiguousOrUnknownTypeStaysUnresolved() throws {
+    /// An explicit re-export identifies its type even when another module declares the same name.
+    func testAReexportDisambiguatesTypesButAnUnknownPathStaysUnresolved() throws {
         let report = try analyzeMembers(Self.reexportingLibrary + [
             ("mylib/src/legacy.rs", .rust, "", "pub struct Cart;\nimpl Cart { pub fn pack_order(&self) {} }\n"),
             ("mylib/tests/api.rs", .rust, "", """
@@ -212,7 +211,7 @@ final class PR73RustMemberTests: XCTestCase {
         ])
 
         XCTAssertEqual(calls(in: report, from: ["built", "foreign"], to: ["pack_order", "pad_left"]), [
-            "built -> ?pack_order -",
+            "built -> Cart.pack_order receiver mylib/src/models.rs",
             "foreign -> ?pad_left -"
         ])
     }
@@ -267,10 +266,8 @@ final class PR73RustMemberTests: XCTestCase {
         ])
     }
 
-    /// Two owners of the name that declare the factory with different results leave the call's result unknown. A
-    /// type that the path's own module declares is never another module's type of that name: its constructor builds
-    /// its own type. A path into a crate that the analyzed files do not have names none of their owners.
-    func testAFactoryOfAnAmbiguousOrDeclaredOwnerIsNotGuessed() throws {
+    /// Explicit exports and local owners identify distinct factories even when other modules reuse the owner name.
+    func testAFactoryUsesItsExportedOrDeclaredOwner() throws {
         let report = try analyzeMembers(Self.reexportedOwner + [
             ("src/lib.rs", .rust, "", """
             mod models;
@@ -278,8 +275,9 @@ final class PR73RustMemberTests: XCTestCase {
             mod guest;
             pub mod api;
             pub mod local;
+            use local::DefaultUser;
             use serde_like::User as Foreign;
-            pub fn ambiguous() { crate::api::User::find(1).save_record(); }
+            pub fn exported() { crate::api::User::find(1).save_record(); }
             pub fn declared() { crate::local::User::new().save_record(); }
             pub fn foreign() { Foreign::new().save_record(); }
             pub fn outside() { serde_like::User::new().save_record(); }
@@ -293,16 +291,24 @@ final class PR73RustMemberTests: XCTestCase {
                 pub fn new() -> Audit { Audit }
             }
             """),
-            ("src/local.rs", .rust, "", "pub struct User;\nimpl User { pub fn save_record(&self) {} }\n"),
+            ("src/local.rs", .rust, "", """
+            #[derive(Default)]
+            pub struct User;
+            impl User { pub fn save_record(&self) {} }
+            pub trait DefaultUser: Default { fn new() -> Self { Self::default() } }
+            impl DefaultUser for User {}
+            pub fn local() { User::new().save_record(); }
+            """),
             ("src/guest.rs", .rust, "", "use serde_like::User;\npub fn imported() { User::new().save_record(); }\n")
         ])
 
-        let callers: Set = ["ambiguous", "declared", "foreign", "outside", "imported"]
+        let callers: Set = ["declared", "exported", "foreign", "imported", "local", "outside"]
         XCTAssertEqual(calls(in: report, from: callers, to: ["save_record"]), [
-            "ambiguous -> ?save_record -",
             "declared -> User.save_record receiver src/local.rs",
+            "exported -> User.save_record receiver src/models.rs",
             "foreign -> ?save_record -",
             "imported -> ?save_record -",
+            "local -> User.save_record receiver src/local.rs",
             "outside -> ?save_record -"
         ])
     }
@@ -346,15 +352,18 @@ final class PR73RustMemberTests: XCTestCase {
     /// An owner's path is absolute only when `::` starts it: a turbofish between segments is part of the path, a
     /// qualified-self prefix is not, and a `>` that closes nothing leaves the path absolute.
     func testAnOwnerPathIsAbsoluteOnlyFromItsStart() throws {
-        XCTAssertEqual(try ownerPath(of: "Item", in: "<Cart as Shop>::Item::load()"), "Item")
-        XCTAssertEqual(try ownerPath(of: "Item", in: "<Bag<Bag<Cart>> as Shop>::Item::load()"), "Item")
+        XCTAssertEqual(try ownerPath(of: "Item", in: "<Cart as Shop>::Item::load()"), "<Cart as Shop>::Item")
+        XCTAssertEqual(
+            try ownerPath(of: "Item", in: "<Bag<Bag<Cart>> as Shop>::Item::load()"), "<Bag<Bag<Cart>> as Shop>::Item"
+        )
         XCTAssertEqual(try ownerPath(of: "Inner", in: "Outer::<u8>::Inner::make()"), "Outer::<u8>::Inner")
         XCTAssertEqual(
-            try ownerPath(of: "Inner", in: "crate::Outer::<u8, u16>::Inner::make()"), "crate::Outer::<u8,u16>::Inner"
+            try ownerPath(of: "Inner", in: "crate::Outer::<u8, u16>::Inner::make()"), "crate::Outer::<u8, u16>::Inner"
         )
         XCTAssertEqual(try ownerPath(of: "Type", in: "::std_like::Type::make()"), "::std_like::Type")
         XCTAssertEqual(try ownerPath(of: "Type", in: "limit > ::std_like::Type::make()"), "::std_like::Type")
         XCTAssertEqual(try ownerPath(of: "Type", in: "{ a < b }; c > ::Type::make()"), "::Type")
+        XCTAssertEqual(try ownerPath(of: "Type", in: "a < b && c > ::dep::Type::make()"), "::dep::Type")
         XCTAssertEqual(try ownerPath(of: "Type", in: "util::Type::make()"), "util::Type")
     }
 
@@ -364,9 +373,10 @@ final class PR73RustMemberTests: XCTestCase {
             path: "src/lib.rs", revision: RevisionIdentity("r"), language: .rust, text: "fn probe() { \(expression); }"
         )
         let entities = try SourceEntityExtractor().entities(in: SourceSyntaxParser().parse(snapshot))
-        let tokens = try MemberDeclarations.leaves(of: XCTUnwrap(entities.first { $0.name == "probe" }).body)
-        let index = try XCTUnwrap(tokens.lastIndex { $0.text == owner }, expression)
-        return MemberReader.rustOwnerPath(endingAt: index, in: tokens)
+        let body = try XCTUnwrap(entities.first { $0.name == "probe" }).body
+        return try XCTUnwrap(MemberReader.rustExpressionSites(in: body).calls.values
+            .first { $0.owner.hasSuffix(owner) })
+            .owner
     }
 
     // MARK: Reference impls
@@ -490,5 +500,116 @@ final class PR73RustMemberTests: XCTestCase {
             let target = callee.external ? "?\(name) -" : "\(name) \(edge.resolution?.rawValue ?? "-")"
             return "\(reader) -> \(target)\(callee.path.map { " " + $0 } ?? "")"
         }.sorted()
+    }
+}
+
+extension PR73RustMemberTests {
+    func testProjectionUsesTheAssociatedTypeInPlaceOfTheLexicalName() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        pub struct Cart;
+        pub struct Item;
+        pub struct Account;
+        pub struct Wrong;
+        pub struct Right;
+        impl Wrong { pub fn record(&self) {} }
+        impl Right { pub fn record(&self) {} }
+        impl Item { pub fn load() -> Wrong { Wrong } }
+        impl Account { pub fn load() -> Right { Right } }
+        pub trait Shop { type Item; }
+        impl Shop for Cart { type Item = Account; }
+        pub fn projected() { <Cart as Shop>::Item::load().record(); }
+        """)])
+        XCTAssertEqual(calls(in: report, from: ["projected"], to: ["record"]), [
+            "projected -> Right.record receiver src/lib.rs"
+        ])
+    }
+
+    func testComparisonsPreserveAnAbsoluteFactoryOwner() throws {
+        let report = try analyzeMembers([
+            ("crates/ext/src/lib.rs", .rust, "", """
+            pub struct Type;
+            pub struct External;
+            impl Type { pub fn build() -> External { External } }
+            impl External { pub fn value(&self) -> i32 { 2 } }
+            """),
+            ("app/src/lib.rs", .rust, "", """
+            mod ext {
+                pub struct Type;
+                pub struct Local;
+                impl Type { pub fn build() -> Local { Local } }
+                impl Local { pub fn value(&self) -> i32 { 1 } }
+            }
+            pub fn compared(x: i32, y: i32) -> bool { x < y && x > ::ext::Type::build().value() }
+            """)
+        ])
+        XCTAssertEqual(calls(in: report, from: ["compared"], to: ["build", "value"]), [
+            "compared -> External.value receiver crates/ext/src/lib.rs",
+            "compared -> Type.build receiver crates/ext/src/lib.rs"
+        ])
+    }
+
+    func testAliasesAndGenericResultsDoNotBindToConcreteNamesakes() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        mod models {
+            pub struct User;
+            pub struct Item;
+            impl User { pub fn make() -> Self { Self } pub fn save(&self) {} }
+            impl Item { pub fn save(&self) {} }
+        }
+        mod other {
+            pub struct Account;
+            impl Account { pub fn make() -> Self { Self } pub fn save(&self) {} }
+        }
+        mod api { pub use crate::other::Account as User; }
+        mod factory { pub fn identity<Item>(input: Item) -> Item { input } }
+        pub fn annotation(item: api::User) { item.save(); }
+        pub fn aliased() { api::User::make().save(); }
+        pub fn generic(input: other::Account) { factory::identity(input).save(); }
+        """)])
+        XCTAssertEqual(calls(in: report, from: ["annotation", "aliased", "generic"], to: ["save"]), [
+            "aliased -> other.Account.save receiver src/lib.rs",
+            "annotation -> other.Account.save receiver src/lib.rs",
+            "generic -> ?save -"
+        ])
+    }
+
+    func testSharedFactoryCannotConflateDistinctCrateResults() throws {
+        let roots = "mod shared; pub struct Item; impl Item { pub fn save(&self) {} }"
+        let library = "pub struct Cart; impl Cart { pub fn open() -> Self { Self } pub fn save(&self) {} }"
+        let report = try analyzeMembers([
+            ("src/lib.rs", .rust, "", roots),
+            ("src/main.rs", .rust, "", roots + " fn main() {}"),
+            ("src/shared.rs", .rust, "", """
+            pub fn factory() -> crate::Item { crate::Item }
+            pub fn shared() { crate::shared::factory().save(); }
+            pub fn external() { util::Cart::open().save(); }
+            """),
+            ("first/util/src/lib.rs", .rust, "", library),
+            ("second/util/src/lib.rs", .rust, "", library)
+        ])
+        XCTAssertEqual(calls(in: report, from: ["shared", "external"], to: ["save"]), [
+            "external -> ?save -", "shared -> ?save -"
+        ])
+    }
+
+    func testFactoriesInSeparateFilesCanReturnTheSameCrateType() throws {
+        let report = try analyzeMembers([
+            ("src/lib.rs", .rust, "", """
+            mod first;
+            mod second;
+            pub struct Cart;
+            impl Cart { pub fn save(&self) {} }
+            pub fn read() { Cart::from(first::A).save(); }
+            """),
+            ("src/first.rs", .rust, "", """
+            pub struct A;
+            impl From<A> for crate::Cart { fn from(_: A) -> crate::Cart { crate::Cart } }
+            """),
+            ("src/second.rs", .rust, "", """
+            pub struct B;
+            impl From<B> for crate::Cart { fn from(_: B) -> crate::Cart { crate::Cart } }
+            """)
+        ])
+        XCTAssertEqual(calls(in: report, from: ["read"], to: ["save"]), ["read -> Cart.save receiver src/lib.rs"])
     }
 }

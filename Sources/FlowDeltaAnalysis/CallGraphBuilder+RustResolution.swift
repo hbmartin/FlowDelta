@@ -1,6 +1,24 @@
 import FlowDeltaCore
 
 extension CallResolver {
+    func resolveRustReceiver(
+        _ origins: Set<RustModules.Module>, indirections: [String]?, site: CallSite, for caller: Caller
+    ) -> Resolved? {
+        var answer: Resolved?
+        for origin in origins {
+            guard let found = resolveTypePath(
+                origin.path,
+                written: nil,
+                site: site,
+                for: caller,
+                rustCrate: origin.crate,
+                rustIndirections: indirections
+            ), answer == nil || answer?.node == found.node else { return nil }
+            answer = found
+        }
+        return answer
+    }
+
     func resolveRustBare(_ site: CallSite, for caller: Caller) -> Resolved? {
         agreedRustTarget(for: caller) { module in
             let imports = rustUses(of: caller, at: site.offset)
@@ -31,90 +49,69 @@ extension CallResolver {
 
     func resolveRustPath(_ operand: String, site: CallSite, for caller: Caller) -> Resolved? {
         if operand == "Self" {
-            let candidates = caller.candidates(named: site.name)
-                .filter { !$0.isFree && $0.containerPath == caller.scope.typePath }
+            let owner = RustModules.receiverIndirections(caller.entity.resolvedContainerPath.last ?? "")
+            let candidates = caller.candidates(named: site.name).filter {
+                !$0.isFree && $0.containerPath == caller.scope.typePath
+                    && RustModules.receiverIndirections($0.rustImplOwner ?? "") == owner
+            }
             let ownTrait = RustModules.trait(of: caller.entity)
             let matching = candidates.filter { $0.rustTrait == ownTrait }
-            return pick(
-                rustImpls(matching.isEmpty ? candidates : matching, preferring: rustOwnIndirections(of: caller)),
-                for: site,
-                as: .receiver
+            return pick(matching.isEmpty ? candidates : matching, for: site, as: .receiver)
+        }
+        let qualified = RustModules.qualifiedTrait(in: operand)
+        let spelling = qualified?.owner ?? operand
+        let indirections = RustModules.receiverIndirections(spelling)
+        let scope = caller.scope.atRustOffset(site.offset)
+        let names = index.typeNames(on: scope.side)
+        return agreedRustTarget(for: caller) { module in
+            let owners = names.rustQualifiedOwners(
+                RustModules.receiverPointee(spelling), in: module, scope: scope
             )
+            guard owners.count == 1, let owner = owners.first else { return nil }
+            if qualified == nil,
+               let function = pick(rustFunctions(named: site.name, in: owners, for: caller), for: site, as: .direct)
+            {
+                return function
+            }
+            let nominal = owner.path.last.map { Array(owner.path.dropLast()) + [RustModules.typeStem($0)] }
+            let candidates = caller.candidates(named: site.name).filter { candidate in
+                !candidate.isFree && candidate.rustModules.contains { $0.crate == owner.crate }
+                    && RustModules.receiverIndirections(candidate.rustImplOwner ?? "") == indirections
+                    && (qualified == nil || RustModules.pathSegments(candidate.rustTrait ?? "").last
+                        == RustModules.pathSegments(qualified?.trait ?? "").last)
+            }
+            let exact = candidates.filter { $0.containerPath == owner.path }
+            let matching = exact.isEmpty ? candidates.filter { $0.containerPath == nominal } : exact
+            let inherent = matching.filter { $0.rustTrait == nil }
+            return pick(inherent.isEmpty ? matching : inherent, for: site, as: .receiver)
         }
-        if let typed = RustModules.qualifiedTrait(in: operand) {
-            return resolveRustType(typed.owner, trait: typed.trait, site: site, for: caller)
-        }
-        let segments = RustModules.pathSegments(operand)
-        let absolute = operand.hasPrefix("::")
-        if let found = agreedRustTarget(for: caller, resolve: { module in
-            let modules = caller.callables.rustModules.qualifierModules(
-                segments, from: module, imports: rustUses(of: caller, at: site.offset), absolute: absolute
-            )
-            return pick(rustFunctions(named: site.name, in: modules, for: caller), for: site, as: .direct)
-        }) {
-            return found
-        }
-        return resolveRustType(operand, trait: nil, site: site, for: caller)
     }
 
-    private func resolveRustType(_ spelling: String, trait: String?, site: CallSite, for caller: Caller) -> Resolved? {
-        let pointee = RustModules.receiverPointee(spelling)
-        let indirections = RustModules.receiverIndirections(spelling)
-        let parts = RustModules.pathSegments(pointee)
-        guard let writtenType = parts.last else { return nil }
-        let imports = rustUses(of: caller, at: site.offset)
-        let absolute = pointee.hasPrefix("::")
-        let explicit = !absolute && parts.count == 1 ? visibleRustImport(writtenType, in: imports) : nil
-        let effective = explicit?.path ?? parts
-        guard let type = effective.last else { return nil }
-        let base = RustModules.typeStem(type)
-        let owners = agreedRustTarget(for: caller) { module in
-            let origins = caller.callables.rustModules.qualifierModules(
-                Array(effective.dropLast()), from: module, imports: imports, absolute: explicit?.absolute ?? absolute
-            )
-            let candidates = caller.candidates(named: site.name).filter { callable in
-                !callable.isFree && (trait == nil || RustModules.pathSegments(callable.rustTrait ?? "").last
-                    == RustModules.pathSegments(trait ?? "").last)
-            }
-            func matches(_ callable: Callable, owner: String) -> Bool {
-                origins.contains { origin in
-                    callable.rustModules.contains { $0.crate == origin.crate }
-                        && callable.containerPath == origin.path + [owner]
+    /// Rust tests each dereferenced receiver, followed at that level by its shared and mutable borrows.
+    func rustImpls(_ candidates: [Callable], receiver: [String]?) -> [Callable] {
+        guard let receiver else { return candidates }
+        let known = candidates.compactMap { candidate -> (Callable, [String])? in
+            guard let prefix = candidate.rustReceiverIndirections else { return nil }
+            return (candidate, prefix + RustModules.receiverIndirections(candidate.rustImplOwner ?? ""))
+        }
+        guard known.count == candidates.count else { return candidates }
+        for depth in 0 ... receiver.count {
+            let remaining = Array(receiver.dropFirst(depth))
+            for form in [remaining, ["&"] + remaining, ["&mut"] + remaining] {
+                let matching = known.filter { $0.1 == form }.map(\.0)
+                if !matching.isEmpty {
+                    let inherent = matching.filter { $0.rustTrait == nil }
+                    return inherent.isEmpty ? matching : inherent
                 }
             }
-            let applicable = trait == nil ? candidates : candidates.filter {
-                RustModules.receiverIndirections($0.rustImplOwner ?? "") == indirections
-            }
-            let specific = applicable.filter { matches($0, owner: type) }
-            let matching = specific.isEmpty ? applicable.filter { matches($0, owner: base) } : specific
-            guard trait == nil else { return pick(matching, for: site, as: .receiver) }
-            let inherent = matching.filter { $0.rustTrait == nil }
-            return pick(rustImpls(inherent.isEmpty ? matching : inherent), for: site, as: .receiver)
         }
-        if owners != nil || explicit != nil || effective.count > 1 || trait != nil || absolute {
-            return owners
-        }
-        return resolveType(type, site: site, for: caller)
+        return []
     }
 
-    /// A type and a reference to it share the type as their container, so their impls' methods of one name are told
-    /// apart by the indirection of the impl's owner. A method call tries the type itself first: `set.into_iter()` and
-    /// `Set::into_iter(set)` take `impl IntoIterator for Set`, not the one `for &Set`. `self` and `Self` in an impl
-    /// for a reference are that reference, so the caller passes its own indirections to prefer. Impls for references
-    /// alone stay, so that the only one is taken.
-    func rustImpls(_ candidates: [Callable], preferring indirections: [String] = []) -> [Callable] {
-        for preferred in [indirections, []] {
-            let impls = candidates.filter { RustModules.receiverIndirections($0.rustImplOwner ?? "") == preferred }
-            if !impls.isEmpty {
-                return impls
-            }
-        }
-        return candidates
-    }
-
-    /// The indirections of the owner of the impl that the caller is declared in: `["&"]` in `impl Tr for &Set`.
-    func rustOwnIndirections(of caller: Caller) -> [String] {
-        RustModules.receiverIndirections(caller.entity.resolvedContainerPath.last ?? "")
+    func rustOwnIndirections(of caller: Caller) -> [String]? {
+        let name = RustModules.identifier(caller.entity.name)
+        let form = caller.candidates(named: name).first { $0.node == caller.node }?.rustReceiverIndirections
+        return form.map { $0 + RustModules.receiverIndirections(caller.entity.resolvedContainerPath.last ?? "") }
     }
 
     private func agreedRustTarget(

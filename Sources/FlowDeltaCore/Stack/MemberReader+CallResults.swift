@@ -6,6 +6,9 @@ extension MemberReader {
     func callResult(
         endingAt close: Int, in tokens: [SyntaxNode], context: Context, followLocalMethod: Bool = true
     ) -> MemberReceiver {
+        if context.family == .rust, let call = context.rustCalls[tokens[close].range.end.utf16Offset] {
+            return rustAssociatedCallResult(call, context: context)
+        }
         guard let index = Self.callOpening(endingAt: close, in: tokens), index > 0, tokens[index - 1].isNamed
         else { return .opaque }
         let family = context.family
@@ -53,8 +56,7 @@ extension MemberReader {
             return .type(type)
         }
         if family == .rust, index >= 3, tokens[index - 2].text == "::" {
-            let path = Self.rustOwnerPath(endingAt: index - 3, in: tokens)
-            return rustAssociatedCallResult(callee, owner: tokens[index - 3], path: path, context: context)
+            return .opaque
         }
         if typeNames.declared[family]?.contains(callee) == true || family != .go && callee.first?.isUppercase == true {
             return family == .script ? .scriptType(callee, isStatic: false) : .type(callee)

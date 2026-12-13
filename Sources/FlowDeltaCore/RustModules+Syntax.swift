@@ -6,6 +6,9 @@ package extension RustModules {
     struct FileFacts: Sendable {
         package var imports: [Import] = []
         package var globs: [Glob] = []
+        var exports: [Import] = []
+        var exportGlobs: [Glob] = []
+        var associatedTypes: [AssociatedType] = []
         /// External modules by their enclosing inline path, including the module's own name.
         package var externalModules: [[String]] = []
         package var declaredModules: [[String]] = []
@@ -20,6 +23,17 @@ package extension RustModules {
         package let parameterCount: Int
         package let takesReceiver: Bool
         let result: String?
+        let typeParameters: Set<String>
+        package let receiverIndirections: [String]?
+    }
+
+    struct AssociatedType: Equatable, Sendable {
+        let module: [String]
+        let owner: String
+        let trait: String
+        let name: String
+        let target: String
+        let typeParameters: Set<String>
     }
 
     struct Macro: Sendable {
@@ -30,14 +44,18 @@ package extension RustModules {
     }
 
     static func moduleDeclarations(in text: String) -> ModuleDeclarations? {
-        facts(in: text).map {
-            ModuleDeclarations(
-                external: $0.externalModules,
-                declared: $0.declaredModules,
-                unconditional: $0.unconditionalModules,
-                conditional: $0.isConditional ? true : nil
-            )
-        }
+        facts(in: text).map { declarations(from: $0) }
+    }
+
+    internal static func declarations(from facts: FileFacts?) -> ModuleDeclarations {
+        ModuleDeclarations(
+            external: facts?.externalModules ?? [],
+            declared: facts?.declaredModules ?? [],
+            unconditional: facts?.unconditionalModules,
+            conditional: facts?.isConditional == true ? true : nil,
+            exports: facts.flatMap { $0.exports.isEmpty ? nil : $0.exports },
+            exportGlobs: facts.flatMap { $0.exportGlobs.isEmpty ? nil : $0.exportGlobs }
+        )
     }
 
     static func identifier(_ spelling: String) -> String {
@@ -209,10 +227,16 @@ private struct RustFileSyntax {
     ) -> Bool {
         switch node.nodeType {
         case "use_declaration":
+            let importsStart = facts.imports.count
+            let globsStart = facts.globs.count
             if let argument = node.child(byFieldName: "argument"),
                !readUse(argument, at: location, remaining: &remaining, into: &facts)
             {
                 return false
+            }
+            if location.scope == nil, node.namedChild(at: 0)?.nodeType == "visibility_modifier" {
+                facts.exports.append(contentsOf: facts.imports.dropFirst(importsStart))
+                facts.exportGlobs.append(contentsOf: facts.globs.dropFirst(globsStart))
             }
             return true
         case "extern_crate_declaration":
@@ -225,6 +249,20 @@ private struct RustFileSyntax {
             if let signature = signature(of: node, remaining: &remaining) {
                 let body = node.child(byFieldName: "body") ?? node
                 facts.signatures[body.range.location] = signature
+            }
+        case "type_item":
+            if let impl = node.parent?.parent, impl.nodeType == "impl_item",
+               let owner = impl.child(byFieldName: "type"), let trait = impl.child(byFieldName: "trait"),
+               let name = node.child(byFieldName: "name"), let target = node.child(byFieldName: "type")
+            {
+                facts.associatedTypes.append(.init(
+                    module: location.module,
+                    owner: written(owner),
+                    trait: written(trait),
+                    name: written(name),
+                    target: written(target),
+                    typeParameters: typeParameters(of: impl)
+                ))
             }
         case "macro_definition":
             if let name = spelling(node.child(byFieldName: "name")) {
@@ -244,31 +282,54 @@ private struct RustFileSyntax {
         var parameter = parameters.namedChild(at: 0)
         var count = 0
         var receiver = false
+        var receiverIndirections: [String]?
         while let current = parameter {
             guard remaining > 0 else { return nil }
             remaining -= 1
             if current.nodeType == "self_parameter" || current.child(byFieldName: "pattern")?.nodeType == "self" {
                 receiver = true
+                if let type = current.child(byFieldName: "type") {
+                    let spelling = written(type)
+                    if RustModules.receiverPointee(spelling) == "Self" {
+                        receiverIndirections = RustModules.receiverIndirections(spelling)
+                    }
+                } else if current.nodeType == "self_parameter" {
+                    let spelling = written(current)
+                    receiverIndirections = spelling.hasPrefix("&") ? RustModules.receiverIndirections(spelling) : []
+                }
             } else if current.nodeType == "parameter" || current.nodeType == "variadic_parameter" {
                 count += 1
             }
             parameter = current.nextNamedSibling
         }
-        var result: String?
-        if var type = node.child(byFieldName: "return_type") {
-            while type.nodeType == "reference_type", let inner = type.child(byFieldName: "type") {
-                guard remaining > 0 else { return nil }
-                remaining -= 1
-                type = inner
-            }
-            switch type.nodeType {
-            case "type_identifier", "scoped_type_identifier", "generic_type", "primitive_type":
-                result = RustModules.pathSegments(text.substring(with: type.range)).joined(separator: "::")
-            default:
-                break
-            }
+        let result = node.child(byFieldName: "return_type").map(written)
+        var genericNames = typeParameters(of: node)
+        if let container = node.parent?.parent, ["impl_item", "trait_item"].contains(container.nodeType ?? "") {
+            genericNames.formUnion(typeParameters(of: container))
         }
-        return RustModules.CallableSignature(parameterCount: count, takesReceiver: receiver, result: result)
+        return RustModules.CallableSignature(
+            parameterCount: count,
+            takesReceiver: receiver,
+            result: result,
+            typeParameters: genericNames,
+            receiverIndirections: receiverIndirections
+        )
+    }
+
+    private func typeParameters(of node: Node) -> Set<String> {
+        var child = node.child(byFieldName: "type_parameters")?.namedChild(at: 0)
+        var result: Set<String> = []
+        while let parameter = child {
+            if parameter.nodeType == "type_parameter", let name = parameter.child(byFieldName: "name") {
+                result.insert(written(name))
+            }
+            child = parameter.nextNamedSibling
+        }
+        return result
+    }
+
+    private func written(_ node: Node) -> String {
+        text.substring(with: node.range)
     }
 
     private func readUse(

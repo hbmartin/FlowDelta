@@ -44,13 +44,13 @@ extension SourceEntityExtractor {
         let parameters = Set(node.firstChild(fieldName: "type_parameters")?.children.compactMap {
             $0.firstChild(fieldName: "name")?.text
         } ?? [])
+        let elidable = rustElidableLifetimes(of: node, parameters: parameters)
         var nominal = type
-        // A reference's lifetime is a name the `impl` chooses, so `&'a Vector` and `&Vector` are one owner.
         var omitted: Set<StableID> = []
         while ["reference_type", "pointer_type"].contains(nominal.kind),
               let inner = nominal.firstChild(fieldName: "type")
         {
-            omitted.formUnion(nominal.children.filter { $0.kind == "lifetime" }.map(\.id))
+            omitted.formUnion(nominal.children.filter { $0.kind == "lifetime" && elidable.contains($0.text) }.map(\.id))
             nominal = inner
         }
         let generic = nominal.firstChild(fieldName: "type_arguments")
@@ -62,6 +62,30 @@ extension SourceEntityExtractor {
         let outer = rustOuterSpelling(of: type, omitting: omitted)
         let qualifier = node.firstChild(fieldName: "trait").map { "<\(outer) as \(rustSpelling(of: $0))>" } ?? outer
         return RustImplScope(owner: owner, qualifier: qualifier)
+    }
+
+    /// Eliding a singly used, unconstrained life parameter preserves the impl's applicability.
+    private static func rustElidableLifetimes(of node: SyntaxNode, parameters: Set<String>) -> Set<String> {
+        let lifetimes = parameters.filter { $0.hasPrefix("'") && $0 != "'static" }
+        guard !lifetimes.isEmpty else { return ["'_"] }
+        var pending = node.children.filter { $0.fieldName != "body" && $0.fieldName != "type_parameters" }
+        var uses: [String: Int] = [:]
+        for parameter in node.firstChild(fieldName: "type_parameters")?.children ?? [] {
+            if let bounds = parameter.firstChild(fieldName: "bounds") {
+                pending.append(bounds)
+                if let name = parameter.firstChild(fieldName: "name") {
+                    uses[name.text, default: 0] += 1
+                }
+            }
+        }
+        while let part = pending.popLast() {
+            if part.kind == "lifetime" {
+                uses[part.text, default: 0] += 1
+            } else {
+                pending.append(contentsOf: part.children)
+            }
+        }
+        return lifetimes.filter { uses[$0] == 1 }.union(["'_"])
     }
 
     static func rustInlineScope(of node: SyntaxNode) -> String? {
