@@ -76,6 +76,10 @@ extension RustModules {
         let exportGlobs: [Module: Set<LocatedUse<Glob>>]
         let anonymousExports: [Module: Set<LocatedUse<Import>>]
         let traitExportGlobs: [Module: Set<LocatedUse<Glob>>]
+        /// Every module-level `use` and glob by the module it binds in, private ones included, which the module's
+        /// descendants can also name.
+        let moduleImports: [Module: Set<LocatedUse<Import>>]
+        let moduleGlobs: [Module: Set<LocatedUse<Glob>>]
         let declarations: [String: ModuleDeclarations]
         let valuePaths: Set<Module>
         let typePaths: Set<Module>
@@ -153,6 +157,10 @@ extension RustModules {
             traitExportGlobs = Self.indexExports(
                 resolved, declarations: declarations, entries: \.traitGlobsForLookup, inline: \.module
             )
+            moduleImports = Self.indexExports(
+                resolved, declarations: declarations, entries: \.imports, inline: \.module
+            )
+            moduleGlobs = Self.indexExports(resolved, declarations: declarations, entries: \.globs, inline: \.module)
             files = resolved
             let crates = Set(resolved.values.joined().map(\.crate))
             let libraries = Self.selectedLibraries(
