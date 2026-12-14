@@ -2,6 +2,31 @@
 /// file's `use` declarations bring in. Git comparisons can supplement changed source with revision-specific
 /// conventional Cargo package names and module declarations.
 package enum RustModules {
+    enum UseVisibility: Codable, Hashable, Sendable {
+        case unrestricted
+        case restricted([String])
+
+        func allows(_ reader: Module?, from declaration: Module) -> Bool {
+            guard case let .restricted(path) = self else { return true }
+            guard let reader, reader.crate == declaration.crate, let first = path.first else { return false }
+            let ancestor: [String]
+            switch first {
+            case "crate":
+                ancestor = Array(path.dropFirst())
+            case "self":
+                ancestor = declaration.path + path.dropFirst()
+            case "super":
+                let levels = path.prefix { $0 == "super" }.count
+                guard levels <= declaration.path.count else { return false }
+                ancestor = Array(declaration.path.dropLast(levels)) + path.dropFirst(levels)
+            default:
+                // Rust 2015 also permits a crate-relative path without a keyword.
+                ancestor = path
+            }
+            return declaration.path.starts(with: ancestor) && reader.path.starts(with: ancestor)
+        }
+    }
+
     /// One name a `use` declaration binds: the full path it names, segment by segment, the name it binds, which is
     /// the path's last segment or its `as` alias, and the inline modules of its file it is declared in, outermost
     /// first, as a `use` binds only in its own module.
@@ -11,6 +36,7 @@ package enum RustModules {
         package var module: [String] = []
         package var scope: Range<Int>?
         package var absolute = false
+        var visibility: UseVisibility?
     }
 
     /// A glob `use a::*`: the path it reads every name of, and the inline modules it is declared in.
@@ -19,6 +45,7 @@ package enum RustModules {
         package let module: [String]
         package var scope: Range<Int>?
         package var absolute = false
+        var visibility: UseVisibility?
     }
 
     /// Optional declaration context from unchanged files on the same revision.
@@ -29,6 +56,8 @@ package enum RustModules {
         package var libraryRoots: [String: String]?
         /// A Cargo target source file and the conventional source directory of its package.
         package var targetPackages: [String: String]?
+        /// Existing alternate module files unavailable as declarations, kept for ambiguity checks.
+        package var unavailableModulePaths: [String]?
 
         package init() {}
 
@@ -37,6 +66,9 @@ package enum RustModules {
             libraryNames.merge(context.libraryNames) { first, _ in first }
             if let roots = context.libraryRoots {
                 libraryRoots = (libraryRoots ?? [:]).merging(roots) { first, _ in first }
+            }
+            if let unavailable = context.unavailableModulePaths {
+                unavailableModulePaths = Set(unavailableModulePaths ?? []).union(unavailable).sorted()
             }
             if let targets = context.targetPackages {
                 targetPackages = (targetPackages ?? [:]).merging(targets) {
@@ -50,10 +82,16 @@ package enum RustModules {
         let external: [[String]]
         let declared: [[String]]
         var unconditional: [[String]]?
+        var modulePaths: [ModulePathOverride]?
         /// True when an inner `#![cfg(...)]` gates the whole file; absent otherwise and in earlier encodings.
         var conditional: Bool?
         var exports: [Import]?
         var exportGlobs: [Glob]?
+        var traitGlobs: [Glob]?
+        var traitGlobsForLookup: [Glob]? {
+            traitGlobs ?? exportGlobs
+        }
+
         var imports: [Import]?
         var anonymousImports: [Import]?
         var anonymousExports: [Import]?
@@ -200,10 +238,10 @@ package enum RustModules {
     package static func qualifiedTrait(in spelling: String) -> (owner: String, trait: String)? {
         guard spelling.hasPrefix("<"), spelling.hasSuffix(">") else { return nil }
         let inner = RustTypeSpelling(String(spelling.dropFirst().dropLast()))
-        guard let split = inner.topLevelOffsets().first(where: { inner.matches(" as ", at: $0) }) else {
-            return nil
-        }
-        return (inner.text(0 ..< split), inner.text(split + 4 ..< inner.count))
+        guard let split = inner.topLevelWord("as") else { return nil }
+        let owner = inner.trimmed(0 ..< split.lowerBound)
+        let trait = inner.trimmed(split.upperBound ..< inner.count)
+        return owner.isEmpty || trait.isEmpty ? nil : (owner, trait)
     }
 
     package static func trait(of entity: SourceEntity) -> String? {

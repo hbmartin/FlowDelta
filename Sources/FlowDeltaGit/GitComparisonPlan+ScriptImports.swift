@@ -79,23 +79,56 @@ extension GitComparisonPlan {
         fallbackLanguage: SourceLanguage? = nil,
         maximumTexts: Int? = nil
     ) async throws -> [(String, String)] {
-        let maximumTexts = maximumTexts ?? paths.count
+        try await optionalSourceBatch(
+            paths,
+            source: source,
+            runner: runner,
+            limit: limit,
+            fallbackLanguage: fallbackLanguage,
+            maximumTexts: maximumTexts ?? paths.count
+        ).texts
+    }
+
+    struct OptionalSourceBatch {
+        var verified: Set<String> = []
+        var existing: Set<String> = []
+        var texts: [(String, String)] = []
+    }
+
+    /// Module discovery also needs to know whether an unreadable alternate file exists.
+    func optionalSourceBatch(
+        _ paths: [String],
+        source: Source,
+        runner: GitCommandRunner,
+        limit: Int,
+        fallbackLanguage: SourceLanguage?,
+        maximumTexts: Int
+    ) async throws -> OptionalSourceBatch {
         if source == .workingTree {
             let reader = WorkingTreeReader(rootURL: topLevel)
-            var texts: [(String, String)] = []
-            for path in paths where texts.count < maximumTexts {
-                if let language = SourceLanguage(path: path) ?? fallbackLanguage,
+            var batch = OptionalSourceBatch(verified: Set(paths))
+            for path in paths {
+                if batch.texts.count < maximumTexts,
+                   let language = SourceLanguage(path: path) ?? fallbackLanguage,
                    let snapshot = try? reader.snapshot(path: path, language: language, limit: limit)
                 {
-                    texts.append((path, snapshot.text))
+                    batch.texts.append((path, snapshot.text))
+                    batch.existing.insert(path)
+                } else {
+                    let url = topLevel.appendingPathComponent(path)
+                    let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+                    if values?.isRegularFile == true || values?.isSymbolicLink == true {
+                        batch.existing.insert(path)
+                    }
                 }
             }
-            return texts
+            return batch
         }
         let safePaths = paths.filter { !$0.contains(where: \.isNewline) }
-        guard !safePaths.isEmpty else { return [] }
+        guard !safePaths.isEmpty else { return .init() }
         let revision = source == .index ? "" : source.identity.value
         let requests = safePaths.map { "\(revision):\($0)\n" }.joined()
+        var batch = OptionalSourceBatch()
         do {
             let descriptions = try await runner.run(
                 ["cat-file", "--batch-check"],
@@ -103,23 +136,24 @@ extension GitComparisonPlan {
                 input: Data(requests.utf8)
             )
             let lines = String(data: descriptions, encoding: .utf8)?.split(whereSeparator: \.isNewline) ?? []
-            guard lines.count == safePaths.count else { return [] }
-            let existing = zip(safePaths, lines).compactMap { path, line -> GitBlobRequest? in
+            guard lines.count == safePaths.count else { return .init() }
+            batch.verified = Set(safePaths)
+            let blobs = zip(safePaths, lines).compactMap { path, line -> GitBlobRequest? in
                 let fields = line.split(separator: " ")
-                guard fields.count == 3, fields[1] == "blob", let count = Int(fields[2]), count <= limit else {
-                    return nil
-                }
+                guard fields.count == 3, fields[1] == "blob", let count = Int(fields[2]) else { return nil }
+                batch.existing.insert(path)
+                guard count <= limit else { return nil }
                 return GitBlobRequest(objectID: String(fields[0]), path: path)
-            }
-            let blobs = Array(existing.prefix(maximumTexts))
+            }.prefix(maximumTexts)
+            guard !blobs.isEmpty else { return batch }
             let objects = try await GitObjectBatch(runner: runner, repositoryURL: topLevel).texts(
-                for: blobs,
-                limit: limit
+                for: Array(blobs), limit: limit
             )
-            return zip(blobs.map(\.path), objects).map { ($0, $1) }
+            batch.texts = Array(zip(blobs.map(\.path), objects))
+            return batch
         } catch let error where !(error is CancellationError) {
             // Optional visibility evidence cannot make a valid source comparison fail.
-            return []
+            return batch
         }
     }
 }

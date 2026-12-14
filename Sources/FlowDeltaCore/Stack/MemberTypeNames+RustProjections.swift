@@ -1,0 +1,241 @@
+extension MemberTypeNames {
+    func rustProjectedOwners(
+        _ spelling: String, in module: RustModules.Module, lookup: RustLookup?, depth: Int
+    ) -> Set<RustModules.Module>? {
+        guard let projection = Self.rustProjection(spelling) else { return nil }
+        let location = RustTypeLocation(module: module, lookup: lookup)
+        return Set(projectedRustType(projection, at: location, depth: depth + 1).compactMap(\.owner))
+    }
+
+    private struct RustProjection {
+        let owner: String
+        let trait: String
+        let member: String
+    }
+
+    private static func rustProjection(_ written: String) -> RustProjection? {
+        let syntax = RustTypeSpelling(written)
+        guard written.hasPrefix("<"),
+              let split = syntax.topLevelOffsets().first(where: { syntax.matches("::", at: $0) }),
+              let qualified = RustModules.qualifiedTrait(in: syntax.text(0 ..< split))
+        else { return nil }
+        let member = syntax.normalized(split + 2 ..< syntax.count)
+        guard MemberReferences.isIdentifier(member) else { return nil }
+        return RustProjection(owner: qualified.owner, trait: qualified.trait, member: member)
+    }
+
+    private struct RustTypeLocation {
+        let module: RustModules.Module
+        let lookup: RustLookup?
+    }
+
+    private struct RustTypeArgument {
+        let spelling: String
+        let location: RustTypeLocation
+        var bindings: [String: Self] = [:]
+        var parameters: Set<String> = []
+
+        func nested(_ spelling: String) -> Self {
+            Self(spelling: spelling, location: location, bindings: bindings, parameters: parameters)
+        }
+    }
+
+    /// Keep the argument syntax and its lookup together when a projection returns a type from another impl.
+    private struct ScopedRustOwner {
+        let owner: RustModules.Module?
+        let source: RustTypeArgument
+
+        var arguments: [RustTypeArgument] {
+            let last = owner?.path.last ?? RustModules.pathSegments(source.spelling).last
+            return last.map { MemberTypeNames.rustArguments(in: $0).map(source.nested) } ?? []
+        }
+    }
+
+    private func scopedRustOwners(_ argument: RustTypeArgument, depth: Int) -> [ScopedRustOwner] {
+        guard depth < 64 else { return [] }
+        if let bound = argument.bindings[RustModules.identifier(argument.spelling)] {
+            return scopedRustOwners(bound, depth: depth + 1)
+        }
+        let location = argument.location
+        if !argument.parameters.isEmpty, let head = RustModules.pathSegments(argument.spelling).first,
+           argument.parameters.contains(RustModules.typeStem(head))
+        {
+            return []
+        }
+        if let projection = Self.rustProjection(argument.spelling) {
+            return projectedRustType(projection, at: location, bindings: argument.bindings, depth: depth + 1)
+        }
+        let owners = rustOwners(argument.spelling, in: location.module, lookup: location.lookup, depth: depth)
+        return owners.isEmpty ? [.init(owner: nil, source: argument)] : owners.map {
+            .init(owner: $0, source: argument)
+        }
+    }
+
+    private func projectedRustType(
+        _ projection: RustProjection,
+        at location: RustTypeLocation,
+        bindings: [String: RustTypeArgument] = [:],
+        depth: Int
+    ) -> [ScopedRustOwner] {
+        guard depth < 64, let index = rustIndex else { return [] }
+        let argument = RustTypeArgument(spelling: projection.owner, location: location, bindings: bindings)
+        let owners = scopedRustOwners(argument, depth: depth)
+        let traits = rustOwners(projection.trait, in: location.module, lookup: location.lookup, depth: depth)
+        guard owners.count == 1, traits.count == 1, let written = owners.first,
+              let owner = written.owner, let trait = traits.first
+        else { return [] }
+        var match: RustTypeArgument?
+        for located in rustAssociatedTypes[projection.member, default: []] {
+            let file = located.file
+            let entry = located.declaration
+            for location in index.modules(at: file) {
+                let context = RustModules.Module(crate: location.crate, path: location.path + entry.module)
+                let local = RustLookup(file: file, inline: entry.module, offset: entry.offset)
+                let source = RustTypeArgument(spelling: entry.owner, location: .init(module: context, lookup: local))
+                let declaredOwners = scopedRustOwners(source, depth: depth)
+                guard declaredOwners.count == 1, let declared = declaredOwners.first, let nominal = declared.owner,
+                      Self.nominalRustOwner(nominal) == Self.nominalRustOwner(owner),
+                      rustOwners(entry.trait, in: context, lookup: local, depth: depth) == [trait],
+                      let bindings = rustProjectionBindings(entry, declared: declared, written: written, depth: depth)
+                else { continue }
+                guard match == nil else { return [] }
+                match = .init(
+                    spelling: entry.target,
+                    location: source.location,
+                    bindings: bindings,
+                    parameters: entry.typeParameters
+                )
+            }
+        }
+        return match.map { scopedRustOwners($0, depth: depth) } ?? []
+    }
+
+    private func rustProjectionBindings(
+        _ entry: RustModules.AssociatedType, declared: ScopedRustOwner, written: ScopedRustOwner, depth: Int
+    ) -> [String: RustTypeArgument]? {
+        let parameters = declared.arguments
+        let arguments = written.arguments
+        guard parameters.count == arguments.count else { return nil }
+
+        var bindings: [String: RustTypeArgument] = [:]
+        for (parameter, actual) in zip(parameters, arguments) {
+            let binder = RustModules.identifier(parameter.spelling)
+            if entry.typeParameters.contains(binder) {
+                if let previous = bindings[binder], !sameRustArgument(previous, actual, depth: depth) {
+                    return nil
+                }
+                bindings[binder] = actual
+            } else if !sameRustArgument(parameter, actual, depth: depth) {
+                return nil
+            }
+        }
+        return bindings
+    }
+
+    private func sameRustArgument(_ expected: RustTypeArgument, _ actual: RustTypeArgument, depth: Int) -> Bool {
+        let declared = scopedRustOwners(expected, depth: depth)
+        let written = scopedRustOwners(actual, depth: depth)
+        guard declared.count == 1, written.count == 1, let left = declared.first, let right = written.first
+        else { return false }
+        switch (left.owner, right.owner) {
+        case let (left?, right?):
+            guard Self.nominalRustOwner(left) == Self.nominalRustOwner(right) else { return false }
+        case (nil, nil):
+            guard sameOpaqueRustHead(left.source, right.source) else { return false }
+        default:
+            return false
+        }
+        let parameters = left.arguments
+        let arguments = right.arguments
+        return parameters.count == arguments.count && zip(parameters, arguments).allSatisfy {
+            sameRustArgument($0, $1, depth: depth + 1)
+        }
+    }
+
+    private static let standardRustTypes: [String: [String]] = [
+        "Vec": ["std::vec::Vec", "alloc::vec::Vec"],
+        "Box": ["std::boxed::Box", "alloc::boxed::Box"],
+        "Option": ["std::option::Option", "core::option::Option"],
+        "Result": ["std::result::Result", "core::result::Result"]
+    ]
+
+    private static let rustPrimitives: Set<String> = [
+        "bool", "char", "str", "f32", "f64", "i8", "i16", "i32", "i64", "i128", "isize",
+        "u8", "u16", "u32", "u64", "u128", "usize", "true", "false"
+    ]
+
+    private func sameOpaqueRustHead(_ lhs: RustTypeArgument, _ rhs: RustTypeArgument) -> Bool {
+        guard let left = opaqueRustHead(lhs), let right = opaqueRustHead(rhs), left.path == right.path
+        else { return false }
+        if left.standard || right.standard {
+            return left.standard && right.standard
+        }
+        if left.path.count == 1, let name = left.path.first,
+           Self.rustPrimitives.contains(name) || name.first?.isNumber == true || name.hasPrefix("'")
+        {
+            return true
+        }
+        guard lhs.location.module.crate == rhs.location.module.crate else { return false }
+        return (left.external && right.external)
+            || (left.external == right.external && lhs.location.module == rhs.location.module
+                && left.bindings == right.bindings && left.globs == right.globs)
+    }
+
+    private struct OpaqueRustHead {
+        let path: [String]
+        let external: Bool
+        let standard: Bool
+        let bindings: Set<RustModules.Import>
+        let globs: Set<RustModules.Glob>
+    }
+
+    private func opaqueRustHead(_ argument: RustTypeArgument) -> OpaqueRustHead? {
+        let segments = RustModules.pathSegments(argument.spelling)
+        guard let first = segments.first, let last = segments.last,
+              segments.dropLast().allSatisfy({ !$0.contains("<") })
+        else { return nil }
+        let stem = RustModules.typeStem(last)
+        // Only a final generic constructor has arguments we can compare independently.
+        guard stem == last || last.hasSuffix(">") && MemberReferences.isIdentifier(stem) else { return nil }
+        let head = RustModules.typeStem(first)
+        let location = argument.location
+        let imports = location.lookup.map(visibleRustImports) ?? []
+        let matching = imports.filter { $0.local == head && $0.local != location.lookup?.skipping }
+        let closest = matching.map { $0.scope?.count ?? Int.max }.min()
+        let bindings = matching.filter { ($0.scope?.count ?? Int.max) == closest }
+        guard bindings.count <= 1,
+              let expanded = RustModules.expandImports(
+                  segments.dropLast() + [stem],
+                  imports: imports,
+                  absolute: argument.spelling.hasPrefix("::"),
+                  qualifier: false
+              )
+        else { return nil }
+
+        let path = expanded.path
+        let globs = Set(location.lookup.map(visibleRustGlobs) ?? [])
+        guard let root = path.first, let leaf = path.last else { return nil }
+        let lexical = ["crate", "self", "super", "Self"].contains(root)
+        let localRoot = !expanded.absolute && !lexical && path.count > 1
+            && hasRustLocalOwner(root, in: location.module)
+        let standardRoot = !localRoot && ["std", "core", "alloc"].contains(root)
+        if let spellings = Self.standardRustTypes[leaf],
+           path.count == 1 && !expanded.expanded && !expanded.absolute
+           || standardRoot && spellings.contains(path.joined(separator: "::"))
+        {
+            return .init(path: [leaf], external: true, standard: true, bindings: [], globs: [])
+        }
+        // A complex non-path spelling keeps its whole spelling. A generic path keeps its constructor and
+        // is compared recursively, so equal text cannot hide different indexed arguments.
+        let external = !lexical && !localRoot && (expanded.absolute || expanded.expanded || standardRoot)
+        return .init(path: path, external: external, standard: false, bindings: Set(bindings), globs: globs)
+    }
+
+    private static func rustArguments(in last: String) -> [String] {
+        guard let open = last.firstIndex(of: "<"), open != last.startIndex, last.last == ">" else { return [] }
+        let syntax = RustTypeSpelling(String(last[last.index(after: open) ..< last.index(before: last.endIndex)]))
+        let separators = syntax.topLevelOffsets().filter { syntax.matches(",", at: $0) }
+        return zip([0] + separators.map { $0 + 1 }, separators + [syntax.count])
+            .map { start, end in syntax.normalized(start ..< end) }.filter { !$0.isEmpty }
+    }
+}

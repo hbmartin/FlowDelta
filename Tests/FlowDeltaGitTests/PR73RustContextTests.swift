@@ -165,6 +165,93 @@ final class PR73RustContextTests: XCTestCase {
         }
     }
 
+    func testUnavailableConventionalConfiguredLibraryKeepsTheProvisionalIdentity() async throws {
+        let repository = try TemporaryGitRepository()
+        let root = "pkg/src/lib.rs"
+        let binary = "pkg/src/main.rs"
+        let child = "pkg/src/api.rs"
+        try repository.write("""
+        [package]
+        name = "pkg"
+        edition = "2021"
+        [lib]
+        name = "configured"
+        """, to: "pkg/Cargo.toml")
+        try repository.write("pub mod api;\n//" + String(repeating: "x", count: 66000), to: root)
+        try repository.write("pub fn hit() -> u8 { 1 }", to: child)
+        try repository.write("fn main() {}", to: binary)
+        try repository.commit("oversized library root")
+        try repository.write("pub fn hit() -> u8 { 2 }", to: child)
+        try repository.write("fn main() { configured::api::hit(); }", to: binary)
+        try repository.commit("change child and binary")
+
+        let provider = GitCLIRevisionProvider()
+        let unavailable = try await provider.comparison(repositoryURL: repository.url, base: "HEAD^", target: "HEAD")
+        let fallback = RustModules.Index(snapshots: unavailable.files.compactMap(\.new))
+        XCTAssertEqual(fallback.externalCrates["configured"], ["pkg/src"])
+        XCTAssertEqual(fallback.packageLibraries(of: binary), ["pkg/src"])
+
+        try repository.write("pub mod api;", to: root)
+        try repository.commit("readable root")
+        try repository.write("pub fn hit() -> u8 { 3 }", to: child)
+        try repository.write("fn main() { let _ = configured::api::hit(); }", to: binary)
+        try repository.commit("change child and binary again")
+        let available = try await provider.comparison(repositoryURL: repository.url, base: "HEAD^", target: "HEAD")
+        let declared = RustModules.Index(snapshots: available.files.compactMap(\.new))
+        XCTAssertEqual(declared.externalCrates["configured"], [root])
+        XCTAssertEqual(declared.packageLibraries(of: binary), [root])
+    }
+
+    func testConfiguredLibraryDoesNotClaimAnIndependentCratesName() async throws {
+        let repository = try TemporaryGitRepository()
+        let configured = "pkg/engine/src/lib.rs"
+        let independent = "real/engine/src/lib.rs"
+        let binary = "pkg/src/main.rs"
+        try repository.write("""
+        [package]
+        name = "pkg"
+        edition = "2021"
+        [lib]
+        name = "configured"
+        path = "engine/src/lib.rs"
+        [dependencies]
+        engine = { path = "../real/engine" }
+        """, to: "pkg/Cargo.toml")
+        try repository.write("[package]\nname = \"engine\"\nedition = \"2021\"", to: "real/engine/Cargo.toml")
+        try repository.write("fn main() {}", to: binary)
+        for path in [configured, independent] {
+            try repository.write("pub fn hit() -> u8 { 1 }", to: path)
+        }
+        try repository.commit("base")
+        for path in [configured, independent] {
+            try repository.write("pub fn hit() -> u8 { 2 }", to: path)
+        }
+        try repository.write("fn main() { configured::hit(); engine::hit(); }", to: binary)
+        try repository.commit("both libraries and the binary changed")
+
+        let provider = GitCLIRevisionProvider()
+        let comparison = try await provider.comparison(repositoryURL: repository.url, base: "HEAD^", target: "HEAD")
+        let index = RustModules.Index(snapshots: comparison.files.compactMap(\.new))
+        XCTAssertEqual(index.externalCrates["configured"], [configured])
+        XCTAssertEqual(index.externalCrates["engine"], [independent])
+        XCTAssertEqual(index.packageLibraries(of: binary), [configured])
+
+        let child = "pkg/engine/src/api.rs"
+        try repository.write("pub mod api;\n//" + String(repeating: "x", count: 66000), to: configured)
+        try repository.write("pub fn hit() -> u8 { 1 }", to: child)
+        try repository.commit("custom root exceeds the supplemental read budget")
+        try repository.write("pub fn hit() -> u8 { 3 }", to: independent)
+        try repository.write("pub fn hit() -> u8 { 2 }", to: child)
+        try repository.write("fn main() { let _ = engine::hit(); }", to: binary)
+        try repository.commit("child, independent crate, and binary changed")
+
+        let unavailable = try await provider.comparison(repositoryURL: repository.url, base: "HEAD^", target: "HEAD")
+        let partial = RustModules.Index(snapshots: unavailable.files.compactMap(\.new))
+        XCTAssertNil(partial.externalCrates["configured"])
+        XCTAssertEqual(partial.externalCrates["engine"], [independent])
+        XCTAssertEqual(partial.packageLibraries(of: binary), [])
+    }
+
     func testCustomTargetDiscoversUnchangedAncestorManifestOnBothComparisonKinds() async throws {
         let repository = try TemporaryGitRepository()
         let root = "sample/tools/demo.rs"
@@ -195,6 +282,88 @@ final class PR73RustContextTests: XCTestCase {
                 XCTAssertEqual(index.modules(at: root), [.init(crate: root, path: [])])
             }
         }
+    }
+
+    func testUnchangedCustomRootDiscoversOnlyItsDeclaredDescendantsOnEachSide() async throws {
+        let repository = try TemporaryGitRepository()
+        let root = "pkg/lib/entry.rs"
+        let intermediate = "pkg/lib/nested/implementation.rs"
+        let child = "pkg/lib/nested/api.rs"
+        let orphan = "pkg/lib/nested/orphan.rs"
+        try repository.write("""
+        [package]
+        name = "pkg"
+        edition = "2021"
+        [lib]
+        name = "configured"
+        path = "lib/entry.rs"
+        """, to: "pkg/Cargo.toml")
+        try repository.write("#[path = r#\"nested/implementation.rs\"#] pub mod group;", to: root)
+        try repository.write("pub mod api;", to: intermediate)
+        try repository.write("pub fn hit() -> u8 { 1 }", to: child)
+        try repository.write("pub fn unused() -> u8 { 1 }", to: orphan)
+        try repository.commit("custom root with one descendant")
+        try repository.write("pub fn hit() -> u8 { 2 }", to: child)
+        try repository.write("pub fn unused() -> u8 { 2 }", to: orphan)
+        try repository.commit("only the descendant and an unrelated sibling change")
+
+        let provider = GitCLIRevisionProvider()
+        let commits = try await provider.comparison(repositoryURL: repository.url, base: "HEAD^", target: "HEAD")
+        XCTAssertEqual(commits.files.map(\.path).sorted(), [child, orphan])
+        for snapshots in [commits.files.compactMap(\.old), commits.files.compactMap(\.new)] {
+            let indexed = RustModules.Index(snapshots: snapshots)
+            XCTAssertEqual(indexed.modules(at: child), [.init(crate: root, path: ["group", "api"])])
+            XCTAssertEqual(indexed.externalCrates["configured"], [root])
+            XCTAssertNil(snapshots.first { $0.path == orphan }?.rustRevisionContext)
+        }
+
+        try repository.write("pub fn hit() -> u8 { 3 }", to: child)
+        _ = try repository.git(["add", child])
+        try repository.write("#[path = \"api.rs\"] pub mod renamed;", to: intermediate)
+        try repository.write("pub fn hit() -> u8 { 4 }", to: child)
+        let staged = try await provider.comparison(
+            repositoryURL: repository.url, spec: RevisionSpec(base: .commit("HEAD"), target: .index)
+        )
+        let working = try await provider.comparison(
+            repositoryURL: repository.url, spec: RevisionSpec(base: .index, target: .workingTree)
+        )
+        let committedOwner = RustModules.Module(crate: root, path: ["group", "api"])
+        for snapshots in [
+            staged.files.compactMap(\.old),
+            staged.files.compactMap(\.new),
+            working.files.compactMap(\.old)
+        ] {
+            XCTAssertEqual(RustModules.Index(snapshots: snapshots).modules(at: child), [committedOwner])
+        }
+        let current = RustModules.Index(snapshots: working.files.compactMap(\.new))
+        XCTAssertEqual(current.modules(at: child), [.init(crate: root, path: ["group", "renamed"])])
+    }
+
+    func testUnreadableAlternateModuleFileDoesNotProveOwnership() async throws {
+        let repository = try TemporaryGitRepository()
+        let root = "pkg/lib/entry.rs"
+        let child = "pkg/lib/api.rs"
+        try repository.write("""
+        [package]
+        name = "pkg"
+        [lib]
+        name = "configured"
+        path = "lib/entry.rs"
+        """, to: "pkg/Cargo.toml")
+        try repository.write("pub mod api;", to: root)
+        try repository.write("pub fn hit() -> u8 { 1 }", to: child)
+        try repository.write("//" + String(repeating: "x", count: 66000), to: "pkg/lib/api/mod.rs")
+        try repository.commit("ambiguous module paths")
+        try repository.write("pub fn hit() -> u8 { 2 }", to: child)
+        try repository.commit("child changed")
+
+        let provider = GitCLIRevisionProvider()
+        let comparison = try await provider.comparison(repositoryURL: repository.url, base: "HEAD^", target: "HEAD")
+        let snapshot = try XCTUnwrap(comparison.files.first?.new)
+        XCTAssertNil(snapshot.rustRevisionContext)
+        XCTAssertEqual(RustModules.Index(snapshots: [snapshot]).modules(at: child), [
+            .init(crate: "pkg/lib", path: ["api"])
+        ])
     }
 
     func testManualPathlessBinariesKeepTheirRootsAndExcludeUnlistedModules() async throws {

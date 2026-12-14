@@ -48,6 +48,26 @@ struct RustTypeSpelling {
         return result
     }
 
+    func topLevelWord(_ word: String) -> Range<Int>? {
+        let length = word.count
+        guard let start = topLevelOffsets().first(where: { index in
+            let end = index + length
+            return matches(word, at: index)
+                && (index == 0 || !Self.word(characters[index - 1]))
+                && (end == count || !Self.word(characters[end]))
+                && (index < 2 || !matches("r#", at: index - 2))
+        }) else { return nil }
+        return start ..< start + length
+    }
+
+    func trimmed(_ range: Range<Int>) -> String {
+        let slice = characters[range]
+        guard let start = slice.firstIndex(where: { !$0.isWhitespace }),
+              let end = slice.lastIndex(where: { !$0.isWhitespace })
+        else { return "" }
+        return String(slice[start ... end])
+    }
+
     func normalized(_ range: Range<Int>, omitting: Set<Int> = []) -> String {
         var result = ""
         var pendingSpace = false

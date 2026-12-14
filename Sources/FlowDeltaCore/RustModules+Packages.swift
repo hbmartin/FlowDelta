@@ -7,24 +7,39 @@ package extension RustModules.Index {
         librariesByCrate[crate] ?? []
     }
 
-    /// Each crate's package library (`packageLibraries(of:)`), among the crates of one revision.
+    /// The same selected identity supplies the external crate name and the package's target associations.
+    static func selectedLibraries(
+        among crates: Set<String>,
+        declaredRoots: Set<String>,
+        packageSources: Set<String>,
+        configuredRoots: [String: String]
+    ) -> [String: String] {
+        let claimed = Set(configuredRoots.values)
+        return packageSources.reduce(into: [:]) { result, source in
+            let conventional = source + "/lib.rs"
+            let configured = configuredRoots[source]
+            let root = configured ?? conventional
+            guard configured != nil || !claimed.contains(root) else { return }
+            if declaredRoots.contains(root) {
+                result[source] = root
+            } else if root == conventional, crates.contains(source) {
+                result[source] = source
+            }
+        }
+    }
+
     internal static func packageLibraries(
         among crates: Set<String>,
         packageSources: Set<String>,
-        targetPackages: [String: String] = [:],
-        libraryRoots: [String: String] = [:]
+        targetPackages: [String: String],
+        libraries: [String: String]
     ) -> [String: Set<String>] {
         crates.reduce(into: [:]) { result, crate in
             guard let source = targetPackages[crate]
-                ?? RustModules.packageSource(ofTarget: crate, packageSources: packageSources)
+                ?? RustModules.packageSource(ofTarget: crate, packageSources: packageSources),
+                let library = libraries[source], crate != library
             else { return }
-            let configured = libraryRoots[source]
-            let library = configured ?? source + "/lib.rs"
-            if crate != library, crates.contains(library) {
-                result[crate] = [library]
-            } else if configured == nil, crate != source, crates.contains(source) {
-                result[crate] = [source]
-            }
+            result[crate] = [library]
         }
     }
 }

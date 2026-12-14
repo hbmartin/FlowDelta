@@ -10,6 +10,7 @@ package extension RustModules {
         package var globs: [Glob] = []
         var exports: [Import] = []
         var exportGlobs: [Glob] = []
+        var traitGlobs: [Glob] = []
         var valuePaths: [[String]] = []
         var typePaths: [[String]] = []
         var associatedTypes: [AssociatedType] = []
@@ -17,6 +18,7 @@ package extension RustModules {
         package var externalModules: [[String]] = []
         package var declaredModules: [[String]] = []
         var unconditionalModules: [[String]] = []
+        var modulePaths: [ModulePathOverride] = []
         /// Whether an inner `#![cfg(...)]` or `#![cfg_attr(...)]` gates the whole file.
         var isConditional = false
         package var macros: [Macro] = []
@@ -58,9 +60,11 @@ package extension RustModules {
             external: facts?.externalModules ?? [],
             declared: facts?.declaredModules ?? [],
             unconditional: facts?.unconditionalModules,
+            modulePaths: facts.flatMap { $0.modulePaths.isEmpty ? nil : $0.modulePaths },
             conditional: facts?.isConditional == true ? true : nil,
             exports: facts.flatMap { $0.exports.isEmpty ? nil : $0.exports },
             exportGlobs: facts.flatMap { $0.exportGlobs.isEmpty ? nil : $0.exportGlobs },
+            traitGlobs: facts.flatMap { $0.traitGlobs.isEmpty ? nil : $0.traitGlobs },
             imports: facts.flatMap { $0.imports.isEmpty ? nil : $0.imports.filter { $0.scope == nil } },
             anonymousImports: facts.flatMap {
                 $0.anonymousImports.isEmpty ? nil : $0.anonymousImports.filter { $0.scope == nil }
@@ -205,6 +209,9 @@ private struct RustFileSyntax {
         facts.declaredModules.append(children.module)
         children.scope = nil
         children.conditionalModule = location.conditionalModule || hasConditionalAttribute(node)
+        if let path = modulePathAttribute(node) {
+            facts.modulePaths.append(.init(module: children.module, path: path))
+        }
         if let body = node.child(byFieldName: "body") {
             return (body, children)
         }
@@ -213,6 +220,39 @@ private struct RustFileSyntax {
             facts.unconditionalModules.append(children.module)
         }
         return nil
+    }
+
+    private func modulePathAttribute(_ node: Node) -> String? {
+        var previous = node.previousNamedSibling
+        var path: String?
+        while let sibling = previous,
+              ["attribute_item", "line_comment", "block_comment"].contains(sibling.nodeType ?? "")
+        {
+            if sibling.nodeType == "attribute_item", let attribute = sibling.namedChild(at: 0),
+               spelling(attribute.namedChild(at: 0)) == "path", let value = attribute.child(byFieldName: "value")
+            {
+                path = literalPath(value) ?? ""
+            }
+            previous = sibling.previousNamedSibling
+        }
+        return path
+    }
+
+    private func literalPath(_ node: Node) -> String? {
+        let literal = text.substring(with: node.range)
+        switch node.nodeType {
+        case "raw_string_literal":
+            guard let open = literal.firstIndex(of: "\""), let close = literal.lastIndex(of: "\""), open < close
+            else { return nil }
+            return String(literal[literal.index(after: open) ..< close])
+        case "string_literal":
+            // Ordinary unescaped paths (including Unicode) use the literal value directly.
+            let contents = String(literal.dropFirst().dropLast())
+            guard contents.contains("\\") else { return contents }
+            return try? JSONDecoder().decode(String.self, from: Data(literal.utf8))
+        default:
+            return nil
+        }
     }
 
     private func hasConditionalAttribute(_ node: Node) -> Bool {
@@ -263,20 +303,7 @@ private struct RustFileSyntax {
         recordItemNamespace(node, in: location.module, into: &facts)
         switch node.nodeType {
         case "use_declaration":
-            let importsStart = facts.imports.count
-            let globsStart = facts.globs.count
-            let anonymousStart = facts.anonymousImports.count
-            if let argument = node.child(byFieldName: "argument"),
-               !readUse(argument, at: location, remaining: &remaining, into: &facts)
-            {
-                return false
-            }
-            if location.scope == nil, node.namedChild(at: 0)?.nodeType == "visibility_modifier" {
-                facts.exports.append(contentsOf: facts.imports.dropFirst(importsStart))
-                facts.exportGlobs.append(contentsOf: facts.globs.dropFirst(globsStart))
-                facts.anonymousExports.append(contentsOf: facts.anonymousImports.dropFirst(anonymousStart))
-            }
-            return true
+            return recordUse(node, at: location, remaining: &remaining, into: &facts)
         case "extern_crate_declaration":
             if let name = spelling(node.child(byFieldName: "name")) {
                 let local = spelling(node.child(byFieldName: "alias")) ?? name
@@ -314,6 +341,51 @@ private struct RustFileSyntax {
             break
         }
         return true
+    }
+
+    private func recordUse(
+        _ node: Node, at location: Location, remaining: inout Int, into facts: inout RustModules.FileFacts
+    ) -> Bool {
+        let importsStart = facts.imports.count
+        let globsStart = facts.globs.count
+        let anonymousStart = facts.anonymousImports.count
+        if let argument = node.child(byFieldName: "argument"),
+           !readUse(argument, at: location, remaining: &remaining, into: &facts)
+        {
+            return false
+        }
+        if location.scope == nil {
+            let modifier = node.namedChild(at: 0).flatMap { $0.nodeType == "visibility_modifier" ? $0 : nil }
+            let visibility = useVisibility(modifier)
+            facts.traitGlobs.append(contentsOf: facts.globs.dropFirst(globsStart).map { entry in
+                var tagged = entry
+                tagged.visibility = visibility
+                return tagged
+            })
+            facts.anonymousExports.append(contentsOf: facts.anonymousImports.dropFirst(anonymousStart).map { entry in
+                var tagged = entry
+                tagged.visibility = visibility
+                return tagged
+            })
+            if modifier != nil {
+                facts.exports.append(contentsOf: facts.imports.dropFirst(importsStart))
+                facts.exportGlobs.append(contentsOf: facts.globs.dropFirst(globsStart))
+            }
+        }
+        return true
+    }
+
+    private func useVisibility(_ modifier: Node?) -> RustModules.UseVisibility {
+        guard let modifier else { return .restricted(["self"]) }
+        // In restricted visibility the first named child is the path (or the crate/self/super keyword).
+        var path = modifier.namedChild(at: 0)
+        while let node = path, node.nodeType?.hasSuffix("comment") == true {
+            path = node.nextNamedSibling
+        }
+        if let path, !path.isMissing {
+            return .restricted(RustModules.pathSegments(written(path)))
+        }
+        return modifier.childCount == 1 ? .unrestricted : .restricted([])
     }
 
     private func recordItemNamespace(_ node: Node, in module: [String], into facts: inout RustModules.FileFacts) {

@@ -131,6 +131,29 @@ final class PR73RustModuleTests: XCTestCase {
         XCTAssertFalse(index.isTest("src/blocks/tests/mod.rs"))
     }
 
+    func testLiteralModulePathsAndRestrictedImportsSurviveSavedContext() throws {
+        let facts = try XCTUnwrap(RustModules.moduleDeclarations(in: """
+        #[path = "elsewhere"] mod inside {
+            #[path = r#"renamed.rs"#] pub mod name;
+        }
+        mod prelude { pub(self) use crate::Example as _; }
+        """))
+        let encoded = try JSONEncoder().encode(facts)
+        let decoded = try JSONDecoder().decode(RustModules.ModuleDeclarations.self, from: encoded)
+        XCTAssertEqual(decoded, facts)
+        let files = RustModules.ModuleFile(root: "src/lib.rs").children(in: decoded)
+        XCTAssertEqual(files.first?.files.map(\.path), ["src/elsewhere/renamed.rs"])
+        XCTAssertEqual(files.first?.module, ["inside", "name"])
+        XCTAssertEqual(decoded.anonymousExports?.first?.visibility, .restricted(["self"]))
+        let legacy = """
+        {"external":[],"declared":[],
+         "anonymousExports":[{"path":["Example"],"local":"_","module":[],"absolute":false}]}
+        """
+        let prior = try JSONDecoder().decode(RustModules.ModuleDeclarations.self, from: Data(legacy.utf8))
+        XCTAssertNil(prior.anonymousExports?.first?.visibility)
+        XCTAssertNil(prior.modulePaths)
+    }
+
     /// The same when the gated module file is unchanged and only its declarations come with the revision, and after
     /// those declarations are encoded and decoded.
     func testInnerCfgOfAnUnchangedModuleFileSurvivesTheRevisionContext() throws {
