@@ -193,4 +193,63 @@ final class PR78RustContextTests: XCTestCase {
             [.init(crate: "pkg/src/lib.rs", path: ["api"])]
         )
     }
+
+    private static let conventionalTargets: Set<String> = [
+        "src/lib.rs", "src/main.rs", "src/bin/tool.rs", "tests/api.rs", "benches/perf.rs", "benches/other.rs",
+        "examples/demo.rs"
+    ]
+
+    /// An edition inherited from the workspace is 2018 or later, so declaring one bench leaves every kind discovered,
+    /// in the dotted and the inline-table form alike.
+    func testInheritedEditionKeepsDiscoveringEveryTargetKind() {
+        for edition in ["edition.workspace = true", "edition = { workspace = true }"] {
+            let manifest = RustCargoManifest("""
+            [package]
+            name = "pkg"
+            \(edition)
+            [[bench]]
+            name = "perf"
+            """)
+            XCTAssertEqual(manifest.targets(in: "src", files: Self.conventionalTargets), Self.conventionalTargets)
+            XCTAssertEqual(manifest.libraryRoot(in: "src", files: Self.conventionalTargets), "src/lib.rs")
+        }
+    }
+
+    /// In the 2015 edition a declared target turns off discovery of its own kind only, the library is discovered
+    /// unless `autolib` says otherwise, and an explicit `auto*` key wins over the edition's default.
+    func testEdition2015TurnsOffDiscoveryPerTargetKind() {
+        let declared = RustCargoManifest("""
+        [package]
+        name = "pkg"
+        [lib]
+        proc-macro = true
+        [[bench]]
+        name = "perf"
+        """)
+        XCTAssertEqual(
+            declared.targets(in: "src", files: Self.conventionalTargets),
+            Self.conventionalTargets.subtracting(["benches/other.rs"])
+        )
+
+        let explicit = RustCargoManifest("""
+        [package]
+        name = "pkg"
+        edition = "2015"
+        autolib = false
+        autobenches = true
+        [[bench]]
+        name = "perf"
+        [[test]]
+        name = "api"
+        """)
+        let files = Self.conventionalTargets.union(["tests/other.rs"])
+        XCTAssertEqual(
+            explicit.targets(in: "src", files: files),
+            files.subtracting(["src/lib.rs", "tests/other.rs"])
+        )
+        XCTAssertNil(explicit.libraryRoot(in: "src", files: files))
+
+        let modern = RustCargoManifest("[package]\nname = \"pkg\"\nedition = \"2018\"\n[[bench]]\nname = \"perf\"")
+        XCTAssertEqual(modern.targets(in: "src", files: Self.conventionalTargets), Self.conventionalTargets)
+    }
 }
