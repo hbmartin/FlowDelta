@@ -282,20 +282,51 @@ extension RustModules {
         ) -> ([String: Set<Module>], [String: Set<Module>]) {
             let available = Set(declarations.keys).union(unavailable)
             let every = followDeclarations(roots, in: declarations, available: available)
-            let claimed = Set(roots.map(\.file.path).filter { path in
-                layouts[path]?.provisionalRoot == true && every.0[path]?.contains { !$0.path.isEmpty } == true
-            })
-            guard !claimed.isEmpty else { return every }
-            let unclaimed = followDeclarations(
-                roots.filter { !claimed.contains($0.file.path) }, in: declarations, available: available
-            )
-            let unreached = claimed.filter { unclaimed.0[$0] == nil }
-            guard !unreached.isEmpty else { return unclaimed }
-            return followDeclarations(
-                roots.filter { !claimed.contains($0.file.path) || unreached.contains($0.file.path) },
-                in: declarations,
-                available: available
-            )
+            let rootIndices = Dictionary(uniqueKeysWithValues: roots.indices.map { (roots[$0].module.crate, $0) })
+            let claims = roots.map { entry in
+                Set(every.0[entry.file.path, default: []].compactMap { module in
+                    module.path.isEmpty ? nil : rootIndices[module.crate]
+                })
+            }
+            var selected = Set(roots.indices.filter { layouts[roots[$0].file.path]?.provisionalRoot != true })
+            var remaining = Set(roots.indices).subtracting(selected)
+            remaining = remaining.filter { claims[$0].isDisjoint(with: selected) }
+            while !remaining.isEmpty {
+                // A root reached as a module can use different paths from the same file used as a root.
+                // Drop only the direct claims of selected roots, and reconsider roots behind a removed claimant.
+                let candidates = remaining.sorted()
+                let positions = Dictionary(uniqueKeysWithValues: candidates.enumerated().map { ($0.element, $0.offset) })
+                var successors = Array(repeating: [Int](), count: candidates.count)
+                for (destination, root) in candidates.enumerated() {
+                    for claimant in claims[root] {
+                        if let source = positions[claimant] {
+                            successors[source].append(destination)
+                        }
+                    }
+                }
+                let groups = StackGraph.stronglyConnectedComponents(successors: successors)
+                var component = Array(repeating: 0, count: candidates.count)
+                for (group, members) in groups.enumerated() {
+                    for member in members {
+                        component[member] = group
+                    }
+                }
+                var claimedGroups: Set<Int> = []
+                for (source, targets) in successors.enumerated() {
+                    for target in targets where component[source] != component[target] {
+                        claimedGroups.insert(component[target])
+                    }
+                }
+                let selectedNow = Set(groups.indices.filter { !claimedGroups.contains($0) }.flatMap { group in
+                    groups[group].map { candidates[$0] }
+                })
+                selected.formUnion(selectedNow)
+                remaining.subtract(selectedNow)
+                remaining = remaining.filter { claims[$0].isDisjoint(with: selectedNow) }
+            }
+            guard selected.count != roots.count else { return every }
+            return followDeclarations(roots.indices.filter(selected.contains).map { roots[$0] },
+                                      in: declarations, available: available)
         }
 
         private static func followDeclarations(

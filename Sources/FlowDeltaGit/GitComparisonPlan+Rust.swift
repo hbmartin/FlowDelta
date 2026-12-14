@@ -62,39 +62,35 @@ extension GitComparisonPlan {
         )
 
         let conventional = Set(directories)
-        let read = files.texts.filter { $0.key == "Cargo.toml" || $0.key.hasSuffix("/Cargo.toml") }
-            .mapValues(RustCargoManifest.init)
-        let packages = Set(read.filter(\.value.isPackage).keys.map { $0.dropLast("Cargo.toml".count) })
+        var read = Self.rustManifests(in: files)
+        let workspaces = Set(read.compactMap { path, manifest in
+            Self.rustExplicitWorkspace(manifest, from: path)
+        }).subtracting(files.checked).sorted()
+        try await readRustContext(workspaces, source: source, runner: runner, limit: byteLimit, files: &files)
+        read = Self.rustManifests(in: files)
         var manifests: [String: RustCargoManifest] = [:]
-        var owners: Set<String> = []
-        for (path, manifest) in read {
+        for (path, var manifest) in read {
             let directory = String(path.dropLast("Cargo.toml".count)) + "src"
-            let owning = manifest.configuredTargetCandidates(in: directory).filter {
-                Self.rustTarget($0, couldOwnAnyOf: changed, packages: packages)
+            guard conventional.contains(directory) || !manifest.configuredTargetCandidates(in: directory).isEmpty
+            else { continue }
+            if manifest.inheritsEdition {
+                manifest.inheritedEdition = Self.rustWorkspaceEdition(for: manifest, at: path, in: read)
             }
-            if conventional.contains(directory) || !owning.isEmpty {
-                manifests[directory] = manifest
-                owners.formUnion(owning)
-            }
+            manifests[directory] = manifest
         }
 
+        let packages = Set(read.filter(\.value.isPackage).keys.map { $0.dropLast("Cargo.toml".count) })
         let configured = Set(manifests.flatMap { directory, manifest in
             manifest.configuredTargetCandidates(in: directory)
-        }).subtracting(files.checked).sorted()
-        let modulePaths = Self.rustContextPaths(
-            for: directories, guesses: guesses, excluding: files.checked.union(configured)
-        )
-        try await readRustContext(
-            configured + modulePaths,
-            source: source,
-            runner: runner,
-            limit: byteLimit,
-            files: &files
-        )
-
+        }).subtracting(files.checked).sorted {
+            let left = Self.rustTargetNear($0, changed: changed, packages: packages)
+            let right = Self.rustTargetNear($1, changed: changed, packages: packages)
+            return left != right ? left : $0 < $1
+        }
+        try await readRustContext(configured, source: source, runner: runner, limit: byteLimit, files: &files)
         let descendants = try await rustTargetDescendants(
             manifests: manifests,
-            owners: owners,
+            guesses: guesses,
             snapshots: rust,
             source: source,
             runner: runner,
@@ -106,8 +102,51 @@ extension GitComparisonPlan {
         )
     }
 
+    private static func rustManifests(in files: RustContextFiles) -> [String: RustCargoManifest] {
+        files.texts.filter { $0.key == "Cargo.toml" || $0.key.hasSuffix("/Cargo.toml") }
+            .mapValues(RustCargoManifest.init)
+    }
+
+    private static func rustExplicitWorkspace(_ manifest: RustCargoManifest, from path: String) -> String? {
+        guard manifest.inheritsEdition, let workspace = manifest.explicitWorkspace,
+              !workspace.hasPrefix("/"), !workspace.contains("\\"), !workspace.utf8.contains(0)
+        else { return nil }
+        var directory = Array(path.split(separator: "/").dropLast())
+        for part in workspace.split(separator: "/") where part != "." {
+            if part == ".." {
+                guard !directory.isEmpty else { return nil }
+                directory.removeLast()
+            } else {
+                directory.append(part)
+            }
+        }
+        return (directory + ["Cargo.toml"]).joined(separator: "/")
+    }
+
+    private static func rustWorkspaceEdition(
+        for manifest: RustCargoManifest, at path: String, in manifests: [String: RustCargoManifest]
+    ) -> Int? {
+        if manifest.explicitWorkspace != nil {
+            return rustExplicitWorkspace(manifest, from: path).flatMap { manifests[$0]?.workspaceEdition }
+        }
+        var directory = Array(path.split(separator: "/").dropLast())
+        while true {
+            let ancestor = (directory + ["Cargo.toml"]).joined(separator: "/")
+            if let workspace = manifests[ancestor], workspace.isWorkspace {
+                return workspace.workspaceEdition
+            }
+            guard !directory.isEmpty else { return nil }
+            directory.removeLast()
+        }
+    }
+
     private func readRustContext(
-        _ paths: [String], source: Source, runner: GitCommandRunner, limit: Int, files: inout RustContextFiles
+        _ paths: [String],
+        source: Source,
+        runner: GitCommandRunner,
+        limit: Int,
+        files: inout RustContextFiles,
+        reservingTexts reservedTexts: Int = 0
     ) async throws {
         let paths = Array(paths.prefix(files.remainingPaths))
         guard !paths.isEmpty else { return }
@@ -120,7 +159,7 @@ extension GitComparisonPlan {
             runner: runner,
             limit: limit,
             fallbackLanguage: .rust,
-            maximumTexts: files.remainingTexts
+            maximumTexts: max(0, files.remainingTexts - reservedTexts)
         )
         files.verified.formUnion(batch.verified)
         files.existing.formUnion(batch.existing)
@@ -178,66 +217,128 @@ extension GitComparisonPlan {
         var unavailable: Set<String> = []
     }
 
-    private struct RustTargetModule: Hashable {
+    private struct RustTarget: Hashable {
         let directory: String
-        let file: RustModules.ModuleFile
+        let path: String
     }
 
-    /// Walks down from each configured target that could own a changed file, reading module files as it goes.
+    private struct RustTargetSearch {
+        var pending: [RustModules.ModuleFile] = []
+        var preferred: [RustModules.ModuleFileChild] = []
+        var deferred: [RustModules.ModuleFileChild] = []
+        var visited: Set<RustModules.ModuleFile> = []
+        var reached = RustTargetDescendants()
+    }
+
+    /// Each round gives every target a chance to advance. Follow explicit paths and promising conventional paths
+    /// before module guesses, then spend the remaining budget on possible indirect path overrides.
     private func rustTargetDescendants(
         manifests: [String: RustCargoManifest],
-        owners: Set<String>,
+        guesses: [String: Set<String>],
         snapshots: [SourceSnapshot],
         source: Source,
         runner: GitCommandRunner,
         limit: Int,
         files: inout RustContextFiles
     ) async throws -> [String: RustTargetDescendants] {
-        var pending = manifests.keys.sorted().flatMap { directory -> [RustTargetModule] in
+        let targets = manifests.keys.sorted().flatMap { directory -> [RustTarget] in
             guard let manifest = manifests[directory] else { return [] }
-            let configured = manifest.configuredTargetCandidates(in: directory).intersection(owners)
-            return manifest.targets(in: directory, files: files.existing).intersection(configured)
-                .sorted().map { .init(directory: directory, file: .init(root: $0)) }
+            let configured = manifest.configuredTargetCandidates(in: directory)
+            return manifest.targets(in: directory, files: files.existing).intersection(configured).sorted()
+                .map { .init(directory: directory, path: $0) }
         }
         let changed = Dictionary(snapshots.map { ($0.path, $0.text) }, uniquingKeysWith: { first, _ in first })
-        var visited: Set<RustTargetModule> = []
-        var result: [String: RustTargetDescendants] = [:]
-        while !pending.isEmpty {
+        let changedPaths = Set(changed.keys)
+        var searches = targets.map { RustTargetSearch(pending: [.init(root: $0.path)]) }
+        var guessed = false
+        while true {
             try Task.checkCancellation()
-            var candidates: [(String, RustModules.ModuleFileChild)] = []
-            for entry in pending where visited.insert(entry).inserted {
-                let path = entry.file.path
-                if files.declarations[path] == nil, let text = changed[path] ?? files.texts[path] {
-                    files.declarations[path] = RustModules.moduleDeclarations(in: text)
-                }
-                guard let contents = files.declarations[path] else { continue }
-                result[entry.directory, default: .init()].modules.insert(path)
-                candidates.append(contentsOf: entry.file.children(in: contents).map { (entry.directory, $0) })
+            for index in searches.indices {
+                Self.rustExpandTargets(&searches[index], changed: changed, files: &files)
             }
-
-            let probes = Self.rustChildProbes(candidates.map(\.1), files: files)
-            try await readRustContext(probes, source: source, runner: runner, limit: limit, files: &files)
-            pending = candidates.compactMap { directory, child in
-                guard child.files.allSatisfy({ files.verified.contains($0.path) }) else { return nil }
+            var probes = Self.rustTargetRound(in: &searches, queue: \.preferred)
+            if probes.isEmpty {
+                if !guessed {
+                    let reserve = searches.contains { !$0.deferred.isEmpty }
+                    let paths = Self.rustContextPaths(
+                        for: guesses.keys.sorted(), guesses: guesses, excluding: files.checked
+                    )
+                    let available = max(0, files.remainingPaths - (reserve ? 32 : 0))
+                    try await readRustContext(
+                        Array(paths.prefix(available)),
+                        source: source,
+                        runner: runner,
+                        limit: limit,
+                        files: &files,
+                        reservingTexts: reserve ? min(8, files.remainingTexts / 2) : 0
+                    )
+                    guessed = true
+                }
+                probes = Self.rustTargetRound(in: &searches, queue: \.deferred)
+            }
+            guard !probes.isEmpty else { break }
+            let paths = Self.rustChildProbes(probes.map(\.child), files: files)
+            try await readRustContext(paths, source: source, runner: runner, limit: limit, files: &files)
+            for (index, child) in probes {
+                guard child.files.allSatisfy({ files.verified.contains($0.path) }) else { continue }
                 if let target = child.resolve(in: files.existing) {
-                    return .init(directory: directory, file: target)
+                    searches[index].pending.append(target)
+                } else {
+                    searches[index].reached.unavailable.formUnion(child.files.map(\.path).filter {
+                        files.existing.contains($0) && changed[$0] == nil && files.texts[$0] == nil
+                    })
                 }
-                let unavailable = child.files.map(\.path).filter {
-                    files.existing.contains($0) && changed[$0] == nil && files.texts[$0] == nil
-                }
-                result[directory, default: .init()].unavailable.formUnion(unavailable)
-                return nil
             }
+        }
+
+        let remaining = Self.rustContextPaths(for: guesses.keys.sorted(), guesses: guesses, excluding: files.checked)
+        try await readRustContext(remaining, source: source, runner: runner, limit: limit, files: &files)
+        var result: [String: RustTargetDescendants] = [:]
+        for (target, search) in zip(targets, searches) where !search.reached.modules.isDisjoint(with: changedPaths) {
+            result[target.directory, default: .init()].modules.formUnion(search.reached.modules)
+            result[target.directory, default: .init()].unavailable.formUnion(search.reached.unavailable)
         }
         return result
     }
 
-    /// Whether a configured target could own one of the changed files: it is one of them, or one lies below the
-    /// target's directory with no other package's manifest in between, as a target at the top of a package owns none
-    /// of a nested package's files. `packages` holds the directory prefix of every package manifest read.
-    private static func rustTarget(
-        _ target: String, couldOwnAnyOf changed: Set<String>, packages: Set<Substring>
-    ) -> Bool {
+    private static func rustExpandTargets(
+        _ search: inout RustTargetSearch, changed: [String: String], files: inout RustContextFiles
+    ) {
+        for file in search.pending where search.visited.insert(file).inserted {
+            let path = file.path
+            if files.declarations[path] == nil, let text = changed[path] ?? files.texts[path] {
+                files.declarations[path] = RustModules.moduleDeclarations(in: text)
+            }
+            guard let contents = files.declarations[path] else { continue }
+            search.reached.modules.insert(path)
+            for child in file.children(in: contents).reversed() {
+                let promising = child.files.count == 1 || child.files.contains { file in
+                    let below = file.path.dropLast(3) + "/"
+                    return changed[file.path] != nil || changed.keys.contains { $0.hasPrefix(below) }
+                }
+                if promising {
+                    search.preferred.append(child)
+                } else {
+                    search.deferred.append(child)
+                }
+            }
+        }
+        search.pending.removeAll(keepingCapacity: true)
+    }
+
+    private static func rustTargetRound(
+        in searches: inout [RustTargetSearch], queue: WritableKeyPath<RustTargetSearch, [RustModules.ModuleFileChild]>
+    ) -> [(index: Int, child: RustModules.ModuleFileChild)] {
+        searches.indices.flatMap { index in
+            let pending = searches[index][keyPath: queue]
+            let batch = pending.suffix(8).reversed().map { (index, $0) }
+            searches[index][keyPath: queue].removeLast(batch.count)
+            return batch
+        }
+    }
+
+    /// Directory and package boundaries prioritize target probes. Path attributes can cross either boundary.
+    private static func rustTargetNear(_ target: String, changed: Set<String>, packages: Set<Substring>) -> Bool {
         let prefix = target.lastIndex(of: "/").map { target[...$0] } ?? ""
         let nested = packages.filter { $0.count > prefix.count && $0.hasPrefix(prefix) }
         return changed.contains { file in
@@ -270,6 +371,7 @@ extension GitComparisonPlan {
             try Task.checkCancellation()
             var context = RustModules.RevisionContext()
             let reached = descendants[directory, default: .init()]
+            guard guesses[directory] != nil || !reached.modules.isEmpty else { continue }
             var paths = guesses[directory, default: []].union(Self.rustPackagePaths(of: directory))
                 .union(reached.modules)
             if let manifest = manifests[directory] {
@@ -323,17 +425,28 @@ extension GitComparisonPlan {
         return guesses
     }
 
-    /// The paths asked about before any manifest is read: each package's crate roots and manifest, then the changed
-    /// files' ancestor manifests. Every ancestor outside a source directory is asked about, while those inside one,
-    /// where a nested package is rare, share what is left after the module guesses asked about next.
+    /// Preserve some nearby manifest probes under `src` even when speculative module paths fill the budget.
     static func rustInitialContextPaths(for changed: Set<String>, guesses: [String: Set<String>]) -> [String] {
         let first = rustContextPaths(for: guesses.keys.sorted(), guesses: [:], excluding: changed)
         let ancestors = rustAncestorManifests(of: changed, excluding: Set(first), maximum: .max)
         let inSource = { (path: String) in path.split(separator: "/").dropLast().contains("src") }
+        var counts: [String: Int] = [:]
+        for file in changed {
+            var directory = file.split(separator: "/").dropLast()
+            while !directory.isEmpty {
+                counts[(directory + ["Cargo.toml"]).joined(separator: "/"), default: 0] += 1
+                directory = directory.dropLast()
+            }
+        }
+        let inside = ancestors.filter(inSource).enumerated().sorted {
+            (-(counts[$0.element] ?? 0), $0.offset) < (-(counts[$1.element] ?? 0), $1.offset)
+        }.map(\.element)
         let room = maximumRustContextPaths - first.count
-        let outside = ancestors.filter { !inSource($0) }.prefix(room)
+        let reserved = min(32, inside.count, room)
+        let outside = ancestors.filter { !inSource($0) }.prefix(room - reserved)
         let demand = Set(guesses.values.joined()).subtracting(changed).subtracting(first).count
-        return first + outside + ancestors.filter(inSource).prefix(max(0, room - outside.count - demand))
+        let count = max(reserved, room - outside.count - demand)
+        return first + outside + inside.prefix(count)
     }
 
     /// Ask about the nearest additional manifests for each changed file before walking to higher ancestors.

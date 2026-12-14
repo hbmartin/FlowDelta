@@ -123,9 +123,8 @@ final class PR78RustContextTests: XCTestCase {
         return repository
     }
 
-    /// A manifest none of whose configured targets could own a changed file is not walked: the root binary's
-    /// directory does not hold the nested package's file.
-    func testUnrelatedCustomTargetManifestIsNotWalked() async throws {
+    /// The root binary has no module declarations reaching the changed file, so its context does not attach.
+    func testUnrelatedCustomTargetContextIsNotAttached() async throws {
         let repository = try nestedCustomTargets(rootModules: 1)
         let runner = GitCommandRunner(executableURL: URL(fileURLWithPath: "/usr/bin/git"), environment: nil)
         let plan = try await GitComparisonPlan.resolve(
@@ -194,22 +193,124 @@ final class PR78RustContextTests: XCTestCase {
         )
     }
 
+    func testConfiguredTargetsCanIncludeFilesUnderAnotherPackage() async throws {
+        let repository = try TemporaryGitRepository()
+        try repository.write("""
+        [package]
+        name = "outer"
+        edition = "2021"
+        [lib]
+        path = "custom/entry.rs"
+        """, to: "Cargo.toml")
+        try repository.write("#[path = \"../inner/src/shared.rs\"] mod shared;", to: "custom/entry.rs")
+        try repository.write("[package]\nname = \"inner\"\nedition = \"2021\"", to: "inner/Cargo.toml")
+        try repository.write("mod shared;", to: "inner/src/lib.rs")
+        let path = "inner/src/shared.rs"
+        try repository.write("pub fn hit() -> u8 { 1 }", to: path)
+        try repository.commit("base")
+        try repository.write("pub fn hit() -> u8 { 2 }", to: path)
+        try repository.commit("target")
+
+        let comparison = try await GitCLIRevisionProvider().comparison(
+            repositoryURL: repository.url, base: "HEAD^", target: "HEAD"
+        )
+        for snapshot in [comparison.files.first?.old, comparison.files.first?.new] {
+            let index = try RustModules.Index(snapshots: [XCTUnwrap(snapshot)])
+            XCTAssertEqual(index.modules(at: path), [
+                .init(crate: "custom/entry.rs", path: ["shared"]),
+                .init(crate: "inner/src/lib.rs", path: ["shared"])
+            ])
+        }
+    }
+
+    func testWorkspaceEditionIsReadOnEachComparisonSide() async throws {
+        let repository = try TemporaryGitRepository()
+        try repository.write("""
+        [package]
+        name = "member"
+        edition.workspace = true
+        workspace = ".."
+        [[test]]
+        name = "integration"
+        """, to: "workspace/member/Cargo.toml")
+        try repository.write("", to: "workspace/member/src/lib.rs")
+        try repository.write("mod helper;", to: "workspace/member/tests/integration.rs")
+        let helper = "workspace/member/tests/helper.rs"
+        for edition in [2015, 2021] {
+            try repository.write("""
+            [workspace]
+            members = ["member"]
+            [workspace.package]
+            edition = "\(edition)"
+            """, to: "workspace/Cargo.toml")
+            try repository.write("pub fn hit() -> u16 { \(edition) }", to: helper)
+            try repository.commit("edition \(edition)")
+        }
+        let comparison = try await GitCLIRevisionProvider().comparison(
+            repositoryURL: repository.url, base: "HEAD^", target: "HEAD"
+        )
+        let change = try XCTUnwrap(comparison.files.first { $0.path == helper })
+        let old = try RustModules.Index(snapshots: [XCTUnwrap(change.old)])
+        let new = try RustModules.Index(snapshots: [XCTUnwrap(change.new)])
+        let included = RustModules.Module(crate: "workspace/member/tests/integration.rs", path: ["helper"])
+        XCTAssertEqual(old.modules(at: helper), [included])
+        XCTAssertEqual(new.modules(at: helper), [included, .init(crate: helper, path: [])])
+    }
+
+    func testNestedManifestCanWinProbesWhenModuleGuessesFillTheBudget() async throws {
+        let repository = try TemporaryGitRepository()
+        let inner = "project/src/plugin/inner"
+        let root = inner + "/imp/entry.rs"
+        let first = inner + "/imp/a.rs"
+        let second = inner + "/imp/b.rs"
+        try repository.write("""
+        [package]
+        name = "plugin"
+        edition = "2021"
+        [lib]
+        path = "imp/entry.rs"
+        """, to: inner + "/Cargo.toml")
+        try repository.write("pub mod a; pub mod b;", to: root)
+        try repository.write("pub fn run() {}", to: first)
+        try repository.write("pub fn run() {}", to: second)
+        try repository.commit("nested target")
+
+        let runner = GitCommandRunner(executableURL: URL(fileURLWithPath: "/usr/bin/git"), environment: nil)
+        let plan = try await GitComparisonPlan.resolve(
+            RevisionSpec(base: .commit("HEAD"), target: .workingTree), runner: runner, repositoryURL: repository.url
+        )
+        let changed = (0 ..< 350).map { "project/src/noise\($0)/a/b/x.rs" } + [first, second]
+        let snapshots = changed.map {
+            SourceSnapshot(path: $0, revision: .workingTree, language: .rust, text: "pub fn run() {}")
+        }
+        let contexts = try await plan.supplementalRustContext(
+            in: snapshots, source: plan.target, runner: runner, limit: 65536
+        )
+        let context = try XCTUnwrap(contexts[inner + "/src"])
+        XCTAssertEqual(context.descendants, [root, first, second])
+    }
+
     private static let conventionalTargets: Set<String> = [
         "src/lib.rs", "src/main.rs", "src/bin/tool.rs", "tests/api.rs", "benches/perf.rs", "benches/other.rs",
         "examples/demo.rs"
     ]
 
-    /// An edition inherited from the workspace is 2018 or later, so declaring one bench leaves every kind discovered,
-    /// in the dotted and the inline-table form alike.
+    /// Both Cargo spellings use the workspace edition when deciding whether to discover additional targets.
     func testInheritedEditionKeepsDiscoveringEveryTargetKind() {
         for edition in ["edition.workspace = true", "edition = { workspace = true }"] {
-            let manifest = RustCargoManifest("""
+            var manifest = RustCargoManifest("""
             [package]
             name = "pkg"
             \(edition)
             [[bench]]
             name = "perf"
             """)
+            manifest.inheritedEdition = 2015
+            XCTAssertEqual(
+                manifest.targets(in: "src", files: Self.conventionalTargets),
+                Self.conventionalTargets.subtracting(["benches/other.rs"])
+            )
+            manifest.inheritedEdition = 2021
             XCTAssertEqual(manifest.targets(in: "src", files: Self.conventionalTargets), Self.conventionalTargets)
             XCTAssertEqual(manifest.libraryRoot(in: "src", files: Self.conventionalTargets), "src/lib.rs")
         }
@@ -268,7 +369,7 @@ final class PR78RustContextTests: XCTestCase {
         XCTAssertEqual(modules.count, 2000)
         XCTAssertLessThanOrEqual(first.count + modules.count, maximum)
         XCTAssertEqual(Array(first.prefix(4)), ["pkg/src/lib.rs", "pkg/src/main.rs", "pkg/Cargo.toml", "Cargo.toml"])
-        XCTAssertEqual(first.dropFirst(4).first, "pkg/src/a000/b/Cargo.toml")
+        XCTAssertEqual(Array(first.dropFirst(4).prefix(2)), ["pkg/src/Cargo.toml", "pkg/src/a000/b/Cargo.toml"])
         XCTAssertEqual(first.count, maximum - modules.count)
     }
 }
