@@ -122,6 +122,99 @@ final class PR78RustResolutionTests: XCTestCase {
             "shadowed.local -> ?load - added"
         ])
     }
+
+    /// `use super::*` also reads the parent's private imports and globs, as each module on the way is an ancestor
+    /// of the reader and of the module whose glob led there, so types, traits and renamed traits resolve in test
+    /// modules. A glob of a module that is not an ancestor reads only what that module exports.
+    func testParentGlobsReadTheParentsPrivateImports() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        mod cart {
+            pub struct Cart;
+            impl Cart { pub fn new() -> Self { Cart } pub fn total(&self) {} }
+        }
+        mod traits {
+            pub trait Shop { fn checkout(&self); }
+            pub trait Action { fn stash(&self); }
+        }
+        impl traits::Shop for cart::Cart { fn checkout(&self) {} }
+        impl traits::Action for cart::Cart { fn stash(&self) {} }
+        use cart::Cart;
+        use traits::Shop;
+        use traits::Action as Act;
+        mod tests {
+            use super::*;
+            fn typed() { let cart = Cart::new(); cart.total(); }
+            fn in_scope(cart: Cart) { cart.checkout(); }
+            fn renamed(cart: Cart) { cart.stash(); }
+            fn qualified() { super::Cart::new(); }
+            mod deeper {
+                use super::*;
+                fn chained() { Cart::new().total(); }
+                fn traits(cart: Cart) { cart.checkout(); cart.stash(); }
+            }
+        }
+        mod sibling {
+            use crate::tests::*;
+            fn blocked() { Cart::new(); }
+            fn hidden(cart: crate::cart::Cart) { cart.checkout(); cart.stash(); }
+        }
+        mod outer {
+            use self::inner::*;
+            pub mod inner {
+                use crate::cart::Cart;
+                pub mod leaf {
+                    use crate::outer::*;
+                    fn forwarded() { Cart::new(); }
+                }
+            }
+        }
+        """)])
+        XCTAssertEqual(callEdges(in: report.callGraph).filter { !$0.hasPrefix("<") }, [
+            "outer.inner.leaf.forwarded -> ?new - added",
+            "sibling.blocked -> ?new - added",
+            "sibling.hidden -> ?checkout - added",
+            "sibling.hidden -> ?stash - added",
+            "tests.deeper.chained -> cart.Cart.new receiver added",
+            "tests.deeper.chained -> cart.Cart.total receiver added",
+            "tests.deeper.traits -> <Cart as traits::Action>.stash receiver added",
+            "tests.deeper.traits -> <Cart as traits::Shop>.checkout receiver added",
+            "tests.in_scope -> <Cart as traits::Shop>.checkout receiver added",
+            "tests.qualified -> cart.Cart.new receiver added",
+            "tests.renamed -> <Cart as traits::Action>.stash receiver added",
+            "tests.typed -> cart.Cart.new receiver added",
+            "tests.typed -> cart.Cart.total receiver added"
+        ])
+    }
+
+    /// The scopes a bare function call reads through a glob follow the same rule: the parent's private imports and
+    /// globs are visible to its descendants, under the name each import binds, and to no other module.
+    func testGlobbedFunctionScopesReadTheParentsPrivateImports() {
+        let index = RustModules.Index(snapshots: [SourceSnapshot(
+            path: "src/lib.rs", revision: RevisionIdentity("target"), language: .rust, text: """
+            mod helpers { pub fn setup() {} pub fn other() {} }
+            use helpers::setup;
+            use helpers::other as renamed;
+            mod tests { use super::*; mod deeper { use super::*; } }
+            mod sibling { use crate::tests::*; }
+            """
+        )])
+        func module(_ path: String...) -> RustModules.Module {
+            .init(crate: "src/lib.rs", path: path)
+        }
+        XCTAssertEqual(index.globbedRustScopes(named: "setup", in: [module()], reader: module("tests")), [
+            "setup": [module(), module("helpers")]
+        ])
+        XCTAssertEqual(index.globbedRustScopes(named: "renamed", in: [module()], reader: module("tests")), [
+            "renamed": [module()], "other": [module("helpers")]
+        ])
+        XCTAssertEqual(
+            index.globbedRustScopes(named: "setup", in: [module("tests")], reader: module("tests", "deeper")),
+            ["setup": [module("tests"), module(), module("helpers")]]
+        )
+        XCTAssertEqual(index.globbedRustScopes(named: "setup", in: [module("tests")], reader: module("sibling")), [
+            "setup": [module("tests")]
+        ])
+    }
 }
 
 extension PR78RustResolutionTests {

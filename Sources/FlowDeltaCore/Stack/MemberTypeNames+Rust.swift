@@ -101,9 +101,7 @@ extension MemberTypeNames {
         let audience: RustModules.Module?
 
         var forwardingAudience: RustModules.Module? {
-            guard let audience, audience.crate == source.crate else { return nil }
-            let common = zip(audience.path, source.path).prefix { $0 == $1 }.map(\.0)
-            return .init(crate: source.crate, path: common)
+            audience?.commonAncestor(with: source)
         }
     }
 
@@ -126,7 +124,10 @@ extension MemberTypeNames {
             }) {
                 return true
             }
-            names.formUnion(index.exports[source, default: []].map(\.entry.local))
+            // Like a type, a trait's private import is named through a glob only inside its module.
+            let readsPrivate = hop.audience?.isStrictDescendant(of: source) == true
+            let imports = readsPrivate ? index.moduleImports : index.exports
+            names.formUnion(imports[source, default: []].map(\.entry.local))
             let audience = hop.forwardingAudience
             for glob in index.traitExportGlobs[source, default: []]
                 where glob.entry.visibility?.allows(hop.audience, from: source) ?? true
@@ -207,7 +208,7 @@ extension MemberTypeNames {
                 guard levels <= module.path.count else { return [] }
                 let parent = RustModules.Module(crate: module.crate, path: Array(module.path.dropLast(levels)))
                 return Array(path.dropFirst(levels)).reduce([parent]) { parents, name in
-                    Set(parents.flatMap { rustChild(name, of: $0, visiting: visiting) })
+                    Set(parents.flatMap { rustChild(name, of: $0, reader: module, visiting: visiting) })
                 }
             }
             roots = [first == "self" ? module : .init(crate: module.crate, path: [])]
@@ -219,7 +220,7 @@ extension MemberTypeNames {
             roots = rustHead(first, in: module, lookup: lookup, visiting: visiting)
         }
         return tail.reduce(roots) { parents, name in
-            Set(parents.flatMap { rustChild(name, of: $0, visiting: visiting) })
+            Set(parents.flatMap { rustChild(name, of: $0, reader: module, visiting: visiting) })
         }
     }
 
@@ -248,13 +249,13 @@ extension MemberTypeNames {
                 }
             }
         }
-        let local = rustChild(spelling, of: module, visiting: visiting, includingInferred: false)
+        let local = rustChild(spelling, of: module, reader: nil, visiting: visiting, includingInferred: false)
         if !local.isEmpty {
             return local
         }
         if let lookup {
             let globs = visibleRustGlobs(lookup).map { RustModules.LocatedUse(file: lookup.file, entry: $0) }
-            let imported = rustGlobChildren(spelling, globs: globs, in: module, visiting: visiting)
+            let imported = rustGlobChildren(spelling, globs: globs, in: module, reader: module, visiting: visiting)
             if !imported.isEmpty {
                 return imported
             }
@@ -263,7 +264,7 @@ extension MemberTypeNames {
         if !external.isEmpty {
             return Set(external.map { .init(crate: $0, path: []) })
         }
-        return rustChild(spelling, of: module, visiting: visiting)
+        return rustChild(spelling, of: module, reader: nil, visiting: visiting)
     }
 
     func visibleRustImports(_ lookup: RustLookup) -> [RustModules.Import] {
@@ -325,9 +326,12 @@ extension MemberTypeNames {
         }
     }
 
+    /// A name `module` declares or imports, as `reader` sees it: a reader strictly inside the module also sees its
+    /// private imports and globs.
     private func rustChild(
         _ spelling: String,
         of module: RustModules.Module,
+        reader: RustModules.Module?,
         visiting: Set<RustVisit>,
         includingInferred: Bool = true
     ) -> Set<RustModules.Module> {
@@ -339,7 +343,9 @@ extension MemberTypeNames {
             return specialize([key], written: spelling)
         }
         let visited = visiting.union([visit])
-        let exports = index.exports[module, default: []].filter { $0.entry.local == name }
+        let readsPrivate = reader?.isStrictDescendant(of: module) == true
+        let imports = readsPrivate ? index.moduleImports : index.exports
+        let exports = imports[module, default: []].filter { $0.entry.local == name }
         let explicit = Set(exports.flatMap {
             rustImportTargets($0.entry, file: $0.file, in: module, visiting: visited)
         })
@@ -349,8 +355,9 @@ extension MemberTypeNames {
         if !exports.allSatisfy({ rustImportIsValue($0.entry, file: $0.file, in: module, visiting: visited) }) {
             return []
         }
+        let globs = readsPrivate ? index.moduleGlobs : index.exportGlobs
         let globbed = rustGlobChildren(
-            spelling, globs: index.exportGlobs[module, default: []], in: module, visiting: visited
+            spelling, globs: globs[module, default: []], in: module, reader: reader, visiting: visited
         )
         if !globbed.isEmpty {
             return globbed
@@ -358,16 +365,21 @@ extension MemberTypeNames {
         return includingInferred && index.inferredModules.contains(key) ? [key] : []
     }
 
+    /// The names globs declared in `module` read for `reader`. A private name of a glob's module passes on only if
+    /// the reader and every module forwarding it lie inside that module, so the next hop reads for their common
+    /// ancestor.
     private func rustGlobChildren(
         _ spelling: String,
         globs: some Sequence<RustModules.LocatedUse<RustModules.Glob>>,
         in module: RustModules.Module,
+        reader: RustModules.Module?,
         visiting: Set<RustVisit>
     ) -> Set<RustModules.Module> {
-        Set(globs.flatMap { located -> [RustModules.Module] in
+        let audience = reader?.commonAncestor(with: module)
+        return Set(globs.flatMap { located -> [RustModules.Module] in
             let visit = RustVisit.glob(module, located.file, located.entry)
             return rustGlobModules(located, in: module, visiting: visiting)
-                .flatMap { rustChild(spelling, of: $0, visiting: visiting.union([visit])) }
+                .flatMap { rustChild(spelling, of: $0, reader: audience, visiting: visiting.union([visit])) }
         })
     }
 
@@ -397,7 +409,7 @@ extension MemberTypeNames {
     }
 
     func hasRustLocalOwner(_ name: String, in module: RustModules.Module) -> Bool {
-        !rustChild(name, of: module, visiting: [], includingInferred: false).isEmpty
+        !rustChild(name, of: module, reader: nil, visiting: [], includingInferred: false).isEmpty
     }
 
     static func nominalRustOwner(_ module: RustModules.Module) -> RustModules.Module {
