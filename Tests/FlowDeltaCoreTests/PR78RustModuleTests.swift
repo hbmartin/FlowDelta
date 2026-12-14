@@ -53,5 +53,4 @@ final class PR78RustModuleTests: XCTestCase {
         XCTAssertEqual(modules.modules(at: "tests/d.rs"), [.init(crate: "tests/c.rs", path: ["d"])])
         XCTAssertEqual(modules.modules(at: "tests/b/c.rs"), [.init(crate: "tests/a.rs", path: ["b", "c"])])
     }
-
 }
