@@ -11,16 +11,18 @@ package extension RustModules.Index {
     internal static func packageLibraries(
         among crates: Set<String>,
         packageSources: Set<String>,
-        targetPackages: [String: String] = [:]
+        targetPackages: [String: String] = [:],
+        libraryRoots: [String: String] = [:]
     ) -> [String: Set<String>] {
         crates.reduce(into: [:]) { result, crate in
             guard let source = targetPackages[crate]
                 ?? RustModules.packageSource(ofTarget: crate, packageSources: packageSources)
             else { return }
-            let library = source + "/lib.rs"
+            let configured = libraryRoots[source]
+            let library = configured ?? source + "/lib.rs"
             if crate != library, crates.contains(library) {
                 result[crate] = [library]
-            } else if crates.contains(source) {
+            } else if configured == nil, crate != source, crates.contains(source) {
                 result[crate] = [source]
             }
         }

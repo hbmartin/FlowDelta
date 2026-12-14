@@ -134,6 +134,130 @@ final class PR73RustContextTests: XCTestCase {
         ]), ["sample/benches/case.rs", "sample/tests/nested/main.rs", "sample/tools/demo #1.rs"])
     }
 
+    func testUnchangedConfiguredLibraryKeepsItsIdentityAndFindsItsBinary() async throws {
+        let repository = try TemporaryGitRepository()
+        let library = "pkg/lib/entry.rs"
+        let binary = "pkg/src/main.rs"
+        try repository.write("""
+        [package]
+        name = "pkg"
+        edition = "2021"
+        [lib]
+        name = "configured"
+        path = "lib/entry.rs"
+        """, to: "pkg/Cargo.toml")
+        try repository.write("pub fn api() -> u8 { 1 }", to: library)
+        try repository.write("fn main() { let _ = configured::api(); }", to: binary)
+        try repository.commit("base")
+        try repository.write("fn main() { assert_eq!(configured::api(), 1); }", to: binary)
+        try repository.commit("changed binary")
+
+        let result = try await GitCLIRevisionProvider().comparison(
+            repositoryURL: repository.url, base: "HEAD^", target: "HEAD"
+        )
+        XCTAssertEqual(result.files.map(\.path), [binary])
+        for snapshot in [result.files.first?.old, result.files.first?.new] {
+            let index = try RustModules.Index(snapshots: [XCTUnwrap(snapshot)])
+            XCTAssertEqual(index.modules(at: library), [.init(crate: library, path: [])])
+            XCTAssertEqual(index.externalCrates["configured"], [library])
+            XCTAssertEqual(index.packageLibraries(of: binary), [library])
+            XCTAssertEqual(index.packageLibraries(of: library), [])
+        }
+    }
+
+    func testCustomTargetDiscoversUnchangedAncestorManifestOnBothComparisonKinds() async throws {
+        let repository = try TemporaryGitRepository()
+        let root = "sample/tools/demo.rs"
+        try repository.write("[workspace]\nmembers = [\"sample\"]", to: "Cargo.toml")
+        try repository.write("""
+        [package]
+        name = "sample"
+        edition = "2021"
+        [[bin]]
+        name = "demo"
+        path = "tools/demo.rs"
+        """, to: "sample/Cargo.toml")
+        for revision in 1 ... 3 {
+            try repository.write("fn main() { let _ = \(revision); }", to: root)
+            if revision < 3 {
+                try repository.commit("revision \(revision)")
+            }
+        }
+        let provider = GitCLIRevisionProvider()
+        let commits = try await provider.comparison(repositoryURL: repository.url, base: "HEAD^", target: "HEAD")
+        let working = try await provider.comparison(
+            repositoryURL: repository.url, spec: RevisionSpec(base: .commit("HEAD"), target: .workingTree)
+        )
+        for comparison in [commits, working] {
+            XCTAssertEqual(comparison.files.map(\.path), [root])
+            for snapshot in [comparison.files.first?.old, comparison.files.first?.new] {
+                let index = try RustModules.Index(snapshots: [XCTUnwrap(snapshot)])
+                XCTAssertEqual(index.modules(at: root), [.init(crate: root, path: [])])
+            }
+        }
+    }
+
+    func testManualPathlessBinariesKeepTheirRootsAndExcludeUnlistedModules() async throws {
+        let repository = try TemporaryGitRepository()
+        let bin = "src/bin/z.rs"
+        let unlisted = "src/bin/unlisted.rs"
+        let other = "src/bin/a.rs"
+        try repository.write("""
+        [package]
+        name = "pkg"
+        edition = "2021"
+        autobins = false
+        [[bin]]
+        name = "a"
+        [[bin]]
+        name = "z"
+        """, to: "Cargo.toml")
+        try repository.write("mod z; mod unlisted; fn main() {}", to: other)
+        try repository.write("fn main() {}", to: bin)
+        try repository.write("pub fn helper() {}", to: unlisted)
+        try repository.commit("base")
+        try repository.write("mod z; mod unlisted; fn main() { unlisted::helper(); }", to: other)
+        try repository.write("fn main() { let _ = 2; }", to: bin)
+        try repository.write("pub fn helper() { let _ = 3; }", to: unlisted)
+        try repository.commit("target")
+
+        let comparison = try await GitCLIRevisionProvider().comparison(
+            repositoryURL: repository.url, base: "HEAD^", target: "HEAD"
+        )
+        let index = RustModules.Index(snapshots: comparison.files.compactMap(\.new))
+        XCTAssertEqual(index.modules(at: bin), [.init(crate: bin, path: []), .init(crate: other, path: ["z"])])
+        XCTAssertEqual(index.modules(at: unlisted), [.init(crate: other, path: ["unlisted"])])
+    }
+
+    func testNamedTargetsUseOnlyUnambiguousCargoPaths() {
+        let manifest = RustCargoManifest("""
+        [package]
+        name = "pkg"
+        edition = "2021"
+        autobins = false
+        autoexamples = false
+        autotests = false
+        autobenches = false
+        [[bin]]
+        name = "pkg"
+        [[example]]
+        name = "demo"
+        [[test]]
+        name = "api"
+        [[bench]]
+        name = "timing"
+        """)
+        XCTAssertEqual(manifest.targets(in: "src", files: [
+            "src/main.rs", "src/bin/unlisted.rs", "examples/demo/main.rs",
+            "tests/api.rs", "benches/timing.rs", "benches/timing/main.rs"
+        ]), ["src/main.rs", "examples/demo/main.rs", "tests/api.rs"])
+        XCTAssertEqual(GitComparisonPlan.rustAncestorManifests(
+            of: ["sample/tools/demo.rs", "other/src/main.rs"],
+            excluding: ["other/src/Cargo.toml"],
+            maximum: 2
+        ), ["sample/tools/Cargo.toml", "other/Cargo.toml"])
+    }
+
     func testManyExistingManifestsCannotCrowdOutTheFirstCrateRoot() async throws {
         let repository = try TemporaryGitRepository()
         let packages = (0 ..< GitComparisonPlan.maximumRustContextTexts).map { String(format: "p%03d", $0) }
