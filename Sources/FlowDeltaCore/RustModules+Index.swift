@@ -70,6 +70,7 @@ extension RustModules {
         let exports: [Module: Set<LocatedUse<Import>>]
         let exportGlobs: [Module: Set<LocatedUse<Glob>>]
         let anonymousExports: [Module: Set<LocatedUse<Import>>]
+        let traitExportGlobs: [Module: Set<LocatedUse<Glob>>]
         let declarations: [String: ModuleDeclarations]
         let valuePaths: Set<Module>
         let typePaths: Set<Module>
@@ -151,6 +152,9 @@ extension RustModules {
             )
             anonymousExports = Self.indexExports(
                 resolved, declarations: declarations, entries: \.anonymousExports, inline: \.module
+            )
+            traitExportGlobs = Self.indexExports(
+                resolved, declarations: declarations, entries: \.traitGlobsForLookup, inline: \.module
             )
             files = resolved
             externalCrates = Self.crateNames(

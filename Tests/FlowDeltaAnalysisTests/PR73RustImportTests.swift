@@ -146,6 +146,62 @@ final class PR73RustImportTests: XCTestCase {
         ])
     }
 
+    func testAnonymousTraitGlobsRespectEveryVisibilityScope() throws {
+        let report = try analyzeMembers([
+            ("lib/src/lib.rs", .rust, "", """
+            pub struct Cart;
+            impl Cart { pub fn buy(&self) {} }
+            pub mod defs { pub trait Shop { fn buy(self); } }
+            impl defs::Shop for Cart { fn buy(self) {} }
+            pub mod restricted {
+                pub(self) use crate::defs::Shop as _;
+                pub fn local(cart: crate::Cart) { cart.buy(); }
+                pub mod child {
+                    pub fn allowed(cart: crate::Cart) { use super::*; cart.buy(); }
+                    pub fn blocked_hop(cart: crate::Cart) { use crate::hop::*; cart.buy(); }
+                }
+            }
+            pub mod hop { pub use crate::restricted::*; }
+            pub mod open { pub use crate::defs::Shop as _; }
+            pub mod crate_visible { pub(crate) use crate::defs::Shop as _; }
+            pub mod area {
+                pub mod nested { pub(in crate::area) use crate::defs::Shop as _; }
+                pub mod parent_visible { pub(super) use crate::defs::Shop as _; }
+                pub mod private_hop { pub(self) use crate::open::*; }
+                pub fn in_area(cart: crate::Cart) { use nested::*; cart.buy(); }
+                pub fn in_parent(cart: crate::Cart) { use parent_visible::*; cart.buy(); }
+                pub fn blocked_glob(cart: crate::Cart) { use private_hop::*; cart.buy(); }
+            }
+            fn outside(cart: Cart) { use restricted::*; cart.buy(); }
+            fn outside_hop(cart: Cart) { use hop::*; cart.buy(); }
+            fn outside_area(cart: Cart) { use area::nested::*; cart.buy(); }
+            fn inside_crate(cart: Cart) { use crate_visible::*; cart.buy(); }
+            """),
+            ("app/src/lib.rs", .rust, "", """
+            fn across_crates(cart: lib::Cart) { use lib::crate_visible::*; cart.buy(); }
+            fn public_import(cart: lib::Cart) { use lib::open::*; cart.buy(); }
+            """)
+        ])
+        XCTAssertEqual(callEdges(in: report, from: [
+            "across_crates", "area.blocked_glob", "area.in_area", "area.in_parent", "inside_crate",
+            "outside", "outside_area", "outside_hop", "public_import", "restricted.child.allowed",
+            "restricted.child.blocked_hop", "restricted.local"
+        ]), [
+            "across_crates -> Cart.buy receiver added",
+            "area.blocked_glob -> Cart.buy receiver added",
+            "area.in_area -> <Cart as defs::Shop>.buy receiver added",
+            "area.in_parent -> <Cart as defs::Shop>.buy receiver added",
+            "inside_crate -> <Cart as defs::Shop>.buy receiver added",
+            "outside -> Cart.buy receiver added",
+            "outside_area -> Cart.buy receiver added",
+            "outside_hop -> Cart.buy receiver added",
+            "public_import -> <Cart as defs::Shop>.buy receiver added",
+            "restricted.child.allowed -> <Cart as defs::Shop>.buy receiver added",
+            "restricted.child.blocked_hop -> Cart.buy receiver added",
+            "restricted.local -> <Cart as defs::Shop>.buy receiver added"
+        ])
+    }
+
     func testProductionCodeDoesNotCallIntoAnInnerCfgTestModule() throws {
         let report = try analyzeMembers([
             ("src/lib.rs", .rust, "", "mod tests;\npub fn run() { tests::helper(); }\n"),

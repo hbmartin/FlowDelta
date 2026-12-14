@@ -94,26 +94,47 @@ extension MemberTypeNames {
         return rustTraitOrigins(written, in: module, lookup: rustImportLookup(binding, file: file))
     }
 
+    private struct RustTraitGlob: Hashable {
+        let source: RustModules.Module
+        /// A restriction must admit the final reader and every module forwarding the imported binding.
+        /// Their shared ancestor describes exactly which module scopes can admit all of them.
+        let audience: RustModules.Module?
+
+        var forwardingAudience: RustModules.Module? {
+            guard let audience, audience.crate == source.crate else { return nil }
+            let common = zip(audience.path, source.path).prefix { $0 == $1 }.map(\.0)
+            return .init(crate: source.crate, path: common)
+        }
+    }
+
     private func rustGlobExposesTrait(
         _ origins: Set<RustModules.Module>, in module: RustModules.Module, lookup: RustLookup
     ) -> Bool {
         guard let index = rustIndex else { return false }
         var pending = visibleRustGlobs(lookup).flatMap { glob in
             rustGlobModules(.init(file: lookup.file, entry: glob), in: module, visiting: [])
+                .map { RustTraitGlob(source: $0, audience: module) }
         }
-        var visited: Set<RustModules.Module> = []
+        var visited: Set<RustTraitGlob> = []
         var names: Set<String> = []
-        while let source = pending.popLast() {
-            guard visited.insert(source).inserted else { continue }
+        while let hop = pending.popLast() {
+            guard visited.insert(hop).inserted else { continue }
+            let source = hop.source
             if index.anonymousExports[source, default: []].contains(where: {
-                rustAnonymousTrait($0.entry, in: source, file: $0.file).isSubsetOfTrait(origins)
+                ($0.entry.visibility?.allows(hop.audience, from: source) ?? true)
+                    && rustAnonymousTrait($0.entry, in: source, file: $0.file).isSubsetOfTrait(origins)
             }) {
                 return true
             }
             names.formUnion(index.exports[source, default: []].map(\.entry.local))
-            pending.append(contentsOf: index.exportGlobs[source, default: []].flatMap {
-                rustGlobModules($0, in: source, visiting: [])
-            })
+            let audience = hop.forwardingAudience
+            for glob in index.traitExportGlobs[source, default: []]
+                where glob.entry.visibility?.allows(hop.audience, from: source) ?? true
+            {
+                pending.append(contentsOf: rustGlobModules(glob, in: source, visiting: []).map {
+                    RustTraitGlob(source: $0, audience: audience)
+                })
+            }
         }
         return rustTraitIsNamed(origins, by: names, in: module, lookup: lookup)
     }

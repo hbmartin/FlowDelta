@@ -2,6 +2,31 @@
 /// file's `use` declarations bring in. Git comparisons can supplement changed source with revision-specific
 /// conventional Cargo package names and module declarations.
 package enum RustModules {
+    enum UseVisibility: Codable, Hashable, Sendable {
+        case unrestricted
+        case restricted([String])
+
+        func allows(_ reader: Module?, from declaration: Module) -> Bool {
+            guard case let .restricted(path) = self else { return true }
+            guard let reader, reader.crate == declaration.crate, let first = path.first else { return false }
+            let ancestor: [String]
+            switch first {
+            case "crate":
+                ancestor = Array(path.dropFirst())
+            case "self":
+                ancestor = declaration.path + path.dropFirst()
+            case "super":
+                let levels = path.prefix { $0 == "super" }.count
+                guard levels <= declaration.path.count else { return false }
+                ancestor = Array(declaration.path.dropLast(levels)) + path.dropFirst(levels)
+            default:
+                // Rust 2015 also permits a crate-relative path without a keyword.
+                ancestor = path
+            }
+            return declaration.path.starts(with: ancestor) && reader.path.starts(with: ancestor)
+        }
+    }
+
     /// One name a `use` declaration binds: the full path it names, segment by segment, the name it binds, which is
     /// the path's last segment or its `as` alias, and the inline modules of its file it is declared in, outermost
     /// first, as a `use` binds only in its own module.
@@ -11,6 +36,7 @@ package enum RustModules {
         package var module: [String] = []
         package var scope: Range<Int>?
         package var absolute = false
+        var visibility: UseVisibility?
     }
 
     /// A glob `use a::*`: the path it reads every name of, and the inline modules it is declared in.
@@ -19,6 +45,7 @@ package enum RustModules {
         package let module: [String]
         package var scope: Range<Int>?
         package var absolute = false
+        var visibility: UseVisibility?
     }
 
     /// Optional declaration context from unchanged files on the same revision.
@@ -54,6 +81,11 @@ package enum RustModules {
         var conditional: Bool?
         var exports: [Import]?
         var exportGlobs: [Glob]?
+        var traitGlobs: [Glob]?
+        var traitGlobsForLookup: [Glob]? {
+            traitGlobs ?? exportGlobs
+        }
+
         var imports: [Import]?
         var anonymousImports: [Import]?
         var anonymousExports: [Import]?
@@ -87,7 +119,7 @@ package enum RustModules {
             let head = typeStem(first)
             guard !["crate", "self", "super", "Self"].contains(head),
                   let binding = imports.filter({ $0.local == head })
-                  .min(by: { ($0.scope?.count ?? Int.max) < ($1.scope?.count ?? Int.max) }),
+                      .min(by: { ($0.scope?.count ?? Int.max) < ($1.scope?.count ?? Int.max) }),
                   let last = binding.path.last
             else { break }
             let sameHead = binding.path.first == head
