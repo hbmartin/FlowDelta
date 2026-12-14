@@ -308,6 +308,42 @@ final class PR78RustResolutionTests: XCTestCase {
         ])
     }
 
+    /// Two `#[cfg]` declarations of one type in one file are one type, so calls on what its constructors return
+    /// resolve, while two files declaring a type at one path stay apart.
+    func testConfigurationTwinsInOneFileAgreeOnTheirResults() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        #[cfg(unix)]
+        pub struct Handle;
+        #[cfg(not(unix))]
+        pub struct Handle;
+        impl Handle {
+            pub fn new() -> Self { Handle }
+            pub fn open() -> Handle { Handle }
+            pub fn close(&self) {}
+        }
+        fn fresh() { Handle::new().close(); }
+        fn opened() { Handle::open().close(); }
+        """)])
+        XCTAssertEqual(callEdges(in: report, from: ["fresh", "opened"]), [
+            "fresh -> Handle.close receiver added",
+            "fresh -> Handle.new receiver added",
+            "opened -> Handle.close receiver added",
+            "opened -> Handle.open receiver added"
+        ])
+        let shared = try analyzeMembers([
+            ("app/src/lib.rs", .rust, "", "pub mod api;\npub struct Handle;\nimpl Handle { pub fn close(&self) {} }\n"),
+            ("app/src/main.rs", .rust, "", "mod api;\npub struct Handle;\nimpl Handle { pub fn close(&self) {} }\n"),
+            ("app/src/api.rs", .rust, "", """
+            pub struct Factory;
+            impl Factory { pub fn open() -> crate::Handle { crate::Handle } }
+            fn reopen() { Factory::open().close(); }
+            """)
+        ])
+        XCTAssertEqual(callEdges(in: shared, from: ["reopen"]), [
+            "reopen -> ?close - added", "reopen -> Factory.open receiver added"
+        ])
+    }
+
     /// The scopes a bare function call reads through a glob follow the same rule: the parent's private imports and
     /// globs are visible to its descendants, under the name each import binds, and to no other module.
     func testGlobbedFunctionScopesReadTheParentsPrivateImports() {

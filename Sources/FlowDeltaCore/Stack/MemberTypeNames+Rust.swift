@@ -538,8 +538,9 @@ extension MemberTypeNames {
             guard !resolved.isEmpty else { return nil }
             origins.formUnion(resolved)
         }
-        let physical = Set(origins.flatMap { rustTypes[Self.nominalRustOwner($0), default: []] })
-        guard physical.count == 1, Set(origins.map(\.path)).count == 1 else { return nil }
+        // Declarations at one path in one file differ only by `#[cfg]`, so they are one type.
+        let files = Set(origins.flatMap { rustTypes[Self.nominalRustOwner($0), default: []].map(\.file) })
+        guard files.count == 1, Set(origins.map(\.path)).count == 1 else { return nil }
         selected.origins = origins
         return selected
     }
