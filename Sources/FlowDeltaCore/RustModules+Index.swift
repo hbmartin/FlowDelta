@@ -88,13 +88,14 @@ extension RustModules {
             self.declarations = declarations
             let libraryNames = context.libraryNames
             let libraryRoots = context.libraryRoots ?? [:]
+            let configuredRoots = Set(libraryRoots.values)
             let targets = context.targetPackages ?? [:]
             let packageSources = Self.packageSources(declarations: declarations, libraryNames: libraryNames)
-                .union(targets.values)
+                .union(targets.values).union(libraryRoots.keys)
             let layouts = Dictionary(uniqueKeysWithValues: declarations.keys.map {
                 let path = $0
                 var layout = RustModules.layout(of: path, packageSources: packageSources)
-                if targets[path] != nil {
+                if targets[path] != nil || configuredRoots.contains(path) {
                     layout = Layout(directory: layout.directory, root: path, module: [])
                 }
                 return (path, layout)
@@ -157,50 +158,45 @@ extension RustModules {
                 resolved, declarations: declarations, entries: \.traitGlobsForLookup, inline: \.module
             )
             files = resolved
+            let crates = Set(resolved.values.joined().map(\.crate))
+            let libraries = Self.selectedLibraries(
+                among: crates, declaredRoots: Set(rootsByDirectory.values.joined()),
+                packageSources: packageSources, configuredRoots: libraryRoots
+            )
             externalCrates = Self.crateNames(
-                for: layouts, declaredFiles: declaredFiles, rootsByDirectory: rootsByDirectory, context: context
+                for: crates, libraries: libraries, context: context, packageSources: packageSources
             )
             librariesByCrate = Self.packageLibraries(
-                among: Set(resolved.values.joined().map(\.crate)),
-                packageSources: packageSources,
-                targetPackages: targets,
-                libraryRoots: libraryRoots
+                among: crates, packageSources: packageSources, targetPackages: targets, libraries: libraries
             )
         }
 
         private static func crateNames(
-            for layouts: [String: Layout],
-            declaredFiles: [String: Set<Module>],
-            rootsByDirectory: [String: Set<String>],
-            context: RevisionContext
+            for crates: Set<String>,
+            libraries: [String: String],
+            context: RevisionContext,
+            packageSources: Set<String>
         ) -> [String: Set<String>] {
-            let libraryRoots = context.libraryRoots ?? [:]
+            let configuredRoots = context.libraryRoots ?? [:]
+            let configured = Set(configuredRoots.values)
+            let suppressedDirectories = Set(configuredRoots.compactMap { source, root -> String? in
+                let directory = RustModules.layout(of: root, packageSources: packageSources).directory
+                guard directory != source, libraries[directory] == nil, context.libraryNames[directory] == nil
+                else { return nil }
+                return directory
+            })
             var named: [String: Set<String>] = [:]
-            for (path, layout) in layouts {
-                if let root = layout.root, declaredFiles[path]?.contains(.init(crate: root, path: [])) != true {
-                    continue
-                }
-                let crate = layout.root ?? layout.directory
+            for crate in crates where !configured.contains(crate) {
                 let source = crate.hasSuffix("/lib.rs") ? String(crate.dropLast("/lib.rs".count)) : crate
-                if libraryRoots[source] == nil,
-                   let name = context.libraryNames[source] ?? RustModules.crateName(ofCrate: crate)
-                {
-                    named[name, default: []].insert(crate)
-                }
+                guard configuredRoots[source] == nil, !suppressedDirectories.contains(crate),
+                      let name = context.libraryNames[source] ?? RustModules.crateName(ofCrate: crate)
+                else { continue }
+                named[name, default: []].insert(libraries[source] ?? crate)
             }
-            for (source, root) in libraryRoots {
-                if declaredFiles[root]?.contains(.init(crate: root, path: [])) == true,
-                   let name = context.libraryNames[source] ?? RustModules.crateName(ofCrate: source)
-                {
-                    named[name, default: []].insert(root)
+            for (source, library) in libraries {
+                if let name = context.libraryNames[source] ?? RustModules.crateName(ofCrate: source) {
+                    named[name, default: []].insert(library)
                 }
-            }
-            // A known library root supersedes the provisional root used when only its child files are available.
-            for (name, crates) in named {
-                named[name] = Set(crates.map { crate in
-                    let libraries = rootsByDirectory[crate, default: []].filter { $0.hasSuffix("/lib.rs") }
-                    return libraries.count == 1 ? libraries.first ?? crate : crate
-                })
             }
             return named
         }
