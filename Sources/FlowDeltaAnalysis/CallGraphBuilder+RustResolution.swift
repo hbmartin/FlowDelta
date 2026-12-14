@@ -24,8 +24,10 @@ extension CallResolver {
         guard candidate.rustTrait != nil else { return true }
         let scope = caller.scope.atRustOffset(site.offset)
         let modules = caller.callables.rustModules.modules(of: caller.entity)
-        if candidate.rustTraitOrigins.isEmpty {
-            return !modules.isEmpty && modules.isSubset(of: candidate.rustModules)
+        let sameModule = !modules.isEmpty && modules.isSubset(of: candidate.rustModules)
+        // An external trait's identity is the path its impl names, which can miss a re-export of the caller's import.
+        if candidate.rustTraitOrigins.isEmpty || sameModule && candidate.rustTraitOrigins.allSatisfy(\.crate.isEmpty) {
+            return sameModule
         }
         let names = index.typeNames(on: scope.side)
         let enclosingTrait = RustModules.trait(of: caller.entity)

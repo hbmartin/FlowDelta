@@ -156,9 +156,16 @@ extension MemberTypeNames {
         if !expanded.expanded, !expanded.absolute, path.count == 1, Self.preludeTraits.contains(name) {
             return [.init(crate: "", path: [name])]
         }
-        if let root = expanded.path.first, ["std", "core", "alloc"].contains(root), expanded.path.count > 1 {
+        guard let root = expanded.path.first, expanded.path.count > 1 else { return [] }
+        if ["std", "core", "alloc"].contains(root) {
             let identity = Self.preludeTraits.contains(name) ? [name] : Array(expanded.path.dropFirst())
             return [.init(crate: "", path: identity)]
+        }
+        // A trait of a crate outside the analyzed files is known only by the path it is written at.
+        if rustIndex?.externalCrates[root] == nil, expanded.absolute
+            || !["crate", "self", "super", "Self"].contains(root) && !hasRustLocalOwner(root, in: module)
+        {
+            return [.init(crate: "", path: expanded.path)]
         }
         return []
     }

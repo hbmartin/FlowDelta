@@ -186,6 +186,58 @@ final class PR78RustResolutionTests: XCTestCase {
         ])
     }
 
+    /// A trait from a crate outside the analyzed files keeps its written path as its identity, so a caller that
+    /// imports it, under any name, calls the impl, and one that imports nothing or another crate's trait does not.
+    /// The impl's own module still calls it, as the written path can be a re-export of the imported one.
+    func testExternalTraitsAreInScopeWhereTheCallerImportsThem() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        pub mod model {
+            pub struct Cart;
+            impl serde::Serialize for Cart { fn serialize(&self) {} }
+            pub fn inside(cart: Cart) { cart.serialize(); }
+        }
+        pub mod api {
+            use crate::model::Cart;
+            use serde::Serialize;
+            fn imported(cart: Cart) { cart.serialize(); }
+        }
+        pub mod renamed {
+            use crate::model::Cart;
+            use serde::Serialize as Ser;
+            fn aliased(cart: Cart) { cart.serialize(); }
+        }
+        pub mod anonymous {
+            use crate::model::Cart;
+            use ::serde::Serialize as _;
+            fn unnamed(cart: Cart) { cart.serialize(); }
+        }
+        pub mod plain {
+            use crate::model::Cart;
+            fn missing(cart: Cart) { cart.serialize(); }
+        }
+        pub mod foreign {
+            use crate::model::Cart;
+            use erased::Serialize;
+            fn other(cart: Cart) { cart.serialize(); }
+        }
+        pub mod reexported {
+            use serde::Serialize;
+            pub struct Order;
+            impl serde::ser::Serialize for Order { fn serialize(&self) {} }
+            fn inside(order: Order) { order.serialize(); }
+        }
+        """)])
+        XCTAssertEqual(callEdges(in: report.callGraph).filter { $0.contains(".serialize ") || $0.contains("?") }, [
+            "anonymous.unnamed -> model.<Cart as serde::Serialize>.serialize receiver added",
+            "api.imported -> model.<Cart as serde::Serialize>.serialize receiver added",
+            "foreign.other -> ?serialize - added",
+            "model.inside -> model.<Cart as serde::Serialize>.serialize receiver added",
+            "plain.missing -> ?serialize - added",
+            "reexported.inside -> reexported.<Order as serde::ser::Serialize>.serialize receiver added",
+            "renamed.aliased -> model.<Cart as serde::Serialize>.serialize receiver added"
+        ])
+    }
+
     /// The scopes a bare function call reads through a glob follow the same rule: the parent's private imports and
     /// globs are visible to its descendants, under the name each import binds, and to no other module.
     func testGlobbedFunctionScopesReadTheParentsPrivateImports() {
