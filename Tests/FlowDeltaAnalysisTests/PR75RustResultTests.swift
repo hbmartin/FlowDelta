@@ -136,4 +136,70 @@ final class PR75RustResultTests: XCTestCase {
             "reader.shadows -> Different.load receiver added"
         ])
     }
+
+    func testConcreteProjectionComparesOpaqueGenericArgumentsByScope() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        pub struct Pair<A, B>(A, B);
+        pub struct Holder<T>(T);
+        pub struct Product;
+        pub struct Left;
+        impl Product { pub fn load() {} }
+        impl Left { pub fn load() {} }
+        pub trait Shop { type Out; }
+        impl Shop for Holder<Vec<u8>> { type Out = Product; }
+        impl Shop for Pair<u8, Vec<u8>> { type Out = Product; }
+        fn pair() { <Pair<u8, Vec<u8>> as Shop>::Out::load(); }
+        fn holder() { <Holder<Vec<u8>> as Shop>::Out::load(); }
+        fn qualified() { <Holder<std::vec::Vec<u8>> as Shop>::Out::load(); }
+        mod left { pub struct Item; }
+        mod right { pub struct Item; }
+        mod declarations {
+            use crate::{Holder, Left, Product, Shop, left::Item};
+            impl Shop for Holder<Vec<Item>> { type Out = Left; }
+            impl Shop for Holder<Vec<crate::right::Item>> { type Out = Product; }
+        }
+        mod reader {
+            use crate::{Holder, Shop, right::Item};
+            use std::vec::Vec as Vector;
+            fn shadow() { <Holder<Vector<Item>> as Shop>::Out::load(); }
+        }
+        """)])
+        XCTAssertEqual(callEdges(in: report, from: ["holder", "pair", "qualified", "reader.shadow"]), [
+            "holder -> Product.load receiver added",
+            "pair -> Product.load receiver added",
+            "qualified -> Product.load receiver added",
+            "reader.shadow -> Product.load receiver added"
+        ])
+    }
+
+    func testNestedProjectionKeepsTheDefiningAndSubstitutedArgumentScopes() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        pub struct Item;
+        pub struct Source;
+        pub struct Wrap<T>(T);
+        pub struct Holder<T>(T);
+        pub struct Product;
+        impl Product { pub fn load() {} }
+        pub trait Make { type Out; }
+        impl Make for Source { type Out = Wrap<Item>; }
+        pub trait Select { type Out; }
+        mod declared {
+            use crate::{Holder, Make, Product, Select, Source};
+            impl Select for Holder<<Source as Make>::Out> { type Out = Product; }
+        }
+        pub trait Nest { type Out; }
+        impl<T> Nest for Holder<T> { type Out = Wrap<T>; }
+        mod reader {
+            use crate::{Holder, Item, Nest, Select, Wrap};
+            fn flat() { <Holder<Wrap<Item>> as Select>::Out::load(); }
+            fn projected() { <Holder<<crate::Source as crate::Make>::Out> as Select>::Out::load(); }
+            fn substituted() { <Holder<<Holder<Item> as Nest>::Out> as Select>::Out::load(); }
+        }
+        """)])
+        XCTAssertEqual(callEdges(in: report, from: ["reader.flat", "reader.projected", "reader.substituted"]), [
+            "reader.flat -> Product.load receiver added",
+            "reader.projected -> Product.load receiver added",
+            "reader.substituted -> Product.load receiver added"
+        ])
+    }
 }

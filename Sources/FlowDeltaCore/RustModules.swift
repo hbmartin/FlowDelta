@@ -200,10 +200,10 @@ package enum RustModules {
     package static func qualifiedTrait(in spelling: String) -> (owner: String, trait: String)? {
         guard spelling.hasPrefix("<"), spelling.hasSuffix(">") else { return nil }
         let inner = RustTypeSpelling(String(spelling.dropFirst().dropLast()))
-        guard let split = inner.topLevelOffsets().first(where: { inner.matches(" as ", at: $0) }) else {
-            return nil
-        }
-        return (inner.text(0 ..< split), inner.text(split + 4 ..< inner.count))
+        guard let split = inner.topLevelWord("as") else { return nil }
+        let owner = inner.trimmed(0 ..< split.lowerBound)
+        let trait = inner.trimmed(split.upperBound ..< inner.count)
+        return owner.isEmpty || trait.isEmpty ? nil : (owner, trait)
     }
 
     package static func trait(of entity: SourceEntity) -> String? {
