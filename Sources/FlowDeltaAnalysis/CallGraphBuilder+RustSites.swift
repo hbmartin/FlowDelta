@@ -102,8 +102,12 @@ extension CallGraphBuilder {
         return inner.last?.text == "," ? commas : commas + 1
     }
 
-    /// A method call's receiver when it is a name or `self`.
+    /// A method call's receiver when it is a name or `self`, in parentheses or not.
     private static func rustOperand(_ value: SyntaxNode?) -> String? {
+        var value = value
+        while let current = value, current.kind == "parenthesized_expression" {
+            value = current.children.first { $0.isNamed && !$0.kind.hasSuffix("comment") }
+        }
         guard let value, value.kind == "identifier" || value.kind == "self" else { return nil }
         return value.text
     }

@@ -128,7 +128,13 @@ extension CallResolver {
         return []
     }
 
-    func rustOwnIndirections(of caller: Caller) -> [String]? {
+    /// The form of a receiver that is the impl's own: `self` takes the one the caller's receiver gives it, while a
+    /// `Self` value, such as the one `Self::default()` builds, is the impl's own type, which for an impl for a
+    /// reference is that reference.
+    func rustOwnerForm(operand: String?, for caller: Caller) -> [String]? {
+        guard operand == "self" else {
+            return RustModules.receiverIndirections(caller.entity.resolvedContainerPath.last ?? "")
+        }
         let name = RustModules.identifier(caller.entity.name)
         return caller.candidates(named: name).first { $0.node == caller.node }?.rustReceiverIndirections
     }

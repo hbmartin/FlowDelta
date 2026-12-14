@@ -364,9 +364,8 @@ extension CallResolver {
     ) -> Resolved? {
         switch receiver {
         case let .owner(path):
-            // `self` in a Rust impl for a reference is that reference, whose own impl comes first.
-            let own = caller.family == .rust ? rustOwnIndirections(of: caller) : nil
-            return resolveTypePath(path, written: nil, site: site, for: caller, rustIndirections: own)
+            let form = caller.family == .rust ? rustOwnerForm(operand: operand, for: caller) : nil
+            return resolveTypePath(path, written: nil, site: site, for: caller, rustIndirections: form)
         case let .pythonImportedType(imported):
             return resolvePythonImportedReceiver(
                 imported, site: site, operand: operand, canResolveModule: canResolveModule, for: caller
