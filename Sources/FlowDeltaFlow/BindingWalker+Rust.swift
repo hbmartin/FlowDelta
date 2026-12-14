@@ -60,6 +60,8 @@ extension BindingWalker {
         switch node.kind {
         case "return_expression", "break_expression", "continue_expression":
             walkRustTransfer(node)
+        case "try_expression":
+            walkRustTry(node)
         case "await_expression":
             guard walkRustAwait(node) else { return false }
         case "if_expression":
@@ -96,11 +98,23 @@ extension BindingWalker {
             return target.kind == .loop
         }
         guard let target, !isContinue || target.kind == .loop else { return }
+        transferRustBindings(to: isContinue ? .next(target.id) : .exit(target.id), leaving: target)
+    }
+
+    /// A `?` may leave the awaited async block around it, with what reached it, and goes on where it does not. One
+    /// outside an async block leaves the function, which takes nothing on to the statements after it.
+    private mutating func walkRustTry(_ node: SyntaxNode) {
+        walkChildren(of: node)
+        guard continues, let target = rustTargets.last(where: { $0.kind == .future }) else { return }
+        transferRustBindings(to: .exit(target.id), leaving: target)
+    }
+
+    /// Joins the bindings, with the outer ones that the scopes being left shadow, into those of the transfer.
+    private mutating func transferRustBindings(to transfer: RustTransfer, leaving target: RustTarget) {
         var bindings = rustBindings
         for shadows in rustShadows.dropFirst(target.depth).reversed() {
             bindings.restore(shadows)
         }
-        let transfer: RustTransfer = isContinue ? .next(target.id) : .exit(target.id)
         rustTransfers[transfer, default: bindings].join(bindings)
     }
 
