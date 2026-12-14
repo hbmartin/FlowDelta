@@ -1,5 +1,12 @@
 import FlowDeltaCore
 import Foundation
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#elseif canImport(Musl)
+    import Musl
+#endif
 
 extension GitComparisonPlan {
     /// How many unchanged paths a comparison side asks about, and how many of those that exist it reads.
@@ -91,16 +98,7 @@ extension GitComparisonPlan {
         guard !paths.isEmpty else { return }
         files.checked.formUnion(paths)
         files.probes += paths.count
-        let safe: [String]
-        if source == .workingTree {
-            let root = topLevel.resolvingSymlinksInPath().standardizedFileURL.pathComponents
-            safe = paths.filter { path in
-                topLevel.appendingPathComponent(path).deletingLastPathComponent()
-                    .resolvingSymlinksInPath().standardizedFileURL.pathComponents.starts(with: root)
-            }
-        } else {
-            safe = paths
-        }
+        let safe = source == .workingTree ? Self.rustPaths(paths, inside: topLevel) : paths
         let batch = try await optionalSourceBatch(
             safe,
             source: source,
@@ -114,6 +112,50 @@ extension GitComparisonPlan {
         for (path, text) in batch.texts {
             files.texts[path] = text
         }
+    }
+
+    /// The working-tree paths whose directories really lie inside `root` once every symbolic link is followed. Real
+    /// paths are compared as they are, since standardizing one drops `/private` on macOS only when it exists.
+    private static func rustPaths(_ paths: [String], inside root: URL) -> [String] {
+        guard let real = realPath(root.path) else { return [] }
+        let rootComponents = real.split(separator: "/")
+        var inside: [Substring: Bool] = [:]
+        return paths.filter { path in
+            let directory = path.lastIndex(of: "/").map { path[..<$0] } ?? ""
+            if let known = inside[directory] {
+                return known
+            }
+            let result = realComponents(of: directory, in: root, real: real)?.starts(with: rootComponents) == true
+            inside[directory] = result
+            return result
+        }
+    }
+
+    /// The components of `directory` below `root` with every link followed. A directory that does not exist cannot
+    /// be a link, so the real path of its nearest existing ancestor comes first, then the names after it that do not
+    /// exist. Nil when that ancestor is a link that leads nowhere, or a missing name would leave its parent.
+    private static func realComponents(of directory: Substring, in root: URL, real: String) -> [Substring]? {
+        var existing = directory.split(separator: "/")
+        var missing: [Substring] = []
+        var status = stat()
+        func path(_ parts: [Substring]) -> String {
+            root.appendingPathComponent(parts.joined(separator: "/")).path
+        }
+        while let last = existing.last, lstat(path(existing), &status) != 0 {
+            missing.insert(last, at: 0)
+            existing.removeLast()
+        }
+        guard !missing.contains(where: { $0 == "." || $0 == ".." }),
+              let base = existing.isEmpty ? real : realPath(path(existing))
+        else { return nil }
+        return base.split(separator: "/") + missing
+    }
+
+    /// `path` with every symbolic link resolved, or nil when it does not exist.
+    private static func realPath(_ path: String) -> String? {
+        guard let resolved = realpath(path, nil) else { return nil }
+        defer { free(resolved) }
+        return String(cString: resolved)
     }
 
     private struct RustTargetDescendants {
