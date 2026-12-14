@@ -59,9 +59,8 @@ final class PR78RustDispatchTests: XCTestCase {
         ])
     }
 
-    /// A method that takes `self: Pin<&mut Self>` is never reached by borrowing a value or a reference, so a known
-    /// receiver form takes the inherent method beside it, and an unknown form ranks the inherent method first. A
-    /// method that takes `self: Box<Self>` may be what a boxed value reaches, so it stays ambiguous.
+    /// A verified Pin receiver reaches a pinned method. Ordinary borrows and unknown receiver forms do not
+    /// acquire a definite pinned target.
     func testAPinnedReceiverIsNeverReachedByBorrowing() throws {
         let report = try analyzeMembers([("src/lib.rs", .rust, "", """
         use std::pin::Pin;
@@ -81,15 +80,17 @@ final class PR78RustDispatchTests: XCTestCase {
         pub fn unbound(Wrapper(fut): Wrapper) { fut.tick(); }
         pub fn boxed(f: Box<Fut>) { f.spin(); }
         pub fn unbound_pin(Wrapper(fut): Wrapper) { fut.take(); }
-        pub fn only_pinned(l: &mut Lone) { l.poll_it(); }
+        pub fn plain(l: &mut Lone) { l.poll_it(); }
+        pub fn only_pinned(l: Pin<&mut Lone>) { l.poll_it(); }
         """)])
 
         XCTAssertEqual(
-            callEdges(in: report, from: ["by_ref", "unbound", "boxed", "unbound_pin", "only_pinned"]),
+            callEdges(in: report, from: ["by_ref", "unbound", "boxed", "unbound_pin", "only_pinned", "plain"]),
             [
                 "boxed -> ?spin - added",
                 "by_ref -> Fut.take receiver added",
                 "only_pinned -> <Lone as Poll>.poll_it receiver added",
+                "plain -> ?poll_it - added",
                 "unbound -> Fut.tick receiver added",
                 "unbound_pin -> ?take - added"
             ]
@@ -118,10 +119,8 @@ final class PR78RustDispatchTests: XCTestCase {
         ])
     }
 
-    /// A receiver whose form is unknown takes the value impl beside the impl for a reference, while a known
-    /// reference takes the reference's impl, and an impl for a reference alone is still taken, even one that a
-    /// value never reaches.
-    func testAnUnknownReceiverFormTakesTheValueImpl() throws {
+    /// An unknown form cannot distinguish the value and reference impls. An annotated reference still can.
+    func testAnUnknownReceiverFormKeepsCompetingImplsUnresolved() throws {
         let report = try analyzeMembers([("src/lib.rs", .rust, "", """
         pub struct Set<T>(Vec<T>);
         impl<T> IntoIterator for Set<T> {
@@ -139,19 +138,77 @@ final class PR78RustDispatchTests: XCTestCase {
         impl<T> Render for &Pair<T> { fn render_pick(self) {} }
         pub trait Deep { fn deep_pick(self); }
         impl<T> Deep for &&Pair<T> { fn deep_pick(self) {} }
-        pub struct Holder(Set<u8>, Pair<u8>);
-        pub fn unknown(Holder(set, _): Holder) { set.into_iter(); }
+        pub struct Holder<'a>(&'a Set<u8>, Pair<u8>);
+        pub fn unknown(Holder(set, _): Holder<'_>) { set.into_iter(); }
         pub fn shared(s: &Set<u8>) { s.into_iter(); }
-        pub fn pair_only(Holder(_, pair): Holder) { pair.render_pick(); }
-        pub fn deep(Holder(_, pair): Holder) { pair.deep_pick(); }
+        pub fn pair_only(Holder(_, pair): Holder<'_>) { pair.render_pick(); }
+        pub fn deep(pair: &&Pair<u8>) { pair.deep_pick(); }
         """)])
 
         XCTAssertEqual(callEdges(in: report, from: ["unknown", "shared", "pair_only", "deep"]), [
             "deep -> <&&Pair as Deep>.deep_pick receiver added",
             "pair_only -> <&Pair as Render>.render_pick receiver added",
             "shared -> <&Set as IntoIterator>.into_iter receiver added",
-            "unknown -> <Set as IntoIterator>.into_iter receiver added"
+            "unknown -> ?into_iter - added"
         ])
+    }
+
+    func testSelfDoesNotSelectAnotherCratesInherentMethod() throws {
+        let report = try analyzeMembers([
+            ("one/src/lib.rs", .rust, "", """
+            pub struct Item;
+            pub trait Factory { fn run(); fn helper(); }
+            impl Factory for Item {
+                fn run() { Self::helper(); }
+                fn helper() {}
+            }
+            """),
+            ("two/src/lib.rs", .rust, "", """
+            pub struct Item;
+            impl Item { pub fn helper() {} }
+            """)
+        ])
+        XCTAssertEqual(callEdges(in: report.callGraph).filter { $0.contains(".run -> ") }, [
+            "<Item as Factory>.run -> <Item as Factory>.helper receiver added"
+        ])
+    }
+
+    func testSelfRequiresAnInherentImplsBoundsForBothTargetAndResult() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        pub trait Marker {}
+        pub struct Item<T>(T);
+        pub struct Product;
+        pub struct Decoy;
+        impl Product { fn save(&self) {} }
+        impl Decoy { fn save(&self) {} }
+        impl<T: Marker> Item<T> { fn helper() -> Product { Product } }
+        trait Factory { fn run(); fn helper() -> Decoy; }
+        impl<T> Factory for Item<T> {
+            fn run() { Self::helper().save(); }
+            fn helper() -> Decoy { Decoy }
+        }
+        trait Checked { fn run_checked(); }
+        impl<U> Checked for Item<U> where U: Marker {
+            fn run_checked() { Self::helper().save(); }
+        }
+        """)])
+        let edges = callEdges(in: report.callGraph)
+        XCTAssertTrue(edges.contains { $0.contains(".run_checked -> ") && $0.contains("Product.save") })
+        XCTAssertTrue(edges.contains { $0.contains(".run_checked -> ") && $0.contains("Item.helper") })
+        XCTAssertFalse(edges
+            .contains { $0.contains(".run -> ") && ($0.contains("Product.save") || $0.contains("Item.helper")) })
+    }
+
+    func testLocalPinAliasDoesNotExcludeAnOrdinaryReceiver() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        type Pin<T> = T;
+        struct Thing;
+        impl Thing { fn take(&self) {} }
+        trait Owned { fn take(self: Pin<Self>); }
+        impl Owned for Thing { fn take(self: Pin<Self>) {} }
+        fn run() { Thing.take(); }
+        """)])
+        XCTAssertEqual(callEdges(in: report, from: ["run"]), ["run -> ?take - added"])
     }
 
     /// A mutable reference with a named lifetime is a mutable reference, as a parameter and as `self`. PR #76

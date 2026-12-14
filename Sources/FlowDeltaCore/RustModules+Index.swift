@@ -82,6 +82,8 @@ extension RustModules {
         let moduleGlobs: [Module: Set<LocatedUse<Glob>>]
         let declarations: [String: ModuleDeclarations]
         let valuePaths: Set<Module>
+        let valueBindings: [Module: Set<UseVisibility>]
+        let arrayLengths: [Module: Set<LocatedUse<ArrayLengthConstant>>]
         let typePaths: Set<Module>
         private let productionTestNamedFiles: Set<String>
         package let externalCrates: [String: Set<String>]
@@ -146,6 +148,10 @@ extension RustModules {
             })
             inferredModules = Set(resolved.values.joined()).subtracting(declaredModules)
             valuePaths = Self.indexPaths(resolved, declarations: declarations, entries: \.valuePaths)
+            valueBindings = Self.indexValueBindings(resolved, declarations: declarations)
+            arrayLengths = Self.indexExports(
+                resolved, declarations: declarations, entries: \.arrayLengths, inline: \.path
+            )
             typePaths = Self.indexPaths(resolved, declarations: declarations, entries: \.typePaths)
             exports = Self.indexExports(resolved, declarations: declarations, entries: \.exports, inline: \.module)
             exportGlobs = Self.indexExports(
@@ -215,6 +221,25 @@ extension RustModules {
                 }
             }
             return named
+        }
+
+        private static func indexValueBindings(
+            _ resolved: [String: Set<Module>], declarations: [String: ModuleDeclarations]
+        ) -> [Module: Set<UseVisibility>] {
+            var bindings: [Module: Set<UseVisibility>] = [:]
+            for (file, owners) in resolved {
+                guard let facts = declarations[file] else { continue }
+                let values = facts.valueBindings ?? (facts.valuePaths ?? []).map {
+                    ValueBinding(path: $0, visibility: .unrestricted)
+                }
+                for owner in owners {
+                    for value in values {
+                        let key = Module(crate: owner.crate, path: owner.path + value.path)
+                        bindings[key, default: []].insert(value.visibility)
+                    }
+                }
+            }
+            return bindings
         }
 
         private static func indexPaths(
@@ -295,7 +320,8 @@ extension RustModules {
                 // A root reached as a module can use different paths from the same file used as a root.
                 // Drop only the direct claims of selected roots, and reconsider roots behind a removed claimant.
                 let candidates = remaining.sorted()
-                let positions = Dictionary(uniqueKeysWithValues: candidates.enumerated().map { ($0.element, $0.offset) })
+                let positions = Dictionary(uniqueKeysWithValues: candidates.enumerated()
+                    .map { ($0.element, $0.offset) })
                 var successors = Array(repeating: [Int](), count: candidates.count)
                 for (destination, root) in candidates.enumerated() {
                     for claimant in claims[root] {
@@ -325,8 +351,11 @@ extension RustModules {
                 remaining = remaining.filter { claims[$0].isDisjoint(with: selectedNow) }
             }
             guard selected.count != roots.count else { return every }
-            return followDeclarations(roots.indices.filter(selected.contains).map { roots[$0] },
-                                      in: declarations, available: available)
+            return followDeclarations(
+                roots.indices.filter(selected.contains).map { roots[$0] },
+                in: declarations,
+                available: available
+            )
         }
 
         private static func followDeclarations(

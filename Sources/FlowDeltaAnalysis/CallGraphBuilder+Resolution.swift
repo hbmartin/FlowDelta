@@ -364,8 +364,15 @@ extension CallResolver {
     ) -> Resolved? {
         switch receiver {
         case let .owner(path):
-            let form = caller.family == .rust ? rustOwnerForm(operand: operand, for: caller) : nil
-            return resolveTypePath(path, written: nil, site: site, for: caller, rustIndirections: form)
+            let form = caller.family == .rust ? rustOwnerForm(operand: operand, for: caller) : (nil, false)
+            return resolveTypePath(
+                path,
+                written: nil,
+                site: site,
+                for: caller,
+                rustIndirections: form.0,
+                rustPinned: form.1
+            )
         case let .pythonImportedType(imported):
             return resolvePythonImportedReceiver(
                 imported, site: site, operand: operand, canResolveModule: canResolveModule, for: caller
@@ -469,12 +476,7 @@ extension CallResolver {
         _ name: String, site: CallSite, for caller: Caller, isStatic: Bool? = nil
     ) -> Resolved? {
         if caller.family == .rust {
-            return resolveRustReceiver(
-                index.rustTypeOrigins(name, in: caller.scope.atRustOffset(site.offset)),
-                indirections: RustModules.receiverIndirections(name),
-                site: site,
-                for: caller
-            )
+            return resolveRustWrittenReceiver(name, site: site, for: caller)
         }
         guard let path = index.resolve(type: name, in: caller.scope.atRustOffset(site.offset)) else { return nil }
         if caller.family == .go {
@@ -491,7 +493,8 @@ extension CallResolver {
         for caller: Caller,
         isStatic: Bool? = nil,
         rustCrate: String? = nil,
-        rustIndirections: [String]? = nil
+        rustIndirections: [String]? = nil,
+        rustPinned: Bool = false
     ) -> Resolved? {
         let base: [String]? = caller.family == .rust ? path.last
             .map { Array(path.dropLast()) + [RustModules.typeStem($0)] } : nil
@@ -512,10 +515,11 @@ extension CallResolver {
         }
         let impls = rustImpls(
             members.filter { rustDotEligible($0, site: site, for: caller) },
-            receiver: rustIndirections
+            receiver: rustIndirections,
+            isPinned: rustPinned
         )
         let exact = impls.filter { $0.containerPath == path }
-        return pick(exact.isEmpty ? impls : exact, for: site, as: .receiver)
+        return pick(rustIndirections == nil || exact.isEmpty ? impls : exact, for: site, as: .receiver)
     }
 
     /// The callable of the type named after the variable, or else of the only type that declares the member.

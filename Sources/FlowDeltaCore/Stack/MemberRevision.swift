@@ -86,6 +86,7 @@ package struct MemberTypeNames: Equatable, Sendable {
     var rustAnonymousImports: [String: [RustModules.Import]] = [:]
     var rustGlobs: [String: [RustModules.Glob]] = [:]
     var rustAssociatedTypes: [String: [RustAssociatedTypeEntry]] = [:]
+    var rustArrayLengths: [String: [RustModules.ArrayLengthConstant]] = [:]
     var rustSelfContexts: [String: [RustSelfContext]] = [:]
     let rustIndex: RustModules.Index?
 
@@ -100,18 +101,22 @@ package struct MemberTypeNames: Equatable, Sendable {
     }
 
     struct RustCallableResult: Hashable, Sendable {
+        let module: RustModules.Module
         let owner: RustModules.Module
         let ownerSpelling: String
         let trait: String?
         let scope: MemberScope
+        let implementation: RustModules.ImplHeader?
+        let methodBounds: Set<RustModules.ImplBound>
         let result: RustResultType?
     }
 
     struct RustSelfContext: Equatable, Sendable {
         let body: Range<Int>
-        let path: [String]
         let spelling: String
-        let trait: String?
+        let scope: MemberScope
+        let implementation: RustModules.ImplHeader?
+        let methodBounds: Set<RustModules.ImplBound>
     }
 
     struct PythonCallable: Hashable, Sendable {
@@ -139,6 +144,7 @@ package struct MemberTypeNames: Equatable, Sendable {
                 rustImports[snapshot.path] = facts?.imports
                 rustAnonymousImports[snapshot.path] = facts?.anonymousImports
                 rustGlobs[snapshot.path] = facts?.globs
+                rustArrayLengths[snapshot.path] = facts?.arrayLengths.filter { $0.scope != nil }
                 for declaration in facts?.associatedTypes ?? [] {
                     rustAssociatedTypes[declaration.name, default: []].append(.init(
                         file: snapshot.path, declaration: declaration
@@ -225,20 +231,28 @@ package struct MemberTypeNames: Equatable, Sendable {
             }
         }
         guard MemberDeclarations.isCallable(entity.kind) else { return }
-        let spelling = entity.resolvedContainerPath.last ?? ""
+        let signature = rustSignatures[entity.path]?[entity.body.range.start.utf16Offset]
+        let spelling = signature?.implementation?.owner ?? entity.resolvedContainerPath.last ?? ""
         let trait = RustModules.trait(of: entity)
         if !spelling.isEmpty {
             rustSelfContexts[entity.path, default: []].append(.init(
-                body: entity.body.range.utf16Range, path: scope.typePath, spelling: spelling, trait: trait
+                body: entity.body.range.utf16Range,
+                spelling: spelling,
+                scope: scope,
+                implementation: signature?.implementation,
+                methodBounds: signature?.methodBounds ?? []
             ))
         }
         for module in modules {
             let owner = scope.typePath.isEmpty ? module : RustModules.Module(crate: module.crate, path: scope.typePath)
             rustResults[RustModules.identifier(entity.name), default: []].insert(.init(
+                module: module,
                 owner: owner,
                 ownerSpelling: spelling,
                 trait: trait,
                 scope: scope,
+                implementation: signature?.implementation,
+                methodBounds: signature?.methodBounds ?? [],
                 result: result.map {
                     RustResultType(spelling: $0, module: module, scope: scope, owner: owner, ownerSpelling: spelling)
                 }

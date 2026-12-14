@@ -12,6 +12,8 @@ package extension RustModules {
         var exportGlobs: [Glob] = []
         var traitGlobs: [Glob] = []
         var valuePaths: [[String]] = []
+        var valueBindings: [ValueBinding] = []
+        var arrayLengths: [ArrayLengthConstant] = []
         var typePaths: [[String]] = []
         var associatedTypes: [AssociatedType] = []
         /// External modules by their enclosing inline path, including the module's own name.
@@ -32,6 +34,20 @@ package extension RustModules {
         let typeParameters: Set<String>
         package let receiverIndirections: [String]?
         package let explicitReceiver: String?
+        let implementation: ImplHeader?
+        let methodBounds: Set<ImplBound>
+    }
+
+    struct ImplHeader: Hashable, Sendable {
+        let offset: Int
+        let owner: String
+        let typeParameters: Set<String>
+        let bounds: Set<ImplBound>
+    }
+
+    struct ImplBound: Hashable, Sendable {
+        let subject: String
+        let bound: String
     }
 
     struct AssociatedType: Equatable, Sendable {
@@ -72,6 +88,8 @@ package extension RustModules {
             anonymousExports: facts.flatMap { $0.anonymousExports.isEmpty ? nil : $0.anonymousExports },
             globs: facts.flatMap { $0.globs.isEmpty ? nil : $0.globs.filter { $0.scope == nil } },
             valuePaths: facts.flatMap { $0.valuePaths.isEmpty ? nil : $0.valuePaths },
+            valueBindings: facts?.valueBindings,
+            arrayLengths: facts.flatMap { $0.arrayLengths.isEmpty ? nil : $0.arrayLengths.filter { $0.scope == nil } },
             typePaths: facts.flatMap { $0.typePaths.isEmpty ? nil : $0.typePaths }
         )
     }
@@ -315,6 +333,18 @@ private struct RustFileSyntax {
                 let body = node.child(byFieldName: "body") ?? node
                 facts.signatures[body.range.location] = signature
             }
+        case "const_item":
+            if let name = node.child(byFieldName: "name"),
+               let value = node.child(byFieldName: "value"),
+               node.parent?.parent?.nodeType != "impl_item", node.parent?.parent?.nodeType != "trait_item"
+            {
+                facts.arrayLengths.append(.init(
+                    path: location.module + [RustModules.identifier(written(name))],
+                    offset: node.range.location,
+                    scope: location.scope,
+                    literal: RustModules.arrayLengthLiteral(written(value))
+                ))
+            }
         case "type_item":
             if let impl = node.parent?.parent, impl.nodeType == "impl_item",
                let owner = impl.child(byFieldName: "type"), let trait = impl.child(byFieldName: "trait"),
@@ -368,7 +398,11 @@ private struct RustFileSyntax {
                 return tagged
             })
             if modifier != nil {
-                facts.exports.append(contentsOf: facts.imports.dropFirst(importsStart))
+                facts.exports.append(contentsOf: facts.imports.dropFirst(importsStart).map { entry in
+                    var tagged = entry
+                    tagged.visibility = visibility
+                    return tagged
+                })
                 facts.exportGlobs.append(contentsOf: facts.globs.dropFirst(globsStart))
             }
         }
@@ -393,10 +427,20 @@ private struct RustFileSyntax {
               let name = node.child(byFieldName: "name")
         else { return }
         let path = module + [RustModules.identifier(written(name))]
+        let modifier = node.namedChild(at: 0).flatMap { $0.nodeType == "visibility_modifier" ? $0 : nil }
+        let binding = RustModules.ValueBinding(path: path, visibility: useVisibility(modifier))
         switch node.nodeType {
-        case "function_item", "const_item", "static_item", "macro_definition":
+        case "function_item", "const_item", "static_item":
             facts.valuePaths.append(path)
-        case "struct_item", "enum_item", "union_item", "trait_item", "type_item":
+            facts.valueBindings.append(binding)
+        case "macro_definition":
+            facts.valuePaths.append(path)
+        case "struct_item":
+            facts.typePaths.append(path)
+            if node.child(byFieldName: "body")?.nodeType != "field_declaration_list" {
+                facts.valueBindings.append(binding)
+            }
+        case "enum_item", "union_item", "trait_item", "type_item":
             facts.typePaths.append(path)
         default: break
         }
@@ -431,8 +475,18 @@ private struct RustFileSyntax {
         }
         let result = node.child(byFieldName: "return_type").map(written)
         var genericNames = typeParameters(of: node)
+        var implementation: RustModules.ImplHeader?
         if let container = node.parent?.parent, ["impl_item", "trait_item"].contains(container.nodeType ?? "") {
-            genericNames.formUnion(typeParameters(of: container))
+            let parameters = typeParameters(of: container)
+            genericNames.formUnion(parameters)
+            if container.nodeType == "impl_item", let owner = container.child(byFieldName: "type") {
+                implementation = .init(
+                    offset: container.range.location,
+                    owner: written(owner),
+                    typeParameters: parameters,
+                    bounds: RustModules.genericBounds(of: container, written: written)
+                )
+            }
         }
         return RustModules.CallableSignature(
             parameterCount: count,
@@ -440,7 +494,9 @@ private struct RustFileSyntax {
             result: result,
             typeParameters: genericNames,
             receiverIndirections: receiverIndirections,
-            explicitReceiver: explicitReceiver
+            explicitReceiver: explicitReceiver,
+            implementation: implementation,
+            methodBounds: RustModules.genericBounds(of: node, written: written)
         )
     }
 

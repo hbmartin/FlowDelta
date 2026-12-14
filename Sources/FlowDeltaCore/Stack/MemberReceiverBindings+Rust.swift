@@ -252,7 +252,7 @@ extension ReceiverTypeHint {
             }
             break
         }
-        let path = RustModules.pathSegments(spelling.joined())
+        let path = RustModules.pathSegments(spelling.joined(separator: " "))
         guard let last = path.last, last != "Self", MemberReferences.isIdentifier(RustModules.typeStem(last))
         else { return Self() }
         let prefix = indirections.map { $0 == "&" ? $0 : $0 + " " }.joined()

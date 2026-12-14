@@ -2,7 +2,11 @@ import FlowDeltaCore
 
 extension CallResolver {
     func resolveRustReceiver(
-        _ origins: Set<RustModules.Module>, indirections: [String]?, site: CallSite, for caller: Caller
+        _ origins: Set<RustModules.Module>,
+        indirections: [String]?,
+        pinned: Bool = false,
+        site: CallSite,
+        for caller: Caller
     ) -> Resolved? {
         var answer: Resolved?
         for origin in origins {
@@ -12,11 +16,28 @@ extension CallResolver {
                 site: site,
                 for: caller,
                 rustCrate: origin.crate,
-                rustIndirections: indirections
+                rustIndirections: indirections,
+                rustPinned: pinned
             ), answer == nil || answer?.node == found.node else { return nil }
             answer = found
         }
         return answer
+    }
+
+    func resolveRustWrittenReceiver(_ name: String, site: CallSite, for caller: Caller) -> Resolved? {
+        let scope = caller.scope.atRustOffset(site.offset)
+        let names = index.typeNames(on: scope.side)
+        let modules = caller.callables.rustModules.modules(of: caller.entity)
+        let pinned = modules.compactMap { names.rustPinnedPointee(name, in: $0, scope: scope) }
+        let wrapped = pinned.count == modules.count && Set(pinned).count == 1 ? pinned.first : nil
+        let owner = wrapped ?? name
+        return resolveRustReceiver(
+            index.rustTypeOrigins(owner, in: scope),
+            indirections: RustModules.receiverIndirections(owner),
+            pinned: wrapped != nil,
+            site: site,
+            for: caller
+        )
     }
 
     func rustDotEligible(_ candidate: Callable, site: CallSite, for caller: Caller) -> Bool {
@@ -24,11 +45,7 @@ extension CallResolver {
         guard candidate.rustTrait != nil else { return true }
         let scope = caller.scope.atRustOffset(site.offset)
         let modules = caller.callables.rustModules.modules(of: caller.entity)
-        let sameModule = !modules.isEmpty && modules.isSubset(of: candidate.rustModules)
-        // An external trait's identity is the path its impl names, which can miss a re-export of the caller's import.
-        if candidate.rustTraitOrigins.isEmpty || sameModule && candidate.rustTraitOrigins.allSatisfy(\.crate.isEmpty) {
-            return sameModule
-        }
+        guard !candidate.rustTraitOrigins.isEmpty else { return false }
         let names = index.typeNames(on: scope.side)
         let enclosingTrait = RustModules.trait(of: caller.entity)
         return !modules.isEmpty && modules.allSatisfy { module in
@@ -56,35 +73,36 @@ extension CallResolver {
             if !local.isEmpty {
                 return pick(local, for: site, as: .direct)
             }
+            guard !caller.callables.rustModules.declaresRustValue(site.name, in: module) else { return nil }
             let inline = RustModules.inlineModules(of: caller.entity)
             let globs = caller.fileImports.rustGlobs.filter {
                 $0.module == inline && ($0.scope?.contains(site.offset) ?? true)
             }
-            let candidates = globs.flatMap { glob in
+            let scopes = globs.flatMap { glob in
                 let modules = caller.callables.rustModules.qualifierModules(
                     glob.path, from: module, imports: imports, absolute: glob.absolute
                 )
                 // A glob of an enclosing module also reads that module's private imports.
                 return caller.callables.rustModules.globbedRustScopes(named: site.name, in: modules, reader: module)
-                    .flatMap { rustFunctions(named: $0.key, in: $0.value, for: caller) }
+                    .flatMap { name, scopes in scopes.map { (name, $0) } }
             }
-            return pick(uniqueRustCallables(candidates), for: site, as: .direct)
+            let matches = scopes.map { name, module in rustFunctions(named: name, in: [module], for: caller) }
+            guard matches.allSatisfy({ !$0.isEmpty }) else { return nil }
+            return pick(uniqueRustCallables(matches.flatMap(\.self)), for: site, as: .direct)
         }
     }
 
     func resolveRustPath(_ operand: String, site: CallSite, for caller: Caller) -> Resolved? {
         if operand == "Self" {
-            let owner = RustModules.receiverIndirections(caller.entity.resolvedContainerPath.last ?? "")
-            let candidates = caller.candidates(named: site.name).filter {
-                !$0.isFree && $0.containerPath == caller.scope.typePath
-                    && RustModules.receiverIndirections($0.rustImplOwner ?? "") == owner
+            let scope = caller.scope.atRustOffset(site.offset)
+            let names = index.typeNames(on: scope.side)
+            return agreedRustTarget(for: caller) { module in
+                let targets = names.rustSelfTargets(named: site.name, in: module, scope: scope)
+                let candidates = caller.candidates(named: site.name).filter { candidate in
+                    targets.contains { $0.path == candidate.path && $0.offset == candidate.declarationOffset }
+                }
+                return pick(candidates, for: site, as: .receiver)
             }
-            // The type's inherent items come before those of any trait, the impl's own trait first among those.
-            let inherent = candidates.filter { $0.rustTrait == nil }
-            let ownTrait = RustModules.trait(of: caller.entity)
-            let matching = candidates.filter { $0.rustTrait == ownTrait }
-            let ranked = !inherent.isEmpty ? inherent : matching.isEmpty ? candidates : matching
-            return pick(ranked, for: site, as: .receiver)
         }
         let qualified = RustModules.qualifiedTrait(in: operand)
         let spelling = qualified?.owner ?? operand
@@ -115,23 +133,28 @@ extension CallResolver {
         }
     }
 
-    /// The candidates a receiver of the form reaches first. Borrowing never makes a `Pin`, so a method that takes
-    /// `self` as one comes only when no other does. A method that takes `self` through another type, such as
-    /// `Box<Self>`, may be what a boxed receiver reaches first, as may a pinned one for a receiver whose form is
-    /// unknown, so either keeps every candidate. Otherwise an unknown form is taken as a value, when a value reaches
-    /// a candidate.
-    func rustImpls(_ candidates: [Callable], receiver: [String]?) -> [Callable] {
-        let known = candidates.compactMap { candidate -> (Callable, [String])? in
+    /// A known plain receiver cannot be pinned by method lookup. An unknown form can select a receiver only
+    /// when the candidates agree; taking it as a value can discard the actual reference implementation.
+    func rustImpls(_ candidates: [Callable], receiver: [String]?, isPinned: Bool) -> [Callable] {
+        guard let receiver else {
+            let forms = Set(candidates.compactMap(\.rustReceiverIndirections))
+            let inherent = candidates.filter { $0.rustTrait == nil }
+            guard forms.count == 1, candidates.allSatisfy({ $0.rustReceiverIndirections != nil }), !inherent.isEmpty
+            else { return candidates }
+            return inherent
+        }
+        if isPinned {
+            let matching = candidates.filter { $0.rustPinnedIndirections == receiver }
+            let inherent = matching.filter { $0.rustTrait == nil }
+            if !matching.isEmpty {
+                return inherent.isEmpty ? matching : inherent
+            }
+        }
+        let ordinary = candidates.filter { $0.rustPinnedIndirections == nil }
+        let known = ordinary.compactMap { candidate -> (Callable, [String])? in
             candidate.rustReceiverIndirections.map { (candidate, $0) }
         }
-        let pinned = candidates.filter(\.takesPinnedRustReceiver)
-        guard known.count + pinned.count == candidates.count else { return candidates }
-        guard let receiver else {
-            let value = pinned.isEmpty ? Self.rustProbe(known, receiver: []) : []
-            return value.isEmpty ? candidates : value
-        }
-        let found = Self.rustProbe(known, receiver: receiver)
-        return found.isEmpty ? pinned : found
+        return known.count == ordinary.count ? Self.rustProbe(known, receiver: receiver) : ordinary
     }
 
     /// Rust tests each dereferenced receiver, followed at that level by its shared and mutable borrows, and at each
@@ -153,12 +176,16 @@ extension CallResolver {
     /// The form of a receiver that is the impl's own: `self` takes the one the caller's receiver gives it, while a
     /// `Self` value, such as the one `Self::default()` builds, is the impl's own type, which for an impl for a
     /// reference is that reference.
-    func rustOwnerForm(operand: String?, for caller: Caller) -> [String]? {
+    func rustOwnerForm(operand: String?, for caller: Caller) -> (indirections: [String]?, pinned: Bool) {
         guard operand == "self" else {
-            return RustModules.receiverIndirections(caller.entity.resolvedContainerPath.last ?? "")
+            return (RustModules.receiverIndirections(caller.entity.resolvedContainerPath.last ?? ""), false)
         }
         let name = RustModules.identifier(caller.entity.name)
-        return caller.candidates(named: name).first { $0.node == caller.node }?.rustReceiverIndirections
+        let method = caller.candidates(named: name).first { $0.node == caller.node }
+        return (
+            method?.rustPinnedIndirections ?? method?.rustReceiverIndirections,
+            method?.rustPinnedIndirections != nil
+        )
     }
 
     private func agreedRustTarget(
