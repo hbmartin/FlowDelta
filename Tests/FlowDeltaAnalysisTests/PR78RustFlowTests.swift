@@ -47,6 +47,47 @@ final class PR78RustFlowTests: XCTestCase {
         ])
     }
 
+    /// The `else` of a `let … else` inside a block expression diverges, so the block goes on with the pattern's
+    /// names where it matches, and the statement around it writes its own name; what the `else` writes before it
+    /// returns reaches nothing after the statement.
+    func testALetElseInsideABlockExpressionKeepsTheStatementsWrite() throws {
+        let flow = try rustFlow("""
+        fn f(opt: Option<u8>, mut w: u8) -> u8 {
+            let v = { let Some(x) = opt else { w = 9; return 0; }; x + 1 };
+            black_box((v, w));
+            0
+        }
+        """)
+        let statement = try XCTUnwrap(flow.labels.first { $0.hasPrefix("let v = {") })
+        let later = "black_box((v, w));"
+        XCTAssertEqual(flow.data, [
+            "opt: Entry -> \(statement)",
+            "v: \(statement) -> \(later)",
+            "w: Entry -> \(later)"
+        ])
+    }
+
+    /// A `break` out of a labeled block from a `let … else` brings what reached it to the end of the block, and
+    /// its uses count; the names the pattern binds do not leave the block.
+    func testALetElseThatBreaksALabeledBlockJoinsTheBlocksEnd() throws {
+        let flow = try rustFlow("""
+        fn f(opt: Option<u8>, fallback: u8, mut w: u8) -> u8 {
+            let v = 'a: { let Some(x) = opt else { break 'a fallback; }; w = x; x + 1 };
+            black_box((v, w));
+            0
+        }
+        """)
+        let statement = try XCTUnwrap(flow.labels.first { $0.hasPrefix("let v = 'a: {") })
+        let later = "black_box((v, w));"
+        XCTAssertEqual(flow.data, [
+            "fallback: Entry -> \(statement)",
+            "opt: Entry -> \(statement)",
+            "v: \(statement) -> \(later)",
+            "w: Entry -> \(later)",
+            "w: \(statement) -> \(later)"
+        ])
+    }
+
     private func rustFlow(_ source: String, function: String = "f") throws -> RustFlowData {
         let snapshot = SourceSnapshot(
             path: "src/lib.rs",

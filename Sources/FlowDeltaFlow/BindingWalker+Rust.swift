@@ -62,6 +62,9 @@ extension BindingWalker {
             walkRustTransfer(node)
         case "try_expression":
             walkRustTry(node)
+        case "let_declaration":
+            guard let alternative = node.firstChild(fieldName: "alternative") else { return false }
+            walkRustLetElse(node, alternative: alternative)
         case "await_expression":
             guard walkRustAwait(node) else { return false }
         case "if_expression":
@@ -107,6 +110,17 @@ extension BindingWalker {
         walkChildren(of: node)
         guard continues, let target = rustTargets.last(where: { $0.kind == .future }) else { return }
         transferRustBindings(to: .exit(target.id), leaving: target)
+    }
+
+    /// A `let … else` binds its pattern where the pattern matches. Its `else` diverges, so only its uses and the
+    /// transfers it makes, such as a `break` out of a labeled block, leave it, never its bindings.
+    private mutating func walkRustLetElse(_ node: SyntaxNode, alternative: SyntaxNode) {
+        let pattern = node.firstChild(fieldName: "pattern")
+        var failure = self
+        failure.walkHeader(of: node) { $0.id == pattern?.id }
+        freeUses.formUnion(failure.freeUses)
+        mergeRustTransfers(from: failure)
+        walkHeader(of: node) { $0.id == alternative.id }
     }
 
     /// Joins the bindings, with the outer ones that the scopes being left shadow, into those of the transfer.
