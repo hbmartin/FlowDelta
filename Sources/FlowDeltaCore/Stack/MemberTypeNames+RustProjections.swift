@@ -156,23 +156,87 @@ extension MemberTypeNames {
         let written = scopedRustOwners(actual, depth: depth, visiting: visiting)
         guard declared.count == 1, written.count == 1, let left = declared.first, let right = written.first
         else { return false }
+        let nested = visiting.union([expected, actual])
         switch (left.owner, right.owner) {
         case let (left?, right?):
             guard Self.nominalRustOwner(left) == Self.nominalRustOwner(right) else { return false }
         case (nil, nil):
+            if let same = sameStructuralRustArgument(left.source, right.source, depth: depth, visiting: nested) {
+                return same
+            }
             guard sameOpaqueRustHead(left.source, right.source) else { return false }
         default:
             return false
         }
         let parameters = left.arguments
         let arguments = right.arguments
-        let nested = visiting.union([expected, actual])
         return parameters.count == arguments.count && zip(parameters, arguments).allSatisfy {
             sameRustArgument($0, $1, depth: depth + 1, visiting: nested)
         }
     }
 
+    /// The shape of a type no path names: a reference or pointer, a tuple, a slice, an array, or a lifetime.
+    private enum RustTypeStructure {
+        case indirect([String], pointee: String)
+        case tuple([String])
+        case slice(String)
+        case array(String, length: String)
+        case lifetime
+    }
+
+    /// Whether two arguments with the same shape name the same type, element by element in their own scopes, or
+    /// `nil` when neither has a shape. Any two lifetimes agree, since they never select an impl.
+    private func sameStructuralRustArgument(
+        _ expected: RustTypeArgument, _ actual: RustTypeArgument, depth: Int, visiting: Set<RustTypeArgument>
+    ) -> Bool? {
+        let declared = Self.rustTypeStructure(expected.spelling)
+        let written = Self.rustTypeStructure(actual.spelling)
+        guard declared != nil || written != nil else { return nil }
+        func same(_ left: String, _ right: String) -> Bool {
+            sameRustArgument(expected.nested(left), actual.nested(right), depth: depth + 1, visiting: visiting)
+        }
+        switch (declared, written) {
+        case (.lifetime, .lifetime):
+            return true
+        case let (.indirect(left, leftPointee), .indirect(right, rightPointee)):
+            return left == right && same(leftPointee, rightPointee)
+        case let (.tuple(left), .tuple(right)):
+            return left.count == right.count && zip(left, right).allSatisfy(same)
+        case let (.slice(left), .slice(right)):
+            return same(left, right)
+        case let (.array(left, leftLength), .array(right, rightLength)):
+            return leftLength == rightLength && same(left, right)
+        default:
+            return false
+        }
+    }
+
+    private static func rustTypeStructure(_ spelling: String) -> RustTypeStructure? {
+        let indirections = RustModules.receiverIndirections(spelling)
+        if !indirections.isEmpty {
+            return .indirect(indirections, pointee: RustModules.receiverPointee(spelling))
+        }
+        let syntax = RustTypeSpelling(spelling)
+        let text = syntax.normalized(0 ..< syntax.count)
+        if text.hasPrefix("'"), text.dropFirst().allSatisfy({ $0.isLetter || $0.isNumber || $0 == "_" }) {
+            return .lifetime
+        }
+        guard let open = text.first, let close = text.last, open == "(" && close == ")" || open == "[" && close == "]",
+              RustTypeSpelling(text).topLevelOffsets() == [0]
+        else { return nil }
+        let inner = String(text.dropFirst().dropLast())
+        if open == "(" {
+            let elements = rustTypeList(inner, separator: ",")
+            // `(T)` only groups `T`, unlike the one-element tuple `(T,)`, and keeps comparing as written.
+            return elements.count == 1 && !inner.hasSuffix(",") ? nil : .tuple(elements)
+        }
+        let parts = rustTypeList(inner, separator: ";")
+        guard let element = parts.first, parts.count <= 2 else { return nil }
+        return parts.count == 2 ? .array(element, length: parts[1]) : .slice(element)
+    }
+
     private static let standardRustTypes: [String: [String]] = [
+        "String": ["std::string::String", "alloc::string::String"],
         "Vec": ["std::vec::Vec", "alloc::vec::Vec"],
         "Box": ["std::boxed::Box", "alloc::boxed::Box"],
         "Option": ["std::option::Option", "core::option::Option"],
@@ -191,7 +255,7 @@ extension MemberTypeNames {
             return left.standard && right.standard
         }
         if left.path.count == 1, let name = left.path.first,
-           Self.rustPrimitives.contains(name) || name.first?.isNumber == true || name.hasPrefix("'")
+           Self.rustPrimitives.contains(name) || name.first?.isNumber == true
         {
             return true
         }
@@ -253,8 +317,13 @@ extension MemberTypeNames {
 
     private static func rustArguments(in last: String) -> [String] {
         guard let open = last.firstIndex(of: "<"), open != last.startIndex, last.last == ">" else { return [] }
-        let syntax = RustTypeSpelling(String(last[last.index(after: open) ..< last.index(before: last.endIndex)]))
-        let separators = syntax.topLevelOffsets().filter { syntax.matches(",", at: $0) }
+        return rustTypeList(String(last[last.index(after: open) ..< last.index(before: last.endIndex)]), separator: ",")
+    }
+
+    /// The items of a type list, split where `separator` appears outside any brackets.
+    private static func rustTypeList(_ list: String, separator: String) -> [String] {
+        let syntax = RustTypeSpelling(list)
+        let separators = syntax.topLevelOffsets().filter { syntax.matches(separator, at: $0) }
         return zip([0] + separators.map { $0 + 1 }, separators + [syntax.count])
             .map { start, end in syntax.normalized(start ..< end) }.filter { !$0.isEmpty }
     }
