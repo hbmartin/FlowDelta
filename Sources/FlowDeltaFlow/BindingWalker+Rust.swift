@@ -255,17 +255,6 @@ extension BindingWalker {
         possibleDefinitions.subtract(definitions)
     }
 
-    /// Pattern and condition declarations are local. Restore the surrounding binding for any shadowed name.
-    private func leavingScope(of outer: Self) -> Self {
-        var result = self
-        result.definitions.subtract(declarations)
-        result.definitions.formUnion(outer.definitions.intersection(declarations))
-        result.possibleDefinitions.subtract(declarations)
-        result.possibleDefinitions.formUnion(outer.possibleDefinitions.intersection(declarations))
-        result.declarations = outer.declarations
-        return result
-    }
-
     private func isRustShortCircuit(_ node: SyntaxNode) -> Bool {
         if node.kind == "let_chain" {
             return true
@@ -389,17 +378,26 @@ extension BindingWalker {
         if let value = node.firstChild(fieldName: "value") {
             walk(value)
         }
-        guard let body = node.firstChild(fieldName: "body") else { return }
+        guard continues, let body = node.firstChild(fieldName: "body") else { return }
+        let arms = body.children.filter { $0.kind == "match_arm" }
+        guard !arms.isEmpty else {
+            continues = false
+            return
+        }
         var next = self
         var completed: [Self] = []
-        for arm in body.children where arm.kind == "match_arm" {
-            var branch = next
+        for arm in arms {
+            guard next.continues else { break }
+            let entry = next
+            var branch = entry
             branch.declarations = []
+            branch.rustShadows.append([:])
             var guardBindings = ConditionBindings()
             if let pattern = arm.firstChild(fieldName: "pattern") {
                 let parts = pattern.children.filter { $0.fieldName != "condition" && $0.kind != "if"
-                    && $0.kind != "comment"
+                    && !$0.kind.hasSuffix("comment")
                 }
+                let irrefutable = parts.count == 1 && isIrrefutableRustPattern(parts[0])
                 for child in parts where child.isNamed {
                     branch.bind(child, alsoUse: false, declaring: true, rustPattern: true)
                 }
@@ -407,19 +405,44 @@ extension BindingWalker {
                     let guarded = branch.rustConditionBranches(condition)
                     branch = guarded.success
                     guardBindings = guarded.bindings
-                    let failure = guarded.failure.leavingScope(of: next)
-                    if parts.count == 1, parts[0].text == "_" {
+                    var failure = guarded.failure
+                    failure.closeRustScope()
+                    failure.declarations = entry.declarations
+                    if irrefutable {
                         next = failure
                     } else {
-                        next.mergeBranches([next, failure])
+                        next.mergeBranches([entry, failure])
                     }
+                } else if irrefutable {
+                    next.continues = false
                 }
             }
             if let value = arm.firstChild(fieldName: "value") {
                 branch.walk(value)
             }
-            completed.append(guardBindings.removing(from: branch).leavingScope(of: self))
+            branch = guardBindings.removing(from: branch)
+            branch.closeRustScope()
+            branch.declarations = entry.declarations
+            completed.append(branch)
         }
         mergeBranches(completed)
+    }
+
+    /// A bare name may be a constant. An explicit binding or an entirely irrefutable tuple needs no type lookup.
+    private func isIrrefutableRustPattern(_ pattern: SyntaxNode) -> Bool {
+        if pattern.text == "_" || pattern.kind == "remaining_field_pattern" {
+            return true
+        }
+        let parts = pattern.children.filter { ($0.isNamed || $0.text == "_")
+            && !$0.kind.hasSuffix("comment") && $0.kind != "mutable_specifier"
+        }
+        switch pattern.kind {
+        case "mut_pattern", "ref_pattern":
+            return parts.count == 1 && (parts[0].kind == "identifier" || isIrrefutableRustPattern(parts[0]))
+        case "tuple_pattern":
+            return parts.allSatisfy(isIrrefutableRustPattern)
+        default:
+            return false
+        }
     }
 }

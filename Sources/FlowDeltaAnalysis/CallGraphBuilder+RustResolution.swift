@@ -19,6 +19,20 @@ extension CallResolver {
         return answer
     }
 
+    func rustDotEligible(_ candidate: Callable, site: CallSite, for caller: Caller) -> Bool {
+        guard candidate.parameters?.takesRustReceiver == true else { return false }
+        guard candidate.rustTrait != nil else { return true }
+        let scope = caller.scope.atRustOffset(site.offset)
+        let modules = caller.callables.rustModules.modules(of: caller.entity)
+        if candidate.rustTraitOrigins.isEmpty {
+            return !modules.isEmpty && modules.isSubset(of: candidate.rustModules)
+        }
+        let names = index.typeNames(on: scope.side)
+        return !modules.isEmpty && modules.allSatisfy {
+            names.rustTraitIsVisible(candidate.rustTraitOrigins, in: $0, scope: scope)
+        }
+    }
+
     func resolveRustBare(_ site: CallSite, for caller: Caller) -> Resolved? {
         agreedRustTarget(for: caller) { module in
             let imports = rustUses(of: caller, at: site.offset)
@@ -91,8 +105,7 @@ extension CallResolver {
     func rustImpls(_ candidates: [Callable], receiver: [String]?) -> [Callable] {
         guard let receiver else { return candidates }
         let known = candidates.compactMap { candidate -> (Callable, [String])? in
-            guard let prefix = candidate.rustReceiverIndirections else { return nil }
-            return (candidate, prefix + RustModules.receiverIndirections(candidate.rustImplOwner ?? ""))
+            candidate.rustReceiverIndirections.map { (candidate, $0) }
         }
         guard known.count == candidates.count else { return candidates }
         for depth in 0 ... receiver.count {
@@ -110,8 +123,7 @@ extension CallResolver {
 
     func rustOwnIndirections(of caller: Caller) -> [String]? {
         let name = RustModules.identifier(caller.entity.name)
-        let form = caller.candidates(named: name).first { $0.node == caller.node }?.rustReceiverIndirections
-        return form.map { $0 + RustModules.receiverIndirections(caller.entity.resolvedContainerPath.last ?? "") }
+        return caller.candidates(named: name).first { $0.node == caller.node }?.rustReceiverIndirections
     }
 
     private func agreedRustTarget(

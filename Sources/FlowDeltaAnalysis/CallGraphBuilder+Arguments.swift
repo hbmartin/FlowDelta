@@ -102,6 +102,13 @@ enum CallParameters: Sendable {
     /// `cart.total(x)` passes the others, and a path call such as `Cart::total(&cart, x)` passes `self` first.
     case receiverCounted(Int, takesReceiver: Bool)
 
+    var takesRustReceiver: Bool {
+        if case let .receiverCounted(_, takesReceiver) = self {
+            return takesReceiver
+        }
+        return false
+    }
+
     /// The parameters of a Swift or Go callable; nil in the other languages, whose defaults, keyword arguments and
     /// optional parameters let a call pass almost any arguments.
     init?(of entity: SourceEntity, language: SourceLanguage, rustSignature: RustModules.CallableSignature? = nil) {

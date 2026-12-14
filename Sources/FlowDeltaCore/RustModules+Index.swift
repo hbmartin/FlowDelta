@@ -42,14 +42,13 @@ extension RustModules {
         }
         if let container {
             let inner = Array(directories.dropFirst(container + 1))
-            let provisional = isProvisionalTarget(in: directories, at: container, packageSources: packageSources)
             if inner.isEmpty {
-                return Layout(directory: path, root: path, module: [], provisionalRoot: provisional)
+                return Layout(directory: path, root: path, module: [], provisionalRoot: true)
             }
             let rootDirectory = parts[...container].joined(separator: "/") + "/" + inner[0]
             let nested = Array(inner.dropFirst())
             if nested.isEmpty, stem == "main" {
-                return Layout(directory: rootDirectory, root: rootDirectory, module: [], provisionalRoot: provisional)
+                return Layout(directory: rootDirectory, root: rootDirectory, module: [], provisionalRoot: true)
             }
             return Layout(directory: rootDirectory, root: nil, module: stem == "mod" ? nested : nested + [stem])
         }
@@ -58,13 +57,21 @@ extension RustModules {
 
     private typealias PendingModule = (file: String, module: Module, directory: String, unconditional: Bool)
 
+    struct LocatedUse<Entry: Hashable & Sendable>: Hashable, Sendable {
+        let file: String
+        let entry: Entry
+    }
+
     /// The modules a file belongs to on one revision. A file can be included by more than one root.
     package struct Index: Equatable, Sendable {
         private let files: [String: Set<Module>]
         private let declaredModules: Set<Module>
         let inferredModules: Set<Module>
-        let exports: [Module: Set<Import>]
-        let exportGlobs: [Module: Set<Glob>]
+        let exports: [Module: Set<LocatedUse<Import>>]
+        let exportGlobs: [Module: Set<LocatedUse<Glob>>]
+        let declarations: [String: ModuleDeclarations]
+        let valuePaths: Set<Module>
+        let typePaths: Set<Module>
         private let productionTestNamedFiles: Set<String>
         package let externalCrates: [String: Set<String>]
         /// The library crates of each binary, test, example or bench crate's package (`packageLibraries(of:)`).
@@ -74,15 +81,29 @@ extension RustModules {
             let sources = Dictionary(snapshots.lazy.filter { $0.language == .rust }.map { ($0.path, $0) }) { first, _ in
                 first
             }
-            let (declarations, libraryNames) = Self.declarationContext(for: sources)
+            let context = Self.declarationContext(for: sources)
+            let declarations = context.modules
+            self.declarations = declarations
+            let libraryNames = context.libraryNames
+            let targets = context.targetPackages ?? [:]
             let packageSources = Self.packageSources(declarations: declarations, libraryNames: libraryNames)
+                .union(targets.values)
             let layouts = Dictionary(uniqueKeysWithValues: declarations.keys.map {
-                ($0, RustModules.layout(of: $0, packageSources: packageSources))
+                let path = $0
+                var layout = RustModules.layout(of: path, packageSources: packageSources)
+                if targets[path] != nil {
+                    layout = Layout(directory: layout.directory, root: path, module: [])
+                }
+                return (path, layout)
             })
             var rootsByDirectory: [String: Set<String>] = [:]
             var declaredByRoot: [String: [[String]]] = [:]
             var named: [String: Set<String>] = [:]
-            let pending: [PendingModule] = layouts.keys.sorted { ($0.count, $0) > ($1.count, $1) }.compactMap { path in
+            let roots = layouts.keys.sorted {
+                (layouts[$0]?.provisionalRoot == true ? 1 : 0, $0.count, $0)
+                    > (layouts[$1]?.provisionalRoot == true ? 1 : 0, $1.count, $1)
+            }
+            let pending: [PendingModule] = roots.compactMap { path in
                 guard let root = layouts[path]?.root else { return nil }
                 let production = !SourcePathRole.isTest(path) && declarations[path]?.conditional != true
                 return (path, .init(crate: root, path: []), MemberImports.directory(of: path), production)
@@ -134,6 +155,8 @@ extension RustModules {
                 }
             })
             inferredModules = Set(resolved.values.joined()).subtracting(declaredModules)
+            valuePaths = Self.indexPaths(resolved, declarations: declarations, entries: \.valuePaths)
+            typePaths = Self.indexPaths(resolved, declarations: declarations, entries: \.typePaths)
             exports = Self.indexExports(resolved, declarations: declarations, entries: \.exports, inline: \.module)
             exportGlobs = Self.indexExports(
                 resolved, declarations: declarations, entries: \.exportGlobs, inline: \.module
@@ -141,22 +164,38 @@ extension RustModules {
             files = resolved
             externalCrates = named
             librariesByCrate = Self.packageLibraries(
-                among: Set(resolved.values.joined().map(\.crate)), packageSources: packageSources
+                among: Set(resolved.values.joined().map(\.crate)),
+                packageSources: packageSources,
+                targetPackages: targets
             )
         }
 
-        private static func indexExports<Entry: Hashable>(
+        private static func indexPaths(
+            _ modules: [String: Set<Module>],
+            declarations: [String: ModuleDeclarations],
+            entries: KeyPath<ModuleDeclarations, [[String]]?>
+        ) -> Set<Module> {
+            Set(modules.flatMap { file, owners in
+                owners.flatMap { owner in
+                    (declarations[file]?[keyPath: entries] ?? []).map {
+                        Module(crate: owner.crate, path: owner.path + $0)
+                    }
+                }
+            })
+        }
+
+        private static func indexExports<Entry: Hashable & Sendable>(
             _ modules: [String: Set<Module>],
             declarations: [String: ModuleDeclarations],
             entries: KeyPath<ModuleDeclarations, [Entry]?>,
             inline: KeyPath<Entry, [String]>
-        ) -> [Module: Set<Entry>] {
-            var exports: [Module: Set<Entry>] = [:]
+        ) -> [Module: Set<LocatedUse<Entry>>] {
+            var exports: [Module: Set<LocatedUse<Entry>>] = [:]
             for (file, locations) in modules {
                 for entry in declarations[file]?[keyPath: entries] ?? [] {
                     for module in locations {
                         let owner = Module(crate: module.crate, path: module.path + entry[keyPath: inline])
-                        exports[owner, default: []].insert(entry)
+                        exports[owner, default: []].insert(.init(file: file, entry: entry))
                     }
                 }
             }
@@ -201,11 +240,7 @@ extension RustModules {
                 for child in declarations[file]?.external ?? [] {
                     let stem = ([directory].filter { !$0.isEmpty } + child).joined(separator: "/")
                     let candidates = [stem + ".rs", stem + "/mod.rs"].filter { declarations[$0] != nil }
-                    guard candidates.count == 1, let target = candidates.first,
-                          layouts[target]?.root == nil || layouts[target]?.provisionalRoot == true
-                    else {
-                        continue
-                    }
+                    guard candidates.count == 1, let target = candidates.first else { continue }
                     let included = always && declarations[file]?.unconditional?.contains(child) == true
                         && declarations[target]?.conditional != true
                     pending.append((target, Module(crate: module.crate, path: module.path + child), stem, included))
@@ -214,19 +249,21 @@ extension RustModules {
             return (resolved, unconditional)
         }
 
-        private static func declarationContext(for sources: [String: SourceSnapshot])
-            -> ([String: ModuleDeclarations], [String: String])
-        {
-            var declarations: [String: ModuleDeclarations] = [:]
-            var libraryNames: [String: String] = [:]
+        private static func declarationContext(for sources: [String: SourceSnapshot]) -> RevisionContext {
+            var result = RevisionContext()
             for snapshot in sources.values.sorted(by: { $0.path < $1.path }) {
                 if let context = snapshot.rustRevisionContext {
-                    declarations.merge(context.modules) { first, _ in first }
-                    libraryNames.merge(context.libraryNames) { first, _ in first }
+                    result.modules.merge(context.modules) { first, _ in first }
+                    result.libraryNames.merge(context.libraryNames) { first, _ in first }
+                    if let targets = context.targetPackages {
+                        result.targetPackages = (result.targetPackages ?? [:]).merging(targets) { first, _ in first }
+                    }
                 }
-                declarations[snapshot.path] = RustModules.declarations(from: snapshot.rustFacts)
             }
-            return (declarations, libraryNames)
+            for snapshot in sources.values {
+                result.modules[snapshot.path] = RustModules.declarations(from: snapshot.rustFacts)
+            }
+            return result
         }
 
         /// Resolves the owner of a qualified call or type within this revision.

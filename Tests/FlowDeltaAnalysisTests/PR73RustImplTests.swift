@@ -196,6 +196,70 @@ final class PR73RustImplTests: XCTestCase {
         XCTAssertFalse(edges.contains("<&Set as Keep>.check_here -> <Set as Keep>.mark receiver added"))
     }
 
+    func testReceiverlessFunctionsRemainCallableOnlyThroughAPath() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        struct Item;
+        trait Other { fn save(); }
+        impl Item { fn save(&self) {} }
+        impl Other for Item { fn save() {} }
+        fn dot(i: Item) { i.save(); }
+        fn qualified() { <Item as Other>::save(); }
+        """)])
+        XCTAssertEqual(callEdges(in: report, from: ["dot", "qualified"]), [
+            "dot -> Item.save receiver added", "qualified -> <Item as Other>.save receiver added"
+        ])
+    }
+
+    func testTraitScopeComesBeforeReceiverRanking() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        pub struct Cart;
+        impl Cart { pub fn save(&self) {} }
+        pub mod sibling {
+            pub trait Other { fn save(self); }
+            impl Other for crate::Cart { fn save(self) {} }
+        }
+        mod decoy { pub trait Other { fn save(self); } }
+        pub fn absent(c: Cart) { c.save(); }
+        pub fn same_name(c: Cart) { use decoy::Other; c.save(); }
+        pub fn named(c: Cart) { use sibling::Other as Visible; c.save(); }
+        pub fn anonymous(c: Cart) { use sibling::Other as _; c.save(); }
+        pub fn glob(c: Cart) { use sibling::*; c.save(); }
+        """)])
+        XCTAssertEqual(callEdges(in: report, from: ["absent", "same_name", "named", "anonymous", "glob"]), [
+            "absent -> Cart.save receiver added",
+            "anonymous -> sibling.<Cart as Other>.save receiver added",
+            "glob -> sibling.<Cart as Other>.save receiver added",
+            "named -> sibling.<Cart as Other>.save receiver added",
+            "same_name -> Cart.save receiver added"
+        ])
+    }
+
+    func testConcreteCommentedAndLifetimeReceiverForms() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        pub struct Thing;
+        pub trait Owned { fn hit(self); }
+        impl Thing { pub fn hit(self: &Thing) {} }
+        impl Owned for Thing { fn hit(self) {} }
+        pub trait Shared { fn seal(self); fn lock(self); }
+        pub trait Mutable { fn lock(self); }
+        impl Thing { pub fn seal(& /* note */ mut self) {} }
+        impl Shared for &Thing { fn seal(self) {} fn lock(self) {} }
+        impl Mutable for &mut Thing { fn lock(self) {} }
+        pub fn owned(x: Thing) { x.hit(); }
+        pub fn borrowed(x: &Thing) { x.hit(); }
+        pub fn commented(x: Thing) { x.seal(); }
+        pub fn explicit<'a>(x: &'a mut Thing) { let y: &'a mut Thing = x; y.lock(); }
+        pub fn elided(x: &mut Thing) { let y: &mut Thing = x; y.lock(); }
+        """)])
+        XCTAssertEqual(callEdges(in: report, from: ["owned", "borrowed", "commented", "explicit", "elided"]), [
+            "borrowed -> Thing.hit receiver added",
+            "commented -> <&Thing as Shared>.seal receiver added",
+            "elided -> <&mut Thing as Mutable>.lock receiver added",
+            "explicit -> <&mut Thing as Mutable>.lock receiver added",
+            "owned -> <Thing as Owned>.hit receiver added"
+        ])
+    }
+
     func testStaticLifetimeChangeIsReported() throws {
         let prefix = "pub struct Set; pub trait Shape { fn area(self); } "
         let old = prefix + "impl Shape for &'static Set { fn area(self) {} }"

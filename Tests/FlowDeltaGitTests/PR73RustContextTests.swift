@@ -86,6 +86,54 @@ final class PR73RustContextTests: XCTestCase {
         XCTAssertEqual(Array(deep.prefix(4)), ["src/lib.rs", "src/main.rs", "Cargo.toml", "src/m0.rs"])
     }
 
+    func testExplicitModuleAndCargoBenchKeepBothOwnersOnTheRelevantRevision() async throws {
+        let repository = try TemporaryGitRepository()
+        let root = "examples/demo/main.rs"
+        let bench = "examples/demo/benches/mod.rs"
+        let manifest = "examples/demo/Cargo.toml"
+        let package = """
+        [package]
+        name = "nested"
+        edition = "2021"
+        autobenches = false
+        """
+        try repository.write(package, to: manifest)
+        try repository.write("pub fn other() {}", to: "examples/demo/src/lib.rs")
+        try repository.write("mod benches;\nfn main() { benches::hit(); }", to: root)
+        try repository.write("pub fn hit() -> u8 { 1 }", to: bench)
+        try repository.commit("module")
+        try repository.write(package + "\n[[bench]]\nname = \"dual\"\npath = 'benches/mod.rs'\n", to: manifest)
+        try repository.write("pub fn hit() -> u8 { 2 }", to: bench)
+        try repository.commit("module and bench")
+
+        let provider = GitCLIRevisionProvider()
+        let comparison = try await provider.comparison(repositoryURL: repository.url, base: "HEAD^", target: "HEAD")
+        let file = try XCTUnwrap(comparison.files.first { $0.path == bench })
+        let old = try XCTUnwrap(file.old)
+        let new = try XCTUnwrap(file.new)
+        let module = RustModules.Module(crate: "examples/demo", path: ["benches"])
+        XCTAssertEqual(RustModules.Index(snapshots: [old]).modules(at: bench), [module])
+        let dual = RustModules.Index(snapshots: [new])
+        XCTAssertEqual(dual.modules(at: bench), [module, .init(crate: bench, path: [])])
+        XCTAssertEqual(dual.packageLibraries(of: bench), ["examples/demo/src/lib.rs"])
+    }
+
+    func testCargoTargetEvidenceUsesManifestDiscoveryAndPackagePaths() {
+        let manifest = RustCargoManifest("""
+        [package]
+        name = "rust-example"
+        edition = "2021"
+        autobins = false
+        [[example]]
+        path = 'tools/demo #1.rs' # path contains a hash
+        """)
+        XCTAssertEqual(manifest.libraryName, "rust_example")
+        XCTAssertEqual(manifest.targets(in: "sample/src", files: [
+            "sample/src/bin/skipped.rs", "sample/benches/case.rs", "sample/benches/helpers/more.rs",
+            "sample/tests/nested/main.rs", "sample2/benches/outside.rs"
+        ]), ["sample/benches/case.rs", "sample/tests/nested/main.rs", "sample/tools/demo #1.rs"])
+    }
+
     func testManyExistingManifestsCannotCrowdOutTheFirstCrateRoot() async throws {
         let repository = try TemporaryGitRepository()
         let packages = (0 ..< GitComparisonPlan.maximumRustContextTexts).map { String(format: "p%03d", $0) }
