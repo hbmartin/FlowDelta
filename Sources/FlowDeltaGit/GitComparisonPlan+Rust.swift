@@ -60,12 +60,19 @@ extension GitComparisonPlan {
         try await readRustContext(first + ancestors, source: source, runner: runner, limit: byteLimit, files: &files)
 
         let conventional = Set(directories)
+        let read = files.texts.filter { $0.key == "Cargo.toml" || $0.key.hasSuffix("/Cargo.toml") }
+            .mapValues(RustCargoManifest.init)
+        let packages = Set(read.filter(\.value.isPackage).keys.map { $0.dropLast("Cargo.toml".count) })
         var manifests: [String: RustCargoManifest] = [:]
-        for (path, text) in files.texts where path.hasSuffix("/Cargo.toml") || path == "Cargo.toml" {
+        var owners: Set<String> = []
+        for (path, manifest) in read {
             let directory = String(path.dropLast("Cargo.toml".count)) + "src"
-            let manifest = RustCargoManifest(text)
-            if conventional.contains(directory) || !manifest.configuredTargetCandidates(in: directory).isEmpty {
+            let owning = manifest.configuredTargetCandidates(in: directory).filter {
+                Self.rustTarget($0, couldOwnAnyOf: changed, packages: packages)
+            }
+            if conventional.contains(directory) || !owning.isEmpty {
                 manifests[directory] = manifest
+                owners.formUnion(owning)
             }
         }
 
@@ -84,7 +91,13 @@ extension GitComparisonPlan {
         )
 
         let descendants = try await rustTargetDescendants(
-            manifests: manifests, snapshots: rust, source: source, runner: runner, limit: byteLimit, files: &files
+            manifests: manifests,
+            owners: owners,
+            snapshots: rust,
+            source: source,
+            runner: runner,
+            limit: byteLimit,
+            files: &files
         )
         return try Self.rustRevisionContexts(
             manifests: manifests, guesses: guesses, files: files, descendants: descendants
@@ -168,8 +181,10 @@ extension GitComparisonPlan {
         let file: RustModules.ModuleFile
     }
 
+    /// Walks down from each configured target that could own a changed file, reading module files as it goes.
     private func rustTargetDescendants(
         manifests: [String: RustCargoManifest],
+        owners: Set<String>,
         snapshots: [SourceSnapshot],
         source: Source,
         runner: GitCommandRunner,
@@ -178,7 +193,7 @@ extension GitComparisonPlan {
     ) async throws -> [String: RustTargetDescendants] {
         var pending = manifests.keys.sorted().flatMap { directory -> [RustTargetModule] in
             guard let manifest = manifests[directory] else { return [] }
-            let configured = manifest.configuredTargetCandidates(in: directory)
+            let configured = manifest.configuredTargetCandidates(in: directory).intersection(owners)
             return manifest.targets(in: directory, files: files.existing).intersection(configured)
                 .sorted().map { .init(directory: directory, file: .init(root: $0)) }
         }
@@ -213,6 +228,19 @@ extension GitComparisonPlan {
             }
         }
         return result
+    }
+
+    /// Whether a configured target could own one of the changed files: it is one of them, or one lies below the
+    /// target's directory with no other package's manifest in between, as a target at the top of a package owns none
+    /// of a nested package's files. `packages` holds the directory prefix of every package manifest read.
+    private static func rustTarget(
+        _ target: String, couldOwnAnyOf changed: Set<String>, packages: Set<Substring>
+    ) -> Bool {
+        let prefix = target.lastIndex(of: "/").map { target[...$0] } ?? ""
+        let nested = packages.filter { $0.count > prefix.count && $0.hasPrefix(prefix) }
+        return changed.contains { file in
+            file == target || file.hasPrefix(prefix) && !nested.contains { file.hasPrefix($0) }
+        }
     }
 
     private static func rustChildProbes(

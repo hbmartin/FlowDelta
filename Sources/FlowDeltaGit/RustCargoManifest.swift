@@ -57,6 +57,11 @@ struct RustCargoManifest {
         }
     }
 
+    /// Whether the manifest describes a package, and not only a workspace.
+    var isPackage: Bool {
+        package["name"] != nil
+    }
+
     private var library: Target? {
         manualTargets.first { $0.kind == .library }
     }
