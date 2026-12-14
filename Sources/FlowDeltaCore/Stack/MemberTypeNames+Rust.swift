@@ -30,6 +30,26 @@ extension MemberTypeNames {
         ))
     }
 
+    package func rustPinnedPointee(_ spelling: String, in module: RustModules.Module, scope: MemberScope) -> String? {
+        guard RustModules.receiverIndirections(spelling).isEmpty else { return nil }
+        let parts = RustModules.pathSegments(spelling)
+        guard let name = parts.last, let argument = Self.rustArguments(in: name).first,
+              Self.rustArguments(in: name).count == 1
+        else { return nil }
+        let lookup = RustLookup(file: scope.path, inline: scope.rustInlineModule, offset: scope.rustOffset ?? -1)
+        guard rustOwners(spelling, in: module, lookup: lookup).isEmpty,
+              let expanded = RustModules.expandImports(
+                  parts.map(RustModules.typeStem),
+                  imports: visibleRustImports(lookup),
+                  absolute: spelling.hasPrefix("::"),
+                  qualifier: false
+              ),
+              expanded.path == ["std", "pin", "Pin"] || expanded.path == ["core", "pin", "Pin"],
+              expanded.absolute || !hasRustLocalOwner(expanded.path[0], in: module)
+        else { return nil }
+        return argument
+    }
+
     package func rustEffectiveReceiver(
         _ signature: RustModules.CallableSignature, owner: String, modules: Set<RustModules.Module>, scope: MemberScope
     ) -> [String]? {
@@ -74,7 +94,7 @@ extension MemberTypeNames {
             .anonymousImports ?? []
         if anonymous.contains(where: { binding in
             binding.module == lookup.inline && (binding.scope?.contains(lookup.offset) ?? true)
-                && rustAnonymousTrait(binding, in: module, file: lookup.file).isSubsetOfTrait(origins)
+                && rustImportedTrait(binding, in: module, file: lookup.file).isSubsetOfTrait(origins)
         }) {
             return true
         }
@@ -87,7 +107,7 @@ extension MemberTypeNames {
         names.contains { rustTraitOrigins($0, in: module, lookup: lookup).isSubsetOfTrait(origins) }
     }
 
-    private func rustAnonymousTrait(_ binding: RustModules.Import, in module: RustModules.Module, file: String)
+    private func rustImportedTrait(_ binding: RustModules.Import, in module: RustModules.Module, file: String)
         -> Set<RustModules.Module>
     {
         let written = (binding.absolute ? "::" : "") + binding.path.joined(separator: "::")
@@ -125,20 +145,31 @@ extension MemberTypeNames {
             return true
         }
         var visited: Set<RustTraitGlob> = []
-        var names: Set<String> = []
+        let directImports = visibleRustImports(lookup)
         while let hop = pending.popLast() {
             guard visited.insert(hop).inserted else { continue }
             let source = hop.source
             if index.anonymousExports[source, default: []].contains(where: {
                 ($0.entry.visibility?.allows(hop.audience, from: source) ?? true)
-                    && rustAnonymousTrait($0.entry, in: source, file: $0.file).isSubsetOfTrait(origins)
+                    && rustImportedTrait($0.entry, in: source, file: $0.file).isSubsetOfTrait(origins)
             }) {
                 return true
             }
             // Like a type, a trait's private import is named through a glob only inside its module.
             let readsPrivate = hop.audience?.isStrictDescendant(of: source) == true
             let imports = readsPrivate ? index.moduleImports : index.exports
-            names.formUnion(imports[source, default: []].map(\.entry.local))
+            if imports[source, default: []].contains(where: { located in
+                let binding = located.entry
+                let local = RustModules.Module(crate: module.crate, path: module.path + [binding.local])
+                return (binding.visibility?.allows(hop.audience, from: source) ?? true)
+                    && !index.typePaths.contains(local)
+                    && !directImports.contains {
+                        $0.local == binding.local && !rustImportIsValue($0, file: lookup.file, in: module, visiting: [])
+                    }
+                    && rustImportedTrait(binding, in: source, file: located.file).isSubsetOfTrait(origins)
+            }) {
+                return true
+            }
             let audience = hop.forwardingAudience
             for glob in index.traitExportGlobs[source, default: []]
                 where glob.entry.visibility?.allows(hop.audience, from: source) ?? true
@@ -148,7 +179,7 @@ extension MemberTypeNames {
                 }
             }
         }
-        return rustTraitIsNamed(origins, by: names, in: module, lookup: lookup)
+        return false
     }
 
     private func rustTraitOrigins(
@@ -184,7 +215,7 @@ extension MemberTypeNames {
     }
 
     /// Whether a glob of an unanalyzed crate brings in one of the trait's identities (`rustTraitOrigins`): a
-    /// standard module's own traits or its prelude's, or any trait of another crate, whose modules are unknown.
+    /// a trait of that exact module, or a documented prelude re-export.
     private func rustExternalGlob(
         _ located: RustModules.LocatedUse<RustModules.Glob>,
         in module: RustModules.Module,
@@ -198,7 +229,8 @@ extension MemberTypeNames {
         else { return false }
         let external = origins.filter(\.crate.isEmpty)
         guard ["std", "core", "alloc"].contains(root) else {
-            return external.contains { $0.path.first == root }
+            let known = Self.externalPreludeTraits[expanded.path, default: []]
+            return external.contains { $0.path.dropLast().elementsEqual(expanded.path) || known.contains($0.path) }
         }
         let rest = Array(expanded.path.dropFirst())
         let prelude = Self.standardPreludeTraits[rest] ?? []
@@ -208,6 +240,10 @@ extension MemberTypeNames {
     /// The traits a standard prelude module's glob brings in beside its own, by their `rustTraitOrigins` identity.
     private static let standardPreludeTraits: [[String]: Set<[String]>] = [
         ["io", "prelude"]: [["io", "Read"], ["io", "Write"], ["io", "BufRead"], ["io", "Seek"]]
+    ]
+
+    private static let externalPreludeTraits: [[String]: Set<[String]>] = [
+        ["futures", "prelude"]: [["futures", "Stream"], ["futures", "stream", "Stream"]]
     ]
 
     private static let preludeTraits: Set<String> = [
@@ -478,30 +514,25 @@ extension MemberTypeNames {
         let inline = Array(module.dropFirst(RustModules.module(ofPath: file).count))
         let lookup = RustLookup(file: file, inline: inline, offset: offset)
         let includingTests = index.isTest(file)
-        let own = owner == "Self" ? rustSelfContexts[file, default: []]
-            .filter { $0.body.contains(offset) }.min { $0.body.count < $1.body.count } : nil
         let named = rustResults[RustModules.identifier(callable), default: []].filter {
             includingTests || !$0.scope.isTest
         }
         var candidates: Set<RustCallableResult> = []
         var missing = false
+        var known = false
         for location in index.modules(at: file) {
             let context = RustModules.Module(crate: location.crate, path: location.path + inline)
-            let owners: Set<RustModules.Module> = if let own {
-                [.init(crate: location.crate, path: own.path)]
-            } else {
-                rustOwners(owner, in: context, lookup: lookup)
+            if owner == "Self", let own = rustSelfContext(at: offset, in: file) {
+                let selected = rustSelfResults(named, own: own, module: context, scope: own.scope.atRustOffset(offset))
+                known = known || selected != nil
+                missing = missing || selected?.isEmpty != false
+                candidates.formUnion(selected ?? [])
+                continue
             }
+            let owners = rustOwners(owner, in: context, lookup: lookup)
             for path in owners {
                 let exact = named.filter { $0.owner == path }
                 var matched = exact.isEmpty ? named.filter { $0.owner == Self.nominalRustOwner(path) } : exact
-                if let own {
-                    matched = matched.filter {
-                        let actual = RustModules.receiverIndirections($0.ownerSpelling)
-                        return actual == RustModules.receiverIndirections(own.spelling)
-                            && ($0.trait == nil || $0.trait == own.trait)
-                    }
-                }
                 if let inherent = Self.inherentRustResults(in: matched) {
                     matched = inherent
                 }
@@ -509,6 +540,9 @@ extension MemberTypeNames {
                 candidates.formUnion(matched)
             }
             missing = missing || owners.isEmpty
+        }
+        if known, missing {
+            return .some(nil)
         }
         guard !candidates.isEmpty else { return nil }
         guard !missing else { return .some(nil) }

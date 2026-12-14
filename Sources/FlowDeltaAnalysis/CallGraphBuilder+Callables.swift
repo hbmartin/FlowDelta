@@ -20,15 +20,7 @@ struct Callable {
     var rustTraitOrigins: Set<RustModules.Module> = []
     var rustImplOwner: String?
     var rustReceiverIndirections: [String]?
-    /// The type a method's `self` is written with when that is not `Self` or a reference to it, such as
-    /// `Box<Self>` or `Pin<&mut Self>`.
-    var rustExplicitReceiver: String?
-
-    /// Whether the method takes `self` only as a `Pin`, which borrowing a value or a reference never makes.
-    var takesPinnedRustReceiver: Bool {
-        guard rustReceiverIndirections == nil, let explicit = rustExplicitReceiver else { return false }
-        return RustModules.pathSegments(RustModules.typeStem(explicit)).last == "Pin"
-    }
+    var rustPinnedIndirections: [String]?
 
     fileprivate mutating func recordRustReceiver(
         for entity: SourceEntity,
@@ -43,7 +35,14 @@ struct Callable {
             rustReceiverIndirections = names.rustEffectiveReceiver(
                 signature, owner: owner, modules: rustModules, scope: scope
             )
-            rustExplicitReceiver = signature.explicitReceiver
+            if let explicit = signature.explicitReceiver, !rustModules.isEmpty {
+                let pointees = rustModules.compactMap { names.rustPinnedPointee(explicit, in: $0, scope: scope) }
+                if pointees.count == rustModules.count, Set(pointees).count == 1, let pointee = pointees.first,
+                   RustModules.receiverPointee(pointee) == "Self"
+                {
+                    rustPinnedIndirections = RustModules.receiverIndirections(pointee)
+                }
+            }
         }
         if let trait = rustTrait {
             rustTraitOrigins = Set(rustModules.flatMap { names.rustTraitOrigins(trait, in: $0, scope: scope) })

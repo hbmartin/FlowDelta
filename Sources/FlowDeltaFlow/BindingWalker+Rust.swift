@@ -35,7 +35,7 @@ extension BindingWalker {
         }
     }
 
-    enum RustTargetKind { case loop, block, future }
+    enum RustTargetKind { case loop, block, future, tryBlock }
 
     struct RustTarget {
         let id: StableID
@@ -60,7 +60,7 @@ extension BindingWalker {
         switch node.kind {
         case "return_expression", "break_expression", "continue_expression":
             walkRustTransfer(node)
-        case "try_expression":
+        case "try_expression", "try_block":
             walkRustTry(node)
         case "let_declaration":
             guard let alternative = node.firstChild(fieldName: "alternative") else { return false }
@@ -104,11 +104,17 @@ extension BindingWalker {
         transferRustBindings(to: isContinue ? .next(target.id) : .exit(target.id), leaving: target)
     }
 
-    /// A `?` may leave the awaited async block around it, with what reached it, and goes on where it does not. One
-    /// outside an async block leaves the function, which takes nothing on to the statements after it.
+    /// A `?` may leave the innermost try block or awaited future, with the definitions that reached it.
     private mutating func walkRustTry(_ node: SyntaxNode) {
+        if node.kind == "try_block" {
+            pushRustTarget(node, kind: .tryBlock)
+            walkChildren(of: node)
+            finishRustTarget(node)
+            return
+        }
         walkChildren(of: node)
-        guard continues, let target = rustTargets.last(where: { $0.kind == .future }) else { return }
+        guard continues, let target = rustTargets.last(where: { $0.kind == .tryBlock || $0.kind == .future })
+        else { return }
         transferRustBindings(to: .exit(target.id), leaving: target)
     }
 
@@ -116,11 +122,15 @@ extension BindingWalker {
     /// transfers it makes, such as a `break` out of a labeled block, leave it, never its bindings.
     private mutating func walkRustLetElse(_ node: SyntaxNode, alternative: SyntaxNode) {
         let pattern = node.firstChild(fieldName: "pattern")
+        walkHeader(of: node) { $0.id == pattern?.id || $0.id == alternative.id }
+        guard continues else { return }
         var failure = self
-        failure.walkHeader(of: node) { $0.id == pattern?.id }
+        failure.walk(alternative)
         freeUses.formUnion(failure.freeUses)
         mergeRustTransfers(from: failure)
-        walkHeader(of: node) { $0.id == alternative.id }
+        if let pattern {
+            bind(pattern, alsoUse: false, declaring: true, rustPattern: true)
+        }
     }
 
     /// Joins the bindings, with the outer ones that the scopes being left shadow, into those of the transfer.

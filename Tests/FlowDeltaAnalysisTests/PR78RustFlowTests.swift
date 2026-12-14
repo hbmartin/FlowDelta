@@ -88,6 +88,39 @@ final class PR78RustFlowTests: XCTestCase {
         ])
     }
 
+    func testATryBlockJoinsBeforeTheFutureContinues() throws {
+        let flow = try rustFlow("""
+        async fn f(mut value: u8) {
+            let result = async {
+                let inner: Result<(), ()> = try { fallible()?; };
+                value = 4;
+                inner
+            }.await;
+            black_box((result, value));
+        }
+        """)
+        let awaited = try XCTUnwrap(flow.labels.first { $0.hasPrefix("let result = async") })
+        let later = "black_box((result, value));"
+        XCTAssertTrue(flow.data.contains("value: \(awaited) -> \(later)"))
+        XCTAssertFalse(flow.data.contains("value: Entry -> \(later)"))
+    }
+
+    func testNestedLetElseInitializersKeepTheSuccessfulBindings() throws {
+        var value = "seed"
+        for _ in 0 ..< 12 {
+            value = "( { let Some(next) = \(value) else { return }; Some(next) } )"
+        }
+        let flow = try rustFlow("""
+        fn f(seed: Option<u8>) {
+            let result = \(value);
+            black_box(result);
+        }
+        """)
+        let binding = try XCTUnwrap(flow.labels.first { $0.hasPrefix("let result = ") })
+        XCTAssertTrue(flow.data.contains("seed: Entry -> \(binding)"))
+        XCTAssertTrue(flow.data.contains("result: \(binding) -> black_box(result);"))
+    }
+
     private func rustFlow(_ source: String, function: String = "f") throws -> RustFlowData {
         let snapshot = SourceSnapshot(
             path: "src/lib.rs",

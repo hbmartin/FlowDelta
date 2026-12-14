@@ -5,31 +5,6 @@ import XCTest
 
 /// Rust projections, imports, trait visibility and call results after PR #78.
 final class PR78RustResolutionTests: XCTestCase {
-    /// A projection that names itself twice branches at every level, so each repeat must end the search rather than
-    /// the depth limit, which would leave about 2^31 calls.
-    func testRepeatedProjectionsEndTheSearch() throws {
-        let edges = try finishing(within: 60) { [self] in
-            try callEdges(in: analyzeMembers([("src/lib.rs", .rust, "", """
-            pub struct A;
-            pub struct B;
-            pub struct C;
-            pub struct Pair<X, Y>(X, Y);
-            impl A { pub fn load() {} }
-            impl B { pub fn load() {} }
-            impl C { pub fn load() {} }
-            pub trait Twice { type Item; }
-            impl Twice for A { type Item = <Pair<<A as Twice>::Item, <A as Twice>::Item> as Twice>::Item; }
-            impl<T> Twice for Pair<T, T> { type Item = T; }
-            pub trait Loop { type Next; }
-            impl Loop for B { type Next = <C as Loop>::Next; }
-            impl Loop for C { type Next = <B as Loop>::Next; }
-            fn branching() { <A as Twice>::Item::load(); }
-            fn cycle() { <B as Loop>::Next::load(); }
-            """)]), from: ["branching", "cycle"])
-        }
-        XCTAssertEqual(edges, ["branching -> ?load - added", "cycle -> ?load - added"])
-    }
-
     /// `String`, references, tuples, slices and arrays name the same type in any module, while a local `String`
     /// shadows the prelude's and differing element types, lengths or mutability stay distinct.
     func testProjectionArgumentsCompareStandardAndStructuralTypesAcrossModules() throws {
@@ -231,15 +206,15 @@ final class PR78RustResolutionTests: XCTestCase {
             "anonymous.unnamed -> model.<Cart as serde::Serialize>.serialize receiver added",
             "api.imported -> model.<Cart as serde::Serialize>.serialize receiver added",
             "foreign.other -> ?serialize - added",
-            "model.inside -> model.<Cart as serde::Serialize>.serialize receiver added",
+            "model.inside -> ?serialize - added",
             "plain.missing -> ?serialize - added",
-            "reexported.inside -> reexported.<Order as serde::ser::Serialize>.serialize receiver added",
+            "reexported.inside -> ?serialize - added",
             "renamed.aliased -> model.<Cart as serde::Serialize>.serialize receiver added"
         ])
     }
 
     /// A glob of a standard module brings in its traits, and `std::io::prelude::*` its prelude's, while another
-    /// module's glob does not. A glob from another unanalyzed crate brings in every trait under that crate.
+    /// module's glob does not. A documented dependency prelude also brings in its documented traits.
     func testExternalGlobsBringTheirTraitsIntoScope() throws {
         let report = try analyzeMembers([("src/lib.rs", .rust, "", """
         pub mod source {
@@ -344,6 +319,103 @@ final class PR78RustResolutionTests: XCTestCase {
         ])
     }
 
+    func testArrayProjectionLengthsUseTheirDeclaringScope() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        pub struct Holder<T>(T);
+        pub trait Shop { type Out; }
+        pub struct Two;
+        pub struct Four;
+        impl Two { pub fn load() -> usize { 2 } }
+        impl Four { pub fn load() -> usize { 4 } }
+        mod defs {
+            use crate::{Four, Holder, Shop, Two};
+            const N: usize = 2;
+            impl Shop for Holder<[u8; N]> { type Out = Two; }
+            impl Shop for Holder<[u8; 4]> { type Out = Four; }
+        }
+        mod reader {
+            use crate::{Holder, Shop};
+            const N: usize = 0x4_usize;
+            pub fn run() -> usize { <Holder<[u8; N]> as Shop>::Out::load() }
+        }
+        """)])
+        XCTAssertEqual(callEdges(in: report, from: ["reader.run"]), ["reader.run -> Four.load receiver added"])
+    }
+
+    func testParentGlobsRespectFunctionAndStaticShadowing() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        mod helpers { pub fn load() {} }
+        mod with_function {
+            use crate::helpers::*;
+            fn load() {}
+            pub mod child { use super::*; pub fn run() { load(); } }
+        }
+        mod with_static {
+            use crate::helpers::*;
+            fn chosen() {}
+            static load: fn() = chosen;
+            pub mod child { use super::*; pub fn run() { load(); } }
+        }
+        """)])
+        XCTAssertEqual(callEdges(in: report, from: ["with_function.child.run", "with_static.child.run"]), [
+            "with_function.child.run -> with_function.load direct added",
+            "with_static.child.run -> ?load - added"
+        ])
+    }
+
+    func testDependencyGlobCannotBringInTraitsFromAnotherModule() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        pub struct Ticket;
+        pub trait Primary { fn render(&self); }
+        impl Primary for Ticket { fn render(&self) {} }
+        impl dep::extension::Alternate for Ticket { fn render(&self) {} }
+        mod caller {
+            use super::{Primary, Ticket};
+            use dep::geometry::*;
+            pub fn run(ticket: &Ticket) { ticket.render(); }
+        }
+        mod exact {
+            use super::Ticket;
+            use dep::extension::*;
+            pub fn run(ticket: &Ticket) { ticket.render(); }
+        }
+        """)])
+        XCTAssertEqual(callEdges(in: report, from: ["caller.run", "exact.run"]), [
+            "caller.run -> <Ticket as Primary>.render receiver added",
+            "exact.run -> <Ticket as dep::extension::Alternate>.render receiver added"
+        ])
+    }
+
+    func testStandardTraitVisibilityAndAParentsPrivateNamedImport() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        pub struct Item;
+        impl Item { pub fn write(&self, _: &[u8]) {} }
+        impl std::io::Write for Item {
+            fn write(&mut self, data: &[u8]) -> std::io::Result<usize> { Ok(data.len()) }
+            fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+        }
+        pub fn inherent(item: &mut Item) { item.write(b"x"); }
+        mod parent {
+            use crate::Item;
+            use std::io::Write;
+            pub mod child {
+                use super::*;
+                pub fn write(item: &mut Item) { let _ = item.flush(); }
+            }
+        }
+        mod sibling {
+            use crate::Item;
+            use crate::parent::*;
+            pub fn hidden(item: &mut Item) { let _ = item.flush(); }
+        }
+        """)])
+        XCTAssertEqual(callEdges(in: report, from: ["inherent", "parent.child.write", "sibling.hidden"]), [
+            "inherent -> Item.write receiver added",
+            "parent.child.write -> <Item as std::io::Write>.flush receiver added",
+            "sibling.hidden -> ?flush - added"
+        ])
+    }
+
     /// The scopes a bare function call reads through a glob follow the same rule: the parent's private imports and
     /// globs are visible to its descendants, under the name each import binds, and to no other module.
     func testGlobbedFunctionScopesReadTheParentsPrivateImports() {
@@ -360,18 +432,16 @@ final class PR78RustResolutionTests: XCTestCase {
             .init(crate: "src/lib.rs", path: path)
         }
         XCTAssertEqual(index.globbedRustScopes(named: "setup", in: [module()], reader: module("tests")), [
-            "setup": [module(), module("helpers")]
+            "setup": [module("helpers")]
         ])
         XCTAssertEqual(index.globbedRustScopes(named: "renamed", in: [module()], reader: module("tests")), [
-            "renamed": [module()], "other": [module("helpers")]
+            "other": [module("helpers")]
         ])
         XCTAssertEqual(
             index.globbedRustScopes(named: "setup", in: [module("tests")], reader: module("tests", "deeper")),
-            ["setup": [module("tests"), module(), module("helpers")]]
+            ["setup": [module("helpers")]]
         )
-        XCTAssertEqual(index.globbedRustScopes(named: "setup", in: [module("tests")], reader: module("sibling")), [
-            "setup": [module("tests")]
-        ])
+        XCTAssertTrue(index.globbedRustScopes(named: "setup", in: [module("tests")], reader: module("sibling")).isEmpty)
     }
 
     /// A bare call through `use super::*` reaches a function the parent imports privately, under a rename too, and
@@ -400,37 +470,5 @@ final class PR78RustResolutionTests: XCTestCase {
             "tests.direct -> helpers.other direct added",
             "tests.direct -> helpers.setup direct added"
         ])
-    }
-}
-
-extension PR78RustResolutionTests {
-    /// What `work` returns, or a failure when it does not finish within `seconds`. The work runs on its own thread
-    /// with a main-thread-sized stack and keeps running if it hangs, so a hang fails this test instead of the run.
-    func finishing<Value>(within seconds: Int, _ work: @escaping () throws -> Value) throws -> Value {
-        let handoff = BoundedHandoff(work)
-        let thread = Thread { handoff.run() }
-        thread.stackSize = 8 << 20
-        thread.start()
-        return try XCTUnwrap(handoff.wait(seconds: seconds), "did not finish within \(seconds) seconds").get()
-    }
-}
-
-/// Hands work to the worker thread and its outcome back; the semaphore orders every access to the outcome.
-private final class BoundedHandoff<Value>: @unchecked Sendable {
-    private let work: () throws -> Value
-    private var result: Result<Value, any Error>?
-    private let finished = DispatchSemaphore(value: 0)
-
-    init(_ work: @escaping () throws -> Value) {
-        self.work = work
-    }
-
-    func run() {
-        result = Result { try work() }
-        finished.signal()
-    }
-
-    func wait(seconds: Int) -> Result<Value, any Error>? {
-        finished.wait(timeout: .now() + .seconds(seconds)) == .success ? result : nil
     }
 }

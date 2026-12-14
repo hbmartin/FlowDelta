@@ -40,4 +40,17 @@ final class PR78RustModuleTests: XCTestCase {
             .init(crate: "tests/b.rs", path: []), .init(crate: "tests/a.rs", path: ["b"])
         ])
     }
+
+    func testRestoredRootClaimsItsOwnProvisionalChildren() {
+        let modules = index([
+            "tests/a.rs": "mod b;",
+            "tests/b.rs": "mod c;",
+            "tests/b/c.rs": "fn alternate() {}",
+            "tests/c.rs": "mod d;",
+            "tests/d.rs": "fn hit() {}"
+        ])
+        XCTAssertEqual(modules.modules(at: "tests/c.rs"), [.init(crate: "tests/c.rs", path: [])])
+        XCTAssertEqual(modules.modules(at: "tests/d.rs"), [.init(crate: "tests/c.rs", path: ["d"])])
+        XCTAssertEqual(modules.modules(at: "tests/b/c.rs"), [.init(crate: "tests/a.rs", path: ["b", "c"])])
+    }
 }

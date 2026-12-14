@@ -39,14 +39,20 @@ struct RustCargoManifest {
 
     private var package: [String: String] = [:]
     private var manualTargets: [Target] = []
+    private(set) var isWorkspace = false
+    private(set) var workspaceEdition: Int?
+    var inheritedEdition: Int?
 
     init(_ text: String) {
         var inPackage = false
+        var inWorkspacePackage = false
         var target: Int?
         for line in text.split(whereSeparator: \.isNewline) {
             let content = Self.content(of: line)
             if content.hasPrefix("[") {
                 inPackage = content == "[package]"
+                inWorkspacePackage = content == "[workspace.package]"
+                isWorkspace = isWorkspace || content == "[workspace]" || inWorkspacePackage
                 target = nil
                 if let kind = TargetKind(rawValue: content) {
                     target = manualTargets.count
@@ -57,7 +63,11 @@ struct RustCargoManifest {
             let pair = content.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
             guard pair.count == 2 else { continue }
             if inPackage {
-                package[pair[0]] = pair[1]
+                let key = pair[0].split(separator: ".").map { $0.trimmingCharacters(in: .whitespaces) }
+                    .joined(separator: ".")
+                package[key] = pair[1]
+            } else if inWorkspacePackage, pair[0] == "edition" {
+                workspaceEdition = Self.string(pair[1]).flatMap(Int.init)
             } else if let target {
                 switch pair[0] {
                 case "name": manualTargets[target].name = Self.string(pair[1])
@@ -131,17 +141,18 @@ struct RustCargoManifest {
         return kind == .library || modern || !manualTargets.contains { $0.kind == kind }
     }
 
-    /// An edition inherited from the workspace, in the dotted or the inline-table form, is taken to be 2018 or later:
-    /// workspace inheritance came long after the 2018 edition.
+    var inheritsEdition: Bool {
+        package["edition.workspace"] == "true"
+            || package["edition"]?.filter { !$0.isWhitespace } == "{workspace=true}"
+    }
+
+    var explicitWorkspace: String? {
+        Self.string(package["workspace"])
+    }
+
     private var isEdition2018OrLater: Bool {
-        if package["edition.workspace"] == "true" {
-            return true
-        }
-        guard let edition = package["edition"] else { return false }
-        if edition.filter({ !$0.isWhitespace }) == "{workspace=true}" {
-            return true
-        }
-        return (Self.string(edition).flatMap(Int.init) ?? 2015) >= 2018
+        let explicit = Self.string(package["edition"]).flatMap(Int.init)
+        return (explicit ?? (inheritsEdition ? inheritedEdition : nil) ?? 2015) >= 2018
     }
 
     private func targetCandidates(_ target: Target) -> [String] {

@@ -78,6 +78,18 @@ package enum RustModules {
         }
     }
 
+    struct ArrayLengthConstant: Codable, Hashable, Sendable {
+        let path: [String]
+        let offset: Int
+        let scope: Range<Int>?
+        let literal: UInt64?
+    }
+
+    struct ValueBinding: Codable, Hashable, Sendable {
+        let path: [String]
+        let visibility: UseVisibility
+    }
+
     package struct ModuleDeclarations: Codable, Hashable, Sendable {
         let external: [[String]]
         let declared: [[String]]
@@ -97,6 +109,8 @@ package enum RustModules {
         var anonymousExports: [Import]?
         var globs: [Glob]?
         var valuePaths: [[String]]?
+        var valueBindings: [ValueBinding]?
+        var arrayLengths: [ArrayLengthConstant]?
         var typePaths: [[String]]?
     }
 
