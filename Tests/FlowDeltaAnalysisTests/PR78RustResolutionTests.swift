@@ -373,6 +373,34 @@ final class PR78RustResolutionTests: XCTestCase {
             "setup": [module("tests")]
         ])
     }
+
+    /// A bare call through `use super::*` reaches a function the parent imports privately, under a rename too, and
+    /// so does one through a second glob below it, while a sibling's glob of the child does not.
+    func testBareCallsThroughAParentGlobReadItsPrivateImports() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        mod helpers { pub fn setup() {} pub fn other() {} }
+        use helpers::setup;
+        use helpers::other as renamed;
+        mod tests {
+            use super::*;
+            fn direct() { setup(); renamed(); }
+            mod deeper {
+                use super::*;
+                fn chained() { setup(); }
+            }
+        }
+        mod sibling {
+            use crate::tests::*;
+            fn blocked() { setup(); }
+        }
+        """)])
+        XCTAssertEqual(callEdges(in: report.callGraph), [
+            "sibling.blocked -> ?setup - added",
+            "tests.deeper.chained -> helpers.setup direct added",
+            "tests.direct -> helpers.other direct added",
+            "tests.direct -> helpers.setup direct added"
+        ])
+    }
 }
 
 extension PR78RustResolutionTests {

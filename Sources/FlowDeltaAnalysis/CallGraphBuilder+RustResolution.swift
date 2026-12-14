@@ -64,7 +64,9 @@ extension CallResolver {
                 let modules = caller.callables.rustModules.qualifierModules(
                     glob.path, from: module, imports: imports, absolute: glob.absolute
                 )
-                return rustFunctions(named: site.name, in: modules, for: caller)
+                // A glob of an enclosing module also reads that module's private imports.
+                return caller.callables.rustModules.globbedRustScopes(named: site.name, in: modules, reader: module)
+                    .flatMap { rustFunctions(named: $0.key, in: $0.value, for: caller) }
             }
             return pick(uniqueRustCallables(candidates), for: site, as: .direct)
         }
