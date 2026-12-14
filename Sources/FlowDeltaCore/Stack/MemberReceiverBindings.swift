@@ -57,7 +57,8 @@ package struct MemberReceiverBindings: Sendable {
         }
         let parameters = language == .go ? Self.goParameterBindings(of: entity)
             : Self.parameters(of: entity, language: language)
-        for (name, hint) in parameters {
+        // A Rust `self` with a written type, such as `self: Box<Self>`, is still the method's own receiver.
+        for (name, hint) in parameters where language != .rust || name != "self" {
             result[language == .rust ? RustModules.identifier(name) : name, default: []].append(Binding(
                 hint: hint,
                 evidence: .annotated,

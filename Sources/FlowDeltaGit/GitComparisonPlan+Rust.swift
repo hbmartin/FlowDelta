@@ -1,5 +1,12 @@
 import FlowDeltaCore
 import Foundation
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#elseif canImport(Musl)
+    import Musl
+#endif
 
 extension GitComparisonPlan {
     /// How many unchanged paths a comparison side asks about, and how many of those that exist it reads.
@@ -44,21 +51,30 @@ extension GitComparisonPlan {
 
         let guesses = Self.rustModuleGuesses(for: changed)
         let directories = guesses.keys.sorted()
-        let first = Self.rustContextPaths(for: directories, guesses: [:], excluding: changed)
-        let ancestors = Self.rustAncestorManifests(
-            of: changed, excluding: Set(first), maximum: Self.maximumRustContextPaths - first.count
-        )
         let byteLimit = min(limit, 65536)
         var files = RustContextFiles(changed: changed)
-        try await readRustContext(first + ancestors, source: source, runner: runner, limit: byteLimit, files: &files)
+        try await readRustContext(
+            Self.rustInitialContextPaths(for: changed, guesses: guesses),
+            source: source,
+            runner: runner,
+            limit: byteLimit,
+            files: &files
+        )
 
         let conventional = Set(directories)
+        let read = files.texts.filter { $0.key == "Cargo.toml" || $0.key.hasSuffix("/Cargo.toml") }
+            .mapValues(RustCargoManifest.init)
+        let packages = Set(read.filter(\.value.isPackage).keys.map { $0.dropLast("Cargo.toml".count) })
         var manifests: [String: RustCargoManifest] = [:]
-        for (path, text) in files.texts where path.hasSuffix("/Cargo.toml") || path == "Cargo.toml" {
+        var owners: Set<String> = []
+        for (path, manifest) in read {
             let directory = String(path.dropLast("Cargo.toml".count)) + "src"
-            let manifest = RustCargoManifest(text)
-            if conventional.contains(directory) || !manifest.configuredTargetCandidates(in: directory).isEmpty {
+            let owning = manifest.configuredTargetCandidates(in: directory).filter {
+                Self.rustTarget($0, couldOwnAnyOf: changed, packages: packages)
+            }
+            if conventional.contains(directory) || !owning.isEmpty {
                 manifests[directory] = manifest
+                owners.formUnion(owning)
             }
         }
 
@@ -77,7 +93,13 @@ extension GitComparisonPlan {
         )
 
         let descendants = try await rustTargetDescendants(
-            manifests: manifests, snapshots: rust, source: source, runner: runner, limit: byteLimit, files: &files
+            manifests: manifests,
+            owners: owners,
+            snapshots: rust,
+            source: source,
+            runner: runner,
+            limit: byteLimit,
+            files: &files
         )
         return try Self.rustRevisionContexts(
             manifests: manifests, guesses: guesses, files: files, descendants: descendants
@@ -91,16 +113,7 @@ extension GitComparisonPlan {
         guard !paths.isEmpty else { return }
         files.checked.formUnion(paths)
         files.probes += paths.count
-        let safe: [String]
-        if source == .workingTree {
-            let root = topLevel.resolvingSymlinksInPath().standardizedFileURL.pathComponents
-            safe = paths.filter { path in
-                topLevel.appendingPathComponent(path).deletingLastPathComponent()
-                    .resolvingSymlinksInPath().standardizedFileURL.pathComponents.starts(with: root)
-            }
-        } else {
-            safe = paths
-        }
+        let safe = source == .workingTree ? Self.rustPaths(paths, inside: topLevel) : paths
         let batch = try await optionalSourceBatch(
             safe,
             source: source,
@@ -116,6 +129,50 @@ extension GitComparisonPlan {
         }
     }
 
+    /// The working-tree paths whose directories really lie inside `root` once every symbolic link is followed. Real
+    /// paths are compared as they are, since standardizing one drops `/private` on macOS only when it exists.
+    private static func rustPaths(_ paths: [String], inside root: URL) -> [String] {
+        guard let real = realPath(root.path) else { return [] }
+        let rootComponents = real.split(separator: "/")
+        var inside: [Substring: Bool] = [:]
+        return paths.filter { path in
+            let directory = path.lastIndex(of: "/").map { path[..<$0] } ?? ""
+            if let known = inside[directory] {
+                return known
+            }
+            let result = realComponents(of: directory, in: root, real: real)?.starts(with: rootComponents) == true
+            inside[directory] = result
+            return result
+        }
+    }
+
+    /// The components of `directory` below `root` with every link followed. A directory that does not exist cannot
+    /// be a link, so the real path of its nearest existing ancestor comes first, then the names after it that do not
+    /// exist. Nil when that ancestor is a link that leads nowhere, or a missing name would leave its parent.
+    private static func realComponents(of directory: Substring, in root: URL, real: String) -> [Substring]? {
+        var existing = directory.split(separator: "/")
+        var missing: [Substring] = []
+        var status = stat()
+        func path(_ parts: [Substring]) -> String {
+            root.appendingPathComponent(parts.joined(separator: "/")).path
+        }
+        while let last = existing.last, lstat(path(existing), &status) != 0 {
+            missing.insert(last, at: 0)
+            existing.removeLast()
+        }
+        guard !missing.contains(where: { $0 == "." || $0 == ".." }),
+              let base = existing.isEmpty ? real : realPath(path(existing))
+        else { return nil }
+        return base.split(separator: "/") + missing
+    }
+
+    /// `path` with every symbolic link resolved, or nil when it does not exist.
+    private static func realPath(_ path: String) -> String? {
+        guard let resolved = realpath(path, nil) else { return nil }
+        defer { free(resolved) }
+        return String(cString: resolved)
+    }
+
     private struct RustTargetDescendants {
         var modules: Set<String> = []
         var unavailable: Set<String> = []
@@ -126,8 +183,10 @@ extension GitComparisonPlan {
         let file: RustModules.ModuleFile
     }
 
+    /// Walks down from each configured target that could own a changed file, reading module files as it goes.
     private func rustTargetDescendants(
         manifests: [String: RustCargoManifest],
+        owners: Set<String>,
         snapshots: [SourceSnapshot],
         source: Source,
         runner: GitCommandRunner,
@@ -136,7 +195,7 @@ extension GitComparisonPlan {
     ) async throws -> [String: RustTargetDescendants] {
         var pending = manifests.keys.sorted().flatMap { directory -> [RustTargetModule] in
             guard let manifest = manifests[directory] else { return [] }
-            let configured = manifest.configuredTargetCandidates(in: directory)
+            let configured = manifest.configuredTargetCandidates(in: directory).intersection(owners)
             return manifest.targets(in: directory, files: files.existing).intersection(configured)
                 .sorted().map { .init(directory: directory, file: .init(root: $0)) }
         }
@@ -171,6 +230,19 @@ extension GitComparisonPlan {
             }
         }
         return result
+    }
+
+    /// Whether a configured target could own one of the changed files: it is one of them, or one lies below the
+    /// target's directory with no other package's manifest in between, as a target at the top of a package owns none
+    /// of a nested package's files. `packages` holds the directory prefix of every package manifest read.
+    private static func rustTarget(
+        _ target: String, couldOwnAnyOf changed: Set<String>, packages: Set<Substring>
+    ) -> Bool {
+        let prefix = target.lastIndex(of: "/").map { target[...$0] } ?? ""
+        let nested = packages.filter { $0.count > prefix.count && $0.hasPrefix(prefix) }
+        return changed.contains { file in
+            file == target || file.hasPrefix(prefix) && !nested.contains { file.hasPrefix($0) }
+        }
     }
 
     private static func rustChildProbes(
@@ -226,7 +298,7 @@ extension GitComparisonPlan {
         return contexts
     }
 
-    private static func rustModuleGuesses(for changed: Set<String>) -> [String: Set<String>] {
+    static func rustModuleGuesses(for changed: Set<String>) -> [String: Set<String>] {
         var guesses: [String: Set<String>] = [:]
         for path in changed {
             for directory in RustModules.packageSources(ofFile: path) {
@@ -249,6 +321,19 @@ extension GitComparisonPlan {
             }
         }
         return guesses
+    }
+
+    /// The paths asked about before any manifest is read: each package's crate roots and manifest, then the changed
+    /// files' ancestor manifests. Every ancestor outside a source directory is asked about, while those inside one,
+    /// where a nested package is rare, share what is left after the module guesses asked about next.
+    static func rustInitialContextPaths(for changed: Set<String>, guesses: [String: Set<String>]) -> [String] {
+        let first = rustContextPaths(for: guesses.keys.sorted(), guesses: [:], excluding: changed)
+        let ancestors = rustAncestorManifests(of: changed, excluding: Set(first), maximum: .max)
+        let inSource = { (path: String) in path.split(separator: "/").dropLast().contains("src") }
+        let room = maximumRustContextPaths - first.count
+        let outside = ancestors.filter { !inSource($0) }.prefix(room)
+        let demand = Set(guesses.values.joined()).subtracting(changed).subtracting(first).count
+        return first + outside + ancestors.filter(inSource).prefix(max(0, room - outside.count - demand))
     }
 
     /// Ask about the nearest additional manifests for each changed file before walking to higher ancestors.

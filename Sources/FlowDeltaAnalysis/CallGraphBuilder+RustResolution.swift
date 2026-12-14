@@ -24,8 +24,10 @@ extension CallResolver {
         guard candidate.rustTrait != nil else { return true }
         let scope = caller.scope.atRustOffset(site.offset)
         let modules = caller.callables.rustModules.modules(of: caller.entity)
-        if candidate.rustTraitOrigins.isEmpty {
-            return !modules.isEmpty && modules.isSubset(of: candidate.rustModules)
+        let sameModule = !modules.isEmpty && modules.isSubset(of: candidate.rustModules)
+        // An external trait's identity is the path its impl names, which can miss a re-export of the caller's import.
+        if candidate.rustTraitOrigins.isEmpty || sameModule && candidate.rustTraitOrigins.allSatisfy(\.crate.isEmpty) {
+            return sameModule
         }
         let names = index.typeNames(on: scope.side)
         let enclosingTrait = RustModules.trait(of: caller.entity)
@@ -62,7 +64,9 @@ extension CallResolver {
                 let modules = caller.callables.rustModules.qualifierModules(
                     glob.path, from: module, imports: imports, absolute: glob.absolute
                 )
-                return rustFunctions(named: site.name, in: modules, for: caller)
+                // A glob of an enclosing module also reads that module's private imports.
+                return caller.callables.rustModules.globbedRustScopes(named: site.name, in: modules, reader: module)
+                    .flatMap { rustFunctions(named: $0.key, in: $0.value, for: caller) }
             }
             return pick(uniqueRustCallables(candidates), for: site, as: .direct)
         }
@@ -75,9 +79,12 @@ extension CallResolver {
                 !$0.isFree && $0.containerPath == caller.scope.typePath
                     && RustModules.receiverIndirections($0.rustImplOwner ?? "") == owner
             }
+            // The type's inherent items come before those of any trait, the impl's own trait first among those.
+            let inherent = candidates.filter { $0.rustTrait == nil }
             let ownTrait = RustModules.trait(of: caller.entity)
             let matching = candidates.filter { $0.rustTrait == ownTrait }
-            return pick(matching.isEmpty ? candidates : matching, for: site, as: .receiver)
+            let ranked = !inherent.isEmpty ? inherent : matching.isEmpty ? candidates : matching
+            return pick(ranked, for: site, as: .receiver)
         }
         let qualified = RustModules.qualifiedTrait(in: operand)
         let spelling = qualified?.owner ?? operand
@@ -108,13 +115,28 @@ extension CallResolver {
         }
     }
 
-    /// Rust tests each dereferenced receiver, followed at that level by its shared and mutable borrows.
+    /// The candidates a receiver of the form reaches first. Borrowing never makes a `Pin`, so a method that takes
+    /// `self` as one comes only when no other does. A method that takes `self` through another type, such as
+    /// `Box<Self>`, may be what a boxed receiver reaches first, as may a pinned one for a receiver whose form is
+    /// unknown, so either keeps every candidate. Otherwise an unknown form is taken as a value, when a value reaches
+    /// a candidate.
     func rustImpls(_ candidates: [Callable], receiver: [String]?) -> [Callable] {
-        guard let receiver else { return candidates }
         let known = candidates.compactMap { candidate -> (Callable, [String])? in
             candidate.rustReceiverIndirections.map { (candidate, $0) }
         }
-        guard known.count == candidates.count else { return candidates }
+        let pinned = candidates.filter(\.takesPinnedRustReceiver)
+        guard known.count + pinned.count == candidates.count else { return candidates }
+        guard let receiver else {
+            let value = pinned.isEmpty ? Self.rustProbe(known, receiver: []) : []
+            return value.isEmpty ? candidates : value
+        }
+        let found = Self.rustProbe(known, receiver: receiver)
+        return found.isEmpty ? pinned : found
+    }
+
+    /// Rust tests each dereferenced receiver, followed at that level by its shared and mutable borrows, and at each
+    /// of these the inherent methods before the trait methods.
+    private static func rustProbe(_ known: [(Callable, [String])], receiver: [String]) -> [Callable] {
         for depth in 0 ... receiver.count {
             let remaining = Array(receiver.dropFirst(depth))
             for form in [remaining, ["&"] + remaining, ["&mut"] + remaining] {
@@ -128,7 +150,13 @@ extension CallResolver {
         return []
     }
 
-    func rustOwnIndirections(of caller: Caller) -> [String]? {
+    /// The form of a receiver that is the impl's own: `self` takes the one the caller's receiver gives it, while a
+    /// `Self` value, such as the one `Self::default()` builds, is the impl's own type, which for an impl for a
+    /// reference is that reference.
+    func rustOwnerForm(operand: String?, for caller: Caller) -> [String]? {
+        guard operand == "self" else {
+            return RustModules.receiverIndirections(caller.entity.resolvedContainerPath.last ?? "")
+        }
         let name = RustModules.identifier(caller.entity.name)
         return caller.candidates(named: name).first { $0.node == caller.node }?.rustReceiverIndirections
     }

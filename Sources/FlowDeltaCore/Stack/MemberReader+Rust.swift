@@ -112,7 +112,7 @@ extension MemberReader {
             }
         }
         let receiver: MemberReceiver
-        if value.kind == "identifier" {
+        if value.kind == "identifier" || value.kind == "self" {
             receiver = namedReceiver(value.text, at: value.range.start.utf16Offset, context: context)
         } else if let call = context.rustCalls[value.range.end.utf16Offset], value.kind == "call_expression" {
             receiver = rustAssociatedCallResult(call, context: context)

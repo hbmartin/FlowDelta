@@ -18,6 +18,17 @@ struct RustCargoManifest {
             case .benchmark: "benches"
             }
         }
+
+        /// The `[package]` key that turns discovery of this kind of target on or off.
+        var discoveryKey: String {
+            switch self {
+            case .library: "autolib"
+            case .binary: "autobins"
+            case .example: "autoexamples"
+            case .test: "autotests"
+            case .benchmark: "autobenches"
+            }
+        }
     }
 
     private struct Target {
@@ -57,6 +68,11 @@ struct RustCargoManifest {
         }
     }
 
+    /// Whether the manifest describes a package, and not only a workspace.
+    var isPackage: Bool {
+        package["name"] != nil
+    }
+
     private var library: Target? {
         manualTargets.first { $0.kind == .library }
     }
@@ -94,16 +110,38 @@ struct RustCargoManifest {
             let existing = paths.filter(files.contains)
             return existing.count == 1 ? existing.first : nil
         }
-        guard package["name"] != nil else { return Set(configured) }
-        let defaults = manualTargets.isEmpty || (Self.string(package["edition"]).flatMap(Int.init) ?? 2015) >= 2018
+        guard isPackage else { return Set(configured) }
+        let modern = isEdition2018OrLater
         let discovered = files.filter { file in
             guard file.hasPrefix(prefix) else { return false }
             let relative = file.dropFirst(prefix.count)
             guard relative != "src/lib.rs" || library == nil else { return false }
-            let option = Self.discoveryOption(for: relative)
-            return option.map { package[$0].map { $0 == "true" } ?? defaults } ?? false
+            return Self.discoveryKind(for: relative).map { discovers($0, modern: modern) } ?? false
         }
         return discovered.union(configured)
+    }
+
+    /// Cargo discovers a kind of target when its `auto*` key says so. Without the key it always discovers the
+    /// library, and discovers another kind from the 2018 edition on, or in 2015 while no target of the kind is
+    /// declared.
+    private func discovers(_ kind: TargetKind, modern: Bool) -> Bool {
+        if let explicit = package[kind.discoveryKey] {
+            return explicit == "true"
+        }
+        return kind == .library || modern || !manualTargets.contains { $0.kind == kind }
+    }
+
+    /// An edition inherited from the workspace, in the dotted or the inline-table form, is taken to be 2018 or later:
+    /// workspace inheritance came long after the 2018 edition.
+    private var isEdition2018OrLater: Bool {
+        if package["edition.workspace"] == "true" {
+            return true
+        }
+        guard let edition = package["edition"] else { return false }
+        if edition.filter({ !$0.isWhitespace }) == "{workspace=true}" {
+            return true
+        }
+        return (Self.string(edition).flatMap(Int.init) ?? 2015) >= 2018
     }
 
     private func targetCandidates(_ target: Target) -> [String] {
@@ -123,22 +161,17 @@ struct RustCargoManifest {
         return paths
     }
 
-    private static func discoveryOption(for path: Substring) -> String? {
+    private static func discoveryKind(for path: Substring) -> TargetKind? {
         switch path {
-        case "src/lib.rs": return "autolib"
-        case "src/main.rs": return "autobins"
+        case "src/lib.rs": return .library
+        case "src/main.rs": return .binary
         default: break
         }
-        let prefixes = [
-            ("src/bin/", "autobins"),
-            ("tests/", "autotests"),
-            ("benches/", "autobenches"),
-            ("examples/", "autoexamples")
-        ]
-        guard let (prefix, option) = prefixes.first(where: { path.hasPrefix($0.0) }) else { return nil }
-        let tail = path.dropFirst(prefix.count).split(separator: "/")
+        let kinds: [TargetKind] = [.binary, .test, .benchmark, .example]
+        guard let kind = kinds.first(where: { path.hasPrefix($0.directory + "/") }) else { return nil }
+        let tail = path.dropFirst(kind.directory.count + 1).split(separator: "/")
         let conventional = (tail.count == 1 && tail[0].hasSuffix(".rs")) || (tail.count == 2 && tail[1] == "main.rs")
-        return conventional ? option : nil
+        return conventional ? kind : nil
     }
 
     private static func relativePath(_ path: String) -> String? {

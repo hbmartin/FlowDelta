@@ -101,9 +101,7 @@ extension MemberTypeNames {
         let audience: RustModules.Module?
 
         var forwardingAudience: RustModules.Module? {
-            guard let audience, audience.crate == source.crate else { return nil }
-            let common = zip(audience.path, source.path).prefix { $0 == $1 }.map(\.0)
-            return .init(crate: source.crate, path: common)
+            audience?.commonAncestor(with: source)
         }
     }
 
@@ -111,9 +109,20 @@ extension MemberTypeNames {
         _ origins: Set<RustModules.Module>, in module: RustModules.Module, lookup: RustLookup
     ) -> Bool {
         guard let index = rustIndex else { return false }
-        var pending = visibleRustGlobs(lookup).flatMap { glob in
-            rustGlobModules(.init(file: lookup.file, entry: glob), in: module, visiting: [])
-                .map { RustTraitGlob(source: $0, audience: module) }
+        var pending: [RustTraitGlob] = []
+        /// Queues the modules a glob reads, or tells whether a glob of an unanalyzed crate brings the trait in.
+        func follow(
+            _ glob: RustModules.LocatedUse<RustModules.Glob>,
+            in source: RustModules.Module,
+            for audience: RustModules.Module?
+        ) -> Bool {
+            let modules = rustGlobModules(glob, in: source, visiting: [])
+            pending.append(contentsOf: modules.map { RustTraitGlob(source: $0, audience: audience) })
+            return modules.isEmpty && rustExternalGlob(glob, in: source, exposes: origins)
+        }
+        let globs = visibleRustGlobs(lookup).map { RustModules.LocatedUse(file: lookup.file, entry: $0) }
+        if globs.contains(where: { follow($0, in: module, for: module) }) {
+            return true
         }
         var visited: Set<RustTraitGlob> = []
         var names: Set<String> = []
@@ -126,14 +135,17 @@ extension MemberTypeNames {
             }) {
                 return true
             }
-            names.formUnion(index.exports[source, default: []].map(\.entry.local))
+            // Like a type, a trait's private import is named through a glob only inside its module.
+            let readsPrivate = hop.audience?.isStrictDescendant(of: source) == true
+            let imports = readsPrivate ? index.moduleImports : index.exports
+            names.formUnion(imports[source, default: []].map(\.entry.local))
             let audience = hop.forwardingAudience
             for glob in index.traitExportGlobs[source, default: []]
                 where glob.entry.visibility?.allows(hop.audience, from: source) ?? true
             {
-                pending.append(contentsOf: rustGlobModules(glob, in: source, visiting: []).map {
-                    RustTraitGlob(source: $0, audience: audience)
-                })
+                if follow(glob, in: source, for: audience) {
+                    return true
+                }
             }
         }
         return rustTraitIsNamed(origins, by: names, in: module, lookup: lookup)
@@ -155,12 +167,48 @@ extension MemberTypeNames {
         if !expanded.expanded, !expanded.absolute, path.count == 1, Self.preludeTraits.contains(name) {
             return [.init(crate: "", path: [name])]
         }
-        if let root = expanded.path.first, ["std", "core", "alloc"].contains(root), expanded.path.count > 1 {
+        guard let root = expanded.path.first, expanded.path.count > 1 else { return [] }
+        if ["std", "core", "alloc"].contains(root) {
             let identity = Self.preludeTraits.contains(name) ? [name] : Array(expanded.path.dropFirst())
             return [.init(crate: "", path: identity)]
         }
-        return []
+        // A trait of a crate outside the analyzed files is known only by the path it is written at.
+        return isUnanalyzedRustCrate(root, absolute: expanded.absolute, in: module)
+            ? [.init(crate: "", path: expanded.path)] : []
     }
+
+    /// Whether a path's root names a crate outside the analyzed files rather than a local or indexed one.
+    private func isUnanalyzedRustCrate(_ root: String, absolute: Bool, in module: RustModules.Module) -> Bool {
+        rustIndex?.externalCrates[root] == nil && (absolute
+            || !["crate", "self", "super", "Self"].contains(root) && !hasRustLocalOwner(root, in: module))
+    }
+
+    /// Whether a glob of an unanalyzed crate brings in one of the trait's identities (`rustTraitOrigins`): a
+    /// standard module's own traits or its prelude's, or any trait of another crate, whose modules are unknown.
+    private func rustExternalGlob(
+        _ located: RustModules.LocatedUse<RustModules.Glob>,
+        in module: RustModules.Module,
+        exposes origins: Set<RustModules.Module>
+    ) -> Bool {
+        let glob = located.entry
+        let lookup = RustLookup(file: located.file, inline: glob.module, offset: glob.scope?.lowerBound ?? -1)
+        guard let expanded = RustModules.expandImports(
+            glob.path, imports: visibleRustImports(lookup), absolute: glob.absolute, qualifier: false
+        ), let root = expanded.path.first, isUnanalyzedRustCrate(root, absolute: expanded.absolute, in: module)
+        else { return false }
+        let external = origins.filter(\.crate.isEmpty)
+        guard ["std", "core", "alloc"].contains(root) else {
+            return external.contains { $0.path.first == root }
+        }
+        let rest = Array(expanded.path.dropFirst())
+        let prelude = Self.standardPreludeTraits[rest] ?? []
+        return external.contains { $0.path.dropLast().elementsEqual(rest) || prelude.contains($0.path) }
+    }
+
+    /// The traits a standard prelude module's glob brings in beside its own, by their `rustTraitOrigins` identity.
+    private static let standardPreludeTraits: [[String]: Set<[String]>] = [
+        ["io", "prelude"]: [["io", "Read"], ["io", "Write"], ["io", "BufRead"], ["io", "Seek"]]
+    ]
 
     private static let preludeTraits: Set<String> = [
         "AsMut", "AsRef", "Clone", "Copy", "Default", "DoubleEndedIterator", "Drop", "Eq", "ExactSizeIterator",
@@ -207,7 +255,7 @@ extension MemberTypeNames {
                 guard levels <= module.path.count else { return [] }
                 let parent = RustModules.Module(crate: module.crate, path: Array(module.path.dropLast(levels)))
                 return Array(path.dropFirst(levels)).reduce([parent]) { parents, name in
-                    Set(parents.flatMap { rustChild(name, of: $0, visiting: visiting) })
+                    Set(parents.flatMap { rustChild(name, of: $0, reader: module, visiting: visiting) })
                 }
             }
             roots = [first == "self" ? module : .init(crate: module.crate, path: [])]
@@ -219,7 +267,7 @@ extension MemberTypeNames {
             roots = rustHead(first, in: module, lookup: lookup, visiting: visiting)
         }
         return tail.reduce(roots) { parents, name in
-            Set(parents.flatMap { rustChild(name, of: $0, visiting: visiting) })
+            Set(parents.flatMap { rustChild(name, of: $0, reader: module, visiting: visiting) })
         }
     }
 
@@ -248,13 +296,13 @@ extension MemberTypeNames {
                 }
             }
         }
-        let local = rustChild(spelling, of: module, visiting: visiting, includingInferred: false)
+        let local = rustChild(spelling, of: module, reader: nil, visiting: visiting, includingInferred: false)
         if !local.isEmpty {
             return local
         }
         if let lookup {
             let globs = visibleRustGlobs(lookup).map { RustModules.LocatedUse(file: lookup.file, entry: $0) }
-            let imported = rustGlobChildren(spelling, globs: globs, in: module, visiting: visiting)
+            let imported = rustGlobChildren(spelling, globs: globs, in: module, reader: module, visiting: visiting)
             if !imported.isEmpty {
                 return imported
             }
@@ -263,7 +311,7 @@ extension MemberTypeNames {
         if !external.isEmpty {
             return Set(external.map { .init(crate: $0, path: []) })
         }
-        return rustChild(spelling, of: module, visiting: visiting)
+        return rustChild(spelling, of: module, reader: nil, visiting: visiting)
     }
 
     func visibleRustImports(_ lookup: RustLookup) -> [RustModules.Import] {
@@ -325,9 +373,12 @@ extension MemberTypeNames {
         }
     }
 
+    /// A name `module` declares or imports, as `reader` sees it: a reader strictly inside the module also sees its
+    /// private imports and globs.
     private func rustChild(
         _ spelling: String,
         of module: RustModules.Module,
+        reader: RustModules.Module?,
         visiting: Set<RustVisit>,
         includingInferred: Bool = true
     ) -> Set<RustModules.Module> {
@@ -339,7 +390,9 @@ extension MemberTypeNames {
             return specialize([key], written: spelling)
         }
         let visited = visiting.union([visit])
-        let exports = index.exports[module, default: []].filter { $0.entry.local == name }
+        let readsPrivate = reader?.isStrictDescendant(of: module) == true
+        let imports = readsPrivate ? index.moduleImports : index.exports
+        let exports = imports[module, default: []].filter { $0.entry.local == name }
         let explicit = Set(exports.flatMap {
             rustImportTargets($0.entry, file: $0.file, in: module, visiting: visited)
         })
@@ -349,8 +402,9 @@ extension MemberTypeNames {
         if !exports.allSatisfy({ rustImportIsValue($0.entry, file: $0.file, in: module, visiting: visited) }) {
             return []
         }
+        let globs = readsPrivate ? index.moduleGlobs : index.exportGlobs
         let globbed = rustGlobChildren(
-            spelling, globs: index.exportGlobs[module, default: []], in: module, visiting: visited
+            spelling, globs: globs[module, default: []], in: module, reader: reader, visiting: visited
         )
         if !globbed.isEmpty {
             return globbed
@@ -358,16 +412,21 @@ extension MemberTypeNames {
         return includingInferred && index.inferredModules.contains(key) ? [key] : []
     }
 
+    /// The names globs declared in `module` read for `reader`. A private name of a glob's module passes on only if
+    /// the reader and every module forwarding it lie inside that module, so the next hop reads for their common
+    /// ancestor.
     private func rustGlobChildren(
         _ spelling: String,
         globs: some Sequence<RustModules.LocatedUse<RustModules.Glob>>,
         in module: RustModules.Module,
+        reader: RustModules.Module?,
         visiting: Set<RustVisit>
     ) -> Set<RustModules.Module> {
-        Set(globs.flatMap { located -> [RustModules.Module] in
+        let audience = reader?.commonAncestor(with: module)
+        return Set(globs.flatMap { located -> [RustModules.Module] in
             let visit = RustVisit.glob(module, located.file, located.entry)
             return rustGlobModules(located, in: module, visiting: visiting)
-                .flatMap { rustChild(spelling, of: $0, visiting: visiting.union([visit])) }
+                .flatMap { rustChild(spelling, of: $0, reader: audience, visiting: visiting.union([visit])) }
         })
     }
 
@@ -397,7 +456,7 @@ extension MemberTypeNames {
     }
 
     func hasRustLocalOwner(_ name: String, in module: RustModules.Module) -> Bool {
-        !rustChild(name, of: module, visiting: [], includingInferred: false).isEmpty
+        !rustChild(name, of: module, reader: nil, visiting: [], includingInferred: false).isEmpty
     }
 
     static func nominalRustOwner(_ module: RustModules.Module) -> RustModules.Module {
@@ -479,8 +538,9 @@ extension MemberTypeNames {
             guard !resolved.isEmpty else { return nil }
             origins.formUnion(resolved)
         }
-        let physical = Set(origins.flatMap { rustTypes[Self.nominalRustOwner($0), default: []] })
-        guard physical.count == 1, Set(origins.map(\.path)).count == 1 else { return nil }
+        // Declarations at one path in one file differ only by `#[cfg]`, so they are one type.
+        let files = Set(origins.flatMap { rustTypes[Self.nominalRustOwner($0), default: []].map(\.file) })
+        guard files.count == 1, Set(origins.map(\.path)).count == 1 else { return nil }
         selected.origins = origins
         return selected
     }
