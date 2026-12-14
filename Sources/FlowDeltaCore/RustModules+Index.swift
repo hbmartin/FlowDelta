@@ -100,17 +100,13 @@ extension RustModules {
             let layouts = Self.moduleLayouts(declarations.keys, packageSources: packageSources, targets: roots)
             var rootsByDirectory: [String: Set<String>] = [:]
             var declaredByRoot: [String: [[String]]] = [:]
-            let paths = layouts.keys.sorted {
-                (layouts[$0]?.provisionalRoot == true ? 1 : 0, $0.count, $0)
-                    > (layouts[$1]?.provisionalRoot == true ? 1 : 0, $1.count, $1)
-            }
-            let pending: [PendingModule] = paths.compactMap { path in
+            let pending: [PendingModule] = layouts.keys.sorted(by: >).compactMap { path in
                 guard let root = layouts[path]?.root else { return nil }
                 let production = !SourcePathRole.isTest(path) && declarations[path]?.conditional != true
                 return .init(file: .init(root: path), module: .init(crate: root, path: []), unconditional: production)
             }
             let (declaredFiles, unconditional) = Self.followDeclarations(
-                pending, in: declarations, layouts: layouts, unavailable: context.unavailableModulePaths ?? []
+                from: pending, in: declarations, layouts: layouts, unavailable: context.unavailableModulePaths ?? []
             )
             for (path, layout) in layouts {
                 if let root = layout.root {
@@ -267,23 +263,43 @@ extension RustModules {
             })
         }
 
+        /// Follows `mod` declarations down from the crate roots. An explicit `mod` beats an inferred root, so a
+        /// provisional root that another root declares is followed only as that module, whatever the paths' lengths,
+        /// unless no remaining root reaches it, as when two roots declare each other.
         private static func followDeclarations(
-            _ roots: [PendingModule],
+            from roots: [PendingModule],
             in declarations: [String: ModuleDeclarations],
             layouts: [String: Layout],
             unavailable: [String]
         ) -> ([String: Set<Module>], [String: Set<Module>]) {
+            let available = Set(declarations.keys).union(unavailable)
+            let every = followDeclarations(roots, in: declarations, available: available)
+            let claimed = Set(roots.map(\.file.path).filter { path in
+                layouts[path]?.provisionalRoot == true && every.0[path]?.contains { !$0.path.isEmpty } == true
+            })
+            guard !claimed.isEmpty else { return every }
+            let unclaimed = followDeclarations(
+                roots.filter { !claimed.contains($0.file.path) }, in: declarations, available: available
+            )
+            let unreached = claimed.filter { unclaimed.0[$0] == nil }
+            guard !unreached.isEmpty else { return unclaimed }
+            return followDeclarations(
+                roots.filter { !claimed.contains($0.file.path) || unreached.contains($0.file.path) },
+                in: declarations,
+                available: available
+            )
+        }
+
+        private static func followDeclarations(
+            _ roots: [PendingModule], in declarations: [String: ModuleDeclarations], available: Set<String>
+        ) -> ([String: Set<Module>], [String: Set<Module>]) {
             var pending = roots
             var resolved: [String: Set<Module>] = [:]
             var unconditional: [String: Set<Module>] = [:]
-            let available = Set(declarations.keys).union(unavailable)
             while let entry = pending.popLast() {
                 let file = entry.file.path
                 let module = entry.module
                 let always = entry.unconditional
-                if module.path.isEmpty, layouts[file]?.provisionalRoot == true, resolved[file] != nil {
-                    continue
-                }
                 let reached = resolved[file, default: []].insert(module).inserted
                 let proven = always && unconditional[file, default: []].insert(module).inserted
                 guard reached || proven, let facts = declarations[file] else { continue }
