@@ -238,6 +238,76 @@ final class PR78RustResolutionTests: XCTestCase {
         ])
     }
 
+    /// A glob of a standard module brings in its traits, and `std::io::prelude::*` its prelude's, while another
+    /// module's glob does not. A glob from another unanalyzed crate brings in every trait under that crate.
+    func testExternalGlobsBringTheirTraitsIntoScope() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        pub mod source {
+            use std::io;
+            pub struct Source;
+            impl io::Read for Source { fn read(&self) {} }
+        }
+        pub mod feed {
+            pub struct Feed;
+            impl futures::Stream for Feed { fn poll_next(&self) {} }
+        }
+        pub mod prelude_glob {
+            use crate::source::Source;
+            use std::io::prelude::*;
+            fn reads(source: Source) { source.read(); }
+        }
+        pub mod module_glob {
+            use crate::source::Source;
+            use std::io::*;
+            fn reads(source: Source) { source.read(); }
+        }
+        pub mod other_glob {
+            use crate::source::Source;
+            use std::fmt::*;
+            fn reads(source: Source) { source.read(); }
+        }
+        pub mod crate_glob {
+            use crate::feed::Feed;
+            use futures::prelude::*;
+            fn polls(feed: Feed) { feed.poll_next(); }
+        }
+        pub mod other_crate_glob {
+            use crate::feed::Feed;
+            use tokio::prelude::*;
+            fn polls(feed: Feed) { feed.poll_next(); }
+        }
+        pub mod local_glob {
+            use crate::feed::Feed;
+            mod futures {}
+            use self::futures::*;
+            fn polls(feed: Feed) { feed.poll_next(); }
+        }
+        pub mod missing_glob {
+            use crate::feed::Feed;
+            use crate::absent::*;
+            fn polls(feed: Feed) { feed.poll_next(); }
+        }
+        pub mod forwarded {
+            pub use futures::prelude::*;
+        }
+        pub mod forwarded_glob {
+            use crate::feed::Feed;
+            use crate::forwarded::*;
+            fn polls(feed: Feed) { feed.poll_next(); }
+        }
+        """)])
+        XCTAssertEqual(callEdges(in: report.callGraph).filter { $0.contains("glob.") }, [
+            "crate_glob.polls -> feed.<Feed as futures::Stream>.poll_next receiver added",
+            "forwarded_glob.polls -> feed.<Feed as futures::Stream>.poll_next receiver added",
+            "local_glob.polls -> ?poll_next - added",
+            "missing_glob.polls -> ?poll_next - added",
+            "module_glob.reads -> source.<Source as io::Read>.read receiver added",
+            "other_crate_glob.polls -> ?poll_next - added",
+            "other_glob.reads -> ?read - added",
+            "prelude_glob.reads -> source.<Source as io::Read>.read receiver added"
+        ])
+    }
+
     /// The scopes a bare function call reads through a glob follow the same rule: the parent's private imports and
     /// globs are visible to its descendants, under the name each import binds, and to no other module.
     func testGlobbedFunctionScopesReadTheParentsPrivateImports() {
