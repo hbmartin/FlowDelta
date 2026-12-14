@@ -397,7 +397,8 @@ extension BindingWalker {
                 let parts = pattern.children.filter { $0.fieldName != "condition" && $0.kind != "if"
                     && !$0.kind.hasSuffix("comment")
                 }
-                let irrefutable = parts.count == 1 && isIrrefutableRustPattern(parts[0])
+                let mustMatch = parts.count == 1 && isIrrefutableRustPattern(parts[0])
+                    && !arm.children.contains(where: RustModules.configurationGatesItem)
                 for child in parts where child.isNamed {
                     branch.bind(child, alsoUse: false, declaring: true, rustPattern: true)
                 }
@@ -408,12 +409,12 @@ extension BindingWalker {
                     var failure = guarded.failure
                     failure.closeRustScope()
                     failure.declarations = entry.declarations
-                    if irrefutable {
+                    if mustMatch {
                         next = failure
                     } else {
                         next.mergeBranches([entry, failure])
                     }
-                } else if irrefutable {
+                } else if mustMatch {
                     next.continues = false
                 }
             }
