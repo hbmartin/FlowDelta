@@ -55,7 +55,12 @@ extension RustModules {
         return Layout(directory: directories.joined(separator: "/"), root: nil, module: [stem])
     }
 
-    private typealias PendingModule = (file: String, module: Module, directory: String, unconditional: Bool)
+    private struct PendingModule {
+        let file: ModuleFile
+        let module: Module
+        let unconditional: Bool
+        var ancestors: Set<String> = []
+    }
 
     struct LocatedUse<Entry: Hashable & Sendable>: Hashable, Sendable {
         let file: String
@@ -88,30 +93,25 @@ extension RustModules {
             self.declarations = declarations
             let libraryNames = context.libraryNames
             let libraryRoots = context.libraryRoots ?? [:]
-            let configuredRoots = Set(libraryRoots.values)
             let targets = context.targetPackages ?? [:]
             let packageSources = Self.packageSources(declarations: declarations, libraryNames: libraryNames)
                 .union(targets.values).union(libraryRoots.keys)
-            let layouts = Dictionary(uniqueKeysWithValues: declarations.keys.map {
-                let path = $0
-                var layout = RustModules.layout(of: path, packageSources: packageSources)
-                if targets[path] != nil || configuredRoots.contains(path) {
-                    layout = Layout(directory: layout.directory, root: path, module: [])
-                }
-                return (path, layout)
-            })
+            let roots = Set(libraryRoots.values).union(targets.keys)
+            let layouts = Self.moduleLayouts(declarations.keys, packageSources: packageSources, targets: roots)
             var rootsByDirectory: [String: Set<String>] = [:]
             var declaredByRoot: [String: [[String]]] = [:]
-            let roots = layouts.keys.sorted {
+            let paths = layouts.keys.sorted {
                 (layouts[$0]?.provisionalRoot == true ? 1 : 0, $0.count, $0)
                     > (layouts[$1]?.provisionalRoot == true ? 1 : 0, $1.count, $1)
             }
-            let pending: [PendingModule] = roots.compactMap { path in
+            let pending: [PendingModule] = paths.compactMap { path in
                 guard let root = layouts[path]?.root else { return nil }
                 let production = !SourcePathRole.isTest(path) && declarations[path]?.conditional != true
-                return (path, .init(crate: root, path: []), MemberImports.directory(of: path), production)
+                return .init(file: .init(root: path), module: .init(crate: root, path: []), unconditional: production)
             }
-            let (declaredFiles, unconditional) = Self.followDeclarations(pending, in: declarations, layouts: layouts)
+            let (declaredFiles, unconditional) = Self.followDeclarations(
+                pending, in: declarations, layouts: layouts, unavailable: context.unavailableModulePaths ?? []
+            )
             for (path, layout) in layouts {
                 if let root = layout.root {
                     guard declaredFiles[path]?.contains(.init(crate: root, path: [])) == true else { continue }
@@ -160,8 +160,10 @@ extension RustModules {
             files = resolved
             let crates = Set(resolved.values.joined().map(\.crate))
             let libraries = Self.selectedLibraries(
-                among: crates, declaredRoots: Set(rootsByDirectory.values.joined()),
-                packageSources: packageSources, configuredRoots: libraryRoots
+                among: crates,
+                declaredRoots: Set(rootsByDirectory.values.joined()),
+                packageSources: packageSources,
+                configuredRoots: libraryRoots
             )
             externalCrates = Self.crateNames(
                 for: crates, libraries: libraries, context: context, packageSources: packageSources
@@ -169,6 +171,16 @@ extension RustModules {
             librariesByCrate = Self.packageLibraries(
                 among: crates, packageSources: packageSources, targetPackages: targets, libraries: libraries
             )
+        }
+
+        private static func moduleLayouts(
+            _ paths: some Sequence<String>, packageSources: Set<String>, targets: Set<String>
+        ) -> [String: Layout] {
+            Dictionary(uniqueKeysWithValues: paths.map { path in
+                let layout = RustModules.layout(of: path, packageSources: packageSources)
+                let target = Layout(directory: layout.directory, root: path, module: [])
+                return (path, targets.contains(path) ? target : layout)
+            })
         }
 
         private static func crateNames(
@@ -256,25 +268,38 @@ extension RustModules {
         }
 
         private static func followDeclarations(
-            _ roots: [PendingModule], in declarations: [String: ModuleDeclarations], layouts: [String: Layout]
+            _ roots: [PendingModule],
+            in declarations: [String: ModuleDeclarations],
+            layouts: [String: Layout],
+            unavailable: [String]
         ) -> ([String: Set<Module>], [String: Set<Module>]) {
             var pending = roots
             var resolved: [String: Set<Module>] = [:]
             var unconditional: [String: Set<Module>] = [:]
-            while let (file, module, directory, always) = pending.popLast() {
+            let available = Set(declarations.keys).union(unavailable)
+            while let entry = pending.popLast() {
+                let file = entry.file.path
+                let module = entry.module
+                let always = entry.unconditional
                 if module.path.isEmpty, layouts[file]?.provisionalRoot == true, resolved[file] != nil {
                     continue
                 }
                 let reached = resolved[file, default: []].insert(module).inserted
                 let proven = always && unconditional[file, default: []].insert(module).inserted
-                guard reached || proven else { continue }
-                for child in declarations[file]?.external ?? [] {
-                    let stem = ([directory].filter { !$0.isEmpty } + child).joined(separator: "/")
-                    let candidates = [stem + ".rs", stem + "/mod.rs"].filter { declarations[$0] != nil }
-                    guard candidates.count == 1, let target = candidates.first else { continue }
-                    let included = always && declarations[file]?.unconditional?.contains(child) == true
-                        && declarations[target]?.conditional != true
-                    pending.append((target, Module(crate: module.crate, path: module.path + child), stem, included))
+                guard reached || proven, let facts = declarations[file] else { continue }
+                let ancestors = entry.ancestors.union([file])
+                for child in entry.file.children(in: facts) {
+                    guard let target = child.resolve(in: available), let contents = declarations[target.path],
+                          !ancestors.contains(target.path)
+                    else { continue }
+                    let included = always && facts.unconditional?.contains(child.module) == true
+                        && contents.conditional != true
+                    pending.append(.init(
+                        file: target,
+                        module: Module(crate: module.crate, path: module.path + child.module),
+                        unconditional: included,
+                        ancestors: ancestors
+                    ))
                 }
             }
             return (resolved, unconditional)

@@ -6,11 +6,40 @@ extension GitComparisonPlan {
     static let maximumRustContextPaths = 2048
     static let maximumRustContextTexts = 192
 
+    struct RustPackageContext {
+        let context: RustModules.RevisionContext
+        let descendants: Set<String>
+    }
+
+    private struct RustContextFiles {
+        var existing: Set<String>
+        var checked: Set<String>
+        var verified: Set<String>
+        var declarations: [String: RustModules.ModuleDeclarations] = [:]
+        var texts: [String: String] = [:]
+        var probes = 0
+
+        var remainingPaths: Int {
+            maximumRustContextPaths - probes
+        }
+
+        var remainingTexts: Int {
+            maximumRustContextTexts - texts.count
+        }
+
+        init(changed: Set<String>) {
+            existing = changed
+            checked = changed
+            verified = changed
+        }
+    }
+
     /// Cargo ownership evidence read from the comparison side it describes.
     func supplementalRustContext(
         in snapshots: [SourceSnapshot], source: Source, runner: GitCommandRunner, limit: Int
-    ) async throws -> [String: RustModules.RevisionContext] {
-        let changed = Set(snapshots.lazy.filter { $0.language == .rust }.map(\.path))
+    ) async throws -> [String: RustPackageContext] {
+        let rust = snapshots.filter { $0.language == .rust }
+        let changed = Set(rust.map(\.path))
         guard !changed.isEmpty else { return [:] }
 
         let guesses = Self.rustModuleGuesses(for: changed)
@@ -19,87 +48,179 @@ extension GitComparisonPlan {
         let ancestors = Self.rustAncestorManifests(
             of: changed, excluding: Set(first), maximum: Self.maximumRustContextPaths - first.count
         )
-        let initial = first + ancestors
         let byteLimit = min(limit, 65536)
-        var texts = try await Dictionary(uniqueKeysWithValues: optionalSourceTexts(
-            initial,
-            source: source,
-            runner: runner,
-            limit: byteLimit,
-            fallbackLanguage: .rust,
-            maximumTexts: Self.maximumRustContextTexts
-        ))
+        var files = RustContextFiles(changed: changed)
+        try await readRustContext(first + ancestors, source: source, runner: runner, limit: byteLimit, files: &files)
+
         let conventional = Set(directories)
         var manifests: [String: RustCargoManifest] = [:]
-        for path in initial where path.hasSuffix("Cargo.toml") {
-            guard let text = texts[path] else { continue }
+        for (path, text) in files.texts where path.hasSuffix("/Cargo.toml") || path == "Cargo.toml" {
             let directory = String(path.dropLast("Cargo.toml".count)) + "src"
             let manifest = RustCargoManifest(text)
-            if conventional.contains(directory) || !manifest.targets(in: directory, files: changed)
-                .isDisjoint(with: changed)
-            {
+            if conventional.contains(directory) || !manifest.configuredTargetCandidates(in: directory).isEmpty {
                 manifests[directory] = manifest
             }
         }
 
-        let requested = Set(initial).union(changed)
         let configured = Set(manifests.flatMap { directory, manifest in
             manifest.configuredTargetCandidates(in: directory)
-        }).subtracting(requested).sorted()
+        }).subtracting(files.checked).sorted()
         let modulePaths = Self.rustContextPaths(
-            for: directories, guesses: guesses, excluding: requested.union(configured)
+            for: directories, guesses: guesses, excluding: files.checked.union(configured)
         )
-        let remainingTexts = Self.maximumRustContextTexts - texts.count
-        let additional = Array((configured + modulePaths).prefix(Self.maximumRustContextPaths - initial.count))
-        if remainingTexts > 0, !additional.isEmpty {
-            let found = try await optionalSourceTexts(
-                additional,
-                source: source,
-                runner: runner,
-                limit: byteLimit,
-                fallbackLanguage: .rust,
-                maximumTexts: remainingTexts
-            )
-            for (path, text) in found {
-                texts[path] = text
+        try await readRustContext(
+            configured + modulePaths,
+            source: source,
+            runner: runner,
+            limit: byteLimit,
+            files: &files
+        )
+
+        let descendants = try await rustTargetDescendants(
+            manifests: manifests, snapshots: rust, source: source, runner: runner, limit: byteLimit, files: &files
+        )
+        return try Self.rustRevisionContexts(
+            manifests: manifests, guesses: guesses, files: files, descendants: descendants
+        )
+    }
+
+    private func readRustContext(
+        _ paths: [String], source: Source, runner: GitCommandRunner, limit: Int, files: inout RustContextFiles
+    ) async throws {
+        let paths = Array(paths.prefix(files.remainingPaths))
+        guard !paths.isEmpty else { return }
+        files.checked.formUnion(paths)
+        files.probes += paths.count
+        let safe: [String]
+        if source == .workingTree {
+            let root = topLevel.resolvingSymlinksInPath().standardizedFileURL.pathComponents
+            safe = paths.filter { path in
+                topLevel.appendingPathComponent(path).deletingLastPathComponent()
+                    .resolvingSymlinksInPath().standardizedFileURL.pathComponents.starts(with: root)
+            }
+        } else {
+            safe = paths
+        }
+        let batch = try await optionalSourceBatch(
+            safe,
+            source: source,
+            runner: runner,
+            limit: limit,
+            fallbackLanguage: .rust,
+            maximumTexts: files.remainingTexts
+        )
+        files.verified.formUnion(batch.verified)
+        files.existing.formUnion(batch.existing)
+        for (path, text) in batch.texts {
+            files.texts[path] = text
+        }
+    }
+
+    private struct RustTargetDescendants {
+        var modules: Set<String> = []
+        var unavailable: Set<String> = []
+    }
+
+    private struct RustTargetModule: Hashable {
+        let directory: String
+        let file: RustModules.ModuleFile
+    }
+
+    private func rustTargetDescendants(
+        manifests: [String: RustCargoManifest],
+        snapshots: [SourceSnapshot],
+        source: Source,
+        runner: GitCommandRunner,
+        limit: Int,
+        files: inout RustContextFiles
+    ) async throws -> [String: RustTargetDescendants] {
+        var pending = manifests.keys.sorted().flatMap { directory -> [RustTargetModule] in
+            guard let manifest = manifests[directory] else { return [] }
+            let configured = manifest.configuredTargetCandidates(in: directory)
+            return manifest.targets(in: directory, files: files.existing).intersection(configured)
+                .sorted().map { .init(directory: directory, file: .init(root: $0)) }
+        }
+        let changed = Dictionary(snapshots.map { ($0.path, $0.text) }, uniquingKeysWith: { first, _ in first })
+        var visited: Set<RustTargetModule> = []
+        var result: [String: RustTargetDescendants] = [:]
+        while !pending.isEmpty {
+            try Task.checkCancellation()
+            var candidates: [(String, RustModules.ModuleFileChild)] = []
+            for entry in pending where visited.insert(entry).inserted {
+                let path = entry.file.path
+                if files.declarations[path] == nil, let text = changed[path] ?? files.texts[path] {
+                    files.declarations[path] = RustModules.moduleDeclarations(in: text)
+                }
+                guard let contents = files.declarations[path] else { continue }
+                result[entry.directory, default: .init()].modules.insert(path)
+                candidates.append(contentsOf: entry.file.children(in: contents).map { (entry.directory, $0) })
+            }
+
+            let probes = Self.rustChildProbes(candidates.map(\.1), files: files)
+            try await readRustContext(probes, source: source, runner: runner, limit: limit, files: &files)
+            pending = candidates.compactMap { directory, child in
+                guard child.files.allSatisfy({ files.verified.contains($0.path) }) else { return nil }
+                if let target = child.resolve(in: files.existing) {
+                    return .init(directory: directory, file: target)
+                }
+                let unavailable = child.files.map(\.path).filter {
+                    files.existing.contains($0) && changed[$0] == nil && files.texts[$0] == nil
+                }
+                result[directory, default: .init()].unavailable.formUnion(unavailable)
+                return nil
             }
         }
+        return result
+    }
 
-        return try Self.rustRevisionContexts(manifests: manifests, guesses: guesses, texts: texts, changed: changed)
+    private static func rustChildProbes(
+        _ children: [RustModules.ModuleFileChild], files: RustContextFiles
+    ) -> [String] {
+        var probes: [String] = []
+        var seen = files.checked
+        for child in children {
+            let unchecked = child.files.map(\.path).filter { !seen.contains($0) }
+            guard probes.count + unchecked.count <= files.remainingPaths else { continue }
+            probes.append(contentsOf: unchecked)
+            seen.formUnion(unchecked)
+        }
+        return probes
     }
 
     private static func rustRevisionContexts(
         manifests: [String: RustCargoManifest],
         guesses: [String: Set<String>],
-        texts: [String: String],
-        changed: Set<String>
-    ) throws -> [String: RustModules.RevisionContext] {
-        let files = Set(texts.keys).union(changed)
-        var contexts: [String: RustModules.RevisionContext] = [:]
+        files: RustContextFiles,
+        descendants: [String: RustTargetDescendants]
+    ) throws -> [String: RustPackageContext] {
+        var contexts: [String: RustPackageContext] = [:]
         for directory in Set(guesses.keys).union(manifests.keys) {
             try Task.checkCancellation()
             var context = RustModules.RevisionContext()
+            let reached = descendants[directory, default: .init()]
             var paths = guesses[directory, default: []].union(Self.rustPackagePaths(of: directory))
+                .union(reached.modules)
             if let manifest = manifests[directory] {
                 context.libraryNames[directory] = manifest.libraryName
-                if let library = manifest.libraryRoot(in: directory, files: files) {
+                if let library = manifest.libraryRoot(in: directory, files: files.existing) {
                     context.libraryRoots = [directory: library]
                 }
-                let targets = manifest.targets(in: directory, files: files)
+                let targets = manifest.targets(in: directory, files: files.existing)
                 if !targets.isEmpty {
                     context.targetPackages = Dictionary(uniqueKeysWithValues: targets.map { ($0, directory) })
                     paths.formUnion(targets)
                 }
             }
-            for path in paths.sorted() where path.hasSuffix(".rs") {
-                if let text = texts[path] {
-                    context.modules[path] = RustModules.moduleDeclarations(in: text)
+            for path in paths.sorted() where !path.hasSuffix("/Cargo.toml") && path != "Cargo.toml" {
+                if let text = files.texts[path] {
+                    context.modules[path] = files.declarations[path] ?? RustModules.moduleDeclarations(in: text)
                 }
             }
-            if !context.modules.isEmpty || !context.libraryNames.isEmpty
-                || context.libraryRoots != nil || context.targetPackages != nil
-            {
-                contexts[directory] = context
+            if !reached.unavailable.isEmpty {
+                context.unavailableModulePaths = reached.unavailable.sorted()
+            }
+            if context != RustModules.RevisionContext() {
+                contexts[directory] = .init(context: context, descendants: reached.modules)
             }
         }
         return contexts
@@ -189,17 +310,18 @@ extension GitComparisonPlan {
         return paths
     }
 
-    static func attachRustContext(_ contexts: [String: RustModules.RevisionContext], to snapshot: SourceSnapshot)
+    static func attachRustContext(_ contexts: [String: RustPackageContext], to snapshot: SourceSnapshot)
         -> SourceSnapshot
     {
         guard snapshot.language == .rust else { return snapshot }
         let conventional = RustModules.packageSources(ofFile: snapshot.path)
         var combined = RustModules.RevisionContext()
         for directory in contexts.keys.sorted() {
-            guard let context = contexts[directory],
-                  conventional.contains(directory) || context.targetPackages?[snapshot.path] != nil
+            guard let package = contexts[directory],
+                  conventional.contains(directory) || package.context.targetPackages?[snapshot.path] != nil
+                  || package.descendants.contains(snapshot.path)
             else { continue }
-            combined.merge(context)
+            combined.merge(package.context)
         }
         return combined == RustModules.RevisionContext()
             ? snapshot : snapshot.with(rustRevisionContext: combined)

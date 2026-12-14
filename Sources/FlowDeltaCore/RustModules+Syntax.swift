@@ -18,6 +18,7 @@ package extension RustModules {
         package var externalModules: [[String]] = []
         package var declaredModules: [[String]] = []
         var unconditionalModules: [[String]] = []
+        var modulePaths: [ModulePathOverride] = []
         /// Whether an inner `#![cfg(...)]` or `#![cfg_attr(...)]` gates the whole file.
         var isConditional = false
         package var macros: [Macro] = []
@@ -59,6 +60,7 @@ package extension RustModules {
             external: facts?.externalModules ?? [],
             declared: facts?.declaredModules ?? [],
             unconditional: facts?.unconditionalModules,
+            modulePaths: facts.flatMap { $0.modulePaths.isEmpty ? nil : $0.modulePaths },
             conditional: facts?.isConditional == true ? true : nil,
             exports: facts.flatMap { $0.exports.isEmpty ? nil : $0.exports },
             exportGlobs: facts.flatMap { $0.exportGlobs.isEmpty ? nil : $0.exportGlobs },
@@ -207,6 +209,9 @@ private struct RustFileSyntax {
         facts.declaredModules.append(children.module)
         children.scope = nil
         children.conditionalModule = location.conditionalModule || hasConditionalAttribute(node)
+        if let path = modulePathAttribute(node) {
+            facts.modulePaths.append(.init(module: children.module, path: path))
+        }
         if let body = node.child(byFieldName: "body") {
             return (body, children)
         }
@@ -215,6 +220,39 @@ private struct RustFileSyntax {
             facts.unconditionalModules.append(children.module)
         }
         return nil
+    }
+
+    private func modulePathAttribute(_ node: Node) -> String? {
+        var previous = node.previousNamedSibling
+        var path: String?
+        while let sibling = previous,
+              ["attribute_item", "line_comment", "block_comment"].contains(sibling.nodeType ?? "")
+        {
+            if sibling.nodeType == "attribute_item", let attribute = sibling.namedChild(at: 0),
+               spelling(attribute.namedChild(at: 0)) == "path", let value = attribute.child(byFieldName: "value")
+            {
+                path = literalPath(value) ?? ""
+            }
+            previous = sibling.previousNamedSibling
+        }
+        return path
+    }
+
+    private func literalPath(_ node: Node) -> String? {
+        let literal = text.substring(with: node.range)
+        switch node.nodeType {
+        case "raw_string_literal":
+            guard let open = literal.firstIndex(of: "\""), let close = literal.lastIndex(of: "\""), open < close
+            else { return nil }
+            return String(literal[literal.index(after: open) ..< close])
+        case "string_literal":
+            // Ordinary unescaped paths (including Unicode) use the literal value directly.
+            let contents = String(literal.dropFirst().dropLast())
+            guard contents.contains("\\") else { return contents }
+            return try? JSONDecoder().decode(String.self, from: Data(literal.utf8))
+        default:
+            return nil
+        }
     }
 
     private func hasConditionalAttribute(_ node: Node) -> Bool {

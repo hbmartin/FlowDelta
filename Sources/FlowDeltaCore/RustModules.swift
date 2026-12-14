@@ -56,6 +56,8 @@ package enum RustModules {
         package var libraryRoots: [String: String]?
         /// A Cargo target source file and the conventional source directory of its package.
         package var targetPackages: [String: String]?
+        /// Existing alternate module files unavailable as declarations, kept for ambiguity checks.
+        package var unavailableModulePaths: [String]?
 
         package init() {}
 
@@ -64,6 +66,9 @@ package enum RustModules {
             libraryNames.merge(context.libraryNames) { first, _ in first }
             if let roots = context.libraryRoots {
                 libraryRoots = (libraryRoots ?? [:]).merging(roots) { first, _ in first }
+            }
+            if let unavailable = context.unavailableModulePaths {
+                unavailableModulePaths = Set(unavailableModulePaths ?? []).union(unavailable).sorted()
             }
             if let targets = context.targetPackages {
                 targetPackages = (targetPackages ?? [:]).merging(targets) {
@@ -77,6 +82,7 @@ package enum RustModules {
         let external: [[String]]
         let declared: [[String]]
         var unconditional: [[String]]?
+        var modulePaths: [ModulePathOverride]?
         /// True when an inner `#![cfg(...)]` gates the whole file; absent otherwise and in earlier encodings.
         var conditional: Bool?
         var exports: [Import]?
@@ -119,7 +125,7 @@ package enum RustModules {
             let head = typeStem(first)
             guard !["crate", "self", "super", "Self"].contains(head),
                   let binding = imports.filter({ $0.local == head })
-                      .min(by: { ($0.scope?.count ?? Int.max) < ($1.scope?.count ?? Int.max) }),
+                  .min(by: { ($0.scope?.count ?? Int.max) < ($1.scope?.count ?? Int.max) }),
                   let last = binding.path.last
             else { break }
             let sameHead = binding.path.first == head
