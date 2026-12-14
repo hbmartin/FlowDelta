@@ -82,11 +82,9 @@ extension GitComparisonPlan {
         let packages = Set(read.filter(\.value.isPackage).keys.map { $0.dropLast("Cargo.toml".count) })
         let configured = Set(manifests.flatMap { directory, manifest in
             manifest.configuredTargetCandidates(in: directory)
-        }).subtracting(files.checked).sorted {
-            let left = Self.rustTargetNear($0, changed: changed, packages: packages)
-            let right = Self.rustTargetNear($1, changed: changed, packages: packages)
-            return left != right ? left : $0 < $1
-        }
+        }).subtracting(files.checked).map { path in
+            (near: Self.rustTargetNear(path, changed: changed, packages: packages) ? 0 : 1, path: path)
+        }.sorted { ($0.near, $0.path) < ($1.near, $1.path) }.map(\.path)
         try await readRustContext(configured, source: source, runner: runner, limit: byteLimit, files: &files)
         let descendants = try await rustTargetDescendants(
             manifests: manifests,
@@ -330,10 +328,10 @@ extension GitComparisonPlan {
         in searches: inout [RustTargetSearch], queue: WritableKeyPath<RustTargetSearch, [RustModules.ModuleFileChild]>
     ) -> [(index: Int, child: RustModules.ModuleFileChild)] {
         searches.indices.flatMap { index in
-            let pending = searches[index][keyPath: queue]
-            let batch = pending.suffix(8).reversed().map { (index, $0) }
-            searches[index][keyPath: queue].removeLast(batch.count)
-            return batch
+            let count = min(8, searches[index][keyPath: queue].count)
+            return (0 ..< count).compactMap { _ in
+                searches[index][keyPath: queue].popLast().map { (index, $0) }
+            }
         }
     }
 

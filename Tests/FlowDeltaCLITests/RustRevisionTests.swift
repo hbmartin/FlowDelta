@@ -133,17 +133,21 @@ final class RustRevisionTests: XCTestCase {
         """, to: "src/lib.rs")
         try fixture.commit("cyclic projections")
         let output = fixture.directory.appending(path: "report.json")
-        let bundle = Bundle(for: Self.self).bundleURL
-        var directory = bundle.deletingLastPathComponent()
-        var executable = directory.appending(path: "flowdelta")
-        for _ in 0 ..< 4 where !FileManager.default.isExecutableFile(atPath: executable.path) {
-            directory = directory.deletingLastPathComponent()
-            executable = directory.appending(path: "flowdelta")
+        let testLocations = [
+            Bundle(for: Self.self).bundleURL,
+            URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent()
+        ]
+        let candidates = testLocations.flatMap { start in
+            (0 ..< 5).reduce(into: [start]) { parents, _ in
+                if let location = parents.last {
+                    parents.append(location.deletingLastPathComponent())
+                }
+            }.map { $0.appending(path: "flowdelta") }
         }
-        guard FileManager.default.isExecutableFile(atPath: executable.path) else {
-            XCTFail("Expected a built flowdelta CLI beside the test bundle")
-            return
-        }
+        let executable = try XCTUnwrap(
+            candidates.first { FileManager.default.isExecutableFile(atPath: $0.path) },
+            "Expected a built flowdelta CLI beside the test bundle"
+        )
         let process = Process()
         process.executableURL = executable
         process.currentDirectoryURL = fixture.directory

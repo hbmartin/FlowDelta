@@ -174,6 +174,12 @@ package struct MemberTypeNames: Equatable, Sendable {
         for name in ambiguous {
             aliases[name] = nil
         }
+        // A bounded projection lookup must examine candidate declarations in the same order on every platform.
+        for name in rustAssociatedTypes.keys {
+            rustAssociatedTypes[name]?.sort {
+                ($0.file, $0.declaration.offset) < ($1.file, $1.declaration.offset)
+            }
+        }
     }
 
     mutating func insert(_ type: String, family: MemberFamily) {
