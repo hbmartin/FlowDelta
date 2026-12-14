@@ -252,4 +252,23 @@ final class PR78RustContextTests: XCTestCase {
         let modern = RustCargoManifest("[package]\nname = \"pkg\"\nedition = \"2018\"\n[[bench]]\nname = \"perf\"")
         XCTAssertEqual(modern.targets(in: "src", files: Self.conventionalTargets), Self.conventionalTargets)
     }
+
+    /// Ancestor manifests inside a source directory cannot crowd out the module guesses asked about next, while those
+    /// outside any source directory are all asked about.
+    func testAncestorManifestsLeaveRoomForEveryModuleGuess() {
+        let maximum = GitComparisonPlan.maximumRustContextPaths
+        let changed = Set((0 ..< 500).map { String(format: "pkg/src/a%03d/b/x.rs", $0) })
+        let guesses = GitComparisonPlan.rustModuleGuesses(for: changed)
+        let directories = guesses.keys.sorted()
+        XCTAssertEqual(directories, ["pkg/src"])
+        let first = GitComparisonPlan.rustInitialContextPaths(for: changed, guesses: guesses)
+        let modules = GitComparisonPlan.rustContextPaths(
+            for: directories, guesses: guesses, excluding: changed.union(first)
+        )
+        XCTAssertEqual(modules.count, 2000)
+        XCTAssertLessThanOrEqual(first.count + modules.count, maximum)
+        XCTAssertEqual(Array(first.prefix(4)), ["pkg/src/lib.rs", "pkg/src/main.rs", "pkg/Cargo.toml", "Cargo.toml"])
+        XCTAssertEqual(first.dropFirst(4).first, "pkg/src/a000/b/Cargo.toml")
+        XCTAssertEqual(first.count, maximum - modules.count)
+    }
 }

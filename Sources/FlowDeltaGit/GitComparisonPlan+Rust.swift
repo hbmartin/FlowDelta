@@ -51,13 +51,15 @@ extension GitComparisonPlan {
 
         let guesses = Self.rustModuleGuesses(for: changed)
         let directories = guesses.keys.sorted()
-        let first = Self.rustContextPaths(for: directories, guesses: [:], excluding: changed)
-        let ancestors = Self.rustAncestorManifests(
-            of: changed, excluding: Set(first), maximum: Self.maximumRustContextPaths - first.count
-        )
         let byteLimit = min(limit, 65536)
         var files = RustContextFiles(changed: changed)
-        try await readRustContext(first + ancestors, source: source, runner: runner, limit: byteLimit, files: &files)
+        try await readRustContext(
+            Self.rustInitialContextPaths(for: changed, guesses: guesses),
+            source: source,
+            runner: runner,
+            limit: byteLimit,
+            files: &files
+        )
 
         let conventional = Set(directories)
         let read = files.texts.filter { $0.key == "Cargo.toml" || $0.key.hasSuffix("/Cargo.toml") }
@@ -296,7 +298,7 @@ extension GitComparisonPlan {
         return contexts
     }
 
-    private static func rustModuleGuesses(for changed: Set<String>) -> [String: Set<String>] {
+    static func rustModuleGuesses(for changed: Set<String>) -> [String: Set<String>] {
         var guesses: [String: Set<String>] = [:]
         for path in changed {
             for directory in RustModules.packageSources(ofFile: path) {
@@ -319,6 +321,19 @@ extension GitComparisonPlan {
             }
         }
         return guesses
+    }
+
+    /// The paths asked about before any manifest is read: each package's crate roots and manifest, then the changed
+    /// files' ancestor manifests. Every ancestor outside a source directory is asked about, while those inside one,
+    /// where a nested package is rare, share what is left after the module guesses asked about next.
+    static func rustInitialContextPaths(for changed: Set<String>, guesses: [String: Set<String>]) -> [String] {
+        let first = rustContextPaths(for: guesses.keys.sorted(), guesses: [:], excluding: changed)
+        let ancestors = rustAncestorManifests(of: changed, excluding: Set(first), maximum: .max)
+        let inSource = { (path: String) in path.split(separator: "/").dropLast().contains("src") }
+        let room = maximumRustContextPaths - first.count
+        let outside = ancestors.filter { !inSource($0) }.prefix(room)
+        let demand = Set(guesses.values.joined()).subtracting(changed).subtracting(first).count
+        return first + outside + ancestors.filter(inSource).prefix(max(0, room - outside.count - demand))
     }
 
     /// Ask about the nearest additional manifests for each changed file before walking to higher ancestors.
