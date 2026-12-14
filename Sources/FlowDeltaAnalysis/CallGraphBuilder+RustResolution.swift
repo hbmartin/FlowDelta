@@ -111,13 +111,28 @@ extension CallResolver {
         }
     }
 
-    /// Rust tests each dereferenced receiver, followed at that level by its shared and mutable borrows.
+    /// The candidates a receiver of the form reaches first. Borrowing never makes a `Pin`, so a method that takes
+    /// `self` as one comes only when no other does. A method that takes `self` through another type, such as
+    /// `Box<Self>`, may be what a boxed receiver reaches first, as may a pinned one for a receiver whose form is
+    /// unknown, so either keeps every candidate. Otherwise an unknown form is taken as a value, when a value reaches
+    /// a candidate.
     func rustImpls(_ candidates: [Callable], receiver: [String]?) -> [Callable] {
-        guard let receiver else { return candidates }
         let known = candidates.compactMap { candidate -> (Callable, [String])? in
             candidate.rustReceiverIndirections.map { (candidate, $0) }
         }
-        guard known.count == candidates.count else { return candidates }
+        let pinned = candidates.filter(\.takesPinnedRustReceiver)
+        guard known.count + pinned.count == candidates.count else { return candidates }
+        guard let receiver else {
+            let value = pinned.isEmpty ? Self.rustProbe(known, receiver: []) : []
+            return value.isEmpty ? candidates : value
+        }
+        let found = Self.rustProbe(known, receiver: receiver)
+        return found.isEmpty ? pinned : found
+    }
+
+    /// Rust tests each dereferenced receiver, followed at that level by its shared and mutable borrows, and at each
+    /// of these the inherent methods before the trait methods.
+    private static func rustProbe(_ known: [(Callable, [String])], receiver: [String]) -> [Callable] {
         for depth in 0 ... receiver.count {
             let remaining = Array(receiver.dropFirst(depth))
             for form in [remaining, ["&"] + remaining, ["&mut"] + remaining] {

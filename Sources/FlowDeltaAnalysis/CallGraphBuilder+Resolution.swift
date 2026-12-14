@@ -515,7 +515,7 @@ extension CallResolver {
             receiver: rustIndirections
         )
         let exact = impls.filter { $0.containerPath == path }
-        return pick(rustIndirections == nil || exact.isEmpty ? impls : exact, for: site, as: .receiver)
+        return pick(exact.isEmpty ? impls : exact, for: site, as: .receiver)
     }
 
     /// The callable of the type named after the variable, or else of the only type that declares the member.
