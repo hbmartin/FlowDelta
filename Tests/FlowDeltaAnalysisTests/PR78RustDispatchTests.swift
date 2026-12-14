@@ -28,4 +28,34 @@ final class PR78RustDispatchTests: XCTestCase {
             "Set.wrapped -> <&Set as Tr2>.consume receiver added"
         ])
     }
+
+    /// `Self::helper()` in a trait impl names the type's inherent function before the trait's, as the result that
+    /// the call gives its receiver already does; without an inherent one it names the impl's own.
+    func testASelfPathTakesTheInherentFunctionBeforeTheTraits() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        struct Item;
+        struct Other;
+        struct Product;
+        struct Decoy;
+        impl Product { fn save(&self) {} }
+        impl Decoy { fn save(&self) {} }
+        impl Item { fn helper() -> Product { Product } }
+        trait Shop { fn helper() -> Decoy; fn run(&self); }
+        impl Shop for Item {
+            fn helper() -> Decoy { Decoy }
+            fn run(&self) { Self::helper().save(); }
+        }
+        impl Shop for Other {
+            fn helper() -> Decoy { Decoy }
+            fn run(&self) { Self::helper().save(); }
+        }
+        """)])
+
+        XCTAssertEqual(callEdges(in: report.callGraph).filter { $0.contains(".run -> ") }, [
+            "<Item as Shop>.run -> Item.helper receiver added",
+            "<Item as Shop>.run -> Product.save receiver added",
+            "<Other as Shop>.run -> <Other as Shop>.helper receiver added",
+            "<Other as Shop>.run -> Decoy.save receiver added"
+        ])
+    }
 }

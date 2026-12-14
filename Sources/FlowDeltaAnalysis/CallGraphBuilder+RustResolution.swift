@@ -75,9 +75,12 @@ extension CallResolver {
                 !$0.isFree && $0.containerPath == caller.scope.typePath
                     && RustModules.receiverIndirections($0.rustImplOwner ?? "") == owner
             }
+            // The type's inherent items come before those of any trait, the impl's own trait first among those.
+            let inherent = candidates.filter { $0.rustTrait == nil }
             let ownTrait = RustModules.trait(of: caller.entity)
             let matching = candidates.filter { $0.rustTrait == ownTrait }
-            return pick(matching.isEmpty ? candidates : matching, for: site, as: .receiver)
+            let ranked = !inherent.isEmpty ? inherent : matching.isEmpty ? candidates : matching
+            return pick(ranked, for: site, as: .receiver)
         }
         let qualified = RustModules.qualifiedTrait(in: operand)
         let spelling = qualified?.owner ?? operand
