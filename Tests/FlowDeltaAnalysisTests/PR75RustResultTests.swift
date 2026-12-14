@@ -99,4 +99,41 @@ final class PR75RustResultTests: XCTestCase {
             "equal -> Repeated.load receiver added", "mixed -> Different.load receiver added"
         ])
     }
+
+    func testProjectionResolvesNestedAliasesInEachLexicalScope() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        pub struct Pair<A, B>(A, B);
+        pub struct Wrap<T>(T);
+        pub struct Item;
+        pub struct Other;
+        pub struct Same;
+        pub struct Different;
+        impl Same { pub fn load() {} }
+        impl Different { pub fn load() {} }
+        pub trait Shop { type Out; }
+        pub trait Repeat { type Out; }
+        mod declared {
+            use super::{Different, Item as Alias, Other, Pair, Repeat, Same, Shop, Wrap};
+            impl Shop for Pair<u8, Wrap<Alias>> { type Out = Same; }
+            impl Shop for Pair<u8, Wrap<Other>> { type Out = Different; }
+            impl<T> Repeat for Pair<T, T> { type Out = Same; }
+            impl Repeat for Pair<Wrap<Alias>, Wrap<Other>> { type Out = Different; }
+        }
+        mod reader {
+            use super::{Item, Item as Actual, Other as Alias, Pair, Repeat, Shop, Wrap};
+            fn renamed() { <Pair<u8, Wrap<Actual>> as Shop>::Out::load(); }
+            fn shadows() { <Pair<u8, Wrap<Alias>> as Shop>::Out::load(); }
+            fn repeated() { <Pair<Wrap<Item>, Wrap<Actual>> as Repeat>::Out::load(); }
+            fn mixed() { <Pair<Wrap<Item>, Wrap<Alias>> as Repeat>::Out::load(); }
+        }
+        """)])
+        XCTAssertEqual(callEdges(in: report, from: [
+            "reader.mixed", "reader.renamed", "reader.repeated", "reader.shadows"
+        ]), [
+            "reader.mixed -> Different.load receiver added",
+            "reader.renamed -> Same.load receiver added",
+            "reader.repeated -> Same.load receiver added",
+            "reader.shadows -> Different.load receiver added"
+        ])
+    }
 }

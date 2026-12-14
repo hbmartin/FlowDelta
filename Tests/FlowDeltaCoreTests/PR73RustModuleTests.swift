@@ -162,6 +162,7 @@ final class PR73RustModuleTests: XCTestCase {
             RustModules.RevisionContext.self, from: Data(#"{"modules":{},"libraryNames":{}}"#.utf8)
         )
         XCTAssertNil(earlierContext.targetPackages)
+        XCTAssertNil(earlierContext.libraryRoots)
     }
 
     /// `use trace::trace;` binds a function or a macro of the crate `trace` far more often than a module, and only a

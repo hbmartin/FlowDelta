@@ -90,6 +90,62 @@ final class PR73RustImportTests: XCTestCase {
 
     /// A module file that opens with `#![cfg(test)]` is test code even when `mod tests;` has no attribute, so code
     /// outside tests does not call into it.
+    func testQualifiedImplKeepsItsOwnTraitInScopeForDotCalls() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        struct Cart;
+        mod traits { pub trait Shop { fn inside(&self); fn helper(&self); } }
+        mod other { pub trait Shop { fn helper(self); } }
+        impl traits::Shop for Cart {
+            fn inside(&self) { self.helper(); }
+            fn helper(&self) {}
+        }
+        impl other::Shop for Cart { fn helper(self) {} }
+        """)])
+        let target = "<Cart as traits::Shop>.inside -> <Cart as traits::Shop>.helper receiver added"
+        XCTAssertEqual(callEdges(in: report.callGraph).filter { $0.contains(".inside ->") }, [target])
+    }
+
+    func testAnonymousAndRenamedTraitsFollowScopedGlobReexports() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        struct Cart;
+        mod defs {
+            pub trait Shop { fn checkout(self); }
+            pub trait Action { fn save(self); }
+        }
+        impl Cart { fn checkout(&self) {} fn save(&self) {} }
+        impl defs::Shop for Cart { fn checkout(self) {} }
+        impl defs::Action for Cart { fn save(self) {} }
+        mod anonymous { pub use crate::defs::Shop as _; }
+        mod renamed { pub use crate::defs::Action as Renamed; }
+        mod hop { pub use crate::anonymous::*; pub use crate::renamed::*; pub use crate::cycle::*; }
+        mod cycle { pub use crate::hop::*; }
+        mod private { use crate::defs::Shop as _; }
+
+        fn anon(cart: Cart) { use anonymous::*; cart.checkout(); }
+        fn renamed(cart: Cart) { use renamed::*; cart.save(); }
+        fn through_cycle(cart: Cart) { use cycle::*; cart.save(); }
+        fn unnamed_cycle(cart: Cart) { use cycle::*; cart.checkout(); }
+        fn private_glob(cart: Cart) { use private::*; cart.checkout(); }
+        fn unavailable(cart: Cart) { cart.save(); }
+        mod shadow {
+            use crate::renamed::*;
+            struct Renamed;
+            fn local(cart: crate::Cart) { cart.save(); }
+        }
+        """)])
+        XCTAssertEqual(callEdges(in: report, from: [
+            "anon", "renamed", "through_cycle", "unnamed_cycle", "private_glob", "unavailable", "shadow.local"
+        ]), [
+            "anon -> <Cart as defs::Shop>.checkout receiver added",
+            "private_glob -> Cart.checkout receiver added",
+            "renamed -> <Cart as defs::Action>.save receiver added",
+            "shadow.local -> Cart.save receiver added",
+            "through_cycle -> <Cart as defs::Action>.save receiver added",
+            "unavailable -> Cart.save receiver added",
+            "unnamed_cycle -> <Cart as defs::Shop>.checkout receiver added"
+        ])
+    }
+
     func testProductionCodeDoesNotCallIntoAnInnerCfgTestModule() throws {
         let report = try analyzeMembers([
             ("src/lib.rs", .rust, "", "mod tests;\npub fn run() { tests::helper(); }\n"),

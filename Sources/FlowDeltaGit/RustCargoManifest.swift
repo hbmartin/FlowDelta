@@ -2,56 +2,125 @@ import Foundation
 
 /// The target evidence carried by a Cargo manifest already read for a Rust comparison.
 struct RustCargoManifest {
-    private static let targetSections = ["[lib]", "[[bin]]", "[[example]]", "[[test]]", "[[bench]]"]
+    private enum TargetKind: String {
+        case library = "[lib]"
+        case binary = "[[bin]]"
+        case example = "[[example]]"
+        case test = "[[test]]"
+        case benchmark = "[[bench]]"
 
-    private var package: [String: String] = [:]
-    private var library: [String: String] = [:]
-    private var targetPaths: Set<String> = []
-    private var hasManualTarget = false
-
-    init(_ text: String) {
-        var section = ""
-        for line in text.split(whereSeparator: \.isNewline) {
-            let content = Self.content(of: line)
-            if content.hasPrefix("[") {
-                section = content
-                hasManualTarget = hasManualTarget || Self.targetSections.contains(section)
-                continue
-            }
-            let pair = content.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
-            guard pair.count == 2 else { continue }
-            let key = pair[0]
-            let value = pair[1]
-            if section == "[package]" {
-                package[key] = value
-            } else if section == "[lib]" {
-                library[key] = value
-            }
-            if Self.targetSections.contains(section), key == "path", let path = Self.string(value) {
-                targetPaths.insert(path)
+        var directory: String {
+            switch self {
+            case .library: "src"
+            case .binary: "src/bin"
+            case .example: "examples"
+            case .test: "tests"
+            case .benchmark: "benches"
             }
         }
     }
 
+    private struct Target {
+        let kind: TargetKind
+        var name: String?
+        var path: String?
+    }
+
+    private var package: [String: String] = [:]
+    private var manualTargets: [Target] = []
+
+    init(_ text: String) {
+        var inPackage = false
+        var target: Int?
+        for line in text.split(whereSeparator: \.isNewline) {
+            let content = Self.content(of: line)
+            if content.hasPrefix("[") {
+                inPackage = content == "[package]"
+                target = nil
+                if let kind = TargetKind(rawValue: content) {
+                    target = manualTargets.count
+                    manualTargets.append(Target(kind: kind))
+                }
+                continue
+            }
+            let pair = content.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+            guard pair.count == 2 else { continue }
+            if inPackage {
+                package[pair[0]] = pair[1]
+            } else if let target {
+                switch pair[0] {
+                case "name": manualTargets[target].name = Self.string(pair[1])
+                case "path": manualTargets[target].path = Self.string(pair[1])
+                default: break
+                }
+            }
+        }
+    }
+
+    private var library: Target? {
+        manualTargets.first { $0.kind == .library }
+    }
+
     var libraryName: String? {
-        guard let name = Self.string(library["name"] ?? package["name"]),
+        guard let name = library?.name ?? Self.string(package["name"]),
               name.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" })
         else { return nil }
         return name.replacingOccurrences(of: "-", with: "_")
     }
 
+    func libraryRoot(in sourceDirectory: String, files: Set<String>) -> String? {
+        let prefix = String(sourceDirectory.dropLast(3))
+        if let library {
+            return targetCandidates(library).first.map { prefix + $0 }
+        }
+        let conventional = prefix + "src/lib.rs"
+        return files.contains(conventional) && targets(in: sourceDirectory, files: files).contains(conventional)
+            ? conventional : nil
+    }
+
+    /// Only these manifest-directed paths need probing beyond the comparison's usual module and root guesses.
+    func configuredTargetCandidates(in sourceDirectory: String) -> Set<String> {
+        let prefix = String(sourceDirectory.dropLast(3))
+        return Set(manualTargets.flatMap(targetCandidates).map { prefix + $0 })
+    }
+
     func targets(in sourceDirectory: String, files: Set<String>) -> Set<String> {
         let prefix = String(sourceDirectory.dropLast(3))
-        let explicit = targetPaths.compactMap { Self.relativePath($0).map { prefix + $0 } }
-        guard package["name"] != nil else { return Set(explicit) }
-        let defaults = !hasManualTarget || (Self.string(package["edition"]).flatMap(Int.init) ?? 2015) >= 2018
+        let configured = manualTargets.compactMap { target -> String? in
+            let paths = targetCandidates(target).map { prefix + $0 }
+            if target.path != nil || target.kind == .library {
+                return paths.first
+            }
+            let existing = paths.filter(files.contains)
+            return existing.count == 1 ? existing.first : nil
+        }
+        guard package["name"] != nil else { return Set(configured) }
+        let defaults = manualTargets.isEmpty || (Self.string(package["edition"]).flatMap(Int.init) ?? 2015) >= 2018
         let discovered = files.filter { file in
             guard file.hasPrefix(prefix) else { return false }
             let relative = file.dropFirst(prefix.count)
+            guard relative != "src/lib.rs" || library == nil else { return false }
             let option = Self.discoveryOption(for: relative)
             return option.map { package[$0].map { $0 == "true" } ?? defaults } ?? false
         }
-        return discovered.union(explicit)
+        return discovered.union(configured)
+    }
+
+    private func targetCandidates(_ target: Target) -> [String] {
+        if let path = target.path {
+            return Self.relativePath(path).map { [$0] } ?? []
+        }
+        if target.kind == .library {
+            return ["src/lib.rs"]
+        }
+        guard let name = target.name, name.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" })
+        else { return [] }
+        let stem = target.kind.directory + "/" + name
+        var paths = [stem + ".rs", stem + "/main.rs"]
+        if target.kind == .binary, name == Self.string(package["name"]) {
+            paths.append("src/main.rs")
+        }
+        return paths
     }
 
     private static func discoveryOption(for path: Substring) -> String? {

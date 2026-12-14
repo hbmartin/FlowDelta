@@ -6,6 +6,7 @@ package extension RustModules {
     struct FileFacts: Sendable {
         package var imports: [Import] = []
         var anonymousImports: [Import] = []
+        var anonymousExports: [Import] = []
         package var globs: [Glob] = []
         var exports: [Import] = []
         var exportGlobs: [Glob] = []
@@ -64,6 +65,7 @@ package extension RustModules {
             anonymousImports: facts.flatMap {
                 $0.anonymousImports.isEmpty ? nil : $0.anonymousImports.filter { $0.scope == nil }
             },
+            anonymousExports: facts.flatMap { $0.anonymousExports.isEmpty ? nil : $0.anonymousExports },
             globs: facts.flatMap { $0.globs.isEmpty ? nil : $0.globs.filter { $0.scope == nil } },
             valuePaths: facts.flatMap { $0.valuePaths.isEmpty ? nil : $0.valuePaths },
             typePaths: facts.flatMap { $0.typePaths.isEmpty ? nil : $0.typePaths }
@@ -89,6 +91,49 @@ package extension RustModules {
 
     internal static func facts(in text: String, from root: Node) -> FileFacts? {
         RustFileSyntax(text: text).read(root)
+    }
+}
+
+extension RustModules {
+    package static func configurationGatesItem(_ item: SyntaxNode) -> Bool {
+        guard item.kind == "attribute_item", let attribute = item.children.first(where: { $0.kind == "attribute" })
+        else { return false }
+        let name = attribute.children.first { $0.isNamed && !$0.kind.hasSuffix("comment") }?.text
+        return configurationGatesItem(
+            name.map(identifier),
+            arguments: attribute.firstChild(fieldName: "arguments"),
+            children: \.children,
+            kind: \.kind,
+            spelling: { identifier($0.text) }
+        )
+    }
+
+    /// A cfg_attr only gates its item if one of the attributes it applies is a cfg.
+    fileprivate static func configurationGatesItem<Token>(
+        _ name: String?,
+        arguments: Token?,
+        children: (Token) -> [Token],
+        kind: (Token) -> String,
+        spelling: (Token) -> String?
+    ) -> Bool {
+        if name == "cfg" {
+            return true
+        }
+        guard name == "cfg_attr", let arguments else { return false }
+        var pending = [arguments]
+        while let list = pending.popLast() {
+            let tokens = children(list).filter { !kind($0).hasSuffix("comment") }
+            for index in tokens.indices.dropLast(2) where kind(tokens[index]) == "," {
+                let arguments = tokens[index + 2]
+                guard kind(arguments) == "token_tree" else { continue }
+                switch spelling(tokens[index + 1]) {
+                case "cfg": return true
+                case "cfg_attr": pending.append(arguments)
+                default: break
+                }
+            }
+        }
+        return false
     }
 }
 
@@ -183,41 +228,19 @@ private struct RustFileSyntax {
         return false
     }
 
-    /// A cfg_attr only gates its item if one of the attributes it applies is a cfg.
     private func gatesItsItem(_ item: Node) -> Bool {
         guard let attribute = item.namedChild(at: 0) else { return false }
-        if spelling(attribute.namedChild(at: 0)) == "cfg" {
-            return true
-        }
-        guard spelling(attribute.namedChild(at: 0)) == "cfg_attr",
-              let arguments = attribute.child(byFieldName: "arguments")
-        else { return false }
-
-        var pending = [arguments]
-        while let list = pending.popLast() {
-            var child = list.firstChild
-            var atAttribute = false
-            while let token = child {
-                child = token.nextSibling
-                if token.nodeType == "," {
-                    atAttribute = true
-                } else if atAttribute, !["line_comment", "block_comment"].contains(token.nodeType ?? "") {
-                    atAttribute = false
-                    var arguments = child
-                    while let comment = arguments, ["line_comment", "block_comment"].contains(comment.nodeType ?? "") {
-                        arguments = comment.nextSibling
-                    }
-                    guard let arguments, arguments.nodeType == "token_tree" else { continue }
-                    if spelling(token) == "cfg" {
-                        return true
-                    }
-                    if spelling(token) == "cfg_attr" {
-                        pending.append(arguments)
-                    }
-                }
-            }
-        }
-        return false
+        return RustModules.configurationGatesItem(
+            spelling(attribute.namedChild(at: 0)),
+            arguments: attribute.child(byFieldName: "arguments"),
+            children: { node in
+                var children: [Node] = []
+                node.enumerateChildren { children.append($0) }
+                return children
+            },
+            kind: { $0.nodeType ?? "" },
+            spelling: { spelling($0) }
+        )
     }
 
     /// The location of the items after a node. An inner `#![cfg(...)]` gates the file, the inline module or the
@@ -242,6 +265,7 @@ private struct RustFileSyntax {
         case "use_declaration":
             let importsStart = facts.imports.count
             let globsStart = facts.globs.count
+            let anonymousStart = facts.anonymousImports.count
             if let argument = node.child(byFieldName: "argument"),
                !readUse(argument, at: location, remaining: &remaining, into: &facts)
             {
@@ -250,6 +274,7 @@ private struct RustFileSyntax {
             if location.scope == nil, node.namedChild(at: 0)?.nodeType == "visibility_modifier" {
                 facts.exports.append(contentsOf: facts.imports.dropFirst(importsStart))
                 facts.exportGlobs.append(contentsOf: facts.globs.dropFirst(globsStart))
+                facts.anonymousExports.append(contentsOf: facts.anonymousImports.dropFirst(anonymousStart))
             }
             return true
         case "extern_crate_declaration":

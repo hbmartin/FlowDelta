@@ -6,72 +6,151 @@ extension GitComparisonPlan {
     static let maximumRustContextPaths = 2048
     static let maximumRustContextTexts = 192
 
-    /// Conventional Cargo ownership evidence, kept per package and read from the comparison side it describes.
+    /// Cargo ownership evidence read from the comparison side it describes.
     func supplementalRustContext(
         in snapshots: [SourceSnapshot], source: Source, runner: GitCommandRunner, limit: Int
     ) async throws -> [String: RustModules.RevisionContext] {
-        let rust = snapshots.filter { $0.language == .rust }
-        var candidates: [String: Set<String>] = [:]
+        let changed = Set(snapshots.lazy.filter { $0.language == .rust }.map(\.path))
+        guard !changed.isEmpty else { return [:] }
+
+        let guesses = Self.rustModuleGuesses(for: changed)
+        let directories = guesses.keys.sorted()
+        let first = Self.rustContextPaths(for: directories, guesses: [:], excluding: changed)
+        let ancestors = Self.rustAncestorManifests(
+            of: changed, excluding: Set(first), maximum: Self.maximumRustContextPaths - first.count
+        )
+        let initial = first + ancestors
+        let byteLimit = min(limit, 65536)
+        var texts = try await Dictionary(uniqueKeysWithValues: optionalSourceTexts(
+            initial,
+            source: source,
+            runner: runner,
+            limit: byteLimit,
+            fallbackLanguage: .rust,
+            maximumTexts: Self.maximumRustContextTexts
+        ))
+        let conventional = Set(directories)
+        var manifests: [String: RustCargoManifest] = [:]
+        for path in initial where path.hasSuffix("Cargo.toml") {
+            guard let text = texts[path] else { continue }
+            let directory = String(path.dropLast("Cargo.toml".count)) + "src"
+            let manifest = RustCargoManifest(text)
+            if conventional.contains(directory) || !manifest.targets(in: directory, files: changed)
+                .isDisjoint(with: changed)
+            {
+                manifests[directory] = manifest
+            }
+        }
+
+        let requested = Set(initial).union(changed)
+        let configured = Set(manifests.flatMap { directory, manifest in
+            manifest.configuredTargetCandidates(in: directory)
+        }).subtracting(requested).sorted()
+        let modulePaths = Self.rustContextPaths(
+            for: directories, guesses: guesses, excluding: requested.union(configured)
+        )
+        let remainingTexts = Self.maximumRustContextTexts - texts.count
+        let additional = Array((configured + modulePaths).prefix(Self.maximumRustContextPaths - initial.count))
+        if remainingTexts > 0, !additional.isEmpty {
+            let found = try await optionalSourceTexts(
+                additional,
+                source: source,
+                runner: runner,
+                limit: byteLimit,
+                fallbackLanguage: .rust,
+                maximumTexts: remainingTexts
+            )
+            for (path, text) in found {
+                texts[path] = text
+            }
+        }
+
+        return try Self.rustRevisionContexts(manifests: manifests, guesses: guesses, texts: texts, changed: changed)
+    }
+
+    private static func rustRevisionContexts(
+        manifests: [String: RustCargoManifest],
+        guesses: [String: Set<String>],
+        texts: [String: String],
+        changed: Set<String>
+    ) throws -> [String: RustModules.RevisionContext] {
+        let files = Set(texts.keys).union(changed)
+        var contexts: [String: RustModules.RevisionContext] = [:]
+        for directory in Set(guesses.keys).union(manifests.keys) {
+            try Task.checkCancellation()
+            var context = RustModules.RevisionContext()
+            var paths = guesses[directory, default: []].union(Self.rustPackagePaths(of: directory))
+            if let manifest = manifests[directory] {
+                context.libraryNames[directory] = manifest.libraryName
+                if let library = manifest.libraryRoot(in: directory, files: files) {
+                    context.libraryRoots = [directory: library]
+                }
+                let targets = manifest.targets(in: directory, files: files)
+                if !targets.isEmpty {
+                    context.targetPackages = Dictionary(uniqueKeysWithValues: targets.map { ($0, directory) })
+                    paths.formUnion(targets)
+                }
+            }
+            for path in paths.sorted() where path.hasSuffix(".rs") {
+                if let text = texts[path] {
+                    context.modules[path] = RustModules.moduleDeclarations(in: text)
+                }
+            }
+            if !context.modules.isEmpty || !context.libraryNames.isEmpty
+                || context.libraryRoots != nil || context.targetPackages != nil
+            {
+                contexts[directory] = context
+            }
+        }
+        return contexts
+    }
+
+    private static func rustModuleGuesses(for changed: Set<String>) -> [String: Set<String>] {
         var guesses: [String: Set<String>] = [:]
-        var packageFiles: [String: Set<String>] = [:]
-        for snapshot in rust {
-            for directory in RustModules.packageSources(ofFile: snapshot.path) {
-                packageFiles[directory, default: []].insert(snapshot.path)
-                candidates[directory, default: []].formUnion(Self.rustPackagePaths(of: directory))
+        for path in changed {
+            for directory in RustModules.packageSources(ofFile: path) {
                 let prefix = directory + "/"
-                if snapshot.path.hasPrefix(prefix) {
+                if path.hasPrefix(prefix) {
                     var stem = directory
-                    for component in snapshot.path.dropFirst(prefix.count).split(separator: "/").dropLast() {
+                    for component in path.dropFirst(prefix.count).split(separator: "/").dropLast() {
                         stem += "/" + component
                         guesses[directory, default: []].formUnion([stem + ".rs", stem + "/mod.rs"])
                     }
                 } else {
                     let package = String(directory.dropLast(3))
-                    if !package.isEmpty, snapshot.path.hasPrefix(package) {
+                    if !package.isEmpty, path.hasPrefix(package) {
                         guesses[directory, default: []].insert(package + "main.rs")
                     }
                 }
-            }
-        }
-        for (directory, paths) in guesses {
-            candidates[directory, default: []].formUnion(paths)
-        }
-
-        // Bound optional work independently of the number of files in the comparison: by the paths asked about, most
-        // of which do not exist, and by the texts read.
-        let texts = try await optionalSourceTexts(
-            Self.rustContextPaths(for: candidates.keys.sorted(), guesses: guesses, excluding: Set(rust.map(\.path))),
-            source: source,
-            runner: runner,
-            limit: min(limit, 65536),
-            fallbackLanguage: .rust,
-            maximumTexts: Self.maximumRustContextTexts
-        )
-        let available = Dictionary(uniqueKeysWithValues: texts)
-        var result: [String: RustModules.RevisionContext] = [:]
-        for (directory, paths) in candidates {
-            try Task.checkCancellation()
-            var context = RustModules.RevisionContext()
-            for path in paths.sorted() {
-                guard let text = available[path] else { continue }
-                if path.hasSuffix("Cargo.toml") {
-                    let manifest = RustCargoManifest(text)
-                    context.libraryNames[directory] = manifest.libraryName
-                    let targets = manifest.targets(
-                        in: directory, files: packageFiles[directory, default: []].union(paths)
-                    )
-                    if !targets.isEmpty {
-                        context.targetPackages = Dictionary(uniqueKeysWithValues: targets.map { ($0, directory) })
-                    }
-                } else {
-                    context.modules[path] = RustModules.moduleDeclarations(in: text)
+                if guesses[directory] == nil {
+                    guesses[directory] = []
                 }
             }
-            if !context.modules.isEmpty || !context.libraryNames.isEmpty || context.targetPackages != nil {
-                result[directory] = context
-            }
         }
-        return result
+        return guesses
+    }
+
+    /// Ask about the nearest additional manifests for each changed file before walking to higher ancestors.
+    static func rustAncestorManifests(
+        of changed: Set<String>, excluding: Set<String>, maximum: Int
+    ) -> [String] {
+        guard maximum > 0 else { return [] }
+        var directories = changed.sorted().map { $0.split(separator: "/").dropLast() }
+        var seen = excluding
+        var paths: [String] = []
+        while !directories.isEmpty {
+            for directory in directories {
+                let path = (directory + ["Cargo.toml"]).joined(separator: "/")
+                if seen.insert(path).inserted {
+                    paths.append(path)
+                    if paths.count == maximum {
+                        return paths
+                    }
+                }
+            }
+            directories = directories.compactMap { $0.isEmpty ? nil : $0.dropLast() }
+        }
+        return paths
     }
 
     /// The crate roots in a package's source directory, then its manifest.
@@ -114,16 +193,15 @@ extension GitComparisonPlan {
         -> SourceSnapshot
     {
         guard snapshot.language == .rust else { return snapshot }
+        let conventional = RustModules.packageSources(ofFile: snapshot.path)
         var combined = RustModules.RevisionContext()
-        for directory in RustModules.packageSources(ofFile: snapshot.path).sorted() {
-            guard let context = contexts[directory] else { continue }
-            combined.modules.merge(context.modules) { first, _ in first }
-            combined.libraryNames.merge(context.libraryNames) { first, _ in first }
-            if let targets = context.targetPackages {
-                combined.targetPackages = (combined.targetPackages ?? [:]).merging(targets) { _, nested in nested }
-            }
+        for directory in contexts.keys.sorted() {
+            guard let context = contexts[directory],
+                  conventional.contains(directory) || context.targetPackages?[snapshot.path] != nil
+            else { continue }
+            combined.merge(context)
         }
-        return combined.modules.isEmpty && combined.libraryNames.isEmpty && combined.targetPackages == nil
+        return combined == RustModules.RevisionContext()
             ? snapshot : snapshot.with(rustRevisionContext: combined)
     }
 }

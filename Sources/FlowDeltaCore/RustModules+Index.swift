@@ -69,6 +69,7 @@ extension RustModules {
         let inferredModules: Set<Module>
         let exports: [Module: Set<LocatedUse<Import>>]
         let exportGlobs: [Module: Set<LocatedUse<Glob>>]
+        let anonymousExports: [Module: Set<LocatedUse<Import>>]
         let declarations: [String: ModuleDeclarations]
         let valuePaths: Set<Module>
         let typePaths: Set<Module>
@@ -85,6 +86,7 @@ extension RustModules {
             let declarations = context.modules
             self.declarations = declarations
             let libraryNames = context.libraryNames
+            let libraryRoots = context.libraryRoots ?? [:]
             let targets = context.targetPackages ?? [:]
             let packageSources = Self.packageSources(declarations: declarations, libraryNames: libraryNames)
                 .union(targets.values)
@@ -98,7 +100,6 @@ extension RustModules {
             })
             var rootsByDirectory: [String: Set<String>] = [:]
             var declaredByRoot: [String: [[String]]] = [:]
-            var named: [String: Set<String>] = [:]
             let roots = layouts.keys.sorted {
                 (layouts[$0]?.provisionalRoot == true ? 1 : 0, $0.count, $0)
                     > (layouts[$1]?.provisionalRoot == true ? 1 : 0, $1.count, $1)
@@ -114,12 +115,6 @@ extension RustModules {
                     guard declaredFiles[path]?.contains(.init(crate: root, path: [])) == true else { continue }
                     rootsByDirectory[layout.directory, default: []].insert(root)
                     declaredByRoot[root] = declarations[path]?.external ?? []
-                }
-                let defaultCrate = layout.root ?? layout.directory
-                let source = defaultCrate.hasSuffix("/lib.rs")
-                    ? String(defaultCrate.dropLast("/lib.rs".count)) : defaultCrate
-                if let name = libraryNames[source] ?? RustModules.crateName(ofCrate: defaultCrate) {
-                    named[name, default: []].insert(defaultCrate)
                 }
             }
             productionTestNamedFiles = Self.productionTestNamedFiles(in: unconditional.keys)
@@ -140,13 +135,6 @@ extension RustModules {
                 }
                 resolved[path] = Set(crates.map { Module(crate: $0, path: layout.module) })
             }
-            // A known library root supersedes the provisional root used when only its child files are available.
-            for (name, crates) in named {
-                named[name] = Set(crates.map { crate in
-                    let libraries = rootsByDirectory[crate, default: []].filter { $0.hasSuffix("/lib.rs") }
-                    return libraries.count == 1 ? libraries.first ?? crate : crate
-                })
-            }
             declaredModules = Set(resolved.flatMap { path, modules in
                 modules.flatMap { module in
                     (declarations[path]?.declared ?? []).map {
@@ -161,13 +149,56 @@ extension RustModules {
             exportGlobs = Self.indexExports(
                 resolved, declarations: declarations, entries: \.exportGlobs, inline: \.module
             )
+            anonymousExports = Self.indexExports(
+                resolved, declarations: declarations, entries: \.anonymousExports, inline: \.module
+            )
             files = resolved
-            externalCrates = named
+            externalCrates = Self.crateNames(
+                for: layouts, declaredFiles: declaredFiles, rootsByDirectory: rootsByDirectory, context: context
+            )
             librariesByCrate = Self.packageLibraries(
                 among: Set(resolved.values.joined().map(\.crate)),
                 packageSources: packageSources,
-                targetPackages: targets
+                targetPackages: targets,
+                libraryRoots: libraryRoots
             )
+        }
+
+        private static func crateNames(
+            for layouts: [String: Layout],
+            declaredFiles: [String: Set<Module>],
+            rootsByDirectory: [String: Set<String>],
+            context: RevisionContext
+        ) -> [String: Set<String>] {
+            let libraryRoots = context.libraryRoots ?? [:]
+            var named: [String: Set<String>] = [:]
+            for (path, layout) in layouts {
+                if let root = layout.root, declaredFiles[path]?.contains(.init(crate: root, path: [])) != true {
+                    continue
+                }
+                let crate = layout.root ?? layout.directory
+                let source = crate.hasSuffix("/lib.rs") ? String(crate.dropLast("/lib.rs".count)) : crate
+                if libraryRoots[source] == nil,
+                   let name = context.libraryNames[source] ?? RustModules.crateName(ofCrate: crate)
+                {
+                    named[name, default: []].insert(crate)
+                }
+            }
+            for (source, root) in libraryRoots {
+                if declaredFiles[root]?.contains(.init(crate: root, path: [])) == true,
+                   let name = context.libraryNames[source] ?? RustModules.crateName(ofCrate: source)
+                {
+                    named[name, default: []].insert(root)
+                }
+            }
+            // A known library root supersedes the provisional root used when only its child files are available.
+            for (name, crates) in named {
+                named[name] = Set(crates.map { crate in
+                    let libraries = rootsByDirectory[crate, default: []].filter { $0.hasSuffix("/lib.rs") }
+                    return libraries.count == 1 ? libraries.first ?? crate : crate
+                })
+            }
+            return named
         }
 
         private static func indexPaths(
@@ -253,11 +284,7 @@ extension RustModules {
             var result = RevisionContext()
             for snapshot in sources.values.sorted(by: { $0.path < $1.path }) {
                 if let context = snapshot.rustRevisionContext {
-                    result.modules.merge(context.modules) { first, _ in first }
-                    result.libraryNames.merge(context.libraryNames) { first, _ in first }
-                    if let targets = context.targetPackages {
-                        result.targetPackages = (result.targetPackages ?? [:]).merging(targets) { first, _ in first }
-                    }
+                    result.merge(context)
                 }
             }
             for snapshot in sources.values {

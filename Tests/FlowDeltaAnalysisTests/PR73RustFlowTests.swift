@@ -157,6 +157,53 @@ final class PR73RustFlowTests: XCTestCase {
         }
     }
 
+    func testConfigurationGatedMatchArmsKeepTheFallbackAndItsReads() throws {
+        let source = """
+        fn unguarded(input: u8) {
+            let pair: ((), u8) = (match () { #[cfg(any())] _ => return, _ => () }, input);
+            black_box(pair);
+        }
+        fn guarded(input: u8) {
+            let pair: ((), u8) = (match () {
+                #[cfg_attr(all(), cfg_attr(all(), cfg /* gate */ (any())))] _ if { return; } => (),
+                _ => ()
+            }, input);
+            black_box(pair);
+        }
+        fn lint(input: u8) {
+            let pair: ((), u8) = (match () {
+                #[cfg_attr(all(), allow(unreachable_patterns))] _ => return,
+                _ => ()
+            }, input);
+            black_box(pair);
+        }
+        """
+        for function in ["unguarded", "guarded"] {
+            let flow = try rustFlow(source, function: function)
+            let pair = try XCTUnwrap(flow.labels.first { $0.hasPrefix("let pair") })
+            XCTAssertTrue(flow.data.contains("input: Entry -> \(pair)"), function)
+        }
+        let lint = try rustFlow(source, function: "lint")
+        XCTAssertFalse(lint.data.contains { $0.hasPrefix("input:") })
+    }
+
+    func testConfigurationGatedGuardWritesArePossibleOnLaterArms() throws {
+        let flow = try rustFlow("""
+        fn f(input: u8, flag: bool) {
+            let mut value = 0;
+            let pair = (match () {
+                #[cfg(feature = "extra")] _ if { value = input; flag } => return,
+                _ => ()
+            }, ());
+            black_box((pair, value));
+        }
+        """)
+        let pair = try XCTUnwrap(flow.labels.first { $0.hasPrefix("let pair") })
+        let later = "black_box((pair, value));"
+        XCTAssertTrue(flow.data.contains("value: \(pair) -> \(later)"))
+        XCTAssertTrue(flow.data.contains("value: let mut value = 0; -> \(later)"))
+    }
+
     func testMatchGuardWritesSurviveIrrefutablePatternsAndLaterShadowing() throws {
         let source = """
         fn irrefutable(input: u8, flag: bool) {

@@ -25,10 +25,25 @@ package enum RustModules {
     package struct RevisionContext: Codable, Hashable, Sendable {
         package var modules: [String: ModuleDeclarations] = [:]
         package var libraryNames: [String: String] = [:]
+        /// The library's source file, by its package's conventional source directory.
+        package var libraryRoots: [String: String]?
         /// A Cargo target source file and the conventional source directory of its package.
         package var targetPackages: [String: String]?
 
         package init() {}
+
+        package mutating func merge(_ context: Self) {
+            modules.merge(context.modules) { first, _ in first }
+            libraryNames.merge(context.libraryNames) { first, _ in first }
+            if let roots = context.libraryRoots {
+                libraryRoots = (libraryRoots ?? [:]).merging(roots) { first, _ in first }
+            }
+            if let targets = context.targetPackages {
+                targetPackages = (targetPackages ?? [:]).merging(targets) {
+                    ($0.count, $0) < ($1.count, $1) ? $1 : $0
+                }
+            }
+        }
     }
 
     package struct ModuleDeclarations: Codable, Hashable, Sendable {
@@ -41,6 +56,7 @@ package enum RustModules {
         var exportGlobs: [Glob]?
         var imports: [Import]?
         var anonymousImports: [Import]?
+        var anonymousExports: [Import]?
         var globs: [Glob]?
         var valuePaths: [[String]]?
         var typePaths: [[String]]?
