@@ -67,17 +67,55 @@ extension MemberTypeNames {
         let lookup = RustLookup(file: scope.path, inline: scope.rustInlineModule, offset: scope.rustOffset ?? -1)
         let imports = visibleRustImports(lookup)
         let names = Set(origins.compactMap(\.path.last)).union(imports.map(\.local))
-        if names.contains(where: { rustTraitOrigins($0, in: module, lookup: lookup).isSubsetOfTrait(origins) }) {
+        if rustTraitIsNamed(origins, by: names, in: module, lookup: lookup) {
             return true
         }
         let anonymous = rustAnonymousImports[lookup.file] ?? rustIndex?.declarations[lookup.file]?
             .anonymousImports ?? []
-        return anonymous.contains { binding in
-            guard binding.module == lookup.inline, binding.scope?.contains(lookup.offset) ?? true else { return false }
-            let written = (binding.absolute ? "::" : "") + binding.path.joined(separator: "::")
-            return rustTraitOrigins(written, in: module, lookup: rustImportLookup(binding, file: lookup.file))
-                .isSubsetOfTrait(origins)
+        if anonymous.contains(where: { binding in
+            binding.module == lookup.inline && (binding.scope?.contains(lookup.offset) ?? true)
+                && rustAnonymousTrait(binding, in: module, file: lookup.file).isSubsetOfTrait(origins)
+        }) {
+            return true
         }
+        return rustGlobExposesTrait(origins, in: module, lookup: lookup)
+    }
+
+    private func rustTraitIsNamed(
+        _ origins: Set<RustModules.Module>, by names: Set<String>, in module: RustModules.Module, lookup: RustLookup
+    ) -> Bool {
+        names.contains { rustTraitOrigins($0, in: module, lookup: lookup).isSubsetOfTrait(origins) }
+    }
+
+    private func rustAnonymousTrait(_ binding: RustModules.Import, in module: RustModules.Module, file: String)
+        -> Set<RustModules.Module>
+    {
+        let written = (binding.absolute ? "::" : "") + binding.path.joined(separator: "::")
+        return rustTraitOrigins(written, in: module, lookup: rustImportLookup(binding, file: file))
+    }
+
+    private func rustGlobExposesTrait(
+        _ origins: Set<RustModules.Module>, in module: RustModules.Module, lookup: RustLookup
+    ) -> Bool {
+        guard let index = rustIndex else { return false }
+        var pending = visibleRustGlobs(lookup).flatMap { glob in
+            rustGlobModules(.init(file: lookup.file, entry: glob), in: module, visiting: [])
+        }
+        var visited: Set<RustModules.Module> = []
+        var names: Set<String> = []
+        while let source = pending.popLast() {
+            guard visited.insert(source).inserted else { continue }
+            if index.anonymousExports[source, default: []].contains(where: {
+                rustAnonymousTrait($0.entry, in: source, file: $0.file).isSubsetOfTrait(origins)
+            }) {
+                return true
+            }
+            names.formUnion(index.exports[source, default: []].map(\.entry.local))
+            pending.append(contentsOf: index.exportGlobs[source, default: []].flatMap {
+                rustGlobModules($0, in: source, visiting: [])
+            })
+        }
+        return rustTraitIsNamed(origins, by: names, in: module, lookup: lookup)
     }
 
     private func rustTraitOrigins(
@@ -300,14 +338,25 @@ extension MemberTypeNames {
         visiting: Set<RustVisit>
     ) -> Set<RustModules.Module> {
         Set(globs.flatMap { located -> [RustModules.Module] in
-            let glob = located.entry
-            let visit = RustVisit.glob(module, located.file, glob)
-            guard !visiting.contains(visit) else { return [] }
-            let lookup = RustLookup(file: located.file, inline: glob.module, offset: glob.scope?.lowerBound ?? -1)
-            let visited = visiting.union([visit])
-            return rustPath(glob.path, absolute: glob.absolute, in: module, lookup: lookup, visiting: visited)
-                .flatMap { rustChild(spelling, of: $0, visiting: visited) }
-        }
+            let visit = RustVisit.glob(module, located.file, located.entry)
+            return rustGlobModules(located, in: module, visiting: visiting)
+                .flatMap { rustChild(spelling, of: $0, visiting: visiting.union([visit])) }
+        })
+    }
+
+    private func rustGlobModules(
+        _ located: RustModules.LocatedUse<RustModules.Glob>, in module: RustModules.Module, visiting: Set<RustVisit>
+    ) -> Set<RustModules.Module> {
+        let glob = located.entry
+        let visit = RustVisit.glob(module, located.file, glob)
+        guard !visiting.contains(visit) else { return [] }
+        let lookup = RustLookup(file: located.file, inline: glob.module, offset: glob.scope?.lowerBound ?? -1)
+        return rustPath(
+            glob.path,
+            absolute: glob.absolute,
+            in: module,
+            lookup: lookup,
+            visiting: visiting.union([visit])
         )
     }
 

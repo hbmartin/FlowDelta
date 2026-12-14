@@ -28,8 +28,15 @@ extension CallResolver {
             return !modules.isEmpty && modules.isSubset(of: candidate.rustModules)
         }
         let names = index.typeNames(on: scope.side)
-        return !modules.isEmpty && modules.allSatisfy {
-            names.rustTraitIsVisible(candidate.rustTraitOrigins, in: $0, scope: scope)
+        let enclosingTrait = RustModules.trait(of: caller.entity)
+        return !modules.isEmpty && modules.allSatisfy { module in
+            if let enclosingTrait {
+                let origins = names.rustTraitOrigins(enclosingTrait, in: module, scope: caller.scope)
+                if origins.count == 1, origins.isSubset(of: candidate.rustTraitOrigins) {
+                    return true
+                }
+            }
+            return names.rustTraitIsVisible(candidate.rustTraitOrigins, in: module, scope: scope)
         }
     }
 

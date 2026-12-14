@@ -6,6 +6,7 @@ package extension RustModules {
     struct FileFacts: Sendable {
         package var imports: [Import] = []
         var anonymousImports: [Import] = []
+        var anonymousExports: [Import] = []
         package var globs: [Glob] = []
         var exports: [Import] = []
         var exportGlobs: [Glob] = []
@@ -64,6 +65,7 @@ package extension RustModules {
             anonymousImports: facts.flatMap {
                 $0.anonymousImports.isEmpty ? nil : $0.anonymousImports.filter { $0.scope == nil }
             },
+            anonymousExports: facts.flatMap { $0.anonymousExports.isEmpty ? nil : $0.anonymousExports },
             globs: facts.flatMap { $0.globs.isEmpty ? nil : $0.globs.filter { $0.scope == nil } },
             valuePaths: facts.flatMap { $0.valuePaths.isEmpty ? nil : $0.valuePaths },
             typePaths: facts.flatMap { $0.typePaths.isEmpty ? nil : $0.typePaths }
@@ -242,6 +244,7 @@ private struct RustFileSyntax {
         case "use_declaration":
             let importsStart = facts.imports.count
             let globsStart = facts.globs.count
+            let anonymousStart = facts.anonymousImports.count
             if let argument = node.child(byFieldName: "argument"),
                !readUse(argument, at: location, remaining: &remaining, into: &facts)
             {
@@ -250,6 +253,7 @@ private struct RustFileSyntax {
             if location.scope == nil, node.namedChild(at: 0)?.nodeType == "visibility_modifier" {
                 facts.exports.append(contentsOf: facts.imports.dropFirst(importsStart))
                 facts.exportGlobs.append(contentsOf: facts.globs.dropFirst(globsStart))
+                facts.anonymousExports.append(contentsOf: facts.anonymousImports.dropFirst(anonymousStart))
             }
             return true
         case "extern_crate_declaration":

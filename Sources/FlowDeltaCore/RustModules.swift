@@ -56,6 +56,7 @@ package enum RustModules {
         var exportGlobs: [Glob]?
         var imports: [Import]?
         var anonymousImports: [Import]?
+        var anonymousExports: [Import]?
         var globs: [Glob]?
         var valuePaths: [[String]]?
         var typePaths: [[String]]?
