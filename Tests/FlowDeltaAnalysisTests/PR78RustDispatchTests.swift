@@ -153,4 +153,23 @@ final class PR78RustDispatchTests: XCTestCase {
             "unknown -> <Set as IntoIterator>.into_iter receiver added"
         ])
     }
+
+    /// A mutable reference with a named lifetime is a mutable reference, as a parameter and as `self`. PR #76
+    /// fixed this; the test pins it.
+    func testAMutableReferenceWithANamedLifetimeStaysMutable() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        pub struct Thing;
+        pub trait Shared { fn lock(self); }
+        pub trait Mutable { fn lock(self); }
+        impl Shared for &Thing { fn lock(self) {} }
+        impl Mutable for &mut Thing { fn lock(self) {} }
+        pub fn param<'a>(x: &'a mut Thing) { x.lock(); }
+        impl Thing { pub fn m<'a>(&'a mut self) { self.lock(); } }
+        """)])
+
+        XCTAssertEqual(callEdges(in: report, from: ["param", "Thing.m"]), [
+            "Thing.m -> <&mut Thing as Mutable>.lock receiver added",
+            "param -> <&mut Thing as Mutable>.lock receiver added"
+        ])
+    }
 }
