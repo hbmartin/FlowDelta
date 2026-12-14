@@ -147,11 +147,12 @@ extension MemberTypeNames {
         "PartialEq", "PartialOrd", "ToOwned", "ToString", "TryFrom", "TryInto"
     ]
 
-    private func rustOwners(_ spelling: String, in module: RustModules.Module, lookup: RustLookup?)
-        -> Set<RustModules.Module>
-    {
+    private func rustOwners(
+        _ spelling: String, in module: RustModules.Module, lookup: RustLookup?, depth: Int = 0
+    ) -> Set<RustModules.Module> {
+        guard depth < 64 else { return [] }
         if let projection = Self.rustProjection(spelling) {
-            return projectedRustType(projection, in: module, lookup: lookup)
+            return projectedRustType(projection, in: module, lookup: lookup, depth: depth + 1)
         }
         return rustPath(
             RustModules.pathSegments(spelling),
@@ -386,12 +387,12 @@ extension MemberTypeNames {
         return RustProjection(owner: qualified.owner, trait: qualified.trait, member: member)
     }
 
-    private func projectedRustType(_ projection: RustProjection, in module: RustModules.Module, lookup: RustLookup?)
-        -> Set<RustModules.Module>
-    {
+    private func projectedRustType(
+        _ projection: RustProjection, in module: RustModules.Module, lookup: RustLookup?, depth: Int
+    ) -> Set<RustModules.Module> {
         guard let index = rustIndex else { return [] }
-        let owners = rustOwners(projection.owner, in: module, lookup: lookup)
-        let traits = rustOwners(projection.trait, in: module, lookup: lookup)
+        let owners = rustOwners(projection.owner, in: module, lookup: lookup, depth: depth)
+        let traits = rustOwners(projection.trait, in: module, lookup: lookup, depth: depth)
         guard owners.count == 1, traits.count == 1, let owner = owners.first, let trait = traits.first
         else { return [] }
         var matching: [Set<RustModules.Module>] = []
@@ -409,19 +410,21 @@ extension MemberTypeNames {
                     visiting: []
                 )
                 guard declaredOwners.count == 1, let declared = declaredOwners.first,
-                      rustOwners(entry.trait, in: context, lookup: local) == [trait]
+                      rustOwners(entry.trait, in: context, lookup: local, depth: depth) == [trait],
+                      let bindings = rustProjectionBindings(
+                          entry,
+                          declared: (declared, (context, local)),
+                          written: (owner, (module, lookup)),
+                          depth: depth
+                      )
                 else { continue }
-                let bindings = rustProjectionBindings(
-                    entry, declared: declared, owner: owner, reader: (module, lookup), declaration: (context, local)
-                )
-                guard declared == owner || bindings != nil else { continue }
                 let path = RustModules.pathSegments(entry.target)
                 if path.first.map(entry.typeParameters.contains) == true {
-                    guard path.count == 1, let parameter = path.first, let argument = bindings?[parameter]
+                    guard path.count == 1, let parameter = path.first, let argument = bindings[parameter]
                     else { return [] }
-                    matching.append(rustOwners(argument, in: module, lookup: lookup))
+                    matching.append(rustOwners(argument, in: module, lookup: lookup, depth: depth))
                 } else {
-                    matching.append(rustOwners(entry.target, in: context, lookup: local))
+                    matching.append(rustOwners(entry.target, in: context, lookup: local, depth: depth))
                 }
             }
         }
@@ -430,26 +433,27 @@ extension MemberTypeNames {
 
     private typealias RustTypeLocation = (module: RustModules.Module, lookup: RustLookup?)
 
+    private typealias ScopedRustOwner = (owner: RustModules.Module, location: RustTypeLocation)
+
     private func rustProjectionBindings(
-        _ entry: RustModules.AssociatedType,
-        declared: RustModules.Module,
-        owner: RustModules.Module,
-        reader: RustTypeLocation,
-        declaration: RustTypeLocation
+        _ entry: RustModules.AssociatedType, declared: ScopedRustOwner, written: ScopedRustOwner, depth: Int
     ) -> [String: String]? {
-        guard Self.nominalRustOwner(declared) == Self.nominalRustOwner(owner),
-              let parameters = Self.rustArguments(of: declared), let arguments = Self.rustArguments(of: owner),
-              !parameters.isEmpty, parameters.count == arguments.count
-        else { return nil }
+        guard Self.nominalRustOwner(declared.owner) == Self.nominalRustOwner(written.owner) else { return nil }
+        let parameters = Self.rustArguments(of: declared.owner) ?? []
+        let arguments = Self.rustArguments(of: written.owner) ?? []
+        guard parameters.count == arguments.count else { return nil }
+
         var bindings: [String: String] = [:]
         for (parameter, actual) in zip(parameters, arguments) {
             let binder = RustModules.identifier(parameter)
             if entry.typeParameters.contains(binder) {
-                if let previous = bindings[binder], !sameRustArgument(previous, reader, actual, reader) {
+                if let previous = bindings[binder],
+                   !sameRustArgument(previous, written.location, actual, written.location, depth: depth)
+                {
                     return nil
                 }
                 bindings[binder] = actual
-            } else if !sameRustArgument(parameter, declaration, actual, reader) {
+            } else if !sameRustArgument(parameter, declared.location, actual, written.location, depth: depth) {
                 return nil
             }
         }
@@ -457,14 +461,22 @@ extension MemberTypeNames {
     }
 
     private func sameRustArgument(
-        _ expected: String, _ declaration: RustTypeLocation, _ actual: String, _ reader: RustTypeLocation
+        _ expected: String, _ declaration: RustTypeLocation, _ actual: String, _ reader: RustTypeLocation, depth: Int
     ) -> Bool {
-        let declared = rustOwners(expected, in: declaration.module, lookup: declaration.lookup)
-        let written = rustOwners(actual, in: reader.module, lookup: reader.lookup)
-        if !declared.isEmpty || !written.isEmpty {
-            return declared.count == 1 && declared == written
+        guard depth < 64 else { return false }
+        let declared = rustOwners(expected, in: declaration.module, lookup: declaration.lookup, depth: depth)
+        let written = rustOwners(actual, in: reader.module, lookup: reader.lookup, depth: depth)
+        if declared.isEmpty, written.isEmpty {
+            return expected == actual && !expected.contains("<")
         }
-        return expected == actual
+        guard declared.count == 1, written.count == 1, let left = declared.first, let right = written.first,
+              Self.nominalRustOwner(left) == Self.nominalRustOwner(right)
+        else { return false }
+        let parameters = Self.rustArguments(of: left) ?? []
+        let arguments = Self.rustArguments(of: right) ?? []
+        return parameters.count == arguments.count && zip(parameters, arguments).allSatisfy { parameter, argument in
+            sameRustArgument(parameter, declaration, argument, reader, depth: depth + 1)
+        }
     }
 
     private static func rustArguments(of module: RustModules.Module) -> [String]? {
