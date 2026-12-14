@@ -4,7 +4,7 @@ extension MemberTypeNames {
     ) -> Set<RustModules.Module>? {
         guard let projection = Self.rustProjection(spelling) else { return nil }
         let location = RustTypeLocation(module: module, lookup: lookup)
-        return Set(projectedRustType(projection, at: location, depth: depth + 1).compactMap(\.owner))
+        return Set(projectedRustType(projection, at: location, depth: depth + 1, visiting: []).compactMap(\.owner))
     }
 
     private struct RustProjection {
@@ -24,12 +24,12 @@ extension MemberTypeNames {
         return RustProjection(owner: qualified.owner, trait: qualified.trait, member: member)
     }
 
-    private struct RustTypeLocation {
+    private struct RustTypeLocation: Hashable {
         let module: RustModules.Module
         let lookup: RustLookup?
     }
 
-    private struct RustTypeArgument {
+    private struct RustTypeArgument: Hashable {
         let spelling: String
         let location: RustTypeLocation
         var bindings: [String: Self] = [:]
@@ -51,10 +51,16 @@ extension MemberTypeNames {
         }
     }
 
-    private func scopedRustOwners(_ argument: RustTypeArgument, depth: Int) -> [ScopedRustOwner] {
-        guard depth < 64 else { return [] }
+    /// The owners an argument names. `visiting` holds the arguments being resolved on the way here: a projection
+    /// that leads back to one of them names an infinite type, and cutting it there also keeps a projection that
+    /// names itself more than once from branching until the depth limit.
+    private func scopedRustOwners(
+        _ argument: RustTypeArgument, depth: Int, visiting: Set<RustTypeArgument>
+    ) -> [ScopedRustOwner] {
+        guard depth < 64, !visiting.contains(argument) else { return [] }
+        let visiting = visiting.union([argument])
         if let bound = argument.bindings[RustModules.identifier(argument.spelling)] {
-            return scopedRustOwners(bound, depth: depth + 1)
+            return scopedRustOwners(bound, depth: depth + 1, visiting: visiting)
         }
         let location = argument.location
         if !argument.parameters.isEmpty, let head = RustModules.pathSegments(argument.spelling).first,
@@ -63,7 +69,9 @@ extension MemberTypeNames {
             return []
         }
         if let projection = Self.rustProjection(argument.spelling) {
-            return projectedRustType(projection, at: location, bindings: argument.bindings, depth: depth + 1)
+            return projectedRustType(
+                projection, at: location, bindings: argument.bindings, depth: depth + 1, visiting: visiting
+            )
         }
         let owners = rustOwners(argument.spelling, in: location.module, lookup: location.lookup, depth: depth)
         return owners.isEmpty ? [.init(owner: nil, source: argument)] : owners.map {
@@ -75,11 +83,12 @@ extension MemberTypeNames {
         _ projection: RustProjection,
         at location: RustTypeLocation,
         bindings: [String: RustTypeArgument] = [:],
-        depth: Int
+        depth: Int,
+        visiting: Set<RustTypeArgument>
     ) -> [ScopedRustOwner] {
         guard depth < 64, let index = rustIndex else { return [] }
         let argument = RustTypeArgument(spelling: projection.owner, location: location, bindings: bindings)
-        let owners = scopedRustOwners(argument, depth: depth)
+        let owners = scopedRustOwners(argument, depth: depth, visiting: visiting)
         let traits = rustOwners(projection.trait, in: location.module, lookup: location.lookup, depth: depth)
         guard owners.count == 1, traits.count == 1, let written = owners.first,
               let owner = written.owner, let trait = traits.first
@@ -92,11 +101,13 @@ extension MemberTypeNames {
                 let context = RustModules.Module(crate: location.crate, path: location.path + entry.module)
                 let local = RustLookup(file: file, inline: entry.module, offset: entry.offset)
                 let source = RustTypeArgument(spelling: entry.owner, location: .init(module: context, lookup: local))
-                let declaredOwners = scopedRustOwners(source, depth: depth)
+                let declaredOwners = scopedRustOwners(source, depth: depth, visiting: visiting)
                 guard declaredOwners.count == 1, let declared = declaredOwners.first, let nominal = declared.owner,
                       Self.nominalRustOwner(nominal) == Self.nominalRustOwner(owner),
                       rustOwners(entry.trait, in: context, lookup: local, depth: depth) == [trait],
-                      let bindings = rustProjectionBindings(entry, declared: declared, written: written, depth: depth)
+                      let bindings = rustProjectionBindings(
+                          entry, declared: declared, written: written, depth: depth, visiting: visiting
+                      )
                 else { continue }
                 guard match == nil else { return [] }
                 match = .init(
@@ -107,11 +118,15 @@ extension MemberTypeNames {
                 )
             }
         }
-        return match.map { scopedRustOwners($0, depth: depth) } ?? []
+        return match.map { scopedRustOwners($0, depth: depth, visiting: visiting) } ?? []
     }
 
     private func rustProjectionBindings(
-        _ entry: RustModules.AssociatedType, declared: ScopedRustOwner, written: ScopedRustOwner, depth: Int
+        _ entry: RustModules.AssociatedType,
+        declared: ScopedRustOwner,
+        written: ScopedRustOwner,
+        depth: Int,
+        visiting: Set<RustTypeArgument>
     ) -> [String: RustTypeArgument]? {
         let parameters = declared.arguments
         let arguments = written.arguments
@@ -121,20 +136,24 @@ extension MemberTypeNames {
         for (parameter, actual) in zip(parameters, arguments) {
             let binder = RustModules.identifier(parameter.spelling)
             if entry.typeParameters.contains(binder) {
-                if let previous = bindings[binder], !sameRustArgument(previous, actual, depth: depth) {
+                if let previous = bindings[binder],
+                   !sameRustArgument(previous, actual, depth: depth, visiting: visiting)
+                {
                     return nil
                 }
                 bindings[binder] = actual
-            } else if !sameRustArgument(parameter, actual, depth: depth) {
+            } else if !sameRustArgument(parameter, actual, depth: depth, visiting: visiting) {
                 return nil
             }
         }
         return bindings
     }
 
-    private func sameRustArgument(_ expected: RustTypeArgument, _ actual: RustTypeArgument, depth: Int) -> Bool {
-        let declared = scopedRustOwners(expected, depth: depth)
-        let written = scopedRustOwners(actual, depth: depth)
+    private func sameRustArgument(
+        _ expected: RustTypeArgument, _ actual: RustTypeArgument, depth: Int, visiting: Set<RustTypeArgument>
+    ) -> Bool {
+        let declared = scopedRustOwners(expected, depth: depth, visiting: visiting)
+        let written = scopedRustOwners(actual, depth: depth, visiting: visiting)
         guard declared.count == 1, written.count == 1, let left = declared.first, let right = written.first
         else { return false }
         switch (left.owner, right.owner) {
@@ -147,8 +166,9 @@ extension MemberTypeNames {
         }
         let parameters = left.arguments
         let arguments = right.arguments
+        let nested = visiting.union([expected, actual])
         return parameters.count == arguments.count && zip(parameters, arguments).allSatisfy {
-            sameRustArgument($0, $1, depth: depth + 1)
+            sameRustArgument($0, $1, depth: depth + 1, visiting: nested)
         }
     }
 
