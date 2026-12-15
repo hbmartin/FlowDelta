@@ -527,7 +527,7 @@ extension MemberTypeNames {
         return parts.count == 2 ? .array(element, length: parts[1]) : .slice(element)
     }
 
-    private static let standardRustTypes: [String: [String]] = [
+    static let standardRustTypes: [String: [String]] = [
         "String": ["std::string::String", "alloc::string::String"],
         "Vec": ["std::vec::Vec", "alloc::vec::Vec"],
         "Box": ["std::boxed::Box", "alloc::boxed::Box"],
@@ -619,7 +619,7 @@ extension MemberTypeNames {
     }
 
     /// The items of a type list, split where `separator` appears outside any brackets.
-    private static func rustTypeList(_ list: String, separator: String) -> [String] {
+    static func rustTypeList(_ list: String, separator: String) -> [String] {
         let syntax = RustTypeSpelling(list)
         let separators = syntax.topLevelOffsets().filter { syntax.matches(separator, at: $0) }
         return zip([0] + separators.map { $0 + 1 }, separators + [syntax.count])

@@ -78,19 +78,25 @@ extension MemberTypeNames {
         }
         guard !paths.isEmpty else { return false }
         if imports.contains(where: { binding in
-            guard paths.contains(where: { $0.last == binding.path.last }) else { return false }
+            guard paths.contains(where: { $0.count > 2 && $0.last == binding.path.last }),
+                  binding.local == "_" || imports.filter({ $0.local == binding.local })
+                  .allSatisfy({ $0 == binding || ($0.scope?.count ?? .max) > (binding.scope?.count ?? .max) })
+            else { return false }
             let written = (binding.absolute ? "::" : "") + binding.path.joined(separator: "::")
             return rustTraitOrigins(written, in: module, lookup: rustImportLookup(binding, file: lookup.file))
                 .contains { imported in
                     guard case let .dependency(path) = imported else { return false }
-                    return paths.contains { $0.first == path.first && $0.last == path.last }
+                    return path.count == 2 && paths.contains {
+                        $0.count > 2 && $0.first == path.first && $0.last == path.last
+                    }
                 }
         }) {
             return true
         }
         return visibleRustGlobs(lookup).contains { glob in
             guard let path = rustExternalGlobPath(.init(file: lookup.file, entry: glob), in: module),
-                  let root = path.first, !Self.standardRustCrates.contains(root), path.last == "prelude"
+                  let root = path.first, !Self.standardRustCrates.contains(root), path.last == "prelude",
+                  Self.dependencyPreludeTraits[path] == nil
             else { return false }
             return paths.contains { $0.first == root }
         }

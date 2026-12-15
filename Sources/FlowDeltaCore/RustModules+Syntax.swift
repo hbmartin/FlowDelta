@@ -6,6 +6,8 @@ package extension RustModules {
     struct FileFacts: Sendable {
         package var imports: [Import] = []
         var anonymousImports: [Import] = []
+        var lexicalBlocks: [Range<Int>] = []
+        var nominalSizing: [Int: NominalSizing] = [:]
         var anonymousExports: [Import] = []
         package var globs: [Glob] = []
         var exports: [Import] = []
@@ -206,7 +208,9 @@ private struct RustFileSyntax {
                 }
                 continue
             case "block":
-                children.scope = node.range.location ..< NSMaxRange(node.range)
+                let range = node.range.location ..< NSMaxRange(node.range)
+                children.scope = range
+                facts.lexicalBlocks.append(range)
             case "token_tree", "attribute_item", "inner_attribute_item", "ERROR":
                 continue
             default:
@@ -443,10 +447,16 @@ private struct RustFileSyntax {
             facts.valuePaths.append(path)
         case "struct_item":
             facts.typePaths.append(path)
+            facts.nominalSizing[node.range.location] = RustModules.structSizing(
+                of: node, written: written, configurationGatesField: gatesItsItem
+            )
             if node.child(byFieldName: "body")?.nodeType != "field_declaration_list" {
                 facts.valueBindings.append(binding)
             }
-        case "enum_item", "union_item", "trait_item", "type_item":
+        case "enum_item", "union_item":
+            facts.nominalSizing[node.range.location] = .sized
+            facts.typePaths.append(path)
+        case "trait_item", "type_item":
             facts.typePaths.append(path)
         default: break
         }
