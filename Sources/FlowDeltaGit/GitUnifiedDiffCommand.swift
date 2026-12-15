@@ -8,7 +8,8 @@ import FlowDeltaCore
 /// prints them, and pass the arguments as they are, after any `-C`:
 ///
 /// - Every list starts with the global option `--literal-pathspecs`, so a path such as `[id].swift` names only
-///   itself. Git refuses it when the environment turns on `GIT_GLOB_PATHSPECS` or `GIT_ICASE_PATHSPECS`.
+///   itself. It agrees with `GIT_LITERAL_PATHSPECS`, but git refuses it when the environment turns on
+///   `GIT_GLOB_PATHSPECS` or `GIT_ICASE_PATHSPECS`.
 /// - Git lets `GIT_DIFF_OPTS` override `-U0`, so leave that variable out of git's environment.
 public enum GitUnifiedDiffCommand {
     /// One side of a comparison.
@@ -52,7 +53,7 @@ public enum GitUnifiedDiffCommand {
     }
 
     /// `arguments(base:target:path:oldPath:)` without the global options, for a runner whose environment already
-    /// makes pathspecs literal, and with the file's distinct paths in order.
+    /// makes pathspecs literal, and with the file's distinct paths, sorted.
     static func diffArguments(base: Side, target: Side, paths: [String]) throws -> [String] {
         _ = try RevisionSpec(base: base.endpoint, target: target.endpoint)
         let cached: [String] = target == .index ? ["--cached"] : []
