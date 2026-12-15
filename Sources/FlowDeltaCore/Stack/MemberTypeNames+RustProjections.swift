@@ -430,7 +430,8 @@ extension MemberTypeNames {
     }
 
     /// Whether two arguments with the same shape name the same type, element by element in their own scopes, or
-    /// `nil` when neither has a shape. Any two lifetimes agree, since they never select an impl.
+    /// `nil` when neither has a shape. Lifetimes never select an impl, so any two agree, except that a bound that
+    /// requires `'static` is met only by one that supplies `'static`.
     private func sameStructuralRustArgument(
         _ expected: RustTypeArgument, _ actual: RustTypeArgument, depth: Int, search: RustProjectionSearch
     ) -> Bool? {
@@ -442,7 +443,7 @@ extension MemberTypeNames {
         }
         switch (declared, written) {
         case (.lifetime, .lifetime):
-            return !search.requiresKnownIdentity || expected.spelling == "'static" && actual.spelling == "'static"
+            return !search.requiresKnownIdentity || expected.spelling != "'static" || actual.spelling == "'static"
         case let (.indirect(left, leftPointee), .indirect(right, rightPointee)):
             return left == right && same(leftPointee, rightPointee)
         case let (.tuple(left), .tuple(right)):

@@ -138,4 +138,39 @@ final class PR82RustBoundTests: XCTestCase {
             "y.Account.d -> ?c - added"
         ])
     }
+
+    /// A bound with a lifetime parameter is met by the same bound on the caller, in the same impl or another impl
+    /// that names the lifetime differently.
+    func testABoundWithALifetimeParameterMeetsTheSameBound() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        pub trait Deserialize<'de> {}
+        pub struct W<'de, T>(&'de T);
+        impl<'de, T> W<'de, T> {
+            fn helper() where T: Deserialize<'de> {}
+            fn run() where T: Deserialize<'de> { Self::helper() }
+        }
+        impl<'a, T> W<'a, T> { fn other() where T: Deserialize<'a> { Self::helper() } }
+        """)])
+        XCTAssertEqual(callEdges(in: report, from: ["W.run", "W.other"]), [
+            "W.other -> W.helper receiver added",
+            "W.run -> W.helper receiver added"
+        ])
+    }
+
+    /// A bound that requires `'static` is met only by one that supplies `'static`.
+    func testAStaticLifetimeBoundRequiresAStaticLifetime() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        pub trait Foo<'a> {}
+        pub struct S<'a, T>(&'a T);
+        impl<'a, T> S<'a, T> {
+            fn helper() where T: Foo<'static> {}
+            fn run() where T: Foo<'a> { Self::helper() }
+            fn granted() where T: Foo<'static> { Self::helper() }
+        }
+        """)])
+        XCTAssertEqual(callEdges(in: report, from: ["S.run", "S.granted"]), [
+            "S.granted -> S.helper receiver added",
+            "S.run -> ?helper - added"
+        ])
+    }
 }
