@@ -73,4 +73,32 @@ final class PR82RustResolutionTests: XCTestCase {
             "run -> <Mem as Store>.get receiver added"
         ])
     }
+
+    /// A file that a library and a binary both compile implements each crate's trait. A caller in a third crate
+    /// that imports the library's trait can call the impl; one that imports neither cannot.
+    func testACallerInAnotherCrateNeedsOnlyOneCompiledImplsTrait() throws {
+        let report = try analyzeMembers([
+            ("mylib/src/lib.rs", .rust, "", "pub mod shared;\npub mod traits;\n"),
+            ("mylib/src/main.rs", .rust, "", "mod shared;\nmod traits;\nfn main() {}\n"),
+            ("mylib/src/traits.rs", .rust, "", "pub trait Measure { fn measure(&self) -> u8; }\n"),
+            ("mylib/src/shared.rs", .rust, "", """
+            use crate::traits;
+            pub struct Gauge;
+            impl traits::Measure for Gauge { fn measure(&self) -> u8 { 1 } }
+            """),
+            ("mylib/tests/it.rs", .rust, "", """
+            use mylib::shared::Gauge;
+            use mylib::traits::Measure;
+            fn check(g: Gauge) -> u8 { g.measure() }
+            """),
+            ("mylib/tests/other.rs", .rust, "", """
+            use mylib::shared::Gauge;
+            fn unrelated(g: Gauge) -> u8 { g.measure() }
+            """)
+        ])
+        XCTAssertEqual(callEdges(in: report, from: ["check", "unrelated"]), [
+            "check -> <Gauge as traits::Measure>.measure receiver added",
+            "unrelated -> ?measure - added"
+        ])
+    }
 }

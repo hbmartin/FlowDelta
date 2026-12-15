@@ -57,7 +57,7 @@ extension CallResolver {
             guard declarations.values.contains(where: { !$0.isEmpty }) else {
                 return oneSegment && candidate.rustModules.contains(module)
             }
-            return declarations.values.allSatisfy { origins in
+            let isVisible = { (origins: Set<MemberTypeNames.RustTraitOrigin>) -> Bool in
                 guard origins.count == 1 else { return false }
                 if names.rustTraitIsVisible(origins, in: module, scope: scope) {
                     return true
@@ -68,6 +68,10 @@ extension CallResolver {
                 }
                 return true
             }
+            // Another crate links only one of the crates that compile the impl's file, so one of their traits is
+            // enough.
+            return sameCrate.isEmpty ? declarations.values.contains(where: isVisible)
+                : declarations.values.allSatisfy(isVisible)
         }
     }
 
