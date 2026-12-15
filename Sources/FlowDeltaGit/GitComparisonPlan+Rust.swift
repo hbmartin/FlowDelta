@@ -24,6 +24,7 @@ extension GitComparisonPlan {
         var verified: Set<String>
         var declarations: [String: RustModules.ModuleDeclarations] = [:]
         var texts: [String: String] = [:]
+        var deferred: [String: DeferredSourceText] = [:]
         var probes = 0
 
         var remainingPaths: Int {
@@ -83,22 +84,18 @@ extension GitComparisonPlan {
         let isNear = { (path: String) in Self.rustTargetNear(path, changed: changed, packages: packages) }
         let configured = Dictionary(grouping: Set(manifests.flatMap { directory, manifest in
             manifest.configuredTargetCandidates(in: directory)
-        }).subtracting(files.checked).sorted(), by: isNear)
+        }).sorted(), by: isNear)
         let near = configured[true, default: []]
         try await readRustContext(near, source: source, runner: runner, limit: byteLimit, files: &files)
         // A far target reaches a changed file only through a path attribute, so far roots get at most half of what
         // is left, and the changed crate's own module files keep the rest.
-        let far = Array(configured[false, default: []].prefix(files.remainingPaths / 2))
-        let reserved = files.remainingTexts / 2
+        let far = configured[false, default: []]
+        let initialFar = far.filter { !files.checked.contains($0) }.prefix(files.remainingPaths / 2)
+        let reserved = files.remainingTexts - files.remainingTexts / 2
         try await readRustContext(
-            far, source: source, runner: runner, limit: byteLimit, files: &files, reservingTexts: reserved
+            Array(initialFar), source: source, runner: runner, limit: byteLimit, files: &files, reservingTexts: reserved
         )
-        let targets = manifests.keys.sorted().flatMap { directory -> [RustTarget] in
-            guard let manifest = manifests[directory] else { return [] }
-            let candidates = manifest.configuredTargetCandidates(in: directory)
-            return manifest.targets(in: directory, files: files.existing).intersection(candidates).sorted()
-                .map { .init(directory: directory, path: $0, near: isNear($0)) }
-        }
+        let targets = RustTargetPlan(manifests: manifests, near: Set(near), far: far)
         let descendants = try await rustTargetDescendants(
             targets: targets,
             guesses: guesses,
@@ -159,7 +156,11 @@ extension GitComparisonPlan {
         files: inout RustContextFiles,
         reservingTexts reservedTexts: Int = 0
     ) async throws {
-        let paths = Array(paths.prefix(files.remainingPaths))
+        try await readDeferredRustTexts(
+            paths, source: source, runner: runner, limit: limit, files: &files, reservingTexts: reservedTexts
+        )
+        let checked = files.checked
+        let paths = Array(paths.lazy.filter { !checked.contains($0) }.prefix(files.remainingPaths))
         guard !paths.isEmpty else { return }
         files.checked.formUnion(paths)
         files.probes += paths.count
@@ -170,12 +171,56 @@ extension GitComparisonPlan {
             runner: runner,
             limit: limit,
             fallbackLanguage: .rust,
-            maximumTexts: max(0, files.remainingTexts - reservedTexts)
+            maximumTexts: max(0, files.remainingTexts - reservedTexts),
+            retainDeferredTexts: true
         )
         files.verified.formUnion(batch.verified)
         files.existing.formUnion(batch.existing)
+        files.deferred.merge(batch.deferred) { first, _ in first }
         for (path, text) in batch.texts {
             files.texts[path] = text
+        }
+    }
+
+    private func readDeferredRustTexts(
+        _ paths: [String],
+        source: Source,
+        runner: GitCommandRunner,
+        limit: Int,
+        files: inout RustContextFiles,
+        reservingTexts: Int
+    ) async throws {
+        let count = max(0, files.remainingTexts - reservingTexts)
+        guard count > 0, !files.deferred.isEmpty else { return }
+        let retry = paths.filter { files.deferred[$0] != nil }.prefix(count)
+        guard !retry.isEmpty else { return }
+        try Task.checkCancellation()
+        let entries = retry.compactMap { files.deferred.removeValue(forKey: $0) }
+        if source == .workingTree {
+            let safe = Self.rustPaths(Array(retry), inside: topLevel)
+            let batch = try await optionalSourceBatch(
+                safe, source: source, runner: runner, limit: limit, fallbackLanguage: .rust, maximumTexts: count
+            )
+            for (path, text) in batch.texts {
+                files.texts[path] = text
+            }
+        } else {
+            let blobs = entries.compactMap { entry in
+                if case let .blob(request) = entry {
+                    return request
+                }
+                return nil
+            }
+            do {
+                let texts = try await GitObjectBatch(runner: runner, repositoryURL: topLevel).texts(
+                    for: blobs, limit: limit
+                )
+                for (blob, text) in zip(blobs, texts) {
+                    files.texts[blob.path] = text
+                }
+            } catch let error where !(error is CancellationError) {
+                // Optional context can be unavailable even after its path has been verified.
+            }
         }
     }
 
@@ -234,9 +279,25 @@ extension GitComparisonPlan {
         let near: Bool
     }
 
+    private struct RustTargetPlan {
+        let manifests: [String: RustCargoManifest]
+        let near: Set<String>
+        let far: [String]
+
+        func ready(in files: RustContextFiles, changed: Set<String>) -> [RustTarget] {
+            manifests.keys.sorted().flatMap { directory -> [RustTarget] in
+                guard let manifest = manifests[directory] else { return [] }
+                return manifest.configuredTargets(in: directory, files: files.existing, verified: files.verified)
+                    .filter { changed.contains($0) || files.texts[$0] != nil }.sorted()
+                    .map { .init(directory: directory, path: $0, near: near.contains($0)) }
+            }
+        }
+    }
+
     private struct RustTargetSearch {
         var pending: [RustModules.ModuleFile] = []
         var preferred: [RustModules.ModuleFileChild] = []
+        var farExplicit: [RustModules.ModuleFileChild] = []
         var deferred: [RustModules.ModuleFileChild] = []
         var visited: Set<RustModules.ModuleFile> = []
         var reached = RustTargetDescendants()
@@ -245,7 +306,7 @@ extension GitComparisonPlan {
     /// Each round gives every target a chance to advance. Follow paths toward a changed file, and explicit paths of
     /// targets near one, before module guesses, then spend the remaining budget on possible indirect path overrides.
     private func rustTargetDescendants(
-        targets: [RustTarget],
+        targets plan: RustTargetPlan,
         guesses: [String: Set<String>],
         snapshots: [SourceSnapshot],
         source: Source,
@@ -255,7 +316,18 @@ extension GitComparisonPlan {
     ) async throws -> [String: RustTargetDescendants] {
         let changed = Dictionary(snapshots.map { ($0.path, $0.text) }, uniquingKeysWith: { first, _ in first })
         let changedPaths = Set(changed.keys)
-        var searches = targets.map { RustTargetSearch(pending: [.init(root: $0.path)]) }
+        var targets: [RustTarget] = []
+        var searches: [RustTargetSearch] = []
+        var seeded: Set<RustTarget> = []
+        func seed(_ ready: [RustTarget]) {
+            for target in ready where seeded.insert(target).inserted {
+                targets.append(target)
+                searches.append(.init(pending: [.init(root: target.path)]))
+            }
+        }
+        seed(plan.ready(in: files, changed: changedPaths))
+        var unreadFar = plan.far.filter { files.deferred[$0] != nil }[...]
+        var unprobedFar = plan.far.filter { !files.checked.contains($0) }[...]
         var guessed = false
         while true {
             try Task.checkCancellation()
@@ -265,20 +337,29 @@ extension GitComparisonPlan {
             var probes = Self.rustTargetRound(in: &searches, queue: \.preferred)
             if probes.isEmpty {
                 if !guessed {
-                    let reserve = searches.contains { !$0.deferred.isEmpty }
+                    let checked = files.checked.subtracting(files.deferred.keys)
                     let paths = Self.rustContextPaths(
-                        for: guesses.keys.sorted(), guesses: guesses, excluding: files.checked
+                        for: guesses.keys.sorted(), guesses: guesses, excluding: checked
                     )
-                    let available = max(0, files.remainingPaths - (reserve ? 32 : 0))
                     try await readRustContext(
-                        Array(paths.prefix(available)),
-                        source: source,
-                        runner: runner,
-                        limit: limit,
-                        files: &files,
-                        reservingTexts: reserve ? min(8, files.remainingTexts / 2) : 0
+                        paths, source: source, runner: runner, limit: limit, files: &files
                     )
                     guessed = true
+                    seed(plan.ready(in: files, changed: changedPaths))
+                    continue
+                }
+                probes = Self.rustTargetRound(in: &searches, queue: \.farExplicit)
+            }
+            if probes.isEmpty {
+                if files.remainingTexts > 0, !unreadFar.isEmpty || files.remainingPaths > 0 && !unprobedFar.isEmpty {
+                    let unread = unreadFar.prefix(8)
+                    let additional = unprobedFar.prefix(min(8 - unread.count, files.remainingPaths))
+                    let roots = Array(unread) + additional
+                    unreadFar = unreadFar.dropFirst(unread.count)
+                    unprobedFar = unprobedFar.dropFirst(additional.count)
+                    try await readRustContext(roots, source: source, runner: runner, limit: limit, files: &files)
+                    seed(plan.ready(in: files, changed: changedPaths))
+                    continue
                 }
                 probes = Self.rustTargetRound(in: &searches, queue: \.deferred)
             }
@@ -297,18 +378,18 @@ extension GitComparisonPlan {
             }
         }
 
-        let remaining = Self.rustContextPaths(for: guesses.keys.sorted(), guesses: guesses, excluding: files.checked)
-        try await readRustContext(remaining, source: source, runner: runner, limit: limit, files: &files)
         var result: [String: RustTargetDescendants] = [:]
-        for (target, search) in zip(targets, searches) where !search.reached.modules.isDisjoint(with: changedPaths) {
+        let final = Set(plan.ready(in: files, changed: changedPaths))
+        for (target, search) in zip(targets, searches)
+            where final.contains(target) && !search.reached.modules.isDisjoint(with: changedPaths)
+        {
             result[target.directory, default: .init()].modules.formUnion(search.reached.modules)
             result[target.directory, default: .init()].unavailable.formUnion(search.reached.unavailable)
         }
         return result
     }
 
-    /// Explicit paths of a far target that lead away from every changed file wait with the unpromising children, so
-    /// they cannot spend the budget that the module guesses need.
+    /// Far explicit paths wait until the module guesses have been read, then run ahead of conventional children.
     private static func rustExpandTargets(
         _ search: inout RustTargetSearch, near: Bool, changed: [String: String], files: inout RustContextFiles
     ) {
@@ -326,6 +407,8 @@ extension GitComparisonPlan {
                 }
                 if promising {
                     search.preferred.append(child)
+                } else if child.files.count == 1 {
+                    search.farExplicit.append(child)
                 } else {
                     search.deferred.append(child)
                 }
@@ -358,10 +441,13 @@ extension GitComparisonPlan {
         _ children: [RustModules.ModuleFileChild], files: RustContextFiles
     ) -> [String] {
         var probes: [String] = []
-        var seen = files.checked
+        var seen = files.checked.subtracting(files.deferred.keys)
+        var newPaths = 0
         for child in children {
             let unchecked = child.files.map(\.path).filter { !seen.contains($0) }
-            guard probes.count + unchecked.count <= files.remainingPaths else { continue }
+            let additional = unchecked.count { !files.checked.contains($0) }
+            guard newPaths + additional <= files.remainingPaths else { continue }
+            newPaths += additional
             probes.append(contentsOf: unchecked)
             seen.formUnion(unchecked)
         }

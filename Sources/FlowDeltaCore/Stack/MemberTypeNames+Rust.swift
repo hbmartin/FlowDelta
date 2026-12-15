@@ -73,21 +73,36 @@ extension MemberTypeNames {
         return actual
     }
 
+    package enum RustTraitOrigin: Hashable, Sendable {
+        case indexed(RustModules.Module)
+        case standard([String])
+        case dependency([String])
+        case glob(name: String, module: RustModules.Module, file: String, entry: RustModules.Glob)
+
+        var name: String? {
+            switch self {
+            case let .indexed(module): module.path.last
+            case let .standard(path), let .dependency(path): path.last
+            case let .glob(name, _, _, _): name
+            }
+        }
+    }
+
     package func rustTraitOrigins(
         _ trait: String, in module: RustModules.Module, scope: MemberScope
-    ) -> Set<RustModules.Module> {
+    ) -> Set<RustTraitOrigin> {
         let lookup = RustLookup(file: scope.path, inline: scope.rustInlineModule, offset: scope.rustOffset ?? -1)
         return rustTraitOrigins(trait, in: module, lookup: lookup)
     }
 
     package func rustTraitIsVisible(
-        _ origins: Set<RustModules.Module>, in module: RustModules.Module, scope: MemberScope
+        _ origins: Set<RustTraitOrigin>, in module: RustModules.Module, scope: MemberScope
     ) -> Bool {
         guard !origins.isEmpty else { return false }
         let lookup = RustLookup(file: scope.path, inline: scope.rustInlineModule, offset: scope.rustOffset ?? -1)
         let imports = visibleRustImports(lookup)
-        let names = Set(origins.compactMap(\.path.last)).union(imports.map(\.local))
-        if rustTraitIsNamed(origins, by: names, in: module, lookup: lookup) {
+        let names = Set(origins.compactMap(\.name)).union(imports.map(\.local))
+        if names.contains(where: { rustTraitNames($0, in: module, lookup: lookup, origins: origins) }) {
             return true
         }
         let anonymous = rustAnonymousImports[lookup.file] ?? rustIndex?.declarations[lookup.file]?
@@ -101,34 +116,18 @@ extension MemberTypeNames {
         return rustGlobExposesTrait(origins, in: module, lookup: lookup)
     }
 
-    private func rustTraitIsNamed(
-        _ origins: Set<RustModules.Module>, by names: Set<String>, in module: RustModules.Module, lookup: RustLookup
-    ) -> Bool {
-        names.contains { rustTraitNames($0, in: module, lookup: lookup, origins: origins) }
-    }
-
     private func rustImportNamesTrait(
-        _ binding: RustModules.Import, in module: RustModules.Module, file: String, origins: Set<RustModules.Module>
+        _ binding: RustModules.Import, in module: RustModules.Module, file: String, origins: Set<RustTraitOrigin>
     ) -> Bool {
         let written = (binding.absolute ? "::" : "") + binding.path.joined(separator: "::")
         return rustTraitNames(written, in: module, lookup: rustImportLookup(binding, file: file), origins: origins)
     }
 
-    /// Whether a trait path names one of the trait's identities (`rustTraitOrigins`). A dependency's root often
-    /// re-exports a trait declared deeper, so a dependency's path also names a trait of the same crate and name,
-    /// while a standard path names its trait exactly.
     private func rustTraitNames(
-        _ trait: String, in module: RustModules.Module, lookup: RustLookup, origins: Set<RustModules.Module>
+        _ trait: String, in module: RustModules.Module, lookup: RustLookup, origins: Set<RustTraitOrigin>
     ) -> Bool {
-        let resolved = rustOwners(trait, in: module, lookup: lookup)
-        guard resolved.isEmpty else {
-            return Set(resolved.map(Self.nominalRustOwner)).isSubsetOfTrait(origins)
-        }
-        guard let external = rustExternalTrait(trait, in: module, lookup: lookup) else { return false }
-        let path = external.identity.path
-        return origins.contains(external.identity) || external.isDependency && origins.contains {
-            $0.crate.isEmpty && $0.path.count > 1 && $0.path.first == path.first && $0.path.last == path.last
-        }
+        let resolved = rustTraitOrigins(trait, in: module, lookup: lookup)
+        return resolved.count == 1 && resolved.isSubset(of: origins)
     }
 
     private struct RustTraitGlob: Hashable {
@@ -143,7 +142,7 @@ extension MemberTypeNames {
     }
 
     private func rustGlobExposesTrait(
-        _ origins: Set<RustModules.Module>, in module: RustModules.Module, lookup: RustLookup
+        _ origins: Set<RustTraitOrigin>, in module: RustModules.Module, lookup: RustLookup
     ) -> Bool {
         guard let index = rustIndex else { return false }
         var pending: [RustTraitGlob] = []
@@ -201,80 +200,102 @@ extension MemberTypeNames {
 
     private func rustTraitOrigins(
         _ trait: String, in module: RustModules.Module, lookup: RustLookup
-    ) -> Set<RustModules.Module> {
+    ) -> Set<RustTraitOrigin> {
         let resolved = rustOwners(trait, in: module, lookup: lookup)
         if !resolved.isEmpty {
-            return Set(resolved.map(Self.nominalRustOwner))
+            return Set(resolved.map { .indexed(Self.nominalRustOwner($0)) })
         }
-        return rustExternalTrait(trait, in: module, lookup: lookup).map { [$0.identity] } ?? []
-    }
-
-    /// The identity of a trait outside the analyzed files, and whether it is a dependency's rather than a standard
-    /// one.
-    private func rustExternalTrait(
-        _ trait: String, in module: RustModules.Module, lookup: RustLookup
-    ) -> (identity: RustModules.Module, isDependency: Bool)? {
         let path = RustModules.pathSegments(trait).map(RustModules.typeStem)
         let imports = visibleRustImports(lookup).filter { $0.local != lookup.skipping }
         guard let expanded = RustModules.expandImports(
             path, imports: imports, absolute: trait.hasPrefix("::"), qualifier: false
-        ), let name = expanded.path.last
-        else { return nil }
-        if !expanded.expanded, !expanded.absolute, path.count == 1, Self.preludeTraits.contains(name) {
-            return (.init(crate: "", path: [name]), false)
+        ), let root = expanded.path.first else { return [] }
+        if expanded.path.count > 1 {
+            guard isUnanalyzedRustCrate(root, absolute: expanded.absolute, in: module) else { return [] }
+            if Self.standardRustCrates.contains(root) {
+                return [.standard(Self.standardTraitPath(Array(expanded.path.dropFirst())))]
+            }
+            return [.dependency(Self.dependencyTraitPath(expanded.path))]
         }
-        guard let root = expanded.path.first, expanded.path.count > 1 else { return nil }
-        if ["std", "core", "alloc"].contains(root) {
-            let identity = Self.preludeTraits.contains(name) ? [name] : Array(expanded.path.dropFirst())
-            return (.init(crate: "", path: identity), false)
+        guard !expanded.expanded, !expanded.absolute, MemberReferences.isIdentifier(root) else { return [] }
+        let globs = rustGlobTraitOrigins(root, in: module, lookup: lookup)
+        if globs.isEmpty, Self.preludeTraits.contains(root) {
+            return [.standard([root])]
         }
-        // A trait of a crate outside the analyzed files is known only by the path it is written at.
-        guard isUnanalyzedRustCrate(root, absolute: expanded.absolute, in: module) else { return nil }
-        return (.init(crate: "", path: expanded.path), true)
+        return globs
     }
 
-    /// Whether a path's root names a crate outside the analyzed files rather than a local or indexed one.
-    private func isUnanalyzedRustCrate(_ root: String, absolute: Bool, in module: RustModules.Module) -> Bool {
+    func isUnanalyzedRustCrate(_ root: String, absolute: Bool, in module: RustModules.Module) -> Bool {
         rustIndex?.externalCrates[root] == nil && (absolute
             || !["crate", "self", "super", "Self"].contains(root) && !hasRustLocalOwner(root, in: module))
     }
 
-    /// Whether a glob of an unanalyzed crate brings in one of the trait's identities (`rustTraitOrigins`): a trait
-    /// of that exact module, or of a standard prelude. A dependency's `prelude` re-exports traits from across its
-    /// crate, so its glob brings in any trait of that crate.
-    private func rustExternalGlob(
-        _ located: RustModules.LocatedUse<RustModules.Glob>,
-        in module: RustModules.Module,
-        exposes origins: Set<RustModules.Module>
-    ) -> Bool {
+    private func rustExternalGlobPath(
+        _ located: RustModules.LocatedUse<RustModules.Glob>, in module: RustModules.Module
+    ) -> [String]? {
         let glob = located.entry
         let lookup = RustLookup(file: located.file, inline: glob.module, offset: glob.scope?.lowerBound ?? -1)
         guard let expanded = RustModules.expandImports(
             glob.path, imports: visibleRustImports(lookup), absolute: glob.absolute, qualifier: false
         ), let root = expanded.path.first, isUnanalyzedRustCrate(root, absolute: expanded.absolute, in: module)
-        else { return false }
-        let external = origins.filter(\.crate.isEmpty)
-        guard ["std", "core", "alloc"].contains(root) else {
-            let prelude = expanded.path.last == "prelude"
-            return external.contains {
-                $0.path.dropLast().elementsEqual(expanded.path) || prelude && $0.path.count > 1 && $0.path.first == root
-            }
-        }
-        let rest = Array(expanded.path.dropFirst())
-        let prelude = Self.standardPreludeTraits[rest] ?? []
-        return external.contains { $0.path.dropLast().elementsEqual(rest) || prelude.contains($0.path) }
+        else { return nil }
+        return expanded.path
     }
 
-    /// The traits a standard prelude module's glob brings in beside its own, by their `rustTraitOrigins` identity.
-    private static let standardPreludeTraits: [[String]: Set<[String]>] = [
-        ["io", "prelude"]: [["io", "Read"], ["io", "Write"], ["io", "BufRead"], ["io", "Seek"]]
-    ]
+    /// An opaque binding identifies a trait only within the lexical scope of the same glob.
+    private func rustGlobTraitOrigins(
+        _ name: String, in module: RustModules.Module, lookup: RustLookup
+    ) -> Set<RustTraitOrigin> {
+        var known: Set<RustTraitOrigin> = []
+        var opaque: Set<RustTraitOrigin> = []
+        for glob in visibleRustGlobs(lookup) {
+            let located = RustModules.LocatedUse(file: lookup.file, entry: glob)
+            guard let path = rustExternalGlobPath(located, in: module), let root = path.first else { continue }
+            if Self.standardRustCrates.contains(root) {
+                let standard = Self.standardGlobTraits[Array(path.dropFirst()), default: []]
+                if let identity = standard.first(where: { $0.last == name }) {
+                    known.insert(.standard(identity))
+                    continue
+                }
+                // The builtin prelude remains available alongside ordinary standard module globs.
+                if Self.preludeTraits.contains(name) {
+                    continue
+                }
+            } else if let identity = Self.dependencyPreludeNames[path + [name]] {
+                known.insert(.dependency(identity))
+                continue
+            } else if Self.preludeTraits.contains(name), Self.dependencyPreludeTraits[path] != nil {
+                continue
+            }
+            opaque.insert(.glob(name: name, module: module, file: lookup.file, entry: glob))
+        }
+        return known.union(opaque)
+    }
 
-    private static let preludeTraits: Set<String> = [
-        "AsMut", "AsRef", "Clone", "Copy", "Default", "DoubleEndedIterator", "Drop", "Eq", "ExactSizeIterator",
-        "Extend", "Fn", "FnMut", "FnOnce", "From", "FromIterator", "Into", "IntoIterator", "Iterator", "Ord",
-        "PartialEq", "PartialOrd", "ToOwned", "ToString", "TryFrom", "TryInto"
-    ]
+    private func rustExternalGlob(
+        _ located: RustModules.LocatedUse<RustModules.Glob>,
+        in module: RustModules.Module,
+        exposes origins: Set<RustTraitOrigin>
+    ) -> Bool {
+        guard let path = rustExternalGlobPath(located, in: module), let root = path.first else { return false }
+        let isStandard = Self.standardRustCrates.contains(root)
+        let standard = Array(path.dropFirst())
+        return origins.contains {
+            switch $0 {
+            case let .standard(identity) where isStandard:
+                identity.dropLast().elementsEqual(standard)
+                    || Self.standardGlobTraits[standard, default: []].contains(identity)
+            case let .dependency(identity) where !isStandard:
+                identity.dropLast().elementsEqual(path)
+                    || Self.dependencyPreludeTraits[path, default: []].contains(identity)
+                    || Self.dependencyAliases.contains { alias, canonical in
+                        canonical == identity && alias.dropLast().elementsEqual(path)
+                    }
+            default:
+                false
+            }
+        }
+    }
 
     func rustOwners(
         _ spelling: String, in module: RustModules.Module, lookup: RustLookup?, depth: Int = 0
@@ -601,11 +622,5 @@ extension MemberTypeNames {
         guard files.count == 1, Set(origins.map(\.path)).count == 1 else { return nil }
         selected.origins = origins
         return selected
-    }
-}
-
-private extension Set<RustModules.Module> {
-    func isSubsetOfTrait(_ origins: Self) -> Bool {
-        count == 1 && isSubset(of: origins)
     }
 }

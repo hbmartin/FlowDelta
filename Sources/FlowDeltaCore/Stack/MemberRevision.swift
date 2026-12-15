@@ -108,6 +108,7 @@ package struct MemberTypeNames: Equatable, Sendable {
         let scope: MemberScope
         let implementation: RustModules.ImplHeader?
         let methodBounds: Set<RustModules.ImplBound>
+        let methodParameters: Set<String>
         let result: RustResultType?
     }
 
@@ -117,6 +118,7 @@ package struct MemberTypeNames: Equatable, Sendable {
         let scope: MemberScope
         let implementation: RustModules.ImplHeader?
         let methodBounds: Set<RustModules.ImplBound>
+        let methodParameters: Set<String>
     }
 
     struct PythonCallable: Hashable, Sendable {
@@ -246,7 +248,8 @@ package struct MemberTypeNames: Equatable, Sendable {
                 spelling: spelling,
                 scope: scope,
                 implementation: signature?.implementation,
-                methodBounds: signature?.methodBounds ?? []
+                methodBounds: signature?.methodBounds ?? [],
+                methodParameters: signature?.methodParameters ?? []
             ))
         }
         for module in modules {
@@ -258,7 +261,8 @@ package struct MemberTypeNames: Equatable, Sendable {
                 trait: trait,
                 scope: scope,
                 implementation: signature?.implementation,
-                methodBounds: signature?.methodBounds ?? [],
+                methodBounds: signature?.dispatchBounds ?? [],
+                methodParameters: signature?.methodParameters ?? [],
                 result: result.map {
                     RustResultType(spelling: $0, module: module, scope: scope, owner: owner, ownerSpelling: spelling)
                 }

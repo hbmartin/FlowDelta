@@ -100,4 +100,36 @@ final class PR80RustContextTests: XCTestCase {
         manifest.inheritedEdition = 2015
         XCTAssertEqual(manifest.targets(in: "src", files: Self.benches), ["src/lib.rs", "benches/perf.rs"])
     }
+
+    func testDottedWorkspaceEditionControlsBenchmarkDiscoveryOnEachSide() async throws {
+        let repository = try TemporaryGitRepository()
+        try repository.write("""
+        [package]
+        name = "member"
+        edition.workspace = true
+        [[bench]]
+        name = "perf"
+        """, to: "member/Cargo.toml")
+        try repository.write("", to: "member/src/lib.rs")
+        try repository.write("mod other; fn main() {}", to: "member/benches/perf.rs")
+        let path = "member/benches/other.rs"
+        for edition in [2015, 2018] {
+            try repository.write("""
+            [workspace]
+            members = ["member"]
+            package . edition = "\(edition)"
+            """, to: "Cargo.toml")
+            try repository.write("pub fn hit() -> u16 { \(edition) }", to: path)
+            try repository.commit("edition \(edition)")
+        }
+        let comparison = try await GitCLIRevisionProvider().comparison(
+            repositoryURL: repository.url, base: "HEAD^", target: "HEAD"
+        )
+        let change = try XCTUnwrap(comparison.files.first { $0.path == path })
+        let old = try RustModules.Index(snapshots: [XCTUnwrap(change.old)])
+        let new = try RustModules.Index(snapshots: [XCTUnwrap(change.new)])
+        let included = RustModules.Module(crate: "member/benches/perf.rs", path: ["other"])
+        XCTAssertEqual(old.modules(at: path), [included])
+        XCTAssertEqual(new.modules(at: path), [included, .init(crate: path, path: [])])
+    }
 }

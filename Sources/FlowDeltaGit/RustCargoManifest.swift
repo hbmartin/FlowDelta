@@ -45,14 +45,16 @@ struct RustCargoManifest {
 
     init(_ text: String) {
         var inPackage = false
+        var inWorkspace = false
         var inWorkspacePackage = false
         var target: Int?
         for line in text.split(whereSeparator: \.isNewline) {
             let content = Self.content(of: line)
             if content.hasPrefix("[") {
                 inPackage = content == "[package]"
+                inWorkspace = content == "[workspace]"
                 inWorkspacePackage = content == "[workspace.package]"
-                isWorkspace = isWorkspace || content == "[workspace]" || inWorkspacePackage
+                isWorkspace = isWorkspace || inWorkspace || inWorkspacePackage
                 target = nil
                 if let kind = TargetKind(rawValue: content) {
                     target = manualTargets.count
@@ -62,11 +64,11 @@ struct RustCargoManifest {
             }
             let pair = content.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
             guard pair.count == 2 else { continue }
+            let key = pair[0].split(separator: ".").map { $0.trimmingCharacters(in: .whitespaces) }
+                .joined(separator: ".")
             if inPackage {
-                let key = pair[0].split(separator: ".").map { $0.trimmingCharacters(in: .whitespaces) }
-                    .joined(separator: ".")
                 package[key] = pair[1]
-            } else if inWorkspacePackage, pair[0] == "edition" {
+            } else if (inWorkspacePackage && key == "edition") || (inWorkspace && key == "package.edition") {
                 workspaceEdition = Self.string(pair[1]).flatMap(Int.init)
             } else if let target {
                 switch pair[0] {
@@ -110,17 +112,27 @@ struct RustCargoManifest {
         return Set(manualTargets.flatMap(targetCandidates).map { prefix + $0 })
     }
 
-    func targets(in sourceDirectory: String, files: Set<String>) -> Set<String> {
+    func configuredTargets(
+        in sourceDirectory: String, files: Set<String>, verified: Set<String>? = nil
+    ) -> Set<String> {
         let prefix = String(sourceDirectory.dropLast(3))
-        let configured = manualTargets.compactMap { target -> String? in
+        return Set(manualTargets.compactMap { target -> String? in
             let paths = targetCandidates(target).map { prefix + $0 }
             if target.path != nil || target.kind == .library {
                 return paths.first
             }
+            if let verified, !paths.allSatisfy(verified.contains) {
+                return nil
+            }
             let existing = paths.filter(files.contains)
             return existing.count == 1 ? existing.first : nil
-        }
-        guard isPackage else { return Set(configured) }
+        })
+    }
+
+    func targets(in sourceDirectory: String, files: Set<String>) -> Set<String> {
+        let prefix = String(sourceDirectory.dropLast(3))
+        let configured = configuredTargets(in: sourceDirectory, files: files)
+        guard isPackage else { return configured }
         let modern = isEdition2018OrLater
         let discovered = files.filter { file in
             guard file.hasPrefix(prefix) else { return false }
