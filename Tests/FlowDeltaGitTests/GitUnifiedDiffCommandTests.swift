@@ -10,7 +10,9 @@ final class GitUnifiedDiffCommandTests: XCTestCase {
 
     private let base = String(repeating: "a", count: 40)
     private let target = String(repeating: "b", count: 40)
-    private let options = ["--literal-pathspecs", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv"]
+    private let options = [
+        "--literal-pathspecs", "diff", "-U0", "--inter-hunk-context=0", "--no-color", "--no-ext-diff", "--no-textconv"
+    ]
 
     func testEachPairRevisionSpecAllowsHasItsGitDiffCommand() throws {
         XCTAssertEqual(
@@ -70,7 +72,10 @@ final class GitUnifiedDiffCommandTests: XCTestCase {
             Command.untrackedArguments(path: "New.swift"),
             options + ["--no-index", "--", "/dev/null", "New.swift"]
         )
-        XCTAssertEqual(Command.options, ["-U0", "--no-color", "--no-ext-diff", "--no-textconv"])
+        XCTAssertEqual(
+            Command.options,
+            ["-U0", "--inter-hunk-context=0", "--no-color", "--no-ext-diff", "--no-textconv"]
+        )
     }
 
     /// Run in the top level by a git without FlowDelta's environment, the commands print the provider's diffs for every
@@ -114,6 +119,26 @@ final class GitUnifiedDiffCommandTests: XCTestCase {
         XCTAssertEqual(diffs, 7)
         let globbed = try Command.arguments(base: .commit(baseID), target: .commit(headID), path: "[id].swift")
         XCTAssertTrue(try git(Array(globbed.dropFirst()), in: repository).contains("i.swift"))
+    }
+
+    /// A configured `diff.interHunkContext` would join nearby hunks with the lines between them, which the gutter
+    /// would read as changed.
+    func testConfiguredInterHunkContextLeavesHunksApart() async throws {
+        let repository = try TemporaryGitRepository()
+        try repository.write("a\nb\nc\nd\ne\n", to: "Value.swift")
+        try repository.commit("base")
+        try repository.write("A\nb\nc\nd\nE\n", to: "Value.swift")
+        try repository.commit("target")
+        try repository.git(["config", "diff.interHunkContext", "5"])
+
+        let comparison = try await GitCLIRevisionProvider().comparison(
+            repositoryURL: repository.url, base: "HEAD^", target: "HEAD"
+        )
+
+        let diff = try XCTUnwrap(comparison.files.first?.unifiedDiff)
+        let lines = diff.split(separator: "\n")
+        XCTAssertEqual(lines.filter { $0.hasPrefix("@@ ") }.count, 2, diff)
+        XCTAssertFalse(lines.contains { $0.hasPrefix(" ") }, diff)
     }
 
     /// Runs the system git in `repository` without FlowDelta's environment, accepting the status 1 of a `--no-index`

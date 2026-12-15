@@ -24,9 +24,9 @@ public enum GitUnifiedDiffCommand {
     /// The global option every argument list starts with, so that pathspecs are literal.
     private static let globalOptions = ["--literal-pathspecs"]
 
-    /// The `git diff` options of every unified diff: no context lines, no color, no external diff driver and no
-    /// textconv filter.
-    public static let options = ["-U0", "--no-color"] + GitRawDiff.rawContentOptions
+    /// The `git diff` options of every unified diff: no context lines, not even between hunks when the repository
+    /// configures `diff.interHunkContext`, no color, no external diff driver and no textconv filter.
+    public static let options = ["-U0", "--inter-hunk-context=0", "--no-color"] + GitRawDiff.rawContentOptions
 
     /// The arguments that diff one file from `base` to `target`.
     ///
