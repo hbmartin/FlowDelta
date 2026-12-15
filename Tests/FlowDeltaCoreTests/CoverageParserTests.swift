@@ -19,11 +19,31 @@ final class CoverageParserTests: XCTestCase {
         XCTAssertEqual(file.lines, [
             LineCoverage(line: 0, hits: 3),
             LineCoverage(line: 1, hits: 0),
-            LineCoverage(line: 3, hits: 1)
+            LineCoverage(line: 3, hits: 1, checksum: "abc123")
         ])
         XCTAssertEqual(file.branches, [
             BranchCoverage(line: 3, block: "0", branch: "0", taken: 2),
             BranchCoverage(line: 3, block: "0", branch: "1", taken: nil)
+        ])
+    }
+
+    func testLCOVKeepsTheChecksumFieldAndSkipsTheEndLine() throws {
+        let data = try LCOVParser.parse("""
+        SF:a.swift
+        DA:1,1,Y2tS7dm8HuHXQkpaDD6Aew
+        DA:2,0,
+        DA:3,2,,4
+        DA:5,1,df5ynNo+d779XvEdqpfxhQ,6
+        end_of_record
+        """)
+        XCTAssertEqual(data.file(at: "a.swift")?.lines, [
+            LineCoverage(line: 0, hits: 1, checksum: "Y2tS7dm8HuHXQkpaDD6Aew"),
+            LineCoverage(line: 1, hits: 0),
+            LineCoverage(line: 2, hits: 2),
+            LineCoverage(line: 4, hits: 1, checksum: "df5ynNo+d779XvEdqpfxhQ")
+        ])
+        XCTAssertEqual(data.file(at: "a.swift")?.lines.map(\.checksum), [
+            "Y2tS7dm8HuHXQkpaDD6Aew", nil, nil, "df5ynNo+d779XvEdqpfxhQ"
         ])
     }
 

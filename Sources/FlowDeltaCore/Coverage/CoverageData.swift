@@ -6,17 +6,27 @@ public protocol CoverageProviding: Sendable {
 }
 
 /// Execution counts a coverage tool recorded, by the source path the tool wrote.
+///
+/// Coverage can say what source it was recorded for: the revision on the whole, a SHA-256 digest of each file's
+/// text, and a checksum of each line's text. A coverage report treats a file whose stamps disagree with the target
+/// as stale. Without stamps, the host decides whether the coverage describes the target.
 public struct CoverageData: Codable, Hashable, Sendable {
     /// One entry per source path, sorted by path.
     public let files: [FileCoverage]
+    /// The revision the coverage was recorded at, as FlowDelta names revisions: a full commit object ID, or
+    /// `RevisionIdentity.index` or `RevisionIdentity.workingTree`. A coverage report treats every file as stale when
+    /// it differs from the report's target. The index and the working tree change without a new name, so coverage
+    /// recorded there should also carry each file's `sourceDigest`. Nil when unknown, and never encoded then.
+    public let revision: RevisionIdentity?
 
     /// Merges entries that share a path and sorts them by path.
-    public init(files: [FileCoverage]) {
+    public init(files: [FileCoverage], revision: RevisionIdentity? = nil) {
         var byPath: [String: FileCoverage] = [:]
         for file in files {
             byPath[file.path] = byPath[file.path].map { $0.merging(file) } ?? file
         }
         self.files = byPath.values.sorted { $0.path < $1.path }
+        self.revision = revision
     }
 
     /// The coverage recorded for the source at exactly `path`, if any.
@@ -26,8 +36,12 @@ public struct CoverageData: Codable, Hashable, Sendable {
 
     /// Both sets of coverage combined, as if the runs that recorded them had run together: hits add up, and a line
     /// that ran fully in either run is fully covered.
+    ///
+    /// The result keeps `revision` only when both sets name the same one; otherwise its revision is unknown and the
+    /// host decides, as without a revision. Digests and checksums merge as `FileCoverage` and `LineCoverage` merge
+    /// them.
     public func merging(_ other: CoverageData) -> CoverageData {
-        CoverageData(files: files + other.files)
+        CoverageData(files: files + other.files, revision: revision == other.revision ? revision : nil)
     }
 }
 
@@ -39,10 +53,24 @@ public struct FileCoverage: Codable, Hashable, Sendable {
     public let lines: [LineCoverage]
     /// Branch records, sorted by line, block and branch.
     public let branches: [BranchCoverage]
+    /// The digest of the source text the coverage was recorded for, as `sourceDigest(of:)` computes it from the text
+    /// a `SourceSnapshot` holds. A coverage report treats the file as stale when the target text has another digest.
+    ///
+    /// Coverage of one file with different digests, such as from two runs over different source, merges into the
+    /// distinct digests sorted and joined with commas, which matches no text. Nil when unknown, and never encoded
+    /// then.
+    public let sourceDigest: String?
 
-    /// Merges records that share a line (or a line, block and branch) and sorts them.
-    public init(path: String, lines: [LineCoverage], branches: [BranchCoverage] = []) {
+    /// Merges records that share a line (or a line, block and branch) and sorts them. An empty `sourceDigest` counts
+    /// as none.
+    public init(
+        path: String,
+        lines: [LineCoverage],
+        branches: [BranchCoverage] = [],
+        sourceDigest: String? = nil
+    ) {
         self.path = path
+        self.sourceDigest = sourceDigest?.isEmpty == false ? sourceDigest : nil
         var lineByNumber: [Int: LineCoverage] = [:]
         for line in lines {
             lineByNumber[line.line] = lineByNumber[line.line].map { $0.merging(line) } ?? line
@@ -55,8 +83,26 @@ public struct FileCoverage: Codable, Hashable, Sendable {
         self.branches = branchByKey.values.sorted { $0.key < $1.key }
     }
 
+    /// The records of every file in `files` merged under `path`, with their digests merged as `merging(_:)` merges
+    /// them.
+    package init(path: String, merging files: [FileCoverage]) {
+        self.init(
+            path: path,
+            lines: files.flatMap(\.lines),
+            branches: files.flatMap(\.branches),
+            sourceDigest: files.reduce(String?.none) { CoverageStamp.merged($0, $1.sourceDigest) }
+        )
+    }
+
+    /// The lowercase hexadecimal SHA-256 of the UTF-8 encoding of `text`, the source text as a `SourceSnapshot`
+    /// holds it. Hosts that stamp coverage with `sourceDigest` compute it with this, from the text the coverage was
+    /// recorded for.
+    public static func sourceDigest(of text: String) -> String {
+        SHA256.hexDigest(of: text)
+    }
+
     func merging(_ other: FileCoverage) -> FileCoverage {
-        FileCoverage(path: path, lines: lines + other.lines, branches: branches + other.branches)
+        FileCoverage(path: path, merging: [self, other])
     }
 
     /// The largest line any record names, or nil without records.
@@ -74,12 +120,21 @@ public struct LineCoverage: Codable, Hashable, Sendable {
     /// True when some code on the line ran and some did not, as when a Go line starts a block that never ran.
     /// Nil otherwise, and never encoded then.
     public let isPartial: Bool?
+    /// The checksum of the line's source text when the coverage was recorded, as lcov writes it in a `DA` record:
+    /// the MD5 of the line's UTF-8 bytes, without its line feed and its first carriage return, in base64 without
+    /// `=` padding. A coverage report treats the file as stale when the target line has another checksum.
+    ///
+    /// Records of one line with different checksums merge into the distinct checksums sorted and joined with commas,
+    /// which matches no line. Nil when the tool recorded none, and never encoded then.
+    public let checksum: String?
 
-    public init(line: Int, hits: Int, isPartial: Bool = false) {
+    /// An empty `checksum` counts as none.
+    public init(line: Int, hits: Int, isPartial: Bool = false, checksum: String? = nil) {
         precondition(line >= 0)
         self.line = line
         self.hits = max(0, hits)
         self.isPartial = isPartial && hits > 0 ? true : nil
+        self.checksum = checksum?.isEmpty == false ? checksum : nil
     }
 
     /// The line's state ignoring branch records.
@@ -92,7 +147,8 @@ public struct LineCoverage: Codable, Hashable, Sendable {
         return LineCoverage(
             line: line,
             hits: overflow ? Int.max : sum,
-            isPartial: max(execution, other.execution) == .partial
+            isPartial: max(execution, other.execution) == .partial,
+            checksum: CoverageStamp.merged(checksum, other.checksum)
         )
     }
 }
@@ -145,5 +201,26 @@ enum LineExecution: Int, Comparable {
 
     static func < (lhs: LineExecution, rhs: LineExecution) -> Bool {
         lhs.rawValue < rhs.rawValue
+    }
+}
+
+/// What source coverage was recorded for, as a file digest or a line checksum names it.
+enum CoverageStamp {
+    /// Two stamps of the same source combined: the one given when they are equal or one is missing, or else the
+    /// distinct stamps sorted and joined with commas. Neither digests nor checksums hold commas, so a combined stamp
+    /// matches no source, and combining is the same in any order.
+    static func merged(_ lhs: String?, _ rhs: String?) -> String? {
+        guard let lhs, let rhs, lhs != rhs else { return lhs ?? rhs }
+        let stamps = Set(lhs.split(separator: ",", omittingEmptySubsequences: false))
+            .union(rhs.split(separator: ",", omittingEmptySubsequences: false))
+        return stamps.map(String.init).sorted().joined(separator: ",")
+    }
+
+    /// The source digest of each coverage path that has one, merged across entries that repeat a path.
+    static func digests(in coverage: CoverageData) -> [String: String] {
+        Dictionary(
+            coverage.files.compactMap { file in file.sourceDigest.map { (file.path, $0) } },
+            uniquingKeysWith: { merged($0, $1) ?? $0 }
+        )
     }
 }

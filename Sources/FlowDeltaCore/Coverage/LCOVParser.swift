@@ -1,8 +1,10 @@
 /// Reads lcov tracefiles: `SF` starts a source file, `DA` and `BRDA` record line and branch hits, and
 /// `end_of_record` ends the file. lcov numbers lines from 1; the result numbers them from 0.
 ///
-/// Other uppercase records, such as `TN`, `VER`, `FN`, `FNDA`, `FNF`, `FNH`, `LF`, `LH`, `BRF` and `BRH`, are
-/// skipped. Records for a line below 1 are skipped, and a source file that appears more than once is merged.
+/// A `DA` record's optional third field is the line's checksum, which `lcov --checksum` writes and the result keeps
+/// as `LineCoverage.checksum`; a fourth field, the end line lcov 2 may add, is skipped. Other uppercase records,
+/// such as `TN`, `VER`, `FN`, `FNDA`, `FNF`, `FNH`, `LF`, `LH`, `BRF` and `BRH`, are skipped. Records for a line
+/// below 1 are skipped, and a source file that appears more than once is merged.
 public enum LCOVParser {
     public static func parse(_ text: String) throws -> CoverageData {
         var reader = Reader()
@@ -57,14 +59,15 @@ public enum LCOVParser {
             branches = []
         }
 
-        /// `DA:<line>,<hits>[,<checksum>]`.
+        /// `DA:<line>,<hits>[,<checksum>][,<end>]`, where lcov 2 writes an empty checksum before an end line.
         private mutating func readLine(_ value: Substring) throws(CoverageParseError.Reason) {
             let fields = value.split(separator: ",", omittingEmptySubsequences: false)
             guard fields.count >= 2, let line = CoverageText.integer(fields[0]),
                   let hits = CoverageText.integer(fields[1])
             else { throw .malformedRecord }
             if line >= 1 {
-                lines.append(LineCoverage(line: line - 1, hits: hits))
+                let checksum = fields.count > 2 ? String(fields[2]) : nil
+                lines.append(LineCoverage(line: line - 1, hits: hits, checksum: checksum))
             }
         }
 
@@ -85,5 +88,20 @@ public enum LCOVParser {
                 ))
             }
         }
+    }
+}
+
+package extension LCOVParser {
+    /// The checksum lcov writes in a `DA` record for the source line `line`, given without its line feed: the MD5 of
+    /// its bytes after the first carriage return is removed, in base64 without `=` padding, as Perl's
+    /// `Digest::MD5::md5_base64` writes it.
+    static func checksum(ofLine line: Substring.UTF8View) -> String {
+        guard let carriageReturn = line.firstIndex(of: UInt8(ascii: "\r")) else { return MD5.base64Digest(line) }
+        return MD5.base64Digest(Array(line[..<carriageReturn]) + line[line.index(after: carriageReturn)...])
+    }
+
+    /// The lines of `text` as lcov reads them to checksum, by 0-based line: the UTF-8 bytes between line feeds.
+    static func checksumLines(of text: String) -> [Substring.UTF8View] {
+        text.utf8.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: false)
     }
 }
