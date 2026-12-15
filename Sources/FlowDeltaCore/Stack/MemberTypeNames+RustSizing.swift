@@ -28,10 +28,10 @@ extension MemberTypeNames {
         if let parameter = context.parameters[spelling] {
             return parameter
         }
-        if !RustModules.receiverIndirections(spelling).isEmpty || Self.rustSizedPrimitives.contains(spelling) {
-            return .applies
+        if let primitive = rustPrimitiveSizing(spelling, in: context) {
+            return primitive
         }
-        if spelling == "str" || spelling.hasPrefix("dyn ") {
+        if spelling.hasPrefix("dyn ") {
             return .different
         }
         if let open = spelling.first, open == "(" || open == "[", RustTypeSpelling(spelling).topLevelOffsets() == [0] {
@@ -118,6 +118,35 @@ extension MemberTypeNames {
             return !absolute && Self.standardRustTypes[leaf] != nil
         }
         return Self.standardRustTypes[leaf, default: []].contains(expanded.joined(separator: "::"))
+    }
+
+    /// References and pointers are sized, and so is each primitive type but `str`, unless a type in scope takes
+    /// the primitive's name.
+    private func rustPrimitiveSizing(_ spelling: String, in context: RustSizingContext) -> RustApplicability? {
+        if !RustModules.receiverIndirections(spelling).isEmpty {
+            return .applies
+        }
+        let sized = Self.rustSizedPrimitives.contains(spelling)
+        guard sized || spelling == "str", !rustPrimitiveIsShadowed(spelling, in: context) else { return nil }
+        return sized ? .applies : .different
+    }
+
+    /// Whether a primitive's name binds to a type instead: one that a declaration, an import or a glob brings into
+    /// scope, or whatever an import from an unanalyzed crate names. A module of that name, such as `std::str` or a
+    /// local `mod u8`, leaves the primitive type as it is, as does an import from `std::primitive`.
+    private func rustPrimitiveIsShadowed(_ name: String, in context: RustSizingContext) -> Bool {
+        guard MemberReferences.isIdentifier(name) else { return false }
+        let owners = rustQualifiedOwners(name, in: context.module, scope: context.scope).map(Self.nominalRustOwner)
+        if !owners.isEmpty {
+            return owners.contains { rustTypes[$0] != nil || rustIndex?.typePaths.contains($0) == true }
+        }
+        let scope = context.scope
+        let lookup = RustLookup(file: scope.path, inline: scope.rustInlineModule, offset: scope.rustOffset ?? -1)
+        return visibleRustTypeImports(lookup, in: context.module).contains { binding in
+            guard binding.local == name, let root = binding.path.first else { return false }
+            let standard = Self.standardRustCrates.contains(root)
+            return !(standard && [[root, name], [root, "primitive", name]].contains(binding.path))
+        }
     }
 
     private static let rustSizedPrimitives: Set<String> = [
