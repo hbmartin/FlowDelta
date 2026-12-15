@@ -48,10 +48,15 @@ extension CallResolver {
         let names = index.typeNames(on: scope.side)
         let callerMethods = caller.candidates(named: RustModules.identifier(caller.entity.name))
         let enclosing = callerMethods.first { $0.node == caller.node }?.rustTraitOrigins ?? [:]
+        let oneSegment = RustModules.pathSegments(candidate.rustTrait ?? "").count == 1
         return !modules.isEmpty && modules.allSatisfy { module in
             let sameCrate = candidate.rustTraitOrigins.filter { $0.key.crate == module.crate }
             let declarations = sameCrate.isEmpty ? candidate.rustTraitOrigins : sameCrate
-            guard !declarations.isEmpty else { return false }
+            // A trait name with no identity, such as a crate path into a file that is not analyzed, still resolves
+            // where the impl compiles, so the impl's own module can call it.
+            guard declarations.values.contains(where: { !$0.isEmpty }) else {
+                return oneSegment && candidate.rustModules.contains(module)
+            }
             return declarations.values.allSatisfy { origins in
                 guard origins.count == 1 else { return false }
                 if names.rustTraitIsVisible(origins, in: module, scope: scope) {

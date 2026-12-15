@@ -50,4 +50,27 @@ final class PR82RustResolutionTests: XCTestCase {
             "<Pick as Run>.run -> Pick.p_helper receiver added"
         ])
     }
+
+    /// A trait with no identity, such as a crate path into a file that is not analyzed, still compiles in the impl's
+    /// own module when the impl names it in one segment, so that module can call it. Another module cannot.
+    func testATraitWithoutAnIdentityIsCallableInTheImplsModule() throws {
+        let report = try analyzeMembers([
+            ("src/lib.rs", .rust, "", "mod store;\nmod mem;\nmod other;\n"),
+            ("src/mem.rs", .rust, "", """
+            use crate::store::Store;
+            pub struct Mem;
+            impl Store for Mem { fn get(&self) -> u8 { 1 } }
+            fn run(m: Mem) -> u8 { m.get() }
+            """),
+            ("src/other.rs", .rust, "", """
+            use crate::mem::Mem;
+            use crate::store::Store;
+            fn fetch(m: Mem) -> u8 { m.get() }
+            """)
+        ])
+        XCTAssertEqual(callEdges(in: report, from: ["run", "fetch"]), [
+            "fetch -> ?get - added",
+            "run -> <Mem as Store>.get receiver added"
+        ])
+    }
 }
