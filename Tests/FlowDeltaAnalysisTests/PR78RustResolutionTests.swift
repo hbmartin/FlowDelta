@@ -215,7 +215,7 @@ final class PR78RustResolutionTests: XCTestCase {
     }
 
     /// A glob of a standard module brings in its traits, and `std::io::prelude::*` its prelude's, while another
-    /// module's glob does not. A documented dependency prelude also brings in its documented traits.
+    /// module's glob does not. A dependency's prelude glob brings in its crate's traits, but not another crate's.
     func testExternalGlobsBringTheirTraitsIntoScope() throws {
         let report = try analyzeMembers([("src/lib.rs", .rust, "", """
         pub mod source {

@@ -115,4 +115,46 @@ final class PR80RustResolutionTests: XCTestCase {
             "other.save -> ?serialize - added"
         ])
     }
+
+    /// A dependency's `prelude` re-exports traits from across its crate, so its glob brings in any trait of that
+    /// crate, but not another crate's. A glob of another of its modules brings in only that module's traits.
+    func testADependencysPreludeGlobBringsInItsCratesTraits() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        pub mod conn {
+            pub struct Conn;
+            impl futures::Sink<u8> for Conn { fn start_send(&self) {} }
+            impl futures::io::AsyncRead for Conn { fn poll_read(&self) {} }
+            impl futures::stream::Stream for Conn { fn poll_next(&self) {} }
+            pub struct Out;
+            impl tokio::io::AsyncWriteExt for Out { fn write_all(&self) {} }
+        }
+        pub mod user {
+            use crate::conn::{Conn, Out};
+            use futures::prelude::*;
+            fn go(c: Conn) { c.start_send(); c.poll_read(); c.poll_next(); }
+            fn write(o: Out) { o.write_all(); }
+        }
+        pub mod tokio_user {
+            use crate::conn::{Conn, Out};
+            use tokio::prelude::*;
+            fn go(c: Conn) { c.start_send(); }
+            fn write(o: Out) { o.write_all(); }
+        }
+        pub mod narrow {
+            use crate::conn::Conn;
+            use futures::io::*;
+            fn go(c: Conn) { c.start_send(); c.poll_read(); }
+        }
+        """)])
+        XCTAssertEqual(callEdges(in: report.callGraph).filter { !$0.hasPrefix("conn.") }, [
+            "narrow.go -> ?start_send - added",
+            "narrow.go -> conn.<Conn as futures::io::AsyncRead>.poll_read receiver added",
+            "tokio_user.go -> ?start_send - added",
+            "tokio_user.write -> conn.<Out as tokio::io::AsyncWriteExt>.write_all receiver added",
+            "user.go -> conn.<Conn as futures::Sink<u8>>.start_send receiver added",
+            "user.go -> conn.<Conn as futures::io::AsyncRead>.poll_read receiver added",
+            "user.go -> conn.<Conn as futures::stream::Stream>.poll_next receiver added",
+            "user.write -> ?write_all - added"
+        ])
+    }
 }

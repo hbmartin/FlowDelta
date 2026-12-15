@@ -239,8 +239,9 @@ extension MemberTypeNames {
             || !["crate", "self", "super", "Self"].contains(root) && !hasRustLocalOwner(root, in: module))
     }
 
-    /// Whether a glob of an unanalyzed crate brings in one of the trait's identities (`rustTraitOrigins`): a
-    /// a trait of that exact module, or a documented prelude re-export.
+    /// Whether a glob of an unanalyzed crate brings in one of the trait's identities (`rustTraitOrigins`): a trait
+    /// of that exact module, or of a standard prelude. A dependency's `prelude` re-exports traits from across its
+    /// crate, so its glob brings in any trait of that crate.
     private func rustExternalGlob(
         _ located: RustModules.LocatedUse<RustModules.Glob>,
         in module: RustModules.Module,
@@ -254,8 +255,10 @@ extension MemberTypeNames {
         else { return false }
         let external = origins.filter(\.crate.isEmpty)
         guard ["std", "core", "alloc"].contains(root) else {
-            let known = Self.externalPreludeTraits[expanded.path, default: []]
-            return external.contains { $0.path.dropLast().elementsEqual(expanded.path) || known.contains($0.path) }
+            let prelude = expanded.path.last == "prelude"
+            return external.contains {
+                $0.path.dropLast().elementsEqual(expanded.path) || prelude && $0.path.count > 1 && $0.path.first == root
+            }
         }
         let rest = Array(expanded.path.dropFirst())
         let prelude = Self.standardPreludeTraits[rest] ?? []
@@ -265,10 +268,6 @@ extension MemberTypeNames {
     /// The traits a standard prelude module's glob brings in beside its own, by their `rustTraitOrigins` identity.
     private static let standardPreludeTraits: [[String]: Set<[String]>] = [
         ["io", "prelude"]: [["io", "Read"], ["io", "Write"], ["io", "BufRead"], ["io", "Seek"]]
-    ]
-
-    private static let externalPreludeTraits: [[String]: Set<[String]>] = [
-        ["futures", "prelude"]: [["futures", "Stream"], ["futures", "stream", "Stream"]]
     ]
 
     private static let preludeTraits: Set<String> = [
