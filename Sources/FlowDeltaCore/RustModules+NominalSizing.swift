@@ -3,8 +3,45 @@ import SwiftTreeSitter
 extension RustModules {
     enum NominalSizing: Hashable, Sendable {
         case sized
-        /// The type of a struct's last field, and the parameters whose arguments it may name.
+        /// The type of a struct's last field or an alias's target, and the parameters whose arguments it may name.
         case tail(String, parameters: [SizingParameter])
+    }
+
+    /// A type alias, which no entity records, with what its declaration says about its size.
+    struct SizingDeclaration: Hashable, Sendable {
+        /// The inline modules the declaration is in, then its name.
+        let path: [String]
+        let offset: Int
+        let sizing: NominalSizing?
+    }
+
+    /// Records what a module's struct, enum, union or alias says about its size. A `type` item in a trait or an
+    /// impl is an associated type, which no path names.
+    static func recordSizing(
+        of node: Node,
+        in module: [String],
+        written: (Node) -> String,
+        gatesField: (Node) -> Bool,
+        into facts: inout FileFacts
+    ) {
+        guard let kind = node.nodeType, ["struct_item", "enum_item", "union_item", "type_item"].contains(kind),
+              let parent = node.parent, parent.nodeType == "source_file" || parent.parent?.nodeType == "mod_item",
+              let name = node.child(byFieldName: "name")
+        else { return }
+        switch kind {
+        case "struct_item":
+            facts.nominalSizing[node.range.location] = structSizing(
+                of: node, written: written, configurationGatesField: gatesField
+            )
+        case "type_item":
+            facts.sizingDeclarations.append(SizingDeclaration(
+                path: module + [identifier(written(name))],
+                offset: node.range.location,
+                sizing: aliasSizing(of: node, written: written)
+            ))
+        default:
+            facts.nominalSizing[node.range.location] = .sized
+        }
     }
 
     /// A type or const parameter, in the order of the arguments that fill it. Lifetimes fill no slot.
@@ -46,6 +83,12 @@ extension RustModules {
         guard !gatesTail, !gatesNext else { return nil }
         guard let tail else { return .sized }
         return .tail(written(tail), parameters: sizingParameters(of: node, written: written))
+    }
+
+    /// An alias has the size of its target, with its arguments in place of its parameters.
+    private static func aliasSizing(of node: Node, written: (Node) -> String) -> NominalSizing? {
+        guard !node.hasError, let target = node.child(byFieldName: "type") else { return nil }
+        return .tail(written(target), parameters: sizingParameters(of: node, written: written))
     }
 
     private static func sizingParameters(of node: Node, written: (Node) -> String) -> [SizingParameter] {

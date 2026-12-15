@@ -100,4 +100,48 @@ final class PR86RustSizingTests: XCTestCase {
             "Holder<Trailing>.trailing -> ?choose - added"
         ])
     }
+
+    /// An alias has its target's size, with its arguments in place of its parameters. An associated type in a trait
+    /// or an impl is no alias.
+    func testAnAliasHasItsTargetsSize() throws {
+        let report = try analyzeMembers([
+            ("src/lib.rs", .rust, "", """
+            mod inner;
+            pub struct Holder<T: ?Sized>(Box<T>);
+            impl<T: Sized> Holder<T> { fn choose() -> u8 { 5 } fn pick() -> u8 { 6 } }
+            pub trait Pick { fn pick() -> u8; }
+            pub struct Tail<T: ?Sized>(T);
+            pub type Byte = u8;
+            pub type Text = str;
+            pub type Wrapped<T> = Tail<T>;
+            pub type Defaulted<T = str> = Tail<T>;
+            pub trait Named { type Byte: ?Sized; }
+            impl Named for u8 { type Byte = str; }
+            impl Pick for Holder<Text> { fn pick() -> u8 { 9 } }
+            impl Holder<Byte> { fn sized_alias() -> u8 { Self::choose() } }
+            impl Holder<Text> { fn unsized_alias() -> u8 { Self::pick() } }
+            impl Holder<Wrapped<u8>> { fn generic_alias() -> u8 { Self::choose() } }
+            impl Holder<Wrapped<str>> { fn unsized_argument() -> u8 { Self::choose() } }
+            impl Holder<Defaulted> { fn unsized_default() -> u8 { Self::choose() } }
+            impl Holder<inner::Deep> { fn other_module() -> u8 { Self::choose() } }
+            """),
+            ("src/inner.rs", .rust, "", """
+            use crate::Tail;
+            pub type Deep = Tail<Local>;
+            pub struct Local(u8);
+            """)
+        ])
+        XCTAssertEqual(callEdges(in: report, from: [
+            "Holder<Byte>.sized_alias", "Holder<Text>.unsized_alias", "Holder<Wrapped<u8>>.generic_alias",
+            "Holder<Wrapped<str>>.unsized_argument", "Holder<Defaulted>.unsized_default",
+            "Holder<inner::Deep>.other_module"
+        ]), [
+            "Holder<Byte>.sized_alias -> Holder.choose receiver added",
+            "Holder<Defaulted>.unsized_default -> ?choose - added",
+            "Holder<Text>.unsized_alias -> <Holder<Text> as Pick>.pick receiver added",
+            "Holder<Wrapped<str>>.unsized_argument -> ?choose - added",
+            "Holder<Wrapped<u8>>.generic_alias -> Holder.choose receiver added",
+            "Holder<inner::Deep>.other_module -> Holder.choose receiver added"
+        ])
+    }
 }

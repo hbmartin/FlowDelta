@@ -87,6 +87,8 @@ package struct MemberTypeNames: Equatable, Sendable {
     var rustGlobs: [String: [RustModules.Glob]] = [:]
     var rustLexicalBlocks: [String: [Range<Int>]] = [:]
     private var rustNominalSizing: [String: [Int: RustModules.NominalSizing]] = [:]
+    /// The Rust type aliases by full path, each in the crates that include its file.
+    var rustAliases: [RustModules.Module: [RustAliasEntry]] = [:]
     var rustAssociatedTypes: [String: [RustAssociatedTypeEntry]] = [:]
     var rustArrayLengths: [String: [RustModules.ArrayLengthConstant]] = [:]
     var rustSelfContexts: [String: [RustSelfContext]] = [:]
@@ -95,6 +97,11 @@ package struct MemberTypeNames: Equatable, Sendable {
     struct RustAssociatedTypeEntry: Equatable, Sendable {
         let file: String
         let declaration: RustModules.AssociatedType
+    }
+
+    struct RustAliasEntry: Equatable, Sendable {
+        let file: String
+        let declaration: RustModules.SizingDeclaration
     }
 
     struct RustDeclaration: Hashable, Sendable {
@@ -154,6 +161,7 @@ package struct MemberTypeNames: Equatable, Sendable {
                 rustGlobs[snapshot.path] = facts?.globs
                 rustLexicalBlocks[snapshot.path] = facts?.lexicalBlocks
                 rustNominalSizing[snapshot.path] = facts?.nominalSizing
+                recordRustSizingDeclarations(facts?.sizingDeclarations ?? [], in: snapshot.path)
                 rustArrayLengths[snapshot.path] = facts?.arrayLengths.filter { $0.scope != nil }
                 for declaration in facts?.associatedTypes ?? [] {
                     rustAssociatedTypes[declaration.name, default: []].append(.init(

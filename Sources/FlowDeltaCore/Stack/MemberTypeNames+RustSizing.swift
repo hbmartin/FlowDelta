@@ -61,8 +61,8 @@ extension MemberTypeNames {
                 ? .applies : .uncertain
         }
         guard owners.count == 1, let owner = owners.first,
-              let declarations = rustTypes[Self.nominalRustOwner(owner)], declarations.count == 1,
-              let declaration = declarations.first, let sizing = declaration.sizing
+              let declaration = rustSizingDeclaration(of: Self.nominalRustOwner(owner), reader: context.scope),
+              let sizing = declaration.sizing
         else { return .uncertain }
         switch sizing {
         case .sized:
@@ -73,8 +73,7 @@ extension MemberTypeNames {
                 tail,
                 parameters: parameters,
                 arguments: arguments,
-                owner: owner,
-                scope: declaration.scope,
+                declaration: declaration,
                 in: context,
                 remaining: &remaining
             )
@@ -87,13 +86,13 @@ extension MemberTypeNames {
         _ tail: String,
         parameters: [RustModules.SizingParameter],
         arguments: [String],
-        owner: RustModules.Module,
-        scope: MemberScope,
+        declaration: RustSizingDeclaration,
         in context: RustSizingContext,
         remaining: inout Int
     ) -> RustApplicability {
         guard arguments.count <= parameters.count else { return .uncertain }
-        let module = RustModules.Module(crate: owner.crate, path: Array(owner.path.dropLast()))
+        let module = declaration.module
+        let scope = declaration.scope
         var sizing: [String: RustApplicability] = [:]
         for (index, parameter) in parameters.enumerated() {
             guard let name = parameter.name else { continue }

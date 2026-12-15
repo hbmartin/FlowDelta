@@ -8,6 +8,7 @@ package extension RustModules {
         var anonymousImports: [Import] = []
         var lexicalBlocks: [Range<Int>] = []
         var nominalSizing: [Int: NominalSizing] = [:]
+        var sizingDeclarations: [SizingDeclaration] = []
         var anonymousExports: [Import] = []
         package var globs: [Glob] = []
         var exports: [Import] = []
@@ -329,6 +330,13 @@ private struct RustFileSyntax {
         _ node: Node, location: Location, remaining: inout Int, into facts: inout RustModules.FileFacts
     ) -> Bool {
         recordItemNamespace(node, in: location.module, into: &facts)
+        RustModules.recordSizing(
+            of: node,
+            in: location.module,
+            written: written,
+            gatesField: gatesItsItem,
+            into: &facts
+        )
         switch node.nodeType {
         case "use_declaration":
             return recordUse(node, at: location, remaining: &remaining, into: &facts)
@@ -447,16 +455,10 @@ private struct RustFileSyntax {
             facts.valuePaths.append(path)
         case "struct_item":
             facts.typePaths.append(path)
-            facts.nominalSizing[node.range.location] = RustModules.structSizing(
-                of: node, written: written, configurationGatesField: gatesItsItem
-            )
             if node.child(byFieldName: "body")?.nodeType != "field_declaration_list" {
                 facts.valueBindings.append(binding)
             }
-        case "enum_item", "union_item":
-            facts.nominalSizing[node.range.location] = .sized
-            facts.typePaths.append(path)
-        case "trait_item", "type_item":
+        case "enum_item", "union_item", "trait_item", "type_item":
             facts.typePaths.append(path)
         default: break
         }
