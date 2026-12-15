@@ -1,4 +1,10 @@
 extension MemberTypeNames {
+    struct RustBoundScope {
+        let module: RustModules.Module
+        let scope: MemberScope
+        let parameters: Set<String>
+    }
+
     package struct RustCallableLocation: Hashable {
         package let path: String
         package let offset: Int
@@ -30,7 +36,8 @@ extension MemberTypeNames {
             $0.module.crate == module.crate && !$0.ownerSpelling.isEmpty
                 && RustModules.receiverIndirections($0.ownerSpelling) == receiver
         }
-        let owners = rustTypeOrigins(own.spelling, in: module, from: own.scope, includingTests: true)
+        let ownDeclaration = own.implementation.map { own.scope.atRustOffset($0.offset) } ?? own.scope
+        let owners = rustTypeOrigins(own.spelling, in: module, from: ownDeclaration, includingTests: true)
             .map(Self.nominalRustOwner)
         guard !owners.isEmpty else {
             return rustUnanalyzedSelfResults(sameForm, own: own, module: module, scope: scope)
@@ -40,7 +47,7 @@ extension MemberTypeNames {
             let resolved = rustTypeOrigins(
                 candidate.ownerSpelling,
                 in: candidate.module,
-                from: candidate.scope,
+                from: candidate.implementation.map { candidate.scope.atRustOffset($0.offset) } ?? candidate.scope,
                 includingTests: true
             )
             return Set(resolved.map(Self.nominalRustOwner)) == [owner]
@@ -49,7 +56,7 @@ extension MemberTypeNames {
     }
 
     /// An impl for a type outside the analyzed files names its own functions first, then those of impls without
-    /// type parameters for the same written type.
+    /// type parameters whose owner resolves to the same type.
     private func rustUnanalyzedSelfResults(
         _ candidates: Set<RustCallableResult>, own: RustSelfContext, module: RustModules.Module, scope: MemberScope
     ) -> Set<RustCallableResult>? {
@@ -60,11 +67,20 @@ extension MemberTypeNames {
         let parameters = own.implementation?.typeParameters ?? []
         let names = own.spelling.split { !$0.isLetter && !$0.isNumber && $0 != "_" }.map(String.init)
         guard parameters.isDisjoint(with: names) else { return nil }
-        let spelling = Self.rustNormalized(own.spelling)
-        let sameSpelling = candidates.filter {
-            $0.implementation?.typeParameters.isEmpty == true && Self.rustNormalized($0.ownerSpelling) == spelling
+        let ownDeclaration = own.implementation.map { own.scope.atRustOffset($0.offset) } ?? own.scope
+        let sameOwner = candidates.filter {
+            guard let header = $0.implementation, header.typeParameters.isEmpty else { return false }
+            return rustConcreteArgumentsAgree(
+                $0.ownerSpelling,
+                own.spelling,
+                in: $0.module,
+                $0.scope.atRustOffset(header.offset),
+                and: module,
+                ownDeclaration,
+                requiresKnownIdentity: true
+            )
         }
-        return rustRankedSelfResults(sameSpelling, own: own, module: module, scope: scope)
+        return rustRankedSelfResults(sameOwner, own: own, module: module, scope: scope)
     }
 
     private static func rustIsInEnclosingImpl(_ candidate: RustCallableResult, own: RustSelfContext) -> Bool {
@@ -96,55 +112,98 @@ extension MemberTypeNames {
         if !enclosing.isEmpty {
             return enclosing
         }
-        return sameType.filter {
-            guard let trait = $0.trait else { return false }
-            let origins = rustTraitOrigins(trait, in: $0.module, scope: $0.scope)
-            return rustTraitIsVisible(origins, in: module, scope: scope)
+        return sameType.filter { candidate in
+            guard let trait = candidate.trait else { return false }
+            let scopeAtImpl = candidate.implementation.map { candidate.scope.atRustOffset($0.offset) }
+            let declaration = scopeAtImpl ?? candidate.scope
+            let origins = rustTraitOrigins(trait, in: candidate.module, scope: declaration)
+            return origins.count == 1 && rustTraitIsVisible(origins, in: module, scope: scope)
         }
     }
 
     private enum RustApplicability { case applies, different, uncertain }
 
+    private struct ScopedRustBound {
+        let predicate: RustModules.ImplBound
+        let location: RustBoundScope
+    }
+
+    private static func scopedRustBounds(
+        implementation: RustModules.ImplHeader?,
+        method: Set<RustModules.ImplBound>,
+        methodParameters: Set<String>,
+        in module: RustModules.Module,
+        scope: MemberScope
+    ) -> [ScopedRustBound] {
+        let parameters = implementation?.typeParameters ?? []
+        let header = RustBoundScope(
+            module: module,
+            scope: implementation.map { scope.atRustOffset($0.offset) } ?? scope,
+            parameters: parameters
+        )
+        let body = RustBoundScope(module: module, scope: scope, parameters: parameters.union(methodParameters))
+        return (implementation?.bounds ?? []).map { ScopedRustBound(predicate: $0, location: header) }
+            + method.map { ScopedRustBound(predicate: $0, location: body) }
+    }
+
     private func rustInherentApplicability(
         _ candidate: RustCallableResult, own: RustSelfContext, module: RustModules.Module
     ) -> RustApplicability {
         let header = candidate.implementation
-        let available = (own.implementation?.bounds ?? []).union(own.methodBounds)
-        if header != nil, candidate.scope.path == own.scope.path, header?.offset == own.implementation?.offset {
-            return rustImplBoundsHold(
-                candidate.methodBounds,
-                bindings: [:],
-                available: available,
-                candidate: candidate,
-                own: own,
-                module: module
-            ) ? .applies : .uncertain
-        }
+        let sameImpl = Self.rustIsInEnclosingImpl(candidate, own: own)
+        let available = Self.scopedRustBounds(
+            implementation: own.implementation,
+            method: own.methodBounds,
+            methodParameters: own.methodParameters,
+            in: module,
+            scope: own.scope
+        )
         let required = Self.rustArguments(in: RustModules.receiverPointee(candidate.ownerSpelling))
         let supplied = Self.rustArguments(in: RustModules.receiverPointee(own.spelling))
-        guard required.count == supplied.count else { return .uncertain }
+        guard sameImpl || required.count == supplied.count else { return .uncertain }
         var bindings: [String: String] = [:]
         let parameters = header?.typeParameters ?? []
-        for (parameter, actual) in zip(required, supplied) {
-            if parameters.contains(parameter) {
-                if let earlier = bindings[parameter], earlier != actual {
-                    return .different
+        if sameImpl {
+            bindings = Dictionary(uniqueKeysWithValues: parameters.map { ($0, $0) })
+        } else {
+            for (parameter, actual) in zip(required, supplied) {
+                if parameters.contains(parameter) {
+                    if let earlier = bindings[parameter], earlier != actual {
+                        return .different
+                    }
+                    bindings[parameter] = actual
+                } else {
+                    let concrete = rustConcreteArgument(
+                        parameter, matches: actual, in: candidate, own: own, module: module
+                    )
+                    guard concrete == .applies else { return concrete }
                 }
-                bindings[parameter] = actual
-            } else {
-                let concrete = rustConcreteArgument(parameter, matches: actual, in: candidate, own: own, module: module)
-                guard concrete == .applies else { return concrete }
             }
         }
-        let bounds = (header?.bounds ?? []).union(candidate.methodBounds)
-        return rustImplBoundsHold(
-            bounds,
-            bindings: bindings,
-            available: available,
-            candidate: candidate,
-            own: own,
-            module: module
-        ) ? .applies : .uncertain
+        let bounds = Self.scopedRustBounds(
+            implementation: sameImpl ? nil : header,
+            method: candidate.methodBounds,
+            methodParameters: parameters.union(candidate.methodParameters),
+            in: candidate.module,
+            scope: candidate.scope
+        )
+        if !sameImpl, bindings.contains(where: { parameter, actual in
+            !bounds.contains { $0.predicate.subject == parameter && rustIsSized($0, relaxed: true) }
+                && rustSizing(actual, own: own, available: available) == .different
+        }) {
+            return .different
+        }
+        var applicability = RustApplicability.applies
+        for bound in bounds {
+            let result = rustBoundApplicability(bound, bindings: bindings, available: available, own: own)
+            if result == .different {
+                return .different
+            }
+            if result == .uncertain {
+                applicability = .uncertain
+            }
+        }
+        return applicability
     }
 
     private func rustConcreteArgument(
@@ -171,36 +230,78 @@ extension MemberTypeNames {
         return agrees ? .applies : .uncertain
     }
 
-    /// `Sized` and lifetime bounds always hold here. Another bound holds when the caller has one for the same
-    /// subject that is written the same way, or that names the same single trait.
-    private func rustImplBoundsHold(
-        _ bounds: Set<RustModules.ImplBound>,
+    private func rustBoundApplicability(
+        _ required: ScopedRustBound,
         bindings: [String: String],
-        available: Set<RustModules.ImplBound>,
-        candidate: RustCallableResult,
-        own: RustSelfContext,
-        module: RustModules.Module
-    ) -> Bool {
-        bounds.allSatisfy { requirement in
-            let bound = Self.rustNormalized(requirement.bound)
-            guard bound != "?Sized", bound != "Sized", !bound.hasPrefix("'") else { return true }
-            let subject = Self.rustNormalized(bindings[requirement.subject] ?? requirement.subject)
-            let mustHave = rustTraitOrigins(requirement.bound, in: candidate.module, scope: candidate.scope)
-            let sameSubject = available.filter { Self.rustNormalized($0.subject) == subject }
-            if sameSubject.contains(where: {
-                Self.rustNormalized($0.bound) == bound
-                    && rustTraitOrigins($0.bound, in: module, scope: own.scope) == mustHave
-            }) {
-                return true
-            }
-            let segments = RustModules.pathSegments(requirement.bound)
-            guard !segments.isEmpty, segments.allSatisfy(MemberReferences.isIdentifier) else { return false }
-            return mustHave.count == 1 && sameSubject.contains {
-                RustModules.pathSegments($0.bound).allSatisfy(MemberReferences.isIdentifier)
-                    && rustTraitOrigins($0.bound, in: module, scope: own.scope) == mustHave
-            }
+        available: [ScopedRustBound],
+        own: RustSelfContext
+    ) -> RustApplicability {
+        let predicate = required.predicate
+        let bound = Self.rustNormalized(predicate.bound)
+        if bound.hasPrefix("'") || rustIsSized(required, relaxed: true) {
+            return .applies
         }
+        if rustIsSized(required, relaxed: false) {
+            let subject = Self.rustNormalized(bindings[predicate.subject] ?? predicate.subject)
+            return rustSizing(subject, own: own, available: available)
+        }
+        let mustHave = rustTraitOrigins(bound, in: required.location.module, scope: required.location.scope)
+        guard mustHave.count == 1 else { return .uncertain }
+        let matches = available.contains { entry in
+            rustTraitOrigins(entry.predicate.bound, in: entry.location.module, scope: entry.location.scope) == mustHave
+                && rustBoundSubjectsAgree(
+                    predicate.subject,
+                    entry.predicate.subject,
+                    declared: required.location,
+                    supplied: entry.location,
+                    bindings: bindings
+                )
+                && rustBoundArgumentsAgree(
+                    bound,
+                    entry.predicate.bound,
+                    declared: required.location,
+                    supplied: entry.location,
+                    bindings: bindings
+                )
+        }
+        return matches ? .applies : .uncertain
     }
+
+    private func rustIsSized(_ term: ScopedRustBound, relaxed: Bool) -> Bool {
+        let bound = Self.rustNormalized(term.predicate.bound)
+        guard bound.hasPrefix("?") == relaxed else { return false }
+        let spelling = relaxed ? String(bound.dropFirst()) : bound
+        let origins = rustTraitOrigins(spelling, in: term.location.module, scope: term.location.scope)
+        return origins == [.standard(["Sized"])]
+    }
+
+    private func rustSizing(
+        _ subject: String, own: RustSelfContext, available: [ScopedRustBound]
+    ) -> RustApplicability {
+        let predicates = available.filter { Self.rustNormalized($0.predicate.subject) == subject }
+        if predicates.contains(where: { rustIsSized($0, relaxed: false) }) {
+            return .applies
+        }
+        if predicates.contains(where: { rustIsSized($0, relaxed: true) }) {
+            return .different
+        }
+        if own.implementation?.typeParameters.contains(subject) == true || own.methodParameters.contains(subject) {
+            return .applies
+        }
+        let spelling = subject == "Self" ? own.spelling : subject
+        if !RustModules.receiverIndirections(spelling).isEmpty || Self.rustSizedPrimitives.contains(spelling) {
+            return .applies
+        }
+        if spelling == "str" || spelling.hasPrefix("dyn ") || spelling.hasPrefix("[") && !spelling.contains(";") {
+            return .different
+        }
+        return .uncertain
+    }
+
+    private static let rustSizedPrimitives: Set<String> = [
+        "()", "bool", "char", "f32", "f64", "i8", "i16", "i32", "i64", "i128", "isize",
+        "u8", "u16", "u32", "u64", "u128", "usize"
+    ]
 
     private static func rustNormalized(_ spelling: String) -> String {
         let syntax = RustTypeSpelling(spelling)

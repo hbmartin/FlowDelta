@@ -36,6 +36,12 @@ package extension RustModules {
         package let explicitReceiver: String?
         let implementation: ImplHeader?
         let methodBounds: Set<ImplBound>
+        let dispatchBounds: Set<ImplBound>
+        let methodParameters: Set<String>
+
+        package var implementationOffset: Int? {
+            implementation?.offset
+        }
     }
 
     struct ImplHeader: Hashable, Sendable {
@@ -489,6 +495,7 @@ private struct RustFileSyntax {
                 )
             }
         }
+        let methodBounds = RustModules.genericBounds(of: node, written: written)
         return RustModules.CallableSignature(
             parameterCount: count,
             takesReceiver: receiver,
@@ -497,11 +504,14 @@ private struct RustFileSyntax {
             receiverIndirections: receiverIndirections,
             explicitReceiver: explicitReceiver,
             implementation: implementation,
-            methodBounds: RustModules.genericBounds(of: node, written: written).filter { bound in
-                // The call site infers the function's own parameters, so their bounds are not the caller's to meet.
-                let names = "\(bound.subject) \(bound.bound)".split { !$0.isLetter && !$0.isNumber && $0 != "_" }
-                return ownParameters.isDisjoint(with: names.map(String.init))
-            }
+            methodBounds: methodBounds,
+            dispatchBounds: methodBounds.filter { bound in
+                // Only a subject rooted in a method parameter is supplied by the call.
+                guard !bound.subject.hasPrefix("::"), let root = RustModules.pathSegments(bound.subject).first
+                else { return true }
+                return !ownParameters.contains(root)
+            },
+            methodParameters: ownParameters
         )
     }
 

@@ -15,18 +15,80 @@ extension MemberTypeNames {
         in left: RustModules.Module,
         _ leftScope: MemberScope,
         and right: RustModules.Module,
-        _ rightScope: MemberScope
+        _ rightScope: MemberScope,
+        requiresKnownIdentity: Bool = false
     ) -> Bool {
-        func argument(_ spelling: String, in module: RustModules.Module, scope: MemberScope) -> RustTypeArgument {
-            let lookup = RustLookup(file: scope.path, inline: scope.rustInlineModule, offset: scope.rustOffset ?? -1)
-            return .init(spelling: spelling, location: .init(module: module, lookup: lookup))
-        }
-        return sameRustArgument(
-            argument(expected, in: left, scope: leftScope),
-            argument(actual, in: right, scope: rightScope),
+        sameRustArgument(
+            rustComparisonArgument(expected, in: left, scope: leftScope),
+            rustComparisonArgument(actual, in: right, scope: rightScope),
             depth: 0,
-            search: RustProjectionSearch()
+            search: RustProjectionSearch(requiresKnownIdentity: requiresKnownIdentity)
         )
+    }
+
+    private func rustComparisonArgument(
+        _ spelling: String, in module: RustModules.Module, scope: MemberScope, parameters: Set<String> = []
+    ) -> RustTypeArgument {
+        let lookup = RustLookup(file: scope.path, inline: scope.rustInlineModule, offset: scope.rustOffset ?? -1)
+        return .init(spelling: spelling, location: .init(module: module, lookup: lookup), parameters: parameters)
+    }
+
+    func rustBoundArgumentsAgree(
+        _ expected: String,
+        _ actual: String,
+        declared: RustBoundScope,
+        supplied: RustBoundScope,
+        bindings: [String: String]
+    ) -> Bool {
+        let left = Self.rustArguments(in: RustModules.pathSegments(expected).last ?? "")
+        let right = Self.rustArguments(in: RustModules.pathSegments(actual).last ?? "")
+        guard left.count == right.count else { return false }
+        let search = RustProjectionSearch(requiresKnownIdentity: true)
+        return zip(left, right).allSatisfy { expected, actual in
+            rustBoundTermAgrees(
+                expected, actual, declared: declared, supplied: supplied, bindings: bindings, search: search
+            )
+        }
+    }
+
+    func rustBoundSubjectsAgree(
+        _ expected: String,
+        _ actual: String,
+        declared: RustBoundScope,
+        supplied: RustBoundScope,
+        bindings: [String: String]
+    ) -> Bool {
+        if expected == "Self", actual == "Self" {
+            return true
+        }
+        return rustBoundTermAgrees(
+            expected,
+            actual,
+            declared: declared,
+            supplied: supplied,
+            bindings: bindings,
+            search: RustProjectionSearch(requiresKnownIdentity: true)
+        )
+    }
+
+    private func rustBoundTermAgrees(
+        _ expected: String,
+        _ actual: String,
+        declared: RustBoundScope,
+        supplied: RustBoundScope,
+        bindings: [String: String],
+        search: RustProjectionSearch
+    ) -> Bool {
+        var required = rustComparisonArgument(
+            expected, in: declared.module, scope: declared.scope, parameters: declared.parameters
+        )
+        required.bindings = bindings.mapValues {
+            rustComparisonArgument($0, in: supplied.module, scope: supplied.scope, parameters: supplied.parameters)
+        }
+        let available = rustComparisonArgument(
+            actual, in: supplied.module, scope: supplied.scope, parameters: supplied.parameters
+        )
+        return sameRustArgument(required, available, depth: 0, search: search)
     }
 
     private struct RustProjection {
@@ -83,12 +145,17 @@ extension MemberTypeNames {
     /// One lookup owns its visit stack, completed results and work budget. Interning gives a bound argument a
     /// scalar identity even when multiple binders refer to it.
     private final class RustProjectionSearch {
+        let requiresKnownIdentity: Bool
         private var keys: [RustArgumentKey: Int] = [:]
         var active: Set<Int> = []
         var completed: [Int: [ScopedRustOwner]] = [:]
         var backEdges = 0
         private var remaining = 4096
         private(set) var exhausted = false
+
+        init(requiresKnownIdentity: Bool = false) {
+            self.requiresKnownIdentity = requiresKnownIdentity
+        }
 
         func step() -> Bool {
             guard remaining > 0 else {
@@ -242,6 +309,12 @@ extension MemberTypeNames {
     private func sameRustArgument(
         _ expected: RustTypeArgument, _ actual: RustTypeArgument, depth: Int, search: RustProjectionSearch
     ) -> Bool {
+        if search.requiresKnownIdentity {
+            guard depth < 64, search.step() else { return false }
+            if let compared = compareRustBoundArgument(expected, actual, depth: depth, search: search) {
+                return compared
+            }
+        }
         let declared = scopedRustOwners(expected, depth: depth, search: search)
         let written = scopedRustOwners(actual, depth: depth, search: search)
         guard declared.count == 1, written.count == 1, let left = declared.first, let right = written.first
@@ -253,7 +326,8 @@ extension MemberTypeNames {
             if let same = sameStructuralRustArgument(left.source, right.source, depth: depth, search: search) {
                 return same
             }
-            guard sameOpaqueRustHead(left.source, right.source) else { return false }
+            guard sameOpaqueRustHead(left.source, right.source, requiresKnownIdentity: search.requiresKnownIdentity)
+            else { return false }
         default:
             return false
         }
@@ -262,6 +336,31 @@ extension MemberTypeNames {
         return parameters.count == arguments.count && zip(parameters, arguments).allSatisfy {
             sameRustArgument($0, $1, depth: depth + 1, search: search)
         }
+    }
+
+    private func compareRustBoundArgument(
+        _ expected: RustTypeArgument, _ actual: RustTypeArgument, depth: Int, search: RustProjectionSearch
+    ) -> Bool? {
+        let leftName = RustModules.identifier(expected.spelling)
+        let rightName = RustModules.identifier(actual.spelling)
+        if let substitution = expected.bindings[leftName] {
+            return sameRustArgument(substitution, actual, depth: depth + 1, search: search)
+        }
+        if let substitution = actual.bindings[rightName] {
+            return sameRustArgument(expected, substitution, depth: depth + 1, search: search)
+        }
+        if expected.parameters.contains(leftName) || actual.parameters.contains(rightName) {
+            return leftName == rightName && expected.location == actual.location
+                && expected.parameters.contains(leftName) && actual.parameters.contains(rightName)
+        }
+        let left = Self.rustTypeList(expected.spelling, separator: "=")
+        let right = Self.rustTypeList(actual.spelling, separator: "=")
+        if left.count > 1 || right.count > 1 {
+            guard left.count == 2, right.count == 2, left[0] == right[0],
+                  MemberReferences.isIdentifier(left[0]) else { return false }
+            return sameRustArgument(expected.nested(left[1]), actual.nested(right[1]), depth: depth + 1, search: search)
+        }
+        return nil
     }
 
     /// The shape of a type no path names: a reference or pointer, a tuple, a slice, an array, or a lifetime.
@@ -286,7 +385,7 @@ extension MemberTypeNames {
         }
         switch (declared, written) {
         case (.lifetime, .lifetime):
-            return true
+            return !search.requiresKnownIdentity || expected.spelling == "'static" && actual.spelling == "'static"
         case let (.indirect(left, leftPointee), .indirect(right, rightPointee)):
             return left == right && same(leftPointee, rightPointee)
         case let (.tuple(left), .tuple(right)):
@@ -383,8 +482,11 @@ extension MemberTypeNames {
         "u8", "u16", "u32", "u64", "u128", "usize", "true", "false"
     ]
 
-    private func sameOpaqueRustHead(_ lhs: RustTypeArgument, _ rhs: RustTypeArgument) -> Bool {
-        guard let left = opaqueRustHead(lhs), let right = opaqueRustHead(rhs), left.path == right.path
+    private func sameOpaqueRustHead(
+        _ lhs: RustTypeArgument, _ rhs: RustTypeArgument, requiresKnownIdentity: Bool
+    ) -> Bool {
+        guard let left = opaqueRustHead(lhs, requiresKnownIdentity: requiresKnownIdentity),
+              let right = opaqueRustHead(rhs, requiresKnownIdentity: requiresKnownIdentity), left.path == right.path
         else { return false }
         if left.standard || right.standard {
             return left.standard && right.standard
@@ -395,6 +497,9 @@ extension MemberTypeNames {
             return true
         }
         guard lhs.location.module.crate == rhs.location.module.crate else { return false }
+        if requiresKnownIdentity {
+            return left.external && right.external
+        }
         return (left.external && right.external)
             || (left.external == right.external && lhs.location.module == rhs.location.module
                 && left.bindings == right.bindings && left.globs == right.globs)
@@ -408,7 +513,7 @@ extension MemberTypeNames {
         let globs: Set<RustModules.Glob>
     }
 
-    private func opaqueRustHead(_ argument: RustTypeArgument) -> OpaqueRustHead? {
+    private func opaqueRustHead(_ argument: RustTypeArgument, requiresKnownIdentity: Bool) -> OpaqueRustHead? {
         let segments = RustModules.pathSegments(argument.spelling)
         guard let first = segments.first, let last = segments.last,
               segments.dropLast().allSatisfy({ !$0.contains("<") })
@@ -446,7 +551,9 @@ extension MemberTypeNames {
         }
         // A complex non-path spelling keeps its whole spelling. A generic path keeps its constructor and
         // is compared recursively, so equal text cannot hide different indexed arguments.
-        let external = !lexical && !localRoot && (expanded.absolute || expanded.expanded || standardRoot)
+        let qualified = path.count > 1 && isUnanalyzedRustCrate(root, absolute: expanded.absolute, in: location.module)
+        let external = !lexical && !localRoot
+            && (standardRoot || (requiresKnownIdentity ? qualified : expanded.absolute || expanded.expanded))
         return .init(path: path, external: external, standard: false, bindings: Set(bindings), globs: globs)
     }
 

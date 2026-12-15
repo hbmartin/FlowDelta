@@ -178,4 +178,133 @@ final class PR80RustDispatchTests: XCTestCase {
             "<u32 as Ext>.run -> Thing.go receiver added"
         ])
     }
+
+    func testSelfOwnerAliasesResolveInTheirImplScopes() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        trait Make { fn helper() -> u8; }
+        trait Run { fn run() -> u8; }
+        mod different {
+            use std::time::Duration as Item;
+            use crate::Make;
+            impl Make for Item { fn helper() -> u8 { 1 } }
+        }
+        mod qualified {
+            use crate::Make;
+            impl Make for std::path::PathBuf { fn helper() -> u8 { 2 } }
+        }
+        mod caller {
+            use std::path::PathBuf as Item;
+            use crate::{Make, Run};
+            impl Run for Item { fn run() -> u8 { Self::helper() } }
+        }
+        """)])
+        XCTAssertEqual(callEdges(in: report.callGraph).filter { $0.hasPrefix("caller.<Item as Run>.run ->") }, [
+            "caller.<Item as Run>.run -> qualified.<PathBuf as Make>.helper receiver added"
+        ])
+    }
+
+    func testBuiltinSizedAndLocalSizedHaveDifferentRequirements() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        use core::marker::Sized as BuiltinSized;
+        trait Run { fn helper() -> u8; fn run() -> u8; }
+        struct Wrap<T: ?Sized>(Box<T>);
+        impl<T: BuiltinSized> Wrap<T> { fn helper() -> u8 { 1 } }
+        impl<T: ?Sized> Run for Wrap<T> {
+            fn helper() -> u8 { 2 }
+            fn run() -> u8 { Self::helper() }
+        }
+        trait Checked { fn run_sized() -> u8; }
+        impl<T> Checked for Wrap<T> { fn run_sized() -> u8 { Self::helper() } }
+        mod local {
+            trait Sized {}
+            struct Boxed<T>(T);
+            impl<T: Sized> Boxed<T> { fn helper() -> u8 { 3 } }
+            impl<T> Boxed<T> {
+                fn missing() -> u8 { Self::helper() }
+                fn granted() -> u8 where T: Sized { Self::helper() }
+            }
+        }
+        """)])
+        let edges = callEdges(in: report.callGraph).filter {
+            $0.hasPrefix("<Wrap as ") || $0.hasPrefix("local.Boxed.")
+        }
+        XCTAssertEqual(edges, [
+            "<Wrap as Checked>.run_sized -> Wrap.helper receiver added",
+            "<Wrap as Run>.run -> <Wrap as Run>.helper receiver added",
+            "local.Boxed.granted -> local.Boxed.helper receiver added",
+            "local.Boxed.missing -> ?helper - added"
+        ])
+    }
+
+    func testDocumentedDependencyPreludeKeepsBuiltinSizedAvailable() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        use futures::prelude::*;
+        trait Run { fn helper() -> u8; fn run() -> u8; }
+        struct Wrap<T: ?Sized>(Box<T>);
+        impl<T: Sized> Wrap<T> { fn helper() -> u8 { 1 } }
+        impl<T: ?Sized> Run for Wrap<T> {
+            fn helper() -> u8 { 2 }
+            fn run() -> u8 { Self::helper() }
+        }
+        """)])
+        XCTAssertEqual(callEdges(in: report.callGraph).filter { $0.hasPrefix("<Wrap as Run>.run ->") }, [
+            "<Wrap as Run>.run -> <Wrap as Run>.helper receiver added"
+        ])
+    }
+
+    func testMethodGenericNamesCannotHideReceiverPredicates() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        mod marker { pub trait Mark {} }
+        trait Marker { type Item; }
+        struct Wrap<T>(T);
+        impl<T> Wrap<T> {
+            fn associated<Item>() where T: Marker<Item = u8> {}
+            fn missing() { Self::associated::<u8>(); }
+            fn granted() where T: Marker<Item = u8> { Self::associated::<u8>(); }
+            fn qualified() where T: crate::marker::Mark {}
+            fn caller<Mark>() where T: crate::marker::Mark { Self::qualified(); }
+        }
+        """)])
+        XCTAssertEqual(callEdges(in: report, from: ["Wrap.missing", "Wrap.granted", "Wrap.caller"]), [
+            "Wrap.caller -> Wrap.qualified receiver added",
+            "Wrap.granted -> Wrap.associated receiver added",
+            "Wrap.missing -> ?associated - added"
+        ])
+    }
+
+    func testCrossModuleBoundsRequireMatchingArgumentsAndTraitBindings() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        pub trait Needs<T> {}
+        pub struct First;
+        pub struct Second;
+        pub struct Generic<T>(T);
+        pub struct Output<T>(T);
+        mod marker_impl {
+            use crate::{First as Arg, Generic, Needs};
+            impl<T: Needs<Arg>> Generic<T> { pub fn help() {} }
+        }
+        mod io_impl {
+            use crate::Output;
+            use std::io::*;
+            impl<T: Write> Output<T> { pub fn help() {} }
+        }
+        mod caller {
+            use crate::{First, Generic, Needs, Output, Second as Arg};
+            use std::fmt::*;
+            impl<T: Needs<Arg>> Generic<T> { fn wrong_type() { Self::help(); } }
+            impl<T: Needs<First>> Generic<T> { fn same_type() { Self::help(); } }
+            impl<T: Write> Output<T> { fn wrong_trait() { Self::help(); } }
+            impl<T: std::io::Write> Output<T> { fn same_trait() { Self::help(); } }
+        }
+        """)])
+        XCTAssertEqual(callEdges(in: report, from: [
+            "caller.Generic.wrong_type", "caller.Generic.same_type", "caller.Output.wrong_trait",
+            "caller.Output.same_trait"
+        ]), [
+            "caller.Generic.same_type -> marker_impl.Generic.help receiver added",
+            "caller.Generic.wrong_type -> ?help - added",
+            "caller.Output.same_trait -> io_impl.Output.help receiver added",
+            "caller.Output.wrong_trait -> ?help - added"
+        ])
+    }
 }

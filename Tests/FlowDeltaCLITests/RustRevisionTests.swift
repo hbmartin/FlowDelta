@@ -4,6 +4,105 @@ import Foundation
 import XCTest
 
 final class RustRevisionTests: XCTestCase {
+    func testOddCargoTextBudgetLeavesNinetyFiveNearbyReads() throws {
+        for farCount in [94, 95] {
+            let fixture = try temporaryGitFixture()
+            try writeRustExamples(in: fixture, count: farCount)
+            let src = "crates/inner/src/"
+            try fixture.write("""
+            [package]
+            name = "nearby"
+            edition = "2021"
+            [lib]
+            path = "src/entry.rs"
+            """, to: "crates/inner/Cargo.toml")
+            let helpers = (0 ..< 94).map { String(format: "a%03d", $0) }
+            for helper in helpers {
+                try fixture.write("", to: src + helper + ".rs")
+            }
+            try fixture.write(
+                helpers.map { "#[path = \"\($0).rs\"] mod \($0);\n" }.joined()
+                    + "pub mod calling;\n#[path = \"bridge.rs\"] pub mod bridge;",
+                to: src + "entry.rs"
+            )
+            try fixture.write("#[path = \"changed.rs\"] pub mod renamed;", to: src + "bridge.rs")
+            try assertCargoEdge(in: fixture, calling: "crate::bridge::renamed::hit()", file: #filePath, line: #line)
+        }
+    }
+
+    func testLateFarCargoExampleRecoversItsDirectCallEdge() throws {
+        let fixture = try temporaryGitFixture()
+        try writeRustExamples(in: fixture, count: 105, extra: "[[example]]\nname = \"zzz\"\n")
+        try writeInnerPackage(in: fixture)
+        try fixture.write("""
+        #[path = "../crates/inner/src/calling.rs"] pub mod calling;
+        #[path = "../crates/inner/src/changed.rs"] pub mod loaded;
+        fn main() {}
+        """, to: "examples/zzz.rs")
+        try assertCargoEdge(in: fixture, calling: "crate::loaded::hit()", file: #filePath, line: #line)
+    }
+
+    func testFarExplicitBridgeRunsBeforeOrdinaryChildren() throws {
+        let fixture = try temporaryGitFixture()
+        try fixture.write("""
+        [package]
+        name = "outer"
+        edition = "2021"
+        [lib]
+        path = "custom/entry.rs"
+        """, to: "Cargo.toml")
+        try writeInnerPackage(in: fixture)
+        let siblings = (0 ..< 190).map { String(format: "e%03d", $0) }
+        for sibling in siblings {
+            try fixture.write("", to: "custom/" + sibling + ".rs")
+        }
+        try fixture.write(
+            siblings.map { "mod \($0);\n" }.joined()
+                + "#[path = \"zzz.rs\"] pub mod bridge;",
+            to: "custom/entry.rs"
+        )
+        try fixture.write("""
+        #[path = "../crates/inner/src/calling.rs"] pub mod calling;
+        #[path = "../crates/inner/src/changed.rs"] pub mod loaded;
+        """, to: "custom/zzz.rs")
+        try assertCargoEdge(in: fixture, calling: "crate::bridge::loaded::hit()", file: #filePath, line: #line)
+    }
+
+    private func writeRustExamples(in fixture: GitFixture, count: Int, extra: String = "") throws {
+        let examples = (0 ..< count).map { String(format: "e%03d", $0) }
+        try fixture.write(
+            "[package]\nname = \"outer\"\nedition = \"2021\"\n"
+                + examples.map { "[[example]]\nname = \"\($0)\"\n" }.joined() + extra,
+            to: "Cargo.toml"
+        )
+        for name in examples {
+            try fixture.write("fn main() {}", to: "examples/" + name + ".rs")
+        }
+    }
+
+    private func writeInnerPackage(in fixture: GitFixture) throws {
+        try fixture.write("[package]\nname = \"inner\"\nedition = \"2021\"", to: "crates/inner/Cargo.toml")
+        try fixture.write("", to: "crates/inner/src/lib.rs")
+    }
+
+    private func assertCargoEdge(
+        in fixture: GitFixture, calling expression: String, file: StaticString, line: UInt
+    ) throws {
+        let caller = "crates/inner/src/calling.rs"
+        let callee = "crates/inner/src/changed.rs"
+        for value in [1, 2] {
+            try fixture.write("pub fn caller() -> u8 { \(expression) + \(value) }", to: caller)
+            try fixture.write("pub fn hit() -> u8 { \(value) }", to: callee)
+            try fixture.commit("revision \(value)")
+        }
+        let graph = try XCTUnwrap(fixture.report(["HEAD~1"]).callGraph, file: file, line: line)
+        let byID = Dictionary(uniqueKeysWithValues: graph.nodes.map { ($0.id, $0) })
+        let direct = graph.edges.contains { edge in
+            edge.resolution == .direct && byID[edge.caller]?.path == caller && byID[edge.callee]?.path == callee
+        }
+        XCTAssertTrue(direct, file: file, line: line)
+    }
+
     func testMacroOnlyChangeTripsTheBehavioralGate() throws {
         let fixture = try temporaryGitFixture()
         try fixture.write("fn run() { let value = stringify!(a+b); consume(value); }", to: "src/lib.rs")

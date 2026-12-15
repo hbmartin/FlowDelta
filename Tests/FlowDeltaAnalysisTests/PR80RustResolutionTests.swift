@@ -116,9 +116,7 @@ final class PR80RustResolutionTests: XCTestCase {
         ])
     }
 
-    /// A dependency's `prelude` re-exports traits from across its crate, so its glob brings in any trait of that
-    /// crate, but not another crate's. A glob of another of its modules brings in only that module's traits.
-    func testADependencysPreludeGlobBringsInItsCratesTraits() throws {
+    func testADependencysPreludeGlobBringsInItsDocumentedTraits() throws {
         let report = try analyzeMembers([("src/lib.rs", .rust, "", """
         pub mod conn {
             pub struct Conn;
@@ -155,6 +153,69 @@ final class PR80RustResolutionTests: XCTestCase {
             "user.go -> conn.<Conn as futures::io::AsyncRead>.poll_read receiver added",
             "user.go -> conn.<Conn as futures::stream::Stream>.poll_next receiver added",
             "user.write -> ?write_all - added"
+        ])
+    }
+
+    func testDependencyImportsKeepUnrelatedTraitsDistinct() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        mod model {
+            pub struct Widget;
+            impl dep::left::Ops for Widget { fn act(&self) {} }
+            impl dep::right::Ops for Widget { fn act(&mut self) {} }
+            pub struct Connection;
+            impl dep::feature::prelude::Network for Connection { fn poll(&mut self) {} }
+            impl dep::internal::PrivateNetwork for Connection { fn poll(&self) {} }
+        }
+        mod caller {
+            use crate::model::{Connection, Widget};
+            use dep::right::Ops;
+            use dep::feature::prelude::*;
+            fn name(mut w: Widget) { w.act(); }
+            fn prelude(mut c: Connection) { c.poll(); }
+        }
+        mod boundary {
+            struct Sink;
+            trait Local { fn flush(&mut self); }
+            impl Local for Sink { fn flush(&mut self) {} }
+            impl std::io::Write for Sink {
+                fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> { Ok(bytes.len()) }
+                fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+            }
+            use io::mock::Write;
+            fn scope(mut sink: Sink) { sink.flush(); }
+        }
+        """)])
+        XCTAssertEqual(callEdges(in: report, from: ["caller.name", "caller.prelude", "boundary.scope"]), [
+            "boundary.scope -> boundary.<Sink as Local>.flush receiver added",
+            "caller.name -> model.<Widget as dep::right::Ops>.act receiver added",
+            "caller.prelude -> model.<Connection as dep::feature::prelude::Network>.poll receiver added"
+        ])
+    }
+
+    func testBlockScopedFormattingGlobCannotCompeteWithIOWriteOutsideTheBlock() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        struct Sink;
+        const _: () = {
+            use std::fmt::*;
+            impl Write for Sink {
+                fn write_str(&mut self, _: &str) -> Result { Ok(()) }
+                fn write_fmt(&mut self, _: Arguments<'_>) -> Result { Ok(()) }
+            }
+            fn inner(sink: &mut Sink, args: Arguments<'_>) { let _ = sink.write_fmt(args); }
+        };
+        impl std::io::Write for Sink {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> { Ok(bytes.len()) }
+            fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+            fn write_fmt(&mut self, _: std::fmt::Arguments<'_>) -> std::io::Result<()> { Ok(()) }
+        }
+        fn outer(sink: &mut Sink, args: std::fmt::Arguments<'_>) {
+            use std::io::Write;
+            let _ = sink.write_fmt(args);
+        }
+        """)])
+        XCTAssertEqual(callEdges(in: report, from: ["inner", "outer"]), [
+            "inner -> <Sink as Write>.write_fmt receiver added",
+            "outer -> <Sink as std::io::Write>.write_fmt receiver added"
         ])
     }
 }

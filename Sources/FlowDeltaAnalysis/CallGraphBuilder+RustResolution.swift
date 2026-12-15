@@ -42,25 +42,27 @@ extension CallResolver {
 
     func rustDotEligible(_ candidate: Callable, site: CallSite, for caller: Caller) -> Bool {
         guard candidate.parameters?.takesRustReceiver == true else { return false }
-        guard let trait = candidate.rustTrait else { return true }
+        guard candidate.rustTrait != nil else { return true }
         let scope = caller.scope.atRustOffset(site.offset)
         let modules = caller.callables.rustModules.modules(of: caller.entity)
-        // A trait name that only a glob of an unanalyzed crate brings in has no identity, but an impl compiles only
-        // where its trait's name resolves, so the impl's own module can call it.
-        guard !candidate.rustTraitOrigins.isEmpty else {
-            return RustModules.pathSegments(trait).count == 1 && !modules.isEmpty
-                && modules.isSubset(of: candidate.rustModules)
-        }
         let names = index.typeNames(on: scope.side)
-        let enclosingTrait = RustModules.trait(of: caller.entity)
+        let callerMethods = caller.candidates(named: RustModules.identifier(caller.entity.name))
+        let enclosing = callerMethods.first { $0.node == caller.node }?.rustTraitOrigins ?? [:]
         return !modules.isEmpty && modules.allSatisfy { module in
-            if let enclosingTrait {
-                let origins = names.rustTraitOrigins(enclosingTrait, in: module, scope: caller.scope)
-                if origins.count == 1, origins.isSubset(of: candidate.rustTraitOrigins) {
+            let sameCrate = candidate.rustTraitOrigins.filter { $0.key.crate == module.crate }
+            let declarations = sameCrate.isEmpty ? candidate.rustTraitOrigins : sameCrate
+            guard !declarations.isEmpty else { return false }
+            return declarations.values.allSatisfy { origins in
+                guard origins.count == 1 else { return false }
+                if names.rustTraitIsVisible(origins, in: module, scope: scope) {
                     return true
                 }
+                guard let identity = origins.first, enclosing[module] == origins else { return false }
+                if case .glob = identity {
+                    return false
+                }
+                return true
             }
-            return names.rustTraitIsVisible(candidate.rustTraitOrigins, in: module, scope: scope)
         }
     }
 
