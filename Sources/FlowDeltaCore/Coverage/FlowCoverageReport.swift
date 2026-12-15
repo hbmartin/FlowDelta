@@ -7,8 +7,9 @@ public struct FlowCoverageReport: Codable, Hashable, Sendable {
     public let target: RevisionIdentity
     /// The noise policy whose hidden changes the coverage left out.
     public let noise: FlowNoisePolicy
-    /// The changed files coverage was found for and applied to, sorted by path. A file whose coverage is stale is
-    /// left out and has a `staleFile` diagnostic instead.
+    /// The changed files coverage was found for and applied to, sorted by path. A file whose coverage is stale (a
+    /// line past the end of the target text, or a revision, source digest or line checksum other than the target's)
+    /// is left out and has a `staleFile` diagnostic instead.
     public let files: [CoveragePathMatch]
     /// Each function delta with a changed node on the target side, in report order.
     public let functions: [FunctionCoverage]

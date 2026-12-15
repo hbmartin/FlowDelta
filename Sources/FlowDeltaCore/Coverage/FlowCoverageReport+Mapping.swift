@@ -47,8 +47,11 @@ public extension FlowCoverageReport {
     /// `CoverageLineIndex.status(of:within:)` reads it among its function's target nodes.
     ///
     /// Structural nodes and nodes without source ranges are `notApplicable`. Nodes in a file no coverage path
-    /// resolves to, or whose coverage names a line past the end of the target text, are `unknown`, and the file
-    /// gets a diagnostic. Changes the noise policy hides are left out.
+    /// resolves to, or whose coverage is stale, are `unknown`, and the file gets a diagnostic. Coverage is stale when
+    /// it names a line past the end of the target text, when `coverage.revision` is not the report's target, when
+    /// the file's `sourceDigest` is not the target text's, or when a line's `checksum` is not the target line's; the
+    /// diagnostic names the first of these that fails. Without target text, only the revision is checked. Changes
+    /// the noise policy hides are left out.
     init(report: RevisionFlowDeltaReport, coverage: CoverageData, options: FlowCoverageOptions = .default) {
         self.init(
             report: report,
@@ -70,6 +73,7 @@ extension FlowCoverageReport {
         var indexes: [String: CoverageLineIndex] = [:]
         var files: [CoveragePathMatch] = []
         var diagnostics = resolution.diagnostics
+        let digests = CoverageStamp.digests(in: coverage)
         for match in resolution.matches {
             guard let file = resolution.coverage(for: match.path) else { continue }
             if let last = file.lastRecordedLine, let text = changes.texts[match.path] {
@@ -83,6 +87,17 @@ extension FlowCoverageReport {
                     ))
                     continue
                 }
+            }
+            if let stale = Self.staleStamp(
+                of: file,
+                match: match,
+                revision: coverage.revision,
+                digests: digests,
+                target: report.target,
+                text: changes.texts[match.path]
+            ) {
+                diagnostics.append(stale)
+                continue
             }
             files.append(match)
             indexes[match.path] = CoverageLineIndex(file)
@@ -118,6 +133,39 @@ extension FlowCoverageReport {
             functions: functions,
             diagnostics: diagnostics
         )
+    }
+}
+
+extension FlowCoverageReport {
+    /// A `staleFile` diagnostic for the first stamp of `file`'s coverage that disagrees with the target, or nil when
+    /// every stamp agrees or is missing: the coverage's `revision`, then the file's source digest, then each line's
+    /// checksum. The digest and checksums are skipped without target `text`.
+    ///
+    /// The digest is merged from `digests` of the coverage paths `match` lists, as `CoverageStamp.digests(in:)`
+    /// gives them, so it does not depend on the merged `file` carrying one.
+    private static func staleStamp(
+        of file: FileCoverage,
+        match: CoveragePathMatch,
+        revision: RevisionIdentity?,
+        digests: [String: String],
+        target: RevisionIdentity,
+        text: String?
+    ) -> CoverageDiagnostic? {
+        if let revision, revision != target {
+            return .staleRevision(match.path, coveragePaths: match.coveragePaths, recorded: revision, target: target)
+        }
+        guard let text else { return nil }
+        let digest = match.coveragePaths.reduce(String?.none) { CoverageStamp.merged($0, digests[$1]) }
+        if let digest, digest != FileCoverage.sourceDigest(of: text) {
+            return .staleDigest(match.path, coveragePaths: match.coveragePaths)
+        }
+        let checksummed = file.lines.filter { $0.checksum != nil }
+        guard !checksummed.isEmpty else { return nil }
+        let lines = LCOVParser.checksumLines(of: text)
+        let differing = checksummed.first { line in
+            line.line >= lines.count || line.checksum != LCOVParser.checksum(ofLine: lines[line.line])
+        }
+        return differing.map { .staleChecksum(match.path, coveragePaths: match.coveragePaths, line: $0.line) }
     }
 }
 

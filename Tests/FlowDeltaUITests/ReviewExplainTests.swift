@@ -120,6 +120,25 @@ final class ReviewExplainTests: XCTestCase {
         XCTAssertEqual(explanation, try expectedExplanation(of: id, in: view))
     }
 
+    func testThePopoverSaysWhyCoverageIsUnknown() throws {
+        let (_, view) = try windowedReview()
+        let report = try XCTUnwrap(view.currentReport)
+        let id = try affectedNode(in: view)
+        view.setCoverage(FlowCoverageReport(report: report, coverage: CoverageData(files: [])))
+        XCTAssertTrue(view.explainNode(withStableID: id, in: view.graphView))
+
+        let controller = try XCTUnwrap(view.explanationController)
+        XCTAssertEqual(controller.explanation, try expectedExplanation(of: id, in: view))
+        let coverage = try XCTUnwrap(controller.explanation.node?.coverage)
+        XCTAssertEqual(coverage.status, .unknown)
+        let reason = try XCTUnwrap(coverage.reason)
+        XCTAssertTrue(reason.hasPrefix("No coverage file matches Sources/Checkout/Shipping.swift"), reason)
+        XCTAssertTrue(
+            controller.lines.contains { $0.text == "Coverage: unknown. \(reason)" },
+            controller.lines.map(\.text).joined(separator: "\n")
+        )
+    }
+
     func testCoverageAndPathsOfAnotherRevisionRangeAreNotExplained() throws {
         let (_, view) = try windowedReview()
         let first = try XCTUnwrap(view.currentReport)

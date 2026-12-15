@@ -341,6 +341,31 @@ final class ExplanationRendererTests: XCTestCase {
         """), text)
     }
 
+    func testUnknownCoverageSaysWhyInTextAndMarkdown() {
+        let reason = "No coverage file matches Sources/Cart_Old.swift, so its changes have unknown coverage."
+        let unknown = FlowNodeExplanation(
+            id: id("ret"),
+            kind: .basicBlock,
+            label: "return fee",
+            newLine: 9,
+            state: .added,
+            reportedState: .added,
+            forwardSlice: FlowExplainSlice(nodeCount: 1, changedNodes: []),
+            backwardSlice: FlowExplainSlice(nodeCount: 1, changedNodes: []),
+            coverage: FlowExplainNodeCoverage(status: .unknown, reason: reason)
+        )
+        let text = ExplanationRenderer().text(explanation(node: unknown))
+        XCTAssertTrue(text.contains("\n   ├─ Coverage: unknown. \(reason)\n"), text)
+        let markdown = ExplanationRenderer().markdown(explanation(node: unknown))
+        XCTAssertTrue(
+            markdown.contains(
+                "\n  - **Coverage:** unknown. No coverage file matches Sources/Cart\\_Old.swift, so its changes have "
+                    + "unknown coverage.\n"
+            ),
+            markdown
+        )
+    }
+
     func testJSONIsTheExplanationWithSortedKeys() throws {
         let explanation = explanation(node: node)
         let json = try ExplanationRenderer().json(explanation)

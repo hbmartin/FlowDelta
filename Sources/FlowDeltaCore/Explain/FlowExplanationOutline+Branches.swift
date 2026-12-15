@@ -256,10 +256,18 @@ private extension FlowExplanationOutline {
         return parts.isEmpty ? "none" : parts.joined(separator: ", ")
     }
 
+    /// The status, then any untested lines after a semicolon, then the reason the status is unknown as a sentence of
+    /// its own.
     static func coverage(_ coverage: FlowExplainNodeCoverage) -> String {
-        guard let lines = coverage.untestedLines, !lines.isEmpty else { return coverage.status.displayName }
-        let noun = lines.count == 1 ? "line" : "lines"
-        return "\(coverage.status.displayName); untested \(noun) " + lines.map { "\($0 + 1)" }.joined(separator: ", ")
+        var text = coverage.status.displayName
+        if let lines = coverage.untestedLines, !lines.isEmpty {
+            let noun = lines.count == 1 ? "line" : "lines"
+            text += "; untested \(noun) " + lines.map { "\($0 + 1)" }.joined(separator: ", ")
+        }
+        if let reason = coverage.reason {
+            text += ". " + reason
+        }
+        return text
     }
 
     static func paths(_ paths: FlowExplainPaths) -> String {

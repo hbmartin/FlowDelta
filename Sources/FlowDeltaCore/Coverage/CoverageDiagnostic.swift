@@ -7,7 +7,9 @@ public struct CoverageDiagnostic: Codable, Hashable, Sendable, Identifiable {
         /// More than one coverage file matches the changed file, or one coverage file matches it and another changed
         /// file equally well.
         case ambiguousFile
-        /// The coverage names a line past the end of the target file, so it was recorded for other source.
+        /// The coverage was recorded for other source than the target file: it names a line past the end of the
+        /// target text, its revision is not the report's target, its source digest is not the target text's, or a
+        /// line's checksum is not the target line's. The message names the first of these checks to fail.
         case staleFile
     }
 
@@ -82,6 +84,52 @@ public struct CoverageDiagnostic: Codable, Hashable, Sendable, Identifiable {
                 + "\(lineCount) line\(lineCount == 1 ? "" : "s") at the target revision. The coverage is stale, so "
                 + "the file's changes have unknown coverage."
         )
+    }
+
+    static func staleRevision(
+        _ path: String,
+        coveragePaths: [String],
+        recorded: RevisionIdentity,
+        target: RevisionIdentity
+    ) -> CoverageDiagnostic {
+        CoverageDiagnostic(
+            code: .staleFile,
+            path: path,
+            coveragePaths: coveragePaths,
+            message: "Coverage for \(path) (\(listed(coveragePaths))) was recorded at \(named(recorded)), but the "
+                + "target is \(named(target)). The coverage is stale, so the file's changes have unknown coverage."
+        )
+    }
+
+    static func staleDigest(_ path: String, coveragePaths: [String]) -> CoverageDiagnostic {
+        CoverageDiagnostic(
+            code: .staleFile,
+            path: path,
+            coveragePaths: coveragePaths,
+            message: "Coverage for \(path) (\(listed(coveragePaths))) was recorded for source whose digest differs "
+                + "from the file's at the target revision. The coverage is stale, so the file's changes have unknown "
+                + "coverage."
+        )
+    }
+
+    static func staleChecksum(_ path: String, coveragePaths: [String], line: Int) -> CoverageDiagnostic {
+        CoverageDiagnostic(
+            code: .staleFile,
+            path: path,
+            coveragePaths: coveragePaths,
+            message: "Coverage for \(path) (\(listed(coveragePaths))) records a checksum for line \(line + 1) that "
+                + "differs from the line's at the target revision. The coverage is stale, so the file's changes have "
+                + "unknown coverage."
+        )
+    }
+
+    /// `the index`, `the working tree`, or `revision <value>`.
+    private static func named(_ revision: RevisionIdentity) -> String {
+        switch revision {
+        case .index: "the index"
+        case .workingTree: "the working tree"
+        default: "revision \(revision.value)"
+        }
     }
 
     private static func listed(_ paths: [String]) -> String {
