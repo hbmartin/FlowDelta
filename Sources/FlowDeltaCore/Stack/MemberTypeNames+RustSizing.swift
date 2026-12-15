@@ -44,6 +44,10 @@ extension MemberTypeNames {
             // A parenthesized type has its underlying size. A tuple has the size of its last element.
             return rustTypeSizing(tail, in: context, remaining: &remaining)
         }
+        if let argument = rustStandardCellArgument(spelling, in: context) {
+            // A standard cell or lock stores its argument inline, so it has the argument's size.
+            return rustTypeSizing(argument, in: context, remaining: &remaining)
+        }
         return rustNominalSizing(spelling, in: context, remaining: &remaining)
     }
 
@@ -109,21 +113,35 @@ extension MemberTypeNames {
     private func rustStandardNominalIsSized(
         _ segments: [String], absolute: Bool, in context: RustSizingContext
     ) -> Bool {
-        let path = segments.map(RustModules.typeStem).joined(separator: "::")
-        let spelling = (absolute ? "::" : "") + path
-        guard case let .external(expanded, absolute) = rustLexicalTypeName(
-            spelling, in: context.module, scope: context.scope
-        ), let leaf = expanded.last else { return false }
-        if expanded.count == 1 {
-            return !absolute && Self.standardRustTypes[leaf] != nil
-        }
-        return Self.standardRustTypes[leaf, default: []].contains(expanded.joined(separator: "::"))
+        rustStandardPath(segments, absolute: absolute, in: context).map(Self.rustSizedStandardTypes.contains) == true
     }
 
-    /// References and pointers are sized, and so is each primitive type but `str`, unless a type in scope takes
-    /// the primitive's name.
+    /// The path in `std`, `core` or `alloc` of the type a path names, or the name of a builtin prelude type.
+    private func rustStandardPath(_ segments: [String], absolute: Bool, in context: RustSizingContext) -> String? {
+        guard segments.allSatisfy({ MemberReferences.isIdentifier(RustModules.typeStem($0)) }) else { return nil }
+        let spelling = (absolute ? "::" : "") + segments.map(RustModules.typeStem).joined(separator: "::")
+        guard case let .external(path, absolute) = rustLexicalTypeName(
+            spelling, in: context.module, scope: context.scope
+        ), let root = path.first, path.count > 1 ? Self.standardRustCrates.contains(root) : !absolute
+        else { return nil }
+        return path.joined(separator: "::")
+    }
+
+    /// The type argument of a standard cell or lock, such as `T` in `Mutex<T>`.
+    private func rustStandardCellArgument(_ spelling: String, in context: RustSizingContext) -> String? {
+        let segments = RustModules.pathSegments(spelling)
+        guard let leaf = segments.last,
+              let path = rustStandardPath(segments, absolute: spelling.hasPrefix("::"), in: context),
+              Self.rustStandardCells.contains(path)
+        else { return nil }
+        let arguments = Self.rustArguments(in: leaf).filter { !$0.hasPrefix("'") }
+        return arguments.count == 1 ? arguments.first : nil
+    }
+
+    /// References, pointers and function pointers are sized, and so is each primitive type but `str`, unless a type
+    /// in scope takes the primitive's name.
     private func rustPrimitiveSizing(_ spelling: String, in context: RustSizingContext) -> RustApplicability? {
-        if !RustModules.receiverIndirections(spelling).isEmpty {
+        if !RustModules.receiverIndirections(spelling).isEmpty || Self.rustIsFunctionPointer(spelling) {
             return .applies
         }
         let sized = Self.rustSizedPrimitives.contains(spelling)
@@ -149,8 +167,62 @@ extension MemberTypeNames {
         }
     }
 
+    /// Whether a normalized spelling is a function pointer type, such as `fn(u8)->u8`, `unsafe extern"C"fn()` or
+    /// `for<'a>fn(&'a u8)`.
+    private static func rustIsFunctionPointer(_ spelling: String) -> Bool {
+        let syntax = RustTypeSpelling(spelling)
+        guard let keyword = syntax.topLevelWord("fn"), syntax.matches("(", at: keyword.upperBound) else { return false }
+        var qualifiers = syntax.trimmed(0 ..< keyword.lowerBound)
+        if qualifiers.hasPrefix("for<") {
+            // A higher-ranked binder ends at the first top-level offset after its opening bracket.
+            let binder = RustTypeSpelling(qualifiers)
+            let end = binder.topLevelOffsets().first { $0 > 3 } ?? binder.count
+            guard binder.matches(">", at: end - 1) else { return false }
+            qualifiers = binder.trimmed(end ..< binder.count)
+        }
+        var words = qualifiers.split(separator: " ")[...]
+        if words.first == "unsafe" {
+            words = words.dropFirst()
+        }
+        if let abi = words.first, abi.hasPrefix("extern") {
+            let name = abi.dropFirst("extern".count)
+            guard name.isEmpty || name.count > 1 && name.first == "\"" && name.last == "\"" else { return false }
+            words = words.dropFirst()
+        }
+        return words.isEmpty
+    }
+
     private static let rustSizedPrimitives: Set<String> = [
         "()", "bool", "char", "f32", "f64", "i8", "i16", "i32", "i64", "i128", "isize",
         "u8", "u16", "u32", "u64", "u128", "usize"
+    ]
+
+    /// Standard types that are sized whatever their arguments, by their paths, and the builtin prelude's by name.
+    /// Unsized ones such as `Path`, `OsStr` and `CStr` are absent, and so are the cells and locks, which have their
+    /// argument's size.
+    private static let rustSizedStandardTypes = Set([
+        "String", "Vec", "Box", "Option", "Result",
+        "std::string::String", "alloc::string::String", "std::vec::Vec", "alloc::vec::Vec",
+        "std::boxed::Box", "alloc::boxed::Box", "std::option::Option", "core::option::Option",
+        "std::result::Result", "core::result::Result",
+        "std::marker::PhantomData", "core::marker::PhantomData",
+        "std::collections::HashMap", "std::collections::hash_map::HashMap",
+        "std::collections::HashSet", "std::collections::hash_set::HashSet",
+        "std::rc::Rc", "alloc::rc::Rc", "std::rc::Weak", "alloc::rc::Weak",
+        "std::sync::Arc", "alloc::sync::Arc", "std::sync::Weak", "alloc::sync::Weak",
+        "std::time::Duration", "core::time::Duration",
+        "std::cmp::Ordering", "core::cmp::Ordering", "std::sync::atomic::Ordering", "core::sync::atomic::Ordering"
+    ]).union(["std", "alloc"].flatMap { crate in
+        [
+            "BTreeMap": "btree_map", "BTreeSet": "btree_set", "VecDeque": "vec_deque",
+            "BinaryHeap": "binary_heap", "LinkedList": "linked_list"
+        ].flatMap { name, module in
+            ["\(crate)::collections::\(name)", "\(crate)::collections::\(module)::\(name)"]
+        }
+    })
+
+    private static let rustStandardCells: Set<String> = [
+        "std::cell::Cell", "core::cell::Cell", "std::cell::RefCell", "core::cell::RefCell",
+        "std::sync::Mutex", "std::sync::RwLock"
     ]
 }

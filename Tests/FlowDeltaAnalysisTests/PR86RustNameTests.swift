@@ -187,4 +187,82 @@ final class PR86RustNameTests: XCTestCase {
             "modules.Holder<u8>.byte -> Holder.choose receiver added"
         ])
     }
+
+    /// A function pointer is sized, with or without `unsafe`, an ABI, or a higher-ranked lifetime.
+    func testFunctionPointersAreSized() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        pub struct Holder<T: ?Sized>(Box<T>);
+        impl<T: Sized> Holder<T> { fn choose() -> u8 { 5 } }
+        pub struct Plain(fn(u8) -> u8);
+        pub struct Unsafe(unsafe fn());
+        pub struct Foreign(extern "C" fn(u8));
+        pub struct Ranked(for<'a> unsafe extern "C" fn(&'a u8) -> &'a u8);
+        impl Holder<Plain> { fn plain() -> u8 { Self::choose() } }
+        impl Holder<Unsafe> { fn unsafe_pointer() -> u8 { Self::choose() } }
+        impl Holder<Foreign> { fn foreign() -> u8 { Self::choose() } }
+        impl Holder<Ranked> { fn ranked() -> u8 { Self::choose() } }
+        impl Holder<extern fn(u8)> { fn direct() -> u8 { Self::choose() } }
+        """)])
+        // A caller's name stops at its first parenthesis, so the direct impl's function reads as `Holder<extern fn`.
+        XCTAssertEqual(callEdges(to: "choose", of: "Holder", in: report), [
+            "Holder<Foreign>.foreign -> Holder.choose receiver added",
+            "Holder<Plain>.plain -> Holder.choose receiver added",
+            "Holder<Ranked>.ranked -> Holder.choose receiver added",
+            "Holder<Unsafe>.unsafe_pointer -> Holder.choose receiver added",
+            "Holder<extern fn -> Holder.choose receiver added"
+        ])
+    }
+
+    /// Standard types such as `PhantomData`, `HashMap` and `Rc` are sized whatever their arguments; `Path` is not.
+    func testStandardNominalTypesAreSizedWhateverTheirArguments() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        use std::collections::HashMap;
+        use std::marker::PhantomData;
+        use std::path::Path;
+        use std::rc::Rc;
+        pub struct Holder<T: ?Sized>(Box<T>);
+        impl<T: Sized> Holder<T> { fn choose() -> u8 { 5 } }
+        impl Holder<PhantomData<str>> { fn marker() -> u8 { Self::choose() } }
+        impl Holder<std::marker::PhantomData<[u8]>> { fn full() -> u8 { Self::choose() } }
+        impl Holder<HashMap<u8, u8>> { fn table() -> u8 { Self::choose() } }
+        impl Holder<Rc<str>> { fn shared() -> u8 { Self::choose() } }
+        impl Holder<std::sync::Weak<[u8]>> { fn weak() -> u8 { Self::choose() } }
+        impl Holder<Path> { fn path() -> u8 { Self::choose() } }
+        """)])
+        XCTAssertEqual(callEdges(to: "choose", of: "Holder", in: report), [
+            "Holder<HashMap<u8,u8>>.table -> Holder.choose receiver added",
+            "Holder<Path>.path -> ?choose - added",
+            "Holder<PhantomData<str>>.marker -> Holder.choose receiver added",
+            "Holder<Rc<str>>.shared -> Holder.choose receiver added",
+            "Holder<std::marker::PhantomData<[u8]>>.full -> Holder.choose receiver added",
+            "Holder<std::sync::Weak<[u8]>>.weak -> Holder.choose receiver added"
+        ])
+    }
+
+    /// `Cell`, `RefCell`, `Mutex` and `RwLock` store their argument inline, so they have its size.
+    func testStandardCellsHaveTheirArgumentsSize() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        use std::cell::RefCell;
+        use std::sync::Mutex;
+        pub struct Holder<T: ?Sized>(Box<T>);
+        impl<T: Sized> Holder<T> { fn choose() -> u8 { 5 } }
+        pub trait Choose { fn choose() -> u8; }
+        impl Choose for Holder<Mutex<[u8]>> { fn choose() -> u8 { 9 } }
+        impl Holder<Mutex<u8>> { fn sized_lock() -> u8 { Self::choose() } }
+        impl Holder<Mutex<[u8]>> { fn unsized_lock() -> u8 { Self::choose() } }
+        impl Holder<RefCell<String>> { fn cell() -> u8 { Self::choose() } }
+        """)])
+        XCTAssertEqual(callEdges(in: report, from: [
+            "Holder<Mutex<u8>>.sized_lock", "Holder<Mutex<[u8]>>.unsized_lock", "Holder<RefCell<String>>.cell"
+        ]), [
+            "Holder<Mutex<[u8]>>.unsized_lock -> <Holder<Mutex<[u8]>> as Choose>.choose receiver added",
+            "Holder<Mutex<u8>>.sized_lock -> Holder.choose receiver added",
+            "Holder<RefCell<String>>.cell -> Holder.choose receiver added"
+        ])
+    }
+
+    /// The edges to `owner`'s function `name`, or to an unresolved callee of that name.
+    private func callEdges(to name: String, of owner: String, in report: RevisionFlowDeltaReport) -> [String] {
+        callEdges(in: report.callGraph).filter { $0.contains(" -> \(owner).\(name) ") || $0.contains(" -> ?\(name) ") }
+    }
 }
