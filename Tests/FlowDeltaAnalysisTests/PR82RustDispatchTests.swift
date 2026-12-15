@@ -124,4 +124,53 @@ final class PR82RustDispatchTests: XCTestCase {
             "Wrap.sized_run -> Wrap.helper receiver added"
         ])
     }
+
+    /// `Self` in an impl for a struct, and a type argument that is a nominal type, a tuple, or an array, meet an
+    /// explicit `Sized` bound.
+    func testAnExplicitSizedBoundHoldsForSizedTypes() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        pub struct Wrap<T>(T);
+        impl<T> Wrap<T> {
+            fn boxed(self) -> Box<Self> where Self: Sized { Box::new(self) }
+            fn run(self) { Self::boxed(self); }
+        }
+        pub struct Holder<T: ?Sized>(Box<T>);
+        impl<T: Sized> Holder<T> { fn h() {} }
+        impl Holder<String> { fn from_string() { Self::h() } }
+        impl Holder<(u8, u8)> { fn from_pair() { Self::h() } }
+        impl Holder<[u8; 4]> { fn from_array() { Self::h() } }
+        """)])
+        XCTAssertEqual(callEdges(in: report, from: ["Wrap.run"]), ["Wrap.run -> Wrap.boxed receiver added"])
+        // A caller's name stops at its first parenthesis, so the tuple impl's function reads as `Holder<`.
+        XCTAssertEqual(callEdges(to: "h", of: "Holder", in: report), [
+            "Holder< -> Holder.h receiver added",
+            "Holder<String>.from_string -> Holder.h receiver added",
+            "Holder<[u8;4]>.from_array -> Holder.h receiver added"
+        ])
+    }
+
+    /// `str`, a slice, a trait object, and an alias that may name any of them do not meet a `Sized` bound.
+    func testAnExplicitSizedBoundStillRejectsUnsizedTypes() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        pub trait Shape {}
+        pub type Bytes = [u8];
+        pub struct Holder<T: ?Sized>(Box<T>);
+        impl<T: Sized> Holder<T> { fn h() {} }
+        impl Holder<str> { fn from_str() { Self::h() } }
+        impl Holder<[u8]> { fn from_slice() { Self::h() } }
+        impl Holder<dyn Shape> { fn from_object() { Self::h() } }
+        impl Holder<Bytes> { fn from_alias() { Self::h() } }
+        """)])
+        XCTAssertEqual(callEdges(to: "h", of: "Holder", in: report), [
+            "Holder<Bytes>.from_alias -> ?h - added",
+            "Holder<[u8]>.from_slice -> ?h - added",
+            "Holder<dyn Shape>.from_object -> ?h - added",
+            "Holder<str>.from_str -> ?h - added"
+        ])
+    }
+
+    /// The edges to `owner`'s function `name`, or to an unresolved callee of that name.
+    private func callEdges(to name: String, of owner: String, in report: RevisionFlowDeltaReport) -> [String] {
+        callEdges(in: report.callGraph).filter { $0.contains(" -> \(owner).\(name) ") || $0.contains(" -> ?\(name) ") }
+    }
 }
