@@ -78,8 +78,16 @@ extension MemberTypeNames {
         _ candidate: RustCallableResult, own: RustSelfContext, module: RustModules.Module
     ) -> RustApplicability {
         let header = candidate.implementation
+        let available = (own.implementation?.bounds ?? []).union(own.methodBounds)
         if header != nil, candidate.scope.path == own.scope.path, header?.offset == own.implementation?.offset {
-            return candidate.methodBounds.isSubset(of: own.methodBounds) ? .applies : .uncertain
+            return rustImplBoundsHold(
+                candidate.methodBounds,
+                bindings: [:],
+                available: available,
+                candidate: candidate,
+                own: own,
+                module: module
+            ) ? .applies : .uncertain
         }
         let required = Self.rustArguments(in: RustModules.receiverPointee(candidate.ownerSpelling))
         let supplied = Self.rustArguments(in: RustModules.receiverPointee(own.spelling))
@@ -97,7 +105,6 @@ extension MemberTypeNames {
                 guard concrete == .applies else { return concrete }
             }
         }
-        let available = (own.implementation?.bounds ?? []).union(own.methodBounds)
         let bounds = (header?.bounds ?? []).union(candidate.methodBounds)
         return rustImplBoundsHold(
             bounds,
@@ -133,6 +140,8 @@ extension MemberTypeNames {
         return agrees ? .applies : .uncertain
     }
 
+    /// `Sized` and lifetime bounds always hold here. Another bound holds when the caller has one for the same
+    /// subject that is written the same way, or that names the same single trait.
     private func rustImplBoundsHold(
         _ bounds: Set<RustModules.ImplBound>,
         bindings: [String: String],
@@ -142,15 +151,29 @@ extension MemberTypeNames {
         module: RustModules.Module
     ) -> Bool {
         bounds.allSatisfy { requirement in
-            let subject = bindings[requirement.subject] ?? requirement.subject
+            let bound = Self.rustNormalized(requirement.bound)
+            guard bound != "?Sized", bound != "Sized", !bound.hasPrefix("'") else { return true }
+            let subject = Self.rustNormalized(bindings[requirement.subject] ?? requirement.subject)
+            let mustHave = rustTraitOrigins(requirement.bound, in: candidate.module, scope: candidate.scope)
+            let sameSubject = available.filter { Self.rustNormalized($0.subject) == subject }
+            if sameSubject.contains(where: {
+                Self.rustNormalized($0.bound) == bound
+                    && rustTraitOrigins($0.bound, in: module, scope: own.scope) == mustHave
+            }) {
+                return true
+            }
             let segments = RustModules.pathSegments(requirement.bound)
             guard !segments.isEmpty, segments.allSatisfy(MemberReferences.isIdentifier) else { return false }
-            let mustHave = rustTraitOrigins(requirement.bound, in: candidate.module, scope: candidate.scope)
-            return mustHave.count == 1 && available.contains {
-                $0.subject == subject && RustModules.pathSegments($0.bound).allSatisfy(MemberReferences.isIdentifier)
+            return mustHave.count == 1 && sameSubject.contains {
+                RustModules.pathSegments($0.bound).allSatisfy(MemberReferences.isIdentifier)
                     && rustTraitOrigins($0.bound, in: module, scope: own.scope) == mustHave
             }
         }
+    }
+
+    private static func rustNormalized(_ spelling: String) -> String {
+        let syntax = RustTypeSpelling(spelling)
+        return syntax.normalized(0 ..< syntax.count)
     }
 }
 
