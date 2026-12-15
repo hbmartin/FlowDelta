@@ -2,7 +2,8 @@
 @testable import FlowDeltaCore
 import XCTest
 
-/// Rust `Self::` paths after PR #80: the bounds a candidate requires of the caller.
+/// Rust `Self::` paths after PR #80: the bounds a candidate requires of the caller, and impls whose own type is
+/// outside the analyzed files.
 final class PR80RustDispatchTests: XCTestCase {
     /// A bound on the called function's own type parameter is met at the call site, so it never keeps a `Self::`
     /// path from its function, in the same impl or another.
@@ -107,6 +108,74 @@ final class PR80RustDispatchTests: XCTestCase {
             "<Synced as Run>.run -> ?y_helper - added",
             "Same.plain -> Same.s_helper receiver added",
             "b.<Split as Run>.run -> ?x_helper - added"
+        ])
+    }
+
+    /// `Self::` in an impl for a type outside the analyzed files, such as a primitive or a standard type in a
+    /// blanket impl, names that impl's function.
+    func testASelfPathInAnImplForAnUnanalyzedTypeNamesTheImplsFunction() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        pub trait Ext { fn helper(&self) -> u8; fn run(&self) -> u8; }
+        impl Ext for u32 {
+            fn helper(&self) -> u8 { 1 }
+            fn run(&self) -> u8 { Self::helper(self) }
+        }
+        impl Ext for u64 {
+            fn helper(&self) -> u8 { 2 }
+            fn run(&self) -> u8 { Self::helper(self) }
+        }
+        pub trait Blanket { fn b_run(); fn b_helper(); }
+        impl<T> Blanket for Vec<T> {
+            fn b_run() { Self::b_helper(); }
+            fn b_helper() {}
+        }
+        """)])
+
+        XCTAssertEqual(callEdges(in: report.callGraph).filter { $0.contains("run -> ") }, [
+            "<Vec as Blanket>.b_run -> <Vec as Blanket>.b_helper receiver added",
+            "<u32 as Ext>.run -> <u32 as Ext>.helper receiver added",
+            "<u64 as Ext>.run -> <u64 as Ext>.helper receiver added"
+        ])
+    }
+
+    /// Another impl for the same unanalyzed type supplies the function when its trait is in scope.
+    func testASelfPathReachesAnotherImplForTheSameUnanalyzedType() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        pub trait A { fn a(); }
+        pub trait B { fn b(); }
+        impl A for u32 { fn a() {} }
+        impl B for u32 { fn b() { Self::a(); } }
+        mod hidden {
+            pub trait C { fn c(); }
+            impl C for u64 { fn c() {} }
+        }
+        impl A for u64 { fn a() {} }
+        impl B for u64 { fn b() { Self::c(); } }
+        """)])
+
+        XCTAssertEqual(callEdges(in: report.callGraph).filter { $0.contains(" as B>.b -> ") }, [
+            "<u32 as B>.b -> <u32 as A>.a receiver added",
+            "<u64 as B>.b -> ?c - added"
+        ])
+    }
+
+    /// The result of a `Self::` call in an impl for an unanalyzed type types the call made on it.
+    func testASelfPathResultInAnImplForAnUnanalyzedTypeTypesItsReceiver() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        pub struct Thing;
+        impl Thing { pub fn go(&self) {} }
+        pub struct Decoy;
+        impl Decoy { pub fn go(&self) {} }
+        pub trait Ext { fn make() -> Thing; fn run(&self); }
+        impl Ext for u32 {
+            fn make() -> Thing { Thing }
+            fn run(&self) { Self::make().go(); }
+        }
+        """)])
+
+        XCTAssertEqual(callEdges(in: report.callGraph).filter { $0.hasPrefix("<u32 as Ext>.run -> ") }, [
+            "<u32 as Ext>.run -> <u32 as Ext>.make receiver added",
+            "<u32 as Ext>.run -> Thing.go receiver added"
         ])
     }
 }
