@@ -474,7 +474,8 @@ private struct RustFileSyntax {
             parameter = current.nextNamedSibling
         }
         let result = node.child(byFieldName: "return_type").map(written)
-        var genericNames = typeParameters(of: node)
+        let ownParameters = typeParameters(of: node)
+        var genericNames = ownParameters
         var implementation: RustModules.ImplHeader?
         if let container = node.parent?.parent, ["impl_item", "trait_item"].contains(container.nodeType ?? "") {
             let parameters = typeParameters(of: container)
@@ -496,7 +497,11 @@ private struct RustFileSyntax {
             receiverIndirections: receiverIndirections,
             explicitReceiver: explicitReceiver,
             implementation: implementation,
-            methodBounds: RustModules.genericBounds(of: node, written: written)
+            methodBounds: RustModules.genericBounds(of: node, written: written).filter { bound in
+                // The call site infers the function's own parameters, so their bounds are not the caller's to meet.
+                let names = "\(bound.subject) \(bound.bound)".split { !$0.isLetter && !$0.isNumber && $0 != "_" }
+                return ownParameters.isDisjoint(with: names.map(String.init))
+            }
         )
     }
 

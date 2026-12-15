@@ -25,14 +25,18 @@ extension MemberTypeNames {
     func rustSelfResults(
         _ candidates: Set<RustCallableResult>, own: RustSelfContext, module: RustModules.Module, scope: MemberScope
     ) -> Set<RustCallableResult>? {
+        let receiver = RustModules.receiverIndirections(own.spelling)
+        let sameForm = candidates.filter {
+            $0.module.crate == module.crate && !$0.ownerSpelling.isEmpty
+                && RustModules.receiverIndirections($0.ownerSpelling) == receiver
+        }
         let owners = rustTypeOrigins(own.spelling, in: module, from: own.scope, includingTests: true)
             .map(Self.nominalRustOwner)
+        guard !owners.isEmpty else {
+            return rustUnanalyzedSelfResults(sameForm, own: own, module: module, scope: scope)
+        }
         guard let owner = Set(owners).only else { return nil }
-        let receiver = RustModules.receiverIndirections(own.spelling)
-        let sameType = candidates.filter { candidate in
-            guard candidate.module.crate == module.crate, !candidate.ownerSpelling.isEmpty,
-                  RustModules.receiverIndirections(candidate.ownerSpelling) == receiver
-            else { return false }
+        let sameType = sameForm.filter { candidate in
             let resolved = rustTypeOrigins(
                 candidate.ownerSpelling,
                 in: candidate.module,
@@ -41,6 +45,37 @@ extension MemberTypeNames {
             )
             return Set(resolved.map(Self.nominalRustOwner)) == [owner]
         }
+        return rustRankedSelfResults(sameType, own: own, module: module, scope: scope)
+    }
+
+    /// An impl for a type outside the analyzed files names its own functions first, then those of impls without
+    /// type parameters for the same written type.
+    private func rustUnanalyzedSelfResults(
+        _ candidates: Set<RustCallableResult>, own: RustSelfContext, module: RustModules.Module, scope: MemberScope
+    ) -> Set<RustCallableResult>? {
+        let enclosing = candidates.filter { Self.rustIsInEnclosingImpl($0, own: own) }
+        if !enclosing.isEmpty {
+            return rustRankedSelfResults(enclosing, own: own, module: module, scope: scope)
+        }
+        let parameters = own.implementation?.typeParameters ?? []
+        let names = own.spelling.split { !$0.isLetter && !$0.isNumber && $0 != "_" }.map(String.init)
+        guard parameters.isDisjoint(with: names) else { return nil }
+        let spelling = Self.rustNormalized(own.spelling)
+        let sameSpelling = candidates.filter {
+            $0.implementation?.typeParameters.isEmpty == true && Self.rustNormalized($0.ownerSpelling) == spelling
+        }
+        return rustRankedSelfResults(sameSpelling, own: own, module: module, scope: scope)
+    }
+
+    private static func rustIsInEnclosingImpl(_ candidate: RustCallableResult, own: RustSelfContext) -> Bool {
+        own.implementation != nil && candidate.scope.path == own.scope.path
+            && candidate.implementation?.offset == own.implementation?.offset
+    }
+
+    /// Inherent functions come first, then the enclosing impl's, then those of traits in scope.
+    private func rustRankedSelfResults(
+        _ sameType: Set<RustCallableResult>, own: RustSelfContext, module: RustModules.Module, scope: MemberScope
+    ) -> Set<RustCallableResult>? {
         guard !sameType.isEmpty else { return nil }
         var inherent: Set<RustCallableResult> = []
         var uncertain = false
@@ -57,11 +92,7 @@ extension MemberTypeNames {
         if !inherent.isEmpty {
             return inherent
         }
-        let enclosing = sameType.filter {
-            $0.trait != nil && $0.scope.path == own.scope.path && $0.implementation?.offset == own.implementation?
-                .offset
-                && own.implementation != nil
-        }
+        let enclosing = sameType.filter { $0.trait != nil && Self.rustIsInEnclosingImpl($0, own: own) }
         if !enclosing.isEmpty {
             return enclosing
         }
@@ -78,8 +109,16 @@ extension MemberTypeNames {
         _ candidate: RustCallableResult, own: RustSelfContext, module: RustModules.Module
     ) -> RustApplicability {
         let header = candidate.implementation
+        let available = (own.implementation?.bounds ?? []).union(own.methodBounds)
         if header != nil, candidate.scope.path == own.scope.path, header?.offset == own.implementation?.offset {
-            return candidate.methodBounds.isSubset(of: own.methodBounds) ? .applies : .uncertain
+            return rustImplBoundsHold(
+                candidate.methodBounds,
+                bindings: [:],
+                available: available,
+                candidate: candidate,
+                own: own,
+                module: module
+            ) ? .applies : .uncertain
         }
         let required = Self.rustArguments(in: RustModules.receiverPointee(candidate.ownerSpelling))
         let supplied = Self.rustArguments(in: RustModules.receiverPointee(own.spelling))
@@ -97,7 +136,6 @@ extension MemberTypeNames {
                 guard concrete == .applies else { return concrete }
             }
         }
-        let available = (own.implementation?.bounds ?? []).union(own.methodBounds)
         let bounds = (header?.bounds ?? []).union(candidate.methodBounds)
         return rustImplBoundsHold(
             bounds,
@@ -133,6 +171,8 @@ extension MemberTypeNames {
         return agrees ? .applies : .uncertain
     }
 
+    /// `Sized` and lifetime bounds always hold here. Another bound holds when the caller has one for the same
+    /// subject that is written the same way, or that names the same single trait.
     private func rustImplBoundsHold(
         _ bounds: Set<RustModules.ImplBound>,
         bindings: [String: String],
@@ -142,15 +182,29 @@ extension MemberTypeNames {
         module: RustModules.Module
     ) -> Bool {
         bounds.allSatisfy { requirement in
-            let subject = bindings[requirement.subject] ?? requirement.subject
+            let bound = Self.rustNormalized(requirement.bound)
+            guard bound != "?Sized", bound != "Sized", !bound.hasPrefix("'") else { return true }
+            let subject = Self.rustNormalized(bindings[requirement.subject] ?? requirement.subject)
+            let mustHave = rustTraitOrigins(requirement.bound, in: candidate.module, scope: candidate.scope)
+            let sameSubject = available.filter { Self.rustNormalized($0.subject) == subject }
+            if sameSubject.contains(where: {
+                Self.rustNormalized($0.bound) == bound
+                    && rustTraitOrigins($0.bound, in: module, scope: own.scope) == mustHave
+            }) {
+                return true
+            }
             let segments = RustModules.pathSegments(requirement.bound)
             guard !segments.isEmpty, segments.allSatisfy(MemberReferences.isIdentifier) else { return false }
-            let mustHave = rustTraitOrigins(requirement.bound, in: candidate.module, scope: candidate.scope)
-            return mustHave.count == 1 && available.contains {
-                $0.subject == subject && RustModules.pathSegments($0.bound).allSatisfy(MemberReferences.isIdentifier)
+            return mustHave.count == 1 && sameSubject.contains {
+                RustModules.pathSegments($0.bound).allSatisfy(MemberReferences.isIdentifier)
                     && rustTraitOrigins($0.bound, in: module, scope: own.scope) == mustHave
             }
         }
+    }
+
+    private static func rustNormalized(_ spelling: String) -> String {
+        let syntax = RustTypeSpelling(spelling)
+        return syntax.normalized(0 ..< syntax.count)
     }
 }
 
