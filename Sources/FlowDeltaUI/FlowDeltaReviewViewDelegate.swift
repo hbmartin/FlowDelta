@@ -19,6 +19,13 @@ public protocol FlowDeltaReviewViewDelegate: AnyObject {
     /// Items appended, after a separator, to the context menu of the graph node with `stableID`. Items that already
     /// belong to a menu are copied, so the same items can be returned for every menu.
     func flowDeltaReviewView(_ view: FlowDeltaReviewView, menuItemsForNodeWithStableID stableID: String) -> [NSMenuItem]
+
+    /// Called once per change to `FlowDeltaReviewView.hasCoverage`, after the view has updated its controls and
+    /// after any state callback for the change. `setCoverage(_:)` changes it, and so does `display(_:)` of a report
+    /// that the coverage does not cover, or covers again. A new view has no coverage, so the first call reports
+    /// `true`. To support subclass overrides, implement this requirement on the class that declares conformance to
+    /// the delegate protocol.
+    func flowDeltaReviewView(_ view: FlowDeltaReviewView, didChangeCoverageAvailability hasCoverage: Bool)
 }
 
 public extension FlowDeltaReviewViewDelegate {
@@ -27,4 +34,6 @@ public extension FlowDeltaReviewViewDelegate {
     func flowDeltaReviewView(_: FlowDeltaReviewView, menuItemsForNodeWithStableID _: String) -> [NSMenuItem] {
         []
     }
+
+    func flowDeltaReviewView(_: FlowDeltaReviewView, didChangeCoverageAvailability _: Bool) {}
 }

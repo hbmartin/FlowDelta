@@ -4,6 +4,12 @@ import FlowDeltaCore
 /// The coverage overlay. Coverage from the host enables the Coverage toggle and the toggle counts the report's
 /// untested changes; while it is on, Delta badges each untested changed node and the source gutter marks its lines.
 public extension FlowDeltaReviewView {
+    /// Whether the host's coverage covers the displayed report, which enables the Coverage toggle. The delegate
+    /// hears of each change, so a host command that shows coverage can be enabled with the toggle.
+    var hasCoverage: Bool {
+        displayedCoverage != nil
+    }
+
     /// The coverage of the displayed report, from `FlowCoverageReport(report:provider:options:)`, or nil to drop it.
     /// It enables the Coverage toggle without turning it on. Coverage of another revision range is ignored.
     func setCoverage(_ report: FlowCoverageReport?) {
