@@ -182,7 +182,7 @@ extension MemberTypeNames {
         }
         let bounds = Self.scopedRustBounds(
             implementation: sameImpl ? nil : header,
-            method: candidate.methodBounds,
+            method: Self.rustCallerBounds(of: candidate),
             methodParameters: parameters.union(candidate.methodParameters),
             in: candidate.module,
             scope: candidate.scope
@@ -204,6 +204,58 @@ extension MemberTypeNames {
             }
         }
         return applicability
+    }
+
+    /// The function's own bounds its caller must meet. A bound that names one of the function's type parameters as
+    /// a type, such as `K: Borrow<Q>` or `&'a U: IntoIterator`, is met by the call that chooses the parameter.
+    private static func rustCallerBounds(of candidate: RustCallableResult) -> Set<RustModules.ImplBound> {
+        candidate.methodBounds.filter { bound in
+            rustTypeRoots(in: bound.subject).union(rustTypeRoots(in: bound.bound))
+                .isDisjoint(with: candidate.methodParameters)
+        }
+    }
+
+    /// The names that begin a path anywhere in a type or bound: in generic arguments, the type an associated
+    /// binding sets, the element of a reference, pointer, tuple, slice or array, or an `Fn` argument or result.
+    /// A later path segment, a lifetime, and the name an associated binding or bound sets begin nothing.
+    private static func rustTypeRoots(in spelling: String) -> Set<String> {
+        let tokens = rustTokens(spelling)
+        var roots: Set<String> = []
+        for (index, token) in tokens.enumerated() where token.first?.isLetter == true || token.first == "_" {
+            let before = tokens[..<index].suffix(2)
+            let after = tokens[(index + 1)...].prefix(2)
+            guard before.last != "'", !before.elementsEqual([":", ":"]), after.first != "=",
+                  after.first != ":" || after.dropFirst().first == ":"
+            else { continue }
+            roots.insert(RustModules.identifier(String(token)))
+        }
+        return roots
+    }
+
+    /// The words, string literals and single other characters of a spelling, without whitespace.
+    private static func rustTokens(_ spelling: String) -> [Substring] {
+        func isWord(_ character: Character) -> Bool {
+            character.isLetter || character.isNumber || character == "_" || character == "#"
+        }
+        var tokens: [Substring] = []
+        var rest = Substring(spelling)
+        while let first = rest.first {
+            var length = 1
+            if first == "\"" {
+                var escaped = false
+                length += 1 + rest.dropFirst().prefix { character in
+                    defer { escaped = !escaped && character == "\\" }
+                    return escaped || character != "\""
+                }.count
+            } else if isWord(first) {
+                length = rest.prefix(while: isWord).count
+            }
+            if !first.isWhitespace {
+                tokens.append(rest.prefix(length))
+            }
+            rest = rest.dropFirst(length)
+        }
+        return tokens
     }
 
     private func rustConcreteArgument(

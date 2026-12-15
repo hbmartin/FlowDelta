@@ -506,7 +506,7 @@ private struct RustFileSyntax {
             implementation: implementation,
             methodBounds: methodBounds,
             dispatchBounds: methodBounds.filter { bound in
-                // Only a subject rooted in a method parameter is supplied by the call.
+                // The call supplies a subject rooted in a method parameter; dispatch drops other bounds naming one.
                 guard !bound.subject.hasPrefix("::"), let root = RustModules.pathSegments(bound.subject).first
                 else { return true }
                 return !ownParameters.contains(root)
