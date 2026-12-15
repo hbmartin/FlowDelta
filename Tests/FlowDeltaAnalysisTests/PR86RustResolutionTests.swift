@@ -44,4 +44,21 @@ final class PR86RustResolutionTests: XCTestCase {
             "copy -> <Token as Clone>.clone receiver added"
         ])
     }
+
+    /// A file that a library and a binary both compile calls each crate's own trait through the same impl.
+    func testASharedModuleCallsTheTraitOfEachCrateThatCompilesIt() throws {
+        let report = try analyzeMembers([
+            ("src/lib.rs", .rust, "", "pub trait Store { fn fetch(&self) -> u8; }\nmod shared;\n"),
+            ("src/main.rs", .rust, "", "pub trait Store { fn fetch(&self) -> u8; }\nmod shared;\nfn main() {}\n"),
+            ("src/shared.rs", .rust, "", """
+            use crate::Store;
+            pub struct Mem;
+            impl Store for Mem { fn fetch(&self) -> u8 { 1 } }
+            fn call(m: Mem) -> u8 { m.fetch() }
+            """)
+        ])
+        XCTAssertEqual(callEdges(in: report, from: ["call"]), [
+            "call -> <Mem as Store>.fetch receiver added"
+        ])
+    }
 }
