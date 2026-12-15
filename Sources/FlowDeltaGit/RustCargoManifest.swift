@@ -150,9 +150,11 @@ struct RustCargoManifest {
         Self.string(package["workspace"])
     }
 
+    /// An inherited edition whose workspace manifest was not read is taken to be 2018 or later, as workspace
+    /// inheritance came long after the 2018 edition. Only a workspace manifest that was read can say 2015.
     private var isEdition2018OrLater: Bool {
         let explicit = Self.string(package["edition"]).flatMap(Int.init)
-        return (explicit ?? (inheritsEdition ? inheritedEdition : nil) ?? 2015) >= 2018
+        return (explicit ?? (inheritsEdition ? (inheritedEdition ?? 2021) : nil) ?? 2015) >= 2018
     }
 
     private func targetCandidates(_ target: Target) -> [String] {

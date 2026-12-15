@@ -3,7 +3,8 @@ import FlowDeltaCore
 import Foundation
 import XCTest
 
-/// How a comparison shares its Cargo context budget between the changed crate and far configured targets.
+/// How a comparison shares its Cargo context budget between the changed crate and far configured targets, and which
+/// edition a package that inherits its edition from an unread workspace gets.
 final class PR80RustContextTests: XCTestCase {
     private static let renamed = "crates/inner/src/a/renamed.rs"
 
@@ -67,5 +68,36 @@ final class PR80RustContextTests: XCTestCase {
             extra: { _ in "pub fn helper() {}" }
         )
         try assertRenamedThroughPathAttribute(comparison)
+    }
+
+    private static let benches: Set<String> = ["src/lib.rs", "benches/perf.rs", "benches/other.rs"]
+
+    /// A package that inherits its edition from a workspace manifest that was not read keeps discovering targets of
+    /// a kind it also declares, as workspace inheritance came long after the 2018 edition.
+    func testUnknownInheritedEditionKeepsDiscoveringDeclaredKinds() {
+        for edition in ["edition.workspace = true", "edition = { workspace = true }"] {
+            let manifest = RustCargoManifest("""
+            [package]
+            name = "member"
+            \(edition)
+            [[bench]]
+            name = "perf"
+            """)
+            XCTAssertNil(manifest.inheritedEdition)
+            XCTAssertEqual(manifest.targets(in: "src", files: Self.benches), Self.benches, edition)
+        }
+    }
+
+    /// A workspace manifest that was read and says 2015 still turns off discovery of a declared kind.
+    func testInheritedEdition2015TurnsOffDiscoveryOfDeclaredKinds() {
+        var manifest = RustCargoManifest("""
+        [package]
+        name = "member"
+        edition.workspace = true
+        [[bench]]
+        name = "perf"
+        """)
+        manifest.inheritedEdition = 2015
+        XCTAssertEqual(manifest.targets(in: "src", files: Self.benches), ["src/lib.rs", "benches/perf.rs"])
     }
 }
