@@ -39,19 +39,26 @@ struct CoverageOptions: ParsableArguments {
 
     @Option(
         name: .long,
+        parsing: .singleValue,
         help: ArgumentHelp(
             """
-            The prefix coverage paths carry before repository-relative paths: the checkout's directory, for \
-            absolute paths, or a Go module path. A path starting with /, . or ~ is made absolute.
+            A prefix coverage paths carry before repository-relative paths: the checkout's directory, for \
+            absolute paths, or a Go module path. prefix=dir reads the paths under prefix as paths in the \
+            repository directory dir, such as a Go module's own directory; the value splits at its last =. \
+            Repeatable; each coverage path takes the longest prefix that leads it. A prefix starting with /, . or ~ \
+            is made absolute.
             """,
-            valueName: "dir"
+            valueName: "prefix[=dir]"
         )
     )
-    var coverageRoot: String?
+    var coverageRoot: [String] = []
 
     func validate() throws {
-        if coverage.isEmpty, coverageFormat != nil || coverageRoot != nil {
+        if coverage.isEmpty, coverageFormat != nil || !coverageRoot.isEmpty {
             throw ValidationError("--coverage-format and --coverage-root apply to --coverage files, so give one.")
+        }
+        for value in coverageRoot {
+            _ = try Self.root(value)
         }
     }
 
@@ -69,7 +76,7 @@ struct CoverageOptions: ParsableArguments {
     ) throws -> (report: FlowCoverageReport, data: CoverageData)? {
         guard !coverage.isEmpty else { return nil }
         let data = try CoverageData(files: coverage.flatMap { try records(in: $0, context: context).files })
-        let options = FlowCoverageOptions(root: root(context: context), noise: noise)
+        let options = try FlowCoverageOptions(roots: roots(context: context), noise: noise)
         return (FlowCoverageReport(report: report, coverage: data, options: options), data)
     }
 
@@ -89,13 +96,52 @@ struct CoverageOptions: ParsableArguments {
         }
     }
 
-    /// `--coverage-root`, made absolute when it is a file path rather than a Go module path.
-    private func root(context: CommandContext) -> String? {
-        guard let coverageRoot else { return nil }
-        guard coverageRoot.hasPrefix("/") || coverageRoot.hasPrefix(".") || coverageRoot.hasPrefix("~") else {
-            return coverageRoot
+    /// Each `--coverage-root`, its prefix made absolute when it is a file path rather than a Go module path.
+    private func roots(context: CommandContext) throws -> [CoverageRoot] {
+        try coverageRoot.map { value in
+            let root = try Self.root(value)
+            guard root.prefix.hasPrefix("/") || root.prefix.hasPrefix(".") || root.prefix.hasPrefix("~") else {
+                return root
+            }
+            return CoverageRoot(
+                prefix: context.fileURL(root.prefix, isDirectory: true).path,
+                directory: root.directory
+            )
         }
-        return context.fileURL(coverageRoot, isDirectory: true).path
+    }
+
+    /// A `--coverage-root` value as a root: `PREFIX`, or `PREFIX=DIR` split at the last `=`. DIR must be relative and
+    /// stay in the repository; it is given without `.` components or a trailing `/`, and each `..` removes the
+    /// component before it.
+    static func root(_ value: String) throws -> CoverageRoot {
+        guard let separator = value.lastIndex(of: "=") else { return CoverageRoot(prefix: value) }
+        let prefix = String(value[..<separator])
+        let directory = value[value.index(after: separator)...]
+        guard !prefix.isEmpty else {
+            throw ValidationError(
+                "--coverage-root \(value) gives no prefix before =, such as the checkout's directory or a Go "
+                    + "module path."
+            )
+        }
+        guard !directory.hasPrefix("/"), !directory.hasPrefix("~") else {
+            throw ValidationError(
+                "--coverage-root \(value) gives the directory \(directory), which must be relative to the "
+                    + "repository's root."
+            )
+        }
+        var components: [Substring] = []
+        for component in directory.split(whereSeparator: { $0 == "/" || $0 == "\\" }) where component != "." {
+            guard component == ".." else {
+                components.append(component)
+                continue
+            }
+            guard components.popLast() != nil else {
+                throw ValidationError(
+                    "--coverage-root \(value) gives the directory \(directory), which leaves the repository."
+                )
+            }
+        }
+        return CoverageRoot(prefix: prefix, directory: components.joined(separator: "/"))
     }
 }
 

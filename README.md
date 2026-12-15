@@ -120,7 +120,7 @@ The default CLI output is an entity triage table followed by per-function flow s
 flowdelta analyze [options] [<base> [<target>]]
 flowdelta paths [REV…|--report F] [--function NAME] [--limit N] [--noise P] [--format text|markdown|json] [-o FILE]
 flowdelta explain (--node ID | --function NAME | --at PATH:LINE [--base|--target]) [REV…|--report F]
-                  [--coverage FILE]… [--coverage-format lcov|go] [--coverage-root DIR] [--paths]
+                  [--coverage FILE]… [--coverage-format lcov|go] [--coverage-root PREFIX[=DIR]]… [--paths]
 flowdelta interdiff <b1..h1> <b2..h2> | --from-report A.json --to-report B.json  [--all]
 flowdelta stack [REV…|--report F] [--merge N,M]… [--move NAME:N|NAME:CONCERN-ID]… [--alignment files|hunks|mixed]
                 [--script git|graphite] [--branch-prefix P]
@@ -151,7 +151,7 @@ Three options shape a review; without them the table, Mermaid, and Markdown outp
 
 Libraries get the same choices through `FlowDeltaExportOptions`, and the pure `FlowNoiseFilter`, `FlowWalkthrough`, and `RevisionFlowDeltaReport.concerns` APIs.
 
-`analyze --paths` and `analyze --coverage FILE` (repeatable; `--coverage-format lcov|go`, otherwise detected) add a Paths or a Coverage section to table and Markdown output, and `appendices.paths` or `appendices.coverage` to JSON. `--coverage-root` is the prefix coverage files put before repository paths: the checkout's absolute path, or a Go module path. Rust coverage works through lcov, such as `cargo llvm-cov --lcov` writes. Path JSON grows with every path step, so `--json-detail summary` matters there too.
+`analyze --paths` and `analyze --coverage FILE` (repeatable; `--coverage-format lcov|go`, otherwise detected) add a Paths or a Coverage section to table and Markdown output, and `appendices.paths` or `appendices.coverage` to JSON. `--coverage-root` is a prefix coverage files put before repository paths: the checkout's absolute path, or a Go module path. It repeats, and a coverage path takes the longest prefix that leads it. `PREFIX=DIR` reads the paths under `PREFIX` as paths in the repository directory `DIR`, such as `--coverage-root example.com/tools=tools` for a Go module in `tools/`. Rust coverage works through lcov, such as `cargo llvm-cov --lcov` writes. Path JSON grows with every path step, so `--json-detail summary` matters there too.
 
 `analyze --scip FILE` (repeatable) enriches the call graph with a [SCIP](https://github.com/scip-code/scip) index of the target revision, such as `scip-go` or `rust-analyzer scip .` writes:
 
