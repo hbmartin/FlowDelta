@@ -554,10 +554,8 @@ extension MemberTypeNames {
             return true
         }
         guard lhs.location.module.crate == rhs.location.module.crate else { return false }
-        if requiresKnownIdentity {
-            return left.external && right.external
-        }
-        return (left.external && right.external)
+        // A `crate::` path names one item from any module of its crate; another local path, from one module's imports.
+        return (left.external && right.external) || (requiresKnownIdentity && left.path.first == "crate")
             || (left.external == right.external && lhs.location.module == rhs.location.module
                 && left.bindings == right.bindings && left.globs == right.globs)
     }

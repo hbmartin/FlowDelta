@@ -95,4 +95,47 @@ final class PR82RustBoundTests: XCTestCase {
             "Wrap.run -> ?show - added"
         ])
     }
+
+    /// An impl for a type of this crate whose module is not among the analyzed files names another impl's function
+    /// for the same `crate::` path, or for the same name read through the same imports in the same module.
+    func testSelfPathsReachAnotherImplForAnUnanalyzedLocalType() throws {
+        let report = try analyzeMembers([("src/mem.rs", .rust, "", """
+        use crate::model::User;
+        use crate::model::*;
+        impl User { fn a() -> u8 { 1 } }
+        impl User { fn b() -> u8 { Self::a() } }
+        impl Account { fn c() -> u8 { 1 } }
+        impl Account { fn d() -> u8 { Self::c() } }
+        mod nested {
+            use crate::model::User;
+            impl User { fn e() -> u8 { Self::a() } }
+        }
+        """)])
+        XCTAssertEqual(callEdges(in: report.callGraph).filter { $0.contains(" -> ") }, [
+            "Account.d -> Account.c receiver added",
+            "User.b -> User.a receiver added",
+            "nested.User.e -> User.a receiver added"
+        ])
+    }
+
+    /// Different `crate::` paths, or one name read in different modules, still name different unanalyzed types.
+    func testUnanalyzedLocalTypesWithDifferentPathsStayDistinct() throws {
+        let report = try analyzeMembers([("src/mem.rs", .rust, "", """
+        use crate::a::User;
+        impl User { fn a() -> u8 { 1 } }
+        impl crate::b::User { fn b() -> u8 { Self::a() } }
+        mod x {
+            use crate::a::*;
+            impl Account { pub(crate) fn c() -> u8 { 1 } }
+        }
+        mod y {
+            use crate::b::*;
+            impl Account { fn d() -> u8 { Self::c() } }
+        }
+        """)])
+        XCTAssertEqual(callEdges(in: report.callGraph).filter { $0.contains(" -> ") }, [
+            "User.b -> ?a - added",
+            "y.Account.d -> ?c - added"
+        ])
+    }
 }
