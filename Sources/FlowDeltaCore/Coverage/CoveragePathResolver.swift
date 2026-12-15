@@ -44,7 +44,8 @@ public struct CoveragePathResolution: Hashable, Sendable {
         matches.first { $0.path == path }
     }
 
-    /// The records of every coverage path matched to `path`, merged under `path`, or nil when it did not resolve.
+    /// The records of every coverage path matched to `path`, merged under `path` with their source digests, or nil
+    /// when it did not resolve.
     public func coverage(for path: String) -> FileCoverage? {
         coverageByPath[path]
     }
@@ -131,11 +132,7 @@ public struct CoveragePathResolver: Hashable, Sendable {
         var coverageByPath: [String: FileCoverage] = [:]
         let matches = resolved.map { path, match in
             let file = files[match.file]
-            coverageByPath[path] = FileCoverage(
-                path: path,
-                lines: file.records.flatMap(\.lines),
-                branches: file.records.flatMap(\.branches)
-            )
+            coverageByPath[path] = FileCoverage(path: path, merging: file.records)
             return CoveragePathMatch(path: path, coveragePaths: file.keys, kind: match.kind)
         }
         return CoveragePathResolution(matches: matches, diagnostics: diagnostics, coverageByPath: coverageByPath)

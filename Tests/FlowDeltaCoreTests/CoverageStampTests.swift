@@ -80,6 +80,18 @@ final class CoverageStampTests: XCTestCase {
         ])
     }
 
+    func testSourceDigestsSurviveMatchingSpellingsToAChangedFile() {
+        let data = CoverageData(files: [
+            FileCoverage(path: "./src/a.swift", lines: [LineCoverage(line: 0, hits: 1)], sourceDigest: "d"),
+            FileCoverage(path: "/repo/src/a.swift", lines: [LineCoverage(line: 0, hits: 1)]),
+            FileCoverage(path: "./src/b.swift", lines: [LineCoverage(line: 0, hits: 1)], sourceDigest: "e"),
+            FileCoverage(path: "src/b.swift", lines: [LineCoverage(line: 0, hits: 1)], sourceDigest: "f")
+        ])
+        let resolution = CoveragePathResolver(root: "/repo").resolve(["src/a.swift", "src/b.swift"], in: data)
+        XCTAssertEqual(resolution.coverage(for: "src/a.swift")?.sourceDigest, "d")
+        XCTAssertEqual(resolution.coverage(for: "src/b.swift")?.sourceDigest, "e,f")
+    }
+
     // MARK: Source digests
 
     func testSourceDigestIsTheSHA256OfTheText() {
