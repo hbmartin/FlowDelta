@@ -85,6 +85,8 @@ package struct MemberTypeNames: Equatable, Sendable {
     var rustImports: [String: [RustModules.Import]] = [:]
     var rustAnonymousImports: [String: [RustModules.Import]] = [:]
     var rustGlobs: [String: [RustModules.Glob]] = [:]
+    var rustLexicalBlocks: [String: [Range<Int>]] = [:]
+    private var rustNominalSizing: [String: [Int: RustModules.NominalSizing]] = [:]
     var rustAssociatedTypes: [String: [RustAssociatedTypeEntry]] = [:]
     var rustArrayLengths: [String: [RustModules.ArrayLengthConstant]] = [:]
     var rustSelfContexts: [String: [RustSelfContext]] = [:]
@@ -96,8 +98,12 @@ package struct MemberTypeNames: Equatable, Sendable {
     }
 
     struct RustDeclaration: Hashable, Sendable {
-        let file: String
-        let offset: Int
+        let scope: MemberScope
+        let sizing: RustModules.NominalSizing?
+
+        var file: String {
+            scope.path
+        }
     }
 
     struct RustCallableResult: Hashable, Sendable {
@@ -146,6 +152,8 @@ package struct MemberTypeNames: Equatable, Sendable {
                 rustImports[snapshot.path] = facts?.imports
                 rustAnonymousImports[snapshot.path] = facts?.anonymousImports
                 rustGlobs[snapshot.path] = facts?.globs
+                rustLexicalBlocks[snapshot.path] = facts?.lexicalBlocks
+                rustNominalSizing[snapshot.path] = facts?.nominalSizing
                 rustArrayLengths[snapshot.path] = facts?.arrayLengths.filter { $0.scope != nil }
                 for declaration in facts?.associatedTypes ?? [] {
                     rustAssociatedTypes[declaration.name, default: []].append(.init(
@@ -232,7 +240,9 @@ package struct MemberTypeNames: Equatable, Sendable {
             .init(crate: RustModules.crate(ofPath: entity.path), path: RustModules.module(of: entity))
         ]
         if entity.kind == .type {
-            let declaration = RustDeclaration(file: entity.path, offset: entity.range.start.utf16Offset)
+            let declaration = RustDeclaration(
+                scope: scope, sizing: rustNominalSizing[entity.path]?[entity.range.start.utf16Offset]
+            )
             for module in modules {
                 let path = module.path + [RustModules.identifier(entity.name)]
                 rustTypes[.init(crate: module.crate, path: path), default: []].insert(declaration)

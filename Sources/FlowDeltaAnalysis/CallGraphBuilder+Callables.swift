@@ -18,6 +18,7 @@ struct Callable {
     var rustModules: Set<RustModules.Module> = []
     var rustTrait: String?
     var rustTraitOrigins: [RustModules.Module: Set<MemberTypeNames.RustTraitOrigin>] = [:]
+    var rustTraitScope: MemberScope?
     var rustImplOwner: String?
     var rustReceiverIndirections: [String]?
     var rustPinnedIndirections: [String]?
@@ -46,6 +47,7 @@ struct Callable {
         }
         if let trait = rustTrait {
             let declaration = signature?.implementationOffset.map(scope.atRustOffset) ?? scope
+            rustTraitScope = declaration
             rustTraitOrigins = Dictionary(uniqueKeysWithValues: rustModules.map {
                 ($0, names.rustTraitOrigins(trait, in: $0, scope: declaration))
             })

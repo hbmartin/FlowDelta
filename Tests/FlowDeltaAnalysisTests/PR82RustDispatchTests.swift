@@ -16,7 +16,7 @@ final class PR82RustDispatchTests: XCTestCase {
             fn get<Q: ?Sized>(&self, q: &Q) -> bool where K: Borrow<Q> { false }
             fn has(&self, k: &K) -> bool { Self::get(self, k) }
             fn to<U>(self) -> Option<U> where K: Into<U> { None }
-            fn convert(self) -> Option<u8> { Self::to(self) }
+            fn convert(self) -> Option<u8> where K: Into<u8> { Self::to(self) }
             fn walk<'a, U>(&self, u: &'a U) where &'a U: IntoIterator {}
             fn walked(&self, v: &Vec<u8>) { Self::walk(self, v) }
             fn show<U>(&self, u: Vec<U>) where Vec<U>: Debug {}
@@ -166,6 +166,76 @@ final class PR82RustDispatchTests: XCTestCase {
             "Holder<[u8]>.from_slice -> ?h - added",
             "Holder<dyn Shape>.from_object -> ?h - added",
             "Holder<str>.from_str -> ?h - added"
+        ])
+    }
+
+    func testSameWrittenBoundsUseTheirOwnBlockImports() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        mod left;
+        mod right;
+        pub struct Wrap<T>(T);
+        pub trait Run {
+            fn run() -> u8;
+            fn read() -> u8 { 27 }
+        }
+        const _: () = {
+            use crate::left::Mark;
+            impl<T: Mark> Wrap<T> { fn read() -> u8 { 21 } }
+        };
+        const _: () = {
+            use crate::right::Mark;
+            impl<T: Mark> Run for Wrap<T> { fn run() -> u8 { Self::read() } }
+        };
+        const _: () = {
+            use crate::left::Mark;
+            impl<T: Mark> Wrap<T> { fn same_bound() -> u8 { Self::read() } }
+        };
+        """)])
+        let edges = callEdges(in: report.callGraph).filter {
+            $0.hasPrefix("<Wrap as Run>.run -> ") || $0.hasPrefix("Wrap.same_bound -> ")
+        }
+        XCTAssertEqual(edges, [
+            "<Wrap as Run>.run -> ?read - added",
+            "Wrap.same_bound -> Wrap.read receiver added"
+        ])
+    }
+
+    func testStructSizingFollowsTheSubstitutedTail() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        pub trait Run { fn pick() -> u8; }
+        pub struct Tail<T: ?Sized>(T);
+        pub struct Nested<T: ?Sized> { pub first: u8, pub tail: Tail<T> }
+        pub struct Holder<T: ?Sized>(Box<T>);
+        impl Run for Tail<str> { fn pick() -> u8 { 7 } }
+        impl<T: ?Sized> Tail<T> where Self: Sized { fn pick() -> u8 { 4 } }
+        impl Tail<str> { fn unsized_self() -> u8 { Self::pick() } }
+        impl Tail<u8> { fn sized_self() -> u8 { Self::pick() } }
+        pub trait Choose { fn choose() -> u8; }
+        impl Choose for Holder<Nested<[u8]>> { fn choose() -> u8 { 9 } }
+        impl<T: Sized> Holder<T> { fn choose() -> u8 { 5 } }
+        impl Holder<Nested<[u8]>> { fn unsized_argument() -> u8 { Self::choose() } }
+        impl Holder<Nested<u8>> { fn sized_argument() -> u8 { Self::choose() } }
+        """)])
+        XCTAssertEqual(callEdges(in: report, from: [
+            "Tail<str>.unsized_self", "Tail<u8>.sized_self", "Holder<Nested<[u8]>>.unsized_argument",
+            "Holder<Nested<u8>>.sized_argument"
+        ]), [
+            "Holder<Nested<[u8]>>.unsized_argument -> <Holder<Nested<[u8]>> as Choose>.choose receiver added",
+            "Holder<Nested<u8>>.sized_argument -> Holder.choose receiver added",
+            "Tail<str>.unsized_self -> <Tail<str> as Run>.pick receiver added",
+            "Tail<u8>.sized_self -> Tail.pick receiver added"
+        ])
+    }
+
+    func testDuplicateTailParametersLeaveSizingUncertain() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        struct Tail<T, T>(T);
+        struct Holder<T: ?Sized>(Box<T>);
+        impl<T: Sized> Holder<T> { fn choose() {} }
+        impl Holder<Tail<u8, str>> { fn broken() { Self::choose() } }
+        """)])
+        XCTAssertEqual(callEdges(to: "choose", of: "Holder", in: report), [
+            "Holder<Tail<u8,str>>.broken -> ?choose - added"
         ])
     }
 
