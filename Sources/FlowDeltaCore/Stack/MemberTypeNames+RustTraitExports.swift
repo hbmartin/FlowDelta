@@ -64,8 +64,8 @@ extension MemberTypeNames {
         documentedDependencyTrait(path) ?? .dependency(path)
     }
 
-    /// Whether an unanalyzed dependency could re-export its trait to the scope: through an import of a trait of the
-    /// same name from the same crate, or through a glob of one of that crate's preludes.
+    /// Whether an unanalyzed dependency could re-export its trait to the scope: through an import of a path that can
+    /// name the same trait, or through a glob of one of that crate's preludes.
     func rustMayReexportTrait(
         _ origins: Set<RustTraitOrigin>,
         in module: RustModules.Module,
@@ -78,7 +78,7 @@ extension MemberTypeNames {
         }
         guard !paths.isEmpty else { return false }
         if imports.contains(where: { binding in
-            guard paths.contains(where: { $0.count > 2 && $0.last == binding.path.last }),
+            guard paths.contains(where: { $0.last == binding.path.last }),
                   binding.local == "_" || imports.filter({ $0.local == binding.local })
                   .allSatisfy({ $0 == binding || ($0.scope?.count ?? .max) > (binding.scope?.count ?? .max) })
             else { return false }
@@ -86,9 +86,7 @@ extension MemberTypeNames {
             return rustTraitOrigins(written, in: module, lookup: rustImportLookup(binding, file: lookup.file))
                 .contains { imported in
                     guard case let .dependency(path) = imported else { return false }
-                    return path.count == 2 && paths.contains {
-                        $0.count > 2 && $0.first == path.first && $0.last == path.last
-                    }
+                    return paths.contains { Self.dependencyPathsMayNameOneTrait($0, path) }
                 }
         }) {
             return true
@@ -100,6 +98,13 @@ extension MemberTypeNames {
             else { return false }
             return paths.contains { $0.first == root }
         }
+    }
+
+    /// Whether two paths into one dependency can name one trait: a crate re-exports traits that its modules
+    /// declare at its root and from its preludes, so one of the paths is at the root or in a prelude.
+    static func dependencyPathsMayNameOneTrait(_ lhs: [String], _ rhs: [String]) -> Bool {
+        guard lhs != rhs, lhs.first == rhs.first, lhs.last == rhs.last else { return false }
+        return [lhs, rhs].contains { $0.count == 2 || $0.dropLast().last == "prelude" }
     }
 
     static func standardTraitPath(_ path: [String]) -> [String] {

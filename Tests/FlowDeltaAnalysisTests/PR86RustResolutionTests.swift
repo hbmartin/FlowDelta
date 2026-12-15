@@ -61,4 +61,31 @@ final class PR86RustResolutionTests: XCTestCase {
             "call -> <Mem as Store>.fetch receiver added"
         ])
     }
+
+    /// A dependency can re-export a trait at its root or from a prelude, whichever of the two paths the impl and the
+    /// import each write.
+    func testARootOrPreludePathCanNameATraitFromAnyModuleOfTheDependency() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        pub mod model {
+            pub struct W;
+            impl dep::Widget for W { fn render_widget(&self) {} }
+            pub struct X;
+            impl dep::internal::Ops for X { fn operate(&self) {} }
+        }
+        pub mod widget_user {
+            use crate::model::W;
+            use dep::widgets::Widget;
+            fn draw(w: W) { w.render_widget(); }
+        }
+        pub mod ops_user {
+            use crate::model::X;
+            use dep::prelude::Ops;
+            fn run(x: X) { x.operate(); }
+        }
+        """)])
+        XCTAssertEqual(callEdges(in: report, from: ["widget_user.draw", "ops_user.run"]), [
+            "ops_user.run -> model.<X as dep::internal::Ops>.operate receiver added",
+            "widget_user.draw -> model.<W as dep::Widget>.render_widget receiver added"
+        ])
+    }
 }
