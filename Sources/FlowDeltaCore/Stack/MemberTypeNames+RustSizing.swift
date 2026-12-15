@@ -68,7 +68,7 @@ extension MemberTypeNames {
         case .sized:
             return .applies
         case let .tail(tail, parameters):
-            let arguments = Self.rustArguments(in: leaf).filter { !$0.hasPrefix("'") }
+            let arguments = Self.rustArguments(in: leaf).filter { !Self.isRustLifetime($0) }
             return rustTailSizing(
                 tail,
                 parameters: parameters,
@@ -104,6 +104,13 @@ extension MemberTypeNames {
             parameters: sizing
         )
         return rustTypeSizing(tail, in: declaration, remaining: &remaining)
+    }
+
+    /// Whether a generic argument is a lifetime, a quote before a name, rather than a char literal such as `'x'`.
+    private static func isRustLifetime(_ argument: String) -> Bool {
+        guard argument.first == "'" else { return false }
+        let name = argument.dropFirst()
+        return !name.isEmpty && name.allSatisfy { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "#" }
     }
 
     private func rustStandardNominalIsSized(

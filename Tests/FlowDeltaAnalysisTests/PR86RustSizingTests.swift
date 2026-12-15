@@ -18,4 +18,31 @@ final class PR86RustSizingTests: XCTestCase {
             "Full.unproven -> ?pick - added"
         ])
     }
+
+    /// A char literal fills a const parameter's slot, and a lifetime fills none.
+    func testACharArgumentFillsAConstSlot() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        pub struct Holder<T: ?Sized>(Box<T>);
+        impl<T: Sized> Holder<T> { fn choose() -> u8 { 5 } }
+        pub trait Choose { fn choose() -> u8; }
+        pub struct Tail<const C: char, T: ?Sized>(T);
+        pub struct Ref<'a, const C: char, T: ?Sized>(&'a u8, T);
+        impl Choose for Holder<Tail<'x', str>> { fn choose() -> u8 { 9 } }
+        impl Holder<Tail<'x', u8>> { fn sized() -> u8 { Self::choose() } }
+        impl Holder<Tail<'x', str>> { fn unsized() -> u8 { Self::choose() } }
+        impl Holder<Tail<'\\n', u8>> { fn escaped() -> u8 { Self::choose() } }
+        impl Holder<Tail<'\\u{41}', u8>> { fn unicode() -> u8 { Self::choose() } }
+        impl Holder<Ref<'static, 'y', u8>> { fn lifetime() -> u8 { Self::choose() } }
+        """)])
+        XCTAssertEqual(callEdges(in: report, from: [
+            "Holder<Tail<'x',u8>>.sized", "Holder<Tail<'x',str>>.unsized", "Holder<Tail<'\\n',u8>>.escaped",
+            "Holder<Tail<'\\u{41}',u8>>.unicode", "Holder<Ref<'static,'y',u8>>.lifetime"
+        ]), [
+            "Holder<Ref<'static,'y',u8>>.lifetime -> Holder.choose receiver added",
+            "Holder<Tail<'\\n',u8>>.escaped -> Holder.choose receiver added",
+            "Holder<Tail<'\\u{41}',u8>>.unicode -> Holder.choose receiver added",
+            "Holder<Tail<'x',str>>.unsized -> <Holder<Tail<'x',str>> as Choose>.choose receiver added",
+            "Holder<Tail<'x',u8>>.sized -> Holder.choose receiver added"
+        ])
+    }
 }
