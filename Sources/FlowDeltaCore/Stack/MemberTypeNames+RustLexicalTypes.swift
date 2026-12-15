@@ -20,8 +20,8 @@ extension MemberTypeNames {
     enum RustLexicalTypeName: Equatable {
         case indexed(RustModules.Module)
         case local(RustModules.Module)
-        /// A path outside the analyzed crates. One unexpanded segment is a primitive or builtin prelude name, which
-        /// means the same in every scope.
+        /// A path outside the analyzed crates. A primitive or builtin prelude name that nothing in scope rebinds is
+        /// its only segment, and means the same in every scope.
         case external([String], absolute: Bool)
         case lexical(file: String, module: RustModules.Module, block: Range<Int>?, globs: Set<RustModules.Glob>)
     }

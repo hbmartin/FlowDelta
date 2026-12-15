@@ -6,9 +6,9 @@ import XCTest
 /// that mean the same in every block, primitive spellings that an item or an import shadows, and trailing types whose
 /// size the spelling proves.
 final class PR86RustNameTests: XCTestCase {
-    /// In Rust 2018 an unprefixed import path can start at a module the importing module declares, so `use
-    /// store::Store` names the same local trait as `use crate::store::Store`, and an import in a block still stays in
-    /// that block.
+    /// In Rust 2018 an unprefixed import path can start at a module the importing module declares, so
+    /// `use store::Store` names the same local trait as `use crate::store::Store`, and an import in a block still
+    /// stays in that block.
     func testAnUnprefixedImportOfADeclaredModuleNamesTheLocalTrait() throws {
         let report = try analyzeMembers([("src/lib.rs", .rust, "", """
         mod store;
