@@ -1,14 +1,26 @@
 /// How coverage is applied to a report.
 public struct FlowCoverageOptions: Hashable, Sendable {
-    /// A prefix coverage paths carry before the repository-relative path, such as the checkout's absolute path or
-    /// a Go module path. See `CoveragePathResolver`.
-    public var root: String?
+    /// The prefixes coverage paths carry, such as checkouts' absolute paths or Go module paths, each with the
+    /// repository directory it stands for. See `CoveragePathResolver`.
+    public var roots: [CoverageRoot]
+    /// The prefix of the first root that stands for the repository's root, or nil without one. Setting it replaces
+    /// `roots` with that one root, or with none for nil. Prefer `roots`, which this leaves the other roots out of.
+    public var root: String? {
+        get { CoveragePathResolver(roots: roots).root }
+        set { roots = CoveragePathResolver(root: newValue).roots }
+    }
+
     /// The noise to leave out: a change the policy hides needs no test.
     public var noise: FlowNoisePolicy
 
-    public init(root: String? = nil, noise: FlowNoisePolicy = .showAll) {
-        self.root = root
+    public init(roots: [CoverageRoot], noise: FlowNoisePolicy = .showAll) {
+        self.roots = roots
         self.noise = noise
+    }
+
+    /// Options with `root`, when given, as the one root, standing for the repository's root.
+    public init(root: String? = nil, noise: FlowNoisePolicy = .showAll) {
+        self.init(roots: CoveragePathResolver(root: root).roots, noise: noise)
     }
 
     public static let `default` = FlowCoverageOptions()
@@ -54,7 +66,7 @@ extension FlowCoverageReport {
         coverage: CoverageData,
         options: FlowCoverageOptions
     ) {
-        let resolution = CoveragePathResolver(root: options.root).resolve(changes.paths, in: coverage)
+        let resolution = CoveragePathResolver(roots: options.roots).resolve(changes.paths, in: coverage)
         var indexes: [String: CoverageLineIndex] = [:]
         var files: [CoveragePathMatch] = []
         var diagnostics = resolution.diagnostics

@@ -196,15 +196,29 @@ extension FlowDeltaReviewView {
         change()
     }
 
-    /// Tells the delegate about a new state. Changes made while reporting is suspended are reported by the caller.
+    /// Tells the delegate about a new state, then about a change in coverage availability. Changes made while
+    /// reporting is suspended are reported by the caller, once the view has finished them.
     func reportStateChange(_ cause: FlowReviewChangeCause) {
         guard reportingSuspensionDepth == 0 else { return }
         let state = state
-        guard state != lastReportedState else { return }
-        lastReportedState = state
-        Self.logger.debug(
-            "Review state changed by \(cause == .user ? "user" : "host", privacy: .public): presentation \(state.presentation.rawValue), slice \(state.slice?.rawValue ?? -1), noise \(state.noise.rawValue, privacy: .public), grouped \(state.groupsByConcern), step \(state.walkthroughStep ?? -1)"
-        )
-        delegate?.flowDeltaReviewView(self, didChange: state, cause: cause)
+        if state != lastReportedState {
+            lastReportedState = state
+            Self.logger.debug(
+                "Review state changed by \(cause == .user ? "user" : "host", privacy: .public): presentation \(state.presentation.rawValue), slice \(state.slice?.rawValue ?? -1), noise \(state.noise.rawValue, privacy: .public), grouped \(state.groupsByConcern), step \(state.walkthroughStep ?? -1)"
+            )
+            delegate?.flowDeltaReviewView(self, didChange: state, cause: cause)
+        }
+        reportCoverageAvailability()
+    }
+
+    /// Tells the delegate when `hasCoverage` differs from what it last heard. Only `display(_:)` and
+    /// `setCoverage(_:)` change it, and both report through `performHostChange(_:)`, so the delegate hears of it
+    /// after the state callback, from a view whose controls and overlays are up to date.
+    private func reportCoverageAvailability() {
+        let hasCoverage = hasCoverage
+        guard hasCoverage != lastReportedCoverageAvailability else { return }
+        lastReportedCoverageAvailability = hasCoverage
+        Self.logger.debug("Review coverage is now \(hasCoverage ? "available" : "unavailable", privacy: .public)")
+        delegate?.flowDeltaReviewView(self, didChangeCoverageAvailability: hasCoverage)
     }
 }
