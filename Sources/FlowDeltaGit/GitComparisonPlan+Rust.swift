@@ -80,14 +80,27 @@ extension GitComparisonPlan {
         }
 
         let packages = Set(read.filter(\.value.isPackage).keys.map { $0.dropLast("Cargo.toml".count) })
-        let configured = Set(manifests.flatMap { directory, manifest in
+        let isNear = { (path: String) in Self.rustTargetNear(path, changed: changed, packages: packages) }
+        let configured = Dictionary(grouping: Set(manifests.flatMap { directory, manifest in
             manifest.configuredTargetCandidates(in: directory)
-        }).subtracting(files.checked).map { path in
-            (near: Self.rustTargetNear(path, changed: changed, packages: packages) ? 0 : 1, path: path)
-        }.sorted { ($0.near, $0.path) < ($1.near, $1.path) }.map(\.path)
-        try await readRustContext(configured, source: source, runner: runner, limit: byteLimit, files: &files)
+        }).subtracting(files.checked).sorted(), by: isNear)
+        let near = configured[true, default: []]
+        try await readRustContext(near, source: source, runner: runner, limit: byteLimit, files: &files)
+        // A far target reaches a changed file only through a path attribute, so far roots get at most half of what
+        // is left, and the changed crate's own module files keep the rest.
+        let far = Array(configured[false, default: []].prefix(files.remainingPaths / 2))
+        let reserved = files.remainingTexts / 2
+        try await readRustContext(
+            far, source: source, runner: runner, limit: byteLimit, files: &files, reservingTexts: reserved
+        )
+        let targets = manifests.keys.sorted().flatMap { directory -> [RustTarget] in
+            guard let manifest = manifests[directory] else { return [] }
+            let candidates = manifest.configuredTargetCandidates(in: directory)
+            return manifest.targets(in: directory, files: files.existing).intersection(candidates).sorted()
+                .map { .init(directory: directory, path: $0, near: isNear($0)) }
+        }
         let descendants = try await rustTargetDescendants(
-            manifests: manifests,
+            targets: targets,
             guesses: guesses,
             snapshots: rust,
             source: source,
@@ -218,6 +231,7 @@ extension GitComparisonPlan {
     private struct RustTarget: Hashable {
         let directory: String
         let path: String
+        let near: Bool
     }
 
     private struct RustTargetSearch {
@@ -228,10 +242,10 @@ extension GitComparisonPlan {
         var reached = RustTargetDescendants()
     }
 
-    /// Each round gives every target a chance to advance. Follow explicit paths and promising conventional paths
-    /// before module guesses, then spend the remaining budget on possible indirect path overrides.
+    /// Each round gives every target a chance to advance. Follow paths toward a changed file, and explicit paths of
+    /// targets near one, before module guesses, then spend the remaining budget on possible indirect path overrides.
     private func rustTargetDescendants(
-        manifests: [String: RustCargoManifest],
+        targets: [RustTarget],
         guesses: [String: Set<String>],
         snapshots: [SourceSnapshot],
         source: Source,
@@ -239,12 +253,6 @@ extension GitComparisonPlan {
         limit: Int,
         files: inout RustContextFiles
     ) async throws -> [String: RustTargetDescendants] {
-        let targets = manifests.keys.sorted().flatMap { directory -> [RustTarget] in
-            guard let manifest = manifests[directory] else { return [] }
-            let configured = manifest.configuredTargetCandidates(in: directory)
-            return manifest.targets(in: directory, files: files.existing).intersection(configured).sorted()
-                .map { .init(directory: directory, path: $0) }
-        }
         let changed = Dictionary(snapshots.map { ($0.path, $0.text) }, uniquingKeysWith: { first, _ in first })
         let changedPaths = Set(changed.keys)
         var searches = targets.map { RustTargetSearch(pending: [.init(root: $0.path)]) }
@@ -252,7 +260,7 @@ extension GitComparisonPlan {
         while true {
             try Task.checkCancellation()
             for index in searches.indices {
-                Self.rustExpandTargets(&searches[index], changed: changed, files: &files)
+                Self.rustExpandTargets(&searches[index], near: targets[index].near, changed: changed, files: &files)
             }
             var probes = Self.rustTargetRound(in: &searches, queue: \.preferred)
             if probes.isEmpty {
@@ -299,8 +307,10 @@ extension GitComparisonPlan {
         return result
     }
 
+    /// Explicit paths of a far target that lead away from every changed file wait with the unpromising children, so
+    /// they cannot spend the budget that the module guesses need.
     private static func rustExpandTargets(
-        _ search: inout RustTargetSearch, changed: [String: String], files: inout RustContextFiles
+        _ search: inout RustTargetSearch, near: Bool, changed: [String: String], files: inout RustContextFiles
     ) {
         for file in search.pending where search.visited.insert(file).inserted {
             let path = file.path
@@ -310,7 +320,7 @@ extension GitComparisonPlan {
             guard let contents = files.declarations[path] else { continue }
             search.reached.modules.insert(path)
             for child in file.children(in: contents).reversed() {
-                let promising = child.files.count == 1 || child.files.contains { file in
+                let promising = (near && child.files.count == 1) || child.files.contains { file in
                     let below = file.path.dropLast(3) + "/"
                     return changed[file.path] != nil || changed.keys.contains { $0.hasPrefix(below) }
                 }
