@@ -104,4 +104,24 @@ final class PR82RustDispatchTests: XCTestCase {
             "b.Shelf.s_run -> ?s_helper - added"
         ])
     }
+
+    /// `?Sized` relaxes the requirement whatever `Sized` resolves to, since no other trait can be relaxed, even
+    /// under a glob of a crate outside the analysis.
+    func testARelaxedBoundUnderAnOpaqueGlobStillRelaxesSized() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        use rayon::prelude::*;
+        pub struct Wrap<T: ?Sized>(Box<T>);
+        impl<T: ?Sized> Wrap<T> { fn helper() {} }
+        impl<T: ?Sized> Wrap<T> { fn run() { Self::helper() } }
+        impl<T> Wrap<T> { fn sized_run() { Self::helper() } }
+        pub struct Strict<T: ?Sized>(Box<T>);
+        impl<T> Strict<T> { fn s_helper() {} }
+        impl<T: ?Sized> Strict<T> { fn s_run() { Self::s_helper() } }
+        """)])
+        XCTAssertEqual(callEdges(in: report, from: ["Wrap.run", "Wrap.sized_run", "Strict.s_run"]), [
+            "Strict.s_run -> ?s_helper - added",
+            "Wrap.run -> Wrap.helper receiver added",
+            "Wrap.sized_run -> Wrap.helper receiver added"
+        ])
+    }
 }

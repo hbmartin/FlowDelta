@@ -356,11 +356,15 @@ extension MemberTypeNames {
         }
     }
 
+    /// Whether a bound requires the builtin `Sized`, or with `relaxed`, lifts it. Rust can relax only `Sized`, so any
+    /// `?` bound lifts it whatever its name resolves to, as under a glob of a crate outside the analysis.
     private func rustIsSized(_ term: ScopedRustBound, relaxed: Bool) -> Bool {
         let bound = Self.rustNormalized(term.predicate.bound)
         guard bound.hasPrefix("?") == relaxed else { return false }
-        let spelling = relaxed ? String(bound.dropFirst()) : bound
-        let origins = rustTraitOrigins(spelling, in: term.location.module, scope: term.location.scope)
+        if relaxed {
+            return true
+        }
+        let origins = rustTraitOrigins(bound, in: term.location.module, scope: term.location.scope)
         return origins == [.standard(["Sized"])]
     }
 
