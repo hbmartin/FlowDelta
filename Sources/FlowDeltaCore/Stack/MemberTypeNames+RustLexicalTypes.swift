@@ -63,6 +63,11 @@ extension MemberTypeNames {
             default: break
             }
         }
+        // A relative path can also start at a module or item the module declares, as `store::Store` does after
+        // `mod store;`.
+        if !expanded.absolute, expanded.path.count > 1, hasRustLocalOwner(root, in: module) {
+            return .local(.init(crate: module.crate, path: module.path + expanded.path))
+        }
         if expanded.expanded || expanded.absolute || expanded.path.count > 1 {
             return .external(expanded.path, absolute: expanded.absolute)
         }
