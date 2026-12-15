@@ -16,6 +16,14 @@ final class CoveragePathResolverTests: XCTestCase {
         CoveragePathResolver(root: root).resolve(paths, in: coverage(keys))
     }
 
+    private func resolved(
+        _ paths: [String],
+        coverage keys: [String],
+        roots: [CoverageRoot]
+    ) -> CoveragePathResolution {
+        CoveragePathResolver(roots: roots).resolve(paths, in: coverage(keys))
+    }
+
     func testExactPathsWinOverSuffixesAndNormalizeSeparators() {
         let resolution = resolved(
             ["Sources/A.swift", "lib/b.ts"],
@@ -37,6 +45,137 @@ final class CoveragePathResolverTests: XCTestCase {
         XCTAssertEqual(resolution.matches.map(\.kind), [.root, .root])
         XCTAssertEqual(resolution.match(for: "calc.go")?.coveragePaths, ["github.com/acme/widget/calc.go"])
         XCTAssertEqual(resolution.diagnostics, [])
+    }
+
+    func testRootsFromTwoCheckoutsResolveOneReport() {
+        let resolution = resolved(
+            ["main.ts", "src/x.ts"],
+            coverage: ["/runner/work/repo/main.ts", "/agent/checkout/src/x.ts", "/runner/work/repo/src/x.ts"],
+            roots: [CoverageRoot(prefix: "/runner/work/repo"), CoverageRoot(prefix: "/agent/checkout")]
+        )
+        XCTAssertEqual(resolution.matches, [
+            CoveragePathMatch(path: "main.ts", coveragePaths: ["/runner/work/repo/main.ts"], kind: .root),
+            CoveragePathMatch(
+                path: "src/x.ts",
+                coveragePaths: ["/agent/checkout/src/x.ts", "/runner/work/repo/src/x.ts"],
+                kind: .root
+            )
+        ])
+        XCTAssertEqual(resolution.diagnostics, [])
+    }
+
+    func testGoModulesReadUnderTheirDirectories() {
+        let roots = [
+            CoverageRoot(prefix: "example.com/m"),
+            CoverageRoot(prefix: "example.com/m/tools", directory: "tools"),
+            CoverageRoot(prefix: "example.com/linter", directory: "./lint/")
+        ]
+        let resolution = resolved(
+            ["calc.go", "tools/gen.go", "lint/main.go"],
+            coverage: ["example.com/m/calc.go", "example.com/m/tools/gen.go", "example.com/linter/main.go"],
+            roots: roots
+        )
+        XCTAssertEqual(resolution.matches, [
+            CoveragePathMatch(path: "calc.go", coveragePaths: ["example.com/m/calc.go"], kind: .root),
+            CoveragePathMatch(path: "lint/main.go", coveragePaths: ["example.com/linter/main.go"], kind: .root),
+            CoveragePathMatch(path: "tools/gen.go", coveragePaths: ["example.com/m/tools/gen.go"], kind: .root)
+        ])
+        XCTAssertEqual(resolution.diagnostics, [])
+
+        let rootOnly = resolved(["lint/main.go"], coverage: ["example.com/linter/main.go"], root: "example.com/m")
+        XCTAssertEqual(rootOnly.matches, [], "Only the file name is shared without the module's root")
+        XCTAssertEqual(rootOnly.diagnostics.map(\.code), [.unmatchedFile])
+    }
+
+    func testTheRootWithTheLongestPrefixWins() {
+        let shorter = CoverageRoot(prefix: "/ci")
+        let longer = CoverageRoot(prefix: "/ci/vendor", directory: "third_party")
+        for roots in [[shorter, longer], [longer, shorter]] {
+            let resolution = resolved(
+                ["third_party/lib/a.c", "src/b.c"],
+                coverage: ["/ci/vendor/lib/a.c", "/ci/src/b.c"],
+                roots: roots
+            )
+            XCTAssertEqual(resolution.matches, [
+                CoveragePathMatch(path: "src/b.c", coveragePaths: ["/ci/src/b.c"], kind: .root),
+                CoveragePathMatch(path: "third_party/lib/a.c", coveragePaths: ["/ci/vendor/lib/a.c"], kind: .root)
+            ])
+            XCTAssertEqual(resolution.diagnostics, [])
+        }
+    }
+
+    func testOfRootsWithTheSamePrefixTheFirstWins() {
+        let first = CoverageRoot(prefix: "/ci", directory: "a")
+        let second = CoverageRoot(prefix: "/ci/", directory: "b")
+        let paths = ["a/x/y.go", "b/x/y.go"]
+        let resolution = resolved(paths, coverage: ["/ci/x/y.go"], roots: [first, second])
+        XCTAssertEqual(resolution.matches.map(\.path), ["a/x/y.go"])
+        XCTAssertEqual(resolution.match(for: "a/x/y.go")?.kind, .root)
+        XCTAssertEqual(resolution.diagnostics.map(\.path), ["b/x/y.go"])
+
+        let swapped = resolved(paths, coverage: ["/ci/x/y.go"], roots: [second, first])
+        XCTAssertEqual(swapped.matches.map(\.path), ["b/x/y.go"])
+    }
+
+    func testAPathNamingAChangedFileStaysAsWritten() {
+        let resolution = resolved(
+            ["tools/gen/a.go", "cmd/gen/a.go"],
+            coverage: ["tools/gen/a.go"],
+            roots: [CoverageRoot(prefix: "tools", directory: "cmd")]
+        )
+        XCTAssertEqual(
+            resolution.matches,
+            [CoveragePathMatch(path: "tools/gen/a.go", coveragePaths: ["tools/gen/a.go"], kind: .exact)]
+        )
+        XCTAssertEqual(resolution.diagnostics.map(\.path), ["cmd/gen/a.go"])
+    }
+
+    func testARootNeedsPrefixComponentsAndAPathLongerThanItsPrefix() {
+        let rootless = resolved(
+            ["lib/a.go"],
+            coverage: ["/a.go"],
+            roots: [CoverageRoot(prefix: "/", directory: "lib"), CoverageRoot(prefix: "", directory: "lib")]
+        )
+        XCTAssertEqual(rootless.matches, [])
+
+        let bare = resolved(["tools"], coverage: ["example.com/tools"], roots: [
+            CoverageRoot(prefix: "example.com/tools", directory: "tools")
+        ])
+        XCTAssertEqual(bare.matches, [], "The prefix alone names no file under it")
+    }
+
+    func testRootReadsTheFirstRootAtTheRepositoryRoot() {
+        XCTAssertEqual(CoveragePathResolver(root: "/repo").roots, [CoverageRoot(prefix: "/repo")])
+        XCTAssertEqual(CoveragePathResolver(root: "/repo").root, "/repo")
+        XCTAssertEqual(
+            CoveragePathResolver(root: "/repo"),
+            CoveragePathResolver(roots: [CoverageRoot(prefix: "/repo")])
+        )
+        XCTAssertEqual(CoveragePathResolver().roots, [])
+        XCTAssertNil(CoveragePathResolver(root: nil).root)
+        let tools = CoverageRoot(prefix: "example.com/tools", directory: "tools")
+        XCTAssertNil(CoveragePathResolver(roots: [tools]).root)
+        XCTAssertEqual(
+            CoveragePathResolver(roots: [
+                tools,
+                CoverageRoot(prefix: "/a", directory: "./"),
+                CoverageRoot(prefix: "/b")
+            ])
+            .root,
+            "/a"
+        )
+
+        var options = FlowCoverageOptions(root: "/repo", noise: .hideCosmetic)
+        XCTAssertEqual(options.roots, [CoverageRoot(prefix: "/repo")])
+        XCTAssertEqual(options.root, "/repo")
+        options.roots.insert(tools, at: 0)
+        XCTAssertEqual(options.root, "/repo")
+        options.root = "/ci"
+        XCTAssertEqual(options, FlowCoverageOptions(roots: [CoverageRoot(prefix: "/ci")], noise: .hideCosmetic))
+        options.root = nil
+        XCTAssertEqual(options.roots, [])
+        XCTAssertEqual(FlowCoverageOptions.default.roots, [])
+        XCTAssertEqual(FlowCoverageOptions(roots: [tools]).noise, .showAll)
     }
 
     func testUniqueSuffixMatchesAbsoluteAndModulePaths() {
