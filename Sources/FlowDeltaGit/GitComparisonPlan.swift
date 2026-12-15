@@ -196,8 +196,8 @@ struct GitComparisonPlan: Sendable {
             }
             snapshots.append((old, new))
         }
-        // Each async let gets its own immutable copy; sending the mutable `snapshots` into four of them is rejected
-        // when the region checker runs on unoptimized SIL, as in thread-sanitized builds.
+        // The async lets get immutable copies: sending the mutable `snapshots` into them is rejected as a data race
+        // in thread-sanitized builds.
         let baseSnapshots = snapshots.compactMap(\.old)
         let targetSnapshots = snapshots.compactMap(\.new)
         async let baseReexports = supplementalScriptReexports(
