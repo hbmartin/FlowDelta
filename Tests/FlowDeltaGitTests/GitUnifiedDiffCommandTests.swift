@@ -141,6 +141,28 @@ final class GitUnifiedDiffCommandTests: XCTestCase {
         XCTAssertFalse(lines.contains { $0.hasPrefix(" ") }, diff)
     }
 
+    /// `GIT_DIFF_OPTS` overrides `-U0` in git, so the provider leaves it out of git's environment.
+    func testGitDiffOptsInTheEnvironmentAddsNoContext() async throws {
+        let repository = try TemporaryGitRepository()
+        try repository.write("a\nb\nc\nd\ne\n", to: "Value.swift")
+        try repository.commit("base")
+        try repository.write("a\nb\nC\nd\ne\n", to: "Value.swift")
+        try repository.commit("target")
+        var environment = ProcessInfo.processInfo.environment
+        environment["GIT_DIFF_OPTS"] = "--unified=3"
+
+        let comparison = try await GitCLIRevisionProvider(environment: environment).comparison(
+            repositoryURL: repository.url, base: "HEAD^", target: "HEAD"
+        )
+
+        let diff = try XCTUnwrap(comparison.files.first?.unifiedDiff)
+        let lines = diff.split(separator: "\n")
+        let hunks = lines.filter { $0.hasPrefix("@@ ") }
+        XCTAssertEqual(hunks.count, 1, diff)
+        XCTAssertTrue(hunks.allSatisfy { $0.hasPrefix("@@ -3 +3 @@") }, diff)
+        XCTAssertFalse(lines.contains { $0.hasPrefix(" ") }, diff)
+    }
+
     /// Runs the system git in `repository` without FlowDelta's environment, accepting the status 1 of a `--no-index`
     /// diff.
     private func git(_ arguments: [String], in repository: TemporaryGitRepository) throws -> String {
