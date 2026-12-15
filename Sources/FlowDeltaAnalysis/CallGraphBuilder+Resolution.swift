@@ -514,7 +514,7 @@ extension CallResolver {
             return pick(members, for: site, as: .receiver)
         }
         let impls = rustImpls(
-            members.filter { rustDotEligible($0, site: site, for: caller) },
+            rustEligible(members, site: site, for: caller),
             receiver: rustIndirections,
             isPinned: rustPinned
         )
@@ -544,12 +544,12 @@ extension CallResolver {
         // and a caller outside tests ignores the types that only test paths declare.
         let declaring = index.typePaths(declaring: site.name, family: caller.family, includingTests: caller.isTest)
         guard declaring.count == 1, let only = declaring.first else { return nil }
-        let members = caller.candidates(named: site.name).filter { callable in
+        let visible = caller.candidates(named: site.name).filter { callable in
             callable.containerPath == only && (caller.family != .script || !callable.isStatic)
                 && index.canSee(type: only, in: callable.path, from: caller.scope)
-                && (caller.family != .rust || rustDotEligible(callable, site: site, for: caller))
                 && pythonMethodIsEffective(callable, named: site.name, for: caller)
         }
+        let members = caller.family == .rust ? rustEligible(visible, site: site, for: caller) : visible
         // A method calling its own name through a variable calls another type's method.
         guard let resolved = pick(members, for: site, as: .name), resolved.node != caller.node,
               !isCommon || members.allSatisfy({ $0.parameters?.names(site) == true })
@@ -569,12 +569,12 @@ extension CallResolver {
     private func resolveGoMemberHint(_ site: CallSite, for caller: Caller) -> Resolved? {
         guard caller.family == .go || caller.family == .rust, !Self.isCommonCallName(site.name, family: caller.family)
         else { return nil }
-        let members = caller.candidates(named: site.name).filter {
+        let visible = caller.candidates(named: site.name).filter {
             !$0.containerPath.isEmpty && $0.node != caller.node
                 && (caller.family == .go ? index.canSeeGoDeclaration(in: $0.path, from: caller.scope)
-                    : index.canSeeRustDeclaration(in: $0.path, from: caller.scope, type: $0.containerPath)
-                    && rustDotEligible($0, site: site, for: caller))
+                    : index.canSeeRustDeclaration(in: $0.path, from: caller.scope, type: $0.containerPath))
         }
+        let members = caller.family == .rust ? rustEligible(visible, site: site, for: caller) : visible
         guard members.count == 1 else { return nil }
         return pick(members, for: site, as: .name)
     }

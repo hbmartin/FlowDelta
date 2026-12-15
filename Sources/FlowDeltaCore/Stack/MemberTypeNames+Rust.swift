@@ -95,8 +95,10 @@ extension MemberTypeNames {
         return rustTraitOrigins(trait, in: module, lookup: lookup)
     }
 
+    /// Whether the trait is in scope. A lenient lookup also takes a dependency's trait to be in scope where a
+    /// re-export that the tables do not list could bring it in.
     package func rustTraitIsVisible(
-        _ origins: Set<RustTraitOrigin>, in module: RustModules.Module, scope: MemberScope
+        _ origins: Set<RustTraitOrigin>, in module: RustModules.Module, scope: MemberScope, lenient: Bool = false
     ) -> Bool {
         guard !origins.isEmpty else { return false }
         let lookup = RustLookup(file: scope.path, inline: scope.rustInlineModule, offset: scope.rustOffset ?? -1)
@@ -105,15 +107,17 @@ extension MemberTypeNames {
         if names.contains(where: { rustTraitNames($0, in: module, lookup: lookup, origins: origins) }) {
             return true
         }
-        let anonymous = rustAnonymousImports[lookup.file] ?? rustIndex?.declarations[lookup.file]?
-            .anonymousImports ?? []
-        if anonymous.contains(where: { binding in
-            binding.module == lookup.inline && (binding.scope?.contains(lookup.offset) ?? true)
-                && rustImportNamesTrait(binding, in: module, file: lookup.file, origins: origins)
-        }) {
+        let anonymous = (rustAnonymousImports[lookup.file] ?? rustIndex?.declarations[lookup.file]?
+            .anonymousImports ?? []).filter {
+            $0.module == lookup.inline && ($0.scope?.contains(lookup.offset) ?? true)
+        }
+        if anonymous.contains(where: { rustImportNamesTrait($0, in: module, file: lookup.file, origins: origins) }) {
             return true
         }
-        return rustGlobExposesTrait(origins, in: module, lookup: lookup)
+        if rustGlobExposesTrait(origins, in: module, lookup: lookup) {
+            return true
+        }
+        return lenient && rustMayReexportTrait(origins, in: module, lookup: lookup, imports: imports + anonymous)
     }
 
     private func rustImportNamesTrait(
@@ -198,7 +202,7 @@ extension MemberTypeNames {
         return false
     }
 
-    private func rustTraitOrigins(
+    func rustTraitOrigins(
         _ trait: String, in module: RustModules.Module, lookup: RustLookup
     ) -> Set<RustTraitOrigin> {
         let resolved = rustOwners(trait, in: module, lookup: lookup)
@@ -230,7 +234,7 @@ extension MemberTypeNames {
             || !["crate", "self", "super", "Self"].contains(root) && !hasRustLocalOwner(root, in: module))
     }
 
-    private func rustExternalGlobPath(
+    func rustExternalGlobPath(
         _ located: RustModules.LocatedUse<RustModules.Glob>, in module: RustModules.Module
     ) -> [String]? {
         let glob = located.entry
@@ -411,7 +415,7 @@ extension MemberTypeNames {
         return globs.filter { $0.module == lookup.inline && ($0.scope?.contains(lookup.offset) ?? true) }
     }
 
-    private func rustImportLookup(_ binding: RustModules.Import, file: String) -> RustLookup {
+    func rustImportLookup(_ binding: RustModules.Import, file: String) -> RustLookup {
         RustLookup(
             file: file,
             inline: binding.module,

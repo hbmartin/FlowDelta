@@ -174,4 +174,67 @@ final class PR82RustResolutionTests: XCTestCase {
             "<Pick as Run>.run -> Pick.p_helper receiver added"
         ])
     }
+
+    /// With no candidate whose trait the caller can see exactly, a dependency's prelude glob, or an import of a trait
+    /// of the same name from the same dependency, can still name a trait through a re-export that the tables do not
+    /// list. Another dependency's, a glob of a module that is not a prelude, or another trait name cannot.
+    func testUnlistedDependencyReexportsResolveWhenNothingExactDoes() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        pub mod model {
+            pub struct Item;
+            impl dep::internal::Thing for Item { fn reveal(&self) {} }
+            pub struct W;
+            impl dep::widgets::Widget for W { fn render_widget(&self) {} }
+        }
+        pub mod prelude_user {
+            use crate::model::Item;
+            use dep::prelude::*;
+            fn show(item: Item) { item.reveal(); }
+        }
+        pub mod other_prelude {
+            use crate::model::Item;
+            use dep::io::*;
+            use other::prelude::*;
+            fn hide(item: Item) { item.reveal(); }
+        }
+        pub mod import_user {
+            use crate::model::W;
+            use dep::Widget;
+            fn draw(w: W) { w.render_widget(); }
+        }
+        pub mod unrelated {
+            use crate::model::W;
+            use dep::Gadget;
+            use other::Widget;
+            fn paint(w: W) { w.render_widget(); }
+        }
+        """)])
+        XCTAssertEqual(callEdges(in: report.callGraph).filter { !$0.hasPrefix("model.") }, [
+            "import_user.draw -> model.<W as dep::widgets::Widget>.render_widget receiver added",
+            "other_prelude.hide -> ?reveal - added",
+            "prelude_user.show -> model.<Item as dep::internal::Thing>.reveal receiver added",
+            "unrelated.paint -> ?render_widget - added"
+        ])
+    }
+
+    /// The fallback also serves a local whose type is unknown, when one method of the name is left.
+    func testUnlistedDependencyReexportsServeAnUnknownLocal() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        pub mod model {
+            pub struct W;
+            impl dep::widgets::Widget for W { fn render_widget(&self) {} }
+        }
+        pub mod user {
+            use dep::Widget;
+            fn hint() { let w = dep::make(); w.render_widget(); }
+        }
+        pub mod unrelated {
+            fn hint() { let w = dep::make(); w.render_widget(); }
+        }
+        """)])
+        XCTAssertEqual(callEdges(in: report, from: ["user.hint", "unrelated.hint"]).filter { !$0.contains("?make") }, [
+            "unrelated.hint -> ?render_widget - added",
+            "user.hint -> model.<W as dep::widgets::Widget>.render_widget name added"
+        ])
+    }
 }

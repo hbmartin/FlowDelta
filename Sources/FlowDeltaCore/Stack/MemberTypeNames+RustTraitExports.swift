@@ -64,6 +64,38 @@ extension MemberTypeNames {
         documentedDependencyTrait(path) ?? .dependency(path)
     }
 
+    /// Whether an unanalyzed dependency could re-export its trait to the scope: through an import of a trait of the
+    /// same name from the same crate, or through a glob of one of that crate's preludes.
+    func rustMayReexportTrait(
+        _ origins: Set<RustTraitOrigin>,
+        in module: RustModules.Module,
+        lookup: RustLookup,
+        imports: [RustModules.Import]
+    ) -> Bool {
+        let paths = origins.compactMap { origin -> [String]? in
+            guard case let .dependency(path) = origin else { return nil }
+            return path
+        }
+        guard !paths.isEmpty else { return false }
+        if imports.contains(where: { binding in
+            guard paths.contains(where: { $0.last == binding.path.last }) else { return false }
+            let written = (binding.absolute ? "::" : "") + binding.path.joined(separator: "::")
+            return rustTraitOrigins(written, in: module, lookup: rustImportLookup(binding, file: lookup.file))
+                .contains { imported in
+                    guard case let .dependency(path) = imported else { return false }
+                    return paths.contains { $0.first == path.first && $0.last == path.last }
+                }
+        }) {
+            return true
+        }
+        return visibleRustGlobs(lookup).contains { glob in
+            guard let path = rustExternalGlobPath(.init(file: lookup.file, entry: glob), in: module),
+                  let root = path.first, !Self.standardRustCrates.contains(root), path.last == "prelude"
+            else { return false }
+            return paths.contains { $0.first == root }
+        }
+    }
+
     static func standardTraitPath(_ path: [String]) -> [String] {
         guard let name = path.last else { return path }
         let sized = path == ["marker", "Sized"] || path.count == 3 && path.first == "prelude" && name == "Sized"

@@ -40,7 +40,15 @@ extension CallResolver {
         )
     }
 
-    func rustDotEligible(_ candidate: Callable, site: CallSite, for caller: Caller) -> Bool {
+    /// The candidates whose trait the call site can see. Only when it can see none of them exactly, those whose
+    /// dependency's trait a re-export the tables do not list could bring into scope.
+    func rustEligible(_ candidates: [Callable], site: CallSite, for caller: Caller) -> [Callable] {
+        let exact = candidates.filter { rustDotEligible($0, site: site, for: caller) }
+        guard exact.isEmpty else { return exact }
+        return candidates.filter { rustDotEligible($0, site: site, for: caller, lenient: true) }
+    }
+
+    func rustDotEligible(_ candidate: Callable, site: CallSite, for caller: Caller, lenient: Bool = false) -> Bool {
         guard candidate.parameters?.takesRustReceiver == true else { return false }
         guard candidate.rustTrait != nil else { return true }
         let scope = caller.scope.atRustOffset(site.offset)
@@ -59,7 +67,7 @@ extension CallResolver {
             }
             let isVisible = { (origins: Set<MemberTypeNames.RustTraitOrigin>) -> Bool in
                 guard origins.count == 1 else { return false }
-                if names.rustTraitIsVisible(origins, in: module, scope: scope) {
+                if names.rustTraitIsVisible(origins, in: module, scope: scope, lenient: lenient) {
                     return true
                 }
                 guard let identity = origins.first, enclosing[module] == origins else { return false }
