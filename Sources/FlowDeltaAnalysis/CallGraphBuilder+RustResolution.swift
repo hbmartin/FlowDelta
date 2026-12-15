@@ -42,10 +42,15 @@ extension CallResolver {
 
     func rustDotEligible(_ candidate: Callable, site: CallSite, for caller: Caller) -> Bool {
         guard candidate.parameters?.takesRustReceiver == true else { return false }
-        guard candidate.rustTrait != nil else { return true }
+        guard let trait = candidate.rustTrait else { return true }
         let scope = caller.scope.atRustOffset(site.offset)
         let modules = caller.callables.rustModules.modules(of: caller.entity)
-        guard !candidate.rustTraitOrigins.isEmpty else { return false }
+        // A trait name that only a glob of an unanalyzed crate brings in has no identity, but an impl compiles only
+        // where its trait's name resolves, so the impl's own module can call it.
+        guard !candidate.rustTraitOrigins.isEmpty else {
+            return RustModules.pathSegments(trait).count == 1 && !modules.isEmpty
+                && modules.isSubset(of: candidate.rustModules)
+        }
         let names = index.typeNames(on: scope.side)
         let enclosingTrait = RustModules.trait(of: caller.entity)
         return !modules.isEmpty && modules.allSatisfy { module in
