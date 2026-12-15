@@ -3,7 +3,7 @@ extension FlowExplainContext {
     ///
     /// A changed node takes the coverage report's status. Any other node takes its status from the coverage records
     /// when the explainer has them and they match the file, and is `unknown` otherwise. Untested lines come from the
-    /// records alone.
+    /// records alone. An `unknown` node gives the message of the report's diagnostic for its file as the reason.
     func coverage(of node: FlowNodeDelta) -> FlowExplainNodeCoverage? {
         guard let report = options.coverage, let target = node.new else { return nil }
         guard !target.isStructural, !target.sourceRanges.isEmpty else {
@@ -16,17 +16,26 @@ extension FlowExplainContext {
             .filter { $0.entityID == nil && $0.name == function.displayName }
             .compactMap { $0.status(ofNode: node.id) }.first
         guard let records = records(for: path, in: report) else {
-            return FlowExplainNodeCoverage(status: listed ?? .unknown)
+            let status = listed ?? .unknown
+            return FlowExplainNodeCoverage(status: status, reason: reason(for: status, path: path, in: report))
         }
         let index = CoverageLineIndex(records)
         let targetNodes = function.nodes.compactMap(\.new)
         let untested = FlowExplainLines.own(of: target, within: targetNodes).filter { line in
             index.status(of: FlowExplainLines.node(on: line)).isUntested
         }
+        let status = listed ?? index.status(of: target, within: targetNodes)
         return FlowExplainNodeCoverage(
-            status: listed ?? index.status(of: target, within: targetNodes),
-            untestedLines: untested.sorted()
+            status: status,
+            untestedLines: untested.sorted(),
+            reason: reason(for: status, path: path, in: report)
         )
+    }
+
+    /// The message of the report's first diagnostic for `path` when `status` is `unknown`, or nil.
+    private func reason(for status: CoverageStatus, path: String, in report: FlowCoverageReport) -> String? {
+        guard status == .unknown else { return nil }
+        return report.diagnostics.first { $0.path == path }?.message
     }
 
     /// The records of every coverage path the report matched to `path`, merged, or nil without records or a match.
