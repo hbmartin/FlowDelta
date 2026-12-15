@@ -15,6 +15,8 @@ extension RustModules {
         let defaultType: String?
     }
 
+    /// Only the last field decides a struct's size, so the struct is unknown only when a configuration may leave
+    /// out its last field and make an earlier one last.
     static func structSizing(
         of node: Node, written: (Node) -> String, configurationGatesField: (Node) -> Bool
     ) -> NominalSizing? {
@@ -23,22 +25,25 @@ extension RustModules {
         let ordered = body.nodeType == "ordered_field_declaration_list"
         var field = body.namedChild(at: 0)
         var tail: Node?
+        var gatesNext = false
+        var gatesTail = false
         while let current = field {
             switch current.nodeType {
             case "field_declaration":
                 tail = current.child(byFieldName: "type")
+                (gatesTail, gatesNext) = (gatesNext, false)
             case "attribute_item":
-                if configurationGatesField(current) {
-                    return nil
-                }
+                gatesNext = gatesNext || configurationGatesField(current)
             case "visibility_modifier", "line_comment", "block_comment":
                 break
             default:
                 guard ordered else { return nil }
                 tail = current
+                (gatesTail, gatesNext) = (gatesNext, false)
             }
             field = current.nextNamedSibling
         }
+        guard !gatesTail, !gatesNext else { return nil }
         guard let tail else { return .sized }
         return .tail(written(tail), parameters: sizingParameters(of: node, written: written))
     }

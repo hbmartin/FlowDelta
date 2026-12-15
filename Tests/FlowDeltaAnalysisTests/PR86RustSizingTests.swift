@@ -76,4 +76,28 @@ final class PR86RustSizingTests: XCTestCase {
             "Holder<Tail<'x',u8>>.sized -> Holder.choose receiver added"
         ])
     }
+
+    /// Only the last field decides a struct's size, so a gated field before an ungated one leaves it known.
+    func testAGatedFieldBeforeTheLastLeavesTheTailKnown() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        pub struct Holder<T: ?Sized>(Box<T>);
+        impl<T: Sized> Holder<T> { fn choose() -> u8 { 5 } }
+        pub struct Early { #[cfg(feature = "x")] extra: u8, tail: u8 }
+        pub struct Ordered(#[cfg(feature = "x")] u8, pub u16);
+        pub struct Late { first: u8, #[cfg(feature = "x")] tail: u8 }
+        pub struct Trailing(u8, #[cfg_attr(feature = "x", cfg(test))] u16);
+        impl Holder<Early> { fn early() -> u8 { Self::choose() } }
+        impl Holder<Ordered> { fn ordered() -> u8 { Self::choose() } }
+        impl Holder<Late> { fn late() -> u8 { Self::choose() } }
+        impl Holder<Trailing> { fn trailing() -> u8 { Self::choose() } }
+        """)])
+        XCTAssertEqual(callEdges(in: report, from: [
+            "Holder<Early>.early", "Holder<Ordered>.ordered", "Holder<Late>.late", "Holder<Trailing>.trailing"
+        ]), [
+            "Holder<Early>.early -> Holder.choose receiver added",
+            "Holder<Late>.late -> ?choose - added",
+            "Holder<Ordered>.ordered -> Holder.choose receiver added",
+            "Holder<Trailing>.trailing -> ?choose - added"
+        ])
+    }
 }
