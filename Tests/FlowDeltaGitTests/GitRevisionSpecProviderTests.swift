@@ -161,6 +161,32 @@ final class GitRevisionSpecProviderTests: XCTestCase {
         XCTAssertEqual(live.files.first?.new?.goPackageImportPath, "example.org/root/nested/pkg")
     }
 
+    /// go.mod is read as the Go command reads it, and the nearest go.mod owns a package even when Go refuses its
+    /// module directive.
+    func testGoModuleBlocksAndRefusedManifestsAreReadAsGoReadsThem() async throws {
+        let repository = try TemporaryGitRepository()
+        let block = "pkg/file.go"
+        let refused = "refused/inner/file.go"
+        try repository.write("module (\n\texample.com/block\n)\n", to: "go.mod")
+        try repository.write("module `example.com/raw`\n", to: "refused/go.mod")
+        try repository.write("package pkg\nconst value = 1\n", to: block)
+        try repository.write("package inner\nconst value = 1\n", to: refused)
+        try repository.commit("base")
+        try repository.write("package pkg\nconst value = 2\n", to: block)
+        try repository.write("package inner\nconst value = 2\n", to: refused)
+        try repository.commit("target")
+
+        let comparison = try await GitCLIRevisionProvider().comparison(
+            repositoryURL: repository.url, base: "HEAD^", target: "HEAD"
+        )
+
+        XCTAssertEqual(comparison.files.map(\.path), [block, refused])
+        XCTAssertEqual(comparison.files[0].old?.goPackageImportPath, "example.com/block/pkg")
+        XCTAssertEqual(comparison.files[0].new?.goPackageImportPath, "example.com/block/pkg")
+        XCTAssertNil(comparison.files[1].old?.goPackageImportPath)
+        XCTAssertNil(comparison.files[1].new?.goPackageImportPath)
+    }
+
     func testStagedTypeChangeUsesOnlyTheRegularSourceSide() async throws {
         let repository = try TemporaryGitRepository()
         try repository.write("func value() {}\n", to: "Value.swift")
