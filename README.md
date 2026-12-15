@@ -153,6 +153,8 @@ Libraries get the same choices through `FlowDeltaExportOptions`, and the pure `F
 
 `analyze --paths` and `analyze --coverage FILE` (repeatable; `--coverage-format lcov|go`, otherwise detected) add a Paths or a Coverage section to table and Markdown output, and `appendices.paths` or `appendices.coverage` to JSON. `--coverage-root` is the prefix coverage files put before repository paths: the checkout's absolute path, or a Go module path. Rust coverage works through lcov, such as `cargo llvm-cov --lcov` writes. Path JSON grows with every path step, so `--json-detail summary` matters there too.
 
+Coverage must describe the target. A file whose coverage names a line past the end of the target text, or whose lcov line checksums (`lcov --checksum`) differ from the target's lines, is stale: its changes have unknown coverage, the file gets a `staleFile` diagnostic, and `explain` says why. Libraries can also stamp `CoverageData` with the `revision` it was recorded at, and each `FileCoverage` with the `sourceDigest` of its text (`FileCoverage.sourceDigest(of:)`), and FlowDelta checks those too.
+
 `analyze --scip FILE` (repeatable) enriches the call graph with a [SCIP](https://github.com/scip-code/scip) index of the target revision, such as `scip-go` or `rust-analyzer scip .` writes:
 
 - **Calls.** A verified target call becomes an `index` edge. FlowDelta replaces contradicted heuristic edges when the index accounts for their call sites. Concern grouping and gates use the enriched graph. Full JSON includes individual call edges.
@@ -444,7 +446,7 @@ The popover shows the same explanation as `flowdelta explain`, under the review'
 - its noise;
 - its causes, back to the triggers;
 - what it affects;
-- its slices, coverage, changed paths and walkthrough steps.
+- its slices, coverage (and why it is unknown), changed paths and walkthrough steps.
 
 A line that names a node is a button that selects that node, expanding a collapsed region if needed. The other lines are selectable text, and Copy copies the whole explanation as text.
 
