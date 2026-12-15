@@ -30,7 +30,9 @@ extension MemberTypeNames {
         _ spelling: String, in module: RustModules.Module, scope: MemberScope, parameters: Set<String> = []
     ) -> RustTypeArgument {
         let lookup = RustLookup(file: scope.path, inline: scope.rustInlineModule, offset: scope.rustOffset ?? -1)
-        return .init(spelling: spelling, location: .init(module: module, lookup: lookup), parameters: parameters)
+        return .init(
+            spelling: spelling, location: .init(module: module, lookup: lookup), parameters: parameters, scope: scope
+        )
     }
 
     func rustBoundArgumentsAgree(
@@ -118,9 +120,17 @@ extension MemberTypeNames {
         let location: RustTypeLocation
         var bindings: [String: Self] = [:]
         var parameters: Set<String> = []
+        /// The reader's scope, where a trait the argument names resolves; an impl found by a projection has none.
+        var scope: MemberScope?
 
         func nested(_ spelling: String) -> Self {
-            Self(spelling: spelling, location: location, bindings: bindings, parameters: parameters)
+            Self(spelling: spelling, location: location, bindings: bindings, parameters: parameters, scope: scope)
+        }
+
+        /// Whether a path in this argument's scope starts at a type parameter or a name the argument binds.
+        func isParameterRooted(_ path: String) -> Bool {
+            guard let first = RustModules.pathSegments(path).first, !path.hasPrefix("::") else { return false }
+            return bindings[RustModules.typeStem(first)] != nil || parameters.contains(RustModules.typeStem(first))
         }
     }
 
@@ -360,7 +370,54 @@ extension MemberTypeNames {
                   MemberReferences.isIdentifier(left[0]) else { return false }
             return sameRustArgument(expected.nested(left[1]), actual.nested(right[1]), depth: depth + 1, search: search)
         }
+        if sameRustParameterPath(expected, actual, depth: depth, search: search)
+            || sameRustParameterProjection(expected, actual, depth: depth, search: search)
+        {
+            return true
+        }
         return nil
+    }
+
+    /// Whether paths such as `I::Item`, rooted in a type parameter or a name their side binds, have members of the
+    /// same names with agreeing arguments, through agreeing roots. Nothing else resolves a type through such a root.
+    private func sameRustParameterPath(
+        _ expected: RustTypeArgument, _ actual: RustTypeArgument, depth: Int, search: RustProjectionSearch
+    ) -> Bool {
+        let left = RustModules.pathSegments(expected.spelling)
+        let right = RustModules.pathSegments(actual.spelling)
+        guard left.count > 1, expected.isParameterRooted(expected.spelling), actual.isParameterRooted(actual.spelling),
+              left.dropFirst().map(RustModules.typeStem) == right.dropFirst().map(RustModules.typeStem)
+        else { return false }
+        let leftArguments = left.dropFirst().map(Self.rustArguments(in:))
+        let rightArguments = right.dropFirst().map(Self.rustArguments(in:))
+        return leftArguments.map(\.count) == rightArguments.map(\.count)
+            && zip([left[0]] + leftArguments.joined(), [right[0]] + rightArguments.joined()).allSatisfy {
+                sameRustArgument(expected.nested($0), actual.nested($1), depth: depth + 1, search: search)
+            }
+    }
+
+    /// Whether projections such as `<I as Iterator>::Item`, one with an owner rooted like such a path, take the same
+    /// member of one trait, with agreeing arguments, from agreeing owners.
+    private func sameRustParameterProjection(
+        _ expected: RustTypeArgument, _ actual: RustTypeArgument, depth: Int, search: RustProjectionSearch
+    ) -> Bool {
+        guard let left = Self.rustProjection(expected.spelling), let right = Self.rustProjection(actual.spelling),
+              let leftScope = expected.scope, let rightScope = actual.scope, left.member == right.member,
+              expected.isParameterRooted(left.owner) || actual.isParameterRooted(right.owner)
+        else { return false }
+        let leftTrait = RustModules.pathSegments(left.trait).last ?? ""
+        let rightTrait = RustModules.pathSegments(right.trait).last ?? ""
+        let leftTerms = [left.owner] + Self.rustArguments(in: leftTrait)
+        let rightTerms = [right.owner] + Self.rustArguments(in: rightTrait)
+        let traits = rustTraitOrigins(left.trait, in: expected.location.module, scope: leftScope)
+        let rightTraits = rustTraitOrigins(right.trait, in: actual.location.module, scope: rightScope)
+        // A parenthesized `Fn(A) -> B` trait has arguments this does not compare.
+        guard traits.count == 1, traits == rightTraits, leftTerms.count == rightTerms.count,
+              ![leftTrait, rightTrait].contains(where: { RustModules.typeStem($0).contains("(") })
+        else { return false }
+        return zip(leftTerms, rightTerms).allSatisfy {
+            sameRustArgument(expected.nested($0), actual.nested($1), depth: depth + 1, search: search)
+        }
     }
 
     /// The shape of a type no path names: a reference or pointer, a tuple, a slice, an array, or a lifetime.
