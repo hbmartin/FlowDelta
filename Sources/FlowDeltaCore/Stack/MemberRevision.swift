@@ -89,6 +89,8 @@ package struct MemberTypeNames: Equatable, Sendable {
     private var rustNominalSizing: [String: [Int: RustModules.NominalSizing]] = [:]
     /// The Rust type aliases by full path, each in the crates that include its file.
     var rustAliases: [RustModules.Module: [RustAliasEntry]] = [:]
+    /// The Rust types that blocks declare, by file.
+    var rustBlockTypes: [String: [RustModules.SizingDeclaration]] = [:]
     /// The associated types the Rust traits declare, by the trait's full path.
     var rustTraitAssociatedTypes: [RustModules.Module: [RustModules.TraitAssociatedType]] = [:]
     var rustAssociatedTypes: [String: [RustAssociatedTypeEntry]] = [:]

@@ -32,6 +32,7 @@ extension MemberTypeNames {
                 rustAliases[path, default: []].append(.init(file: file, declaration: declaration))
             }
         }
+        rustBlockTypes[file] = facts?.blockTypes
         for associated in facts?.associatedTypes ?? [] {
             for location in locations {
                 let trait = RustModules.Module(crate: location.crate, path: location.path + associated.trait)
@@ -40,9 +41,12 @@ extension MemberTypeNames {
         }
     }
 
-    /// The one struct, enum, union or alias at a type's full path. `reader` gives an alias's scope its side.
+    /// The one struct, enum, union or alias at a type's full path. `reader` gives an alias's scope its side. A type
+    /// that a block declares is recorded at its module's path, but no path names it.
     func rustSizingDeclaration(of owner: RustModules.Module, reader: MemberScope) -> RustSizingDeclaration? {
-        let types = rustTypes[owner] ?? []
+        let types = (rustTypes[owner] ?? []).filter { type in
+            !(rustBlockTypes[type.file] ?? []).contains { $0.offset == type.scope.rustOffset }
+        }
         let aliases = rustAliases[owner] ?? []
         guard types.count + aliases.count == 1 else { return nil }
         let module = RustModules.Module(crate: owner.crate, path: Array(owner.path.dropLast()))
@@ -59,6 +63,27 @@ extension MemberTypeNames {
         return RustSizingDeclaration(
             module: module, scope: scope.atRustOffset(alias.declaration.offset), sizing: alias.declaration.sizing
         )
+    }
+
+    /// The declarations of a bare type name in the innermost block around the reader that declares it, unless an
+    /// import in a block inside that one rebinds the name. The reader shares the block's file and inline module.
+    func rustBlockSizingDeclarations(
+        named name: String, in module: RustModules.Module, reader: MemberScope
+    ) -> [RustSizingDeclaration] {
+        guard let offset = reader.rustOffset else { return [] }
+        let enclosing = (rustBlockTypes[reader.path] ?? []).filter { declaration in
+            declaration.path.last == name && declaration.path.dropLast().elementsEqual(reader.rustInlineModule)
+                && declaration.block?.contains(offset) == true
+        }
+        guard let innermost = enclosing.compactMap(\.block).min(by: { $0.count < $1.count }) else { return [] }
+        let lookup = RustLookup(file: reader.path, inline: reader.rustInlineModule, offset: offset)
+        let rebound = visibleRustImports(lookup).contains { binding in
+            binding.local == name && (binding.scope?.count ?? .max) < innermost.count
+        }
+        guard !rebound else { return [] }
+        return enclosing.filter { $0.block == innermost }.map {
+            RustSizingDeclaration(module: module, scope: reader.atRustOffset($0.offset), sizing: $0.sizing)
+        }
     }
 
     /// Whether the trait declares the associated type `name` `Sized`: false when it relaxes it with `?Sized`, and

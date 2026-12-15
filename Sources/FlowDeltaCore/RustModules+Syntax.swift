@@ -333,6 +333,7 @@ private struct RustFileSyntax {
         RustModules.recordSizing(
             of: node,
             in: location.module,
+            block: location.scope,
             written: written,
             gatesField: gatesItsItem,
             into: &facts

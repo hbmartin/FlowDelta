@@ -8,17 +8,21 @@ extension RustModules {
         case tail(String, parameters: [SizingParameter], bounds: Set<ImplBound>)
     }
 
-    /// What a file's declarations that no entity records say about sizes.
+    /// What a file's declarations that no module path names say about sizes.
     struct SizingFacts: Sendable {
         var aliases: [SizingDeclaration] = []
+        /// The structs, enums, unions and aliases that blocks declare, which only their blocks can name.
+        var blockTypes: [SizingDeclaration] = []
         var associatedTypes: [TraitAssociatedType] = []
     }
 
-    /// A type alias, which no entity records, with what its declaration says about its size.
+    /// A module's type alias, which no entity records, or a block's type, with what it says about its size.
     struct SizingDeclaration: Hashable, Sendable {
         /// The inline modules the declaration is in, then its name.
         let path: [String]
         let offset: Int
+        /// The block the declaration is in, if any.
+        var block: Range<Int>?
         let sizing: NominalSizing?
     }
 
@@ -30,11 +34,12 @@ extension RustModules {
         let relaxed: Bool
     }
 
-    /// Records what a module's struct, enum, union or alias, or a trait's associated type, says about its size. A
-    /// `type` item in a trait or an impl is an associated type, which no path names.
+    /// Records what a struct, enum, union or alias in a module or a block, or a trait's associated type, says about
+    /// its size. A `type` item in a trait or an impl is an associated type, which no path names.
     static func recordSizing(
         of node: Node,
         in module: [String],
+        block: Range<Int>?,
         written: (Node) -> String,
         gatesField: (Node) -> Bool,
         into facts: inout FileFacts
@@ -46,20 +51,23 @@ extension RustModules {
             recordAssociatedType(node, named: identifier(written(name)), in: module, written: written, into: &facts)
             return
         }
-        guard parent.nodeType == "source_file" || parent.parent?.nodeType == "mod_item" else { return }
-        switch kind {
-        case "struct_item":
-            facts.nominalSizing[node.range.location] = structSizing(
-                of: node, written: written, configurationGatesField: gatesField
-            )
-        case "type_item":
-            facts.sizing.aliases.append(SizingDeclaration(
-                path: module + [identifier(written(name))],
-                offset: node.range.location,
-                sizing: aliasSizing(of: node, written: written)
-            ))
-        default:
-            facts.nominalSizing[node.range.location] = .sized
+        let local = parent.nodeType == "block"
+        guard local || parent.nodeType == "source_file" || parent.parent?.nodeType == "mod_item" else { return }
+        let sizing: NominalSizing? = switch kind {
+        case "struct_item": structSizing(of: node, written: written, configurationGatesField: gatesField)
+        case "type_item": aliasSizing(of: node, written: written)
+        default: .sized
+        }
+        var declaration = SizingDeclaration(
+            path: module + [identifier(written(name))], offset: node.range.location, sizing: sizing
+        )
+        if local {
+            declaration.block = block
+            facts.sizing.blockTypes.append(declaration)
+        } else if kind == "type_item" {
+            facts.sizing.aliases.append(declaration)
+        } else {
+            facts.nominalSizing[node.range.location] = sizing
         }
     }
 

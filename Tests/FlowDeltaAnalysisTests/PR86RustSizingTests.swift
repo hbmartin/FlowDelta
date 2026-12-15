@@ -203,4 +203,55 @@ final class PR86RustSizingTests: XCTestCase {
             "Wrap.taker -> Wrap.take receiver added"
         ])
     }
+
+    /// A struct, enum, union or alias that a block declares is the one its name means in that block, over one the
+    /// module declares, unless an import in an inner block rebinds the name. No other block's declaration hides the
+    /// module's.
+    func testABlockDeclarationSizesTheTypeItsBlockNames() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        pub struct Holder<T: ?Sized>(Box<T>);
+        impl<T: Sized> Holder<T> { fn choose() -> u8 { 5 } }
+        pub struct Local(str);
+        pub struct Plain(u8);
+        impl Holder<Plain> { fn plain() -> u8 { Self::choose() } }
+        fn outer() -> u8 {
+            struct Local(u8);
+            struct Wrap(u8, Local);
+            impl Holder<Local> { fn local() -> u8 { Self::choose() } }
+            impl Holder<Wrap> { fn wrapped() -> u8 { Self::choose() } }
+            0
+        }
+        const _: () = {
+            enum Inner { A }
+            type Alias = Inner;
+            impl Holder<Inner> { fn konst() -> u8 { Self::choose() } }
+            impl Holder<Alias> { fn aliased() -> u8 { Self::choose() } }
+        };
+        fn other() -> u8 {
+            struct Plain(u16);
+            struct Local(u8);
+            {
+                struct Local([u8]);
+                impl Holder<Local> { fn unsized_local() -> u8 { Self::choose() } }
+            }
+            {
+                use crate::Local as Plain;
+                impl Holder<Plain> { fn imported() -> u8 { Self::choose() } }
+            }
+            0
+        }
+        """)])
+        XCTAssertEqual(callEdges(in: report, from: [
+            "Holder<Plain>.plain", "Holder<Local>.local", "Holder<Wrap>.wrapped", "Holder<Inner>.konst",
+            "Holder<Alias>.aliased", "Holder<Local>.unsized_local", "Holder<Plain>.imported"
+        ]), [
+            "Holder<Alias>.aliased -> Holder.choose receiver added",
+            "Holder<Inner>.konst -> Holder.choose receiver added",
+            "Holder<Local>.local -> Holder.choose receiver added",
+            "Holder<Local>.unsized_local -> ?choose - added",
+            "Holder<Plain>.imported -> ?choose - added",
+            "Holder<Plain>.plain -> Holder.choose receiver added",
+            "Holder<Wrap>.wrapped -> Holder.choose receiver added"
+        ])
+    }
 }
