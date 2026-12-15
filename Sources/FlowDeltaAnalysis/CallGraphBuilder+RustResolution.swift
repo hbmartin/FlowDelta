@@ -135,6 +135,8 @@ extension CallResolver {
 
     /// A known plain receiver cannot be pinned by method lookup. An unknown form can select a receiver only
     /// when the candidates agree; taking it as a value can discard the actual reference implementation.
+    /// A pinned receiver's form is its pointer's. Without a method that takes `self` pinned, lookup goes on at the
+    /// pointer's target, as a `Pin` dereferences to it.
     func rustImpls(_ candidates: [Callable], receiver: [String]?, isPinned: Bool) -> [Callable] {
         guard let receiver else {
             let forms = Set(candidates.compactMap(\.rustReceiverIndirections))
@@ -154,7 +156,8 @@ extension CallResolver {
         let known = ordinary.compactMap { candidate -> (Callable, [String])? in
             candidate.rustReceiverIndirections.map { (candidate, $0) }
         }
-        return known.count == ordinary.count ? Self.rustProbe(known, receiver: receiver) : ordinary
+        let target = isPinned ? Array(receiver.dropFirst()) : receiver
+        return known.count == ordinary.count ? Self.rustProbe(known, receiver: target) : ordinary
     }
 
     /// Rust tests each dereferenced receiver, followed at that level by its shared and mutable borrows, and at each
