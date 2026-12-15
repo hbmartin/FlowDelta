@@ -49,4 +49,59 @@ final class PR82RustDispatchTests: XCTestCase {
             "Wrap.missing -> ?qualified - added"
         ])
     }
+
+    /// A bound whose trait has no single origin, such as `Fn` sugar, a higher-ranked bound, or a trait in a file
+    /// outside the analysis, holds when the caller writes it the same way for the same subject in the same module.
+    func testABoundWithoutOneOriginHoldsWhenWrittenTheSameWay() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        mod store;
+        use crate::store::Store;
+        pub struct Wrap<F>(F);
+        impl<F: Fn(u8)> Wrap<F> { fn helper() {} }
+        impl<F: Fn(u8)> Wrap<F> { fn run() { Self::helper() } }
+        pub struct Ranked<F>(F);
+        impl<F> Ranked<F> where F: for<'a> Fn(&'a u8) { fn r_helper() {} }
+        impl<F> Ranked<F> where F: for<'a> Fn(&'a u8) { fn r_run() { Self::r_helper() } }
+        pub struct Cache<S>(S);
+        impl<S: Store> Cache<S> { fn c_helper() {} }
+        impl<S: Store> Cache<S> { fn c_run() { Self::c_helper() } }
+        """)])
+        XCTAssertEqual(callEdges(in: report, from: ["Wrap.run", "Ranked.r_run", "Cache.c_run"]), [
+            "Cache.c_run -> Cache.c_helper receiver added",
+            "Ranked.r_run -> Ranked.r_helper receiver added",
+            "Wrap.run -> Wrap.helper receiver added"
+        ])
+    }
+
+    /// Text alone does not meet a bound without one origin when it is written differently, read in another
+    /// module, or names type parameters the call binds to other types.
+    func testABoundWithoutOneOriginStillNeedsTheSameMeaning() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        mod store;
+        mod other;
+        pub trait Run<B> { fn run(); }
+        pub struct Pick<F>(F);
+        impl<F: Fn(u8)> Pick<F> { fn p_helper() {} }
+        impl<F: Fn(u16)> Pick<F> { fn p_run() { Self::p_helper() } }
+        pub struct Shelf<S>(S);
+        mod a {
+            use crate::store::Store;
+            use crate::Shelf;
+            impl<S: Store> Shelf<S> { pub(crate) fn s_helper() {} }
+        }
+        mod b {
+            use crate::other::Store;
+            use crate::Shelf;
+            impl<S: Store> Shelf<S> { fn s_run() { Self::s_helper() } }
+        }
+        pub struct Pair<A, B>(A, B);
+        impl<A: Fn(B), B> Pair<A, B> { fn q_helper() {} }
+        impl<A: Fn(B), B> Run<B> for Pair<A, A> { fn run() { Self::q_helper() } }
+        """)])
+        XCTAssertEqual(callEdges(in: report.callGraph).filter { $0.contains("_helper") }, [
+            "<Pair as Run<B>>.run -> ?q_helper - added",
+            "Pick.p_run -> ?p_helper - added",
+            "b.Shelf.s_run -> ?s_helper - added"
+        ])
+    }
 }

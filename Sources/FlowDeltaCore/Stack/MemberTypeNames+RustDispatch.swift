@@ -298,7 +298,12 @@ extension MemberTypeNames {
             return rustSizing(subject, own: own, available: available)
         }
         let mustHave = rustTraitOrigins(bound, in: required.location.module, scope: required.location.scope)
-        guard mustHave.count == 1 else { return .uncertain }
+        guard mustHave.count == 1 else {
+            let matches = available.contains {
+                rustBoundIsWrittenTheSame(required, as: $0, origins: mustHave, bindings: bindings)
+            }
+            return matches ? .applies : .uncertain
+        }
         let matches = available.contains { entry in
             rustTraitOrigins(entry.predicate.bound, in: entry.location.module, scope: entry.location.scope) == mustHave
                 && rustBoundSubjectsAgree(
@@ -317,6 +322,38 @@ extension MemberTypeNames {
                 )
         }
         return matches ? .applies : .uncertain
+    }
+
+    /// A bound whose trait has no single origin, such as `Fn(u8)` sugar, a higher-ranked bound, or a trait in a
+    /// file outside the analysis, holds when the caller writes it the same way for the same subject and its trait
+    /// has the same origins. Without any origin the text means the same only in the same module. Each name the
+    /// bound uses as a type must be a type parameter on both sides that the call binds to the caller's parameter of
+    /// that name, or a parameter on neither.
+    private func rustBoundIsWrittenTheSame(
+        _ required: ScopedRustBound,
+        as entry: ScopedRustBound,
+        origins: Set<RustTraitOrigin>,
+        bindings: [String: String]
+    ) -> Bool {
+        let bound = Self.rustNormalized(required.predicate.bound)
+        let declared = required.location
+        let supplied = entry.location
+        guard Self.rustNormalized(entry.predicate.bound) == bound,
+              !origins.isEmpty || supplied.module == declared.module,
+              rustTraitOrigins(entry.predicate.bound, in: supplied.module, scope: supplied.scope) == origins,
+              rustBoundSubjectsAgree(
+                  required.predicate.subject,
+                  entry.predicate.subject,
+                  declared: declared,
+                  supplied: supplied,
+                  bindings: bindings
+              )
+        else { return false }
+        return Self.rustTypeRoots(in: bound).allSatisfy { name in
+            let parameter = declared.parameters.contains(name)
+            guard parameter == supplied.parameters.contains(name) else { return false }
+            return !parameter || bindings[name].map(Self.rustNormalized) == name
+        }
     }
 
     private func rustIsSized(_ term: ScopedRustBound, relaxed: Bool) -> Bool {
