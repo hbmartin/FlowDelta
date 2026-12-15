@@ -133,6 +133,28 @@ final class FlowSourceMarksTests: XCTestCase {
         }
     }
 
+    /// File headers are optional: hunks alone mark both sides as they do under `diff --git`, `index`, `---` and
+    /// `+++` lines.
+    func testHunksWithoutFileHeadersMarkTheSameLines() throws {
+        let hunks = """
+        @@ -1,0 +2 @@ func shippingTotal(items: [Item]) -> Int {
+        +    guard !items.isEmpty else { return 0 }
+        @@ -4 +5 @@
+        -        if item.taxable {
+        +        if item.isTaxable {
+        @@ -9 +9,0 @@
+        -    print(fee)
+        """
+        let path = ExplainFixture.path
+        let headers = "diff --git a/\(path) b/\(path)\nindex 1111111..2222222 100644\n--- a/\(path)\n+++ b/\(path)\n"
+        for side in [FlowExplainSide.base, .target] {
+            let headed = try XCTUnwrap(FlowSourceMarks(file: file(diff: headers + hunks, functions: []), side: side))
+            let bare = try XCTUnwrap(FlowSourceMarks(file: file(diff: hunks, functions: []), side: side))
+            XCTAssertEqual(bare, headed, "\(side)")
+            XCTAssertEqual(bare.marks.count, 3, "\(side)")
+        }
+    }
+
     // MARK: Node states
 
     func testNodeStatesMarkTheirLinesOnEachSide() throws {

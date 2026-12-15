@@ -320,6 +320,28 @@ public struct SourceSnapshot: Codable, Hashable, Sendable {
 public struct FileComparison: Codable, Hashable, Sendable {
     public let old: SourceSnapshot?
     public let new: SourceSnapshot?
+    /// The file's unified diff from `old` to `new` with no context lines, as `git diff -U0` prints it, or nil when it
+    /// is unknown. FlowDeltaGit's `GitUnifiedDiffCommand` builds the git commands `GitCLIRevisionProvider` makes it
+    /// with.
+    ///
+    /// The source gutter (`FlowSourceMarks`), the stack planner's hunk alignment and affected ranges read it so:
+    ///
+    /// - It is this file's diff alone. Every hunk in it is read as one of this file's.
+    /// - Each hunk is a header, `@@ -<old start>[,<old count>] +<new start>[,<new count>] @@` with 1-based lines, a
+    ///   count of 1 when it is left out and a span of no lines starting at the line before it, followed by the hunk's
+    ///   `-` and `+` lines, and any `\ No newline at end of file`.
+    /// - A hunk has no context lines. Each hunk's span is read as changed from its first line to its last, so a context
+    ///   line in it would read as changed.
+    /// - File headers are optional, so a diff of hunks alone works. When `---` and `+++` lines name paths, the gutter
+    ///   reads the hunks of the patches whose path, less an `a/` or `b/` prefix, is the side's, or every hunk when
+    ///   none is. Other lines outside hunks, such as `diff --git`, `index` and mode lines, are skipped.
+    /// - An empty diff, or one without hunks, marks no lines in the gutter; the stack planner keeps such a file whole,
+    ///   as one hunk.
+    ///
+    /// Nil leaves the changed lines unknown: the gutter marks only the lines of the file's function changes, the stack
+    /// planner treats the whole file as one hunk and reports `missingUnifiedDiff`, and affected ranges take no lines
+    /// from it. The gutter and the stack planner read a diff with a hunk header that does not parse as nil, and the
+    /// planner reports `malformedUnifiedDiff` instead.
     public let unifiedDiff: String?
 
     public init(old: SourceSnapshot?, new: SourceSnapshot?, unifiedDiff: String? = nil) {
