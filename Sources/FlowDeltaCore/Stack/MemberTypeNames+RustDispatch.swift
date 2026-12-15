@@ -121,7 +121,7 @@ extension MemberTypeNames {
         }
     }
 
-    private enum RustApplicability { case applies, different, uncertain }
+    enum RustApplicability { case applies, different, uncertain }
 
     private struct ScopedRustBound {
         let predicate: RustModules.ImplBound
@@ -355,7 +355,12 @@ extension MemberTypeNames {
         return Self.rustTypeRoots(in: bound).allSatisfy { name in
             let parameter = declared.parameters.contains(name)
             guard parameter == supplied.parameters.contains(name) else { return false }
-            return !parameter || bindings[name].map(Self.rustNormalized) == name
+            if parameter {
+                return bindings[name].map(Self.rustNormalized) == name
+            }
+            guard let left = rustLexicalTypeName(name, in: declared.module, scope: declared.scope)
+            else { return false }
+            return left == rustLexicalTypeName(name, in: supplied.module, scope: supplied.scope)
         }
     }
 
@@ -384,62 +389,19 @@ extension MemberTypeNames {
             return .different
         }
         let parameters = (own.implementation?.typeParameters ?? []).union(own.methodParameters)
-        if parameters.contains(subject) {
-            return .applies
-        }
-        guard subject == "Self" else {
-            return rustTypeSizing(subject, own: own, module: module, available: available)
-        }
-        let spelling = Self.rustNormalized(own.spelling)
-        guard own.implementation != nil, spelling != "Self" else { return .uncertain }
-        return rustSizing(spelling, own: own, module: module, available: available)
-    }
-
-    /// References, pointers, primitives, tuples, arrays and nominal types are `Sized`; `str`, slices and trait
-    /// objects are not. An associated type such as `T::Item`, or an analyzed alias, may name either.
-    private func rustTypeSizing(
-        _ spelling: String, own: RustSelfContext, module: RustModules.Module, available: [ScopedRustBound]
-    ) -> RustApplicability {
-        if !RustModules.receiverIndirections(spelling).isEmpty || Self.rustSizedPrimitives.contains(spelling) {
-            return .applies
-        }
-        if spelling == "str" || spelling.hasPrefix("dyn ") {
-            return .different
-        }
-        if let open = spelling.first, open == "(" || open == "[", RustTypeSpelling(spelling).topLevelOffsets() == [0] {
-            let inner = RustTypeSpelling(String(spelling.dropFirst().dropLast()))
-            let separator = open == "(" ? "," : ";"
-            if inner.topLevelOffsets().contains(where: { inner.matches(separator, at: $0) }) {
-                return .applies
-            }
-            // `[T]` is a slice, and `(T)` only groups `T`.
-            let element = inner.normalized(0 ..< inner.count)
-            return open == "[" ? .different : rustSizing(element, own: own, module: module, available: available)
-        }
-        let segments = RustModules.pathSegments(spelling)
-        let parameters = (own.implementation?.typeParameters ?? []).union(own.methodParameters)
-        guard let root = segments.first, !spelling.hasPrefix("<"),
-              segments.allSatisfy({ MemberReferences.isIdentifier(RustModules.typeStem($0)) }),
-              segments.count == 1 || root != "Self" && !parameters.contains(root)
-        else { return .uncertain }
-        return rustNamesTypeAlias(spelling, own: own, module: module) ? .uncertain : .applies
-    }
-
-    private func rustNamesTypeAlias(_ spelling: String, own: RustSelfContext, module: RustModules.Module) -> Bool {
-        guard let index = rustIndex else { return false }
+        let sizing = Dictionary(uniqueKeysWithValues: parameters.map { parameter in
+            let bounds = available.filter { Self.rustNormalized($0.predicate.subject) == parameter }
+            let relaxed = bounds.contains { rustIsSized($0, relaxed: true) }
+            let sized = bounds.contains { rustIsSized($0, relaxed: false) }
+            return (parameter, relaxed && !sized ? RustApplicability.different : .applies)
+        })
+        let written = subject == "Self" ? Self.rustNormalized(own.spelling) : subject
+        guard written != "Self", subject != "Self" || own.implementation != nil else { return .uncertain }
         let scope = own.implementation.map { own.scope.atRustOffset($0.offset) } ?? own.scope
-        return rustQualifiedOwners(spelling, in: module, scope: scope).contains { owner in
-            let nominal = Self.nominalRustOwner(owner)
-            return index.typePaths.contains(nominal) && rustTypes[nominal] == nil
-        }
+        return rustTypeSizing(written, in: module, scope: scope, parameters: sizing)
     }
 
-    private static let rustSizedPrimitives: Set<String> = [
-        "()", "bool", "char", "f32", "f64", "i8", "i16", "i32", "i64", "i128", "isize",
-        "u8", "u16", "u32", "u64", "u128", "usize"
-    ]
-
-    private static func rustNormalized(_ spelling: String) -> String {
+    static func rustNormalized(_ spelling: String) -> String {
         let syntax = RustTypeSpelling(spelling)
         return syntax.normalized(0 ..< syntax.count)
     }

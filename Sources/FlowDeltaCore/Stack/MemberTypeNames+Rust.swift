@@ -107,10 +107,7 @@ extension MemberTypeNames {
         if names.contains(where: { rustTraitNames($0, in: module, lookup: lookup, origins: origins) }) {
             return true
         }
-        let anonymous = (rustAnonymousImports[lookup.file] ?? rustIndex?.declarations[lookup.file]?
-            .anonymousImports ?? []).filter {
-            $0.module == lookup.inline && ($0.scope?.contains(lookup.offset) ?? true)
-        }
+        let anonymous = visibleRustAnonymousImports(lookup)
         if anonymous.contains(where: { rustImportNamesTrait($0, in: module, file: lookup.file, origins: origins) }) {
             return true
         }
@@ -268,9 +265,8 @@ extension MemberTypeNames {
             } else if let identity = Self.documentedDependencyTrait(path + [name]) {
                 known.insert(identity)
                 continue
-            } else if Self.preludeTraits.contains(name) {
-                // Any dependency's glob is taken to leave the builtin prelude's traits as they are, so other files'
-                // impls and bounds keep matching them.
+            } else if path == ["futures", "prelude"] {
+                // The documented named exports are exhaustive. Its anonymous traits are handled by dot lookup.
                 continue
             }
             opaque.insert(.glob(name: name, module: module, file: lookup.file, entry: glob))
@@ -408,6 +404,17 @@ extension MemberTypeNames {
     func visibleRustImports(_ lookup: RustLookup) -> [RustModules.Import] {
         let imports = rustImports[lookup.file] ?? rustIndex?.declarations[lookup.file]?.imports ?? []
         return imports.filter { $0.module == lookup.inline && ($0.scope?.contains(lookup.offset) ?? true) }
+    }
+
+    func visibleRustAnonymousImports(_ lookup: RustLookup) -> [RustModules.Import] {
+        let imports = rustAnonymousImports[lookup.file] ?? rustIndex?.declarations[lookup.file]?.anonymousImports ?? []
+        return imports.filter { $0.module == lookup.inline && ($0.scope?.contains(lookup.offset) ?? true) }
+    }
+
+    func visibleRustTypeImports(_ lookup: RustLookup, in module: RustModules.Module) -> [RustModules.Import] {
+        visibleRustImports(lookup).filter {
+            $0.local != lookup.skipping && !rustImportIsValue($0, file: lookup.file, in: module, visiting: [])
+        }
     }
 
     func visibleRustGlobs(_ lookup: RustLookup) -> [RustModules.Glob] {

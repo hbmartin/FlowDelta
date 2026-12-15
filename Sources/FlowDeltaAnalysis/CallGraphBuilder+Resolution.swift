@@ -514,7 +514,14 @@ extension CallResolver {
             return pick(members, for: site, as: .receiver)
         }
         let impls = rustImpls(
-            rustEligible(members, site: site, for: caller),
+            rustEligible(
+                members,
+                site: site,
+                for: caller,
+                receiverCrate: rustCrate,
+                receiver: rustIndirections,
+                isPinned: rustPinned
+            ),
             receiver: rustIndirections,
             isPinned: rustPinned
         )
