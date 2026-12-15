@@ -3,8 +3,15 @@ import SwiftTreeSitter
 extension RustModules {
     enum NominalSizing: Hashable, Sendable {
         case sized
-        /// The type of a struct's last field or an alias's target, and the parameters whose arguments it may name.
-        case tail(String, parameters: [SizingParameter])
+        /// The type of a struct's last field or an alias's target, the parameters whose arguments it may name,
+        /// and the bounds that say which trait declares an associated type it names, such as `I::Item`.
+        case tail(String, parameters: [SizingParameter], bounds: Set<ImplBound>)
+    }
+
+    /// What a file's declarations that no entity records say about sizes.
+    struct SizingFacts: Sendable {
+        var aliases: [SizingDeclaration] = []
+        var associatedTypes: [TraitAssociatedType] = []
     }
 
     /// A type alias, which no entity records, with what its declaration says about its size.
@@ -15,8 +22,16 @@ extension RustModules {
         let sizing: NominalSizing?
     }
 
-    /// Records what a module's struct, enum, union or alias says about its size. A `type` item in a trait or an
-    /// impl is an associated type, which no path names.
+    /// An associated type a trait declares. It is `Sized` unless a `?Sized` bound relaxes it.
+    struct TraitAssociatedType: Hashable, Sendable {
+        /// The inline modules the trait is in, then the trait's name.
+        let trait: [String]
+        let name: String
+        let relaxed: Bool
+    }
+
+    /// Records what a module's struct, enum, union or alias, or a trait's associated type, says about its size. A
+    /// `type` item in a trait or an impl is an associated type, which no path names.
     static func recordSizing(
         of node: Node,
         in module: [String],
@@ -24,17 +39,21 @@ extension RustModules {
         gatesField: (Node) -> Bool,
         into facts: inout FileFacts
     ) {
-        guard let kind = node.nodeType, ["struct_item", "enum_item", "union_item", "type_item"].contains(kind),
-              let parent = node.parent, parent.nodeType == "source_file" || parent.parent?.nodeType == "mod_item",
+        guard let kind = node.nodeType, sizedKinds.contains(kind), let parent = node.parent,
               let name = node.child(byFieldName: "name")
         else { return }
+        if kind == "associated_type" {
+            recordAssociatedType(node, named: identifier(written(name)), in: module, written: written, into: &facts)
+            return
+        }
+        guard parent.nodeType == "source_file" || parent.parent?.nodeType == "mod_item" else { return }
         switch kind {
         case "struct_item":
             facts.nominalSizing[node.range.location] = structSizing(
                 of: node, written: written, configurationGatesField: gatesField
             )
         case "type_item":
-            facts.sizingDeclarations.append(SizingDeclaration(
+            facts.sizing.aliases.append(SizingDeclaration(
                 path: module + [identifier(written(name))],
                 offset: node.range.location,
                 sizing: aliasSizing(of: node, written: written)
@@ -42,6 +61,27 @@ extension RustModules {
         default:
             facts.nominalSizing[node.range.location] = .sized
         }
+    }
+
+    private static let sizedKinds: Set<String> = [
+        "struct_item", "enum_item", "union_item", "type_item", "associated_type"
+    ]
+
+    private static func recordAssociatedType(
+        _ node: Node, named name: String, in module: [String], written: (Node) -> String, into facts: inout FileFacts
+    ) {
+        guard let trait = node.parent?.parent, trait.nodeType == "trait_item",
+              let traitName = trait.child(byFieldName: "name")
+        else { return }
+        var relaxed = false
+        var bound = node.child(byFieldName: "bounds")?.namedChild(at: 0)
+        while let current = bound {
+            relaxed = relaxed || current.nodeType == "removed_trait_bound"
+            bound = current.nextNamedSibling
+        }
+        facts.sizing.associatedTypes.append(TraitAssociatedType(
+            trait: module + [identifier(written(traitName))], name: name, relaxed: relaxed
+        ))
     }
 
     /// A type or const parameter, in the order of the arguments that fill it. Lifetimes fill no slot.
@@ -82,13 +122,21 @@ extension RustModules {
         }
         guard !gatesTail, !gatesNext else { return nil }
         guard let tail else { return .sized }
-        return .tail(written(tail), parameters: sizingParameters(of: node, written: written))
+        return tailSizing(written(tail), of: node, written: written)
     }
 
     /// An alias has the size of its target, with its arguments in place of its parameters.
     private static func aliasSizing(of node: Node, written: (Node) -> String) -> NominalSizing? {
         guard !node.hasError, let target = node.child(byFieldName: "type") else { return nil }
-        return .tail(written(target), parameters: sizingParameters(of: node, written: written))
+        return tailSizing(written(target), of: node, written: written)
+    }
+
+    private static func tailSizing(_ tail: String, of node: Node, written: (Node) -> String) -> NominalSizing {
+        .tail(
+            tail,
+            parameters: sizingParameters(of: node, written: written),
+            bounds: genericBounds(of: node, written: written)
+        )
     }
 
     private static func sizingParameters(of node: Node, written: (Node) -> String) -> [SizingParameter] {

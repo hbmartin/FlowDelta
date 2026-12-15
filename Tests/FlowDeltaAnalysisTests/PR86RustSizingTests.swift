@@ -144,4 +144,63 @@ final class PR86RustSizingTests: XCTestCase {
             "Holder<inner::Deep>.other_module -> Holder.choose receiver added"
         ])
     }
+
+    /// An associated type is `Sized` unless the trait that declares it relaxes it. A declaration's tail finds the
+    /// trait through the declaration's own bounds, or names it.
+    func testAnAssociatedTypeIsSizedUnlessItsTraitRelaxesIt() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        use std::ops::Deref;
+        pub struct Holder<T: ?Sized>(Box<T>);
+        impl<T: Sized> Holder<T> { fn choose() -> u8 { 5 } }
+        pub trait Walk { type Step; type Stride: ?Sized; }
+        pub struct Items<I: Iterator>(u8, I::Item);
+        pub struct Steps<W>(u8, W::Step) where W: Walk;
+        pub struct Strides<W: Walk>(u8, W::Stride);
+        pub struct Targets<D: Deref>(u8, D::Target);
+        pub type ItemOf<I> = <I as Iterator>::Item;
+        impl<I: Iterator> Holder<Items<I>> { fn items() -> u8 { Self::choose() } }
+        impl<W: Walk> Holder<Steps<W>> { fn steps() -> u8 { Self::choose() } }
+        impl<W: Walk> Holder<Strides<W>> { fn strides() -> u8 { Self::choose() } }
+        impl<D: Deref> Holder<Targets<D>> { fn targets() -> u8 { Self::choose() } }
+        impl Holder<ItemOf<std::vec::IntoIter<u8>>> { fn qualified() -> u8 { Self::choose() } }
+        """)])
+        XCTAssertEqual(callEdges(in: report, from: [
+            "Holder<Items<I>>.items", "Holder<Steps<W>>.steps", "Holder<Strides<W>>.strides",
+            "Holder<Targets<D>>.targets", "Holder<ItemOf<std::vec::IntoIter<u8>>>.qualified"
+        ]), [
+            "Holder<ItemOf<std::vec::IntoIter<u8>>>.qualified -> Holder.choose receiver added",
+            "Holder<Items<I>>.items -> Holder.choose receiver added",
+            "Holder<Steps<W>>.steps -> Holder.choose receiver added",
+            "Holder<Strides<W>>.strides -> ?choose - added",
+            "Holder<Targets<D>>.targets -> ?choose - added"
+        ])
+    }
+
+    /// A caller's own generic cannot prove a relaxed associated type `Sized`, unless a binding names a sized type,
+    /// so an impl that requires it leaves the trait's function.
+    func testACallersGenericProjectionIsSizedByItsDeclaringTrait() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        use std::ops::Deref;
+        pub trait Pick { fn pick() -> u8; }
+        pub trait Walk { type Stride: ?Sized; }
+        pub struct Wrap<I>(I);
+        impl<I: Iterator> Wrap<I> where I::Item: Sized { fn take() -> u8 { 4 } }
+        impl<I: Iterator> Wrap<I> { fn taker() -> u8 { Self::take() } }
+        pub struct Point<D>(D);
+        impl<D: Deref> Point<D> where D::Target: Sized { fn pick() -> u8 { 4 } }
+        impl<D: Deref> Pick for Point<D> { fn pick() -> u8 { 3 } }
+        impl<D: Deref> Point<D> { fn picker() -> u8 { Self::pick() } }
+        impl<D: Deref> Point<D> where D: Deref<Target = u8> { fn bound() -> u8 { Self::pick() } }
+        pub struct Stride<W>(W);
+        impl<W: Walk> Stride<W> where <W as Walk>::Stride: Sized { fn pick() -> u8 { 4 } }
+        impl<W: Walk> Pick for Stride<W> { fn pick() -> u8 { 3 } }
+        impl<W: Walk> Stride<W> { fn picker() -> u8 { Self::pick() } }
+        """)])
+        XCTAssertEqual(callEdges(in: report, from: ["Wrap.taker", "Point.picker", "Point.bound", "Stride.picker"]), [
+            "Point.bound -> Point.pick receiver added",
+            "Point.picker -> <Point as Pick>.pick receiver added",
+            "Stride.picker -> <Stride as Pick>.pick receiver added",
+            "Wrap.taker -> Wrap.take receiver added"
+        ])
+    }
 }

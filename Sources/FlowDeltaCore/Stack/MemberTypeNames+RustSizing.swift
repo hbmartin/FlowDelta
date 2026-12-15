@@ -3,18 +3,24 @@ extension MemberTypeNames {
         let module: RustModules.Module
         let scope: MemberScope
         let parameters: [String: RustApplicability]
+        /// The bounds that say which trait declares an associated type a parameter names.
+        var bounds: [RustSizingBound] = []
+        /// Whether the parameters are the caller's own generics rather than a declaration's, which arguments fill.
+        var rigid = false
     }
 
+    /// Whether a type the caller writes is `Sized`, where `parameters` are the caller's own generics.
     func rustTypeSizing(
         _ spelling: String,
         in module: RustModules.Module,
         scope: MemberScope,
-        parameters: [String: RustApplicability]
+        parameters: [String: RustApplicability],
+        bounds: [RustSizingBound] = []
     ) -> RustApplicability {
         var remaining = 128
         return rustTypeSizing(
             spelling,
-            in: RustSizingContext(module: module, scope: scope, parameters: parameters),
+            in: RustSizingContext(module: module, scope: scope, parameters: parameters, bounds: bounds, rigid: true),
             remaining: &remaining
         )
     }
@@ -50,6 +56,9 @@ extension MemberTypeNames {
     private func rustNominalSizing(
         _ spelling: String, in context: RustSizingContext, remaining: inout Int
     ) -> RustApplicability {
+        if let projection = Self.rustSizingProjection(spelling, isParameter: { context.parameters[$0] != nil }) {
+            return rustProjectionSizing(projection, in: context, remaining: &remaining)
+        }
         let segments = RustModules.pathSegments(spelling)
         guard let root = segments.first, let leaf = segments.last, !spelling.hasPrefix("<"),
               segments.allSatisfy({ MemberReferences.isIdentifier(RustModules.typeStem($0)) }),
@@ -67,13 +76,22 @@ extension MemberTypeNames {
         switch sizing {
         case .sized:
             return .applies
-        case let .tail(tail, parameters):
+        case let .tail(tail, parameters, bounds):
             let arguments = Self.rustArguments(in: leaf).filter { !Self.isRustLifetime($0) }
+            let declared = bounds.map { bound in
+                RustSizingBound(
+                    subject: Self.rustNormalized(bound.subject),
+                    bound: bound.bound,
+                    module: declaration.module,
+                    scope: declaration.scope
+                )
+            }
             return rustTailSizing(
                 tail,
                 parameters: parameters,
                 arguments: arguments,
                 declaration: declaration,
+                bounds: declared,
                 in: context,
                 remaining: &remaining
             )
@@ -87,6 +105,7 @@ extension MemberTypeNames {
         parameters: [RustModules.SizingParameter],
         arguments: [String],
         declaration: RustSizingDeclaration,
+        bounds: [RustSizingBound],
         in context: RustSizingContext,
         remaining: inout Int
     ) -> RustApplicability {
@@ -100,14 +119,40 @@ extension MemberTypeNames {
             if arguments.indices.contains(index) {
                 sizing[name] = rustTypeSizing(arguments[index], in: context, remaining: &remaining)
             } else if let defaultType = parameter.defaultType {
-                let earlier = RustSizingContext(module: module, scope: scope, parameters: sizing)
+                let earlier = RustSizingContext(module: module, scope: scope, parameters: sizing, bounds: bounds)
                 sizing[name] = rustTypeSizing(defaultType, in: earlier, remaining: &remaining)
             } else {
                 sizing[name] = .uncertain
             }
         }
-        let declaration = RustSizingContext(module: module, scope: scope, parameters: sizing)
+        let declaration = RustSizingContext(module: module, scope: scope, parameters: sizing, bounds: bounds)
         return rustTypeSizing(tail, in: declaration, remaining: &remaining)
+    }
+
+    /// An associated type is `Sized` unless the trait that declares it relaxes it, and a binding such as
+    /// `Deref<Target = str>` names its type. `P::Name` finds that trait among the bounds on `P`. Only a caller's own
+    /// generic is known to leave a relaxed one unsized; an argument may still fill it with a sized type.
+    private func rustProjectionSizing(
+        _ projection: RustSizingProjection, in context: RustSizingContext, remaining: inout Int
+    ) -> RustApplicability {
+        let bounds = context.bounds.filter { $0.subject == projection.base }.map { bound in
+            (bound, rustTraitOrigins(Self.rustBoundTrait(bound.bound), in: bound.module, scope: bound.scope))
+        }
+        let origins = projection.trait.map { [rustTraitOrigins($0, in: context.module, scope: context.scope)] }
+            ?? bounds.map(\.1).filter { rustAssociatedTypeIsSized(projection.member, of: $0) != nil }
+        guard let trait = origins.first, Set(origins).count == 1,
+              let isSized = rustAssociatedTypeIsSized(projection.member, of: trait)
+        else { return .uncertain }
+        if isSized {
+            return .applies
+        }
+        let bindings = Set(bounds.filter { $0.1 == trait }.compactMap {
+            Self.rustAssociatedBinding(projection.member, in: $0.0.bound)
+        })
+        if let binding = bindings.first, bindings.count == 1 {
+            return rustTypeSizing(binding, in: context, remaining: &remaining)
+        }
+        return context.rigid && context.parameters[projection.base] != nil ? .different : .uncertain
     }
 
     /// Whether a generic argument is a lifetime, a quote before a name, rather than a char literal such as `'x'`.

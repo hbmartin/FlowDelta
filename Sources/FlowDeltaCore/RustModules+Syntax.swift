@@ -8,7 +8,7 @@ package extension RustModules {
         var anonymousImports: [Import] = []
         var lexicalBlocks: [Range<Int>] = []
         var nominalSizing: [Int: NominalSizing] = [:]
-        var sizingDeclarations: [SizingDeclaration] = []
+        var sizing = SizingFacts()
         var anonymousExports: [Import] = []
         package var globs: [Glob] = []
         var exports: [Import] = []

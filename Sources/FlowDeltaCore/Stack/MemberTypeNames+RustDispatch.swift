@@ -398,7 +398,15 @@ extension MemberTypeNames {
             return stated
         }
         let scope = own.implementation.map { own.scope.atRustOffset($0.offset) } ?? own.scope
-        return rustTypeSizing(written, in: module, scope: scope, parameters: sizing)
+        let bounds = available.map {
+            RustSizingBound(
+                subject: Self.rustNormalized($0.predicate.subject),
+                bound: $0.predicate.bound,
+                module: $0.location.module,
+                scope: $0.location.scope
+            )
+        }
+        return rustTypeSizing(written, in: module, scope: scope, parameters: sizing, bounds: bounds)
     }
 
     /// What the caller's predicates on `subject` say about its size: `Sized` proves it, and `?Sized` lifts it.
