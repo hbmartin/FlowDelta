@@ -264,7 +264,9 @@ extension MemberTypeNames {
             } else if let identity = Self.dependencyPreludeNames[path + [name]] {
                 known.insert(.dependency(identity))
                 continue
-            } else if Self.preludeTraits.contains(name), Self.dependencyPreludeTraits[path] != nil {
+            } else if Self.preludeTraits.contains(name) {
+                // Any dependency's glob is taken to leave the builtin prelude's traits as they are, so other files'
+                // impls and bounds keep matching them.
                 continue
             }
             opaque.insert(.glob(name: name, module: module, file: lookup.file, entry: glob))
