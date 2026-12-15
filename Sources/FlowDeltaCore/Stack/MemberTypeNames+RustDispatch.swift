@@ -182,20 +182,22 @@ extension MemberTypeNames {
         }
         let bounds = Self.scopedRustBounds(
             implementation: sameImpl ? nil : header,
-            method: candidate.methodBounds,
+            method: Self.rustCallerBounds(of: candidate),
             methodParameters: parameters.union(candidate.methodParameters),
             in: candidate.module,
             scope: candidate.scope
         )
         if !sameImpl, bindings.contains(where: { parameter, actual in
             !bounds.contains { $0.predicate.subject == parameter && rustIsSized($0, relaxed: true) }
-                && rustSizing(actual, own: own, available: available) == .different
+                && rustSizing(actual, own: own, module: module, available: available) == .different
         }) {
             return .different
         }
         var applicability = RustApplicability.applies
         for bound in bounds {
-            let result = rustBoundApplicability(bound, bindings: bindings, available: available, own: own)
+            let result = rustBoundApplicability(
+                bound, bindings: bindings, available: available, own: own, module: module
+            )
             if result == .different {
                 return .different
             }
@@ -204,6 +206,58 @@ extension MemberTypeNames {
             }
         }
         return applicability
+    }
+
+    /// The function's own bounds its caller must meet. A bound that names one of the function's type parameters as
+    /// a type, such as `K: Borrow<Q>` or `&'a U: IntoIterator`, is met by the call that chooses the parameter.
+    private static func rustCallerBounds(of candidate: RustCallableResult) -> Set<RustModules.ImplBound> {
+        candidate.methodBounds.filter { bound in
+            rustTypeRoots(in: bound.subject).union(rustTypeRoots(in: bound.bound))
+                .isDisjoint(with: candidate.methodParameters)
+        }
+    }
+
+    /// The names that begin a path anywhere in a type or bound: in generic arguments, the type an associated
+    /// binding sets, the element of a reference, pointer, tuple, slice or array, or an `Fn` argument or result.
+    /// A later path segment, a lifetime, and the name an associated binding or bound sets begin nothing.
+    private static func rustTypeRoots(in spelling: String) -> Set<String> {
+        let tokens = rustTokens(spelling)
+        var roots: Set<String> = []
+        for (index, token) in tokens.enumerated() where token.first?.isLetter == true || token.first == "_" {
+            let before = tokens[..<index].suffix(2)
+            let after = tokens[(index + 1)...].prefix(2)
+            guard before.last != "'", !before.elementsEqual([":", ":"]), after.first != "=",
+                  after.first != ":" || after.dropFirst().first == ":"
+            else { continue }
+            roots.insert(RustModules.identifier(String(token)))
+        }
+        return roots
+    }
+
+    /// The words, string literals and single other characters of a spelling, without whitespace.
+    private static func rustTokens(_ spelling: String) -> [Substring] {
+        func isWord(_ character: Character) -> Bool {
+            character.isLetter || character.isNumber || character == "_" || character == "#"
+        }
+        var tokens: [Substring] = []
+        var rest = Substring(spelling)
+        while let first = rest.first {
+            var length = 1
+            if first == "\"" {
+                var escaped = false
+                length += 1 + rest.dropFirst().prefix { character in
+                    defer { escaped = !escaped && character == "\\" }
+                    return escaped || character != "\""
+                }.count
+            } else if isWord(first) {
+                length = rest.prefix(while: isWord).count
+            }
+            if !first.isWhitespace {
+                tokens.append(rest.prefix(length))
+            }
+            rest = rest.dropFirst(length)
+        }
+        return tokens
     }
 
     private func rustConcreteArgument(
@@ -234,7 +288,8 @@ extension MemberTypeNames {
         _ required: ScopedRustBound,
         bindings: [String: String],
         available: [ScopedRustBound],
-        own: RustSelfContext
+        own: RustSelfContext,
+        module: RustModules.Module
     ) -> RustApplicability {
         let predicate = required.predicate
         let bound = Self.rustNormalized(predicate.bound)
@@ -243,10 +298,15 @@ extension MemberTypeNames {
         }
         if rustIsSized(required, relaxed: false) {
             let subject = Self.rustNormalized(bindings[predicate.subject] ?? predicate.subject)
-            return rustSizing(subject, own: own, available: available)
+            return rustSizing(subject, own: own, module: module, available: available)
         }
         let mustHave = rustTraitOrigins(bound, in: required.location.module, scope: required.location.scope)
-        guard mustHave.count == 1 else { return .uncertain }
+        guard mustHave.count == 1 else {
+            let matches = available.contains {
+                rustBoundIsWrittenTheSame(required, as: $0, origins: mustHave, bindings: bindings)
+            }
+            return matches ? .applies : .uncertain
+        }
         let matches = available.contains { entry in
             rustTraitOrigins(entry.predicate.bound, in: entry.location.module, scope: entry.location.scope) == mustHave
                 && rustBoundSubjectsAgree(
@@ -267,16 +327,54 @@ extension MemberTypeNames {
         return matches ? .applies : .uncertain
     }
 
+    /// A bound whose trait has no single origin, such as `Fn(u8)` sugar, a higher-ranked bound, or a trait in a
+    /// file outside the analysis, holds when the caller writes it the same way for the same subject and its trait
+    /// has the same origins. Without any origin the text means the same only in the same module. Each name the
+    /// bound uses as a type must be a type parameter on both sides that the call binds to the caller's parameter of
+    /// that name, or a parameter on neither.
+    private func rustBoundIsWrittenTheSame(
+        _ required: ScopedRustBound,
+        as entry: ScopedRustBound,
+        origins: Set<RustTraitOrigin>,
+        bindings: [String: String]
+    ) -> Bool {
+        let bound = Self.rustNormalized(required.predicate.bound)
+        let declared = required.location
+        let supplied = entry.location
+        guard Self.rustNormalized(entry.predicate.bound) == bound,
+              !origins.isEmpty || supplied.module == declared.module,
+              rustTraitOrigins(entry.predicate.bound, in: supplied.module, scope: supplied.scope) == origins,
+              rustBoundSubjectsAgree(
+                  required.predicate.subject,
+                  entry.predicate.subject,
+                  declared: declared,
+                  supplied: supplied,
+                  bindings: bindings
+              )
+        else { return false }
+        return Self.rustTypeRoots(in: bound).allSatisfy { name in
+            let parameter = declared.parameters.contains(name)
+            guard parameter == supplied.parameters.contains(name) else { return false }
+            return !parameter || bindings[name].map(Self.rustNormalized) == name
+        }
+    }
+
+    /// Whether a bound requires the builtin `Sized`, or with `relaxed`, lifts it. Rust can relax only `Sized`, so any
+    /// `?` bound lifts it whatever its name resolves to, as under a glob of a crate outside the analysis.
     private func rustIsSized(_ term: ScopedRustBound, relaxed: Bool) -> Bool {
         let bound = Self.rustNormalized(term.predicate.bound)
         guard bound.hasPrefix("?") == relaxed else { return false }
-        let spelling = relaxed ? String(bound.dropFirst()) : bound
-        let origins = rustTraitOrigins(spelling, in: term.location.module, scope: term.location.scope)
+        if relaxed {
+            return true
+        }
+        let origins = rustTraitOrigins(bound, in: term.location.module, scope: term.location.scope)
         return origins == [.standard(["Sized"])]
     }
 
+    /// Whether `subject`, a type the caller writes in `module`, is `Sized`: a type parameter unless the caller
+    /// relaxes it, and `Self` as its impl's type. A trait's default function may run for an unsized `Self`.
     private func rustSizing(
-        _ subject: String, own: RustSelfContext, available: [ScopedRustBound]
+        _ subject: String, own: RustSelfContext, module: RustModules.Module, available: [ScopedRustBound]
     ) -> RustApplicability {
         let predicates = available.filter { Self.rustNormalized($0.predicate.subject) == subject }
         if predicates.contains(where: { rustIsSized($0, relaxed: false) }) {
@@ -285,17 +383,55 @@ extension MemberTypeNames {
         if predicates.contains(where: { rustIsSized($0, relaxed: true) }) {
             return .different
         }
-        if own.implementation?.typeParameters.contains(subject) == true || own.methodParameters.contains(subject) {
+        let parameters = (own.implementation?.typeParameters ?? []).union(own.methodParameters)
+        if parameters.contains(subject) {
             return .applies
         }
-        let spelling = subject == "Self" ? own.spelling : subject
+        guard subject == "Self" else {
+            return rustTypeSizing(subject, own: own, module: module, available: available)
+        }
+        let spelling = Self.rustNormalized(own.spelling)
+        guard own.implementation != nil, spelling != "Self" else { return .uncertain }
+        return rustSizing(spelling, own: own, module: module, available: available)
+    }
+
+    /// References, pointers, primitives, tuples, arrays and nominal types are `Sized`; `str`, slices and trait
+    /// objects are not. An associated type such as `T::Item`, or an analyzed alias, may name either.
+    private func rustTypeSizing(
+        _ spelling: String, own: RustSelfContext, module: RustModules.Module, available: [ScopedRustBound]
+    ) -> RustApplicability {
         if !RustModules.receiverIndirections(spelling).isEmpty || Self.rustSizedPrimitives.contains(spelling) {
             return .applies
         }
-        if spelling == "str" || spelling.hasPrefix("dyn ") || spelling.hasPrefix("[") && !spelling.contains(";") {
+        if spelling == "str" || spelling.hasPrefix("dyn ") {
             return .different
         }
-        return .uncertain
+        if let open = spelling.first, open == "(" || open == "[", RustTypeSpelling(spelling).topLevelOffsets() == [0] {
+            let inner = RustTypeSpelling(String(spelling.dropFirst().dropLast()))
+            let separator = open == "(" ? "," : ";"
+            if inner.topLevelOffsets().contains(where: { inner.matches(separator, at: $0) }) {
+                return .applies
+            }
+            // `[T]` is a slice, and `(T)` only groups `T`.
+            let element = inner.normalized(0 ..< inner.count)
+            return open == "[" ? .different : rustSizing(element, own: own, module: module, available: available)
+        }
+        let segments = RustModules.pathSegments(spelling)
+        let parameters = (own.implementation?.typeParameters ?? []).union(own.methodParameters)
+        guard let root = segments.first, !spelling.hasPrefix("<"),
+              segments.allSatisfy({ MemberReferences.isIdentifier(RustModules.typeStem($0)) }),
+              segments.count == 1 || root != "Self" && !parameters.contains(root)
+        else { return .uncertain }
+        return rustNamesTypeAlias(spelling, own: own, module: module) ? .uncertain : .applies
+    }
+
+    private func rustNamesTypeAlias(_ spelling: String, own: RustSelfContext, module: RustModules.Module) -> Bool {
+        guard let index = rustIndex else { return false }
+        let scope = own.implementation.map { own.scope.atRustOffset($0.offset) } ?? own.scope
+        return rustQualifiedOwners(spelling, in: module, scope: scope).contains { owner in
+            let nominal = Self.nominalRustOwner(owner)
+            return index.typePaths.contains(nominal) && rustTypes[nominal] == nil
+        }
     }
 
     private static let rustSizedPrimitives: Set<String> = [

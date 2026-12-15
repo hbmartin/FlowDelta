@@ -40,7 +40,15 @@ extension CallResolver {
         )
     }
 
-    func rustDotEligible(_ candidate: Callable, site: CallSite, for caller: Caller) -> Bool {
+    /// The candidates whose trait the call site can see. Only when it can see none of them exactly, those whose
+    /// dependency's trait a re-export the tables do not list could bring into scope.
+    func rustEligible(_ candidates: [Callable], site: CallSite, for caller: Caller) -> [Callable] {
+        let exact = candidates.filter { rustDotEligible($0, site: site, for: caller) }
+        guard exact.isEmpty else { return exact }
+        return candidates.filter { rustDotEligible($0, site: site, for: caller, lenient: true) }
+    }
+
+    func rustDotEligible(_ candidate: Callable, site: CallSite, for caller: Caller, lenient: Bool = false) -> Bool {
         guard candidate.parameters?.takesRustReceiver == true else { return false }
         guard candidate.rustTrait != nil else { return true }
         let scope = caller.scope.atRustOffset(site.offset)
@@ -48,13 +56,18 @@ extension CallResolver {
         let names = index.typeNames(on: scope.side)
         let callerMethods = caller.candidates(named: RustModules.identifier(caller.entity.name))
         let enclosing = callerMethods.first { $0.node == caller.node }?.rustTraitOrigins ?? [:]
+        let oneSegment = RustModules.pathSegments(candidate.rustTrait ?? "").count == 1
         return !modules.isEmpty && modules.allSatisfy { module in
             let sameCrate = candidate.rustTraitOrigins.filter { $0.key.crate == module.crate }
             let declarations = sameCrate.isEmpty ? candidate.rustTraitOrigins : sameCrate
-            guard !declarations.isEmpty else { return false }
-            return declarations.values.allSatisfy { origins in
+            // A trait name with no identity, such as a crate path into a file that is not analyzed, still resolves
+            // where the impl compiles, so the impl's own module can call it.
+            guard declarations.values.contains(where: { !$0.isEmpty }) else {
+                return oneSegment && candidate.rustModules.contains(module)
+            }
+            let isVisible = { (origins: Set<MemberTypeNames.RustTraitOrigin>) -> Bool in
                 guard origins.count == 1 else { return false }
-                if names.rustTraitIsVisible(origins, in: module, scope: scope) {
+                if names.rustTraitIsVisible(origins, in: module, scope: scope, lenient: lenient) {
                     return true
                 }
                 guard let identity = origins.first, enclosing[module] == origins else { return false }
@@ -63,6 +76,10 @@ extension CallResolver {
                 }
                 return true
             }
+            // Another crate links only one of the crates that compile the impl's file, so one of their traits is
+            // enough.
+            return sameCrate.isEmpty ? declarations.values.contains(where: isVisible)
+                : declarations.values.allSatisfy(isVisible)
         }
     }
 
