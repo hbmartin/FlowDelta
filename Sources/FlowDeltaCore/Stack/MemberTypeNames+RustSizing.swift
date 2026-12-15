@@ -111,17 +111,13 @@ extension MemberTypeNames {
     ) -> Bool {
         let path = segments.map(RustModules.typeStem).joined(separator: "::")
         let spelling = (absolute ? "::" : "") + path
-        switch rustLexicalTypeName(spelling, in: context.module, scope: context.scope) {
-        case let .external(expanded, absolute):
-            guard let root = expanded.first, let leaf = expanded.last,
-                  absolute || !hasRustLocalOwner(root, in: context.module)
-            else { return false }
-            return Self.standardRustTypes[leaf, default: []].contains(expanded.joined(separator: "::"))
-        case let .lexical(_, _, _, globs):
-            return globs.isEmpty && Self.standardRustTypes[path] != nil
-        default:
-            return false
+        guard case let .external(expanded, absolute) = rustLexicalTypeName(
+            spelling, in: context.module, scope: context.scope
+        ), let leaf = expanded.last else { return false }
+        if expanded.count == 1 {
+            return !absolute && Self.standardRustTypes[leaf] != nil
         }
+        return Self.standardRustTypes[leaf, default: []].contains(expanded.joined(separator: "::"))
     }
 
     private static let rustSizedPrimitives: Set<String> = [
