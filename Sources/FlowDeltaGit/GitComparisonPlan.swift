@@ -196,17 +196,21 @@ struct GitComparisonPlan: Sendable {
             }
             snapshots.append((old, new))
         }
+        // The async lets get immutable copies: sending the mutable `snapshots` into them is rejected as a data race
+        // in thread-sanitized builds.
+        let baseSnapshots = snapshots.compactMap(\.old)
+        let targetSnapshots = snapshots.compactMap(\.new)
         async let baseReexports = supplementalScriptReexports(
-            in: snapshots.compactMap(\.old), source: base, runner: runner, limit: limit
+            in: baseSnapshots, source: base, runner: runner, limit: limit
         )
         async let targetReexports = supplementalScriptReexports(
-            in: snapshots.compactMap(\.new), source: target, runner: runner, limit: limit
+            in: targetSnapshots, source: target, runner: runner, limit: limit
         )
         async let baseRust = supplementalRustContext(
-            in: snapshots.compactMap(\.old), source: base, runner: runner, limit: limit
+            in: baseSnapshots, source: base, runner: runner, limit: limit
         )
         async let targetRust = supplementalRustContext(
-            in: snapshots.compactMap(\.new), source: target, runner: runner, limit: limit
+            in: targetSnapshots, source: target, runner: runner, limit: limit
         )
         let (reexports, rust) = try await ((baseReexports, targetReexports), (baseRust, targetRust))
         return snapshots.map {
