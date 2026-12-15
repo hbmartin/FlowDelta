@@ -42,10 +42,15 @@ extension CallResolver {
 
     func rustDotEligible(_ candidate: Callable, site: CallSite, for caller: Caller) -> Bool {
         guard candidate.parameters?.takesRustReceiver == true else { return false }
-        guard candidate.rustTrait != nil else { return true }
+        guard let trait = candidate.rustTrait else { return true }
         let scope = caller.scope.atRustOffset(site.offset)
         let modules = caller.callables.rustModules.modules(of: caller.entity)
-        guard !candidate.rustTraitOrigins.isEmpty else { return false }
+        // A trait name that only a glob of an unanalyzed crate brings in has no identity, but an impl compiles only
+        // where its trait's name resolves, so the impl's own module can call it.
+        guard !candidate.rustTraitOrigins.isEmpty else {
+            return RustModules.pathSegments(trait).count == 1 && !modules.isEmpty
+                && modules.isSubset(of: candidate.rustModules)
+        }
         let names = index.typeNames(on: scope.side)
         let enclosingTrait = RustModules.trait(of: caller.entity)
         return !modules.isEmpty && modules.allSatisfy { module in
@@ -135,6 +140,8 @@ extension CallResolver {
 
     /// A known plain receiver cannot be pinned by method lookup. An unknown form can select a receiver only
     /// when the candidates agree; taking it as a value can discard the actual reference implementation.
+    /// A pinned receiver's form is its pointer's. Without a method that takes `self` pinned, lookup goes on at the
+    /// pointer's target, as a `Pin` dereferences to it.
     func rustImpls(_ candidates: [Callable], receiver: [String]?, isPinned: Bool) -> [Callable] {
         guard let receiver else {
             let forms = Set(candidates.compactMap(\.rustReceiverIndirections))
@@ -154,7 +161,8 @@ extension CallResolver {
         let known = ordinary.compactMap { candidate -> (Callable, [String])? in
             candidate.rustReceiverIndirections.map { (candidate, $0) }
         }
-        return known.count == ordinary.count ? Self.rustProbe(known, receiver: receiver) : ordinary
+        let target = isPinned ? Array(receiver.dropFirst()) : receiver
+        return known.count == ordinary.count ? Self.rustProbe(known, receiver: target) : ordinary
     }
 
     /// Rust tests each dereferenced receiver, followed at that level by its shared and mutable borrows, and at each

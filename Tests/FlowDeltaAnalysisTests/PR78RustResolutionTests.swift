@@ -163,7 +163,8 @@ final class PR78RustResolutionTests: XCTestCase {
 
     /// A trait from a crate outside the analyzed files keeps its written path as its identity, so a caller that
     /// imports it, under any name, calls the impl, and one that imports nothing or another crate's trait does not.
-    /// The impl's own module still calls it, as the written path can be a re-export of the imported one.
+    /// A crate's root can re-export a trait the impl names deeper, so importing the crate's trait of that name calls
+    /// it too.
     func testExternalTraitsAreInScopeWhereTheCallerImportsThem() throws {
         let report = try analyzeMembers([("src/lib.rs", .rust, "", """
         pub mod model {
@@ -208,13 +209,13 @@ final class PR78RustResolutionTests: XCTestCase {
             "foreign.other -> ?serialize - added",
             "model.inside -> ?serialize - added",
             "plain.missing -> ?serialize - added",
-            "reexported.inside -> ?serialize - added",
+            "reexported.inside -> reexported.<Order as serde::ser::Serialize>.serialize receiver added",
             "renamed.aliased -> model.<Cart as serde::Serialize>.serialize receiver added"
         ])
     }
 
     /// A glob of a standard module brings in its traits, and `std::io::prelude::*` its prelude's, while another
-    /// module's glob does not. A documented dependency prelude also brings in its documented traits.
+    /// module's glob does not. A dependency's prelude glob brings in its crate's traits, but not another crate's.
     func testExternalGlobsBringTheirTraitsIntoScope() throws {
         let report = try analyzeMembers([("src/lib.rs", .rust, "", """
         pub mod source {
