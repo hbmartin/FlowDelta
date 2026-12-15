@@ -3,8 +3,16 @@ import SwiftTreeSitter
 extension RustModules {
     enum NominalSizing: Hashable, Sendable {
         case sized
-        /// A nil parameter occupies a const argument slot. Lifetimes are omitted from both lists.
-        case tail(String, typeParameters: [String?])
+        /// The type of a struct's last field, and the parameters whose arguments it may name.
+        case tail(String, parameters: [SizingParameter])
+    }
+
+    /// A type or const parameter, in the order of the arguments that fill it. Lifetimes fill no slot.
+    struct SizingParameter: Hashable, Sendable {
+        /// A type parameter's name, or nil for a const parameter.
+        let name: String?
+        /// The type an omitted argument takes, which may name an earlier parameter.
+        let defaultType: String?
     }
 
     static func structSizing(
@@ -32,18 +40,21 @@ extension RustModules {
             field = current.nextNamedSibling
         }
         guard let tail else { return .sized }
-        return .tail(written(tail), typeParameters: sizingParameterSlots(of: node, written: written))
+        return .tail(written(tail), parameters: sizingParameters(of: node, written: written))
     }
 
-    private static func sizingParameterSlots(of node: Node, written: (Node) -> String) -> [String?] {
-        var parameters: [String?] = []
+    private static func sizingParameters(of node: Node, written: (Node) -> String) -> [SizingParameter] {
+        var parameters: [SizingParameter] = []
         var next = node.child(byFieldName: "type_parameters")?.namedChild(at: 0)
         while let parameter = next {
             switch parameter.nodeType {
             case "type_parameter":
-                parameters.append(parameter.child(byFieldName: "name").map { identifier(written($0)) })
+                parameters.append(SizingParameter(
+                    name: parameter.child(byFieldName: "name").map { identifier(written($0)) },
+                    defaultType: parameter.child(byFieldName: "default_type").map(written)
+                ))
             case "const_parameter":
-                parameters.append(nil)
+                parameters.append(SizingParameter(name: nil, defaultType: nil))
             default: break
             }
             next = parameter.nextNamedSibling

@@ -81,9 +81,11 @@ extension MemberTypeNames {
         }
     }
 
+    /// The size of a declaration's tail once its arguments fill its parameters. An omitted argument takes its
+    /// parameter's default, which is sized where the declaration is, after the parameters before it.
     private func rustTailSizing(
         _ tail: String,
-        parameters: [String?],
+        parameters: [RustModules.SizingParameter],
         arguments: [String],
         owner: RustModules.Module,
         scope: MemberScope,
@@ -91,18 +93,21 @@ extension MemberTypeNames {
         remaining: inout Int
     ) -> RustApplicability {
         guard arguments.count <= parameters.count else { return .uncertain }
+        let module = RustModules.Module(crate: owner.crate, path: Array(owner.path.dropLast()))
         var sizing: [String: RustApplicability] = [:]
         for (index, parameter) in parameters.enumerated() {
-            guard let parameter else { continue }
-            guard sizing[parameter] == nil else { return .uncertain }
-            sizing[parameter] = arguments.indices.contains(index)
-                ? rustTypeSizing(arguments[index], in: context, remaining: &remaining) : .uncertain
+            guard let name = parameter.name else { continue }
+            guard sizing[name] == nil else { return .uncertain }
+            if arguments.indices.contains(index) {
+                sizing[name] = rustTypeSizing(arguments[index], in: context, remaining: &remaining)
+            } else if let defaultType = parameter.defaultType {
+                let earlier = RustSizingContext(module: module, scope: scope, parameters: sizing)
+                sizing[name] = rustTypeSizing(defaultType, in: earlier, remaining: &remaining)
+            } else {
+                sizing[name] = .uncertain
+            }
         }
-        let declaration = RustSizingContext(
-            module: .init(crate: owner.crate, path: Array(owner.path.dropLast())),
-            scope: scope,
-            parameters: sizing
-        )
+        let declaration = RustSizingContext(module: module, scope: scope, parameters: sizing)
         return rustTypeSizing(tail, in: declaration, remaining: &remaining)
     }
 

@@ -19,6 +19,37 @@ final class PR86RustSizingTests: XCTestCase {
         ])
     }
 
+    /// An omitted argument takes its parameter's default, which may name an earlier parameter.
+    func testAnOmittedArgumentIsSizedFromItsDefault() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        pub struct Holder<T: ?Sized>(Box<T>);
+        impl<T: Sized> Holder<T> { fn choose() -> u8 { 5 } fn pick() -> u8 { 6 } }
+        pub trait Choose { fn choose() -> u8; }
+        pub trait Pick { fn pick() -> u8; }
+        pub struct Tail<T: ?Sized = u8>(T);
+        pub struct Pair<A: ?Sized, B: ?Sized = A>(u8, B);
+        pub struct Open<T: ?Sized = str>(T);
+        pub struct Counted<const N: usize = 3, T: ?Sized = u8>([u8; N], T);
+        impl Choose for Holder<Pair<str>> { fn choose() -> u8 { 8 } }
+        impl Pick for Holder<Open> { fn pick() -> u8 { 9 } }
+        impl Holder<Tail> { fn defaulted() -> u8 { Self::choose() } }
+        impl Holder<Pair<u8>> { fn earlier() -> u8 { Self::choose() } }
+        impl Holder<Pair<str>> { fn unsized_earlier() -> u8 { Self::choose() } }
+        impl Holder<Open> { fn unsized_default() -> u8 { Self::pick() } }
+        impl Holder<Counted> { fn after_const() -> u8 { Self::choose() } }
+        """)])
+        XCTAssertEqual(callEdges(in: report, from: [
+            "Holder<Tail>.defaulted", "Holder<Pair<u8>>.earlier", "Holder<Pair<str>>.unsized_earlier",
+            "Holder<Open>.unsized_default", "Holder<Counted>.after_const"
+        ]), [
+            "Holder<Counted>.after_const -> Holder.choose receiver added",
+            "Holder<Open>.unsized_default -> <Holder<Open> as Pick>.pick receiver added",
+            "Holder<Pair<str>>.unsized_earlier -> <Holder<Pair<str>> as Choose>.choose receiver added",
+            "Holder<Pair<u8>>.earlier -> Holder.choose receiver added",
+            "Holder<Tail>.defaulted -> Holder.choose receiver added"
+        ])
+    }
+
     /// A char literal fills a const parameter's slot, and a lifetime fills none.
     func testACharArgumentFillsAConstSlot() throws {
         let report = try analyzeMembers([("src/lib.rs", .rust, "", """
