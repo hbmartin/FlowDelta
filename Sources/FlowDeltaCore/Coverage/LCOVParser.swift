@@ -3,10 +3,16 @@
 ///
 /// Other uppercase records, such as `TN`, `VER`, `FN`, `FNDA`, `FNF`, `FNH`, `LF`, `LH`, `BRF` and `BRH`, are
 /// skipped. Records for a line below 1 are skipped, and a source file that appears more than once is merged.
+///
+/// `DA` and `BRDA` records count against `CoverageParseLimits.maximumEntries`, and the parse stops with
+/// `CancellationError` when its task is cancelled.
 public enum LCOVParser {
-    public static func parse(_ text: String) throws -> CoverageData {
-        var reader = Reader()
+    public static func parse(_ text: String, limits: CoverageParseLimits = .default) throws -> CoverageData {
+        var reader = Reader(maximumEntries: limits.maximumEntries)
         for (number, line) in CoverageText.lines(text) where !line.isEmpty {
+            if number.isMultiple(of: CoverageParseLimits.cancellationInterval) {
+                try Task.checkCancellation()
+            }
             do throws(CoverageParseError.Reason) {
                 try reader.read(line)
             } catch {
@@ -18,6 +24,8 @@ public enum LCOVParser {
     }
 
     private struct Reader {
+        let maximumEntries: Int
+        var entries = 0
         var files: [FileCoverage] = []
         var path: String?
         var lines: [LineCoverage] = []
@@ -38,14 +46,21 @@ public enum LCOVParser {
                 path = String(value)
             case "DA":
                 guard path != nil else { throw .recordOutsideFile }
+                try countEntry()
                 try readLine(value)
             case "BRDA":
                 guard path != nil else { throw .recordOutsideFile }
+                try countEntry()
                 try readBranch(value)
             default:
                 let isRecordType = key.utf8.allSatisfy { (UInt8(ascii: "A") ... UInt8(ascii: "Z")).contains($0) }
                 guard !key.isEmpty, isRecordType else { throw .malformedRecord }
             }
+        }
+
+        private mutating func countEntry() throws(CoverageParseError.Reason) {
+            entries += 1
+            guard entries <= maximumEntries else { throw .entryLimitExceeded }
         }
 
         mutating func finishFile() {
