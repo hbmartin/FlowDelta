@@ -96,6 +96,25 @@ jobs:
           print(f"flowdelta JSON parsed: {len(report['files'])} files")
           PYTHON
 
+  # A thread-sanitized build can reject code that the ordinary build accepts: #83 fixed one that sent a mutable array
+  # into several async lets, which GitX's Thread Sanitizer stage found first. This job catches the next such compile
+  # error here, so it only builds the package and its tests. It uses a newer Xcode than the other jobs because #83's
+  # error came from Xcode 27.3, and Xcode 26.0 may accept what 27.x rejects in sanitized builds.
+  thread-sanitizer:
+    name: thread sanitizer (build)
+    runs-on: xcode-27
+    permissions:
+      contents: read
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Select Xcode 27
+        run: sudo xcode-select -s /Applications/Xcode_27.2.app
+      - name: Build with Thread Sanitizer
+        run: swift build --build-tests --sanitize=thread
+
   # The jobs below gate a release on determinism across platforms and on performance. Each sets its own
   # least-privilege permissions and pins its actions and container.
   determinism-macos:
