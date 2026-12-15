@@ -11,27 +11,89 @@ extension MemberTypeNames {
         ["io", "prelude"]: standardIOTraits
     ]
 
-    /// Documented re-exports from serde::ser and the futures 0.3 facade.
-    static let dependencyAliases: [[String]: [String]] = [
-        ["serde", "Serialize"]: ["serde", "ser", "Serialize"],
-        ["futures", "Sink"]: ["futures", "sink", "Sink"],
-        ["futures", "Stream"]: ["futures", "stream", "Stream"]
+    /// The futures 0.3 traits, by the facade module that declares them. Its `Future` is core's.
+    private static let futuresTraits: [String: String] = [
+        "TryFuture": "future", "FutureExt": "future", "TryFutureExt": "future",
+        "Sink": "sink", "SinkExt": "sink",
+        "Stream": "stream", "TryStream": "stream", "StreamExt": "stream", "TryStreamExt": "stream",
+        "AsyncRead": "io", "AsyncWrite": "io", "AsyncBufRead": "io", "AsyncSeek": "io",
+        "AsyncReadExt": "io", "AsyncWriteExt": "io", "AsyncBufReadExt": "io", "AsyncSeekExt": "io"
     ]
 
-    static let dependencyPreludeNames: [[String]: [String]] = [
-        ["futures", "prelude", "Sink"]: ["futures", "sink", "Sink"],
-        ["futures", "prelude", "Stream"]: ["futures", "stream", "Stream"],
-        ["futures", "prelude", "AsyncRead"]: ["futures", "io", "AsyncRead"]
+    /// The extension traits that the futures prelude imports as `_`: their methods are in scope, but not their names.
+    private static let futuresAnonymousPreludeTraits: Set<String> = [
+        "FutureExt", "TryFutureExt", "SinkExt", "StreamExt", "TryStreamExt",
+        "AsyncReadExt", "AsyncWriteExt", "AsyncBufReadExt", "AsyncSeekExt"
+    ]
+
+    /// Documented re-exports from the roots of serde and the futures 0.3 facade.
+    static let dependencyAliases: [[String]: [String]] = [
+        ["serde", "Serialize"]: ["serde", "ser", "Serialize"],
+        ["serde", "Serializer"]: ["serde", "ser", "Serializer"],
+        ["serde", "Deserialize"]: ["serde", "de", "Deserialize"],
+        ["serde", "Deserializer"]: ["serde", "de", "Deserializer"]
+    ].merging(futuresTraits.map { name, module in (["futures", name], ["futures", module, name]) }) { $1 }
+
+    static let dependencyPreludeNames: [[String]: [String]] = Dictionary(
+        uniqueKeysWithValues: futuresTraits.filter { !futuresAnonymousPreludeTraits.contains($0.key) }
+            .map { name, module in (["futures", "prelude", name], ["futures", module, name]) }
+    )
+
+    /// The paths through which futures re-exports core's `Future`, which identify the standard trait.
+    static let dependencyStandardAliases: [[String]: [String]] = [
+        ["futures", "Future"]: ["future", "Future"],
+        ["futures", "future", "Future"]: ["future", "Future"],
+        ["futures", "prelude", "Future"]: ["future", "Future"]
     ]
 
     static let dependencyPreludeTraits: [[String]: Set<[String]>] = [
-        ["futures", "prelude"]: Set(dependencyPreludeNames.values),
+        ["futures", "prelude"]: Set(futuresTraits.map { name, module in ["futures", module, name] }),
         // Tokio 0.2 exported this extension trait anonymously, so it has no named prelude alias.
         ["tokio", "prelude"]: [["tokio", "io", "AsyncWriteExt"]]
     ]
 
-    static func dependencyTraitPath(_ path: [String]) -> [String] {
-        dependencyAliases[path] ?? dependencyPreludeNames[path] ?? path
+    /// The identity of the trait a path into an unanalyzed dependency names through a documented re-export, if any.
+    static func documentedDependencyTrait(_ path: [String]) -> RustTraitOrigin? {
+        if let standard = dependencyStandardAliases[path] {
+            return .standard(standard)
+        }
+        return (dependencyAliases[path] ?? dependencyPreludeNames[path]).map { .dependency($0) }
+    }
+
+    static func dependencyTraitOrigin(_ path: [String]) -> RustTraitOrigin {
+        documentedDependencyTrait(path) ?? .dependency(path)
+    }
+
+    /// Whether an unanalyzed dependency could re-export its trait to the scope: through an import of a trait of the
+    /// same name from the same crate, or through a glob of one of that crate's preludes.
+    func rustMayReexportTrait(
+        _ origins: Set<RustTraitOrigin>,
+        in module: RustModules.Module,
+        lookup: RustLookup,
+        imports: [RustModules.Import]
+    ) -> Bool {
+        let paths = origins.compactMap { origin -> [String]? in
+            guard case let .dependency(path) = origin else { return nil }
+            return path
+        }
+        guard !paths.isEmpty else { return false }
+        if imports.contains(where: { binding in
+            guard paths.contains(where: { $0.last == binding.path.last }) else { return false }
+            let written = (binding.absolute ? "::" : "") + binding.path.joined(separator: "::")
+            return rustTraitOrigins(written, in: module, lookup: rustImportLookup(binding, file: lookup.file))
+                .contains { imported in
+                    guard case let .dependency(path) = imported else { return false }
+                    return paths.contains { $0.first == path.first && $0.last == path.last }
+                }
+        }) {
+            return true
+        }
+        return visibleRustGlobs(lookup).contains { glob in
+            guard let path = rustExternalGlobPath(.init(file: lookup.file, entry: glob), in: module),
+                  let root = path.first, !Self.standardRustCrates.contains(root), path.last == "prelude"
+            else { return false }
+            return paths.contains { $0.first == root }
+        }
     }
 
     static func standardTraitPath(_ path: [String]) -> [String] {
@@ -46,6 +108,6 @@ extension MemberTypeNames {
     static let preludeTraits: Set<String> = [
         "AsMut", "AsRef", "Clone", "Copy", "Default", "DoubleEndedIterator", "Drop", "Eq", "ExactSizeIterator",
         "Extend", "Fn", "FnMut", "FnOnce", "From", "FromIterator", "Into", "IntoIterator", "Iterator", "Ord",
-        "PartialEq", "PartialOrd", "Send", "Sized", "Sync", "ToOwned", "ToString", "TryFrom", "TryInto"
+        "PartialEq", "PartialOrd", "Send", "Sized", "Sync", "ToOwned", "ToString", "TryFrom", "TryInto", "Unpin"
     ]
 }
