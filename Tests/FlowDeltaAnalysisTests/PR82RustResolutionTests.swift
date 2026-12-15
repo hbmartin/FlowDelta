@@ -101,4 +101,77 @@ final class PR82RustResolutionTests: XCTestCase {
             "unrelated -> ?measure - added"
         ])
     }
+
+    /// The futures prelude names its I/O traits and brings its extension traits in anonymously, and its `Future`,
+    /// like the one at the crate's root, is core's.
+    func testTheFuturesPreludeBringsInItsWholeSurface() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        pub mod conn {
+            pub struct Conn;
+            impl futures::io::AsyncWrite for Conn { fn poll_write(&self) {} }
+            impl futures::stream::TryStreamExt for Conn { fn try_next(&self) {} }
+            pub struct Job;
+            impl std::future::Future for Job { fn poll(&self) {} }
+            pub struct Task;
+            impl futures::Future for Task { fn poll(&self) {} }
+        }
+        pub mod user {
+            use crate::conn::{Conn, Job};
+            use futures::prelude::*;
+            fn go(c: Conn) { c.poll_write(); c.try_next(); }
+            fn wait(j: Job) { j.poll(); }
+        }
+        pub mod std_user {
+            use crate::conn::Task;
+            use std::future::Future;
+            fn wait(t: Task) { t.poll(); }
+        }
+        """)])
+        XCTAssertEqual(callEdges(in: report.callGraph).filter { !$0.hasPrefix("conn.") }, [
+            "std_user.wait -> conn.<Task as futures::Future>.poll receiver added",
+            "user.go -> conn.<Conn as futures::io::AsyncWrite>.poll_write receiver added",
+            "user.go -> conn.<Conn as futures::stream::TryStreamExt>.try_next receiver added",
+            "user.wait -> conn.<Job as std::future::Future>.poll receiver added"
+        ])
+    }
+
+    /// serde's root re-exports `Deserialize` from `serde::de`, and a glob of the futures root names its traits.
+    func testDependencyRootReexportsNameTheDeclaredTraits() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        pub mod model {
+            pub struct Order;
+            impl serde::de::Deserialize for Order { fn deserialize(&self) {} }
+        }
+        pub mod feed {
+            use futures::*;
+            pub struct Feed;
+            impl Stream for Feed { fn poll_next(&self) {} }
+        }
+        pub mod user {
+            use crate::feed::Feed;
+            use crate::model::Order;
+            use futures::stream::Stream;
+            use serde::Deserialize;
+            fn load(order: Order) { order.deserialize(); }
+            fn pull(feed: Feed) { feed.poll_next(); }
+        }
+        """)])
+        XCTAssertEqual(callEdges(in: report, from: ["user.load", "user.pull"]), [
+            "user.load -> model.<Order as serde::de::Deserialize>.deserialize receiver added",
+            "user.pull -> feed.<Feed as Stream>.poll_next receiver added"
+        ])
+    }
+
+    /// `Unpin` is in the builtin prelude, so a bound written bare and one written by its path are one requirement.
+    func testUnpinIsAPreludeTrait() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        pub trait Run { fn run(); }
+        pub struct Pick<T>(T);
+        impl<T: Unpin> Pick<T> { fn p_helper() {} }
+        impl<T: std::marker::Unpin> Run for Pick<T> { fn run() { Self::p_helper(); } }
+        """)])
+        XCTAssertEqual(callEdges(in: report.callGraph).filter { $0.contains("p_helper") }, [
+            "<Pick as Run>.run -> Pick.p_helper receiver added"
+        ])
+    }
 }

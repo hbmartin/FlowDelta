@@ -215,7 +215,7 @@ extension MemberTypeNames {
             if Self.standardRustCrates.contains(root) {
                 return [.standard(Self.standardTraitPath(Array(expanded.path.dropFirst())))]
             }
-            return [.dependency(Self.dependencyTraitPath(expanded.path))]
+            return [Self.dependencyTraitOrigin(expanded.path)]
         }
         guard !expanded.expanded, !expanded.absolute, MemberReferences.isIdentifier(root) else { return [] }
         let globs = rustGlobTraitOrigins(root, in: module, lookup: lookup)
@@ -261,8 +261,8 @@ extension MemberTypeNames {
                 if Self.preludeTraits.contains(name) {
                     continue
                 }
-            } else if let identity = Self.dependencyPreludeNames[path + [name]] {
-                known.insert(.dependency(identity))
+            } else if let identity = Self.documentedDependencyTrait(path + [name]) {
+                known.insert(identity)
                 continue
             } else if Self.preludeTraits.contains(name) {
                 // Any dependency's glob is taken to leave the builtin prelude's traits as they are, so other files'
@@ -287,6 +287,10 @@ extension MemberTypeNames {
             case let .standard(identity) where isStandard:
                 identity.dropLast().elementsEqual(standard)
                     || Self.standardGlobTraits[standard, default: []].contains(identity)
+            case let .standard(identity):
+                Self.dependencyStandardAliases.contains { alias, canonical in
+                    canonical == identity && alias.dropLast().elementsEqual(path)
+                }
             case let .dependency(identity) where !isStandard:
                 identity.dropLast().elementsEqual(path)
                     || Self.dependencyPreludeTraits[path, default: []].contains(identity)
