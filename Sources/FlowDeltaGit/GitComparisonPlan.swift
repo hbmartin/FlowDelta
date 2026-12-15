@@ -196,17 +196,21 @@ struct GitComparisonPlan: Sendable {
             }
             snapshots.append((old, new))
         }
+        // Each async let gets its own immutable copy; sending the mutable `snapshots` into four of them is rejected
+        // when the region checker runs on unoptimized SIL, as in thread-sanitized builds.
+        let baseSnapshots = snapshots.compactMap(\.old)
+        let targetSnapshots = snapshots.compactMap(\.new)
         async let baseReexports = supplementalScriptReexports(
-            in: snapshots.compactMap(\.old), source: base, runner: runner, limit: limit
+            in: baseSnapshots, source: base, runner: runner, limit: limit
         )
         async let targetReexports = supplementalScriptReexports(
-            in: snapshots.compactMap(\.new), source: target, runner: runner, limit: limit
+            in: targetSnapshots, source: target, runner: runner, limit: limit
         )
         async let baseRust = supplementalRustContext(
-            in: snapshots.compactMap(\.old), source: base, runner: runner, limit: limit
+            in: baseSnapshots, source: base, runner: runner, limit: limit
         )
         async let targetRust = supplementalRustContext(
-            in: snapshots.compactMap(\.new), source: target, runner: runner, limit: limit
+            in: targetSnapshots, source: target, runner: runner, limit: limit
         )
         let (reexports, rust) = try await ((baseReexports, targetReexports), (baseRust, targetRust))
         return snapshots.map {
