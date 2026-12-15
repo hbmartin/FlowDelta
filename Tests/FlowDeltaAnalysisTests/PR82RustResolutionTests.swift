@@ -28,7 +28,7 @@ final class PR82RustResolutionTests: XCTestCase {
             """)
         ])
         XCTAssertEqual(callEdges(in: report, from: ["drain", "copy", "qualified_copy"]), [
-            "copy -> ?clone - added",
+            "copy -> <Token as Clone>.clone receiver added",
             "drain -> ?next - added",
             "qualified_copy -> <Token as Clone>.clone receiver added"
         ])

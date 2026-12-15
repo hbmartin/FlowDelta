@@ -95,12 +95,16 @@ extension MemberTypeNames {
         return rustTraitOrigins(trait, in: module, lookup: lookup)
     }
 
-    /// Whether the trait is in scope. A lenient lookup also takes a dependency's trait to be in scope where a
-    /// re-export that the tables do not list could bring it in.
+    /// Whether the trait is in scope for method lookup. The builtin prelude's traits always are: a glob or a
+    /// declaration of the same name hides their name, not their methods. A lenient lookup also takes a
+    /// dependency's trait to be in scope where a re-export that the tables do not list could bring it in.
     package func rustTraitIsVisible(
         _ origins: Set<RustTraitOrigin>, in module: RustModules.Module, scope: MemberScope, lenient: Bool = false
     ) -> Bool {
         guard !origins.isEmpty else { return false }
+        if origins.contains(where: Self.isRustPreludeTrait) {
+            return true
+        }
         let lookup = RustLookup(file: scope.path, inline: scope.rustInlineModule, offset: scope.rustOffset ?? -1)
         let imports = visibleRustImports(lookup)
         let names = Set(origins.compactMap(\.name)).union(imports.map(\.local))
