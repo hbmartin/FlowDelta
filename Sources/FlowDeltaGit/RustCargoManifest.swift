@@ -44,7 +44,10 @@ struct RustCargoManifest {
         var path: String?
     }
 
-    private var package: [String: String] = [:]
+    /// The `[package]` table's values, each by its key parts after `package`, kept apart so that a quoted key that
+    /// holds a dot, such as `"edition.workspace"`, is one key, as Cargo reads it, and not the dotted key
+    /// `edition.workspace`.
+    private var package: [[String]: String] = [:]
     private var manualTargets: [Target] = []
     private(set) var isWorkspace = false
     private(set) var workspaceEdition: Int?
@@ -73,7 +76,7 @@ struct RustCargoManifest {
             guard let (written, value) = Self.keyValue(content), let key = Self.keyParts(written) else { continue }
             let path = table + key
             if path.count > 1, path[0] == "package" {
-                package[path.dropFirst().joined(separator: ".")] = value
+                package[Array(path.dropFirst())] = value
             } else if path == ["workspace", "package", "edition"] {
                 workspaceEdition = Self.string(value).flatMap(Int.init)
             } else if let target, key.count == 1 {
@@ -89,7 +92,7 @@ struct RustCargoManifest {
 
     /// Whether the manifest describes a package, and not only a workspace.
     var isPackage: Bool {
-        package["name"] != nil
+        package[["name"]] != nil
     }
 
     private var library: Target? {
@@ -97,7 +100,7 @@ struct RustCargoManifest {
     }
 
     var libraryName: String? {
-        guard let name = library?.name ?? Self.string(package["name"]),
+        guard let name = library?.name ?? Self.string(package[["name"]]),
               name.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" })
         else { return nil }
         return name.replacingOccurrences(of: "-", with: "_")
@@ -154,17 +157,17 @@ struct RustCargoManifest {
     /// library, and discovers another kind from the 2018 edition on, or in 2015 while no target of the kind is
     /// declared.
     private func discovers(_ kind: TargetKind, modern: Bool) -> Bool {
-        if let explicit = package[kind.discoveryKey] {
+        if let explicit = package[[kind.discoveryKey]] {
             return explicit == "true"
         }
         return kind == .library || modern || !manualTargets.contains { $0.kind == kind }
     }
 
     var inheritsEdition: Bool {
-        if package["edition.workspace"] == "true" {
+        if package[["edition", "workspace"]] == "true" {
             return true
         }
-        guard let edition = package["edition"]?.trimmingCharacters(in: .whitespaces),
+        guard let edition = package[["edition"]]?.trimmingCharacters(in: .whitespaces),
               edition.hasPrefix("{"), edition.hasSuffix("}"),
               let (key, value) = Self.keyValue(String(edition.dropFirst().dropLast()))
         else { return false }
@@ -172,7 +175,7 @@ struct RustCargoManifest {
     }
 
     var explicitWorkspace: String? {
-        Self.string(package["workspace"])
+        Self.string(package[["workspace"]])
     }
 
     /// An inherited edition whose workspace manifest was not read is taken to be 2018 or later, as workspace
@@ -189,7 +192,7 @@ struct RustCargoManifest {
         if inheritsEdition {
             return inheritedEdition
         }
-        return Self.string(package["edition"]).flatMap(Int.init) ?? 2015
+        return Self.string(package[["edition"]]).flatMap(Int.init) ?? 2015
     }
 
     private func targetCandidates(_ target: Target) -> [String] {
@@ -203,7 +206,7 @@ struct RustCargoManifest {
         else { return [] }
         let stem = target.kind.directory + "/" + name
         var paths = [stem + ".rs", stem + "/main.rs"]
-        if target.kind == .binary, name == Self.string(package["name"]) {
+        if target.kind == .binary, name == Self.string(package[["name"]]) {
             paths.append("src/main.rs")
         }
         return paths
