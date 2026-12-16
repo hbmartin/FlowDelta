@@ -163,7 +163,7 @@ extension MemberTypeNames {
     ) -> RustApplicability {
         guard let trait = rustProjectionTrait(
             projection, in: context.module, scope: context.scope, bounds: context.bounds
-        ), let isSized = rustAssociatedTypeIsSized(projection.member, of: trait.origins)
+        ), let isSized = rustAssociatedTypeIsSized(projection.member, of: trait.origins, reader: context.scope)
         else { return .uncertain }
         if isSized {
             return .applies
@@ -199,13 +199,7 @@ extension MemberTypeNames {
     /// Whether a constraint's bounds, such as `Copy` in `Walk<Stride: Copy>`, prove its associated type `Sized`:
     /// `Sized` does, and so does a standard trait that has it as a supertrait.
     private func rustConstraintProvesSized(_ constraint: [String], in bound: RustSizingBound) -> Bool {
-        constraint.contains { item in
-            let origins = rustTraitOrigins(Self.rustBoundTrait(item), in: bound.module, scope: bound.scope)
-            guard origins.count == 1, case let .standard(path) = origins.first, let name = path.first,
-                  path.count == 1
-            else { return false }
-            return RustModules.sizedTraits.contains(name)
-        }
+        constraint.contains { rustBoundProvesSized($0, in: bound.module, scope: bound.scope) == true }
     }
 
     /// Whether a generic argument is a lifetime, a quote before a name, rather than a char literal such as `'x'`.

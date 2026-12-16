@@ -92,7 +92,7 @@ package struct MemberTypeNames: Equatable, Sendable {
     /// The Rust types that blocks declare, by file.
     var rustBlockTypes: [String: [RustModules.SizingDeclaration]] = [:]
     /// The associated types the Rust traits declare, by the trait's full path.
-    var rustTraitAssociatedTypes: [RustModules.Module: [RustModules.TraitAssociatedType]] = [:]
+    var rustTraitAssociatedTypes: [RustModules.Module: [RustTraitAssociatedTypeEntry]] = [:]
     var rustAssociatedTypes: [String: [RustAssociatedTypeEntry]] = [:]
     var rustArrayLengths: [String: [RustModules.ArrayLengthConstant]] = [:]
     var rustSelfContexts: [String: [RustSelfContext]] = [:]
@@ -106,6 +106,11 @@ package struct MemberTypeNames: Equatable, Sendable {
     struct RustAliasEntry: Equatable, Sendable {
         let file: String
         let declaration: RustModules.SizingDeclaration
+    }
+
+    struct RustTraitAssociatedTypeEntry: Equatable, Sendable {
+        let file: String
+        let declaration: RustModules.TraitAssociatedType
     }
 
     struct RustDeclaration: Hashable, Sendable {

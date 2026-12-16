@@ -126,4 +126,73 @@ final class PR91RustAssociatedTypeTests: XCTestCase {
             "Wrap.same -> Wrap.pick receiver added"
         ])
     }
+
+    /// A bound implies `Sized` only when its name means the standard trait where the associated type is declared:
+    /// a module's own `Copy` or `Clone` may be implemented for `str`, so `?Sized + Copy` with it leaves the type
+    /// unsized, while a path in `std` or `core` still proves it `Sized`.
+    func testALocalTraitNamedLikeAStandardOneProvesNothing() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        pub struct Holder<T: ?Sized>(Box<T>);
+        impl<T: Sized> Holder<T> { fn choose() -> u8 { 5 } }
+        pub trait Copy {}
+        pub trait Clone {}
+        pub trait Walk {
+            type Copied: ?Sized + Copy;
+            type Cloned: ?Sized + Clone;
+            type Marked: ?Sized + std::marker::Copy;
+            type Core: ?Sized + core::clone::Clone;
+        }
+        pub struct Copies<W: Walk>(u8, W::Copied);
+        pub struct Clones<W: Walk>(u8, W::Cloned);
+        pub struct Marks<W: Walk>(u8, W::Marked);
+        pub struct Cores<W: Walk>(u8, W::Core);
+        impl<W: Walk> Holder<Copies<W>> { fn copied() -> u8 { Self::choose() } }
+        impl<W: Walk> Holder<Clones<W>> { fn cloned() -> u8 { Self::choose() } }
+        impl<W: Walk> Holder<Marks<W>> { fn marked() -> u8 { Self::choose() } }
+        impl<W: Walk> Holder<Cores<W>> { fn core() -> u8 { Self::choose() } }
+        """)])
+        XCTAssertEqual(callEdges(in: report, from: [
+            "Holder<Copies<W>>.copied", "Holder<Clones<W>>.cloned", "Holder<Marks<W>>.marked", "Holder<Cores<W>>.core"
+        ]), [
+            "Holder<Clones<W>>.cloned -> ?choose - added",
+            "Holder<Copies<W>>.copied -> ?choose - added",
+            "Holder<Cores<W>>.core -> Holder.choose receiver added",
+            "Holder<Marks<W>>.marked -> Holder.choose receiver added"
+        ])
+    }
+
+    /// The name of an associated type's bound resolves where its trait is declared, not where the projection is
+    /// read, so a reader's own `Copy` changes nothing, and a trait's module's own `Copy` proves nothing.
+    func testAnAssociatedTypesBoundResolvesWhereItsTraitIsDeclared() throws {
+        let report = try analyzeMembers([
+            ("src/lib.rs", .rust, "", """
+            mod reader;
+            mod step;
+            mod walk;
+            pub struct Holder<T: ?Sized>(Box<T>);
+            impl<T: Sized> Holder<T> { fn choose() -> u8 { 5 } }
+            """),
+            ("src/walk.rs", .rust, "", """
+            pub trait Walk { type Copied: ?Sized + Copy; }
+            """),
+            ("src/step.rs", .rust, "", """
+            pub trait Copy {}
+            pub trait Step { type Copied: ?Sized + Copy; }
+            """),
+            ("src/reader.rs", .rust, "", """
+            use crate::Holder;
+            use crate::step::Step;
+            use crate::walk::Walk;
+            pub trait Copy {}
+            pub struct Walks<W: Walk>(u8, W::Copied);
+            pub struct Steps<S: Step>(u8, S::Copied);
+            impl<W: Walk> Holder<Walks<W>> { fn walked() -> u8 { Self::choose() } }
+            impl<S: Step> Holder<Steps<S>> { fn stepped() -> u8 { Self::choose() } }
+            """)
+        ])
+        XCTAssertEqual(callEdges(in: report, from: ["Holder<Walks<W>>.walked", "Holder<Steps<S>>.stepped"]), [
+            "Holder<Steps<S>>.stepped -> ?choose - added",
+            "Holder<Walks<W>>.walked -> Holder.choose receiver added"
+        ])
+    }
 }
