@@ -145,6 +145,29 @@ final class PR91RustScopeTests: XCTestCase {
         }
     }
 
+    /// A prelude trait that a use, a rename or a glob of a module exporting it names at the call is exactly visible,
+    /// not in scope only through the implicit prelude, so it keeps the call from a by-value `dep::Dup::clone` that a
+    /// dependency prelude might re-export, as Cargo does when that prelude exports no `Dup`.
+    func testAnExplicitlyImportedPreludeTraitBeatsASpeculativeReexport() throws {
+        let imports = [
+            "use std::clone::Clone;", "use core::clone::Clone as Duplicate;", "use std::clone::Clone as _;",
+            "use std::clone::*;", "use std::prelude::rust_2021::*;", "use crate::reexports::*;"
+        ]
+        for line in imports {
+            let edges = try byValueCloneEdges(importing: line)
+            XCTAssertEqual(edges, ["copy -> <Token as Clone>.clone receiver added"], line)
+        }
+    }
+
+    /// Without such a use or glob, `Clone` is in scope only through the implicit prelude, and the by-value candidate
+    /// that the earlier probe step reaches still wins, whatever other standard module a glob reads.
+    func testAPreludeTraitThatNoImportNamesStillCompetesInReceiverOrder() throws {
+        for line in ["", "use std::fmt::*;", "use crate::reexports::Other;"] {
+            let edges = try byValueCloneEdges(importing: line)
+            XCTAssertEqual(edges, ["copy -> <Token as dep::Dup>.clone receiver added"], line)
+        }
+    }
+
     /// A file records no `#[no_implicit_prelude]` marker of a module that a configuration predicate gates, on its
     /// declaration or inside its body, nor of any module inside it. Ungated markers beside them still count.
     func testAFileRecordsNoPreludeMarkerOfAGatedModule() throws {
@@ -172,6 +195,30 @@ final class PR91RustScopeTests: XCTestCase {
         }
         """))
         XCTAssertEqual(declarations.prelude, .init(noImplicitPrelude: [["kept"], ["open"]]))
+    }
+
+    /// The edges of a call to `clone` on an owned `Token`, which implements both `Clone` and a by-value `dep::Dup`,
+    /// from a module that globs `dep::prelude` and has the extra line.
+    private func byValueCloneEdges(importing line: String) throws -> [String] {
+        let report = try analyzeMembers([
+            ("src/lib.rs", .rust, "", """
+            mod a;
+            mod b;
+            pub mod reexports { pub use std::clone::Clone; pub trait Other {} }
+            """),
+            ("src/a.rs", .rust, "", """
+            use dep::prelude::*;
+            \(line)
+            use crate::b::Token;
+            fn copy(t: Token) -> Token { t.clone() }
+            """),
+            ("src/b.rs", .rust, "", """
+            pub struct Token;
+            impl Clone for Token { fn clone(&self) -> Self { Token } }
+            impl dep::Dup for Token { fn clone(self) -> Token { Token } }
+            """)
+        ])
+        return callEdges(in: report, from: ["copy"])
     }
 
     /// The analyzed report of Rust files that are new in the target, read with the Cargo editions of their

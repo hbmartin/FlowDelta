@@ -136,6 +136,33 @@ extension MemberTypeNames {
         return rustPreludeTraits(in: module).contains(name)
     }
 
+    /// Whether a use or a glob visible in the scope brings the trait in, whatever the implicit prelude does: a named,
+    /// renamed or anonymous import of it, a glob of a standard module that exports it, or a glob of an analyzed
+    /// module that exports it. A trait that only the implicit prelude brings in has none of these.
+    package func rustTraitIsImported(
+        _ origins: Set<RustTraitOrigin>, in module: RustModules.Module, scope: MemberScope
+    ) -> Bool {
+        guard !origins.isEmpty else { return false }
+        let lookup = RustLookup(file: scope.path, inline: scope.rustInlineModule, offset: scope.rustOffset ?? -1)
+        let imports = visibleRustImports(lookup) + visibleRustAnonymousImports(lookup)
+        if imports.contains(where: { rustImportNamesTrait($0, in: module, file: lookup.file, origins: origins) }) {
+            return true
+        }
+        let preludeNames = origins.compactMap { origin -> String? in
+            guard case let .standard(path) = origin, path.count == 1 else { return nil }
+            return path.first
+        }
+        if !preludeNames.isEmpty, visibleRustGlobs(lookup).contains(where: { glob in
+            guard let path = rustExternalGlobPath(.init(file: lookup.file, entry: glob), in: module) else {
+                return false
+            }
+            return !Self.standardGlobPreludeTraits(path).isDisjoint(with: preludeNames)
+        }) {
+            return true
+        }
+        return rustGlobExposesTrait(origins, in: module, lookup: lookup)
+    }
+
     /// The traits that the implicit prelude brings into method scope in the module. Decision M1 keeps them there
     /// whatever shadows their names; this narrows it to the prelude the module actually has, without reversing it.
     /// That is std's, or core's in a `#![no_std]` crate, which has no `ToOwned` or `ToString`; before the 2021

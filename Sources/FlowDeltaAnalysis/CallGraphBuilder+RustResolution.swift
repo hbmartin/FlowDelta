@@ -105,7 +105,8 @@ extension CallResolver {
         let exact = candidates.filter { rustDotEligible($0, site: site, for: caller, receiver: receiver) }
         guard receiver.indirections != nil || exact.isEmpty else { return exact }
         let exactTraits = exact.filter { $0.rustTrait != nil }
-        guard reached(exactTraits.filter { !rustIsPreludeTrait($0, receiver: receiver, for: caller) }).isEmpty
+        guard reached(exactTraits.filter { !rustIsPreludeTrait($0, site: site, receiver: receiver, for: caller) })
+            .isEmpty
         else { return exact }
         let exactNodes = Set(exact.map(\.node))
         let lenient = candidates.filter {
@@ -117,15 +118,20 @@ extension CallResolver {
     }
 
     /// Whether the candidate implements one of the traits that the implicit prelude of each module checking the call
-    /// brings into method scope, whatever the caller imports. Each module reads the trait as `rustDotEligible` does,
-    /// so another crate that compiles the impl's file does not change how this one ranks the candidate.
-    private func rustIsPreludeTrait(_ candidate: Callable, receiver: RustDotReceiver, for caller: Caller) -> Bool {
-        let names = index.typeNames(on: caller.scope.side)
+    /// brings into method scope, and that nothing visible at the call names explicitly, by a use or by a glob of a
+    /// module that exports it. Each module reads the trait as `rustDotEligible` does, so another crate that compiles
+    /// the impl's file does not change how this one ranks the candidate.
+    private func rustIsPreludeTrait(
+        _ candidate: Callable, site: CallSite, receiver: RustDotReceiver, for caller: Caller
+    ) -> Bool {
+        let scope = caller.scope.atRustOffset(site.offset)
+        let names = index.typeNames(on: scope.side)
         let modules = receiver.module.map { [$0] } ?? caller.callables.rustModules.modules(of: caller.entity)
         return modules.allSatisfy { module in
             let declarations = rustTraitDeclarations(of: candidate, in: module, receiver: receiver)
             return !declarations.isEmpty && declarations.values.allSatisfy { origins in
                 !origins.isEmpty && origins.allSatisfy { names.isRustPreludeTrait($0, in: module) }
+                    && !names.rustTraitIsImported(origins, in: module, scope: scope)
             }
         }
     }

@@ -121,7 +121,7 @@ extension MemberTypeNames {
         return lenient && rustMayReexportTrait(origins, in: module, lookup: lookup, imports: imports)
     }
 
-    private func rustImportNamesTrait(
+    func rustImportNamesTrait(
         _ binding: RustModules.Import, in module: RustModules.Module, file: String, origins: Set<RustTraitOrigin>
     ) -> Bool {
         let written = (binding.absolute ? "::" : "") + binding.path.joined(separator: "::")
@@ -146,7 +146,7 @@ extension MemberTypeNames {
         }
     }
 
-    private func rustGlobExposesTrait(
+    func rustGlobExposesTrait(
         _ origins: Set<RustTraitOrigin>, in module: RustModules.Module, lookup: RustLookup
     ) -> Bool {
         guard let index = rustIndex else { return false }
