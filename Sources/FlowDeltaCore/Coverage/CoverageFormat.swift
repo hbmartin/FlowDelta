@@ -70,7 +70,7 @@ public enum CoverageFormat: String, Codable, CaseIterable, Sendable {
             return CoverageData(files: [])
         }
         guard let format = format(ofFirstRecord: first) else {
-            throw CoverageParseError(reason: .unrecognizedFormat, line: 1)
+            throw checkpoint.failure(CoverageParseError(reason: .unrecognizedFormat, line: 1))
         }
         return try format.parse(lines, limits: limits, checkpoint: &checkpoint)
     }
@@ -120,6 +120,12 @@ package struct CoverageCancellationCheckpoint {
         if isCancelled() {
             throw CancellationError()
         }
+    }
+
+    /// `error`, or `CancellationError` if the task is cancelled. A cancelled parse reports its cancellation rather
+    /// than a problem it finds in the text, as it does rather than return coverage: its caller wants neither.
+    func failure(_ error: CoverageParseError) -> any Error {
+        isCancelled() ? CancellationError() : error
     }
 
     /// The next of `lines`, counted as a unit of work like any other. Its check for cancellation comes before the

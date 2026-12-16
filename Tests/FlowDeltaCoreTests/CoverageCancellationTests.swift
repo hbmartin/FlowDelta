@@ -58,6 +58,30 @@ final class CoverageCancellationTests: XCTestCase {
         XCTAssertEqual(outcomes, [], "Parses in a cancelled task that did not throw CancellationError")
     }
 
+    /// A parse that finds a problem in its text once its task is cancelled reports the cancellation instead, as it
+    /// does rather than return coverage: the caller that cancelled it wants neither.
+    func testACancelledParseReportsCancellationRatherThanAProblemInTheText() {
+        let tight = CoverageParseLimits(maximumEntries: 5)
+        let texts: [(Parser, [Substring], CoverageParseLimits, CoverageParseError.Reason)] = [
+            (.goCoverProfile, ["mode: set", "a.go:1.1,10.2 1 1"], tight, .entryLimitExceeded),
+            (.goCoverProfile, ["a.go:1.1,1.9 1 1"], .default, .missingMode),
+            (.goCoverProfile, ["mode: set", "a.go:1.1 1 1"], .default, .malformedRecord),
+            (.lcov, ["SF:a.swift"] + Array(repeating: "DA:1,1", count: 6), tight, .entryLimitExceeded),
+            (.lcov, ["DA:1,1"], .default, .recordOutsideFile),
+            (.detecting, ["", "neither"], .default, .unrecognizedFormat)
+        ]
+        for (parser, lines, limits, reason) in texts {
+            let running = Run(parser, lines, limits: limits, cancelledFromCheck: .max)
+            XCTAssertEqual((running.error as? CoverageParseError)?.reason, reason, "\(parser) \(lines)")
+            // The first check sees the task running, and it is cancelled before the parse finds the problem.
+            let cancelled = Run(parser, lines, limits: limits, cancelledFromCheck: 2)
+            XCTAssertTrue(
+                cancelled.error is CancellationError,
+                "\(parser) \(lines): \(String(describing: cancelled.error))"
+            )
+        }
+    }
+
     /// Cancellation that arrives during a long run of blank lines stops a parse at the next periodic check, inside
     /// the run, before it reads the records after it.
     func testAParseStopsWhenCancelledDuringARunOfBlankLines() {

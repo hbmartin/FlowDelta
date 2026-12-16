@@ -9,7 +9,8 @@
 ///
 /// The lines all blocks span count against `CoverageParseLimits.maximumEntries`: each block's lines count once, when
 /// the parse first reads the block, so a profile that describes too many lines stops at the record that passes the
-/// limit, before any block expands. The parse stops with `CancellationError` when its task is cancelled.
+/// limit, before any block expands. The parse stops with `CancellationError` when its task is cancelled, which it
+/// reports rather than a problem it then finds in the text.
 public enum GoCoverProfileParser {
     /// The most lines one block may span. Go blocks cover a statement run within one function, so a longer block
     /// comes from a damaged profile, and expanding it line by line would exhaust memory.
@@ -37,10 +38,12 @@ public enum GoCoverProfileParser {
                 continue
             }
             guard mode != nil else {
-                throw CoverageParseError(reason: .missingMode, line: number)
+                throw checkpoint.failure(CoverageParseError(reason: .missingMode, line: number))
             }
             guard let (block, count) = record(line) else {
-                throw CoverageParseError(reason: .malformedRecord, line: number, record: String(line))
+                throw checkpoint.failure(
+                    CoverageParseError(reason: .malformedRecord, line: number, record: String(line))
+                )
             }
             guard block.statements > 0 else { continue }
             if let earlier = counts[block] {
@@ -51,7 +54,9 @@ public enum GoCoverProfileParser {
             // expands; a repeated block merges without counting again.
             entries += block.lines.count
             guard entries <= limits.maximumEntries else {
-                throw CoverageParseError(reason: .entryLimitExceeded, line: number, record: String(line))
+                throw checkpoint.failure(
+                    CoverageParseError(reason: .entryLimitExceeded, line: number, record: String(line))
+                )
             }
             counts[block] = count
         }
