@@ -25,11 +25,10 @@ products.append(.executable(name: "flowdelta", targets: ["FlowDeltaCLI"]))
 
 var dependencies: [Package.Dependency] = [
     .package(url: "https://github.com/ChimeHQ/SwiftTreeSitter.git", exact: "0.25.0"),
-    // The plain 0.7.3 tag omits generated parser.c. Pin its paired,
-    // source-complete 0.7.3 release commit instead.
+    // The companion tag includes the generated parser.c required by SwiftPM.
     .package(
         url: "https://github.com/alex-pinkus/tree-sitter-swift.git",
-        exact: "0.7.3-with-generated-files"
+        exact: "0.7.4-with-generated-files"
     ),
     .package(url: "https://github.com/tree-sitter/tree-sitter-javascript.git", exact: "0.23.1"),
     .package(url: "https://github.com/tree-sitter/tree-sitter-typescript.git", exact: "0.23.2"),
