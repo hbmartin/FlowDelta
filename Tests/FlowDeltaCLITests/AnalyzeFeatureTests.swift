@@ -132,6 +132,35 @@ final class AnalyzeFeatureTests: XCTestCase {
         }
     }
 
+    /// lcov 1.16 keeps a CRLF line's carriage return in its checksum and lcov 2 leaves it out. Each trace of the
+    /// unchanged target is fresh, and repeated `--coverage` merges them into coverage that is fresh too.
+    func testFreshTracesOfACRLFFileByTwoLCOVVersionsStayFreshMerged() throws {
+        let fixture = try temporaryGitFixture()
+        try fixture.write("func value() -> Int {\r\n    1\r\n}\r\n", to: "Value.swift")
+        try fixture.commit("base")
+        try fixture.write("func value() -> Int {\r\n    2\r\n}\r\n", to: "Value.swift")
+        try fixture.commit("target")
+        // Perl's `md5_base64` of each target line with its carriage return, then without it.
+        let checksums = [
+            ["wn5Wljjkm/vRrClU7edoqw", "jQaqp4G/047Fac307jUw8g", "sWonit7p/T7068Zsq98OQw"],
+            ["HnNybOxEILQKtUDeuZyCyA", "qDyloYwrbB/jgWnS5jl+lA", "y7GE3Y4FyXCeXcrtqgSVzw"]
+        ]
+        for (name, lines) in zip(["lcov-1.16.info", "lcov-2.info"], checksums) {
+            let records = lines.enumerated().map { "DA:\($0.offset + 1),1,\($0.element)" }
+            try fixture.write((["SF:Value.swift"] + records + ["end_of_record", ""]).joined(separator: "\n"), to: name)
+        }
+
+        for files in [["lcov-1.16.info"], ["lcov-2.info"], ["lcov-1.16.info", "lcov-2.info"]] {
+            let result = fixture.run(files.flatMap { ["--coverage", $0] } + ["--format", "json", "HEAD~1"])
+            XCTAssertEqual(result.status, 0, result.error)
+            let document = try decode(FlowDeltaJSONDocument.self, from: result.output)
+            let coverage = try XCTUnwrap(document.appendices?["coverage"]?.decode(FlowCoverageReport.self))
+            XCTAssertEqual(coverage.diagnostics, [], "\(files)")
+            XCTAssertEqual(coverage.count(of: .unknown), 0, "\(files)")
+            XCTAssertGreaterThan(coverage.changedNodeCount, 0, "\(files)")
+        }
+    }
+
     func testAppendicesNameTheirSectionsAndDropTheRenderersHeadings() throws {
         let revision = RevisionIdentity("abc")
         let paths = PathDeltaAppendix(FlowPathDeltaReport(base: revision, target: revision, functions: []))

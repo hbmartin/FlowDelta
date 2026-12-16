@@ -3,8 +3,8 @@ import Foundation
 import XCTest
 
 /// Follow-ups to the review of #91: a quoted path's octal escapes stand for any byte, including those of a CJK file
-/// name, a hunk heading is opaque text, whatever characters it holds, and an exclusive root at the repository's root
-/// places the paths under it there only.
+/// name, a hunk heading is opaque text, whatever characters it holds, an exclusive root at the repository's root
+/// places the paths under it there only, and fresh traces stay fresh when their line checksums merge.
 final class PR91CoverageDiffTests: XCTestCase {
     // MARK: Quoted paths
 
@@ -107,5 +107,51 @@ final class PR91CoverageDiffTests: XCTestCase {
         )
         XCTAssertEqual(CoveragePathResolver(root: "/ci").roots.map(\.isExclusive), [false])
         XCTAssertEqual(FlowCoverageOptions(root: "/ci").roots.map(\.isExclusive), [false])
+    }
+
+    // MARK: Merged line checksums
+
+    /// lcov 1.16 keeps a CRLF line's carriage return in its checksum and lcov 2 leaves it out, so each trace of an
+    /// unchanged CRLF file is fresh. Merged, each line holds both checksums, and each still matches the line.
+    func testTracesOfOneCRLFFileByTwoConventionsStayFreshMerged() throws {
+        // Perl's `md5_base64` of each line with its carriage return, as lcov 1.16 hashes it, and without, as lcov 2.
+        let lcov116 = "SF:Sources/Stale.swift\nDA:1,1,TGRe/J0ris8w9WOh9ic78Q\nDA:2,1,nQavtRQ/7o3OmLiw/y6Q3Q\n"
+            + "end_of_record\n"
+        let lcov2 = "SF:Sources/Stale.swift\nDA:1,1,3YAa1WMFRHmkcHM6arNLHQ\nDA:2,0,lpEvBL9ccZlMvZFZaDvP8w\n"
+            + "end_of_record\n"
+        let text = "func stale() {\r\n    go()\r\n}"
+        let merged = try CoverageFormat.parse(detecting: lcov116).merging(CoverageFormat.parse(detecting: lcov2))
+        let file = try XCTUnwrap(merged.files.first)
+        XCTAssertEqual(
+            file.lines.map(\.checksum),
+            ["3YAa1WMFRHmkcHM6arNLHQ,TGRe/J0ris8w9WOh9ic78Q", "lpEvBL9ccZlMvZFZaDvP8w,nQavtRQ/7o3OmLiw/y6Q3Q"]
+        )
+        XCTAssertNil(file.firstLineDifferingFromChecksums(in: text))
+        let fresh = FlowCoverageReport(report: PR88CoverageFollowupTests.report(text: text), coverage: merged)
+        XCTAssertEqual(fresh.diagnostics, [])
+        XCTAssertEqual(fresh.functions.flatMap(\.nodes).map(\.status), [.covered])
+
+        let edited = FlowCoverageReport(
+            report: PR88CoverageFollowupTests.report(text: "func stale() {\r\n    run()\r\n}"),
+            coverage: merged
+        )
+        XCTAssertEqual(edited.diagnostics.map(\.code), [.staleFile])
+    }
+
+    /// A merged checksum matches a line only when every checksum in it does, by any supported convention.
+    func testAMergedChecksumWithOneWrongPartIsStale() throws {
+        let line = Substring("    go()\r").utf8
+        XCTAssertTrue(LCOVParser.checksum("lpEvBL9ccZlMvZFZaDvP8w,nQavtRQ/7o3OmLiw/y6Q3Q", matchesLine: line))
+        XCTAssertTrue(LCOVParser.checksum("nQavtRQ/7o3OmLiw/y6Q3Q", matchesLine: line))
+        // `md5_base64("    run()")`, the checksum of another line.
+        XCTAssertFalse(LCOVParser.checksum("LdjAbLrxMZB2pMbXOtihdQ,lpEvBL9ccZlMvZFZaDvP8w", matchesLine: line))
+        XCTAssertFalse(LCOVParser.checksum("lpEvBL9ccZlMvZFZaDvP8w,", matchesLine: line), "An empty part is none")
+        XCTAssertFalse(LCOVParser.checksum("", matchesLine: line))
+
+        let other = "SF:Sources/Stale.swift\nDA:2,1,LdjAbLrxMZB2pMbXOtihdQ\nend_of_record\n"
+        let fresh = "SF:Sources/Stale.swift\nDA:2,1,nQavtRQ/7o3OmLiw/y6Q3Q\nend_of_record\n"
+        let merged = try CoverageFormat.parse(detecting: fresh).merging(CoverageFormat.parse(detecting: other))
+        let file = try XCTUnwrap(merged.files.first)
+        XCTAssertEqual(file.firstLineDifferingFromChecksums(in: "func stale() {\r\n    go()\r\n}"), 1)
     }
 }
