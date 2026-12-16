@@ -55,6 +55,9 @@ public enum GoCoverProfileParser {
             }
             counts[block] = count
         }
+        // No block starts to expand in a cancelled task. Expansion carries on the count of lines read, so without
+        // this check it could expand most of an interval's lines after the last periodic check saw the task running.
+        try checkpoint.checkNow()
         var linesByPath: [String: [Int: LineCounts]] = [:]
         for (block, count) in counts {
             for line in block.lines {

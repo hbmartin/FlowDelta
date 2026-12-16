@@ -25,6 +25,18 @@ final class CoverageCancellationTests: XCTestCase {
         }
     }
 
+    /// Cancellation that arrives once a Go profile is read, before its blocks expand, stops the parse at the check
+    /// between the two, so no block expands.
+    func testGoBlocksDoNotExpandOnceCancelled() {
+        let lines: [Substring] = ["mode: set", "a.go:1.1,1000.2 1 1", "b.go:1.1,1000.2 1 0"]
+        // The first check sees the task running and every later one sees it cancelled. A profile this short has no
+        // periodic check after its first, so the second check is the first after the profile is read.
+        let run = Run(.goCoverProfile, lines, cancelledFromCheck: 2)
+        XCTAssertTrue(run.error is CancellationError, String(describing: run.error))
+        XCTAssertEqual(run.log.linesRead, lines.count)
+        XCTAssertLessThanOrEqual(run.steps, lines.count + 1, "A block expanded in a cancelled task")
+    }
+
     /// Cancellation that arrives while a Go block expands stops the parse at the next periodic check, part way
     /// through the block.
     func testGoExpansionStopsWhenCancelledPartWayThrough() {
