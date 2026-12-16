@@ -154,18 +154,19 @@ extension MemberTypeNames {
 
     /// An associated type is `Sized` unless the trait that declares it relaxes it. A binding such as
     /// `Deref<Target = str>` names its type, and a constraint such as `Walk<Stride: Copy>` proves it `Sized`, but
-    /// only for the trait's own arguments. Those bounds decide first, so the order of the bounds does not matter.
-    /// Without them, a bound on other arguments, which may yet name the same types, leaves the size unknown.
-    /// `P::Name` finds that trait among the bounds on `P`. Only a caller's own generic is known to leave a relaxed
-    /// one unsized; an argument may still fill it with a sized type.
+    /// only for the trait's own arguments. Those bounds decide first, so the order of the bounds does not matter,
+    /// and they decide even where the declaration leaves the size unknown. Without them, a bound on other arguments,
+    /// which may yet name the same types, leaves the size unknown, and so does such a declaration. `P::Name` finds
+    /// that trait among the bounds on `P`. Only a caller's own generic is known to leave a relaxed one unsized; an
+    /// argument may still fill it with a sized type.
     private func rustProjectionSizing(
         _ projection: RustSizingProjection, in context: RustSizingContext, remaining: inout Int
     ) -> RustApplicability {
         guard let trait = rustProjectionTrait(
             projection, in: context.module, scope: context.scope, bounds: context.bounds
-        ), let isSized = rustAssociatedTypeIsSized(projection.member, of: trait.origins, reader: context.scope)
-        else { return .uncertain }
-        if isSized {
+        ) else { return .uncertain }
+        let isSized = rustAssociatedTypeIsSized(projection.member, of: trait.origins, reader: context.scope)
+        if isSized == true {
             return .applies
         }
         var bindings: Set<String> = []
@@ -190,7 +191,7 @@ extension MemberTypeNames {
         if let binding = bindings.first, bindings.count == 1 {
             return rustTypeSizing(binding, in: context, remaining: &remaining)
         }
-        if otherArguments {
+        if otherArguments || isSized == nil {
             return .uncertain
         }
         return context.rigid && context.parameters[projection.base] != nil ? .different : .uncertain
