@@ -65,24 +65,25 @@ extension MemberTypeNames {
         )
     }
 
-    /// The declarations of a bare type name in the innermost block around the reader that declares it, unless an
-    /// import in a block inside that one rebinds the name. The reader shares the block's file and inline module.
+    /// The declarations of a bare type name that a block around the reader binds, as `rustBlockTypeBinding` finds
+    /// it: the block's own, or those its globs of analyzed modules bring in. They are empty when a glob of another
+    /// crate may bring the name in, and nil when no block binds the name or a block imports it, so that the path's
+    /// resolution decides. The reader shares the block's file and inline module.
     func rustBlockSizingDeclarations(
         named name: String, in module: RustModules.Module, reader: MemberScope
-    ) -> [RustSizingDeclaration] {
-        guard let offset = reader.rustOffset else { return [] }
-        let enclosing = (rustBlockTypes[reader.path] ?? []).filter { declaration in
-            declaration.path.last == name && declaration.path.dropLast().elementsEqual(reader.rustInlineModule)
-                && declaration.block?.contains(offset) == true
-        }
-        guard let innermost = enclosing.compactMap(\.block).min(by: { $0.count < $1.count }) else { return [] }
+    ) -> [RustSizingDeclaration]? {
+        guard let offset = reader.rustOffset else { return nil }
         let lookup = RustLookup(file: reader.path, inline: reader.rustInlineModule, offset: offset)
-        let rebound = visibleRustImports(lookup).contains { binding in
-            binding.local == name && (binding.scope?.count ?? .max) < innermost.count
-        }
-        guard !rebound else { return [] }
-        return enclosing.filter { $0.block == innermost }.map {
-            RustSizingDeclaration(module: module, scope: reader.atRustOffset($0.offset), sizing: $0.sizing)
+        switch rustBlockTypeBinding(name, in: module, lookup: lookup) {
+        case let .declared(declarations, _):
+            return declarations.map {
+                RustSizingDeclaration(module: module, scope: reader.atRustOffset($0.offset), sizing: $0.sizing)
+            }
+        case let .globbed(globs, _):
+            let owners = rustBlockGlobOwners(name, of: globs, in: module, file: reader.path) ?? []
+            return owners.compactMap { rustSizingDeclaration(of: Self.nominalRustOwner($0), reader: reader) }
+        case .imported, nil:
+            return nil
         }
     }
 

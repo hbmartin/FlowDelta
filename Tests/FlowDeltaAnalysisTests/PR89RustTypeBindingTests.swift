@@ -82,6 +82,50 @@ final class PR89RustTypeBindingTests: XCTestCase {
         ])
     }
 
+    /// A glob in an inner block binds a name the glob's module declares over an item of the same name that an
+    /// enclosing block declares.
+    func testAnInnerBlocksGlobShadowsAnOuterBlocksItem() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        pub struct Holder<T: ?Sized>(Box<T>);
+        impl<T: Sized> Holder<T> { fn choose() -> u8 { 5 } }
+        pub trait Choose { fn choose() -> u8; }
+        mod alts { pub struct Local(pub [u8]); }
+        fn outer() {
+            struct Local(u8);
+            {
+                use crate::alts::*;
+                impl Choose for Holder<Local> { fn choose() -> u8 { 9 } }
+                impl Holder<Local> { fn globbed() -> u8 { Self::choose() } }
+            }
+        }
+        """)])
+        XCTAssertEqual(callEdges(in: report, from: ["Holder<Local>.globbed"]), [
+            "Holder<Local>.globbed -> ?choose - added"
+        ])
+    }
+
+    /// An import of a function binds no type, so an enclosing block's alias of the same name still names the type.
+    func testAValueImportLeavesAnOuterBlocksAlias() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        pub struct Holder<T: ?Sized>(Box<T>);
+        impl<T: Sized> Holder<T> { fn choose() -> u8 { 5 } }
+        pub trait Choose { fn choose() -> u8; }
+        pub type Target = str;
+        mod values { pub fn Target() {} }
+        fn outer() {
+            type Target = u8;
+            {
+                use crate::values::Target;
+                impl Choose for Holder<Target> { fn choose() -> u8 { 9 } }
+                impl Holder<Target> { fn valued() -> u8 { Self::choose() } }
+            }
+        }
+        """)])
+        XCTAssertEqual(callEdges(in: report, from: ["Holder<Target>.valued"]), [
+            "Holder<Target>.valued -> Holder.choose receiver added"
+        ])
+    }
+
     /// A block's alias named like a standard lock is the alias in that block, not the lock.
     func testABlockAliasHidesAStandardLock() throws {
         let report = try analyzeMembers([("src/lib.rs", .rust, "", """

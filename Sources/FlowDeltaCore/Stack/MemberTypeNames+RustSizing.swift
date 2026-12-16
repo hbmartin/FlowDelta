@@ -68,17 +68,17 @@ extension MemberTypeNames {
               segments.allSatisfy({ MemberReferences.isIdentifier(RustModules.typeStem($0)) }),
               segments.count == 1 || root != "Self" && context.parameters[root] == nil
         else { return .uncertain }
-        let local = segments.count == 1 && !spelling.hasPrefix("::")
-            ? rustBlockSizingDeclarations(named: RustModules.typeStem(root), in: context.module, reader: context.scope)
-            : []
-        let owners = local.isEmpty ? rustQualifiedOwners(spelling, in: context.module, scope: context.scope) : []
-        if local.isEmpty, owners.isEmpty {
+        let local = Self.rustBareTypeName(spelling).flatMap {
+            rustBlockSizingDeclarations(named: $0, in: context.module, reader: context.scope)
+        }
+        let owners = local == nil ? rustQualifiedOwners(spelling, in: context.module, scope: context.scope) : []
+        if local?.isEmpty ?? owners.isEmpty {
             return rustStandardNominalIsSized(segments, absolute: spelling.hasPrefix("::"), in: context)
                 ? .applies : .uncertain
         }
-        let declarations = local.isEmpty ? owners.compactMap {
+        let declarations = local ?? owners.compactMap {
             rustSizingDeclaration(of: Self.nominalRustOwner($0), reader: context.scope)
-        } : local
+        }
         guard declarations.count == 1, owners.count <= 1, let declaration = declarations.first,
               let sizing = declaration.sizing
         else { return .uncertain }
