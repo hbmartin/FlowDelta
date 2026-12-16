@@ -641,7 +641,7 @@ extension MemberTypeNames {
         }
         // A complex non-path spelling keeps its whole spelling. A generic path keeps its constructor and
         // is compared recursively, so equal text cannot hide different indexed arguments.
-        let qualified = path.count > 1 && isUnanalyzedRustCrate(root, absolute: expanded.absolute, in: location.module)
+        let qualified = path.count > 1 && isUnanalyzedRustCrate(expanded, in: location.module)
         let external = !lexical && !localRoot
             && (standardRoot || (requiresKnownIdentity ? qualified : expanded.absolute || expanded.expanded))
         return .init(path: path, external: external, standard: false, bindings: Set(bindings), globs: globs)

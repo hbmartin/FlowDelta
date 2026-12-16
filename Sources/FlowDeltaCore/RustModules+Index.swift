@@ -407,10 +407,19 @@ extension RustModules {
         }
 
         /// Resolves the owner of a qualified call or type within this revision. A path that starts with `::` names
-        /// an external crate, but in Rust 2015 it begins at the crate root, as `crate::` does, unless the root
-        /// declares no module of its first segment and an analyzed crate has that name.
+        /// an external crate, but in Rust 2015 it begins at the crate root, as `crate::` does: there it names the
+        /// root's module of its first segment, or what the root's own `use` of that name binds, private ones included
+        /// as every module lies inside the root, and an analyzed crate of that name only where the root has neither.
         package func qualifierModules(
             _ segments: [String], from module: Module, imports: [Import], absolute: Bool
+        ) -> Set<Module> {
+            qualifierModules(segments, from: module, imports: imports, absolute: absolute, readsRoot: true)
+        }
+
+        /// `qualifierModules(_:from:imports:absolute:)`, where a 2015 path that starts with `::` reads the root's
+        /// imports only when `readsRoot` is set, so a root import that names itself that way is read once.
+        private func qualifierModules(
+            _ segments: [String], from module: Module, imports: [Import], absolute: Bool, readsRoot: Bool
         ) -> Set<Module> {
             guard let expansion = RustModules.expandImports(
                 segments,
@@ -442,15 +451,32 @@ extension RustModules {
                 }
             }
             let external = externalCrates[first, default: []].subtracting([module.crate])
-            if expansion.absolute, let root = absolutePathRoot(of: module),
-               external.isEmpty || declaresModule(.init(crate: root.crate, path: [first]))
+            if expansion.absolute, !expansion.externCrate, let root = absolutePathRoot(of: module),
+               let modules = rootModules(path, at: root, readsRoot: readsRoot, external: external)
             {
-                return [Module(crate: root.crate, path: path)]
+                return modules
             }
             if expansion.absolute || !external.isEmpty {
                 return Set(external.map { Module(crate: $0, path: rest) })
             }
             return [local]
+        }
+
+        /// What a 2015 path that starts with `::` names at the crate root: the root's module of its first segment, or
+        /// what the root's own `use` of that name binds, read from the root once when `readsRoot` is set, or else the
+        /// path from the root where no analyzed crate has the name. Nil where it names that crate.
+        private func rootModules(
+            _ path: [String], at root: Module, readsRoot: Bool, external: Set<String>
+        ) -> Set<Module>? {
+            guard let first = path.first else { return nil }
+            if declaresModule(.init(crate: root.crate, path: [first])) {
+                return [Module(crate: root.crate, path: path)]
+            }
+            let bindings = moduleImports[root, default: []].map(\.entry)
+            if readsRoot, bindings.contains(where: { $0.local == RustModules.typeStem(first) }) {
+                return qualifierModules(path, from: root, imports: bindings, absolute: false, readsRoot: false)
+            }
+            return external.isEmpty ? [Module(crate: root.crate, path: path)] : nil
         }
 
         /// Whether a `use` declaration in the module names a module the analyzed files declare, which lets a

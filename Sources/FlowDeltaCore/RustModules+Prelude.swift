@@ -35,11 +35,18 @@ package extension RustModules {
         package let edition: Int
     }
 
-    /// The prelude facts of a revision's crates and modules.
+    /// The prelude facts of a revision's crates and modules, and of the places in files where code is written.
     internal struct Preludes: Equatable, Sendable {
         let noStdCrates: Set<String>
         let noImplicitPrelude: Set<Module>
         let editions: [String: Int]
+        /// The files that mark their own top.
+        let markedTops: Set<String>
+        /// The inline modules of each file whose every body in the file is marked, by their paths in the file.
+        let markedBodies: [String: Set<[String]>]
+        /// The modules that an item marks and no unmarked item without a body declares, so that every file that such
+        /// an item brings in is marked, whatever an alternate with a body says.
+        let markedDeclarations: Set<Module>
 
         /// Places each file's attributes in the modules that the file is, in each crate that compiles it. A module is
         /// a crate and a path in it, which alternate `mod` items gated by opposite configuration predicates share.
@@ -54,11 +61,22 @@ package extension RustModules {
             var unmarkedFiles: Set<Module> = []
             var unmarkedInline: Set<Module> = []
             var unmarkedExternal: Set<Module> = []
+            var markedTops: Set<String> = []
+            var markedBodies: [String: Set<[String]>] = [:]
             for (file, modules) in files {
                 let facts = declarations[file]
                 let attributes = facts?.prelude
                 let external = attributes.map { $0.unmarkedExternal ?? [] } ?? facts?.external ?? []
                 let inline = attributes.map { $0.unmarkedInline ?? [] } ?? facts.map(Self.inlineDeclarations) ?? []
+                if let own = attributes?.noImplicitPrelude, !own.isEmpty {
+                    if own.contains([]) {
+                        markedTops.insert(file)
+                    }
+                    let bodies = Set(own.filter { !$0.isEmpty }).subtracting(inline)
+                    if !bodies.isEmpty {
+                        markedBodies[file] = bodies
+                    }
+                }
                 for module in modules {
                     func place(_ paths: [[String]]) -> [Module] {
                         paths.map { Module(crate: module.crate, path: module.path + $0) }
@@ -85,6 +103,14 @@ package extension RustModules {
                 return !unmarkedInline.contains(module) && (file || !unmarkedExternal.contains(module))
             }
             self.editions = editions
+            self.markedTops = markedTops
+            self.markedBodies = markedBodies
+            markedDeclarations = marked.subtracting(unmarkedExternal)
+        }
+
+        /// Whether no file or item marks anything.
+        var isUnmarked: Bool {
+            noImplicitPrelude.isEmpty && markedTops.isEmpty && markedBodies.isEmpty && markedDeclarations.isEmpty
         }
 
         /// The modules that a file's `mod` items with a body declare, one for each item.
@@ -207,10 +233,35 @@ package extension RustModules.Index {
     /// The implicit prelude of the module: none where `#[no_implicit_prelude]` marks it or a module that encloses it,
     /// core's in a crate whose root says `#![no_std]`, and std's otherwise, of the crate's Cargo edition.
     func prelude(of module: RustModules.Module) -> RustModules.Prelude {
-        let marked = !preludes.noImplicitPrelude.isEmpty && (0 ... module.path.count).contains {
+        prelude(of: module, marked: hasMarkedAncestor(module, through: module.path.count))
+    }
+
+    /// The implicit prelude of code written in the file, inside its inline modules `inline`, which compiles in
+    /// `module`, one of the file's modules followed by `inline`. The code compiles only where its file or inline body
+    /// does, so where it is written decides, whatever an alternate declaration of the module says: a marker at the
+    /// top of the file, on every item without a body that declares the file's module, or on every body in the file at
+    /// `inline` takes the prelude away. The modules around the file's own module count as `prelude(of:)` reads them,
+    /// and the module's own answer applies where the file does not compile it.
+    func prelude(of module: RustModules.Module, file: String, inline: [String]) -> RustModules.Prelude {
+        guard !preludes.isUnmarked else { return prelude(of: module, marked: false) }
+        let depth = module.path.count - inline.count
+        let own = RustModules.Module(crate: module.crate, path: Array(module.path.prefix(max(depth, 0))))
+        guard depth >= 0, module.path.dropFirst(depth).elementsEqual(inline), modules(at: file).contains(own)
+        else { return prelude(of: module) }
+        let marked = hasMarkedAncestor(own, through: depth - 1) || preludes.markedTops.contains(file)
+            || preludes.markedDeclarations.contains(own) || preludes.markedBodies[file]?.contains(inline) == true
+        return prelude(of: module, marked: marked)
+    }
+
+    /// Whether a module that `#[no_implicit_prelude]` marks is the module or one around it, up to `depth` segments.
+    private func hasMarkedAncestor(_ module: RustModules.Module, through depth: Int) -> Bool {
+        !preludes.noImplicitPrelude.isEmpty && depth >= 0 && (0 ... depth).contains {
             preludes.noImplicitPrelude.contains(.init(crate: module.crate, path: Array(module.path.prefix($0))))
         }
-        return .init(
+    }
+
+    private func prelude(of module: RustModules.Module, marked: Bool) -> RustModules.Prelude {
+        .init(
             isImplicit: !marked,
             isStandard: !preludes.noStdCrates.contains(module.crate),
             edition: edition(of: module.crate)

@@ -505,7 +505,8 @@ extension CallResolver {
         guard caller.family == .rust else {
             return pick(members, for: site, as: .receiver)
         }
-        let eligible = rustEligible(members, site: site, for: caller, receiver: receiver)
+        let reaching = rustReceiver(receiver, reaching: members, at: path, for: caller)
+        let eligible = rustEligible(members, site: site, for: caller, receiver: reaching)
         let impls = rustImpls(eligible, receiver: receiver.indirections, isPinned: receiver.isPinned)
         let exact = impls.filter { $0.containerPath == path }
         return pick(receiver.indirections == nil || exact.isEmpty ? impls : exact, for: site, as: .receiver)

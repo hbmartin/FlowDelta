@@ -103,7 +103,7 @@ extension MemberTypeNames {
         _ origins: Set<RustTraitOrigin>, in module: RustModules.Module, scope: MemberScope, lenient: Bool = false
     ) -> Bool {
         guard !origins.isEmpty else { return false }
-        if origins.contains(where: { isRustPreludeTrait($0, in: module) }) {
+        if origins.contains(where: { isRustPreludeTrait($0, in: module, scope: scope) }) {
             return true
         }
         let lookup = RustLookup(file: scope.path, inline: scope.rustInlineModule, offset: scope.rustOffset ?? -1)
@@ -216,7 +216,7 @@ extension MemberTypeNames {
             path, imports: imports, absolute: trait.hasPrefix("::"), qualifier: false
         ), let root = expanded.path.first else { return [] }
         if expanded.path.count > 1 {
-            guard isUnanalyzedRustCrate(root, absolute: expanded.absolute, in: module) else { return [] }
+            guard isUnanalyzedRustCrate(expanded, in: module) else { return [] }
             if Self.standardRustCrates.contains(root) {
                 return [.standard(Self.standardTraitPath(Array(expanded.path.dropFirst())))]
             }
@@ -224,7 +224,7 @@ extension MemberTypeNames {
         }
         guard !expanded.expanded, !expanded.absolute, MemberReferences.isIdentifier(root) else { return [] }
         let globs = rustGlobTraitOrigins(root, in: module, lookup: lookup)
-        if globs.isEmpty, rustPreludeTraits(in: module).contains(root) {
+        if globs.isEmpty, rustPreludeTraits(in: module, lookup: lookup).contains(root) {
             return [.standard([root])]
         }
         return globs
@@ -237,7 +237,7 @@ extension MemberTypeNames {
         let lookup = RustLookup(file: located.file, inline: glob.module, offset: glob.scope?.lowerBound ?? -1)
         guard let expanded = RustModules.expandImports(
             glob.path, imports: visibleRustImports(lookup), absolute: glob.absolute, qualifier: false
-        ), let root = expanded.path.first, isUnanalyzedRustCrate(root, absolute: expanded.absolute, in: module)
+        ), isUnanalyzedRustCrate(expanded, in: module)
         else { return nil }
         return expanded.path
     }
@@ -260,7 +260,7 @@ extension MemberTypeNames {
                 // The prelude remains available alongside standard module globs. A module without the trait in its
                 // prelude takes it from a glob that exports it, as `core::prelude::v1::*` or `core::clone::*` does.
                 if Self.preludeTraits.contains(name) {
-                    known.formUnion(rustStandardGlobPreludeTrait(name, glob: path, in: module))
+                    known.formUnion(rustStandardGlobPreludeTrait(name, glob: path, in: module, lookup: lookup))
                     continue
                 }
             } else if let identity = Self.documentedDependencyTrait(path + [name]) {
@@ -328,6 +328,7 @@ extension MemberTypeNames {
     private func rustPath(
         _ path: [String],
         absolute: Bool,
+        externCrate: Bool = false,
         in module: RustModules.Module,
         lookup: RustLookup?,
         visiting: Set<RustVisit>
@@ -347,7 +348,7 @@ extension MemberTypeNames {
             }
             roots = [first == "self" ? module : .init(crate: module.crate, path: [])]
         } else if absolute {
-            roots = rustAbsoluteRoots(first, in: module, visiting: visiting)
+            roots = rustAbsoluteRoots(first, in: module, externCrate: externCrate, visiting: visiting)
         } else {
             roots = rustHead(first, in: module, lookup: lookup, visiting: visiting)
         }
@@ -437,6 +438,7 @@ extension MemberTypeNames {
         return rustPath(
             binding.path,
             absolute: binding.absolute,
+            externCrate: binding.externCrate == true,
             in: module,
             lookup: rustImportLookup(binding, file: file),
             visiting: visiting.union([key])
@@ -453,6 +455,7 @@ extension MemberTypeNames {
         let parents = rustPath(
             Array(binding.path.dropLast()),
             absolute: binding.absolute,
+            externCrate: binding.externCrate == true,
             in: module,
             lookup: rustImportLookup(binding, file: file),
             visiting: visited
@@ -469,8 +472,9 @@ extension MemberTypeNames {
         }
     }
 
-    /// A name `module` declares or imports, as `reader` sees it: a reader strictly inside the module also sees its
-    /// private imports and globs.
+    /// A name `module` declares or imports, as `reader` sees it: the module itself and a reader inside it also see
+    /// its private imports and globs, so `crate::x` and a 2015 `::x` read at the crate root reach the root's own
+    /// private `use` of `x`.
     func rustChild(
         _ spelling: String,
         of module: RustModules.Module,
@@ -486,7 +490,7 @@ extension MemberTypeNames {
             return specialize([key], written: spelling)
         }
         let visited = visiting.union([visit])
-        let readsPrivate = reader?.isStrictDescendant(of: module) == true
+        let readsPrivate = reader?.isWithin(module) == true
         let imports = readsPrivate ? index.moduleImports : index.exports
         let exports = imports[module, default: []].filter { $0.entry.local == name }
         let explicit = Set(exports.flatMap {

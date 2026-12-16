@@ -373,8 +373,7 @@ extension MemberTypeNames {
         }
         guard let expanded = RustModules.expandImports(
             binding.path, imports: visibleRustImports(lookup), absolute: binding.absolute, qualifier: false
-        ), let root = expanded.path.first, let leaf = expanded.path.last,
-        isUnanalyzedRustCrate(root, absolute: expanded.absolute, in: module)
+        ), let root = expanded.path.first, let leaf = expanded.path.last, isUnanalyzedRustCrate(expanded, in: module)
         else { return .otherType }
         if expanded.path.count == 1 {
             return .primitive
