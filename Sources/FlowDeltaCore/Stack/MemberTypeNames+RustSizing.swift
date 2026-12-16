@@ -180,7 +180,8 @@ extension MemberTypeNames {
     /// `Deref<Target = str>` names its type, and a constraint such as `Walk<Stride: Copy>` proves it `Sized`, but
     /// only for the trait's own arguments. Those bounds decide first, so the order of the bounds does not matter,
     /// and they decide even where the declaration leaves the size unknown. Without them, a bound on other arguments,
-    /// which may yet name the same types, leaves the size unknown, and so does such a declaration. A bound counts
+    /// which may yet name the same types, leaves the size unknown, and so do such a declaration and a constraint
+    /// whose trait may or may not imply `Sized`. A bound counts
     /// only on the projection's owner, the same type where each is written (`rustIsProjectionBase`). `P::Name` finds
     /// that trait among the bounds on `P`. Only a caller's own generic, as written or as a call fills a candidate's
     /// parameter, is known to leave a relaxed one unsized; an argument may still fill it with a sized type.
@@ -196,6 +197,7 @@ extension MemberTypeNames {
         }
         var bindings: Set<String> = []
         var otherArguments = false
+        var unproven = false
         let base = projection.sitedBase(at: context.site)
         for bound in context.bounds {
             let binding = Self.rustAssociatedBinding(projection.member, in: bound.bound)
@@ -204,14 +206,16 @@ extension MemberTypeNames {
                   rustIsProjectionBase(RustSitedType(spelling: bound.subject, site: bound.site), base)
             else { continue }
             let instance = rustTraitInstance(of: bound)
-            guard instance.origins == trait.origins else { continue }
+            guard Self.rustIsSameTrait(instance.origins, trait.origins) else { continue }
             guard rustIsSameTraitInstance(instance, trait) else {
                 otherArguments = true
                 continue
             }
-            if let constraint, rustConstraintProvesSized(constraint, in: bound) {
+            let proven = constraint.map { rustConstraintProvesSized($0, in: bound) } ?? false
+            if proven == true {
                 return .applies
             }
+            unproven = unproven || proven == nil
             if let binding {
                 bindings.insert(binding)
             }
@@ -219,7 +223,7 @@ extension MemberTypeNames {
         if let binding = bindings.first, bindings.count == 1 {
             return rustTypeSizing(binding, in: context, remaining: &remaining)
         }
-        if otherArguments || isSized == nil {
+        if otherArguments || unproven || isSized == nil {
             return .uncertain
         }
         let rigid = context.rigid && projection.callerBase.map { context.parameters[$0] != nil } == true
@@ -227,9 +231,14 @@ extension MemberTypeNames {
     }
 
     /// Whether a constraint's bounds, such as `Copy` in `Walk<Stride: Copy>`, prove its associated type `Sized`:
-    /// `Sized` does, and so does a standard trait that has it as a supertrait.
-    private func rustConstraintProvesSized(_ constraint: [String], in bound: RustSizingBound) -> Bool {
-        constraint.contains { rustBoundProvesSized($0, in: bound.site.module, scope: bound.site.scope) == true }
+    /// `Sized` does, and so does a trait that has it as a supertrait (`rustBoundProvesSized`). It is nil when none
+    /// does but one may.
+    private func rustConstraintProvesSized(_ constraint: [String], in bound: RustSizingBound) -> Bool? {
+        let answers = constraint.map { rustBoundProvesSized($0, in: bound.site.module, scope: bound.site.scope) }
+        if answers.contains(true) {
+            return true
+        }
+        return answers.contains(nil) ? nil : false
     }
 
     /// Whether a generic argument is a lifetime, a quote before a name, rather than a char literal such as `'x'`.
