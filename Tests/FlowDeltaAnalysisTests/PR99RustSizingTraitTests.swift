@@ -3,7 +3,8 @@
 import XCTest
 
 /// Whether a Rust trait bound proves an associated type `Sized` after PR #99: a trait that a configuration may leave
-/// out, a block's own trait of a module trait's name, and traits whose identity is unknown.
+/// out, a block's own trait of a module trait's name, traits whose identity is unknown, and a wide hierarchy of
+/// supertraits.
 final class PR99RustSizingTraitTests: XCTestCase {
     /// A configuration may leave out a trait, and its name then means another trait, such as the prelude's `AsRef`,
     /// which `str` implements. The left-out trait's `Sized` supertrait proves nothing, so the size is unknown.
@@ -83,6 +84,53 @@ final class PR99RustSizingTraitTests: XCTestCase {
             "Wrap.bound -> ?pick - added",
             "Wrap.constrained -> ?pick - added",
             "Wrap.stated -> ?pick - added"
+        ])
+    }
+
+    /// A hierarchy that reaches the same ancestors along many paths answers once for each trait, so a `Sized`
+    /// supertrait proves the bound whichever order the supertraits are written in, and a cycle leaves it unknown in
+    /// either order.
+    func testAWideHierarchyProvesSizedInEitherOrder() throws {
+        let levels = 5
+        var traits = ["pub trait Root {}", "pub trait Direct: Sized {}"]
+        for level in 0 ..< levels {
+            let below = level == 0 ? ["Root", "Root"] : ["Left\(level - 1)", "Right\(level - 1)"]
+            let bounds = below.joined(separator: " + ")
+            traits.append("pub trait Left\(level): \(bounds) {}")
+            traits.append("pub trait Right\(level): \(bounds) {}")
+        }
+        let top = "Left\(levels - 1) + Right\(levels - 1)"
+        traits.append("pub trait Diamond: \(top) {}")
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", traits.joined(separator: "\n") + """
+
+        pub trait Late: Diamond + Direct {}
+        pub trait Early: Direct + Diamond {}
+        pub trait Spin: Spun {}
+        pub trait Spun: Spin + Diamond {}
+        pub trait Before: Spin + Diamond {}
+        pub trait After: Diamond + Spin {}
+        pub trait Walk {
+            type Late: ?Sized + Late;
+            type Early: ?Sized + Early;
+            type Before: ?Sized + Before;
+            type After: ?Sized + After;
+        }
+        pub struct Wrap<T>(T);
+        pub trait Pick { fn late() -> u8; fn early() -> u8; fn before() -> u8; fn after() -> u8; }
+        impl<T: Walk> Pick for Wrap<T> {
+            fn late() -> u8 { 0 } fn early() -> u8 { 0 } fn before() -> u8 { 0 } fn after() -> u8 { 0 }
+        }
+        impl<T: Walk> Wrap<T> where <T as Walk>::Late: Sized { fn late() -> u8 { 1 } }
+        impl<T: Walk> Wrap<T> where <T as Walk>::Early: Sized { fn early() -> u8 { 1 } }
+        impl<T: Walk> Wrap<T> where <T as Walk>::Before: Sized { fn before() -> u8 { 1 } }
+        impl<T: Walk> Wrap<T> where <T as Walk>::After: Sized { fn after() -> u8 { 1 } }
+        impl<T: Walk> Wrap<T> { fn run() -> u8 { Self::late() + Self::early() + Self::before() + Self::after() } }
+        """)])
+        XCTAssertEqual(callEdges(in: report, from: ["Wrap.run"]), [
+            "Wrap.run -> ?after - added",
+            "Wrap.run -> ?before - added",
+            "Wrap.run -> Wrap.early receiver added",
+            "Wrap.run -> Wrap.late receiver added"
         ])
     }
 }

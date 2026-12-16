@@ -231,11 +231,23 @@ extension MemberTypeNames {
         return rustAnyBoundProvesSized(bounds, in: module, scope: scope, search: &search)
     }
 
-    /// The traits whose supertraits a proof is reading, so that a cycle stops it, and how many more it may read.
+    /// What a proof that follows supertraits knows. A trait that many paths reach answers once, so the order of the
+    /// bounds does not change what a hierarchy proves. A cycle or the depth limit stops only the path it is on, and
+    /// the unknown answers it gives the traits on that path are not kept for another path.
     private struct RustSupertraitSearch {
-        var active: Set<RustModules.Module> = []
-        var remaining = 64
+        /// The traits whose supertraits the proof is reading, from the first, each with its depth on the path.
+        var path: [RustModules.Module: Int] = [:]
+        /// Each trait's answer, once one that holds on any path is known.
+        var known: [RustModules.Module: Bool?] = [:]
+        /// The depth of the shallowest trait on the path that a cycle returned to, or 0 past the depth limit, since
+        /// the innermost trait being read began.
+        var stopped = Int.max
+        /// How many more traits the proof may read, which bounds its work where cycles keep answers from being kept.
+        var remaining = 1024
     }
+
+    /// The most traits a path of supertraits may follow.
+    private static let rustSupertraitDepth = 64
 
     /// Whether a bound proves its subject `Sized`, where its trait's name resolves. A trait in the analysis answers
     /// as its supertraits do (`rustTraitImpliesSized`). A block around the bound may bind the name to its own trait
@@ -271,13 +283,41 @@ extension MemberTypeNames {
     /// Whether a trait in the analysis implies `Sized`: true when one of its supertraits does, each resolved where the
     /// trait is declared, and false when none may. It is nil when a supertrait may or may not, when no declaration
     /// of the trait is known, a configuration may leave one out or its declarations disagree, and in a cycle of
-    /// supertraits or past a long chain.
+    /// supertraits or past a long chain (`RustSupertraitSearch`).
     private func rustTraitImpliesSized(
         _ trait: RustModules.Module, reader: MemberScope, search: inout RustSupertraitSearch
     ) -> Bool? {
-        guard search.remaining > 0, search.active.insert(trait).inserted else { return nil }
+        if let known = search.known[trait] {
+            return known
+        }
+        let depth = search.path.count
+        if let cycle = search.path[trait] {
+            search.stopped = min(search.stopped, cycle)
+            return nil
+        }
+        guard depth < Self.rustSupertraitDepth, search.remaining > 0 else {
+            search.stopped = 0
+            return nil
+        }
         search.remaining -= 1
-        defer { search.active.remove(trait) }
+        search.path[trait] = depth
+        let outer = search.stopped
+        search.stopped = .max
+        let answer = rustSupertraitsImplySized(trait, reader: reader, search: &search)
+        search.path[trait] = nil
+        // A proof or a disproof holds on any path. An unknown answer does too, unless a cycle or the depth limit
+        // stopped a path above this trait.
+        if answer != nil || search.stopped >= depth {
+            search.known[trait] = answer
+        }
+        search.stopped = min(outer, search.stopped)
+        return answer
+    }
+
+    /// Whether the supertraits of each of a trait's declarations imply `Sized`, which they must all agree on.
+    private func rustSupertraitsImplySized(
+        _ trait: RustModules.Module, reader: MemberScope, search: inout RustSupertraitSearch
+    ) -> Bool? {
         let module = RustModules.Module(crate: trait.crate, path: Array(trait.path.dropLast()))
         var answers: Set<Bool?> = []
         for entry in rustTraitSupertraits[trait] ?? [] {
