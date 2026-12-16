@@ -26,7 +26,8 @@ extension RustModules {
         let sizing: NominalSizing?
     }
 
-    /// An associated type a trait declares. It is `Sized` unless a `?Sized` bound relaxes it.
+    /// An associated type a trait declares. It is `Sized` unless a `?Sized` bound relaxes it and no other bound
+    /// implies `Sized`.
     struct TraitAssociatedType: Hashable, Sendable {
         /// The inline modules the trait is in, then the trait's name.
         let trait: [String]
@@ -95,15 +96,33 @@ extension RustModules {
               let traitName = trait.child(byFieldName: "name")
         else { return }
         var relaxed = false
+        var sized = false
         var bound = node.child(byFieldName: "bounds")?.namedChild(at: 0)
         while let current = bound {
-            relaxed = relaxed || current.nodeType == "removed_trait_bound"
+            if current.nodeType == "removed_trait_bound" {
+                relaxed = true
+            } else {
+                sized = sized || boundImpliesSized(written(current))
+            }
             bound = current.nextNamedSibling
         }
         facts.sizing.associatedTypes.append(TraitAssociatedType(
-            trait: module + [identifier(written(traitName))], name: name, relaxed: relaxed, block: block
+            trait: module + [identifier(written(traitName))], name: name, relaxed: relaxed && !sized, block: block
         ))
     }
+
+    /// Whether a bound, as written, implies `Sized`: `Sized` itself, or a standard trait that has it as a
+    /// supertrait, such as `Copy` or `Default`, by its bare name or by a path in `std`, `core` or `alloc`.
+    static func boundImpliesSized(_ bound: String) -> Bool {
+        let segments = pathSegments(bound).map(typeStem)
+        guard let name = segments.last, sizedTraits.contains(name) else { return false }
+        return segments.count == 1 ? !bound.hasPrefix("::") : ["std", "core", "alloc"].contains(segments[0])
+    }
+
+    /// The standard traits that are `Sized` or have it as a supertrait, all in the builtin prelude.
+    static let sizedTraits: Set<String> = [
+        "Sized", "Clone", "Copy", "Default", "From", "Into", "TryFrom", "TryInto", "FromIterator"
+    ]
 
     /// A type or const parameter, in the order of the arguments that fill it. Lifetimes fill no slot.
     struct SizingParameter: Hashable, Sendable {

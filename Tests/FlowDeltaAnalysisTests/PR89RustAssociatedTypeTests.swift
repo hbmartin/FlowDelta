@@ -67,4 +67,35 @@ final class PR89RustAssociatedTypeTests: XCTestCase {
             "Holder<Text>.feature -> ?gated - added"
         ])
     }
+
+    /// `?Sized` lifts only the implicit bound, so a bound that implies `Sized`, such as `Sized` or `Copy`, still
+    /// makes the associated type `Sized`.
+    func testABoundThatImpliesSizedOutweighsARelaxedOne() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        pub struct Holder<T: ?Sized>(Box<T>);
+        impl<T: Sized> Holder<T> { fn choose() -> u8 { 5 } }
+        pub trait Walk {
+            type Both: ?Sized + Sized;
+            type Copied: ?Sized + Copy;
+            type Made: ?Sized + std::default::Default;
+            type Open: ?Sized + Send;
+        }
+        pub struct Boths<W: Walk>(u8, W::Both);
+        pub struct Copies<W: Walk>(u8, W::Copied);
+        pub struct Mades<W: Walk>(u8, W::Made);
+        pub struct Opens<W: Walk>(u8, W::Open);
+        impl<W: Walk> Holder<Boths<W>> { fn both() -> u8 { Self::choose() } }
+        impl<W: Walk> Holder<Copies<W>> { fn copied() -> u8 { Self::choose() } }
+        impl<W: Walk> Holder<Mades<W>> { fn made() -> u8 { Self::choose() } }
+        impl<W: Walk> Holder<Opens<W>> { fn open() -> u8 { Self::choose() } }
+        """)])
+        XCTAssertEqual(callEdges(in: report, from: [
+            "Holder<Boths<W>>.both", "Holder<Copies<W>>.copied", "Holder<Mades<W>>.made", "Holder<Opens<W>>.open"
+        ]), [
+            "Holder<Boths<W>>.both -> Holder.choose receiver added",
+            "Holder<Copies<W>>.copied -> Holder.choose receiver added",
+            "Holder<Mades<W>>.made -> Holder.choose receiver added",
+            "Holder<Opens<W>>.open -> ?choose - added"
+        ])
+    }
 }

@@ -88,8 +88,9 @@ extension MemberTypeNames {
         }
     }
 
-    /// Whether the trait declares the associated type `name` `Sized`: false when it relaxes it with `?Sized`, and
-    /// nil when the trait is unknown or declares no such type. The standard traits declare those in the table.
+    /// Whether the trait declares the associated type `name` `Sized`: false when it relaxes it with `?Sized` and no
+    /// other bound implies `Sized`, and nil when the trait is unknown or declares no such type. The standard traits
+    /// declare those in the table.
     func rustAssociatedTypeIsSized(_ name: String, of origins: Set<RustTraitOrigin>) -> Bool? {
         guard origins.count == 1, let origin = origins.first else { return nil }
         switch origin {
