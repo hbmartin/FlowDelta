@@ -20,11 +20,19 @@ final class PR95FollowupTests: XCTestCase {
         return UnifiedFilePatch.hunks(in: patches, oldPath: oldPath, newPath: newPath).map(\.newLines)
     }
 
+    /// Whether the installed git lets a diff driver choose the diff algorithm, which git 2.40 added. FlowDelta
+    /// supports git 2.30 and later, and an older git diffs every file with the default Myers algorithm.
+    private static func diffDriversChooseTheAlgorithm(_ repository: TemporaryGitRepository) throws -> Bool {
+        let words = try repository.git(["--version"]).split(separator: " ")
+        let numbers = words.count > 2 ? words[2].split(separator: ".").prefix(2).compactMap { Int($0) } : []
+        return numbers.count == 2 && (numbers[0], numbers[1]) >= (2, 40)
+    }
+
     /// `diff.hist.algorithm` has git diff `*.py` files with the histogram algorithm, whose hunks here differ from
     /// those of the default Myers algorithm, and `*.rs` files are binary. A renamed file's diff names its paths to
-    /// git, so both attributes apply as they do when git diffs the two paths: between commits, from a commit to the
-    /// index and to the working tree. The script's new lines are 1-2 and 5-8, as `--format ranges` lists them, and
-    /// not Myers's 1-2, 4, 6 and 8.
+    /// git, so both attributes apply as they do when the installed git diffs the two paths: between commits, from a
+    /// commit to the index and to the working tree. From git 2.40, the script's new lines are then 1-2 and 5-8, as
+    /// `--format ranges` lists them, and not Myers's 1-2, 4, 6 and 8.
     func testARenamedFileKeepsTheDiffAttributesOfItsPaths() async throws {
         let repository = try TemporaryGitRepository()
         try repository.git(["config", "diff.hist.algorithm", "histogram"])
@@ -38,12 +46,22 @@ final class PR95FollowupTests: XCTestCase {
         try repository.write(Self.script("aadadbad"), to: "new.py")
         try repository.write("fn a() {}\nfn b() {}\nfn c() {}\nfn e() {}\n", to: "new.rs")
         let histogram = [DiffLineSpan(start: 1, count: 2), DiffLineSpan(start: 5, count: 4)]
+        let choosesTheAlgorithm = try Self.diffDriversChooseTheAlgorithm(repository)
 
-        for target in [RevisionEndpoint.workingTree, .index, .commit("HEAD")] {
+        for (target, side) in [(RevisionEndpoint.workingTree, Command.Side.workingTree), (.index, .index)] + [
+            (.commit("HEAD"), .commit("HEAD"))
+        ] {
             if target == .index {
                 try repository.git(["add", "-A"])
             } else if target == .commit("HEAD") {
                 try repository.commit("target")
+            }
+            let paths = try repository.git(
+                Command.arguments(base: .commit(base), target: side, path: "new.py", oldPath: "old.py")
+            )
+            let native = try Self.newLines(paths, oldPath: "old.py", newPath: "new.py")
+            if choosesTheAlgorithm {
+                XCTAssertEqual(native, histogram, "\(target): \(paths)")
             }
             let comparison = try await GitCLIRevisionProvider().comparison(
                 repositoryURL: repository.url,
@@ -54,7 +72,7 @@ final class PR95FollowupTests: XCTestCase {
             let script = try XCTUnwrap(comparison.files.first)
             XCTAssertEqual(
                 try Self.newLines(script.unifiedDiff, oldPath: "old.py", newPath: "new.py"),
-                histogram,
+                native,
                 "\(target): \(script.unifiedDiff ?? "nil")"
             )
             let binary = try XCTUnwrap(comparison.files.last?.unifiedDiff)
@@ -62,11 +80,6 @@ final class PR95FollowupTests: XCTestCase {
             XCTAssertFalse(binary.contains("@@"), "\(target): \(binary)")
         }
 
-        let target = try repository.objectID("HEAD")
-        let paths = try repository.git(
-            Command.arguments(base: .commit(base), target: .commit(target), path: "new.py", oldPath: "old.py")
-        )
-        XCTAssertEqual(try Self.newLines(paths, oldPath: "old.py", newPath: "new.py"), histogram)
         let myers = try repository.git(["diff", "-U0", "--diff-algorithm=myers", "\(base):old.py", "HEAD:new.py"])
         XCTAssertEqual(try Self.newLines(myers, oldPath: "old.py", newPath: "new.py"), [
             DiffLineSpan(start: 1, count: 2), DiffLineSpan(start: 4, count: 1),
