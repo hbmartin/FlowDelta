@@ -21,15 +21,19 @@ extension MemberTypeNames {
         let base: String
         let trait: String?
         let member: String
-        /// The origins of `trait` where the projection is written, when it is sized in another module.
-        var origins: Set<RustTraitOrigin>?
+        /// The module and scope where the projection is written, where `trait` and its arguments resolve, when it
+        /// is sized in another module.
+        var written: (module: RustModules.Module, scope: MemberScope)?
     }
 
     /// The trait instance that declares an associated type: the trait's origins, and its arguments other than
-    /// bindings and constraints, as written.
-    struct RustProjectionTrait: Hashable {
+    /// bindings and constraints, as written in `module` and `scope`. Two instances are the same when their
+    /// arguments name the same types (`rustIsSameTraitInstance`), however they spell them.
+    struct RustProjectionTrait {
         let origins: Set<RustTraitOrigin>
         let arguments: [String]
+        let module: RustModules.Module
+        let scope: MemberScope
     }
 
     /// Records each alias, and the associated types of each trait a module declares, at its full path in each crate
@@ -47,7 +51,7 @@ extension MemberTypeNames {
         for associated in facts?.associatedTypes ?? [] where associated.block == nil {
             for location in locations {
                 let trait = RustModules.Module(crate: location.crate, path: location.path + associated.trait)
-                rustTraitAssociatedTypes[trait, default: []].append(associated)
+                rustTraitAssociatedTypes[trait, default: []].append(.init(file: file, declaration: associated))
             }
         }
     }
@@ -99,17 +103,75 @@ extension MemberTypeNames {
     }
 
     /// Whether the trait declares the associated type `name` `Sized`: false when it relaxes it with `?Sized` and no
-    /// other bound implies `Sized`, and nil when the trait is unknown or declares no such type. The standard traits
-    /// declare those in the table.
-    func rustAssociatedTypeIsSized(_ name: String, of origins: Set<RustTraitOrigin>) -> Bool? {
+    /// other bound implies `Sized`, and nil when the trait is unknown, declares no such type, or has a bound whose
+    /// name may or may not mean a standard trait that implies `Sized`. The standard traits declare those in the
+    /// table. `reader` gives the trait's scope its side.
+    func rustAssociatedTypeIsSized(
+        _ name: String, of origins: Set<RustTraitOrigin>, reader: MemberScope
+    ) -> Bool? {
         guard origins.count == 1, let origin = origins.first else { return nil }
         switch origin {
         case let .standard(path):
             return Self.standardRustAssociatedTypes[path]?[name]
         case let .indexed(trait):
-            let relaxed = Set(rustTraitAssociatedTypes[trait, default: []].filter { $0.name == name }.map(\.relaxed))
-            return relaxed.count == 1 ? relaxed.first.map { !$0 } : nil
+            let module = RustModules.Module(crate: trait.crate, path: Array(trait.path.dropLast()))
+            let sized = Set(rustTraitAssociatedTypes[trait, default: []].filter { $0.declaration.name == name }.map {
+                rustAssociatedTypeIsSized($0, in: module, reader: reader)
+            })
+            guard sized.count == 1, let only = sized.first else { return nil }
+            return only
         default:
+            return nil
+        }
+    }
+
+    /// Whether the trait declares an associated type `name`, which the index or the table of standard traits says.
+    func rustTraitDeclaresAssociatedType(_ name: String, of origins: Set<RustTraitOrigin>) -> Bool {
+        guard origins.count == 1, let origin = origins.first else { return false }
+        switch origin {
+        case let .standard(path):
+            return Self.standardRustAssociatedTypes[path]?[name] != nil
+        case let .indexed(trait):
+            return rustTraitAssociatedTypes[trait, default: []].contains { $0.declaration.name == name }
+        default:
+            return false
+        }
+    }
+
+    /// Whether one declaration of an associated type makes it `Sized`: it is unless `?Sized` relaxes it, and then
+    /// only a bound whose name means a standard trait that implies `Sized` where the trait is declared proves it. A
+    /// module may declare its own `Copy` or `Clone`, which `str` may implement.
+    private func rustAssociatedTypeIsSized(
+        _ entry: RustTraitAssociatedTypeEntry, in module: RustModules.Module, reader: MemberScope
+    ) -> Bool? {
+        let declaration = entry.declaration
+        guard declaration.relaxed else { return true }
+        let scope = MemberScope(
+            rustPath: entry.file,
+            inlineModule: Array(declaration.trait.dropLast()),
+            side: reader.side,
+            isTest: rustIndex?.isTest(entry.file) ?? SourcePathRole.isTest(entry.file)
+        ).atRustOffset(declaration.offset)
+        let proofs = declaration.sizedBounds.map { rustBoundProvesSized($0, in: module, scope: scope) }
+        if proofs.contains(true) {
+            return true
+        }
+        return proofs.contains(nil) ? nil : false
+    }
+
+    /// Whether a bound proves its subject `Sized`, where its trait's name resolves: true for `Sized` or a standard
+    /// trait that has it as a supertrait, false for any other standard trait or a trait in the analysis, and nil
+    /// when the name may mean either, as when several traits, none, a glob of another crate or a dependency's
+    /// item, which may re-export the standard one, may give it.
+    func rustBoundProvesSized(_ bound: String, in module: RustModules.Module, scope: MemberScope) -> Bool? {
+        let origins = rustTraitOrigins(Self.rustBoundTrait(bound), in: module, scope: scope)
+        guard origins.count == 1, let origin = origins.first else { return nil }
+        switch origin {
+        case let .standard(path):
+            return path.count == 1 && path.first.map(RustModules.sizedTraits.contains) == true
+        case .indexed:
+            return false
+        case .dependency, .glob:
             return nil
         }
     }
@@ -121,13 +183,22 @@ extension MemberTypeNames {
         _ projection: RustSizingProjection, in module: RustModules.Module, scope: MemberScope, bounds: [RustSizingBound]
     ) -> RustProjectionTrait? {
         if let trait = projection.trait {
-            let origins = projection.origins ?? rustTraitOrigins(trait, in: module, scope: scope)
-            return RustProjectionTrait(origins: origins, arguments: Self.rustTraitArguments(trait))
+            let (module, scope) = projection.written ?? (module, scope)
+            return RustProjectionTrait(
+                origins: rustTraitOrigins(trait, in: module, scope: scope),
+                arguments: Self.rustTraitArguments(trait),
+                module: module,
+                scope: scope
+            )
         }
-        let declaring = Set(bounds.filter { $0.subject == projection.base }.compactMap { bound in
+        var declaring: [RustProjectionTrait] = []
+        for bound in bounds where bound.subject == projection.base {
             let trait = rustTraitInstance(of: bound)
-            return rustAssociatedTypeIsSized(projection.member, of: trait.origins) == nil ? nil : trait
-        })
+            guard rustTraitDeclaresAssociatedType(projection.member, of: trait.origins),
+                  !declaring.contains(where: { rustIsSameTraitInstance($0, trait) })
+            else { continue }
+            declaring.append(trait)
+        }
         return declaring.count == 1 ? declaring.first : nil
     }
 
@@ -135,8 +206,27 @@ extension MemberTypeNames {
     func rustTraitInstance(of bound: RustSizingBound) -> RustProjectionTrait {
         RustProjectionTrait(
             origins: rustTraitOrigins(Self.rustBoundTrait(bound.bound), in: bound.module, scope: bound.scope),
-            arguments: Self.rustTraitArguments(bound.bound)
+            arguments: Self.rustTraitArguments(bound.bound),
+            module: bound.module,
+            scope: bound.scope
         )
+    }
+
+    /// Whether two trait instances are the same: the same trait, with arguments that name the same types where
+    /// each is written. A spelling alone does not say, as two modules may each declare a `Key`.
+    func rustIsSameTraitInstance(_ left: RustProjectionTrait, _ right: RustProjectionTrait) -> Bool {
+        left.origins == right.origins && left.arguments.count == right.arguments.count
+            && zip(left.arguments, right.arguments).allSatisfy { expected, actual in
+                rustConcreteArgumentsAgree(
+                    expected,
+                    actual,
+                    in: left.module,
+                    left.scope,
+                    and: right.module,
+                    right.scope,
+                    requiresKnownIdentity: true
+                )
+            }
     }
 
     /// The associated type a spelling names, if it is `<T as Trait>::Name` or `P::Name` for a parameter `P`.
