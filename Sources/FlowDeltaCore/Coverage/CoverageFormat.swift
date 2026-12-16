@@ -7,7 +7,8 @@ public enum CoverageFormat: String, Codable, CaseIterable, Sendable {
     /// A Go coverage profile, as written by `go test -coverprofile`.
     case goCoverProfile = "coverprofile"
 
-    /// The format `text` appears to be in, judged by its first record, or nil when it is neither.
+    /// The format `text` appears to be in, judged by its first record, or nil when it is neither. It reads no
+    /// further than the first line that is not blank.
     public static func detect(_ text: String) -> CoverageFormat? {
         format(ofFirstRecord: CoverageText.lines(text).first { !$0.text.isEmpty }?.text ?? "")
     }
@@ -32,7 +33,8 @@ public enum CoverageFormat: String, Codable, CaseIterable, Sendable {
     }
 
     /// Parses `text` in the format it appears to be in, within `limits`. Text with no records, such as an empty
-    /// file, holds no coverage. Looking for the first record checks for cancellation as a parse does.
+    /// file, holds no coverage. Looking for the first record checks for cancellation as a parse does, so a cancelled
+    /// task throws `CancellationError` even for such text.
     public static func parse(detecting text: String, limits: CoverageParseLimits = .default) throws -> CoverageData {
         var checkpoint = CoverageCancellationCheckpoint()
         var first: Substring?

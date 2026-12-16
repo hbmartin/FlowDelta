@@ -237,6 +237,36 @@ final class AffectedRangesTests: XCTestCase {
         ])
     }
 
+    /// The file's lines come from the hunks of its own patch: a diff that also holds another file's patch, as git
+    /// prints for a file replaced by a directory of the same name, lends it none of that patch's lines. Lines of
+    /// CRLF source end at each line feed.
+    func testDiffLinesComeFromTheFilesOwnPatch() {
+        let path = "pkg/mod.py"
+        let diff = """
+        diff --git a/pkg/mod.py b/pkg/mod.py
+        --- a/pkg/mod.py
+        +++ b/pkg/mod.py
+        @@ -2 +2 @@
+        -x = 1\r
+        +x = 2\r
+        @@ -5,0 +6 @@
+        +y = 3\r
+        diff --git a/pkg/mod.py/child.py b/pkg/mod.py/child.py
+        --- a/pkg/mod.py/child.py
+        +++ b/pkg/mod.py/child.py
+        @@ -30 +30 @@
+        -z = 1
+        +z = 2
+
+        """
+        let file = Fixture.file(path, language: .python, old: "a", new: "b", diff: diff)
+        let report = RevisionFlowDeltaReport(base: .init("base"), target: .init("target"), files: [file])
+
+        XCTAssertEqual(AffectedRanges(report: report, scope: .changed).files, [
+            AffectedRanges.File(path: path, ranges: [.init(2, 2), .init(6, 6)])
+        ])
+    }
+
     func testAdditionalChangedPathsAreListedWholeUnlessTheReportListsThem() {
         let ranges = AffectedRanges(
             report: makeReport(),

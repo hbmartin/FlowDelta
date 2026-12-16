@@ -7,12 +7,22 @@ package extension MemberIndex {
     }
 
     func rustTypeOrigins(_ name: String, in scope: MemberScope) -> Set<RustModules.Module> {
-        guard let index = rustModules[scope.side] else { return [] }
-        return Set(index.modules(at: scope.path).flatMap { location in
-            typeNames(on: scope.side).rustTypeOrigins(
-                name, in: .init(crate: location.crate, path: location.path + scope.rustInlineModule), from: scope
-            )
-        })
+        Set(rustTypeOriginsByModule(name, in: scope).values.joined())
+    }
+
+    /// The origins of the Rust type named at this site, by each module that compiles the site, as a library and a
+    /// binary that share a file can each name a type of their own, or one of them its own and the other a re-export.
+    func rustTypeOriginsByModule(
+        _ name: String, in scope: MemberScope
+    ) -> [RustModules.Module: Set<RustModules.Module>] {
+        guard let index = rustModules[scope.side] else { return [:] }
+        var origins: [RustModules.Module: Set<RustModules.Module>] = [:]
+        for location in index.modules(at: scope.path) {
+            let module = RustModules.Module(crate: location.crate, path: location.path + scope.rustInlineModule)
+            let named = typeNames(on: scope.side).rustTypeOrigins(name, in: module, from: scope)
+            origins[module, default: []].formUnion(named)
+        }
+        return origins
     }
 
     func rustResultOrigins(_ result: RustResultType, from reader: MemberScope) -> Set<RustModules.Module> {

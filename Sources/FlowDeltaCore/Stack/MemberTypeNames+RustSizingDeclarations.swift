@@ -21,9 +21,20 @@ extension MemberTypeNames {
         let base: String
         let trait: String?
         let member: String
+        /// The origins of `trait` where the projection is written, when it is sized in another module.
+        var origins: Set<RustTraitOrigin>?
     }
 
-    /// Records each alias, and each trait's associated types, at its full path in each crate that includes its file.
+    /// The trait instance that declares an associated type: the trait's origins, and its arguments other than
+    /// bindings and constraints, as written.
+    struct RustProjectionTrait: Hashable {
+        let origins: Set<RustTraitOrigin>
+        let arguments: [String]
+    }
+
+    /// Records each alias, and the associated types of each trait a module declares, at its full path in each crate
+    /// that includes its file. A trait in a block is not at its module's path, so its associated types say nothing
+    /// about a trait of the same name there.
     mutating func recordRustSizingFacts(_ facts: RustModules.SizingFacts?, in file: String) {
         let locations = rustIndex?.modules(at: file) ?? []
         for declaration in facts?.aliases ?? [] {
@@ -33,7 +44,7 @@ extension MemberTypeNames {
             }
         }
         rustBlockTypes[file] = facts?.blockTypes
-        for associated in facts?.associatedTypes ?? [] {
+        for associated in facts?.associatedTypes ?? [] where associated.block == nil {
             for location in locations {
                 let trait = RustModules.Module(crate: location.crate, path: location.path + associated.trait)
                 rustTraitAssociatedTypes[trait, default: []].append(associated)
@@ -65,29 +76,31 @@ extension MemberTypeNames {
         )
     }
 
-    /// The declarations of a bare type name in the innermost block around the reader that declares it, unless an
-    /// import in a block inside that one rebinds the name. The reader shares the block's file and inline module.
+    /// The declarations of a bare type name that a block around the reader binds, as `rustBlockTypeBinding` finds
+    /// it: the block's own, or those its globs of analyzed modules bring in. They are empty when a glob of another
+    /// crate may bring the name in, and nil when no block binds the name or a block imports it, so that the path's
+    /// resolution decides. The reader shares the block's file and inline module.
     func rustBlockSizingDeclarations(
         named name: String, in module: RustModules.Module, reader: MemberScope
-    ) -> [RustSizingDeclaration] {
-        guard let offset = reader.rustOffset else { return [] }
-        let enclosing = (rustBlockTypes[reader.path] ?? []).filter { declaration in
-            declaration.path.last == name && declaration.path.dropLast().elementsEqual(reader.rustInlineModule)
-                && declaration.block?.contains(offset) == true
-        }
-        guard let innermost = enclosing.compactMap(\.block).min(by: { $0.count < $1.count }) else { return [] }
+    ) -> [RustSizingDeclaration]? {
+        guard let offset = reader.rustOffset else { return nil }
         let lookup = RustLookup(file: reader.path, inline: reader.rustInlineModule, offset: offset)
-        let rebound = visibleRustImports(lookup).contains { binding in
-            binding.local == name && (binding.scope?.count ?? .max) < innermost.count
-        }
-        guard !rebound else { return [] }
-        return enclosing.filter { $0.block == innermost }.map {
-            RustSizingDeclaration(module: module, scope: reader.atRustOffset($0.offset), sizing: $0.sizing)
+        switch rustBlockTypeBinding(name, in: module, lookup: lookup) {
+        case let .declared(declarations, _):
+            return declarations.map {
+                RustSizingDeclaration(module: module, scope: reader.atRustOffset($0.offset), sizing: $0.sizing)
+            }
+        case let .globbed(globs, _):
+            let owners = rustBlockGlobOwners(name, of: globs, in: module, file: reader.path) ?? []
+            return owners.compactMap { rustSizingDeclaration(of: Self.nominalRustOwner($0), reader: reader) }
+        case .imported, nil:
+            return nil
         }
     }
 
-    /// Whether the trait declares the associated type `name` `Sized`: false when it relaxes it with `?Sized`, and
-    /// nil when the trait is unknown or declares no such type. The standard traits declare those in the table.
+    /// Whether the trait declares the associated type `name` `Sized`: false when it relaxes it with `?Sized` and no
+    /// other bound implies `Sized`, and nil when the trait is unknown or declares no such type. The standard traits
+    /// declare those in the table.
     func rustAssociatedTypeIsSized(_ name: String, of origins: Set<RustTraitOrigin>) -> Bool? {
         guard origins.count == 1, let origin = origins.first else { return nil }
         switch origin {
@@ -99,6 +112,31 @@ extension MemberTypeNames {
         default:
             return nil
         }
+    }
+
+    /// The trait instance that declares the associated type a projection names. `<T as Trait>::Name` names it, with
+    /// the origins the projection carries from where it is written, or else those `Trait` has in `module`. `P::Name`
+    /// takes the one trait instance among the bounds on `P` that declares `Name`.
+    func rustProjectionTrait(
+        _ projection: RustSizingProjection, in module: RustModules.Module, scope: MemberScope, bounds: [RustSizingBound]
+    ) -> RustProjectionTrait? {
+        if let trait = projection.trait {
+            let origins = projection.origins ?? rustTraitOrigins(trait, in: module, scope: scope)
+            return RustProjectionTrait(origins: origins, arguments: Self.rustTraitArguments(trait))
+        }
+        let declaring = Set(bounds.filter { $0.subject == projection.base }.compactMap { bound in
+            let trait = rustTraitInstance(of: bound)
+            return rustAssociatedTypeIsSized(projection.member, of: trait.origins) == nil ? nil : trait
+        })
+        return declaring.count == 1 ? declaring.first : nil
+    }
+
+    /// The trait instance a bound names, resolved where the bound is written.
+    func rustTraitInstance(of bound: RustSizingBound) -> RustProjectionTrait {
+        RustProjectionTrait(
+            origins: rustTraitOrigins(Self.rustBoundTrait(bound.bound), in: bound.module, scope: bound.scope),
+            arguments: Self.rustTraitArguments(bound.bound)
+        )
     }
 
     /// The associated type a spelling names, if it is `<T as Trait>::Name` or `P::Name` for a parameter `P`.
@@ -139,14 +177,50 @@ extension MemberTypeNames {
 
     /// The type a bound such as `Deref<Target = str>` binds to its trait's associated type `member`.
     static func rustAssociatedBinding(_ member: String, in bound: String) -> String? {
-        let arguments = rustArguments(in: RustModules.pathSegments(bound).last ?? "")
-        return arguments.lazy.compactMap { argument -> String? in
-            let syntax = RustTypeSpelling(argument)
-            guard let equals = syntax.topLevelOffsets().first(where: { syntax.matches("=", at: $0) }),
-                  syntax.normalized(0 ..< equals) == member
-            else { return nil }
-            return syntax.normalized(equals + 1 ..< syntax.count)
-        }.first
+        rustAssociatedArguments(in: bound).first { $0.name == member && $0.binds }?.value
+    }
+
+    /// The bounds a constraint such as `Walk<Stride: Clone + Send>` puts on its trait's associated type `member`.
+    static func rustAssociatedConstraint(_ member: String, in bound: String) -> [String]? {
+        rustAssociatedArguments(in: bound).first { $0.name == member && !$0.binds }.map {
+            rustTypeList($0.value, separator: "+")
+        }
+    }
+
+    /// The arguments of the trait a bound names, other than its bindings and constraints, such as `u8` in
+    /// `Walk<u8, Stride = str>`.
+    static func rustTraitArguments(_ bound: String) -> [String] {
+        rustArguments(in: RustModules.pathSegments(rustBoundTrait(bound)).last ?? "").filter {
+            rustAssociatedArgument($0) == nil
+        }
+    }
+
+    /// A trait argument that binds an associated type, such as `Target = str`, or constrains it, such as
+    /// `Item: Copy`.
+    private struct RustAssociatedArgument {
+        let name: String
+        /// Whether the argument binds the type rather than constrains it.
+        let binds: Bool
+        /// The type the argument binds, or the bounds of its constraint.
+        let value: String
+    }
+
+    private static func rustAssociatedArguments(in bound: String) -> [RustAssociatedArgument] {
+        rustArguments(in: RustModules.pathSegments(bound).last ?? "").compactMap(rustAssociatedArgument)
+    }
+
+    /// The associated type an argument binds or constrains, or nil for any other argument, such as a type.
+    private static func rustAssociatedArgument(_ argument: String) -> RustAssociatedArgument? {
+        let syntax = RustTypeSpelling(argument)
+        guard let split = syntax.topLevelOffsets().first(where: { index in
+            syntax.matches("=", at: index) || syntax.matches(":", at: index) && !syntax.matches("::", at: index)
+                && (index == 0 || !syntax.matches(":", at: index - 1))
+        }) else { return nil }
+        return RustAssociatedArgument(
+            name: syntax.normalized(0 ..< split),
+            binds: syntax.matches("=", at: split),
+            value: syntax.normalized(split + 1 ..< syntax.count)
+        )
     }
 
     /// Whether each associated type of a standard trait is `Sized`, by the trait's path from its crate.

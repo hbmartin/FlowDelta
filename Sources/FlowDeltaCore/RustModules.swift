@@ -58,6 +58,8 @@ package enum RustModules {
         package var targetPackages: [String: String]?
         /// Existing alternate module files unavailable as declarations, kept for ambiguity checks.
         package var unavailableModulePaths: [String]?
+        /// The Cargo edition of each package whose manifest was read, by its conventional source directory.
+        package var editions: [String: Int]?
 
         package init() {}
 
@@ -74,6 +76,9 @@ package enum RustModules {
                 targetPackages = (targetPackages ?? [:]).merging(targets) {
                     ($0.count, $0) < ($1.count, $1) ? $1 : $0
                 }
+            }
+            if let editions = context.editions {
+                self.editions = (self.editions ?? [:]).merging(editions) { first, _ in first }
             }
         }
     }
@@ -112,6 +117,8 @@ package enum RustModules {
         var valueBindings: [ValueBinding]?
         var arrayLengths: [ArrayLengthConstant]?
         var typePaths: [[String]]?
+        /// The file's attributes that change the implicit prelude; absent when it has none and in earlier encodings.
+        var prelude: PreludeAttributes?
     }
 
     package struct ExpandedImport {

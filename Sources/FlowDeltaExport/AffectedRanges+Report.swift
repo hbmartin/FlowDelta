@@ -46,7 +46,8 @@ private extension AffectedRanges {
         var linesByPath: [String: [ClosedRange<Int>]] = [:]
         for file in report.files {
             let target = file.comparison.new
-            let hunkLines = file.comparison.unifiedDiff.map(UnifiedDiffLines.target(of:)) ?? []
+            let hunkLines = file.comparison.unifiedDiff
+                .map { UnifiedDiffLines.target(of: $0, in: file.comparison) } ?? []
             for function in file.functionDeltas {
                 guard let entity = function.entityChange.new else { continue }
                 let header = scope == .functions ? [] : changedHeader(
@@ -187,24 +188,24 @@ private struct DeclarationLines {
 }
 
 /// The target lines a unified diff adds or changes, and for a deletion with nothing added in its place the target
-/// line before it. Text outside hunks, such as file headers, is skipped.
+/// line before it. The hunks are those of the patches that name the file, as
+/// `UnifiedFilePatch.hunks(in:oldPath:newPath:)` gives them, and a diff whose hunk header does not parse holds none.
 private enum UnifiedDiffLines {
-    static func target(of diff: String) -> [ClosedRange<Int>] {
+    static func target(of diff: String, in comparison: FileComparison) -> [ClosedRange<Int>] {
+        guard let patches = try? UnifiedDiffParser().parse(diff) else { return [] }
         var lines: [ClosedRange<Int>] = []
-        var hunk: Hunk?
-        for line in diff.split(separator: "\n", omittingEmptySubsequences: false) {
-            guard var current = hunk else {
-                hunk = Hunk(header: line)
-                continue
+        let hunks = UnifiedFilePatch.hunks(in: patches, oldPath: comparison.old?.path, newPath: comparison.new?.path)
+        for unifiedHunk in hunks {
+            var hunk = Hunk(unifiedHunk)
+            for line in unifiedHunk.lines where !hunk.isFinished {
+                hunk.read(line[...], into: &lines)
             }
-            current.read(line, into: &lines)
-            hunk = current.isFinished ? nil : current
         }
         return lines
     }
 
-    /// A hunk being read, from its header `@@ -oldStart[,oldCount] +newStart[,newCount] @@`, where a count defaults
-    /// to 1.
+    /// A hunk being read, from its spans, where the new span of a hunk that adds nothing starts at the target line
+    /// before the cut.
     private struct Hunk {
         /// The target line the next added or context line is on.
         private var nextLine: Int
@@ -213,17 +214,11 @@ private enum UnifiedDiffLines {
         /// Whether lines were removed since the last added or context line.
         private var isDeleting = false
 
-        init?(header: Substring) {
-            guard header.hasPrefix("@@ -") else { return nil }
-            let fields = header.dropFirst(3).split(separator: " ", maxSplits: 2)
-            guard fields.count >= 2, fields[1].hasPrefix("+"),
-                  let old = Self.span(fields[0].dropFirst()),
-                  let new = Self.span(fields[1].dropFirst())
-            else { return nil }
+        init(_ hunk: UnifiedDiffHunk) {
             // A hunk that adds nothing names the target line before it.
-            nextLine = new.length == 0 ? new.start + 1 : new.start
-            remainingOld = old.length
-            remainingNew = new.length
+            nextLine = hunk.newLines.count < 1 ? hunk.newLines.start + 1 : hunk.newLines.start
+            remainingOld = hunk.oldLines.count
+            remainingNew = hunk.newLines.count
         }
 
         var isFinished: Bool {
@@ -258,13 +253,6 @@ private enum UnifiedDiffLines {
             let line = max(nextLine - 1, 1)
             lines.append(line ... line)
             isDeleting = false
-        }
-
-        private static func span(_ text: Substring) -> (start: Int, length: Int)? {
-            let parts = text.split(separator: ",", omittingEmptySubsequences: false)
-            guard let start = Int(parts[0]), start >= 0, parts.count <= 2 else { return nil }
-            guard parts.count == 2 else { return (start, 1) }
-            return Int(parts[1]).flatMap { $0 >= 0 ? (start, $0) : nil }
         }
     }
 }

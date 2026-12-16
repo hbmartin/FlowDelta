@@ -1,9 +1,9 @@
 import FlowDeltaCore
 import XCTest
 
-/// `GoModFile.modulePath(in:)` reads a go.mod file as the Go command does (`golang.org/x/mod/modfile`). Each
-/// expectation was checked with `go mod edit -json` (Go 1.27.5), or, for a path that go.mod's grammar accepts and the
-/// Go command refuses as malformed, such as an empty one, with `go list -m`.
+/// `GoModFile.modulePath(in:)` reads a go.mod file's `module` directive as the Go command does
+/// (`golang.org/x/mod/modfile`). Each expectation was checked with `go mod edit -json` (Go 1.27.5), or, for a path
+/// that go.mod's grammar accepts and the Go command refuses as malformed, such as an empty one, with `go list -m`.
 final class GoModFileTests: XCTestCase {
     func testTheModuleLineNamesTheModule() {
         XCTAssertEqual(GoModFile.modulePath(in: "// comment\nmodule example.com/m\n\ngo 1.22\n"), "example.com/m")

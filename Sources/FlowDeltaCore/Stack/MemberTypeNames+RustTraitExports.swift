@@ -111,7 +111,10 @@ extension MemberTypeNames {
     }
 
     /// Whether two paths into one dependency can name one trait: a crate re-exports traits that its modules
-    /// declare at its root and from its preludes, so one of the paths is at the root or in a prelude.
+    /// declare at its root and from its preludes, so one of the paths is at the root or in a prelude. Pairing such a
+    /// path with a nested one, in either direction (decision M3), is a guess made without the dependency's source: a
+    /// dependency can define distinct traits at `dep::Widget` and `dep::widgets::Widget`, which this takes to be one.
+    /// The pairing is kept because a crate re-exporting a module's trait at its root is the common case.
     static func dependencyPathsMayNameOneTrait(_ lhs: [String], _ rhs: [String]) -> Bool {
         guard lhs != rhs, lhs.first == rhs.first, lhs.last == rhs.last else { return false }
         return [lhs, rhs].contains { $0.count == 2 || $0.dropLast().last == "prelude" }
@@ -126,15 +129,42 @@ extension MemberTypeNames {
         return path
     }
 
-    /// Whether the trait is one of the builtin prelude's, whose identity is its bare name.
-    static func isRustPreludeTrait(_ origin: RustTraitOrigin) -> Bool {
+    /// Whether the trait is one of those that the implicit prelude brings into method scope in the module
+    /// (`rustPreludeTraits(in:)`), whose identity is its bare name.
+    package func isRustPreludeTrait(_ origin: RustTraitOrigin, in module: RustModules.Module) -> Bool {
         guard case let .standard(path) = origin, path.count == 1, let name = path.first else { return false }
-        return preludeTraits.contains(name)
+        return rustPreludeTraits(in: module).contains(name)
     }
 
+    /// The traits that the implicit prelude brings into method scope in the module. Decision M1 keeps them there
+    /// whatever shadows their names; this narrows it to the prelude the module actually has, without reversing it.
+    /// That is std's, or core's in a `#![no_std]` crate, which has no `ToOwned` or `ToString`; before the 2021
+    /// edition it has no `FromIterator`, `TryFrom` or `TryInto`; and under `#[no_implicit_prelude]` there is none.
+    /// An unknown edition is taken to be 2021, and a module outside the analyzed crates has std's prelude.
+    func rustPreludeTraits(in module: RustModules.Module) -> Set<String> {
+        guard let prelude = rustIndex?.prelude(of: module) else { return Self.preludeTraits }
+        guard prelude.isImplicit else { return [] }
+        switch (prelude.isStandard, prelude.edition >= 2021) {
+        case (true, true): return Self.preludeTraits
+        case (true, false): return Self.preludeTraitsBefore2021
+        case (false, true): return Self.corePreludeTraits
+        case (false, false): return Self.corePreludeTraitsBefore2021
+        }
+    }
+
+    /// The traits of std's 2021 prelude, which name every trait whose identity is its bare name.
     static let preludeTraits: Set<String> = [
         "AsMut", "AsRef", "Clone", "Copy", "Default", "DoubleEndedIterator", "Drop", "Eq", "ExactSizeIterator",
         "Extend", "Fn", "FnMut", "FnOnce", "From", "FromIterator", "Into", "IntoIterator", "Iterator", "Ord",
         "PartialEq", "PartialOrd", "Send", "Sized", "Sync", "ToOwned", "ToString", "TryFrom", "TryInto", "Unpin"
     ]
+
+    /// The traits of core's 2021 prelude, which lacks alloc's `ToOwned` and `ToString`.
+    private static let corePreludeTraits = preludeTraits.subtracting(["ToOwned", "ToString"])
+
+    /// The traits that the 2021 edition added to the prelude.
+    private static let edition2021PreludeTraits: Set<String> = ["FromIterator", "TryFrom", "TryInto"]
+
+    private static let preludeTraitsBefore2021 = preludeTraits.subtracting(edition2021PreludeTraits)
+    private static let corePreludeTraitsBefore2021 = corePreludeTraits.subtracting(edition2021PreludeTraits)
 }

@@ -36,7 +36,6 @@ extension FlowDeltaReviewView {
             button.action = action
         }
         collapseUnchangedButton.toolTip = "Collapse the regions of the Delta graph that did not change into summaries"
-        coverageButton.toolTip = "Mark changed nodes that no test runs, when the review has coverage"
         pathsPopUp.controlSize = .small
         pathsPopUp.font = NSFont.systemFont(ofSize: NSFont.smallSystemFontSize)
         pathsPopUp.toolTip = Self.pathsToolTip
@@ -52,6 +51,7 @@ extension FlowDeltaReviewView {
     }
 
     private static let pathsToolTip = "Highlight one changed execution path through the function"
+    private static let coverageToolTip = "Mark changed nodes that no test runs, when the review has coverage"
     /// The Paths pop-up's width while the graph bar has room for it, whatever path it shows.
     static let pathsPopUpWidth: CGFloat = 160
 
@@ -59,10 +59,14 @@ extension FlowDeltaReviewView {
     /// its title in the middle. While the graph pane is too narrow for the bar, the pop-up and then the Coverage
     /// toggle give up width, below the panes' holding priorities, so the dividers stay. They keep the width of their
     /// titles without a path or coverage, "Paths" and "Coverage", and only then move a divider.
+    ///
+    /// The Coverage toggle cuts its title in the middle too: its untested count leads and its unknown count ends it,
+    /// so a cut at the end would hide the unknown changes and let none untested read as all tested. Its tooltip and
+    /// accessibility help spell both counts out.
     private func configureOverlayControlWidths() {
         let holding = PaneWidthPriority.yielding.rawValue
         (pathsPopUp.cell as? NSPopUpButtonCell)?.lineBreakMode = .byTruncatingMiddle
-        (coverageButton.cell as? NSButtonCell)?.lineBreakMode = .byTruncatingTail
+        (coverageButton.cell as? NSButtonCell)?.lineBreakMode = .byTruncatingMiddle
         let width = pathsPopUp.widthAnchor.constraint(equalToConstant: Self.pathsPopUpWidth)
         width.priority = NSLayoutConstraint.Priority(holding - 4)
         let least = [
@@ -136,13 +140,16 @@ extension FlowDeltaReviewView {
     }
 
     /// Brings the overlay controls up to date with `overlays`. Coverage keeps a saved choice while it is unavailable,
-    /// and counts the report's untested changes when it is available.
+    /// and counts the report's untested changes when it is available, in its title and, in full, on its tooltip's
+    /// second line.
     func updateOverlayControls() {
         collapseUnchangedButton.state = overlays.collapsesUnchanged ? .on : .off
         coverageButton.state = overlays.showsCoverage ? .on : .off
         coverageButton.isEnabled = displayedCoverage != nil
         coverageButton.title = coverageButtonTitle
-        coverageButton.setAccessibilityHelp(coverageSummary)
+        let summary = coverageSummary
+        coverageButton.toolTip = summary.map { "\(Self.coverageToolTip)\n\($0)" } ?? Self.coverageToolTip
+        coverageButton.setAccessibilityHelp(summary)
         configureKeyViewLoop()
     }
 

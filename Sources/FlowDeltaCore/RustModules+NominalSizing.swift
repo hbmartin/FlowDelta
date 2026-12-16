@@ -26,34 +26,43 @@ extension RustModules {
         let sizing: NominalSizing?
     }
 
-    /// An associated type a trait declares. It is `Sized` unless a `?Sized` bound relaxes it.
+    /// An associated type a trait declares. It is `Sized` unless a `?Sized` bound relaxes it and no other bound
+    /// implies `Sized`.
     struct TraitAssociatedType: Hashable, Sendable {
         /// The inline modules the trait is in, then the trait's name.
         let trait: [String]
         let name: String
         let relaxed: Bool
+        /// The block the trait is in, if any, which no module path names.
+        var block: Range<Int>?
     }
 
     /// Records what a struct, enum, union or alias in a module or a block, or a trait's associated type, says about
-    /// its size. A `type` item in a trait or an impl is an associated type, which no path names.
+    /// its size. A `type` item in a trait or an impl is an associated type, which no path names. A configuration may
+    /// leave out an item that `gatesItem` says it gates, and the item's name then means another type, such as the
+    /// prelude's `String`, so such an item's size is unknown.
     static func recordSizing(
         of node: Node,
         in module: [String],
         block: Range<Int>?,
         written: (Node) -> String,
         gatesField: (Node) -> Bool,
+        gatesItem: (Node) -> Bool,
         into facts: inout FileFacts
     ) {
         guard let kind = node.nodeType, sizedKinds.contains(kind), let parent = node.parent,
               let name = node.child(byFieldName: "name")
         else { return }
         if kind == "associated_type" {
-            recordAssociatedType(node, named: identifier(written(name)), in: module, written: written, into: &facts)
+            recordAssociatedType(
+                node, named: identifier(written(name)), in: module, block: block, written: written, into: &facts
+            )
             return
         }
         let local = parent.nodeType == "block"
         guard local || parent.nodeType == "source_file" || parent.parent?.nodeType == "mod_item" else { return }
         let sizing: NominalSizing? = switch kind {
+        case _ where gatesItem(node): nil
         case "struct_item": structSizing(of: node, written: written, configurationGatesField: gatesField)
         case "type_item": aliasSizing(of: node, written: written)
         default: .sized
@@ -76,21 +85,44 @@ extension RustModules {
     ]
 
     private static func recordAssociatedType(
-        _ node: Node, named name: String, in module: [String], written: (Node) -> String, into facts: inout FileFacts
+        _ node: Node,
+        named name: String,
+        in module: [String],
+        block: Range<Int>?,
+        written: (Node) -> String,
+        into facts: inout FileFacts
     ) {
         guard let trait = node.parent?.parent, trait.nodeType == "trait_item",
               let traitName = trait.child(byFieldName: "name")
         else { return }
         var relaxed = false
+        var sized = false
         var bound = node.child(byFieldName: "bounds")?.namedChild(at: 0)
         while let current = bound {
-            relaxed = relaxed || current.nodeType == "removed_trait_bound"
+            if current.nodeType == "removed_trait_bound" {
+                relaxed = true
+            } else {
+                sized = sized || boundImpliesSized(written(current))
+            }
             bound = current.nextNamedSibling
         }
         facts.sizing.associatedTypes.append(TraitAssociatedType(
-            trait: module + [identifier(written(traitName))], name: name, relaxed: relaxed
+            trait: module + [identifier(written(traitName))], name: name, relaxed: relaxed && !sized, block: block
         ))
     }
+
+    /// Whether a bound, as written, implies `Sized`: `Sized` itself, or a standard trait that has it as a
+    /// supertrait, such as `Copy` or `Default`, by its bare name or by a path in `std`, `core` or `alloc`.
+    static func boundImpliesSized(_ bound: String) -> Bool {
+        let segments = pathSegments(bound).map(typeStem)
+        guard let name = segments.last, sizedTraits.contains(name) else { return false }
+        return segments.count == 1 ? !bound.hasPrefix("::") : ["std", "core", "alloc"].contains(segments[0])
+    }
+
+    /// The standard traits that are `Sized` or have it as a supertrait, all in the builtin prelude.
+    static let sizedTraits: Set<String> = [
+        "Sized", "Clone", "Copy", "Default", "From", "Into", "TryFrom", "TryInto", "FromIterator"
+    ]
 
     /// A type or const parameter, in the order of the arguments that fill it. Lifetimes fill no slot.
     struct SizingParameter: Hashable, Sendable {

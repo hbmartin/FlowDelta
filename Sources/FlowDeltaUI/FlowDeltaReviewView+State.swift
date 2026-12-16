@@ -214,6 +214,10 @@ extension FlowDeltaReviewView {
     /// Tells the delegate when `hasCoverage` differs from what it last heard. Only `display(_:)` and
     /// `setCoverage(_:)` change it, and both report through `performHostChange(_:)`, so the delegate hears of it
     /// after the state callback, from a view whose controls and overlays are up to date.
+    ///
+    /// Only net changes are reported: a `setCoverage(_:)` from the state callback reports for itself, before this
+    /// runs for the change that made the callback, so coverage the callback restores reaches the delegate as no
+    /// change.
     private func reportCoverageAvailability() {
         let hasCoverage = hasCoverage
         guard hasCoverage != lastReportedCoverageAvailability else { return }
