@@ -134,16 +134,17 @@ public struct FileCoverage: Codable, Hashable, Sendable {
         FileCoverage(path: path, merging: [self, other])
     }
 
-    /// The first 0-based line whose `checksum` is not the checksum of that line of `text`, or that `text` does not
-    /// have; nil when every checksum agrees or no line has one. A coverage report checks this before applying
-    /// coverage, and a host can check it to learn whether the coverage describes a text before it has a report.
+    /// The first 0-based line whose `checksum` is none that a supported tool writes for that line of `text`, as
+    /// `LineCoverage.checksum` lists them, or that `text` does not have; nil when every checksum agrees or no line
+    /// has one. A coverage report checks this before applying coverage, and a host can check it to learn whether
+    /// the coverage describes a text before it has a report.
     public func firstLineDifferingFromChecksums(in text: String) -> Int? {
         let checksummed = lines.filter { $0.checksum != nil }
         guard !checksummed.isEmpty else { return nil }
         let textLines = LCOVParser.checksumLines(of: text)
         return checksummed.first { line in
-            !textLines.indices.contains(line.line)
-                || line.checksum != LCOVParser.checksum(ofLine: textLines[line.line])
+            guard let checksum = line.checksum, textLines.indices.contains(line.line) else { return true }
+            return !LCOVParser.checksum(checksum, matchesLine: textLines[line.line])
         }?.line
     }
 
@@ -162,9 +163,11 @@ public struct LineCoverage: Codable, Hashable, Sendable {
     /// True when some code on the line ran and some did not, as when a Go line starts a block that never ran.
     /// Nil otherwise, and never encoded then.
     public let isPartial: Bool?
-    /// The checksum of the line's source text when the coverage was recorded, as lcov writes it in a `DA` record:
-    /// the MD5 of the line's UTF-8 bytes, without its line feed and its first carriage return, in base64 without
-    /// `=` padding. A coverage report treats the file as stale when the target line has another checksum.
+    /// The checksum of the line's source text when the coverage was recorded, as a `DA` record of an lcov
+    /// tracefile holds it: the MD5 of the line's UTF-8 bytes without its line feed, in base64 without `=` padding.
+    /// Tools differ in the other bytes they hash: lcov 2 leaves out the line's first carriage return, lcov 1.16 can
+    /// keep it, and coverage.py leaves out a carriage return that ends the line and reads each form feed as a space.
+    /// A coverage report treats the file as stale when the checksum is none of these for the target line.
     ///
     /// Records of one line with different checksums merge into the distinct checksums sorted and joined with commas,
     /// which matches no line. Nil when the tool recorded none, and never encoded then.

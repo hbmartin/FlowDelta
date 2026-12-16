@@ -185,6 +185,71 @@ final class PR88CoverageFollowupTests: XCTestCase {
         XCTAssertNil(CoverageData(files: []).merging(current).revision)
     }
 
+    // MARK: Line checksums
+
+    /// lcov 1.16's geninfo, reading gcov's intermediate format, checksums the source file's lines after only
+    /// `chomp`, so a CRLF line keeps its carriage return. An unchanged CRLF file is still fresh.
+    func testLCOV116ChecksumsOfAnUnchangedCRLFFileAreFresh() throws {
+        // Perl's `md5_base64("func stale() {\r")` and `md5_base64("    go()\r")`.
+        let tracefile = "SF:Sources/Stale.swift\nDA:1,1,TGRe/J0ris8w9WOh9ic78Q\nDA:2,1,nQavtRQ/7o3OmLiw/y6Q3Q\n"
+            + "end_of_record\n"
+        let coverage = try CoverageFormat.parse(detecting: tracefile)
+        let fresh = FlowCoverageReport(report: Self.report(text: "func stale() {\r\n    go()\r\n}"), coverage: coverage)
+        XCTAssertEqual(fresh.diagnostics, [])
+        XCTAssertEqual(fresh.functions.flatMap(\.nodes).map(\.status), [.covered])
+
+        let edited = FlowCoverageReport(
+            report: Self.report(text: "func stale() {\r\n    run()\r\n}"),
+            coverage: coverage
+        )
+        XCTAssertEqual(edited.diagnostics.map(\.code), [.staleFile])
+        XCTAssertEqual(edited.functions.flatMap(\.nodes).map(\.status), [.unknown])
+    }
+
+    /// coverage.py reads a form feed as a space and a CRLF ending as LF before it checksums a line, so a line that
+    /// holds a form feed is still fresh, with LF or CRLF endings.
+    func testCoveragePyChecksumsOfAFormFeedLineAreFresh() throws {
+        // `base64(md5("    go()"))` without `=`: coverage.py's checksum of `\f   go()`.
+        let tracefile = "SF:Sources/Stale.swift\nDA:2,1,lpEvBL9ccZlMvZFZaDvP8w\nend_of_record\n"
+        let coverage = try CoverageFormat.parse(detecting: tracefile)
+        for text in ["func stale() {\n\u{0C}   go()\n}", "func stale() {\r\n\u{0C}   go()\r\n}"] {
+            let fresh = FlowCoverageReport(report: Self.report(text: text), coverage: coverage)
+            XCTAssertEqual(fresh.diagnostics, [], text.debugDescription)
+            XCTAssertEqual(fresh.functions.flatMap(\.nodes).map(\.status), [.covered], text.debugDescription)
+        }
+        let edited = FlowCoverageReport(
+            report: Self.report(text: "func stale() {\n\u{0C}  go()\n}"),
+            coverage: coverage
+        )
+        XCTAssertEqual(edited.diagnostics.map(\.code), [.staleFile])
+    }
+
+    func testEachProducersChecksumOfALineMatchesIt() {
+        // From Python's `base64.b64encode(hashlib.md5(line).digest()).rstrip(b"=")` over each convention's bytes.
+        let line = Substring("\u{0C}   go()\r").utf8
+        XCTAssertEqual(LCOVParser.checksum(ofLine: line, convention: .lcov), "Qb3sMg1Oqj/ySCQBriN2QQ")
+        XCTAssertEqual(
+            LCOVParser.checksum(ofLine: line, convention: .lcovKeepingCarriageReturns),
+            "WE4BBIK0XIrxeRjd53Xq8Q"
+        )
+        XCTAssertEqual(LCOVParser.checksum(ofLine: line, convention: .coveragePy), "lpEvBL9ccZlMvZFZaDvP8w")
+        for checksum in ["Qb3sMg1Oqj/ySCQBriN2QQ", "WE4BBIK0XIrxeRjd53Xq8Q", "lpEvBL9ccZlMvZFZaDvP8w"] {
+            XCTAssertTrue(LCOVParser.checksum(checksum, matchesLine: line), checksum)
+        }
+        XCTAssertFalse(LCOVParser.checksum("Qb3sMg1Oqj/ySCQBriN2QQ,lpEvBL9ccZlMvZFZaDvP8w", matchesLine: line))
+        XCTAssertFalse(LCOVParser.checksum("PJM2w+MlLGvtGcH6xqwYDA", matchesLine: line))
+        // Without a carriage return or form feed, every producer writes the same checksum.
+        let plain = Substring("    go()").utf8
+        XCTAssertEqual(
+            Set(LCOVParser.LineChecksumConvention.allCases.map { LCOVParser.checksum(ofLine: plain, convention: $0) }),
+            ["lpEvBL9ccZlMvZFZaDvP8w"]
+        )
+        // coverage.py drops only a carriage return that ends the line; lcov 2 drops the first.
+        let interior = Substring("a\rb\r").utf8
+        XCTAssertEqual(LCOVParser.checksum(ofLine: interior, convention: .lcov), "df5ynNo+d779XvEdqpfxhQ")
+        XCTAssertEqual(LCOVParser.checksum(ofLine: interior, convention: .coveragePy), "ITKzvaANYOUnhSCBZL/xyA")
+    }
+
     // MARK: Fixtures
 
     /// A report whose one change, `go()`, is on line 1 of `Sources/Stale.swift`, with `text` on both sides.
