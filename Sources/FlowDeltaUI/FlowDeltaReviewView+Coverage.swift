@@ -31,30 +31,41 @@ extension FlowDeltaReviewView {
         overlays.showsCoverage ? displayedCoverage : nil
     }
 
-    /// The Coverage toggle's title: "Coverage", with the report's count of untested changes when it has coverage.
+    /// The Coverage toggle's title: "Coverage", with the report's count of untested changes when it has coverage,
+    /// and of changes whose coverage is unknown when there are any, so none untested never reads as all tested.
     var coverageButtonTitle: String {
-        coverageCounts.map { "Coverage (\($0.untested) untested)" } ?? "Coverage"
+        coverageCounts.map { counts in
+            counts.unknown > 0
+                ? "Coverage (\(counts.untested) untested, \(counts.unknown) unknown)"
+                : "Coverage (\(counts.untested) untested)"
+        } ?? "Coverage"
     }
 
-    /// How much of the report's changed code is untested, for the Coverage toggle's help.
+    /// How much of the report's changed code is untested, and how much has no coverage to tell, for the Coverage
+    /// toggle's help.
     var coverageSummary: String? {
         coverageCounts.map { counts in
-            "\(counts.untested) of \(counts.changed) changed \(counts.changed == 1 ? "node is" : "nodes are") "
+            let untested = "\(counts.untested) of \(counts.changed) changed \(counts.changed == 1 ? "node is" : "nodes are") "
                 + "untested or partly tested."
+            guard counts.unknown > 0 else { return untested }
+            return untested + " \(counts.unknown) \(counts.unknown == 1 ? "has" : "have") unknown coverage."
         }
     }
 
-    /// The displayed coverage's changed nodes that could hold tested code, and those of them that are untested or
-    /// partly tested, counting only the changes the noise policy shows, as Delta badges them.
-    var coverageCounts: (untested: Int, changed: Int)? {
+    /// The displayed coverage's changed nodes that could hold tested code, those of them that are untested or
+    /// partly tested, and those whose coverage is unknown, counting only the changes the noise policy shows, as
+    /// Delta badges them.
+    var coverageCounts: (untested: Int, unknown: Int, changed: Int)? {
         guard let coverage = displayedCoverage, let currentReport else { return nil }
         let states = shownNodeStates(of: currentReport)
-        var counts = (untested: 0, changed: 0)
+        var counts = (untested: 0, unknown: 0, changed: 0)
         for node in coverage.functions.lazy.flatMap(\.nodes) where node.status != .notApplicable {
             guard Self.countsCoverage(of: states[node.id] ?? node.state) else { continue }
             counts.changed += 1
             if node.status.isUntested {
                 counts.untested += 1
+            } else if node.status == .unknown {
+                counts.unknown += 1
             }
         }
         return counts

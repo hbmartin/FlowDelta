@@ -242,6 +242,65 @@ final class CoverageParserTests: XCTestCase {
         XCTAssertNoThrow(try GoCoverProfileParser.parse("mode: set\nx.go:1.1,100000.5 1 1\n"))
     }
 
+    /// Each block may span up to `maximumBlockLines`, so the limit on entries bounds what all of them expand to.
+    func testCoverProfileBoundsTheLinesAllBlocksSpan() {
+        let limits = CoverageParseLimits(maximumEntries: 1000)
+        let twoBlocks = "mode: set\na.go:1.1,400.2 1 1\nb.go:1.1,400.2 1 0\n"
+        XCTAssertEqual(try GoCoverProfileParser.parse(twoBlocks, limits: limits).files.count, 2)
+        XCTAssertThrowsError(try GoCoverProfileParser.parse(
+            twoBlocks + "c.go:1.1,400.2 1 1\n",
+            limits: limits
+        )) { error in
+            XCTAssertEqual(error as? CoverageParseError, CoverageParseError(reason: .entryLimitExceeded))
+        }
+
+        // Thousands of blocks that each stay under the per-block limit stop at the default limit's count, not
+        // after expanding all of them.
+        let records = (0 ..< 2000).map { "x\($0).go:1.1,99999.2 1 1" }.joined(separator: "\n")
+        let start = Date()
+        XCTAssertThrowsError(try GoCoverProfileParser.parse("mode: count\n" + records, limits: limits))
+        XCTAssertLessThan(Date().timeIntervalSince(start), 5)
+    }
+
+    func testLCOVCountsLineAndBranchRecordsAgainstTheLimit() {
+        let limits = CoverageParseLimits(maximumEntries: 3)
+        let text = "SF:a.swift\nDA:1,1\nDA:2,0\nBRDA:2,0,0,1\nend_of_record\n"
+        XCTAssertNoThrow(try LCOVParser.parse(text, limits: limits))
+        XCTAssertThrowsError(try LCOVParser.parse(text + "SF:b.swift\nDA:1,1\n", limits: limits)) { error in
+            XCTAssertEqual(
+                error as? CoverageParseError,
+                CoverageParseError(reason: .entryLimitExceeded, line: 7, record: "DA:1,1")
+            )
+        }
+        XCTAssertThrowsError(try CoverageFormat.parse(detecting: text, limits: CoverageParseLimits(maximumEntries: 2)))
+        XCTAssertEqual(
+            CoverageParseError(reason: .entryLimitExceeded).description,
+            "more coverage entries than the limit"
+        )
+    }
+
+    /// A parse that runs in a cancelled task stops, so a host can abandon a long import.
+    func testParsersStopWhenTheirTaskIsCancelled() async {
+        let go = "mode: set\n" + (1 ... 10000).map { "a.go:\($0).1,\($0).9 1 1" }.joined(separator: "\n")
+        let lcov = "SF:a.swift\n" + (1 ... 10000).map { "DA:\($0),1" }.joined(separator: "\n")
+        for text in [go, lcov] {
+            let (started, resume) = AsyncStream<Void>.makeStream()
+            let task = Task { () throws -> CoverageData in
+                // Waits until cancelled, so the parse always runs in a cancelled task.
+                for await _ in started {}
+                return try CoverageFormat.parse(detecting: text)
+            }
+            task.cancel()
+            resume.finish()
+            do {
+                _ = try await task.value
+                XCTFail("The parse finished in a cancelled task")
+            } catch {
+                XCTAssertTrue(error is CancellationError, "\(error)")
+            }
+        }
+    }
+
     func testEmptyAndWhitespaceOnlyCoverageIsEmpty() throws {
         for text in ["", "  \n\n\t\r\n", "\u{FEFF}", "\u{FEFF}\n  \n"] {
             XCTAssertEqual(try CoverageFormat.parse(detecting: text), CoverageData(files: []), text.debugDescription)

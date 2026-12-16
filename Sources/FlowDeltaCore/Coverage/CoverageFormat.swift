@@ -19,25 +19,41 @@ public enum CoverageFormat: String, Codable, CaseIterable, Sendable {
         return nil
     }
 
-    /// Parses `text` in this format.
-    public func parse(_ text: String) throws -> CoverageData {
+    /// Parses `text` in this format, within `limits`. Throws `CancellationError` when the task is cancelled.
+    public func parse(_ text: String, limits: CoverageParseLimits = .default) throws -> CoverageData {
         switch self {
-        case .lcov: try LCOVParser.parse(text)
-        case .goCoverProfile: try GoCoverProfileParser.parse(text)
+        case .lcov: try LCOVParser.parse(text, limits: limits)
+        case .goCoverProfile: try GoCoverProfileParser.parse(text, limits: limits)
         }
     }
 
-    /// Parses `text` in the format it appears to be in. Text with no records, such as an empty file, holds no
-    /// coverage.
-    public static func parse(detecting text: String) throws -> CoverageData {
+    /// Parses `text` in the format it appears to be in, within `limits`. Text with no records, such as an empty
+    /// file, holds no coverage.
+    public static func parse(detecting text: String, limits: CoverageParseLimits = .default) throws -> CoverageData {
         if CoverageText.lines(text).allSatisfy(\.text.isEmpty) {
             return CoverageData(files: [])
         }
         guard let format = detect(text) else {
             throw CoverageParseError(reason: .unrecognizedFormat, line: 1)
         }
-        return try format.parse(text)
+        return try format.parse(text, limits: limits)
     }
+}
+
+/// How much coverage one parse may build. A Go block counts once for every line it spans, so a small damaged
+/// profile can describe far more lines than its size suggests; the budget bounds them all together.
+public struct CoverageParseLimits: Hashable, Sendable {
+    /// The most line and branch entries a parse may produce, counting each line a Go block spans.
+    public var maximumEntries: Int
+
+    public init(maximumEntries: Int = 10_000_000) {
+        self.maximumEntries = maximumEntries
+    }
+
+    public static let `default` = CoverageParseLimits()
+
+    /// How many records a parser reads between checks for cancellation.
+    static let cancellationInterval = 4096
 }
 
 /// Why coverage text could not be read.
@@ -51,6 +67,8 @@ public struct CoverageParseError: Error, Hashable, Sendable, CustomStringConvert
         case recordOutsideFile
         /// A record does not have the fields its type needs.
         case malformedRecord
+        /// The coverage describes more lines and branches than `CoverageParseLimits.maximumEntries`.
+        case entryLimitExceeded
 
         var displayName: String {
             switch self {
@@ -58,6 +76,7 @@ public struct CoverageParseError: Error, Hashable, Sendable, CustomStringConvert
             case .missingMode: "missing mode line"
             case .recordOutsideFile: "record outside a source file"
             case .malformedRecord: "malformed record"
+            case .entryLimitExceeded: "more coverage entries than the limit"
             }
         }
     }

@@ -4,11 +4,15 @@ public enum UnifiedDiffParserError: Error, Equatable {
     case malformedHunkHeader(String)
 }
 
+/// Reads `git diff` output. Lines end at each LF byte, so a patch of CRLF source keeps its hunks apart: in Swift,
+/// `"\r\n"` is one `Character`, and splitting on the `Character` `"\n"` would join a CRLF line to the next. Header
+/// and path lines are read without a trailing CR; hunk body lines keep theirs, as the source has it.
 public struct UnifiedDiffParser: Sendable {
     public init() {}
 
     public func parse(_ value: String) throws -> [UnifiedFilePatch] {
-        let lines = value.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        let lines = value.utf8.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: false)
+            .map { String(Substring($0)) }
         var patches: [UnifiedFilePatch] = []
         var oldPath: String?
         var newPath: String?
@@ -29,11 +33,11 @@ public struct UnifiedDiffParser: Sendable {
             if line.hasPrefix("diff --git ") {
                 finishPatch()
             } else if line.hasPrefix("--- ") {
-                oldPath = normalizedPath(String(line.dropFirst(4)))
+                oldPath = normalizedPath(Self.droppingCarriageReturn(line.dropFirst(4)))
             } else if line.hasPrefix("+++ ") {
-                newPath = normalizedPath(String(line.dropFirst(4)))
+                newPath = normalizedPath(Self.droppingCarriageReturn(line.dropFirst(4)))
             } else if line.hasPrefix("@@") {
-                let header = try parseHunkHeader(line)
+                let header = try parseHunkHeader(Self.droppingCarriageReturn(line[...]))
                 var body: [String] = []
                 index += 1
                 while index < lines.count,
@@ -55,6 +59,11 @@ public struct UnifiedDiffParser: Sendable {
         }
         finishPatch()
         return patches
+    }
+
+    /// `line` without the CR of a CRLF ending.
+    private static func droppingCarriageReturn(_ line: Substring) -> String {
+        String(line.hasSuffix("\r") ? line.dropLast() : line)
     }
 
     private func normalizedPath(_ value: String) -> String? {
