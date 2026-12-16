@@ -222,4 +222,33 @@ final class CoveragePathReadingTests: XCTestCase {
             )
         }
     }
+
+    /// `/ci/repo\copy=a` and `/ci/repo/copy=b` both lead `/ci/repo/copy/file.swift` with three components, the first
+    /// only once its prefix is split at `\`. The second's prefix leads the path as written, so it wins, in either
+    /// order: the three hits are `b/file.swift`'s, and `a/file.swift` stays unmatched rather than taking them.
+    func testAPrefixLeadingThePathAsWrittenWinsOverOneAsLongSplitAtBackslashes() {
+        let key = "/ci/repo/copy/file.swift"
+        let recorded = CoverageData(files: [
+            FileCoverage(path: key, lines: [1, 2, 3].map { LineCoverage(line: $0, hits: 3) })
+        ])
+        let split = CoverageRoot(prefix: "/ci/repo\\copy", directory: "a", exclusive: true)
+        let written = CoverageRoot(prefix: "/ci/repo/copy", directory: "b", exclusive: true)
+        for roots in [[split, written], [written, split]] {
+            for matchesBySuffix in [true, false] {
+                let resolution = CoveragePathResolver(roots: roots, matchesBySuffix: matchesBySuffix)
+                    .resolve(["a/file.swift", "b/file.swift"], in: recorded)
+                let context = "roots: \(roots.map(\.prefix)), matchesBySuffix: \(matchesBySuffix)"
+
+                XCTAssertEqual(
+                    resolution.matches,
+                    [CoveragePathMatch(path: "b/file.swift", coveragePaths: [key], kind: .root)],
+                    context
+                )
+                XCTAssertEqual(resolution.coverage(for: "b/file.swift")?.lines.map(\.hits), [3, 3, 3], context)
+                XCTAssertNil(resolution.coverage(for: "a/file.swift"), context)
+                XCTAssertEqual(resolution.diagnostics.map(\.path), ["a/file.swift"], context)
+                XCTAssertEqual(resolution.diagnostics.map(\.code), [.unmatchedFile], context)
+            }
+        }
+    }
 }

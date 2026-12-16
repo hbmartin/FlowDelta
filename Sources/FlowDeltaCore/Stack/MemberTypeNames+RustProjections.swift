@@ -3,9 +3,9 @@ extension MemberTypeNames {
         _ spelling: String, in module: RustModules.Module, lookup: RustLookup?, depth: Int
     ) -> Set<RustModules.Module>? {
         guard let projection = Self.rustProjection(spelling) else { return nil }
-        let location = RustTypeLocation(module: module, lookup: lookup)
+        let written = RustTypeArgument(spelling: spelling, location: .init(module: module, lookup: lookup))
         let search = RustProjectionSearch()
-        let owners = projectedRustType(projection, at: location, depth: depth + 1, search: search)
+        let owners = projectedRustType(projection, of: written, depth: depth + 1, search: search)
         return search.exhausted ? [] : Set(owners.compactMap(\.owner))
     }
 
@@ -63,7 +63,7 @@ extension MemberTypeNames {
         _ actual: String,
         declared: RustBoundScope,
         supplied: RustBoundScope,
-        bindings: [String: String]
+        filling: RustSubstitution
     ) -> Bool {
         let left = Self.rustArguments(in: RustModules.pathSegments(expected).last ?? "")
         let right = Self.rustArguments(in: RustModules.pathSegments(actual).last ?? "")
@@ -71,7 +71,7 @@ extension MemberTypeNames {
         let search = RustProjectionSearch(requiresKnownIdentity: true)
         return zip(left, right).allSatisfy { expected, actual in
             rustBoundTermAgrees(
-                expected, actual, declared: declared, supplied: supplied, bindings: bindings, search: search
+                expected, actual, declared: declared, supplied: supplied, filling: filling, search: search
             )
         }
     }
@@ -81,7 +81,7 @@ extension MemberTypeNames {
         _ actual: String,
         declared: RustBoundScope,
         supplied: RustBoundScope,
-        bindings: [String: String]
+        filling: RustSubstitution
     ) -> Bool {
         if expected == "Self", actual == "Self" {
             return true
@@ -91,29 +91,27 @@ extension MemberTypeNames {
             actual,
             declared: declared,
             supplied: supplied,
-            bindings: bindings,
+            filling: filling,
             search: RustProjectionSearch(requiresKnownIdentity: true)
         )
     }
 
+    /// Whether a candidate's bound term, which the call's substitution fills, names the caller's term. The caller's
+    /// types that fill the candidate's parameters are read where its impl writes them.
     private func rustBoundTermAgrees(
         _ expected: String,
         _ actual: String,
         declared: RustBoundScope,
         supplied: RustBoundScope,
-        bindings: [String: String],
+        filling: RustSubstitution,
         search: RustProjectionSearch
     ) -> Bool {
-        var required = rustComparisonArgument(
-            expected, in: declared.module, scope: declared.scope, parameters: declared.parameters
+        sameRustArgument(
+            rustSitedArgument(expected, at: declared.site, filling: filling),
+            rustSitedArgument(actual, at: supplied.site, filling: nil),
+            depth: 0,
+            search: search
         )
-        required.bindings = bindings.mapValues {
-            rustComparisonArgument($0, in: supplied.module, scope: supplied.scope, parameters: supplied.parameters)
-        }
-        let available = rustComparisonArgument(
-            actual, in: supplied.module, scope: supplied.scope, parameters: supplied.parameters
-        )
-        return sameRustArgument(required, available, depth: 0, search: search)
     }
 
     private struct RustProjection {
@@ -133,111 +131,6 @@ extension MemberTypeNames {
         return RustProjection(owner: qualified.owner, trait: qualified.trait, member: member)
     }
 
-    private struct RustTypeLocation: Hashable {
-        let module: RustModules.Module
-        let lookup: RustLookup?
-    }
-
-    private struct RustTypeArgument {
-        var spelling: String
-        let location: RustTypeLocation
-        var bindings: [String: Self] = [:]
-        var parameters: Set<String> = []
-        /// The reader's scope, where a trait the argument names resolves; an impl found by a projection has none.
-        var scope: MemberScope?
-        /// The item that declares `parameters`, which may be written at several locations; without one, the
-        /// parameters are those of `location` alone.
-        var binder: RustBinder?
-
-        func nested(_ spelling: String) -> Self {
-            var nested = self
-            nested.spelling = spelling
-            return nested
-        }
-
-        /// Whether a parameter of this argument's and one of the other's, of the same name, are the same parameter.
-        func sharesParameters(with other: Self) -> Bool {
-            binder == nil && other.binder == nil ? location == other.location : binder == other.binder
-        }
-
-        /// Whether a path in this argument's scope starts at a type parameter or a name the argument binds.
-        func isParameterRooted(_ path: String) -> Bool {
-            guard let first = RustModules.pathSegments(path).first, !path.hasPrefix("::") else { return false }
-            return bindings[RustModules.typeStem(first)] != nil || parameters.contains(RustModules.typeStem(first))
-        }
-    }
-
-    /// Keep the argument syntax and its lookup together when a projection returns a type from another impl.
-    private struct ScopedRustOwner {
-        let owner: RustModules.Module?
-        let source: RustTypeArgument
-
-        var arguments: [RustTypeArgument] {
-            let last = owner?.path.last ?? RustModules.pathSegments(source.spelling).last
-            return last.map { MemberTypeNames.rustArguments(in: $0).map(source.nested) } ?? []
-        }
-    }
-
-    private struct RustArgumentKey: Hashable {
-        let spelling: String
-        let location: RustTypeLocation
-        let parameters: Set<String>
-        let substitutions: [String: Int]
-    }
-
-    /// One lookup owns its visit stack, completed results and work budget. Interning gives a bound argument a
-    /// scalar identity even when multiple binders refer to it.
-    private final class RustProjectionSearch {
-        let requiresKnownIdentity: Bool
-        private var keys: [RustArgumentKey: Int] = [:]
-        var active: Set<Int> = []
-        var completed: [Int: [ScopedRustOwner]] = [:]
-        var backEdges = 0
-        private var remaining = 4096
-        private(set) var exhausted = false
-
-        init(requiresKnownIdentity: Bool = false) {
-            self.requiresKnownIdentity = requiresKnownIdentity
-        }
-
-        func step() -> Bool {
-            guard remaining > 0 else {
-                exhausted = true
-                return false
-            }
-            remaining -= 1
-            return true
-        }
-
-        func key(for argument: RustTypeArgument, depth: Int) -> Int? {
-            guard depth < 64, step() else { return nil }
-            if let bound = argument.bindings[RustModules.identifier(argument.spelling)] {
-                return key(for: bound, depth: depth + 1)
-            }
-            let names = Set(argument.spelling.split {
-                !$0.isLetter && !$0.isNumber && $0 != "_" && $0 != "#"
-            }.map { RustModules.identifier(String($0)) })
-            var substitutions: [String: Int] = [:]
-            for name in names.intersection(argument.bindings.keys).sorted() {
-                guard let bound = argument.bindings[name], let key = key(for: bound, depth: depth + 1)
-                else { return nil }
-                substitutions[name] = key
-            }
-            let key = RustArgumentKey(
-                spelling: argument.spelling,
-                location: argument.location,
-                parameters: names.intersection(argument.parameters),
-                substitutions: substitutions
-            )
-            if let interned = keys[key] {
-                return interned
-            }
-            let next = keys.count
-            keys[key] = next
-            return next
-        }
-    }
-
     private func scopedRustOwners(
         _ argument: RustTypeArgument, depth: Int, search: RustProjectionSearch
     ) -> [ScopedRustOwner] {
@@ -246,7 +139,9 @@ extension MemberTypeNames {
             return scopedRustOwners(bound, depth: depth + 1, search: search)
         }
         let location = argument.location
-        if !argument.parameters.isEmpty, let head = RustModules.pathSegments(argument.spelling).first,
+        // A path rooted in a generic names no item, but `::std::vec::Vec` is absolute whatever generic is named `std`.
+        if !argument.parameters.isEmpty, !argument.spelling.hasPrefix("::"),
+           let head = RustModules.pathSegments(argument.spelling).first,
            argument.parameters.contains(RustModules.typeStem(head))
         {
             return []
@@ -261,9 +156,7 @@ extension MemberTypeNames {
                 return []
             }
             let backEdges = search.backEdges
-            let result = projectedRustType(
-                projection, at: location, bindings: argument.bindings, depth: depth + 1, search: search
-            )
+            let result = projectedRustType(projection, of: argument, depth: depth + 1, search: search)
             search.active.remove(key)
             if backEdges == search.backEdges, !search.exhausted {
                 search.completed[key] = result
@@ -271,21 +164,29 @@ extension MemberTypeNames {
             return result
         }
         let owners = rustOwners(argument.spelling, in: location.module, lookup: location.lookup, depth: depth)
-        return owners.isEmpty ? [.init(owner: nil, source: argument)] : owners.map {
-            .init(owner: $0, source: argument)
+        let block = rustDeclaringBlock(of: argument)
+        return owners.isEmpty ? [.init(owner: nil, source: argument, block: block)] : owners.map {
+            .init(owner: $0, source: argument, block: block)
         }
     }
 
+    /// The block around the reader whose own item a bare type name names, which is then no type of the module's.
+    private func rustDeclaringBlock(of argument: RustTypeArgument) -> RustDeclaringBlock? {
+        guard let lookup = argument.location.lookup, let name = Self.rustBareTypeName(argument.spelling),
+              case let .declared(_, block)? = rustBlockTypeBinding(name, in: argument.location.module, lookup: lookup)
+        else { return nil }
+        return RustDeclaringBlock(file: lookup.file, range: block)
+    }
+
+    /// The type that an impl gives the member a projection names, where `projected` is the projection as written.
+    /// Its owner keeps the generics, binder and substitution of where it is written, so `<Key as Has>::Item` over a
+    /// generic `Key` is no member of a struct `Key`.
     private func projectedRustType(
-        _ projection: RustProjection,
-        at location: RustTypeLocation,
-        bindings: [String: RustTypeArgument] = [:],
-        depth: Int,
-        search: RustProjectionSearch
+        _ projection: RustProjection, of projected: RustTypeArgument, depth: Int, search: RustProjectionSearch
     ) -> [ScopedRustOwner] {
         guard depth < 64, search.step(), let index = rustIndex else { return [] }
-        let argument = RustTypeArgument(spelling: projection.owner, location: location, bindings: bindings)
-        let owners = scopedRustOwners(argument, depth: depth, search: search)
+        let location = projected.location
+        let owners = scopedRustOwners(projected.nested(projection.owner), depth: depth, search: search)
         let traits = rustOwners(projection.trait, in: location.module, lookup: location.lookup, depth: depth)
         guard owners.count == 1, traits.count == 1, let written = owners.first,
               let owner = written.owner, let trait = traits.first
@@ -303,7 +204,7 @@ extension MemberTypeNames {
                 let source = RustTypeArgument(spelling: entry.owner, location: .init(module: context, lookup: local))
                 let declaredOwners = scopedRustOwners(source, depth: depth, search: search)
                 guard declaredOwners.count == 1, let declared = declaredOwners.first, let nominal = declared.owner,
-                      Self.nominalRustOwner(nominal) == Self.nominalRustOwner(owner),
+                      Self.nominalRustOwner(nominal) == Self.nominalRustOwner(owner), declared.block == written.block,
                       rustOwners(entry.trait, in: context, lookup: local, depth: depth) == [trait],
                       let bindings = rustProjectionBindings(
                           entry, declared: declared, written: written, depth: depth, search: search
@@ -360,7 +261,9 @@ extension MemberTypeNames {
         }
         let declared = scopedRustOwners(expected, depth: depth, search: search)
         let written = scopedRustOwners(actual, depth: depth, search: search)
-        guard declared.count == 1, written.count == 1, let left = declared.first, let right = written.first
+        // A block's own type is the same only as itself, never the module's type at the path the index records it at.
+        guard declared.count == 1, written.count == 1, let left = declared.first, let right = written.first,
+              left.block == right.block
         else { return false }
         switch (left.owner, right.owner) {
         case let (left?, right?):
@@ -392,9 +295,8 @@ extension MemberTypeNames {
         if let substitution = actual.bindings[rightName] {
             return sameRustArgument(expected, substitution, depth: depth + 1, search: search)
         }
-        if expected.parameters.contains(leftName) || actual.parameters.contains(rightName) {
-            return leftName == rightName && expected.sharesParameters(with: actual)
-                && expected.parameters.contains(leftName) && actual.parameters.contains(rightName)
+        if let same = expected.sameParameter(leftName, as: rightName, of: actual) {
+            return same
         }
         let left = Self.rustTypeList(expected.spelling, separator: "=")
         let right = Self.rustTypeList(actual.spelling, separator: "=")
@@ -404,7 +306,7 @@ extension MemberTypeNames {
             return sameRustArgument(expected.nested(left[1]), actual.nested(right[1]), depth: depth + 1, search: search)
         }
         if sameRustParameterPath(expected, actual, depth: depth, search: search)
-            || sameRustParameterProjection(expected, actual, depth: depth, search: search)
+            || sameRustProjection(expected, actual, depth: depth, search: search)
         {
             return true
         }
@@ -429,14 +331,14 @@ extension MemberTypeNames {
             }
     }
 
-    /// Whether projections such as `<I as Iterator>::Item`, one with an owner rooted like such a path, take the same
-    /// member of one trait, with agreeing arguments, from agreeing owners.
-    private func sameRustParameterProjection(
+    /// Whether projections such as `<I as Iterator>::Item` take the same member of one trait, with agreeing
+    /// arguments, from agreeing owners. This holds whatever the owners are, as for `<Subject<T> as Has>::Item` over a
+    /// struct that only a where clause says implements `Has`, so it decides before an impl normalizes either side.
+    private func sameRustProjection(
         _ expected: RustTypeArgument, _ actual: RustTypeArgument, depth: Int, search: RustProjectionSearch
     ) -> Bool {
         guard let left = Self.rustProjection(expected.spelling), let right = Self.rustProjection(actual.spelling),
-              let leftScope = expected.scope, let rightScope = actual.scope, left.member == right.member,
-              expected.isParameterRooted(left.owner) || actual.isParameterRooted(right.owner)
+              let leftScope = expected.scope, let rightScope = actual.scope, left.member == right.member
         else { return false }
         let leftTrait = RustModules.pathSegments(left.trait).last ?? ""
         let rightTrait = RustModules.pathSegments(right.trait).last ?? ""
@@ -484,10 +386,8 @@ extension MemberTypeNames {
         case let (.slice(left), .slice(right)):
             return same(left, right)
         case let (.array(left, leftLength), .array(right, rightLength)):
-            guard let leftCount = rustArrayLength(leftLength, at: expected.location),
-                  let rightCount = rustArrayLength(rightLength, at: actual.location)
-            else { return false }
-            return leftCount == rightCount && same(left, right)
+            return sameRustArrayLength(expected.nested(leftLength), actual.nested(rightLength), depth: depth + 1)
+                && same(left, right)
         default:
             return false
         }
@@ -500,6 +400,27 @@ extension MemberTypeNames {
         init(_ constant: RustModules.ArrayLengthConstant, file: String) {
             self = constant.literal.map(Self.literal) ?? .constant(file: file, offset: constant.offset)
         }
+    }
+
+    /// Whether two array lengths are the same: a const generic as a substitution fills it, or as the parameter of its
+    /// name that the same item declares, and otherwise the same value of a literal or constant item.
+    private func sameRustArrayLength(_ expected: RustTypeArgument, _ actual: RustTypeArgument, depth: Int) -> Bool {
+        guard depth < 64 else { return false }
+        let leftName = RustModules.identifier(expected.spelling)
+        let rightName = RustModules.identifier(actual.spelling)
+        if let filled = expected.bindings[leftName] {
+            return sameRustArrayLength(filled, actual, depth: depth + 1)
+        }
+        if let filled = actual.bindings[rightName] {
+            return sameRustArrayLength(expected, filled, depth: depth + 1)
+        }
+        if let same = expected.sameParameter(leftName, as: rightName, of: actual) {
+            return same
+        }
+        guard let left = rustArrayLength(expected.spelling, at: expected.location),
+              let right = rustArrayLength(actual.spelling, at: actual.location)
+        else { return false }
+        return left == right
     }
 
     private func rustArrayLength(_ spelling: String, at location: RustTypeLocation) -> RustArrayLength? {
@@ -527,7 +448,10 @@ extension MemberTypeNames {
         else { return nil }
         let prefix = path.path.dropLast()
         let parents = prefix.isEmpty && !path.absolute ? [location.module] : rustOwners(
-            (path.absolute ? "::" : "") + prefix.joined(separator: "::"), in: location.module, lookup: lookup
+            (path.absolute ? "::" : "") + prefix.joined(separator: "::"),
+            in: location.module,
+            lookup: lookup,
+            externCrate: path.externCrate
         )
         let matches = Set(parents.flatMap { parent in
             index.arrayLengths[.init(crate: parent.crate, path: parent.path + [name]), default: []]
@@ -641,7 +565,7 @@ extension MemberTypeNames {
         }
         // A complex non-path spelling keeps its whole spelling. A generic path keeps its constructor and
         // is compared recursively, so equal text cannot hide different indexed arguments.
-        let qualified = path.count > 1 && isUnanalyzedRustCrate(root, absolute: expanded.absolute, in: location.module)
+        let qualified = path.count > 1 && isUnanalyzedRustCrate(expanded, in: location.module)
         let external = !lexical && !localRoot
             && (standardRoot || (requiresKnownIdentity ? qualified : expanded.absolute || expanded.expanded))
         return .init(path: path, external: external, standard: false, bindings: Set(bindings), globs: globs)

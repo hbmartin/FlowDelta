@@ -303,7 +303,8 @@ private struct RustFileSyntax {
         case "extern_crate_declaration":
             if let name = spelling(node.child(byFieldName: "name")) {
                 let local = spelling(node.child(byFieldName: "alias")) ?? name
-                addImport(UsePath(segments: [name], absolute: true), as: local, at: location, into: &facts)
+                let crate = UsePath(segments: [name], absolute: true)
+                addImport(crate, as: local, externCrate: true, at: location, into: &facts)
             }
             return true
         case "function_item", "function_signature_item":
@@ -499,11 +500,15 @@ private struct RustFileSyntax {
         return borrowed ? [mutable ? "&mut" : "&"] : []
     }
 
+    /// The names of the type and const parameters a node declares. Each names the parameter, never an item of its
+    /// name, where it is in scope, so a const generic `N` is no module constant `N`.
     private func typeParameters(of node: Node) -> Set<String> {
         var child = node.child(byFieldName: "type_parameters")?.namedChild(at: 0)
         var result: Set<String> = []
         while let parameter = child {
-            if parameter.nodeType == "type_parameter", let name = parameter.child(byFieldName: "name") {
+            if ["type_parameter", "const_parameter"].contains(parameter.nodeType ?? ""),
+               let name = parameter.child(byFieldName: "name")
+            {
                 result.insert(RustModules.identifier(written(name)))
             }
             child = parameter.nextNamedSibling
@@ -559,6 +564,7 @@ private struct RustFileSyntax {
         _ path: UsePath,
         as alias: String? = nil,
         allowsAnonymous: Bool = false,
+        externCrate: Bool = false,
         at location: Location,
         into facts: inout RustModules.FileFacts
     ) {
@@ -567,9 +573,10 @@ private struct RustFileSyntax {
             segments.removeLast()
         }
         guard let local = alias ?? segments.last, local != "self" else { return }
-        let binding = RustModules.Import(
+        var binding = RustModules.Import(
             path: segments, local: local, module: location.module, scope: location.scope, absolute: path.absolute
         )
+        binding.externCrate = externCrate ? true : nil
         if local != "_" {
             facts.imports.append(binding)
         } else if allowsAnonymous {

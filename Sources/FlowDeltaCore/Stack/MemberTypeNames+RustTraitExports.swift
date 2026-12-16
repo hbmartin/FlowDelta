@@ -93,7 +93,8 @@ extension MemberTypeNames {
         if imports.contains(where: { binding in
             guard paths.contains(where: { $0.last == binding.path.last }) else { return false }
             let written = (binding.absolute ? "::" : "") + binding.path.joined(separator: "::")
-            return rustTraitOrigins(written, in: module, lookup: rustImportLookup(binding, file: lookup.file))
+            let declared = rustImportLookup(binding, file: lookup.file)
+            return rustTraitOrigins(written, in: module, lookup: declared, externCrate: binding.externCrate == true)
                 .contains { imported in
                     guard case let .dependency(path) = imported else { return false }
                     return paths.contains { Self.dependencyPathsMayNameOneTrait($0, path) }
@@ -108,6 +109,17 @@ extension MemberTypeNames {
             else { return false }
             return paths.contains { $0.first == root }
         }
+    }
+
+    /// Whether the import names the trait, read by its own path where it is declared. An `extern crate` binding names
+    /// its crate in every edition (`Import.externCrate`), never what a Rust 2015 crate root binds to the crate's name.
+    func rustImportNamesTrait(
+        _ binding: RustModules.Import, in module: RustModules.Module, file: String, origins: Set<RustTraitOrigin>
+    ) -> Bool {
+        let written = (binding.absolute ? "::" : "") + binding.path.joined(separator: "::")
+        let lookup = rustImportLookup(binding, file: file)
+        let resolved = rustTraitOrigins(written, in: module, lookup: lookup, externCrate: binding.externCrate == true)
+        return resolved.count == 1 && resolved.isSubset(of: origins)
     }
 
     /// Whether two paths into one dependency can name one trait: a crate re-exports traits that its modules
@@ -129,11 +141,15 @@ extension MemberTypeNames {
         return path
     }
 
-    /// Whether the trait is one of those that the implicit prelude brings into method scope in the module
-    /// (`rustPreludeTraits(in:)`), whose identity is its bare name.
-    package func isRustPreludeTrait(_ origin: RustTraitOrigin, in module: RustModules.Module) -> Bool {
+    /// Whether the trait is one of those that the implicit prelude brings into method scope in the module, read at
+    /// the scope where the code is written when it is given (`rustPreludeTraits(in:lookup:)`), whose identity is its
+    /// bare name.
+    package func isRustPreludeTrait(
+        _ origin: RustTraitOrigin, in module: RustModules.Module, scope: MemberScope? = nil
+    ) -> Bool {
         guard case let .standard(path) = origin, path.count == 1, let name = path.first else { return false }
-        return rustPreludeTraits(in: module).contains(name)
+        let lookup = scope.map { RustLookup(file: $0.path, inline: $0.rustInlineModule, offset: $0.rustOffset ?? -1) }
+        return rustPreludeTraits(in: module, lookup: lookup).contains(name)
     }
 
     /// Whether a use or a glob visible in the scope brings the trait in, whatever the implicit prelude does: a named,
@@ -167,9 +183,13 @@ extension MemberTypeNames {
     /// whatever shadows their names; this narrows it to the prelude the module actually has, without reversing it.
     /// That is std's, or core's in a `#![no_std]` crate, which has no `ToOwned` or `ToString`; before the 2021
     /// edition it has no `FromIterator`, `TryFrom` or `TryInto`; and under `#[no_implicit_prelude]` there is none.
-    /// An unknown edition is taken to be 2021, and a module outside the analyzed crates has std's prelude.
-    func rustPreludeTraits(in module: RustModules.Module) -> Set<String> {
-        guard let prelude = rustIndex?.prelude(of: module) else { return Self.preludeTraits }
+    /// An unknown edition is taken to be 2021, and a module outside the analyzed crates has std's prelude. Where the
+    /// lookup tells the file and the inline modules that the code is written in, the prelude there applies, which an
+    /// alternate declaration of the module does not change.
+    func rustPreludeTraits(in module: RustModules.Module, lookup: RustLookup? = nil) -> Set<String> {
+        guard let index = rustIndex else { return Self.preludeTraits }
+        let prelude = lookup.map { index.prelude(of: module, file: $0.file, inline: $0.inline) }
+            ?? index.prelude(of: module)
         guard prelude.isImplicit else { return [] }
         switch (prelude.isStandard, prelude.edition >= 2021) {
         case (true, true): return Self.preludeTraits
@@ -183,9 +203,10 @@ extension MemberTypeNames {
     /// own prelude lacks it, if the glob's module exports it. Where the module's prelude has the trait, the prelude
     /// gives it the same identity.
     func rustStandardGlobPreludeTrait(
-        _ name: String, glob path: [String], in module: RustModules.Module
+        _ name: String, glob path: [String], in module: RustModules.Module, lookup: RustLookup
     ) -> Set<RustTraitOrigin> {
-        guard Self.standardGlobPreludeTraits(path).contains(name), !rustPreludeTraits(in: module).contains(name)
+        guard Self.standardGlobPreludeTraits(path).contains(name),
+              !rustPreludeTraits(in: module, lookup: lookup).contains(name)
         else { return [] }
         return [.standard([name])]
     }

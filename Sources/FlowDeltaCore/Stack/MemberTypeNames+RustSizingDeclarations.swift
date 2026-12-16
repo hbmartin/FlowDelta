@@ -66,11 +66,16 @@ extension MemberTypeNames {
             RustSitedType(spelling: base, site: written ?? site, substitution: written == nil ? nil : substitution)
         }
 
-        /// The caller's generic or other type that the owner is: the owner as written, unless it is a parameter of
-        /// the site where the projection is written, which the call fills with a caller's type, if any.
-        var callerBase: String? {
-            guard let written, written.parameters.contains(base) else { return base }
-            return substitution?.types[base].map(MemberTypeNames.rustNormalized)
+        /// The caller's type that the owner is, with where it is written: the owner itself, at `site` or where the
+        /// projection is written, or for a parameter of the site where the projection is written, the caller's type
+        /// that the call fills it with, where the caller writes it, if any.
+        func callerBase(at site: RustTypeSite) -> RustSitedType? {
+            guard let written else { return RustSitedType(spelling: base, site: site) }
+            guard written.parameters.contains(base) else { return RustSitedType(spelling: base, site: written) }
+            return substitution.flatMap { filled in
+                filled.types[base]
+                    .map { RustSitedType(spelling: MemberTypeNames.rustNormalized($0), site: filled.site) }
+            }
         }
     }
 
@@ -231,18 +236,31 @@ extension MemberTypeNames {
         return rustAnyBoundProvesSized(bounds, in: module, scope: scope, search: &search)
     }
 
-    /// The traits whose supertraits a proof is reading, so that a cycle stops it, and how many more it may read.
+    /// What a proof that follows supertraits knows. A trait that many paths reach answers once, so the order of the
+    /// bounds does not change what a hierarchy proves. A cycle or the depth limit stops only the path it is on, and
+    /// the unknown answers it gives the traits on that path are not kept for another path.
     private struct RustSupertraitSearch {
-        var active: Set<RustModules.Module> = []
-        var remaining = 64
+        /// The traits whose supertraits the proof is reading, from the first, each with its depth on the path.
+        var path: [RustModules.Module: Int] = [:]
+        /// Each trait's answer, once one that holds on any path is known.
+        var known: [RustModules.Module: Bool?] = [:]
+        /// The depth of the shallowest trait on the path that a cycle returned to, or 0 past the depth limit, since
+        /// the innermost trait being read began.
+        var stopped = Int.max
+        /// How many more traits the proof may read, which bounds its work where cycles keep answers from being kept.
+        var remaining = 1024
     }
 
+    /// The most traits a path of supertraits may follow.
+    private static let rustSupertraitDepth = 64
+
     /// Whether a bound proves its subject `Sized`, where its trait's name resolves. A trait in the analysis answers
-    /// as its supertraits do (`rustTraitImpliesSized`). Any other name proves nothing unless it may mean a standard
-    /// trait that implies `Sized`, as `Clone` or `std::clone::Clone` may. Such a name is true for `Sized` or a
-    /// standard trait that has it as a supertrait, false for any other standard trait, and nil when it may mean
-    /// either, as when several traits, none, a glob of another crate or a dependency's item, which may re-export the
-    /// standard one, may give it.
+    /// as its supertraits do (`rustTraitImpliesSized`). A block around the bound may bind the name to its own trait
+    /// instead, whose supertraits are not indexed, and the answer is then nil. Any other name proves nothing unless
+    /// it may mean a standard trait that implies `Sized`, as `Clone` or `std::clone::Clone` may. Such a name is true
+    /// for `Sized` or a standard trait that has it as a supertrait, false for any other standard trait, and nil when
+    /// it may mean either, as when several traits, none, a glob of another crate or a dependency's item, which may
+    /// re-export the standard one, may give it.
     func rustBoundProvesSized(_ bound: String, in module: RustModules.Module, scope: MemberScope) -> Bool? {
         rustAnyBoundProvesSized([bound], in: module, scope: scope)
     }
@@ -250,8 +268,11 @@ extension MemberTypeNames {
     private func rustBoundProvesSized(
         _ bound: String, in module: RustModules.Module, scope: MemberScope, search: inout RustSupertraitSearch
     ) -> Bool? {
-        let origins = rustTraitOrigins(Self.rustBoundTrait(bound), in: module, scope: scope)
+        let name = Self.rustBoundTrait(bound)
+        let origins = rustTraitOrigins(name, in: module, scope: scope)
         if origins.count == 1, case let .indexed(trait)? = origins.first {
+            // The index records a block's own trait at its module's path, as if it were the module's.
+            guard rustLexicalTypeName(name, in: module, scope: scope) == .indexed(trait) else { return nil }
             return rustTraitImpliesSized(trait, reader: scope, search: &search)
         }
         guard RustModules.boundMayImplySized(bound) else { return false }
@@ -266,21 +287,54 @@ extension MemberTypeNames {
 
     /// Whether a trait in the analysis implies `Sized`: true when one of its supertraits does, each resolved where the
     /// trait is declared, and false when none may. It is nil when a supertrait may or may not, when no declaration
-    /// of the trait is known or its declarations disagree, and in a cycle of supertraits or past a long chain.
+    /// of the trait is known, a configuration may leave one out or its declarations disagree, and in a cycle of
+    /// supertraits or past a long chain (`RustSupertraitSearch`).
     private func rustTraitImpliesSized(
         _ trait: RustModules.Module, reader: MemberScope, search: inout RustSupertraitSearch
     ) -> Bool? {
-        guard search.remaining > 0, search.active.insert(trait).inserted else { return nil }
+        if let known = search.known[trait] {
+            return known
+        }
+        let depth = search.path.count
+        if let cycle = search.path[trait] {
+            search.stopped = min(search.stopped, cycle)
+            return nil
+        }
+        guard depth < Self.rustSupertraitDepth, search.remaining > 0 else {
+            search.stopped = 0
+            return nil
+        }
         search.remaining -= 1
-        defer { search.active.remove(trait) }
+        search.path[trait] = depth
+        let outer = search.stopped
+        search.stopped = .max
+        let answer = rustSupertraitsImplySized(trait, reader: reader, search: &search)
+        search.path[trait] = nil
+        // A proof or a disproof holds on any path. An unknown answer does too, unless a cycle or the depth limit
+        // stopped a path above this trait.
+        if answer != nil || search.stopped >= depth {
+            search.known[trait] = answer
+        }
+        search.stopped = min(outer, search.stopped)
+        return answer
+    }
+
+    /// Whether the supertraits of each of a trait's declarations imply `Sized`, which they must all agree on.
+    private func rustSupertraitsImplySized(
+        _ trait: RustModules.Module, reader: MemberScope, search: inout RustSupertraitSearch
+    ) -> Bool? {
         let module = RustModules.Module(crate: trait.crate, path: Array(trait.path.dropLast()))
         var answers: Set<Bool?> = []
         for entry in rustTraitSupertraits[trait] ?? [] {
             let declaration = entry.declaration
+            guard let supertraits = declaration.supertraits else {
+                answers.insert(nil)
+                continue
+            }
             let scope = Self.rustDeclarationScope(
                 file: entry.file, path: declaration.trait, offset: declaration.offset, reader: reader, index: rustIndex
             )
-            answers.insert(rustAnyBoundProvesSized(declaration.supertraits, in: module, scope: scope, search: &search))
+            answers.insert(rustAnyBoundProvesSized(supertraits, in: module, scope: scope, search: &search))
         }
         guard answers.count == 1, let answer = answers.first else { return nil }
         return answer
@@ -344,17 +398,24 @@ extension MemberTypeNames {
         return rustSitedTypesAgree(subject, base)
     }
 
-    /// Whether two trait instances are the same: the same trait, with arguments that name the same types where
-    /// each is written (`rustSitedTypesAgree`). A spelling alone does not say, as two modules may each declare a
-    /// `Key`, and a function's generic `Key` is neither, while `<T as Has>::Item` is the same over the same `T`.
+    /// Whether two trait instances are the same: the same trait (`rustIsSameTrait`), with arguments that name the
+    /// same types where each is written (`rustSitedTypesAgree`). A spelling alone does not say, as two modules may
+    /// each declare a `Key`, and a function's generic `Key` is neither, while `<T as Has>::Item` is the same over the
+    /// same `T`.
     func rustIsSameTraitInstance(_ left: RustProjectionTrait, _ right: RustProjectionTrait) -> Bool {
-        left.origins == right.origins && left.arguments.count == right.arguments.count
+        Self.rustIsSameTrait(left.origins, right.origins) && left.arguments.count == right.arguments.count
             && zip(left.arguments, right.arguments).allSatisfy { expected, actual in
                 rustSitedTypesAgree(
                     RustSitedType(spelling: expected, site: left.site, substitution: left.substitution),
                     RustSitedType(spelling: actual, site: right.site, substitution: right.substitution)
                 )
             }
+    }
+
+    /// Whether two names' origins are one trait. Only a trait whose origin is known is the same as another, so two
+    /// whose names resolve to nothing, such as two traits a macro declares, are never the same.
+    static func rustIsSameTrait(_ left: Set<RustTraitOrigin>, _ right: Set<RustTraitOrigin>) -> Bool {
+        !left.isEmpty && left == right
     }
 
     /// The associated type a spelling names, if it is `<T as Trait>::Name` or `P::Name` for a parameter `P`.

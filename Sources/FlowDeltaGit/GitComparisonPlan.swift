@@ -71,6 +71,11 @@ struct GitComparisonPlan: Sendable {
         }
     }
 
+    /// Whether git reads the index to compare it, or to list the working tree's tracked files.
+    var readsIndex: Bool {
+        base == .index || target == .index || target == .workingTree
+    }
+
     /// `--cached` when the target is the index, so `git diff` compares a commit with the index.
     var cachedOption: [String] {
         target == .index ? ["--cached"] : []

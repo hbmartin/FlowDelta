@@ -156,6 +156,18 @@ extension MemberTypeNames {
             + method.map { ScopedRustBound(predicate: $0, location: body) }
     }
 
+    /// Where the caller's impl writes its type, whose arguments a call fills a candidate's parameters with: the
+    /// impl's header, where the impl's generics are in scope but not the method's, so that `impl Wrap<Token>` names
+    /// its module's `Token` even in a method with a generic of that name.
+    private static func rustReceiverSite(own: RustSelfContext, module: RustModules.Module) -> RustTypeSite {
+        RustTypeSite(
+            module: module,
+            scope: own.implementation.map { own.scope.atRustOffset($0.offset) } ?? own.scope,
+            parameters: own.implementation?.typeParameters ?? [],
+            binder: RustBinder(own.scope)
+        )
+    }
+
     private func rustInherentApplicability(
         _ candidate: RustCallableResult, own: RustSelfContext, module: RustModules.Module
     ) -> RustApplicability {
@@ -197,6 +209,7 @@ extension MemberTypeNames {
             in: candidate.module,
             scope: candidate.scope
         )
+        let filling = RustSubstitution(types: bindings, site: Self.rustReceiverSite(own: own, module: module))
         if !sameImpl, bindings.contains(where: { parameter, actual in
             !bounds.contains { $0.predicate.subject == parameter && rustIsSized($0, relaxed: true) }
                 && rustSizing(actual, own: own, module: module, available: available) == .different
@@ -205,9 +218,7 @@ extension MemberTypeNames {
         }
         var applicability = RustApplicability.applies
         for bound in bounds {
-            let result = rustBoundApplicability(
-                bound, bindings: bindings, available: available, own: own, module: module
-            )
+            let result = rustBoundApplicability(bound, filling: filling, available: available, own: own, module: module)
             if result == .different {
                 return .different
             }
@@ -296,7 +307,7 @@ extension MemberTypeNames {
 
     private func rustBoundApplicability(
         _ required: ScopedRustBound,
-        bindings: [String: String],
+        filling: RustSubstitution,
         available: [ScopedRustBound],
         own: RustSelfContext,
         module: RustModules.Module
@@ -309,7 +320,7 @@ extension MemberTypeNames {
         if rustIsSized(required, relaxed: false) {
             // A subject the call binds is the caller's type. Any other is written where the bound is, which is where
             // the trait of a projection such as `<T as Side>::Item` resolves.
-            if let actual = bindings[predicate.subject] {
+            if let actual = filling.types[predicate.subject] {
                 return rustSizing(Self.rustNormalized(actual), own: own, module: module, available: available)
             }
             return rustSizing(
@@ -318,13 +329,13 @@ extension MemberTypeNames {
                 module: module,
                 available: available,
                 writtenIn: required.location,
-                filling: bindings
+                filling: filling
             )
         }
         let mustHave = rustTraitOrigins(bound, in: required.location.module, scope: required.location.scope)
         guard mustHave.count == 1 else {
             let matches = available.contains {
-                rustBoundIsWrittenTheSame(required, as: $0, origins: mustHave, bindings: bindings)
+                rustBoundIsWrittenTheSame(required, as: $0, origins: mustHave, filling: filling)
             }
             return matches ? .applies : .uncertain
         }
@@ -335,14 +346,14 @@ extension MemberTypeNames {
                     entry.predicate.subject,
                     declared: required.location,
                     supplied: entry.location,
-                    bindings: bindings
+                    filling: filling
                 )
                 && rustBoundArgumentsAgree(
                     bound,
                     entry.predicate.bound,
                     declared: required.location,
                     supplied: entry.location,
-                    bindings: bindings
+                    filling: filling
                 )
         }
         return matches ? .applies : .uncertain
@@ -358,7 +369,7 @@ extension MemberTypeNames {
         _ required: ScopedRustBound,
         as entry: ScopedRustBound,
         origins: Set<RustTraitOrigin>,
-        bindings: [String: String]
+        filling: RustSubstitution
     ) -> Bool {
         let bound = Self.rustNormalized(required.predicate.bound)
         let declared = required.location
@@ -371,7 +382,7 @@ extension MemberTypeNames {
                   entry.predicate.subject,
                   declared: declared,
                   supplied: supplied,
-                  bindings: bindings
+                  filling: filling
               )
         else { return false }
         return Self.rustTypeRoots(in: bound).allSatisfy { name in
@@ -381,7 +392,7 @@ extension MemberTypeNames {
             let parameter = declared.parameters.contains(name)
             guard parameter == supplied.parameters.contains(name) else { return false }
             if parameter {
-                return bindings[name].map(Self.rustNormalized) == name
+                return filling.types[name].map(Self.rustNormalized) == name
             }
             guard let left = rustLexicalTypeName(name, in: declared.module, scope: declared.scope)
             else { return false }
@@ -404,25 +415,30 @@ extension MemberTypeNames {
     /// Whether `subject`, a type the caller writes in `module`, is `Sized`: a type parameter unless the caller
     /// relaxes it, and `Self` as its impl's type. A trait's default function may run for an unsized `Self`. A
     /// predicate the caller states for `Self`, for the impl's type as written, or for the same associated type
-    /// spelled another way, decides before its structure. A subject that a bound at `writtenIn` writes, rather than
-    /// the caller, names the trait of a projection such as `<T as Side>::Item` there, whose parameters the call
-    /// fills with the caller's types in `bindings`.
+    /// spelled another way, decides before its structure. A type the call fills a parameter with, and `Self`, are
+    /// written in the impl's header, where the method's generics are not in scope. A subject that a bound at
+    /// `writtenIn` writes, rather than the caller, names the trait of a projection such as `<T as Side>::Item` there,
+    /// whose parameters the call fills with the caller's types in `filling`.
     private func rustSizing(
         _ subject: String,
         own: RustSelfContext,
         module: RustModules.Module,
         available: [ScopedRustBound],
         writtenIn location: RustBoundScope? = nil,
-        filling bindings: [String: String] = [:]
+        filling: RustSubstitution? = nil
     ) -> RustApplicability {
+        let receiver = Self.rustReceiverSite(own: own, module: module)
+        let parameters = (own.implementation?.typeParameters ?? []).union(own.methodParameters)
+        let site = location == nil || subject == "Self" ? receiver : RustTypeSite(
+            module: module, scope: receiver.scope, parameters: parameters, binder: receiver.binder
+        )
         // `<T as Walk>::Stride` may name another trait `Walk` where a predicate spells it the same way, so such a
         // projection finds its predicates by the trait they name, below.
         let qualified = Self.rustSizingProjection(subject, isParameter: { _ in false })?.trait != nil
-        if !qualified, let stated = rustStatedSizing(of: subject, in: available) {
+        if !qualified, let stated = rustStatedSizing(of: subject, at: site, in: available) {
             return stated
         }
-        let parameters = (own.implementation?.typeParameters ?? []).union(own.methodParameters)
-        let sizing = Dictionary(uniqueKeysWithValues: parameters.map { parameter in
+        let sizing = Dictionary(uniqueKeysWithValues: site.parameters.map { parameter in
             let bounds = available.filter { Self.rustNormalized($0.predicate.subject) == parameter }
             let relaxed = bounds.contains { rustIsSized($0, relaxed: true) }
             let sized = bounds.contains { rustIsSized($0, relaxed: false) }
@@ -431,30 +447,24 @@ extension MemberTypeNames {
         let written = subject == "Self"
             ? Self.rustNormalized(own.spelling) : Self.rustTraitSelfProjection(subject, own: own) ?? subject
         guard written != "Self", subject != "Self" || own.implementation != nil else { return .uncertain }
-        if subject == "Self", let stated = rustStatedSizing(of: written, in: available) {
+        if subject == "Self", let stated = rustStatedSizing(of: written, at: site, in: available) {
             return stated
         }
-        let caller = RustTypeSite(
-            module: module,
-            scope: own.implementation.map { own.scope.atRustOffset($0.offset) } ?? own.scope,
-            parameters: parameters,
-            binder: RustBinder(own.scope)
-        )
         let bounds = available.map {
             RustSizingBound(
                 subject: Self.rustNormalized($0.predicate.subject), bound: $0.predicate.bound, site: $0.location.site
             )
         }
         guard var projection = Self.rustSizingProjection(written, isParameter: { sizing[$0] != nil }) else {
-            return rustTypeSizing(written, at: caller, parameters: sizing, bounds: bounds)
+            return rustTypeSizing(written, at: site, parameters: sizing, bounds: bounds)
         }
         if let location, written == subject, projection.trait != nil {
             projection.written = location.site
-            projection.substitution = RustSubstitution(types: bindings, site: caller)
+            projection.substitution = filling
         }
-        if let trait = rustProjectionTrait(projection, at: caller, bounds: bounds),
+        if let trait = rustProjectionTrait(projection, at: site, bounds: bounds),
            let stated = rustStatedSizing(by: rustPredicates(
-               on: projection.sitedBase(at: caller),
+               on: projection.sitedBase(at: site),
                projection,
                of: trait,
                own: own,
@@ -464,7 +474,7 @@ extension MemberTypeNames {
         {
             return stated
         }
-        return rustProjectionSizing(projection, at: caller, parameters: sizing, bounds: bounds)
+        return rustProjectionSizing(projection, at: site, parameters: sizing, bounds: bounds)
     }
 
     /// The caller's predicates on the associated type a projection names as a member of `trait`, however they
@@ -493,9 +503,18 @@ extension MemberTypeNames {
         }
     }
 
-    /// What the caller's predicates on `subject` say about its size: `Sized` proves it, and `?Sized` lifts it.
-    private func rustStatedSizing(of subject: String, in available: [ScopedRustBound]) -> RustApplicability? {
-        rustStatedSizing(by: available.filter { Self.rustNormalized($0.predicate.subject) == subject })
+    /// What the caller's predicates on `subject`, as written at `site`, say about its size: `Sized` proves it, and
+    /// `?Sized` lifts it. A predicate is on the subject when it spells it the same way with the same names as
+    /// generics where each is written, so a method's generic `Token` is not the `Token` its impl's header names.
+    private func rustStatedSizing(
+        of subject: String, at site: RustTypeSite, in available: [ScopedRustBound]
+    ) -> RustApplicability? {
+        let names = Self.rustTypeRoots(in: subject)
+        let generics = names.intersection(site.parameters)
+        return rustStatedSizing(by: available.filter {
+            Self.rustNormalized($0.predicate.subject) == subject && names
+                .intersection($0.location.parameters) == generics
+        })
     }
 
     private func rustStatedSizing(by predicates: [ScopedRustBound]) -> RustApplicability? {

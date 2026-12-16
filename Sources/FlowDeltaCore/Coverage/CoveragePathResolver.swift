@@ -107,12 +107,12 @@ public struct CoverageRoot: Hashable, Sendable {
 /// `tools/checkout/src/foo.swift`. Without `matchesBySuffix`, the host has already matched coverage to repository
 /// paths, so a coverage path is read only as Git reads it, and a `\` in it never separates.
 ///
-/// A coverage path takes the root whose prefix components lead its own and leave at least one more: of several,
-/// the root whose prefix leads the most of its components, and of roots that lead as many, the first given. The
-/// path is then read as the root's directory followed by the rest of the path. Under a root at the repository's
-/// root that is not exclusive, a path that already names a changed file as written stays as written. Coverage
-/// paths that then name the same file, such as `./src/x.ts`, `src/x.ts` and `/repo/src/x.ts` under the root
-/// `/repo`, are one file and their records merge.
+/// A coverage path takes the root whose prefix components lead its own and leave at least one more: of several, the
+/// root whose prefix leads the most of its components, then one whose prefix leads them as written over one that leads
+/// them only once its `\` separates, and then the first given. The path is then read as the root's directory followed
+/// by the rest of the path. Under a root at the repository's root that is not exclusive, a path that already names a
+/// changed file as written stays as written. Coverage paths that then name the same file, such as `./src/x.ts`,
+/// `src/x.ts` and `/repo/src/x.ts` under the root `/repo`, are one file and their records merge.
 ///
 /// Each changed file takes the coverage file with the same components. Failing that, it takes a unique suffix
 /// match: the shorter path's components end the longer one's, sharing at least two components, and neither path
@@ -280,14 +280,16 @@ public struct CoveragePathResolver: Hashable, Sendable {
         return (leading.map { $0.root.directory + plain.dropFirst($0.prefixCount) } ?? plain, leading?.root)
     }
 
-    /// The root whose prefix leads `components` with the most components, the first given of several that lead as
-    /// many, and how many components its prefix leads, or nil when no root's prefix leads them and leaves at least
-    /// one more.
+    /// The root whose prefix leads `components` with the most components, and how many components its prefix leads,
+    /// or nil when no root's prefix leads them and leaves at least one more.
     ///
     /// Components read with `\` as a separator take a prefix read the same way. Components read as Git reads them
     /// take a prefix read either way, since `/` may separate the folders a prefix separates with `\`, as
     /// `tools/checkout/src/foo.swift` separates those of `tools\checkout`. Of the two readings of a prefix that holds
-    /// a `\`, only one can lead them: a component that holds a `\` never equals one split at `\`.
+    /// a `\`, only one can lead them: a component that holds a `\` never equals one split at `\`. Of roots that lead
+    /// as many components, one whose prefix leads them as Git reads it, with `/` alone, wins over one whose prefix
+    /// leads them only split at `\`, so `/ci/repo/copy` takes `/ci/repo/copy/file.swift` from `/ci/repo\copy`; of
+    /// several still, the first given wins.
     private static func root(
         leading components: [String],
         splittingBackslashes: Bool,
@@ -296,16 +298,17 @@ public struct CoveragePathResolver: Hashable, Sendable {
         func count(_ prefix: [String]) -> Int {
             !prefix.isEmpty && components.count > prefix.count && components.starts(with: prefix) ? prefix.count : 0
         }
-        var best: (root: RootComponents, prefixCount: Int)?
+        // A root ranks by the components its prefix leads, then by whether it leads them as Git reads them.
+        var best: (root: RootComponents, prefixCount: Int, rank: (Int, Int))?
         for root in roots {
-            let prefixCount = splittingBackslashes
-                ? count(root.windowsPrefix)
-                : max(count(root.gitPrefix), count(root.windowsPrefix))
-            if prefixCount > (best?.prefixCount ?? 0) {
-                best = (root, prefixCount)
+            let asWritten = splittingBackslashes ? 0 : count(root.gitPrefix)
+            let prefixCount = max(asWritten, count(root.windowsPrefix))
+            let rank = (prefixCount, asWritten > 0 ? 1 : 0)
+            if prefixCount > 0, best.map({ rank > $0.rank }) ?? true {
+                best = (root, prefixCount, rank)
             }
         }
-        return best
+        return best.map { ($0.root, $0.prefixCount) }
     }
 
     /// Whether `path` starts with a drive, such as `C:\` or `c:/`, as only a path a tool on Windows wrote does.

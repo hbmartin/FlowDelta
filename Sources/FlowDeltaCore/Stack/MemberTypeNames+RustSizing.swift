@@ -21,6 +21,24 @@ extension MemberTypeNames {
             binder = site.binder
         }
 
+        /// The context of a type written at `site`, such as the type a bound binds: the site's module and scope, with
+        /// the parameters the site has in scope. A parameter of the context's own item keeps its size, and any other
+        /// has an unknown size, so a method's generic does not hide the type its impl's header names.
+        func reading(at site: RustTypeSite) -> RustSizingContext {
+            let same = site.binder == binder
+            var context = RustSizingContext(
+                module: site.module,
+                scope: site.scope,
+                parameters: Dictionary(uniqueKeysWithValues: site.parameters.map { name in
+                    (name, same ? parameters[name] ?? .uncertain : .uncertain)
+                }),
+                bounds: bounds,
+                rigid: rigid && same
+            )
+            context.binder = site.binder
+            return context
+        }
+
         init(
             module: RustModules.Module,
             scope: MemberScope,
@@ -177,13 +195,15 @@ extension MemberTypeNames {
     }
 
     /// An associated type is `Sized` unless the trait that declares it relaxes it. A binding such as
-    /// `Deref<Target = str>` names its type, and a constraint such as `Walk<Stride: Copy>` proves it `Sized`, but
-    /// only for the trait's own arguments. Those bounds decide first, so the order of the bounds does not matter,
-    /// and they decide even where the declaration leaves the size unknown. Without them, a bound on other arguments,
-    /// which may yet name the same types, leaves the size unknown, and so does such a declaration. A bound counts
-    /// only on the projection's owner, the same type where each is written (`rustIsProjectionBase`). `P::Name` finds
-    /// that trait among the bounds on `P`. Only a caller's own generic, as written or as a call fills a candidate's
-    /// parameter, is known to leave a relaxed one unsized; an argument may still fill it with a sized type.
+    /// `Deref<Target = str>` names its type where the bound is written, and a constraint such as `Walk<Stride: Copy>`
+    /// proves it `Sized`, but only for the trait's own arguments. Those bounds decide first, so the order of the
+    /// bounds does not matter, and they decide even where the declaration leaves the size unknown, when the types
+    /// the bindings name agree on a size. Without them, a bound on other arguments, which may yet name the same
+    /// types, leaves the size unknown, and so do such a declaration and a constraint whose trait may or may not imply
+    /// `Sized`. A bound counts only on the projection's owner, the same type where each is written
+    /// (`rustIsProjectionBase`). `P::Name` finds that trait among the bounds on `P`. Only a caller's own generic, as
+    /// written or as a call fills a candidate's parameter, is known to leave a relaxed one unsized; an argument may
+    /// still fill it with a sized type.
     private func rustProjectionSizing(
         _ projection: RustSizingProjection, in context: RustSizingContext, remaining: inout Int
     ) -> RustApplicability {
@@ -194,8 +214,9 @@ extension MemberTypeNames {
         if isSized == true {
             return .applies
         }
-        var bindings: Set<String> = []
+        var bindings: [(spelling: String, site: RustTypeSite)] = []
         var otherArguments = false
+        var unproven = false
         let base = projection.sitedBase(at: context.site)
         for bound in context.bounds {
             let binding = Self.rustAssociatedBinding(projection.member, in: bound.bound)
@@ -204,32 +225,48 @@ extension MemberTypeNames {
                   rustIsProjectionBase(RustSitedType(spelling: bound.subject, site: bound.site), base)
             else { continue }
             let instance = rustTraitInstance(of: bound)
-            guard instance.origins == trait.origins else { continue }
+            guard Self.rustIsSameTrait(instance.origins, trait.origins) else { continue }
             guard rustIsSameTraitInstance(instance, trait) else {
                 otherArguments = true
                 continue
             }
-            if let constraint, rustConstraintProvesSized(constraint, in: bound) {
+            let proven = constraint.map { rustConstraintProvesSized($0, in: bound) } ?? false
+            if proven == true {
                 return .applies
             }
+            unproven = unproven || proven == nil
             if let binding {
-                bindings.insert(binding)
+                bindings.append((binding, bound.site))
             }
         }
-        if let binding = bindings.first, bindings.count == 1 {
-            return rustTypeSizing(binding, in: context, remaining: &remaining)
+        var sizes: Set<RustApplicability> = []
+        for binding in bindings {
+            sizes.insert(rustTypeSizing(binding.spelling, in: context.reading(at: binding.site), remaining: &remaining))
         }
-        if otherArguments || isSized == nil {
+        if let size = sizes.first, sizes.count == 1 {
+            return size
+        }
+        if otherArguments || unproven || isSized == nil {
             return .uncertain
         }
-        let rigid = context.rigid && projection.callerBase.map { context.parameters[$0] != nil } == true
+        // The owner is the context's own generic only as a parameter that the context's item declares where the
+        // owner is written, never a type of the generic's name.
+        let rigid = projection.callerBase(at: context.site).map { base in
+            context.rigid && base.site.binder == context.binder && base.site.parameters.contains(base.spelling)
+                && context.parameters[base.spelling] != nil
+        } == true
         return rigid ? .different : .uncertain
     }
 
     /// Whether a constraint's bounds, such as `Copy` in `Walk<Stride: Copy>`, prove its associated type `Sized`:
-    /// `Sized` does, and so does a standard trait that has it as a supertrait.
-    private func rustConstraintProvesSized(_ constraint: [String], in bound: RustSizingBound) -> Bool {
-        constraint.contains { rustBoundProvesSized($0, in: bound.site.module, scope: bound.site.scope) == true }
+    /// `Sized` does, and so does a trait that has it as a supertrait (`rustBoundProvesSized`). It is nil when none
+    /// does but one may.
+    private func rustConstraintProvesSized(_ constraint: [String], in bound: RustSizingBound) -> Bool? {
+        let answers = constraint.map { rustBoundProvesSized($0, in: bound.site.module, scope: bound.site.scope) }
+        if answers.contains(true) {
+            return true
+        }
+        return answers.contains(nil) ? nil : false
     }
 
     /// Whether a generic argument is a lifetime, a quote before a name, rather than a char literal such as `'x'`.
@@ -358,14 +395,18 @@ extension MemberTypeNames {
     ) -> RustPrimitiveBinding {
         let lookup = rustImportLookup(binding, file: file)
         let written = (binding.absolute ? "::" : "") + binding.path.joined(separator: "::")
-        let targets = rustOwners(written, in: module, lookup: lookup)
+        let externCrate = binding.externCrate == true
+        let targets = rustOwners(written, in: module, lookup: lookup, externCrate: externCrate)
         if !targets.isEmpty {
             return targets.contains { rustHasTypeAtPath(Self.nominalRustOwner($0)) } ? .otherType : .primitive
         }
         guard let expanded = RustModules.expandImports(
-            binding.path, imports: visibleRustImports(lookup), absolute: binding.absolute, qualifier: false
-        ), let root = expanded.path.first, let leaf = expanded.path.last,
-        isUnanalyzedRustCrate(root, absolute: expanded.absolute, in: module)
+            binding.path,
+            imports: visibleRustImports(lookup),
+            absolute: binding.absolute,
+            externCrate: externCrate,
+            qualifier: false
+        ), let root = expanded.path.first, let leaf = expanded.path.last, isUnanalyzedRustCrate(expanded, in: module)
         else { return .otherType }
         if expanded.path.count == 1 {
             return .primitive

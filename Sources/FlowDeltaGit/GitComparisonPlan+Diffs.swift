@@ -3,17 +3,17 @@ import Foundation
 
 extension GitComparisonPlan {
     /// Runs `git diff -U0` for each change from the top level, at most eight at a time, and returns the diffs in
-    /// change order. `GitUnifiedDiffCommand` builds each command, without the global option that the runner's
-    /// environment already sets, and each diff keeps only the change's own patch, as
+    /// change order. `GitUnifiedDiffCommand` builds each command, without the global option `--literal-pathspecs`
+    /// that the runner's environment already sets, and each diff keeps only the change's own patch, as
     /// `GitUnifiedDiffCommand.patch(in:path:oldPath:)` reads it: a path also names the files under a directory of
     /// that name, so a file replaced by a directory, or a directory by a file, would otherwise carry their patches.
     ///
-    /// A file renamed between commits or the index is diffed by naming its file on each side, as
-    /// `GitUnifiedDiffCommand.renameArguments` does, so its diff pairs the paths as the comparison did: given only the
-    /// two paths, git can pair the old one with a file in a directory that took its place. Git still reads the paths'
-    /// attributes, so their diff driver chooses the algorithm and whether the file is binary, as in a diff of the
-    /// paths, and compares the two sides' modes, so a renamed file made executable keeps that change. Git cannot name
-    /// a file in the working tree so, and a file renamed there is diffed by its paths.
+    /// A renamed file is diffed with `GitUnifiedDiffCommand.renameArguments`, which leaves out the files under a
+    /// directory of either of its names, so its diff pairs the paths as the comparison did: given only the two paths,
+    /// git can pair the old one with a file in a directory that took its place. Its paths stay pathspecs, so git
+    /// reads their attributes, which choose the diff algorithm and whether the file is binary, and compares the two
+    /// sides' modes, so a renamed file made executable keeps that change. Its command keeps its own global option,
+    /// `--no-literal-pathspecs`, which lets its pathspecs carry their magic.
     ///
     /// An untracked file is compared with `/dev/null` through `git diff --no-index`. A file the index no longer tracks
     /// gets an empty placeholder here, and `diffAgainstDisk` once its texts are read.
@@ -23,22 +23,20 @@ extension GitComparisonPlan {
         return try await changes.concurrentMap(maximumConcurrency: Self.maximumConcurrentDiffs) { change in
             switch change.origin {
             case .diff:
-                if let paths = change.renamedPaths, let arguments = try GitUnifiedDiffCommand.renameDiffArguments(
-                    base: baseSide,
-                    target: targetSide,
-                    oldPath: paths.old,
-                    newPath: paths.new
-                ) {
-                    return try await GitCommandRunner.decode(
-                        runner.run(arguments, in: topLevel),
-                        context: "diff for \(change.displayPath)"
+                let arguments = if let paths = change.renamedPaths {
+                    try GitUnifiedDiffCommand.renameArguments(
+                        base: baseSide,
+                        target: targetSide,
+                        oldPath: paths.old,
+                        newPath: paths.new
+                    )
+                } else {
+                    try GitUnifiedDiffCommand.diffArguments(
+                        base: baseSide,
+                        target: targetSide,
+                        paths: change.pathArguments
                     )
                 }
-                let arguments = try GitUnifiedDiffCommand.diffArguments(
-                    base: baseSide,
-                    target: targetSide,
-                    paths: change.pathArguments
-                )
                 let output = try await GitCommandRunner.decode(
                     runner.run(arguments, in: topLevel),
                     context: "diff for \(change.displayPath)"

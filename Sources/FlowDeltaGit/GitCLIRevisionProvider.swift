@@ -45,7 +45,9 @@ public enum GitRevisionProviderError: Error, Equatable, Sendable, CustomStringCo
 ///
 /// A comparison runs `rev-parse` for each commit, one `diff --raw` for the change list, one `cat-file --batch` for
 /// every blob, and one `diff -U0` per file, eight at a time. Blobs are read raw, without textconv, and working tree
-/// files as they are on disk, without clean filters.
+/// files as they are on disk, without clean filters. A comparison with the index or the working tree first copies
+/// the index, and every later command reads the copy, so a file staged or unstaged meanwhile changes none of its
+/// reads.
 public struct GitCLIRevisionProvider: RevisionSpecProvider, Sendable {
     private static let logger = Logger(subsystem: "com.hbmartin.FlowDelta", category: "Git")
     public let executableURL: URL
@@ -83,8 +85,11 @@ public struct GitCLIRevisionProvider: RevisionSpecProvider, Sendable {
     ) async throws -> RevisionComparison {
         let repositoryURL = repositoryURL.standardizedFileURL
         try Self.requireDirectory(repositoryURL)
-        let runner = runner
+        var runner = runner
         let plan = try await GitComparisonPlan.resolve(spec, runner: runner, repositoryURL: repositoryURL)
+        let index = try await plan.readsIndex ? GitIndexCopy.capture(runner: runner, topLevel: plan.topLevel) : nil
+        defer { index?.remove() }
+        runner.indexFile = index?.file
         let changes = try await plan.changes(runner: runner)
         guard changes.count <= limits.maximumChangedFiles else {
             throw GitRevisionProviderError.changedFileLimitExceeded(

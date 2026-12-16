@@ -17,6 +17,8 @@ struct GitCommandRunner: Sendable {
     private static let logger = Logger(subsystem: "com.hbmartin.FlowDelta", category: "Git")
     let executableURL: URL
     let environment: [String: String]?
+    /// The index git reads in place of the repository's, through `GIT_INDEX_FILE`, or nil for the repository's own.
+    var indexFile: URL?
 
     /// Runs git and returns its output, requiring a zero exit status.
     func run(
@@ -101,9 +103,12 @@ struct GitCommandRunner: Sendable {
 
     /// This process's environment, or the one given, with prompts, optional locks and localized messages off.
     /// Pathspecs are literal, so a path such as `[id].swift` names only itself, and `GIT_DIFF_OPTS` is left out, so
-    /// it cannot override a unified diff's `-U0`.
+    /// it cannot override a unified diff's `-U0`. `GIT_INDEX_FILE` names `indexFile` when it is set.
     private var gitEnvironment: [String: String] {
         var environment = environment ?? ProcessInfo.processInfo.environment
+        if let indexFile {
+            environment["GIT_INDEX_FILE"] = indexFile.path
+        }
         environment["LC_ALL"] = "C"
         environment["GIT_OPTIONAL_LOCKS"] = "0"
         environment["GIT_TERMINAL_PROMPT"] = "0"
