@@ -423,6 +423,14 @@ final class CoveragePathResolverTests: XCTestCase {
         XCTAssertEqual(both.matches.map(\.path), ["src\\generated/foo.swift"])
         XCTAssertEqual(both.diagnostics.map(\.path), ["src/generated/foo.swift"])
         XCTAssertEqual(CoveragePathResolver(roots: [CoverageRoot(prefix: "/build", directory: "./")]).root, "/build")
+        XCTAssertEqual(
+            CoveragePathResolver(roots: [
+                CoverageRoot(prefix: "/a", directory: "\\"),
+                CoverageRoot(prefix: "/b", directory: "./")
+            ]).root,
+            "/b",
+            "The directory \\ is the folder of that name, not the repository's root"
+        )
     }
 
     func testAPathBetterExplainedElsewhereIsNotARival() {
