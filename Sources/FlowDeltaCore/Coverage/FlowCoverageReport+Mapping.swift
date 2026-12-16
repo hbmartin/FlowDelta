@@ -50,6 +50,14 @@ public extension FlowCoverageReport {
         )
     }
 
+    /// The target paths in `report` that coverage can speak for when `noise` applies, sorted: those with an added,
+    /// modified or affected target node that is neither structural nor without a source range. These are the paths
+    /// a provider is asked for, and every other node is `notApplicable`, so a host can tell which files coverage
+    /// applies to before it builds a report.
+    static func coverablePaths(in report: RevisionFlowDeltaReport, noise: FlowNoisePolicy) -> [String] {
+        CoverageChanges(report: report, noise: noise).paths
+    }
+
     /// Gives every added, modified and affected node on the target side a status from `coverage`, as
     /// `CoverageLineIndex.status(of:within:)` reads it among its function's target nodes.
     ///
