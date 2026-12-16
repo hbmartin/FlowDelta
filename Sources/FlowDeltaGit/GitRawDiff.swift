@@ -26,6 +26,9 @@ struct GitRawChange: Equatable, Sendable {
     let newPath: String?
     var origin = Origin.diff
     var isTypeChange = false
+    /// For a file renamed into a directory of its old name, or out of one of its new name, the paths of the
+    /// comparison's other changes under that directory, which its diff leaves out in place of the whole directory.
+    var changedPathsBesideRename: [String] = []
 
     /// Whether either side is a submodule commit rather than a file.
     var isGitlink: Bool {
@@ -117,6 +120,25 @@ enum GitRawDiff {
                 newPath: path,
                 origin: .untrackedOverDeletion
             )
+        }
+        return changes
+    }
+
+    /// Gives each file renamed into a directory of its old name, or out of one of its new name, the other paths of
+    /// `changes` under that directory, whatever their language, since git pairs any added file with any deleted one.
+    static func notingChangedPathsBesideRenames(in changes: [GitRawChange]) -> [GitRawChange] {
+        let holding = changes.map { change in
+            change.renamedPaths
+                .flatMap { GitUnifiedDiffCommand.directoryHoldingRename(oldPath: $0.old, newPath: $0.new) }
+        }
+        guard holding.contains(where: { $0 != nil }) else { return changes }
+        let paths = changes.flatMap { [$0.oldPath, $0.newPath].compactMap(\.self) }
+        var changes = changes
+        for (index, directory) in holding.enumerated() {
+            guard let directory, let renamed = changes[index].renamedPaths else { continue }
+            changes[index].changedPathsBesideRename = Set(paths.filter { path in
+                path.hasPrefix(directory) && path != renamed.old && path != renamed.new
+            }).sorted()
         }
         return changes
     }
