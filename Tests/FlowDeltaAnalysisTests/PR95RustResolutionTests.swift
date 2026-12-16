@@ -112,6 +112,144 @@ final class PR95RustResolutionTests: XCTestCase {
         }
     }
 
+    /// A module that a configuration predicate gates, and that `#[no_implicit_prelude]` marks wherever it is
+    /// declared, has no implicit prelude whenever it compiles. Its local `Dup` is then the only trait in scope with a
+    /// `clone`, so the call reaches `Dup::clone`, as Cargo runs it, however the gate and the marker are written.
+    func testALoneGatedModuleKeepsItsPreludeMarker() throws {
+        let body = """
+        use crate::Token;
+        trait Dup { fn clone(&self) -> Token; }
+        impl Dup for Token { fn clone(&self) -> Token { Token } }
+        fn copy(x: Token) -> Token { x.clone() }
+        """
+        let inline = [
+            "#[cfg(unix)]\n#[no_implicit_prelude]\nmod m {\n\(body)\n}",
+            "#[no_implicit_prelude]\n#[cfg(unix)]\nmod m {\n\(body)\n}",
+            "#[cfg_attr(test, cfg(unix))]\n#[no_implicit_prelude]\nmod m {\n\(body)\n}",
+            "mod m {\n#![cfg(unix)]\n#![no_implicit_prelude]\n\(body)\n}",
+            "#[cfg(unix)]\nmod m {\n#![no_implicit_prelude]\n\(body)\n}"
+        ]
+        for declaration in inline {
+            let edges = try cloneEdges(["src/lib.rs": declaration], from: "m.copy")
+            XCTAssertEqual(edges, ["m.copy -> m.<Token as Dup>.clone receiver added"], declaration)
+        }
+        let files = [
+            ("#[cfg(unix)]\n#[no_implicit_prelude]\nmod m;", body),
+            ("#[cfg(unix)]\nmod m;", "#![no_implicit_prelude]\n\(body)"),
+            ("mod m;", "#![cfg(unix)]\n#![no_implicit_prelude]\n\(body)")
+        ]
+        for (declaration, file) in files {
+            let edges = try cloneEdges(["src/lib.rs": declaration, "src/m.rs": file], from: "copy")
+            XCTAssertEqual(edges, ["copy -> <Token as Dup>.clone receiver added"], "\(declaration) \(file)")
+        }
+    }
+
+    /// A gated module's body is still read for the modules inside it, and a module that every declaration marks
+    /// has no implicit prelude even where its declarations are alternates.
+    func testMarkersInsideGatedModulesAndOnEveryAlternateCount() throws {
+        let body = """
+        use crate::Token;
+        trait Dup { fn clone(&self) -> Token; }
+        impl Dup for Token { fn clone(&self) -> Token { Token } }
+        fn copy(x: Token) -> Token { x.clone() }
+        """
+        let nested = "#[cfg(unix)]\nmod outer {\n#[no_implicit_prelude]\nmod m {\n\(body)\n}\n}"
+        XCTAssertEqual(
+            try cloneEdges(["src/lib.rs": nested], from: "outer.m.copy"),
+            ["outer.m.copy -> outer.m.<Token as Dup>.clone receiver added"]
+        )
+        let inherited = "#[cfg(unix)]\n#[no_implicit_prelude]\nmod outer {\nmod m {\n\(body)\n}\n}\n"
+            + "#[cfg(not(unix))]\nmod outer {}"
+        XCTAssertEqual(
+            try cloneEdges(["src/lib.rs": inherited], from: "outer.m.copy"),
+            ["outer.m.copy -> outer.m.<Token as Dup>.clone receiver added"]
+        )
+        let alternates = [
+            ["src/lib.rs": "#[cfg(unix)]\n#[no_implicit_prelude]\nmod m {\n\(body)\n}\n"
+                + "#[cfg(not(unix))]\n#[no_implicit_prelude]\nmod m {}"],
+            [
+                "src/lib.rs": "#[cfg(unix)]\nmod m {\n#![no_implicit_prelude]\n\(body)\n}\n#[cfg(not(unix))]\nmod m;",
+                "src/m.rs": "#![cfg(not(unix))]\n#![no_implicit_prelude]"
+            ]
+        ]
+        for files in alternates {
+            let edges = try cloneEdges(files, from: "m.copy")
+            XCTAssertEqual(edges, ["m.copy -> m.<Token as Dup>.clone receiver added"], "\(files)")
+        }
+    }
+
+    /// Where one alternate declaration of a module carries the marker and another does not, the module keeps the
+    /// implicit prelude, so `Clone::clone` and the local `Dup::clone` both apply and the call has no single target.
+    func testAlternatesThatDisagreeOnTheMarkerKeepThePrelude() throws {
+        let body = """
+        use crate::Token;
+        trait Dup { fn clone(&self) -> Token; }
+        impl Dup for Token { fn clone(&self) -> Token { Token } }
+        fn copy(x: Token) -> Token { x.clone() }
+        """
+        let alternates = [
+            ["src/lib.rs": "#[cfg(unix)]\n#[no_implicit_prelude]\nmod m {\n\(body)\n}\n#[cfg(not(unix))]\nmod m {}"],
+            [
+                "src/lib.rs": "#[cfg(unix)]\nmod m {\n#![no_implicit_prelude]\n\(body)\n}\n#[cfg(not(unix))]\nmod m;",
+                "src/m.rs": "#![cfg(not(unix))]"
+            ],
+            [
+                "src/lib.rs": "#[cfg(unix)]\nmod m {\n\(body)\n}\n#[cfg(not(unix))]\n#[no_implicit_prelude]\nmod m;",
+                "src/m.rs": "#![cfg(not(unix))]"
+            ]
+        ]
+        for files in alternates {
+            let edges = try cloneEdges(files, from: "m.copy")
+            XCTAssertEqual(edges, ["m.copy -> ?clone - added"], "\(files)")
+        }
+    }
+
+    /// A file records whether each `mod` item is marked, whatever configuration predicate gates it, on the item or
+    /// inside its body, and a module inside a marked one is marked too. It records the unmarked items by whether they
+    /// have a body, which an alternate's marker cannot outweigh.
+    func testAFileRecordsThePreludeMarkerOfEachModuleDeclaration() throws {
+        let declarations = try XCTUnwrap(RustModules.moduleDeclarations(in: """
+        #[cfg(any())]
+        #[no_implicit_prelude]
+        mod gated;
+        #[no_implicit_prelude]
+        #[cfg(feature = "x")]
+        mod gated_after;
+        mod inner_gated {
+            #![cfg(any())]
+            #![no_implicit_prelude]
+        }
+        #[cfg(any())]
+        mod outer {
+            #![no_implicit_prelude]
+            mod nested {}
+        }
+        mod plain;
+        #[cfg(not(any()))]
+        mod alternate {
+            mod deep {}
+        }
+        """))
+        XCTAssertEqual(declarations.prelude, .init(
+            noImplicitPrelude: [["gated"], ["gated_after"], ["inner_gated"], ["outer"], ["outer", "nested"]],
+            unmarkedInline: [["alternate"], ["alternate", "deep"]],
+            unmarkedExternal: [["plain"]]
+        ))
+    }
+
+    /// The edges from the caller in a library whose root, before the files' text, declares a `Token` that
+    /// implements `Clone`.
+    private func cloneEdges(_ files: [String: String], from caller: String) throws -> [String] {
+        var sources = files
+        sources["src/lib.rs"] = """
+        pub struct Token;
+        impl Clone for Token { fn clone(&self) -> Self { Token } }
+        \(files["src/lib.rs"] ?? "")
+        """
+        let report = try analyzeMembers(sources.sorted { $0.key < $1.key }.map { ($0.key, .rust, "", $0.value) })
+        return callEdges(in: report, from: [caller])
+    }
+
     /// The edges from a binary's call of `fetch` on its library's `other::Token`, which has an inherent `fetch` that
     /// borrows, where the binary of the edition, after the lines that name the library's type, implements its own
     /// by-value `Fetch` for `::other::Token`. The library `other` that the package depends on has a `Token` too.

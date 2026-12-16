@@ -3,12 +3,21 @@ import SwiftTreeSitter
 
 package extension RustModules {
     /// A file's attributes that change the implicit prelude: an inner `#![no_std]` at its top, which counts only in a
-    /// crate root, and the modules that `#[no_implicit_prelude]` or an inner `#![no_implicit_prelude]` marks, by their
-    /// inline path in the file, where the file's own module is the empty path. An attribute that `cfg_attr` applies
-    /// is not read, so a crate that is `no_std` only without some feature keeps std's prelude.
+    /// crate root, and whether `#[no_implicit_prelude]` or an inner `#![no_implicit_prelude]` marks each module of the
+    /// file, by its inline path in the file, where the file's own module is the empty path. Each `mod` item counts on
+    /// its own, whatever configuration predicate gates it: the item is marked by its own attribute, by the inner one
+    /// of its body or by a module around it in the file that is marked, as such a module has no implicit prelude
+    /// wherever the item compiles. An attribute that `cfg_attr` applies is not read, so a crate that is `no_std` only
+    /// without some feature keeps std's prelude.
     struct PreludeAttributes: Codable, Hashable, Sendable {
         var noStd = false
+        /// The modules that marked `mod` items declare, one for each item, and the file's own when its top is marked.
         var noImplicitPrelude: [[String]] = []
+        /// The modules that unmarked `mod` items with a body declare, one for each item; absent when there is none.
+        var unmarkedInline: [[String]]?
+        /// The modules that unmarked `mod` items without a body declare, one for each item, whose files' inner
+        /// attributes then decide; absent when there is none.
+        var unmarkedExternal: [[String]]?
 
         var isEmpty: Bool {
             !noStd && noImplicitPrelude.isEmpty
@@ -32,31 +41,65 @@ package extension RustModules {
         let noImplicitPrelude: Set<Module>
         let editions: [String: Int]
 
-        /// Places each file's attributes in the modules that the file is, in each crate that compiles it.
+        /// Places each file's attributes in the modules that the file is, in each crate that compiles it. A module is
+        /// a crate and a path in it, which alternate `mod` items gated by opposite configuration predicates share.
+        /// FlowDelta does not evaluate the predicates, so the module has no implicit prelude only when every item that
+        /// declares it is marked, as the one that compiles then is. An item without a body is also marked when every
+        /// file of its module marks its own top, and a module that no item declares, such as a crate root, is marked
+        /// when its files are. A file without attributes marks nothing, so all of its `mod` items are unmarked.
         init(files: [String: Set<Module>], declarations: [String: ModuleDeclarations], editions: [String: Int]) {
             var noStd: Set<String> = []
             var marked: Set<Module> = []
+            var markedFiles: Set<Module> = []
+            var unmarkedFiles: Set<Module> = []
+            var unmarkedInline: Set<Module> = []
+            var unmarkedExternal: Set<Module> = []
             for (file, modules) in files {
-                guard let attributes = declarations[file]?.prelude else { continue }
+                let facts = declarations[file]
+                let attributes = facts?.prelude
+                let external = attributes.map { $0.unmarkedExternal ?? [] } ?? facts?.external ?? []
+                let inline = attributes.map { $0.unmarkedInline ?? [] } ?? facts.map(Self.inlineDeclarations) ?? []
                 for module in modules {
-                    if attributes.noStd, module.path.isEmpty {
+                    func place(_ paths: [[String]]) -> [Module] {
+                        paths.map { Module(crate: module.crate, path: module.path + $0) }
+                    }
+                    if attributes?.noStd == true, module.path.isEmpty {
                         noStd.insert(module.crate)
                     }
-                    marked.formUnion(attributes.noImplicitPrelude.map {
-                        Module(crate: module.crate, path: module.path + $0)
-                    })
+                    let own = attributes?.noImplicitPrelude ?? []
+                    if own.contains([]) {
+                        markedFiles.insert(module)
+                    } else {
+                        unmarkedFiles.insert(module)
+                    }
+                    marked.formUnion(place(own.filter { !$0.isEmpty }))
+                    unmarkedInline.formUnion(place(inline))
+                    unmarkedExternal.formUnion(place(external))
                 }
             }
+            let declared = marked.union(unmarkedInline).union(unmarkedExternal)
             noStdCrates = noStd
-            noImplicitPrelude = marked
+            noImplicitPrelude = marked.union(markedFiles).filter { module in
+                let file = markedFiles.contains(module) && !unmarkedFiles.contains(module)
+                guard declared.contains(module) else { return file }
+                return !unmarkedInline.contains(module) && (file || !unmarkedExternal.contains(module))
+            }
             self.editions = editions
+        }
+
+        /// The modules that a file's `mod` items with a body declare, one for each item.
+        private static func inlineDeclarations(_ facts: ModuleDeclarations) -> [[String]] {
+            var external = Dictionary(facts.external.map { ($0, 1) }, uniquingKeysWith: +)
+            return facts.declared.filter { path in
+                guard let count = external[path], count > 0 else { return true }
+                external[path] = count - 1
+                return false
+            }
         }
     }
 
-    /// The attributes of a file's top level and of its inline modules' bodies that change the implicit prelude.
-    /// FlowDelta does not evaluate configuration predicates, so a module that one gates, on its declaration or by an
-    /// inner `#![cfg]` in its body, may be an alternate of the declaration that compiles: its `#[no_implicit_prelude]`
-    /// markers, and those of the modules inside it, are not read, and the module keeps the implicit prelude.
+    /// The attributes of a file's top level and of its inline modules' bodies that change the implicit prelude, and
+    /// which `mod` items carry no marker (`PreludeAttributes`).
     internal static func preludeAttributes(in root: Node, text: NSString) -> PreludeAttributes {
         func name(_ node: Node?) -> String? {
             guard let node, node.nodeType == "identifier" else { return nil }
@@ -68,63 +111,60 @@ package extension RustModules {
             else { return nil }
             return name(attribute.namedChild(at: 0))
         }
-        func gates(_ item: Node) -> Bool {
-            guard let attribute = item.namedChild(at: 0), attribute.nodeType == "attribute" else { return false }
-            return configurationGatesItem(
-                name(attribute.namedChild(at: 0)),
-                arguments: attribute.child(byFieldName: "arguments"),
-                children: { node in
-                    var children: [Node] = []
-                    node.enumerateChildren { children.append($0) }
-                    return children
-                },
-                kind: { $0.nodeType ?? "" },
-                spelling: name
-            )
-        }
-        func outerAttributes(of item: Node) -> [Node] {
-            var attributes: [Node] = []
-            var previous = item.previousNamedSibling
-            while let sibling = previous,
-                  ["attribute_item", "line_comment", "block_comment"].contains(sibling.nodeType ?? "")
-            {
-                if sibling.nodeType == "attribute_item" {
-                    attributes.append(sibling)
-                }
-                previous = sibling.previousNamedSibling
-            }
-            return attributes
-        }
-        var attributes = PreludeAttributes()
-        var pending = [(container: root, module: [String]())]
-        while let (container, module) = pending.popLast() {
+        func items(of container: Node) -> [Node] {
             var items: [Node] = []
             var next = container.namedChild(at: 0)
             while let node = next {
                 items.append(node)
                 next = node.nextNamedSibling
             }
-            let inner = items.filter { $0.nodeType == "inner_attribute_item" }
-            if inner.contains(where: { attribute($0) == "no_std" }), container.nodeType == "source_file" {
-                attributes.noStd = true
+            return items
+        }
+        func inner(_ name: String, in items: [Node]) -> Bool {
+            items.contains { $0.nodeType == "inner_attribute_item" && attribute($0) == name }
+        }
+        func hasOuterMarker(_ item: Node) -> Bool {
+            var previous = item.previousNamedSibling
+            while let sibling = previous,
+                  ["attribute_item", "line_comment", "block_comment"].contains(sibling.nodeType ?? "")
+            {
+                if sibling.nodeType == "attribute_item", attribute(sibling) == "no_implicit_prelude" {
+                    return true
+                }
+                previous = sibling.previousNamedSibling
             }
-            guard !inner.contains(where: gates) else { continue }
-            if inner.contains(where: { attribute($0) == "no_implicit_prelude" }) {
-                attributes.noImplicitPrelude.append(module)
-            }
+            return false
+        }
+        var attributes = PreludeAttributes()
+        var inline: [[String]] = []
+        var external: [[String]] = []
+        let top = items(of: root)
+        attributes.noStd = root.nodeType == "source_file" && inner("no_std", in: top)
+        let file = inner("no_implicit_prelude", in: top)
+        if file {
+            attributes.noImplicitPrelude.append([])
+        }
+        var pending = [(items: top, module: [String](), marked: file)]
+        while let (items, module, enclosing) = pending.popLast() {
             for item in items where item.nodeType == "mod_item" {
-                let outer = outerAttributes(of: item)
-                guard !outer.contains(where: gates), let child = name(item.child(byFieldName: "name")) else {
-                    continue
-                }
-                if outer.contains(where: { attribute($0) == "no_implicit_prelude" }) {
+                guard let child = name(item.child(byFieldName: "name")) else { continue }
+                let body = item.child(byFieldName: "body").map(items(of:))
+                let inside = body.map { inner("no_implicit_prelude", in: $0) } ?? false
+                let marked = enclosing || hasOuterMarker(item) || inside
+                if marked {
                     attributes.noImplicitPrelude.append(module + [child])
+                } else if body == nil {
+                    external.append(module + [child])
+                } else {
+                    inline.append(module + [child])
                 }
-                if let body = item.child(byFieldName: "body") {
-                    pending.append((body, module + [child]))
+                if let body {
+                    pending.append((body, module + [child], marked))
                 }
             }
         }
+        attributes.unmarkedInline = inline.isEmpty ? nil : inline
+        attributes.unmarkedExternal = external.isEmpty ? nil : external
         return attributes
     }
 }
