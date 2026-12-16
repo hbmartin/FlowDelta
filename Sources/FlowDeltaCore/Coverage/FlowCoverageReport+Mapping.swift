@@ -14,7 +14,9 @@ public struct FlowCoverageOptions: Hashable, Sendable {
     public var noise: FlowNoisePolicy
     /// Whether a changed file no coverage path names, as written or under a root, may take coverage whose path
     /// ends with its own. A host that already matched coverage to repository-relative paths turns it off, so
-    /// coverage it left out of a file is not given to that file by suffix. See `CoveragePathResolver`.
+    /// coverage it left out of a file is not given to that file by suffix, and each coverage path is read as the
+    /// repository path it spells, separated by `/` alone as Git separates it: coverage for `src\foo.swift` is never
+    /// given to `src/foo.swift`. See `CoveragePathResolver`.
     public var matchesBySuffix: Bool
 
     public init(roots: [CoverageRoot], noise: FlowNoisePolicy = .showAll, matchesBySuffix: Bool = true) {

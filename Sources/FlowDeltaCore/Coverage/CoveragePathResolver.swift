@@ -93,7 +93,9 @@ public struct CoverageRoot: Hashable, Sendable {
 /// it. A changed file is a repository path, which Git separates with `/` alone: a `\` is part of a file name there,
 /// so `src\foo.swift` and `src/foo.swift` are different files. A coverage path is read the same way first, and that
 /// reading stands when it names a changed file, as written or under a root. Otherwise `\` also separates its
-/// components, as tools on Windows write them, so `C:\ci\src\foo.swift` can match `src/foo.swift`.
+/// components, as tools on Windows write them, so `C:\ci\src\foo.swift` can match `src/foo.swift`. Without
+/// `matchesBySuffix`, the host has already matched coverage to repository paths, so a coverage path is read only as
+/// Git reads it, and a `\` never separates.
 ///
 /// A coverage path takes the root whose prefix components lead its own and leave at least one more: of several,
 /// the root with the most prefix components, and of roots with the same prefix, the first given. The path is then
@@ -109,14 +111,17 @@ public struct CoverageRoot: Hashable, Sendable {
 /// coverage file read under a root with a directory, or under an exclusive root, is where that root says, so it
 /// matches only the changed file with its components, never by suffix. A path left with no match, or with several,
 /// becomes a diagnostic. Without `matchesBySuffix`, a changed file takes only the coverage file with its
-/// components.
+/// components, read as Git reads them.
 public struct CoveragePathResolver: Hashable, Sendable {
     /// The fewest trailing components a suffix match must share.
     static let minimumSharedComponents = 2
 
     /// The prefixes coverage paths carry, each with the repository directory it stands for.
     public let roots: [CoverageRoot]
-    /// Whether a changed file no coverage file names exactly may take one by a unique suffix.
+    /// Whether a changed file no coverage file names exactly may take one by a unique suffix. A host turns it off
+    /// when it has already matched coverage to repository paths, so each coverage path is then read as the
+    /// repository path it spells, separated by `/` alone as Git separates it, and a `\` in it is part of a name:
+    /// coverage for `src\foo.swift` is never given to `src/foo.swift`.
     public let matchesBySuffix: Bool
 
     /// The prefix of the first root that stands for the repository's root, such as the checkout's absolute path or
@@ -179,17 +184,15 @@ public struct CoveragePathResolver: Hashable, Sendable {
         let rootComponents = roots.compactMap(RootComponents.init)
         var files: [[String]: CoverageFile] = [:]
         for record in coverage.files {
-            var reading = Self.reading(Self.components(record.path), among: rootComponents, targets: targetComponents)
-            if record.path.contains("\\") {
-                // A `\` is a separator only when the path, read with `/` alone as Git reads it, names no changed file.
-                let literal = Self.reading(
-                    Self.components(record.path, splittingBackslashes: false),
-                    among: rootComponents,
-                    targets: targetComponents
-                )
-                if targetComponents.contains(literal.components) {
-                    reading = literal
-                }
+            var reading = Self.reading(
+                Self.components(record.path, splittingBackslashes: false),
+                among: rootComponents,
+                targets: targetComponents
+            )
+            // A `\` is a separator only when the path, read with `/` alone as Git reads it, names no changed file,
+            // and never when the host matched coverage to repository paths and turned suffix matching off.
+            if matchesBySuffix, record.path.contains("\\"), !targetComponents.contains(reading.components) {
+                reading = Self.reading(Self.components(record.path), among: rootComponents, targets: targetComponents)
             }
             let components = reading.components
             guard !components.isEmpty else { continue }

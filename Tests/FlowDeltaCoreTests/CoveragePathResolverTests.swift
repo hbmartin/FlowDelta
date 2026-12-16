@@ -366,8 +366,8 @@ final class CoveragePathResolverTests: XCTestCase {
     }
 
     /// Git separates a repository path with `/` alone, so a coverage path that names the file `src\foo.swift` as
-    /// written, plainly or under a root, is that file and never `src/foo.swift`, with or without suffix matching. A
-    /// path a tool on Windows wrote still matches `src/foo.swift` when it names no file as written.
+    /// written, plainly or under a root, is that file and never `src/foo.swift`, with or without suffix matching. With
+    /// it, a path a tool on Windows wrote still matches `src/foo.swift` when it names no file as written.
     func testABackslashSeparatesOnlyWhenTheGitReadingNamesNoChangedFile() {
         let paths = ["src/foo.swift", "src\\foo.swift"]
         for matchesBySuffix in [true, false] {
@@ -393,10 +393,7 @@ final class CoveragePathResolverTests: XCTestCase {
             CoveragePathMatch(path: "src\\foo.swift", coveragePaths: ["src\\foo.swift"], kind: .exact)
         ])
 
-        let alone = CoveragePathResolver(matchesBySuffix: false).resolve(
-            ["src/foo.swift"],
-            in: coverage(["src\\foo.swift"])
-        )
+        let alone = CoveragePathResolver().resolve(["src/foo.swift"], in: coverage(["src\\foo.swift"]))
         XCTAssertEqual(alone.matches.map(\.path), ["src/foo.swift"], "Without that file, a \\ separates")
         let windows = CoveragePathResolver(root: "C:\\ci\\checkout")
             .resolve(["src/foo.swift"], in: coverage(["C:\\ci\\checkout\\src\\foo.swift"]))
