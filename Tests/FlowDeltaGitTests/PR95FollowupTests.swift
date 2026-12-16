@@ -107,7 +107,7 @@ final class PR95FollowupTests: XCTestCase {
             XCTAssertFalse(same.contains("@@"), "\(target): \(same)")
             let edited = try XCTUnwrap(comparison.files.first { $0.path == "EditedMoved.swift" }?.unifiedDiff)
             XCTAssertTrue(
-                edited.hasPrefix("diff --git a/Edited.swift b/EditedMoved.swift\n\(modes)index "),
+                edited.hasPrefix("diff --git a/Edited.swift b/EditedMoved.swift\n\(modes)similarity index "),
                 "\(target): \(edited)"
             )
             XCTAssertEqual(

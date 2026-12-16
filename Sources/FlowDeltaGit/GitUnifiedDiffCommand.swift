@@ -9,7 +9,8 @@ import FlowDeltaCore
 ///
 /// - Every list starts with the global option `--literal-pathspecs`, so a path such as `[id].swift` names only
 ///   itself. It agrees with `GIT_LITERAL_PATHSPECS`, but git refuses it when the environment turns on
-///   `GIT_GLOB_PATHSPECS` or `GIT_ICASE_PATHSPECS`.
+///   `GIT_GLOB_PATHSPECS` or `GIT_ICASE_PATHSPECS`. A renamed file's list, from `renameArguments`, starts with
+///   `--no-literal-pathspecs` instead, and each of its pathspecs is literal through its own magic.
 /// - Git lets `GIT_DIFF_OPTS` override `-U0`, so leave that variable out of git's environment.
 public enum GitUnifiedDiffCommand {
     /// One side of a comparison.
@@ -40,8 +41,8 @@ public enum GitUnifiedDiffCommand {
     ///
     /// A path also names the files under a directory of that name, so when a file and a directory trade places, git
     /// prints their patches too. `patch(in:path:oldPath:)` keeps the file's own. For the same reason git can pair a
-    /// renamed file's paths otherwise than the whole comparison did, so `GitCLIRevisionProvider` diffs a file renamed
-    /// between commits or the index with `renameArguments(base:target:oldPath:newPath:)` instead.
+    /// renamed file's paths otherwise than the whole comparison did, so `GitCLIRevisionProvider` diffs a renamed
+    /// file with `renameArguments(base:target:oldPath:newPath:)` instead.
     ///
     /// - Parameters:
     ///   - path: The file's path: its path in `target`, or in `base` when `target` no longer has it.

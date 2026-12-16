@@ -105,7 +105,8 @@ final class PR91GitPatchTests: XCTestCase {
     /// `foo.swift` became `bar.swift`, and a directory `foo.swift` took its place, whose `Child.swift` is the old
     /// `baz.swift`. The whole comparison pairs `foo.swift` with `bar.swift`, but a diff of only their paths also
     /// sees `foo.swift/Child.swift`, closer to the old file, and pairs it instead, which would make `bar.swift` a
-    /// new file. The renamed file's diff names its file on each side, so it keeps the comparison's pairing.
+    /// new file. The renamed file's diff leaves out the directories of its names, so it keeps the comparison's
+    /// pairing.
     func testARenamedFileKeepsTheComparisonsPairingWhenADirectoryTakesItsOldPath() async throws {
         let repository = try TemporaryGitRepository()
         let body = (1 ... 12).map { "let value\($0) = \($0)\n" }.joined()
@@ -146,7 +147,7 @@ final class PR91GitPatchTests: XCTestCase {
         XCTAssertEqual(child.old?.path, "baz.swift")
         XCTAssertEqual(try UnifiedDiffParser().parse(XCTUnwrap(child.unifiedDiff)).flatMap(\.hunks), [])
 
-        // Git names an edited file in the working tree with zeros, so its paths are diffed as before.
+        // A file renamed in the working tree is diffed the same way.
         try repository.git(["mv", "bar.swift", "qux.swift"])
         try repository.write(body + "let extra1 = 0\nlet extra2 = 0\nlet extra3 = 1\n", to: "qux.swift")
         let working = try await GitCLIRevisionProvider().comparison(
@@ -159,9 +160,10 @@ final class PR91GitPatchTests: XCTestCase {
         XCTAssertEqual(movedHunks.map(\.newLines), [DiffLineSpan(start: 15, count: 1)])
     }
 
-    /// A renamed file's diff is git's diff of its two paths without the lines that name the rename, so its headers
-    /// name the paths as git writes them: quoted when a path holds a double quote, a tab or a byte outside ASCII, with
-    /// a tab after a `---` or `+++` path that holds a space, and in a binary file's `Binary files` line too.
+    /// A renamed file's diff is git's diff of its two paths, so its headers name the paths as git writes them: quoted
+    /// when a path holds a double quote, a tab or a byte outside ASCII, with a tab after a `---` or `+++` path that
+    /// holds a space, and in a binary file's `Binary files` line too. Its arguments name the paths as literal
+    /// pathspecs and leave out the directories of their names, on any pair of sides.
     func testARenamedFilesDiffNamesThePathsAsGitDoes() throws {
         let repository = try TemporaryGitRepository()
         try repository.git(["config", "core.quotePath", "true"])
@@ -187,17 +189,14 @@ final class PR91GitPatchTests: XCTestCase {
         let (base, target) = try (repository.objectID("HEAD^"), repository.objectID("HEAD"))
 
         for (old, new) in renames + [("Old.bin", "New.bin")] {
-            let named = try repository.git(XCTUnwrap(
+            let named = try repository.git(
                 Command.renameArguments(base: .commit(base), target: .commit(target), oldPath: old, newPath: new)
-            ))
+            )
             let paths = try repository.git(
                 Command.arguments(base: .commit(base), target: .commit(target), path: new, oldPath: old)
             )
             XCTAssertTrue(paths.contains("\nrename to "), paths)
-            let unrenamed = paths.split(separator: "\n", omittingEmptySubsequences: false).filter { line in
-                !["similarity index ", "rename from ", "rename to "].contains { line.hasPrefix($0) }
-            }
-            XCTAssertEqual(named, unrenamed.joined(separator: "\n"), "\(old) -> \(new)")
+            XCTAssertEqual(named, paths, "\(old) -> \(new)")
             if new.hasSuffix(".bin") {
                 XCTAssertTrue(named.contains("\nBinary files "), named)
             } else {
@@ -206,22 +205,20 @@ final class PR91GitPatchTests: XCTestCase {
                 XCTAssertEqual(patches.map(\.newPath), [new], named)
             }
         }
-        XCTAssertEqual(
-            try Command.renameArguments(
-                base: .commit("1111"),
-                target: .index,
-                oldPath: "Old.swift",
-                newPath: "1:N.swift"
-            ),
-            ["--literal-pathspecs", "diff"] + Command.options + ["1111:Old.swift", ":0:1:N.swift", "--"]
-        )
-        XCTAssertNil(try Command.renameArguments(
-            base: .commit("1111"),
-            target: .workingTree,
-            oldPath: "a",
-            newPath: "b"
-        ))
-        XCTAssertNil(try Command.renameArguments(base: .index, target: .workingTree, oldPath: "a", newPath: "b"))
+        let pathspecs = ["--", ":(literal)Old.swift", ":(literal)1:N.swift"]
+            + [":(exclude,literal)Old.swift/", ":(exclude,literal)1:N.swift/"]
+        for (base, target, revisions) in [
+            (Command.Side.commit("1111"), Command.Side.commit("2222"), ["1111", "2222"]),
+            (.commit("1111"), .index, ["--cached", "1111"]),
+            (.commit("1111"), .workingTree, ["1111"]),
+            (.index, .workingTree, [])
+        ] {
+            XCTAssertEqual(
+                try Command.renameArguments(base: base, target: target, oldPath: "Old.swift", newPath: "1:N.swift"),
+                ["--no-literal-pathspecs", "diff"] + Command.options + ["--find-renames"] + revisions + pathspecs,
+                "\(base) -> \(target)"
+            )
+        }
         XCTAssertThrowsError(try Command.renameArguments(base: .index, target: .index, oldPath: "a", newPath: "b"))
     }
 }
