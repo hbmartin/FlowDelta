@@ -78,6 +78,21 @@ final class CoverageRootOptionTests: XCTestCase {
         XCTAssertThrowsError(try CoverageOptions.root("/tmp/build=/project"), "Without it, /project is a directory")
     }
 
+    /// DIR's `\` separates folders as `/` does, a shorthand for paths written on Windows, so the command line cannot
+    /// name a folder whose name holds `\`, though `CoverageRoot.directory` can. The help says so.
+    func testHelpTellsThatABackslashInTheDirectorySeparatesFolders() throws {
+        let help = FlowDeltaCommand.helpMessage(for: AnalyzeCommand.self, columns: 1000)
+        XCTAssertTrue(
+            help.contains("A \\ in dir separates folders as / does, so dir cannot name a folder whose name holds \\."),
+            help
+        )
+        XCTAssertEqual(try CoverageOptions.root("/ci=src\\generated"), CoverageRoot(
+            prefix: "/ci",
+            directory: "src/generated",
+            exclusive: true
+        ))
+    }
+
     func testGoModulesInSubdirectoriesResolveUnderTheirDirectories() throws {
         let fixture = try goModulesFixture()
         try fixture.write(Self.profile, to: "cover.out")
