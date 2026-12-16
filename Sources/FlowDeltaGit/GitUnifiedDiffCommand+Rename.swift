@@ -2,8 +2,8 @@ import FlowDeltaCore
 
 public extension GitUnifiedDiffCommand {
     /// The arguments that diff a file renamed from `oldPath` in `base` to `newPath` in `target`, with the options of
-    /// every unified diff. Git exits with status 0, and with no output when the file's bytes and mode are the same on
-    /// both sides.
+    /// every unified diff. Git exits with status 0, and prints the rename's headers without a hunk when the file's
+    /// bytes and mode are the same on both sides.
     ///
     /// `arguments(base:target:path:oldPath:)` gives git the file's two paths, which also name the files under a
     /// directory of either name, so git can pair the paths otherwise than the whole comparison did: when a file is
