@@ -31,4 +31,64 @@ final class PR95RustSizingTests: XCTestCase {
             "Wrap.unsized -> <Wrap as Pick>.pick receiver added"
         ])
     }
+
+    /// A trait in the analysis implies `Sized` when a supertrait does, after its name or as a `Self` predicate, and
+    /// through another trait in the analysis, whatever its name. A trait without supertraits proves nothing, and a
+    /// supertrait that may or may not be the standard one, or a cycle, leaves the size unknown.
+    func testAnIndexedSupertraitProvesSized() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        use dep::Into;
+        pub trait Clone: Sized {}
+        pub trait Copy where Self: Sized {}
+        pub trait Default: Clone {}
+        pub trait Fixed: Sized {}
+        pub trait From {}
+        pub trait Left: Right {}
+        pub trait Right: Left {}
+        mod dep {
+            use foreign::Clone;
+            pub trait Into: Clone {}
+        }
+        pub trait Walk {
+            type Cloned: ?Sized + Clone;
+            type Copied: ?Sized + Copy;
+            type Chained: ?Sized + Default;
+            type Fixed: ?Sized + Fixed;
+            type Plain: ?Sized + From;
+            type Unknown: ?Sized + Into;
+            type Cyclic: ?Sized + Left;
+        }
+        pub struct Wrap<T>(T);
+        pub trait Pick {
+            fn cloned() -> u8; fn copied() -> u8; fn chained() -> u8; fn fixed() -> u8;
+            fn plain() -> u8; fn unknown() -> u8; fn cyclic() -> u8;
+        }
+        impl<T: Walk> Pick for Wrap<T> {
+            fn cloned() -> u8 { 0 } fn copied() -> u8 { 0 } fn chained() -> u8 { 0 } fn fixed() -> u8 { 0 }
+            fn plain() -> u8 { 0 } fn unknown() -> u8 { 0 } fn cyclic() -> u8 { 0 }
+        }
+        impl<T: Walk> Wrap<T> where <T as Walk>::Cloned: Sized { fn cloned() -> u8 { 1 } }
+        impl<T: Walk> Wrap<T> where <T as Walk>::Copied: Sized { fn copied() -> u8 { 1 } }
+        impl<T: Walk> Wrap<T> where <T as Walk>::Chained: Sized { fn chained() -> u8 { 1 } }
+        impl<T: Walk> Wrap<T> where <T as Walk>::Fixed: Sized { fn fixed() -> u8 { 1 } }
+        impl<T: Walk> Wrap<T> where <T as Walk>::Plain: Sized { fn plain() -> u8 { 1 } }
+        impl<T: Walk> Wrap<T> where <T as Walk>::Unknown: Sized { fn unknown() -> u8 { 1 } }
+        impl<T: Walk> Wrap<T> where <T as Walk>::Cyclic: Sized { fn cyclic() -> u8 { 1 } }
+        impl<T: Walk> Wrap<T> {
+            fn run() -> u8 {
+                Self::cloned() + Self::copied() + Self::chained() + Self::fixed()
+                    + Self::plain() + Self::unknown() + Self::cyclic()
+            }
+        }
+        """)])
+        XCTAssertEqual(callEdges(in: report, from: ["Wrap.run"]), [
+            "Wrap.run -> <Wrap as Pick>.plain receiver added",
+            "Wrap.run -> ?cyclic - added",
+            "Wrap.run -> ?unknown - added",
+            "Wrap.run -> Wrap.chained receiver added",
+            "Wrap.run -> Wrap.cloned receiver added",
+            "Wrap.run -> Wrap.copied receiver added",
+            "Wrap.run -> Wrap.fixed receiver added"
+        ])
+    }
 }
