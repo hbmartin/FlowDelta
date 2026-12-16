@@ -37,6 +37,10 @@ package enum RustModules {
         package var scope: Range<Int>?
         package var absolute = false
         var visibility: UseVisibility?
+        /// Whether an `extern crate` item makes the binding, whose path then names the external crate in every
+        /// edition, even in Rust 2015 where a path that starts with `::` otherwise begins at the crate root; absent
+        /// for a `use` declaration and in earlier encodings.
+        package var externCrate: Bool?
     }
 
     /// A glob `use a::*`: the path it reads every name of, and the inline modules it is declared in.
@@ -125,6 +129,9 @@ package enum RustModules {
         package let path: [String]
         package let absolute: Bool
         package let expanded: Bool
+        /// Whether the path's head came through an `extern crate` binding and so names the external crate in every
+        /// edition (`Import.externCrate`).
+        package var externCrate = false
     }
 
     /// Expands the visible import at a path's head. A same-name value import can coexist with a local module.
@@ -141,6 +148,7 @@ package enum RustModules {
     ) -> ExpandedImport? {
         var path = segments
         var absolute = absolute
+        var externCrate = false
         var visited: Set<String> = []
         while !absolute, let first = path.first {
             let head = typeStem(first)
@@ -159,11 +167,12 @@ package enum RustModules {
             guard visited.insert(head).inserted else { return nil }
             path = binding.path.dropLast() + [last + String(first.dropFirst(head.count))] + path.dropFirst()
             absolute = binding.absolute
+            externCrate = binding.externCrate == true
             if sameHead {
                 break
             }
         }
-        return ExpandedImport(path: path, absolute: absolute, expanded: !visited.isEmpty)
+        return ExpandedImport(path: path, absolute: absolute, expanded: !visited.isEmpty, externCrate: externCrate)
     }
 
     /// A file's conventional crate identity when no other snapshots are available.

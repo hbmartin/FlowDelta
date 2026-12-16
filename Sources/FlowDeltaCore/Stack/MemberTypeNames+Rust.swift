@@ -216,7 +216,7 @@ extension MemberTypeNames {
             path, imports: imports, absolute: trait.hasPrefix("::"), qualifier: false
         ), let root = expanded.path.first else { return [] }
         if expanded.path.count > 1 {
-            guard isUnanalyzedRustCrate(root, absolute: expanded.absolute, in: module) else { return [] }
+            guard isUnanalyzedRustCrate(expanded, in: module) else { return [] }
             if Self.standardRustCrates.contains(root) {
                 return [.standard(Self.standardTraitPath(Array(expanded.path.dropFirst())))]
             }
@@ -237,7 +237,7 @@ extension MemberTypeNames {
         let lookup = RustLookup(file: located.file, inline: glob.module, offset: glob.scope?.lowerBound ?? -1)
         guard let expanded = RustModules.expandImports(
             glob.path, imports: visibleRustImports(lookup), absolute: glob.absolute, qualifier: false
-        ), let root = expanded.path.first, isUnanalyzedRustCrate(root, absolute: expanded.absolute, in: module)
+        ), isUnanalyzedRustCrate(expanded, in: module)
         else { return nil }
         return expanded.path
     }
@@ -328,6 +328,7 @@ extension MemberTypeNames {
     private func rustPath(
         _ path: [String],
         absolute: Bool,
+        externCrate: Bool = false,
         in module: RustModules.Module,
         lookup: RustLookup?,
         visiting: Set<RustVisit>
@@ -347,7 +348,7 @@ extension MemberTypeNames {
             }
             roots = [first == "self" ? module : .init(crate: module.crate, path: [])]
         } else if absolute {
-            roots = rustAbsoluteRoots(first, in: module, visiting: visiting)
+            roots = rustAbsoluteRoots(first, in: module, externCrate: externCrate, visiting: visiting)
         } else {
             roots = rustHead(first, in: module, lookup: lookup, visiting: visiting)
         }
@@ -437,6 +438,7 @@ extension MemberTypeNames {
         return rustPath(
             binding.path,
             absolute: binding.absolute,
+            externCrate: binding.externCrate == true,
             in: module,
             lookup: rustImportLookup(binding, file: file),
             visiting: visiting.union([key])
@@ -453,6 +455,7 @@ extension MemberTypeNames {
         let parents = rustPath(
             Array(binding.path.dropLast()),
             absolute: binding.absolute,
+            externCrate: binding.externCrate == true,
             in: module,
             lookup: rustImportLookup(binding, file: file),
             visiting: visited

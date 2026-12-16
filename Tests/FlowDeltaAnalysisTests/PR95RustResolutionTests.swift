@@ -4,7 +4,7 @@ import Foundation
 import XCTest
 
 /// Rust resolution after PR #95: impls and paths read where each declaration compiles them.
-final class PR95RustResolutionTests: XCTestCase {
+final class PR95RustResolutionTests: XCTestCase, RustResolutionFixtures {
     /// A binary includes one file as two modules by `#[path]`, and there `super::other::Token` names its library's
     /// type in one module and the binary's own type in the other. The first inclusion implements the binary's
     /// by-value `Fetch` for the library's type, so the call on that type reaches the shared impl before the
@@ -236,10 +236,15 @@ final class PR95RustResolutionTests: XCTestCase {
             unmarkedExternal: [["plain"]]
         ))
     }
+}
 
+/// The fixtures that the Rust resolution tests from PR #95 on share.
+protocol RustResolutionFixtures: XCTestCase {}
+
+extension RustResolutionFixtures {
     /// The edges from the caller in a library whose root, before the files' text, declares a `Token` that
     /// implements `Clone`.
-    private func cloneEdges(_ files: [String: String], from caller: String) throws -> [String] {
+    func cloneEdges(_ files: [String: String], from caller: String) throws -> [String] {
         var sources = files
         sources["src/lib.rs"] = """
         pub struct Token;
@@ -253,7 +258,7 @@ final class PR95RustResolutionTests: XCTestCase {
     /// The edges from a binary's call of `fetch` on its library's `other::Token`, which has an inherent `fetch` that
     /// borrows, where the binary of the edition, after the lines that name the library's type, implements its own
     /// by-value `Fetch` for `::other::Token`. The library `other` that the package depends on has a `Token` too.
-    private func binaryImplEdges(_ lines: String, edition: Int) throws -> [String] {
+    func binaryImplEdges(_ lines: String, edition: Int) throws -> [String] {
         let report = try analyzeRust([
             "other/src/lib.rs": "pub struct Token;\nimpl Token { pub fn fetch(&self) {} }\n",
             "pkg/src/lib.rs": """
@@ -276,7 +281,7 @@ final class PR95RustResolutionTests: XCTestCase {
 
     /// The analyzed report of Rust files that are new in the target, read with the Cargo editions of their
     /// packages' source directories.
-    private func analyzeRust(_ sources: [String: String], editions: [String: Int]) throws -> RevisionFlowDeltaReport {
+    func analyzeRust(_ sources: [String: String], editions: [String: Int]) throws -> RevisionFlowDeltaReport {
         let base = RevisionIdentity("base")
         let target = RevisionIdentity("target")
         var context = RustModules.RevisionContext()

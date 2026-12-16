@@ -442,7 +442,7 @@ extension RustModules {
                 }
             }
             let external = externalCrates[first, default: []].subtracting([module.crate])
-            if expansion.absolute, let root = absolutePathRoot(of: module),
+            if expansion.absolute, !expansion.externCrate, let root = absolutePathRoot(of: module),
                external.isEmpty || declaresModule(.init(crate: root.crate, path: [first]))
             {
                 return [Module(crate: root.crate, path: path)]
