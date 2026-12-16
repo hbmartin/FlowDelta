@@ -154,9 +154,10 @@ extension MemberTypeNames {
 
     /// An associated type is `Sized` unless the trait that declares it relaxes it. A binding such as
     /// `Deref<Target = str>` names its type, and a constraint such as `Walk<Stride: Copy>` proves it `Sized`, but
-    /// only for the trait's own arguments: a bound on other arguments, which may yet name the same types, leaves
-    /// the size unknown. `P::Name` finds that trait among the bounds on `P`. Only a caller's own generic is known to
-    /// leave a relaxed one unsized; an argument may still fill it with a sized type.
+    /// only for the trait's own arguments. Those bounds decide first, so the order of the bounds does not matter.
+    /// Without them, a bound on other arguments, which may yet name the same types, leaves the size unknown.
+    /// `P::Name` finds that trait among the bounds on `P`. Only a caller's own generic is known to leave a relaxed
+    /// one unsized; an argument may still fill it with a sized type.
     private func rustProjectionSizing(
         _ projection: RustSizingProjection, in context: RustSizingContext, remaining: inout Int
     ) -> RustApplicability {
@@ -168,13 +169,17 @@ extension MemberTypeNames {
             return .applies
         }
         var bindings: Set<String> = []
+        var otherArguments = false
         for bound in context.bounds where bound.subject == projection.base {
             let binding = Self.rustAssociatedBinding(projection.member, in: bound.bound)
             let constraint = Self.rustAssociatedConstraint(projection.member, in: bound.bound)
             guard binding != nil || constraint != nil else { continue }
             let instance = rustTraitInstance(of: bound)
             guard instance.origins == trait.origins else { continue }
-            guard instance.arguments == trait.arguments else { return .uncertain }
+            guard instance.arguments == trait.arguments else {
+                otherArguments = true
+                continue
+            }
             if let constraint, rustConstraintProvesSized(constraint, in: bound) {
                 return .applies
             }
@@ -184,6 +189,9 @@ extension MemberTypeNames {
         }
         if let binding = bindings.first, bindings.count == 1 {
             return rustTypeSizing(binding, in: context, remaining: &remaining)
+        }
+        if otherArguments {
+            return .uncertain
         }
         return context.rigid && context.parameters[projection.base] != nil ? .different : .uncertain
     }
