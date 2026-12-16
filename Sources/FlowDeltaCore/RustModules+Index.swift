@@ -406,7 +406,9 @@ extension RustModules {
             return result
         }
 
-        /// Resolves the owner of a qualified call or type within this revision.
+        /// Resolves the owner of a qualified call or type within this revision. A path that starts with `::` names
+        /// an external crate, but in Rust 2015 it begins at the crate root, as `crate::` does, unless the root
+        /// declares no module of its first segment and an analyzed crate has that name.
         package func qualifierModules(
             _ segments: [String], from module: Module, imports: [Import], absolute: Bool
         ) -> Set<Module> {
@@ -440,6 +442,11 @@ extension RustModules {
                 }
             }
             let external = externalCrates[first, default: []].subtracting([module.crate])
+            if expansion.absolute, let root = absolutePathRoot(of: module),
+               external.isEmpty || declaresModule(.init(crate: root.crate, path: [first]))
+            {
+                return [Module(crate: root.crate, path: path)]
+            }
             if expansion.absolute || !external.isEmpty {
                 return Set(external.map { Module(crate: $0, path: rest) })
             }

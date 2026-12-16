@@ -167,7 +167,8 @@ extension MemberIndex {
                 facts: file.reader?.scriptFacts,
                 paths: file.scriptPaths,
                 rustFacts: file.reader?.rustFacts,
-                rustModule: typeNames.rustModule(of: entity)
+                rustModule: typeNames.rustModule(of: entity),
+                rustAbsoluteAtRoot: typeNames.rustIndex?.startsAbsolutePathsAtRoot(of: entity) == true
             )
             let scope = MemberScope(of: entity, family: family, side: side, typePath: typePath, isTest: isTest)
             typeNames.recordResult(of: entity, language: language, scope: scope, enclosed: enclosed.contains(entity.id))

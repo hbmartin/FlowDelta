@@ -42,8 +42,9 @@ extension CallResolver {
     /// the checking module's crate whose written self type names the type where the impl is declared, as a binary
     /// implements its own trait for a type of its library that it re-exports. The written type is resolved in each
     /// module of that crate that declares the impl, with the imports in scope there, so an absolute path or one into
-    /// an unanalyzed crate, which only shares the spelling of the type's path, names no type of the library. Nil
-    /// without a known receiver type.
+    /// an unanalyzed crate, which only shares the spelling of the type's path, names no type of the library. Each
+    /// module that includes the impl's file is an impl of its own, so the impl reaches the type when one of them
+    /// names it alone, whatever type another inclusion of the file names. Nil without a known receiver type.
     func rustReaches(
         _ callable: Callable, at path: [String], receiver: RustDotReceiver, for caller: Caller
     ) -> Bool? {
@@ -58,7 +59,7 @@ extension CallResolver {
         let names = index.typeNames(on: side)
         let type = MemberTypeNames.nominalRustOwner(RustModules.Module(crate: crate, path: path))
         let declaring = callable.rustModules.filter { $0.crate == module.crate }
-        return !declaring.isEmpty && declaring.allSatisfy { declaration in
+        return declaring.contains { declaration in
             let owners = names.rustQualifiedOwners(
                 RustModules.receiverPointee(owner), in: declaration, scope: declared
             )

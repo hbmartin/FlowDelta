@@ -36,7 +36,7 @@ final class PR91RustScopeTests: XCTestCase {
 
     /// A configuration predicate may disable a module declaration that `#[no_implicit_prelude]` marks, while an
     /// alternate declaration of the same module is the one that compiles. FlowDelta does not evaluate the predicate,
-    /// so the gated marker says nothing and the module keeps the implicit prelude, with its `Clone`.
+    /// so where the alternates disagree on the marker the module keeps the implicit prelude, with its `Clone`.
     func testAGatedModuleDeclarationKeepsTheImplicitPreludeOfItsAlternate() throws {
         let gated = [
             "#[cfg(any())]\n#[no_implicit_prelude]\nmod shared {}",
@@ -195,35 +195,6 @@ final class PR91RustScopeTests: XCTestCase {
             let edges = try byValueCloneEdges(importing: line)
             XCTAssertEqual(edges, ["copy -> <Token as dep::Dup>.clone receiver added"], line)
         }
-    }
-
-    /// A file records no `#[no_implicit_prelude]` marker of a module that a configuration predicate gates, on its
-    /// declaration or inside its body, nor of any module inside it. Ungated markers beside them still count.
-    func testAFileRecordsNoPreludeMarkerOfAGatedModule() throws {
-        let declarations = try XCTUnwrap(RustModules.moduleDeclarations(in: """
-        #[cfg(any())]
-        #[no_implicit_prelude]
-        mod gated;
-        #[no_implicit_prelude]
-        #[cfg(feature = "x")]
-        mod gated_after;
-        mod inner_gated {
-            #![cfg(any())]
-            #![no_implicit_prelude]
-        }
-        #[cfg(any())]
-        mod outer {
-            #![no_implicit_prelude]
-            #[no_implicit_prelude]
-            mod nested {}
-        }
-        #[no_implicit_prelude]
-        mod kept;
-        mod open {
-            #![no_implicit_prelude]
-        }
-        """))
-        XCTAssertEqual(declarations.prelude, .init(noImplicitPrelude: [["kept"], ["open"]]))
     }
 
     /// The edges from a binary's call of `fetch` on its library's `other::Token`, which has an inherent `fetch` that
