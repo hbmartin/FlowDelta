@@ -89,6 +89,8 @@ extension RustModules {
         package let externalCrates: [String: Set<String>]
         /// The library crates of each binary, test, example or bench crate's package (`packageLibraries(of:)`).
         let librariesByCrate: [String: Set<String>]
+        /// What the crates' and modules' attributes and editions say about their implicit preludes (`prelude(of:)`).
+        let preludes: Preludes
 
         package init(snapshots: [SourceSnapshot]) {
             let sources = Dictionary(snapshots.lazy.filter { $0.language == .rust }.map { ($0.path, $0) }) { first, _ in
@@ -181,6 +183,8 @@ extension RustModules {
             librariesByCrate = Self.packageLibraries(
                 among: crates, packageSources: packageSources, targetPackages: targets, libraries: libraries
             )
+            let editions = Self.editions(of: crates, context: context, sources: packageSources, libraries: libraries)
+            preludes = Preludes(files: resolved, declarations: declarations, editions: editions)
         }
 
         private static func moduleLayouts(

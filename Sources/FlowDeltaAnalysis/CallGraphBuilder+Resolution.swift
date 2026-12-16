@@ -348,7 +348,7 @@ extension CallResolver {
         guard let receiver = caller.body.reads?.receiverAt[offset] else { return nil }
         if case let .rustResult(result) = receiver {
             return resolveRustReceiver(
-                index.rustResultOrigins(result, from: caller.scope),
+                rustReceiverOrigins(index.rustResultOrigins(result, from: caller.scope), for: caller),
                 indirections: result.indirections,
                 site: site,
                 for: caller
@@ -365,14 +365,8 @@ extension CallResolver {
         switch receiver {
         case let .owner(path):
             let form = caller.family == .rust ? rustOwnerForm(operand: operand, for: caller) : (nil, false)
-            return resolveTypePath(
-                path,
-                written: nil,
-                site: site,
-                for: caller,
-                rustIndirections: form.0,
-                rustPinned: form.1
-            )
+            let receiver = RustDotReceiver(indirections: form.0, isPinned: form.1)
+            return resolveTypePath(path, written: nil, site: site, for: caller, rust: receiver)
         case let .pythonImportedType(imported):
             return resolvePythonImportedReceiver(
                 imported, site: site, operand: operand, canResolveModule: canResolveModule, for: caller
@@ -492,16 +486,14 @@ extension CallResolver {
         site: CallSite,
         for caller: Caller,
         isStatic: Bool? = nil,
-        rustCrate: String? = nil,
-        rustIndirections: [String]? = nil,
-        rustPinned: Bool = false
+        rust receiver: RustDotReceiver = .init()
     ) -> Resolved? {
         let base: [String]? = caller.family == .rust ? path.last
             .map { Array(path.dropLast()) + [RustModules.typeStem($0)] } : nil
         let members = caller.candidates(named: site.name).filter { callable in
             (callable.containerPath == path || callable.containerPath == base)
                 && (isStatic == nil || isStatic == callable.isStatic)
-                && (rustCrate.map { index.isRustCrate($0, at: callable.path, side: caller.scope.side) }
+                && (rustReaches(callable, at: path, receiver: receiver, for: caller)
                     ?? index.canSee(
                         type: callable.containerPath,
                         in: callable.path,
@@ -513,20 +505,10 @@ extension CallResolver {
         guard caller.family == .rust else {
             return pick(members, for: site, as: .receiver)
         }
-        let impls = rustImpls(
-            rustEligible(
-                members,
-                site: site,
-                for: caller,
-                receiverCrate: rustCrate,
-                receiver: rustIndirections,
-                isPinned: rustPinned
-            ),
-            receiver: rustIndirections,
-            isPinned: rustPinned
-        )
+        let eligible = rustEligible(members, site: site, for: caller, receiver: receiver)
+        let impls = rustImpls(eligible, receiver: receiver.indirections, isPinned: receiver.isPinned)
         let exact = impls.filter { $0.containerPath == path }
-        return pick(rustIndirections == nil || exact.isEmpty ? impls : exact, for: site, as: .receiver)
+        return pick(receiver.indirections == nil || exact.isEmpty ? impls : exact, for: site, as: .receiver)
     }
 
     /// The callable of the type named after the variable, or else of the only type that declares the member.
@@ -535,8 +517,8 @@ extension CallResolver {
         // A variable named after a type is that type, which may have no such callable.
         let type = variable.prefix(1).uppercased() + variable.dropFirst()
         if caller.family == .rust {
-            let origins = index.rustTypeOrigins(type, in: caller.scope.atRustOffset(site.offset))
-            if !origins.isEmpty {
+            let origins = index.rustTypeOriginsByModule(type, in: caller.scope.atRustOffset(site.offset))
+            if origins.values.contains(where: { !$0.isEmpty }) {
                 return resolveRustReceiver(origins, indirections: nil, site: site, for: caller)
             }
         }
