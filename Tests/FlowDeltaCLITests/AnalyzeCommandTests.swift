@@ -50,6 +50,20 @@ final class AnalyzeCommandTests: XCTestCase {
         XCTAssertEqual(worktree, try analyze(fixture, ["analyze", "--worktree"]))
     }
 
+    /// Git quotes `界.swift` as `"a/\347\225\214.swift"` by default, and its patch reads as the file's.
+    func testAFileWithACJKNameIsAnalyzed() throws {
+        let fixture = try temporaryGitFixture()
+        let path = "\u{754C}.swift"
+        try fixture.write("func value() -> Int {\n    1\n}\n", to: path)
+        try fixture.commit("base")
+        try fixture.write("func value() -> Int {\n    2\n}\n", to: path)
+        try fixture.commit("target")
+
+        let report = try analyze(fixture, ["HEAD~1"])
+        XCTAssertEqual(report.files.map(\.path), [path])
+        XCTAssertEqual(report.files.first?.functionDeltas.compactMap(\.entityChange.new?.name), ["value"])
+    }
+
     func testARevisionNamedLikeASubcommandRunsThroughAnalyze() throws {
         let fixture = try divergedFixture()
         try fixture.git("tag", "paths", "start")

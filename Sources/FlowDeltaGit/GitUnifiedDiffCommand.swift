@@ -23,7 +23,7 @@ public enum GitUnifiedDiffCommand {
     }
 
     /// The global option every argument list starts with, so that pathspecs are literal.
-    private static let globalOptions = ["--literal-pathspecs"]
+    static let globalOptions = ["--literal-pathspecs"]
 
     /// The `git diff` options of every unified diff: no context lines, not even between hunks when the repository
     /// configures `diff.interHunkContext`, no color, the `a/` and `b/` path prefixes whatever `diff.noprefix` or
@@ -39,7 +39,9 @@ public enum GitUnifiedDiffCommand {
     /// with status 0.
     ///
     /// A path also names the files under a directory of that name, so when a file and a directory trade places, git
-    /// prints their patches too. `patch(in:path:oldPath:)` keeps the file's own.
+    /// prints their patches too. `patch(in:path:oldPath:)` keeps the file's own. For the same reason git can pair a
+    /// renamed file's paths otherwise than the whole comparison did, so `GitCLIRevisionProvider` diffs a renamed file
+    /// whose blobs git names with `blobArguments(oldObjectID:newObjectID:)` instead.
     ///
     /// - Parameters:
     ///   - path: The file's path: its path in `target`, or in `base` when `target` no longer has it.

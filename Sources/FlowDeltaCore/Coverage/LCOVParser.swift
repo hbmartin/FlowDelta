@@ -147,16 +147,20 @@ package extension LCOVParser {
     }
 
     /// Whether `checksum` is the checksum some supported tool writes for the source line `line`, given without its
-    /// line feed, by any of the `LineChecksumConvention`s. Checksums merged from different lines match no line.
+    /// line feed, by any of the `LineChecksumConvention`s.
+    ///
+    /// Checksums merged from several records are the distinct ones sorted and joined with commas, which base64 never
+    /// writes, so each part must be one of these. Records of the line by tools that follow different conventions
+    /// merge into checksums that all match it; a part recorded for another text matches no convention, and neither
+    /// does an empty part.
     static func checksum(_ checksum: String, matchesLine line: Substring.UTF8View) -> Bool {
-        if checksum == Self.checksum(ofLine: line, convention: .lcov) {
-            return true
-        }
         // The conventions differ only in carriage returns and form feeds.
-        guard line.contains(where: { $0 == UInt8(ascii: "\r") || $0 == formFeed }) else { return false }
-        return [LineChecksumConvention.lcovKeepingCarriageReturns, .coveragePy].contains { convention in
-            checksum == Self.checksum(ofLine: line, convention: convention)
-        }
+        let conventions: [LineChecksumConvention] = line.contains { $0 == UInt8(ascii: "\r") || $0 == formFeed }
+            ? LineChecksumConvention.allCases
+            : [.lcov]
+        let expected = Set(conventions.map { Self.checksum(ofLine: line, convention: $0) })
+        return checksum.split(separator: ",", omittingEmptySubsequences: false)
+            .allSatisfy { expected.contains(String($0)) }
     }
 
     /// The lines of `text` as lcov reads them to checksum, by 0-based line: the UTF-8 bytes between line feeds.
