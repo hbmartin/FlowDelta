@@ -407,6 +407,24 @@ final class CoveragePathResolverTests: XCTestCase {
         XCTAssertEqual(suffix.match(for: "src/foo.swift")?.kind, .suffix)
     }
 
+    /// A root's directory is a repository directory, which Git separates with `/` alone as it does changed files, so
+    /// a directory that holds a `\` names the folder of that name and not a folder below another.
+    func testARootDirectoryIsReadAsGitReadsARepositoryPath() {
+        let root = CoverageRoot(prefix: "/build", directory: "src\\generated")
+        let alone = resolved(["src\\generated/foo.swift"], coverage: ["/build/foo.swift"], roots: [root])
+        XCTAssertEqual(alone.matches, [
+            CoveragePathMatch(path: "src\\generated/foo.swift", coveragePaths: ["/build/foo.swift"], kind: .root)
+        ])
+        XCTAssertEqual(alone.diagnostics, [])
+
+        let both = resolved(
+            ["src\\generated/foo.swift", "src/generated/foo.swift"], coverage: ["/build/foo.swift"], roots: [root]
+        )
+        XCTAssertEqual(both.matches.map(\.path), ["src\\generated/foo.swift"])
+        XCTAssertEqual(both.diagnostics.map(\.path), ["src/generated/foo.swift"])
+        XCTAssertEqual(CoveragePathResolver(roots: [CoverageRoot(prefix: "/build", directory: "./")]).root, "/build")
+    }
+
     func testAPathBetterExplainedElsewhereIsNotARival() {
         // `src/x.go` matches both changed files by two components, but `a/src/x.go` has a three-component match.
         let resolution = resolved(["a/src/x.go", "b/src/x.go"], coverage: ["/r/a/src/x.go", "src/x.go"])
