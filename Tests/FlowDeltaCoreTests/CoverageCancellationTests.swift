@@ -1,0 +1,130 @@
+import FlowDeltaCore
+import XCTest
+
+/// A coverage parse checks for cancellation as it reads each line, blank or not, and while a Go profile's blocks
+/// expand, so it stops promptly wherever cancellation finds it. The tests stand in for the task with one that is
+/// cancelled from a chosen check on, and log the order in which a parse checks and reads lines. They call the lcov
+/// and Go parsers directly, so what stops each is its own checks rather than those of format detection.
+final class CoverageCancellationTests: XCTestCase {
+    /// Cancellation that arrives during a long run of blank lines stops a parse at the next periodic check, inside
+    /// the run, before it reads the records after it.
+    func testAParseStopsWhenCancelledDuringARunOfBlankLines() {
+        let interval = CoverageParseLimits.cancellationInterval
+        let blanks = [Substring](repeating: "", count: 3 * interval)
+        let texts: [(Parser, [Substring])] = [
+            (.lcov, ["SF:a.swift"] + blanks + ["DA:1,1", "end_of_record"]),
+            (.goCoverProfile, ["mode: set"] + blanks + ["a.go:1.1,1.9 1 1"]),
+            (.detecting, blanks + ["SF:a.swift", "DA:1,1"])
+        ]
+        for (parser, lines) in texts {
+            // The first check sees the task running and every later one sees it cancelled.
+            let run = Run(parser, lines, cancelledFromCheck: 2)
+            XCTAssertTrue(run.error is CancellationError, "\(parser): \(String(describing: run.error))")
+            XCTAssertEqual(run.log.checks, 2, "\(parser)")
+            XCTAssertLessThanOrEqual(run.log.linesRead, interval + 1, "\(parser) read on past a periodic check")
+        }
+    }
+
+    /// Cancellation that arrives while a Go block expands stops the parse at the next periodic check, part way
+    /// through the block.
+    func testGoExpansionStopsWhenCancelledPartWayThrough() {
+        let blockLines = 20 * CoverageParseLimits.cancellationInterval
+        let lines: [Substring] = ["mode: set", "a.go:1.1,\(blockLines).2 1 1"]
+        // The first two checks see the task running; the third, which comes once the block has started to expand,
+        // sees it cancelled.
+        let run = Run(.goCoverProfile, lines, cancelledFromCheck: 3)
+        XCTAssertTrue(run.error is CancellationError, String(describing: run.error))
+        XCTAssertEqual(run.log.linesRead, lines.count)
+        XCTAssertGreaterThan(run.steps, lines.count + 1, "The block had not started to expand")
+        XCTAssertLessThan(run.steps, lines.count + 1 + blockLines, "The block expanded to its end")
+    }
+}
+
+/// The parsers a test runs: each format's own, and the one that detects the format.
+private enum Parser {
+    case lcov
+    case goCoverProfile
+    case detecting
+
+    func parse(
+        _ lines: LoggedLines,
+        limits: CoverageParseLimits,
+        checkpoint: inout CoverageCancellationCheckpoint
+    ) throws -> CoverageData {
+        switch self {
+        case .lcov: try LCOVParser.parse(lines, limits: limits, checkpoint: &checkpoint)
+        case .goCoverProfile: try GoCoverProfileParser.parse(lines, limits: limits, checkpoint: &checkpoint)
+        case .detecting: try CoverageFormat.parse(detecting: lines, limits: limits, checkpoint: &checkpoint)
+        }
+    }
+}
+
+/// One parse of `lines`, in a task that is cancelled from its `cancelledFromCheck`th check for cancellation on.
+private struct Run {
+    let log = EventLog()
+    let result: Result<CoverageData, any Error>
+    /// The units of work the parse counted, as `CoverageCancellationCheckpoint.steps`.
+    let steps: Int
+
+    var error: (any Error)? {
+        if case let .failure(error) = result {
+            error
+        } else {
+            nil
+        }
+    }
+
+    init(_ parser: Parser, _ lines: [Substring], limits: CoverageParseLimits = .default, cancelledFromCheck: Int) {
+        let log = log
+        var checkpoint = CoverageCancellationCheckpoint {
+            log.events.append(.check)
+            return log.checks >= cancelledFromCheck
+        }
+        result = Result {
+            try parser.parse(LoggedLines(lines: lines, log: log), limits: limits, checkpoint: &checkpoint)
+        }
+        steps = checkpoint.steps
+    }
+}
+
+/// What a parse did: checked for cancellation, or read the line with a number.
+private enum Event: Equatable {
+    case check
+    case read(Int)
+}
+
+/// The events of one parse, in order.
+private final class EventLog {
+    var events: [Event] = []
+
+    var checks: Int {
+        events.count { $0 == .check }
+    }
+
+    var linesRead: Int {
+        events.count { $0 != .check }
+    }
+}
+
+/// Lines that log each one read.
+private struct LoggedLines: Sequence {
+    let lines: [Substring]
+    let log: EventLog
+
+    func makeIterator() -> Iterator {
+        Iterator(lines: lines, log: log)
+    }
+
+    struct Iterator: IteratorProtocol {
+        let lines: [Substring]
+        let log: EventLog
+        var read = 0
+
+        mutating func next() -> CoverageTextLine? {
+            guard read < lines.count else { return nil }
+            read += 1
+            log.events.append(.read(read))
+            return (read, lines[read - 1])
+        }
+    }
+}
