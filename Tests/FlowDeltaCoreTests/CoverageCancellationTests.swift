@@ -3,8 +3,9 @@ import XCTest
 
 /// A coverage parse checks for cancellation as it reads each line, blank or not, and while a Go profile's blocks
 /// expand, so it stops promptly wherever cancellation finds it. The tests stand in for the task with one that is
-/// cancelled from a chosen check on, and log the order in which a parse checks and reads lines. They call the lcov
-/// and Go parsers directly, so what stops each is its own checks rather than those of format detection.
+/// cancelled from a chosen check on, or while a chosen line is read, and log the order in which a parse checks and
+/// reads lines. They call the lcov and Go parsers directly, so what stops each is its own checks rather than those
+/// of format detection.
 final class CoverageCancellationTests: XCTestCase {
     /// A parse checks for cancellation before it reads a line, so a cancelled task stops it before it scans even
     /// its first line, however long that is. A blank line stands for one of any length: reading it means scanning
@@ -101,6 +102,26 @@ final class CoverageCancellationTests: XCTestCase {
         }
     }
 
+    /// Format detection checks for cancellation once it stops looking for the first record, so cancellation that
+    /// arrives while it reads its last line, however long that line is, stops it there. Blank text throws
+    /// `CancellationError` rather than return no coverage, and text whose first record detection has just read
+    /// stops before it is parsed from the start, rather than read on to the next periodic check.
+    func testDetectionChecksForCancellationOnceItStopsLooking() {
+        let records = [Substring](repeating: "DA:1,1", count: 2 * CoverageParseLimits.cancellationInterval)
+        let texts: [(lines: [Substring], lastRead: Int)] = [
+            ([""], 1),
+            (["", "", ""], 3),
+            (["SF:a.swift"] + records + ["end_of_record"], 1),
+            (["", "mode: set"] + records.map { _ in "a.go:1.1,1.9 1 1" }, 2)
+        ]
+        for (lines, lastRead) in texts {
+            let run = Run(.detecting, lines, cancelledOnceRead: lastRead)
+            let context = "\(lines.prefix(2))"
+            XCTAssertTrue(run.error is CancellationError, "\(context): \(String(describing: run.result))")
+            XCTAssertLessThanOrEqual(run.log.linesRead, lastRead + 1, "\(context) read on once cancelled")
+        }
+    }
+
     /// Cancellation that arrives once a Go profile is read, before its blocks expand, stops the parse at the check
     /// between the two, so no block expands.
     func testGoBlocksDoNotExpandOnceCancelled() {
@@ -147,7 +168,7 @@ private enum Parser {
     }
 }
 
-/// One parse of `lines`, in a task that is cancelled from its `cancelledFromCheck`th check for cancellation on.
+/// One parse of lines, in a task the test cancels at a chosen point.
 private struct Run {
     let log = EventLog()
     let result: Result<CoverageData, any Error>
@@ -162,11 +183,27 @@ private struct Run {
         }
     }
 
+    /// One parse of `lines`, in a task that is cancelled from its `cancelledFromCheck`th check for cancellation on.
     init(_ parser: Parser, _ lines: [Substring], limits: CoverageParseLimits = .default, cancelledFromCheck: Int) {
+        self.init(parser, lines, limits: limits) { $0.checks >= cancelledFromCheck }
+    }
+
+    /// One parse of `lines`, in a task that is cancelled while the parse reads its `cancelledOnceRead`th line, so
+    /// every check after that read sees it cancelled.
+    init(_ parser: Parser, _ lines: [Substring], cancelledOnceRead linesRead: Int) {
+        self.init(parser, lines, limits: .default) { $0.linesRead >= linesRead }
+    }
+
+    private init(
+        _ parser: Parser,
+        _ lines: [Substring],
+        limits: CoverageParseLimits,
+        isCancelled: @escaping (EventLog) -> Bool
+    ) {
         let log = log
         var checkpoint = CoverageCancellationCheckpoint {
             log.events.append(.check)
-            return log.checks >= cancelledFromCheck
+            return isCancelled(log)
         }
         result = Result {
             try parser.parse(LoggedLines(lines: lines, log: log), limits: limits, checkpoint: &checkpoint)
