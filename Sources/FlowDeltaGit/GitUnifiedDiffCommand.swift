@@ -40,8 +40,8 @@ public enum GitUnifiedDiffCommand {
     ///
     /// A path also names the files under a directory of that name, so when a file and a directory trade places, git
     /// prints their patches too. `patch(in:path:oldPath:)` keeps the file's own. For the same reason git can pair a
-    /// renamed file's paths otherwise than the whole comparison did, so `GitCLIRevisionProvider` diffs a renamed file
-    /// whose blobs git names with `blobArguments(oldObjectID:newObjectID:)` instead.
+    /// renamed file's paths otherwise than the whole comparison did, so `GitCLIRevisionProvider` diffs a file renamed
+    /// between commits or the index with `renameArguments(base:target:oldPath:newPath:)` instead.
     ///
     /// - Parameters:
     ///   - path: The file's path: its path in `target`, or in `base` when `target` no longer has it.
@@ -99,7 +99,7 @@ public enum GitUnifiedDiffCommand {
     }
 }
 
-private extension GitUnifiedDiffCommand.Side {
+extension GitUnifiedDiffCommand.Side {
     /// The endpoint `RevisionSpec` checks the side as.
     var endpoint: RevisionEndpoint {
         switch self {
