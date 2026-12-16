@@ -1,16 +1,12 @@
 extension MemberTypeNames {
-    /// An explicit import can prove that an unindexed local trait is in scope at both offsets.
+    /// An explicit import can prove that an unindexed local trait is in scope at both offsets. Each import counts
+    /// by its own path, so one that an inner block's binding of the same name shadows still does.
     package func rustUnindexedTraitIsVisible(
         _ trait: String, in module: RustModules.Module, declared: MemberScope, reader: MemberScope
     ) -> Bool {
         guard case let .local(target) = rustLexicalTypeName(trait, in: module, scope: declared) else { return false }
         let lookup = RustLookup(file: reader.path, inline: reader.rustInlineModule, offset: reader.rustOffset ?? -1)
-        if Set(visibleRustImports(lookup).map(\.local)).contains(where: {
-            rustLexicalTypeName($0, in: module, lookup: lookup) == .local(target)
-        }) {
-            return true
-        }
-        return visibleRustAnonymousImports(lookup).contains { binding in
+        return (visibleRustImports(lookup) + visibleRustAnonymousImports(lookup)).contains { binding in
             let written = (binding.absolute ? "::" : "") + binding.path.joined(separator: "::")
             return rustLexicalTypeName(written, in: module, lookup: rustImportLookup(binding, file: lookup.file))
                 == .local(target)

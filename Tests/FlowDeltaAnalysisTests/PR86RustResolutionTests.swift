@@ -216,4 +216,33 @@ final class PR86RustResolutionTests: XCTestCase {
             "user.unlisted -> conn.<Conn as tokio::stream::StreamExt>.next_item receiver added"
         ])
     }
+
+    /// An inner binding of the same name does not take an unindexed trait's import out of method scope either.
+    func testAnInnerImportOfTheSameNameKeepsAnUnindexedTraitInScope() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        mod store;
+        pub mod other { pub trait Thing { fn other(&self); } }
+        pub mod helpers {
+            #[allow(non_snake_case)]
+            pub fn Store() {}
+        }
+        use crate::store::Store;
+        pub struct Mem;
+        impl Store for Mem { fn sibling(&self) -> u8 { 21 } }
+        fn plain(m: Mem) -> u8 { m.sibling() }
+        fn function_shadow(m: Mem) -> u8 {
+            use crate::helpers::Store;
+            m.sibling()
+        }
+        fn trait_shadow(m: Mem) -> u8 {
+            use crate::other::Thing as Store;
+            m.sibling()
+        }
+        """)])
+        XCTAssertEqual(callEdges(in: report, from: ["plain", "function_shadow", "trait_shadow"]), [
+            "function_shadow -> <Mem as Store>.sibling receiver added",
+            "plain -> <Mem as Store>.sibling receiver added",
+            "trait_shadow -> <Mem as Store>.sibling receiver added"
+        ])
+    }
 }
