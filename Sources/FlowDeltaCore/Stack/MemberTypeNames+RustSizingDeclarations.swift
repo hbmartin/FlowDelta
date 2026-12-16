@@ -7,12 +7,46 @@ extension MemberTypeNames {
         let sizing: RustModules.NominalSizing?
     }
 
-    /// A trait bound on a type, with the module and scope where its trait's name resolves.
+    /// The item that declares a set of generic parameters, by its file and offset: a caller's function, whose
+    /// parameters include its impl's, a candidate's, or a struct or an alias. A parameter is the same type only as the
+    /// parameter of its name that the same item declares.
+    struct RustBinder: Hashable {
+        let file: String
+        let offset: Int
+
+        init(_ scope: MemberScope) {
+            file = scope.path
+            offset = scope.rustOffset ?? -1
+        }
+    }
+
+    /// Where a type is written: the module and scope where its names resolve, and the generic parameters in scope
+    /// there, with the item that declares them. A parameter names no type of its name.
+    struct RustTypeSite {
+        let module: RustModules.Module
+        let scope: MemberScope
+        var parameters: Set<String> = []
+        var binder: RustBinder?
+    }
+
+    /// The types a call fills an item's generic parameters with, by parameter, as the caller writes them at `site`.
+    struct RustSubstitution {
+        let types: [String: String]
+        let site: RustTypeSite
+    }
+
+    /// A type as written at a site, where a substitution may fill the site's parameters.
+    struct RustSitedType {
+        let spelling: String
+        let site: RustTypeSite
+        var substitution: RustSubstitution?
+    }
+
+    /// A trait bound on a type, with where it is written, which is where its trait's name resolves.
     struct RustSizingBound {
         let subject: String
         let bound: String
-        let module: RustModules.Module
-        let scope: MemberScope
+        let site: RustTypeSite
     }
 
     /// An associated type that a sizing spelling names: `P::Name` for a type parameter `P`, or
@@ -21,24 +55,38 @@ extension MemberTypeNames {
         let base: String
         let trait: String?
         let member: String
-        /// The module and scope where the projection is written, where `trait` and its arguments resolve, when it
-        /// is sized in another module.
-        var written: (module: RustModules.Module, scope: MemberScope)?
+        /// Where the projection is written, where `trait` and its arguments resolve, when it is sized at another
+        /// site, such as a candidate's bound sized for its caller.
+        var written: RustTypeSite?
+        /// The types a call fills the parameters of `written` with, as the caller writes them.
+        var substitution: RustSubstitution?
+
+        /// The projection's owner as written, at `site` unless the projection is written elsewhere.
+        func sitedBase(at site: RustTypeSite) -> RustSitedType {
+            RustSitedType(spelling: base, site: written ?? site, substitution: written == nil ? nil : substitution)
+        }
+
+        /// The caller's generic or other type that the owner is: the owner as written, unless it is a parameter of
+        /// the site where the projection is written, which the call fills with a caller's type, if any.
+        var callerBase: String? {
+            guard let written, written.parameters.contains(base) else { return base }
+            return substitution?.types[base].map(MemberTypeNames.rustNormalized)
+        }
     }
 
     /// The trait instance that declares an associated type: the trait's origins, and its arguments other than
-    /// bindings and constraints, as written in `module` and `scope`. Two instances are the same when their
-    /// arguments name the same types (`rustIsSameTraitInstance`), however they spell them.
+    /// bindings and constraints, as written at `site`, where `substitution` may fill its parameters. Two instances
+    /// are the same when their arguments name the same types (`rustIsSameTraitInstance`), however they spell them.
     struct RustProjectionTrait {
         let origins: Set<RustTraitOrigin>
         let arguments: [String]
-        let module: RustModules.Module
-        let scope: MemberScope
+        let site: RustTypeSite
+        var substitution: RustSubstitution?
     }
 
-    /// Records each alias, and the associated types of each trait a module declares, at its full path in each crate
-    /// that includes its file. A trait in a block is not at its module's path, so its associated types say nothing
-    /// about a trait of the same name there.
+    /// Records each alias, and the associated types and supertraits of each trait a module declares, at its full path
+    /// in each crate that includes its file. A trait in a block is not at its module's path, so what it declares says
+    /// nothing about a trait of the same name there.
     mutating func recordRustSizingFacts(_ facts: RustModules.SizingFacts?, in file: String) {
         let locations = rustIndex?.modules(at: file) ?? []
         for declaration in facts?.aliases ?? [] {
@@ -52,6 +100,12 @@ extension MemberTypeNames {
             for location in locations {
                 let trait = RustModules.Module(crate: location.crate, path: location.path + associated.trait)
                 rustTraitAssociatedTypes[trait, default: []].append(.init(file: file, declaration: associated))
+            }
+        }
+        for declaration in facts?.traits ?? [] where declaration.block == nil {
+            for location in locations {
+                let trait = RustModules.Module(crate: location.crate, path: location.path + declaration.trait)
+                rustTraitSupertraits[trait, default: []].append(.init(file: file, declaration: declaration))
             }
         }
     }
@@ -139,56 +193,125 @@ extension MemberTypeNames {
     }
 
     /// Whether one declaration of an associated type makes it `Sized`: it is unless `?Sized` relaxes it, and then
-    /// only a bound whose name means a standard trait that implies `Sized` where the trait is declared proves it. A
-    /// module may declare its own `Copy` or `Clone`, which `str` may implement.
+    /// only a bound that implies `Sized` where the trait is declared proves it (`rustBoundProvesSized`). A module
+    /// may declare its own `Copy` or `Clone`, which `str` may implement.
     private func rustAssociatedTypeIsSized(
         _ entry: RustTraitAssociatedTypeEntry, in module: RustModules.Module, reader: MemberScope
     ) -> Bool? {
         let declaration = entry.declaration
         guard declaration.relaxed else { return true }
-        let scope = MemberScope(
-            rustPath: entry.file,
-            inlineModule: Array(declaration.trait.dropLast()),
-            side: reader.side,
-            isTest: rustIndex?.isTest(entry.file) ?? SourcePathRole.isTest(entry.file)
-        ).atRustOffset(declaration.offset)
-        let proofs = declaration.sizedBounds.map { rustBoundProvesSized($0, in: module, scope: scope) }
-        if proofs.contains(true) {
-            return true
-        }
-        return proofs.contains(nil) ? nil : false
+        let scope = Self.rustDeclarationScope(
+            file: entry.file, path: declaration.trait, offset: declaration.offset, reader: reader, index: rustIndex
+        )
+        return rustAnyBoundProvesSized(declaration.bounds, in: module, scope: scope)
     }
 
-    /// Whether a bound proves its subject `Sized`, where its trait's name resolves: true for `Sized` or a standard
-    /// trait that has it as a supertrait, false for any other standard trait or a trait in the analysis, and nil
-    /// when the name may mean either, as when several traits, none, a glob of another crate or a dependency's
-    /// item, which may re-export the standard one, may give it.
+    /// Whether some bound in a list proves its subject `Sized`: true when one does, nil when none does but one may,
+    /// and false otherwise.
+    private func rustAnyBoundProvesSized(
+        _ bounds: [String], in module: RustModules.Module, scope: MemberScope, search: inout RustSupertraitSearch
+    ) -> Bool? {
+        var unknown = false
+        for bound in bounds {
+            switch rustBoundProvesSized(bound, in: module, scope: scope, search: &search) {
+            case true?: return true
+            case nil: unknown = true
+            case false?: break
+            }
+        }
+        return unknown ? nil : false
+    }
+
+    private func rustAnyBoundProvesSized(
+        _ bounds: [String],
+        in module: RustModules.Module,
+        scope: MemberScope
+    ) -> Bool? {
+        var search = RustSupertraitSearch()
+        return rustAnyBoundProvesSized(bounds, in: module, scope: scope, search: &search)
+    }
+
+    /// The traits whose supertraits a proof is reading, so that a cycle stops it, and how many more it may read.
+    private struct RustSupertraitSearch {
+        var active: Set<RustModules.Module> = []
+        var remaining = 64
+    }
+
+    /// Whether a bound proves its subject `Sized`, where its trait's name resolves. A trait in the analysis answers
+    /// as its supertraits do (`rustTraitImpliesSized`). Any other name proves nothing unless it may mean a standard
+    /// trait that implies `Sized`, as `Clone` or `std::clone::Clone` may. Such a name is true for `Sized` or a
+    /// standard trait that has it as a supertrait, false for any other standard trait, and nil when it may mean
+    /// either, as when several traits, none, a glob of another crate or a dependency's item, which may re-export the
+    /// standard one, may give it.
     func rustBoundProvesSized(_ bound: String, in module: RustModules.Module, scope: MemberScope) -> Bool? {
+        rustAnyBoundProvesSized([bound], in: module, scope: scope)
+    }
+
+    private func rustBoundProvesSized(
+        _ bound: String, in module: RustModules.Module, scope: MemberScope, search: inout RustSupertraitSearch
+    ) -> Bool? {
         let origins = rustTraitOrigins(Self.rustBoundTrait(bound), in: module, scope: scope)
+        if origins.count == 1, case let .indexed(trait)? = origins.first {
+            return rustTraitImpliesSized(trait, reader: scope, search: &search)
+        }
+        guard RustModules.boundMayImplySized(bound) else { return false }
         guard origins.count == 1, let origin = origins.first else { return nil }
         switch origin {
         case let .standard(path):
             return path.count == 1 && path.first.map(RustModules.sizedTraits.contains) == true
-        case .indexed:
-            return false
-        case .dependency, .glob:
+        case .indexed, .dependency, .glob:
             return nil
         }
     }
 
-    /// The trait instance that declares the associated type a projection names. `<T as Trait>::Name` names it, with
-    /// the origins the projection carries from where it is written, or else those `Trait` has in `module`. `P::Name`
-    /// takes the one trait instance among the bounds on `P` that declares `Name`.
+    /// Whether a trait in the analysis implies `Sized`: true when one of its supertraits does, each resolved where the
+    /// trait is declared, and false when none may. It is nil when a supertrait may or may not, when no declaration
+    /// of the trait is known or its declarations disagree, and in a cycle of supertraits or past a long chain.
+    private func rustTraitImpliesSized(
+        _ trait: RustModules.Module, reader: MemberScope, search: inout RustSupertraitSearch
+    ) -> Bool? {
+        guard search.remaining > 0, search.active.insert(trait).inserted else { return nil }
+        search.remaining -= 1
+        defer { search.active.remove(trait) }
+        let module = RustModules.Module(crate: trait.crate, path: Array(trait.path.dropLast()))
+        var answers: Set<Bool?> = []
+        for entry in rustTraitSupertraits[trait] ?? [] {
+            let declaration = entry.declaration
+            let scope = Self.rustDeclarationScope(
+                file: entry.file, path: declaration.trait, offset: declaration.offset, reader: reader, index: rustIndex
+            )
+            answers.insert(rustAnyBoundProvesSized(declaration.supertraits, in: module, scope: scope, search: &search))
+        }
+        guard answers.count == 1, let answer = answers.first else { return nil }
+        return answer
+    }
+
+    /// The scope at `offset` in a file, in the trait that `path` names there by its inline modules and then its name.
+    /// `reader` gives the scope its side.
+    private static func rustDeclarationScope(
+        file: String, path: [String], offset: Int, reader: MemberScope, index: RustModules.Index?
+    ) -> MemberScope {
+        MemberScope(
+            rustPath: file,
+            inlineModule: Array(path.dropLast()),
+            side: reader.side,
+            isTest: index?.isTest(file) ?? SourcePathRole.isTest(file)
+        ).atRustOffset(offset)
+    }
+
+    /// The trait instance that declares the associated type a projection names. `<T as Trait>::Name` names it, as
+    /// written where the projection is, with the substitution it carries there, or else as written at `site`.
+    /// `P::Name` takes the one trait instance among the bounds on `P` that declares `Name`.
     func rustProjectionTrait(
-        _ projection: RustSizingProjection, in module: RustModules.Module, scope: MemberScope, bounds: [RustSizingBound]
+        _ projection: RustSizingProjection, at site: RustTypeSite, bounds: [RustSizingBound]
     ) -> RustProjectionTrait? {
         if let trait = projection.trait {
-            let (module, scope) = projection.written ?? (module, scope)
+            let written = projection.written ?? site
             return RustProjectionTrait(
-                origins: rustTraitOrigins(trait, in: module, scope: scope),
+                origins: rustTraitOrigins(trait, in: written.module, scope: written.scope),
                 arguments: Self.rustTraitArguments(trait),
-                module: module,
-                scope: scope
+                site: written,
+                substitution: projection.written == nil ? nil : projection.substitution
             )
         }
         var declaring: [RustProjectionTrait] = []
@@ -205,26 +328,31 @@ extension MemberTypeNames {
     /// The trait instance a bound names, resolved where the bound is written.
     func rustTraitInstance(of bound: RustSizingBound) -> RustProjectionTrait {
         RustProjectionTrait(
-            origins: rustTraitOrigins(Self.rustBoundTrait(bound.bound), in: bound.module, scope: bound.scope),
+            origins: rustTraitOrigins(Self.rustBoundTrait(bound.bound), in: bound.site.module, scope: bound.site.scope),
             arguments: Self.rustTraitArguments(bound.bound),
-            module: bound.module,
-            scope: bound.scope
+            site: bound.site
         )
     }
 
+    /// Whether a bound's or a predicate's subject is a projection's owner: the same type where each is written, so
+    /// that one module's `Subject<T>` is not another's. A parameter is the same only as the parameter of its name
+    /// from the same binder, and `Self` is the caller's type on either side.
+    func rustIsProjectionBase(_ subject: RustSitedType, _ base: RustSitedType) -> Bool {
+        if subject.spelling == "Self" || base.spelling == "Self" {
+            return subject.spelling == base.spelling
+        }
+        return rustSitedTypesAgree(subject, base)
+    }
+
     /// Whether two trait instances are the same: the same trait, with arguments that name the same types where
-    /// each is written. A spelling alone does not say, as two modules may each declare a `Key`.
+    /// each is written (`rustSitedTypesAgree`). A spelling alone does not say, as two modules may each declare a
+    /// `Key`, and a function's generic `Key` is neither, while `<T as Has>::Item` is the same over the same `T`.
     func rustIsSameTraitInstance(_ left: RustProjectionTrait, _ right: RustProjectionTrait) -> Bool {
         left.origins == right.origins && left.arguments.count == right.arguments.count
             && zip(left.arguments, right.arguments).allSatisfy { expected, actual in
-                rustConcreteArgumentsAgree(
-                    expected,
-                    actual,
-                    in: left.module,
-                    left.scope,
-                    and: right.module,
-                    right.scope,
-                    requiresKnownIdentity: true
+                rustSitedTypesAgree(
+                    RustSitedType(spelling: expected, site: left.site, substitution: left.substitution),
+                    RustSitedType(spelling: actual, site: right.site, substitution: right.substitution)
                 )
             }
     }

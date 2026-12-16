@@ -7,20 +7,43 @@ extension MemberTypeNames {
         var bounds: [RustSizingBound] = []
         /// Whether the parameters are the caller's own generics rather than a declaration's, which arguments fill.
         var rigid = false
+        /// The item that declares the parameters.
+        var binder: RustBinder?
+
+        /// Where the context's types are written, with its parameters as their generics.
+        var site: RustTypeSite {
+            RustTypeSite(module: module, scope: scope, parameters: Set(parameters.keys), binder: binder)
+        }
+
+        /// The caller's context at a site, whose parameters are its own generics.
+        init(caller site: RustTypeSite, parameters: [String: RustApplicability], bounds: [RustSizingBound]) {
+            self.init(module: site.module, scope: site.scope, parameters: parameters, bounds: bounds, rigid: true)
+            binder = site.binder
+        }
+
+        init(
+            module: RustModules.Module,
+            scope: MemberScope,
+            parameters: [String: RustApplicability],
+            bounds: [RustSizingBound] = [],
+            rigid: Bool = false
+        ) {
+            self.module = module
+            self.scope = scope
+            self.parameters = parameters
+            self.bounds = bounds
+            self.rigid = rigid
+        }
     }
 
-    /// Whether a type the caller writes is `Sized`, where `parameters` are the caller's own generics.
+    /// Whether a type the caller writes at `site` is `Sized`, where `parameters` are the caller's own generics.
     func rustTypeSizing(
-        _ spelling: String,
-        in module: RustModules.Module,
-        scope: MemberScope,
-        parameters: [String: RustApplicability],
-        bounds: [RustSizingBound] = []
+        _ spelling: String, at site: RustTypeSite, parameters: [String: RustApplicability], bounds: [RustSizingBound]
     ) -> RustApplicability {
         var remaining = 128
         return rustTypeSizing(
             spelling,
-            in: RustSizingContext(module: module, scope: scope, parameters: parameters, bounds: bounds, rigid: true),
+            in: RustSizingContext(caller: site, parameters: parameters, bounds: bounds),
             remaining: &remaining
         )
     }
@@ -86,13 +109,14 @@ extension MemberTypeNames {
             return .applies
         case let .tail(tail, parameters, bounds):
             let arguments = Self.rustArguments(in: leaf).filter { !Self.isRustLifetime($0) }
+            let site = RustTypeSite(
+                module: declaration.module,
+                scope: declaration.scope,
+                parameters: Set(parameters.compactMap(\.name)),
+                binder: RustBinder(declaration.scope)
+            )
             let declared = bounds.map { bound in
-                RustSizingBound(
-                    subject: Self.rustNormalized(bound.subject),
-                    bound: bound.bound,
-                    module: declaration.module,
-                    scope: declaration.scope
-                )
+                RustSizingBound(subject: Self.rustNormalized(bound.subject), bound: bound.bound, site: site)
             }
             return rustTailSizing(
                 tail,
@@ -127,53 +151,58 @@ extension MemberTypeNames {
             if arguments.indices.contains(index) {
                 sizing[name] = rustTypeSizing(arguments[index], in: context, remaining: &remaining)
             } else if let defaultType = parameter.defaultType {
-                let earlier = RustSizingContext(module: module, scope: scope, parameters: sizing, bounds: bounds)
+                var earlier = RustSizingContext(module: module, scope: scope, parameters: sizing, bounds: bounds)
+                earlier.binder = RustBinder(scope)
                 sizing[name] = rustTypeSizing(defaultType, in: earlier, remaining: &remaining)
             } else {
                 sizing[name] = .uncertain
             }
         }
-        let declaration = RustSizingContext(module: module, scope: scope, parameters: sizing, bounds: bounds)
+        var declaration = RustSizingContext(module: module, scope: scope, parameters: sizing, bounds: bounds)
+        declaration.binder = RustBinder(scope)
         return rustTypeSizing(tail, in: declaration, remaining: &remaining)
     }
 
-    /// Whether the associated type a projection names is `Sized`, where `parameters` are the caller's own generics.
+    /// Whether the associated type a projection names is `Sized`, where `parameters` are the caller's own generics,
+    /// which the caller writes at `site`.
     func rustProjectionSizing(
         _ projection: RustSizingProjection,
-        in module: RustModules.Module,
-        scope: MemberScope,
+        at site: RustTypeSite,
         parameters: [String: RustApplicability],
         bounds: [RustSizingBound]
     ) -> RustApplicability {
         var remaining = 128
-        let context = RustSizingContext(
-            module: module, scope: scope, parameters: parameters, bounds: bounds, rigid: true
-        )
+        let context = RustSizingContext(caller: site, parameters: parameters, bounds: bounds)
         return rustProjectionSizing(projection, in: context, remaining: &remaining)
     }
 
     /// An associated type is `Sized` unless the trait that declares it relaxes it. A binding such as
     /// `Deref<Target = str>` names its type, and a constraint such as `Walk<Stride: Copy>` proves it `Sized`, but
-    /// only for the trait's own arguments. Those bounds decide first, so the order of the bounds does not matter.
-    /// Without them, a bound on other arguments, which may yet name the same types, leaves the size unknown.
-    /// `P::Name` finds that trait among the bounds on `P`. Only a caller's own generic is known to leave a relaxed
-    /// one unsized; an argument may still fill it with a sized type.
+    /// only for the trait's own arguments. Those bounds decide first, so the order of the bounds does not matter,
+    /// and they decide even where the declaration leaves the size unknown. Without them, a bound on other arguments,
+    /// which may yet name the same types, leaves the size unknown, and so does such a declaration. A bound counts
+    /// only on the projection's owner, the same type where each is written (`rustIsProjectionBase`). `P::Name` finds
+    /// that trait among the bounds on `P`. Only a caller's own generic, as written or as a call fills a candidate's
+    /// parameter, is known to leave a relaxed one unsized; an argument may still fill it with a sized type.
     private func rustProjectionSizing(
         _ projection: RustSizingProjection, in context: RustSizingContext, remaining: inout Int
     ) -> RustApplicability {
-        guard let trait = rustProjectionTrait(
-            projection, in: context.module, scope: context.scope, bounds: context.bounds
-        ), let isSized = rustAssociatedTypeIsSized(projection.member, of: trait.origins, reader: context.scope)
-        else { return .uncertain }
-        if isSized {
+        guard let trait = rustProjectionTrait(projection, at: context.site, bounds: context.bounds) else {
+            return .uncertain
+        }
+        let isSized = rustAssociatedTypeIsSized(projection.member, of: trait.origins, reader: context.scope)
+        if isSized == true {
             return .applies
         }
         var bindings: Set<String> = []
         var otherArguments = false
-        for bound in context.bounds where bound.subject == projection.base {
+        let base = projection.sitedBase(at: context.site)
+        for bound in context.bounds {
             let binding = Self.rustAssociatedBinding(projection.member, in: bound.bound)
             let constraint = Self.rustAssociatedConstraint(projection.member, in: bound.bound)
-            guard binding != nil || constraint != nil else { continue }
+            guard binding != nil || constraint != nil,
+                  rustIsProjectionBase(RustSitedType(spelling: bound.subject, site: bound.site), base)
+            else { continue }
             let instance = rustTraitInstance(of: bound)
             guard instance.origins == trait.origins else { continue }
             guard rustIsSameTraitInstance(instance, trait) else {
@@ -190,16 +219,17 @@ extension MemberTypeNames {
         if let binding = bindings.first, bindings.count == 1 {
             return rustTypeSizing(binding, in: context, remaining: &remaining)
         }
-        if otherArguments {
+        if otherArguments || isSized == nil {
             return .uncertain
         }
-        return context.rigid && context.parameters[projection.base] != nil ? .different : .uncertain
+        let rigid = context.rigid && projection.callerBase.map { context.parameters[$0] != nil } == true
+        return rigid ? .different : .uncertain
     }
 
     /// Whether a constraint's bounds, such as `Copy` in `Walk<Stride: Copy>`, prove its associated type `Sized`:
     /// `Sized` does, and so does a standard trait that has it as a supertrait.
     private func rustConstraintProvesSized(_ constraint: [String], in bound: RustSizingBound) -> Bool {
-        constraint.contains { rustBoundProvesSized($0, in: bound.module, scope: bound.scope) == true }
+        constraint.contains { rustBoundProvesSized($0, in: bound.site.module, scope: bound.site.scope) == true }
     }
 
     /// Whether a generic argument is a lifetime, a quote before a name, rather than a char literal such as `'x'`.
