@@ -65,13 +65,17 @@ extension CallResolver {
         }
     }
 
+    /// Each crate that compiles the caller checks the trait of its own receiver type, when the receiver's crate is
+    /// one of them.
     private func rustDotEligible(
         _ candidate: Callable, site: CallSite, for caller: Caller, receiverCrate: String?, lenient: Bool = false
     ) -> Bool {
         guard candidate.parameters?.takesRustReceiver == true else { return false }
         guard let trait = candidate.rustTrait else { return true }
         let scope = caller.scope.atRustOffset(site.offset)
-        let modules = caller.callables.rustModules.modules(of: caller.entity)
+        let compiling = caller.callables.rustModules.modules(of: caller.entity)
+        let own = compiling.filter { $0.crate == receiverCrate }
+        let modules = own.isEmpty ? compiling : own
         let names = index.typeNames(on: scope.side)
         let callerMethods = caller.candidates(named: RustModules.identifier(caller.entity.name))
         let enclosing = callerMethods.first { $0.node == caller.node }?.rustTraitOrigins ?? [:]
