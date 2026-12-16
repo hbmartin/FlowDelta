@@ -5,7 +5,7 @@ import XCTest
 /// Follow-ups to the review of #91: a quoted path's octal escapes stand for any byte, including those of a CJK file
 /// name, a side's prefix is dropped before a combining mark, a hunk heading is opaque text whatever characters it
 /// holds, an exclusive root at the repository's root places the paths under it there only, and fresh traces stay
-/// fresh when their line checksums merge.
+/// fresh when their line checksums merge, and checking a checksum hashes its line only as it needs to.
 final class PR91CoverageDiffTests: XCTestCase {
     // MARK: Quoted paths
 
@@ -170,5 +170,40 @@ final class PR91CoverageDiffTests: XCTestCase {
         let merged = try CoverageFormat.parse(detecting: fresh).merging(CoverageFormat.parse(detecting: other))
         let file = try XCTUnwrap(merged.files.first)
         XCTAssertEqual(file.firstLineDifferingFromChecksums(in: "func stale() {\r\n    go()\r\n}"), 1)
+    }
+
+    /// A checksum is compared first with the line's lcov checksum, which every tool writes for a line without a
+    /// carriage return or form feed, and lcov 2 and coverage.py both write for a line that ends with a carriage
+    /// return, so such a line is hashed once. Only a part that is not lcov's checksum of a line with a carriage
+    /// return or form feed hashes it by another convention, each at most once.
+    func testMatchingAChecksumHashesTheLineOnlyAsItNeeds() {
+        typealias Convention = LCOVParser.LineChecksumConvention
+        func hashes(_ checksum: String, _ line: String, _ matches: Bool) -> [Convention] {
+            let bytes = Substring(line).utf8
+            var conventions: [Convention] = []
+            let matched = LCOVParser.checksum(checksum, matchesLine: bytes) { convention in
+                conventions.append(convention)
+                return LCOVParser.checksum(ofLine: bytes, convention: convention)
+            }
+            XCTAssertEqual(matched, matches, "\(checksum) for \(line.debugDescription)")
+            return conventions
+        }
+        // `md5_base64` of `    go()`, of `    go()\r`, and of `    run()`, another line.
+        let (lcov, keepingCarriageReturn, other) = (
+            "lpEvBL9ccZlMvZFZaDvP8w",
+            "nQavtRQ/7o3OmLiw/y6Q3Q",
+            "LdjAbLrxMZB2pMbXOtihdQ"
+        )
+        let (lf, crlf) = ("    go()", "    go()\r")
+        XCTAssertEqual(hashes(lcov, lf, true), [.lcov])
+        XCTAssertEqual(hashes(other, lf, false), [.lcov])
+        XCTAssertEqual(hashes(lcov, crlf, true), [.lcov])
+        XCTAssertEqual(hashes(keepingCarriageReturn, crlf, true), [.lcov, .lcovKeepingCarriageReturns])
+        XCTAssertEqual(hashes("\(keepingCarriageReturn),\(lcov)", crlf, true), [.lcov, .lcovKeepingCarriageReturns])
+        XCTAssertEqual(hashes(other, crlf, false), Convention.allCases)
+        // Each part a different convention's, for a line where all three differ: each is hashed once.
+        let formFed = "\u{0C}   go()\r"
+        XCTAssertEqual(hashes("WE4BBIK0XIrxeRjd53Xq8Q,lpEvBL9ccZlMvZFZaDvP8w", formFed, true), Convention.allCases)
+        XCTAssertEqual(hashes("Qb3sMg1Oqj/ySCQBriN2QQ,\(other)", formFed, false), Convention.allCases)
     }
 }
