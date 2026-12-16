@@ -31,4 +31,40 @@ final class PR89RustAssociatedTypeTests: XCTestCase {
             "Wrap.picker -> ?pick - added"
         ])
     }
+
+    /// A configuration may leave out an alias, struct or block type, and then its name means another type, such as
+    /// the prelude's `String` or the module's `Inner`, so a gated declaration's size is unknown.
+    func testAGatedDeclarationHasAnUnknownSize() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        pub struct Holder<T: ?Sized>(Box<T>);
+        impl<T: Sized> Holder<T> { fn named() -> u8 { 5 } fn gated() -> u8 { 6 } fn plain() -> u8 { 7 } }
+        impl<T: Sized> Holder<T> { fn local() -> u8 { 8 } }
+        pub trait Named { fn named() -> u8; }
+        pub trait Gated { fn gated() -> u8; }
+        pub trait Plain { fn plain() -> u8; }
+        #[cfg(any())] type String = str;
+        #[cfg(feature = "text")] pub struct Text(str);
+        pub struct Open(str);
+        impl Named for Holder<String> { fn named() -> u8 { 9 } }
+        impl Gated for Holder<Text> { fn gated() -> u8 { 9 } }
+        impl Plain for Holder<Open> { fn plain() -> u8 { 9 } }
+        impl Holder<String> { fn prelude() -> u8 { Self::named() } }
+        impl Holder<Text> { fn feature() -> u8 { Self::gated() } }
+        impl Holder<Open> { fn ungated() -> u8 { Self::plain() } }
+        pub struct Inner(str);
+        fn outer() -> u8 {
+            #[cfg(any())] struct Inner(u8);
+            impl Holder<Inner> { fn block() -> u8 { Self::local() } }
+            0
+        }
+        """)])
+        XCTAssertEqual(callEdges(in: report, from: [
+            "Holder<String>.prelude", "Holder<Text>.feature", "Holder<Open>.ungated", "Holder<Inner>.block"
+        ]), [
+            "Holder<Inner>.block -> ?local - added",
+            "Holder<Open>.ungated -> <Holder<Open> as Plain>.plain receiver added",
+            "Holder<String>.prelude -> ?named - added",
+            "Holder<Text>.feature -> ?gated - added"
+        ])
+    }
 }

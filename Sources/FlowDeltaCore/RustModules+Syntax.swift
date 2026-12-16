@@ -336,6 +336,7 @@ private struct RustFileSyntax {
             block: location.scope,
             written: written,
             gatesField: gatesItsItem,
+            gatesItem: hasConditionalAttribute,
             into: &facts
         )
         switch node.nodeType {

@@ -37,13 +37,16 @@ extension RustModules {
     }
 
     /// Records what a struct, enum, union or alias in a module or a block, or a trait's associated type, says about
-    /// its size. A `type` item in a trait or an impl is an associated type, which no path names.
+    /// its size. A `type` item in a trait or an impl is an associated type, which no path names. A configuration may
+    /// leave out an item that `gatesItem` says it gates, and the item's name then means another type, such as the
+    /// prelude's `String`, so such an item's size is unknown.
     static func recordSizing(
         of node: Node,
         in module: [String],
         block: Range<Int>?,
         written: (Node) -> String,
         gatesField: (Node) -> Bool,
+        gatesItem: (Node) -> Bool,
         into facts: inout FileFacts
     ) {
         guard let kind = node.nodeType, sizedKinds.contains(kind), let parent = node.parent,
@@ -58,6 +61,7 @@ extension RustModules {
         let local = parent.nodeType == "block"
         guard local || parent.nodeType == "source_file" || parent.parent?.nodeType == "mod_item" else { return }
         let sizing: NominalSizing? = switch kind {
+        case _ where gatesItem(node): nil
         case "struct_item": structSizing(of: node, written: written, configurationGatesField: gatesField)
         case "type_item": aliasSizing(of: node, written: written)
         default: .sized
