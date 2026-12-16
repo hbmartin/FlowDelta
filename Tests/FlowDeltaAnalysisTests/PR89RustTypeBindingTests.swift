@@ -146,4 +146,71 @@ final class PR89RustTypeBindingTests: XCTestCase {
             "Holder<Mutex<u8>>.aliased -> ?choose - added"
         ])
     }
+
+    /// A block's item named like a primitive takes the name in that block only.
+    func testABlockItemShadowsAPrimitiveOnlyInItsBlock() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        pub struct Holder<T: ?Sized>(Box<T>);
+        impl<T: Sized> Holder<T> { fn choose() {} }
+        pub trait Choose { fn choose(); }
+        fn local() {
+            struct u8(str);
+            impl Choose for Holder<u8> { fn choose() {} }
+            impl Holder<u8> { fn shadowed() { Self::choose() } }
+        }
+        impl Holder<u8> { fn module_level() { Self::choose() } }
+        """)])
+        XCTAssertEqual(callEdges(in: report, from: ["Holder<u8>.shadowed", "Holder<u8>.module_level"]), [
+            "Holder<u8>.module_level -> Holder.choose receiver added",
+            "Holder<u8>.shadowed -> ?choose - added"
+        ])
+    }
+
+    /// A type path that names a module falls back to the primitive of that name, so importing a module under a
+    /// primitive's name leaves the primitive type.
+    func testAnImportedModuleLeavesThePrimitive() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        pub struct Holder<T: ?Sized>(Box<T>);
+        impl<T: Sized> Holder<T> { fn choose() {} }
+        mod modules {
+            use std::sync::atomic as u16;
+            use crate::Holder;
+            impl Holder<u16> { fn module() { Self::choose() } }
+            fn block() {
+                use std::collections::hash_map as u32;
+                impl Holder<u32> { fn inner() { Self::choose() } }
+            }
+        }
+        """)])
+        XCTAssertEqual(callEdges(in: report, from: ["modules.Holder<u16>.module", "modules.Holder<u32>.inner"]), [
+            "modules.Holder<u16>.module -> Holder.choose receiver added",
+            "modules.Holder<u32>.inner -> Holder.choose receiver added"
+        ])
+    }
+
+    /// `std::primitive` and `core::primitive` name the primitive types themselves, under any name.
+    func testAStandardPrimitivePathHasThePrimitivesSize() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        pub struct Holder<T: ?Sized>(Box<T>);
+        impl<T: Sized> Holder<T> { fn choose() {} }
+        pub trait Choose { fn choose(); }
+        mod primitives {
+            use std::primitive::i64 as u8;
+            use core::primitive::str as u32;
+            use crate::{Choose, Holder};
+            impl Choose for Holder<u32> { fn choose() {} }
+            impl Holder<u8> { fn wide() { Self::choose() } }
+            impl Holder<u32> { fn text() { Self::choose() } }
+            impl Holder<core::primitive::u16> { fn direct() { Self::choose() } }
+        }
+        """)])
+        XCTAssertEqual(callEdges(in: report, from: [
+            "primitives.Holder<u8>.wide", "primitives.Holder<u32>.text",
+            "primitives.Holder<core::primitive::u16>.direct"
+        ]), [
+            "primitives.Holder<core::primitive::u16>.direct -> Holder.choose receiver added",
+            "primitives.Holder<u32>.text -> primitives.<Holder<u32> as Choose>.choose receiver added",
+            "primitives.Holder<u8>.wide -> Holder.choose receiver added"
+        ])
+    }
 }
