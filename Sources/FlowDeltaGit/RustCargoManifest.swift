@@ -3,11 +3,18 @@ import Foundation
 /// The target evidence carried by a Cargo manifest already read for a Rust comparison.
 struct RustCargoManifest {
     private enum TargetKind: String {
-        case library = "[lib]"
-        case binary = "[[bin]]"
-        case example = "[[example]]"
-        case test = "[[test]]"
-        case benchmark = "[[bench]]"
+        case library = "lib"
+        case binary = "bin"
+        case example
+        case test
+        case benchmark = "bench"
+
+        /// The kind of target that a table header declares: `[lib]`, or an array of tables such as `[[bin]]`.
+        init?(header: [String], isArray: Bool) {
+            guard header.count == 1, let kind = Self(rawValue: header[0]), isArray == (kind != .library)
+            else { return nil }
+            self = kind
+        }
 
         var directory: String {
             switch self {
@@ -43,40 +50,40 @@ struct RustCargoManifest {
     private(set) var workspaceEdition: Int?
     var inheritedEdition: Int?
 
+    /// Reads each key by its full path of TOML key parts, the table header's followed by the dotted key's, so that a
+    /// bare, basic-string or literal-string spelling of a key names the same key, as Cargo reads it.
     init(_ text: String) {
-        var inPackage = false
-        var inWorkspace = false
-        var inWorkspacePackage = false
+        var table: [String] = []
         var target: Int?
         for line in text.split(whereSeparator: \.isNewline) {
             let content = Self.content(of: line)
             if content.hasPrefix("[") {
-                inPackage = content == "[package]"
-                inWorkspace = content == "[workspace]"
-                inWorkspacePackage = content == "[workspace.package]"
-                isWorkspace = isWorkspace || inWorkspace || inWorkspacePackage
+                let isArray = content.hasPrefix("[[") && content.hasSuffix("]]")
+                let brackets = isArray ? 2 : 1
+                table = content.hasSuffix("]")
+                    ? Self.keyParts(content.dropFirst(brackets).dropLast(brackets)) ?? [] : []
+                isWorkspace = isWorkspace || table.first == "workspace"
                 target = nil
-                if let kind = TargetKind(rawValue: content) {
+                if let kind = TargetKind(header: table, isArray: isArray) {
                     target = manualTargets.count
                     manualTargets.append(Target(kind: kind))
                 }
                 continue
             }
-            let pair = content.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
-            guard pair.count == 2 else { continue }
-            let key = pair[0].split(separator: ".").map { $0.trimmingCharacters(in: .whitespaces) }
-                .joined(separator: ".")
-            if inPackage {
-                package[key] = pair[1]
-            } else if (inWorkspacePackage && key == "edition") || (inWorkspace && key == "package.edition") {
-                workspaceEdition = Self.string(pair[1]).flatMap(Int.init)
-            } else if let target {
-                switch pair[0] {
-                case "name": manualTargets[target].name = Self.string(pair[1])
-                case "path": manualTargets[target].path = Self.string(pair[1])
+            guard let (written, value) = Self.keyValue(content), let key = Self.keyParts(written) else { continue }
+            let path = table + key
+            if path.count > 1, path[0] == "package" {
+                package[path.dropFirst().joined(separator: ".")] = value
+            } else if path == ["workspace", "package", "edition"] {
+                workspaceEdition = Self.string(value).flatMap(Int.init)
+            } else if let target, key.count == 1 {
+                switch key[0] {
+                case "name": manualTargets[target].name = Self.string(value)
+                case "path": manualTargets[target].path = Self.string(value)
                 default: break
                 }
             }
+            isWorkspace = isWorkspace || path.first == "workspace"
         }
     }
 
@@ -154,8 +161,14 @@ struct RustCargoManifest {
     }
 
     var inheritsEdition: Bool {
-        package["edition.workspace"] == "true"
-            || package["edition"]?.filter { !$0.isWhitespace } == "{workspace=true}"
+        if package["edition.workspace"] == "true" {
+            return true
+        }
+        guard let edition = package["edition"]?.trimmingCharacters(in: .whitespaces),
+              edition.hasPrefix("{"), edition.hasSuffix("}"),
+              let (key, value) = Self.keyValue(String(edition.dropFirst().dropLast()))
+        else { return false }
+        return Self.keyParts(key) == ["workspace"] && value == "true"
     }
 
     var explicitWorkspace: String? {
@@ -221,6 +234,66 @@ struct RustCargoManifest {
             }
         }
         return components.joined(separator: "/")
+    }
+
+    /// A key and its value: the text on each side of the first `=` outside a quoted key part, trimmed.
+    private static func keyValue(_ content: String) -> (key: Substring, value: String)? {
+        var quote: Character?
+        for index in content.indices {
+            let character = content[index]
+            if let open = quote {
+                if character == open {
+                    quote = nil
+                }
+            } else if character == "\"" || character == "'" {
+                quote = character
+            } else if character == "=" {
+                let value = content[content.index(after: index)...].trimmingCharacters(in: .whitespaces)
+                return (content[..<index], value)
+            }
+        }
+        return nil
+    }
+
+    /// The parts of a dotted TOML key or table header, without the whitespace around its dots or the quotes of a
+    /// basic or literal string part. Nil when a part is empty or malformed, or a quote is not closed. A basic string
+    /// part keeps any escape as written, so it names no key that Cargo reads.
+    private static func keyParts(_ key: Substring) -> [String]? {
+        var parts: [String] = []
+        var part = ""
+        var quote: Character?
+        // Whether the part has begun, and whether it has ended so that only whitespace or a dot may follow it.
+        var started = false
+        var ended = false
+        for character in key {
+            if let open = quote {
+                if character == open {
+                    quote = nil
+                    ended = true
+                } else {
+                    part.append(character)
+                }
+            } else if character == "." {
+                guard started else { return nil }
+                parts.append(part)
+                part = ""
+                started = false
+                ended = false
+            } else if character.isWhitespace {
+                ended = started
+            } else {
+                guard !ended else { return nil }
+                if character == "\"" || character == "'" {
+                    guard !started else { return nil }
+                    quote = character
+                } else {
+                    part.append(character)
+                }
+                started = true
+            }
+        }
+        guard quote == nil, started else { return nil }
+        return parts + [part]
     }
 
     private static func string(_ value: String?) -> String? {

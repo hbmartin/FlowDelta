@@ -169,8 +169,10 @@ public struct LineCoverage: Codable, Hashable, Sendable {
     /// keep it, and coverage.py leaves out a carriage return that ends the line and reads each form feed as a space.
     /// A coverage report treats the file as stale when the checksum is none of these for the target line.
     ///
-    /// Records of one line with different checksums merge into the distinct checksums sorted and joined with commas,
-    /// which matches no line. Nil when the tool recorded none, and never encoded then.
+    /// Records of one line with different checksums merge into the distinct checksums sorted and joined with commas.
+    /// The merged value matches a line when every checksum in it does, as when tools that hash the line differently
+    /// recorded the same text, and is stale when any was recorded for another text. Nil when the tool recorded none,
+    /// and never encoded then.
     public let checksum: String?
 
     /// An empty `checksum` counts as none.
@@ -292,7 +294,8 @@ enum LineExecution: Int, Comparable {
 enum CoverageStamp {
     /// Two stamps of the same source combined: the one given when they are equal or one is missing, or else the
     /// distinct stamps sorted and joined with commas. Neither revisions, digests nor checksums hold commas, so a
-    /// combined stamp matches no source, and combining is the same in any order.
+    /// combined revision or digest matches no source, a combined checksum matches a line only when each checksum in
+    /// it does, and combining is the same in any order.
     static func merged(_ lhs: String?, _ rhs: String?) -> String? {
         guard let lhs, let rhs, lhs != rhs else { return lhs ?? rhs }
         let stamps = Set(lhs.split(separator: ",", omittingEmptySubsequences: false))

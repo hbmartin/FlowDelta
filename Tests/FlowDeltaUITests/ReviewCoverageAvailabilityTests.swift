@@ -148,39 +148,72 @@ final class ReviewCoverageAvailabilityTests: XCTestCase {
         XCTAssertFalse(view.lastReportedCoverageAvailability)
     }
 
-    /// In a 1,200-point window the graph bar is too narrow for a Coverage title that counts unknown changes. The
-    /// toggle cuts the title in the middle, so both counts stay in sight, and its tooltip spells the summary out.
+    /// In a 1,200-point window the graph bar may be too narrow for a Coverage title that counts unknown changes,
+    /// depending on the font's metrics. The toggle cuts the title in the middle, should it need to, so both counts
+    /// stay in sight, and its tooltip spells the summary out.
     func testTheCoverageToggleKeepsBothCountsInATwelveHundredPointWindow() throws {
         let (window, view) = makeHostedReview(width: 1200)
-        let report = try makeShippingReport()
-        view.display(report)
-        let lines = [LineCoverage(line: 1, hits: 0)]
-        let coverage = FlowCoverageReport(
-            report: report,
-            coverage: CoverageData(files: [FileCoverage(path: "Sources/Checkout/Shipping.swift", lines: lines)])
-        )
-        view.setCoverage(coverage)
+        let counts = try showPartialCoverage(in: view)
         window.layoutIfNeeded()
 
         let button = view.coverageButton
-        let counts = try XCTUnwrap(view.coverageCounts)
         XCTAssertGreaterThan(counts.unknown, 0)
         XCTAssertEqual(button.title, "Coverage (\(counts.untested) untested, \(counts.unknown) unknown)")
         let cell = try XCTUnwrap(button.cell as? NSButtonCell)
-        XCTAssertLessThan(button.frame.width, cell.cellSize.width, "The title is cut at this width")
         XCTAssertEqual(cell.lineBreakMode, .byTruncatingMiddle, "A cut keeps the title's start and end")
-        XCTAssertEqual(
-            button.toolTip,
-            "Mark changed nodes that no test runs, when the review has coverage\n"
-                + "\(counts.untested) of \(counts.changed) changed nodes are untested or partly tested. "
-                + "\(counts.unknown) have unknown coverage."
-        )
+        XCTAssertEqual(button.toolTip, Self.coverageToolTip(counts))
 
         view.setCoverage(nil)
         XCTAssertEqual(button.toolTip, "Mark changed nodes that no test runs, when the review has coverage")
     }
 
+    /// Held well below its title's width, the toggle cuts the title in the middle, and its tooltip still holds both
+    /// counts.
+    func testACutCoverageTitleKeepsBothCountsInItsTooltip() throws {
+        let (window, view) = makeHostedReview(width: 1200)
+        let counts = try showPartialCoverage(in: view)
+        let button = view.coverageButton
+        let cell = try XCTUnwrap(button.cell as? NSButtonCell)
+        let full = cell.cellSize.width
+        let narrow = button.widthAnchor.constraint(equalToConstant: (full / 2).rounded())
+        narrow.isActive = true
+        defer { narrow.isActive = false }
+        window.layoutIfNeeded()
+
+        XCTAssertEqual(button.title, "Coverage (\(counts.untested) untested, \(counts.unknown) unknown)")
+        XCTAssertEqual(button.frame.width, (full / 2).rounded(), "The constraint holds the toggle narrow")
+        XCTAssertLessThan(button.frame.width, cell.cellSize.width, "The title is cut at this width")
+        XCTAssertEqual(cell.lineBreakMode, .byTruncatingMiddle, "A cut keeps the title's start and end")
+        XCTAssertEqual(button.toolTip, Self.coverageToolTip(counts))
+        let summary = try XCTUnwrap(button.toolTip)
+        XCTAssertTrue(summary.contains("\(counts.untested) of \(counts.changed)"), summary)
+        XCTAssertTrue(summary.contains("\(counts.unknown) have unknown coverage"), summary)
+    }
+
     // MARK: Helpers
+
+    /// Displays the shipping report with coverage of one of its lines, so its changes are untested or unknown, and
+    /// returns the toggle's counts.
+    private func showPartialCoverage(
+        in view: FlowDeltaReviewView
+    ) throws -> (untested: Int, unknown: Int, changed: Int) {
+        let report = try makeShippingReport()
+        view.display(report)
+        let lines = [LineCoverage(line: 1, hits: 0)]
+        view.setCoverage(FlowCoverageReport(
+            report: report,
+            coverage: CoverageData(files: [FileCoverage(path: "Sources/Checkout/Shipping.swift", lines: lines)])
+        ))
+        let counts = try XCTUnwrap(view.coverageCounts)
+        return (counts.untested, counts.unknown, counts.changed)
+    }
+
+    /// The Coverage toggle's tooltip with `counts`.
+    private static func coverageToolTip(_ counts: (untested: Int, unknown: Int, changed: Int)) -> String {
+        "Mark changed nodes that no test runs, when the review has coverage\n"
+            + "\(counts.untested) of \(counts.changed) changed nodes are untested or partly tested. "
+            + "\(counts.unknown) have unknown coverage."
+    }
 
     /// Hosts the review the way an app does: pinned by constraints inside a window's content view.
     private func makeHostedReview(width: CGFloat) -> (NSWindow, FlowDeltaReviewView) {

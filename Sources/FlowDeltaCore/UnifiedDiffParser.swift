@@ -6,7 +6,8 @@ public enum UnifiedDiffParserError: Error, Equatable {
 
 /// Reads `git diff` output. Lines end at each LF byte, so a patch of CRLF source keeps its hunks apart: in Swift,
 /// `"\r\n"` is one `Character`, and splitting on the `Character` `"\n"` would join a CRLF line to the next. Header
-/// and path lines are read without a trailing CR; hunk body lines keep theirs, as the source has it.
+/// and path lines are read without a trailing CR; hunk body lines keep theirs, as the source has it. A hunk header's
+/// heading, the source line git copies after its spans, is kept as written, form feeds and other separators included.
 ///
 /// A `---` or `+++` path is read as git writes it: up to the tab git adds after a path that holds a space,
 /// unquoted when git writes it in C-style double quotes, as it does for a path that holds a double quote, a
@@ -37,10 +38,10 @@ public struct UnifiedDiffParser: Sendable {
             let line = lines[index]
             if line.hasPrefix("diff --git ") {
                 finishPatch()
-            } else if line.hasPrefix("--- ") {
-                oldPath = normalizedPath(Self.droppingCarriageReturn(line.dropFirst(4)))
-            } else if line.hasPrefix("+++ ") {
-                newPath = normalizedPath(Self.droppingCarriageReturn(line.dropFirst(4)))
+            } else if let field = line[...].droppingPrefixBytes("--- ") {
+                oldPath = normalizedPath(Self.droppingCarriageReturn(field))
+            } else if let field = line[...].droppingPrefixBytes("+++ ") {
+                newPath = normalizedPath(Self.droppingCarriageReturn(field))
             } else if line.hasPrefix("@@") {
                 let header = try parseHunkHeader(Self.droppingCarriageReturn(line[...]))
                 var body: [String] = []
@@ -76,10 +77,14 @@ public struct UnifiedDiffParser: Sendable {
         if path == "/dev/null" {
             return nil
         }
-        if path.hasPrefix("a/") || path.hasPrefix("b/") {
-            return String(path.dropFirst(2))
-        }
-        return path
+        return Self.path(path, droppingPrefix: "a/") ?? Self.path(path, droppingPrefix: "b/") ?? path
+    }
+
+    /// `path` without the side prefix `prefix`, such as `a/`, or nil when it does not start with it. The bytes are
+    /// compared rather than the `Character`s, since a file name that starts with a combining mark joins the mark to
+    /// the prefix's `/`.
+    package static func path(_ path: String, droppingPrefix prefix: String) -> String? {
+        path[...].droppingPrefixBytes(prefix).map(String.init)
     }
 
     /// A path field of a patch header as git writes it, with its side's prefix: up to a tab, and unquoted when it is
@@ -114,7 +119,8 @@ public struct UnifiedDiffParser: Sendable {
                     for _ in 0 ..< 2 {
                         guard index < quoted.endIndex, (UInt8(ascii: "0") ... UInt8(ascii: "7")).contains(quoted[index])
                         else { return nil }
-                        value = value * 8 + quoted[index] - UInt8(ascii: "0")
+                        // The digit is a number before it is added: its ASCII code would overflow a byte from \320.
+                        value = value * 8 + (quoted[index] - UInt8(ascii: "0"))
                         index = quoted.index(after: index)
                     }
                     bytes.append(value)
@@ -135,12 +141,13 @@ public struct UnifiedDiffParser: Sendable {
         UInt8(ascii: "\\"): 0x5C
     ]
 
+    /// The spans of a hunk header and its heading: the text after the second `@@` and one space, as git copied it
+    /// from the source. Only the spans are matched, since the heading can hold a form feed, a vertical tab, U+0085,
+    /// U+2028 or U+2029, which `.` and `$` would read as the end of a line.
     private func parseHunkHeader(
         _ line: String
     ) throws -> (old: DiffLineSpan, new: DiffLineSpan, context: String) {
-        let expression = try NSRegularExpression(
-            pattern: #"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(?: ?(.*))?$"#
-        )
+        let expression = try NSRegularExpression(pattern: #"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@ ?"#)
         let range = NSRange(location: 0, length: line.utf16.count)
         guard let match = expression.firstMatch(in: line, range: range), match.range.location != NSNotFound else {
             throw UnifiedDiffParserError.malformedHunkHeader(line)
@@ -161,7 +168,7 @@ public struct UnifiedDiffParser: Sendable {
         else {
             throw UnifiedDiffParserError.malformedHunkHeader(line)
         }
-        let context = text(5) ?? ""
+        let context = line.utf16Substring(NSMaxRange(match.range) ..< line.utf16.count)
         return (
             DiffLineSpan(start: oldStart, count: oldCount),
             DiffLineSpan(start: newStart, count: newCount),
@@ -184,5 +191,14 @@ public extension UnifiedFilePatch {
     static func hunks(in patches: [UnifiedFilePatch], oldPath: String?, newPath: String?) -> [UnifiedDiffHunk] {
         let named = patches.filter { $0.names(oldPath: oldPath, newPath: newPath) }
         return (named.isEmpty ? patches : named).flatMap(\.hunks)
+    }
+}
+
+package extension Substring {
+    /// The text after `prefix` when the text's UTF-8 bytes start with the prefix's, or nil. Unlike `hasPrefix(_:)`,
+    /// which compares `Character`s, this finds a prefix that a combining mark follows, as in `a/` before `\u{301}x`.
+    func droppingPrefixBytes(_ prefix: String) -> Substring? {
+        guard utf8.starts(with: prefix.utf8) else { return nil }
+        return self[utf8.index(utf8.startIndex, offsetBy: prefix.utf8.count)...]
     }
 }

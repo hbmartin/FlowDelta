@@ -237,7 +237,9 @@ final class PR88CoverageFollowupTests: XCTestCase {
         for checksum in ["Qb3sMg1Oqj/ySCQBriN2QQ", "WE4BBIK0XIrxeRjd53Xq8Q", "lpEvBL9ccZlMvZFZaDvP8w"] {
             XCTAssertTrue(LCOVParser.checksum(checksum, matchesLine: line), checksum)
         }
-        XCTAssertFalse(LCOVParser.checksum("Qb3sMg1Oqj/ySCQBriN2QQ,lpEvBL9ccZlMvZFZaDvP8w", matchesLine: line))
+        // Merged checksums match when each does, as records of the line by different producers merge.
+        XCTAssertTrue(LCOVParser.checksum("Qb3sMg1Oqj/ySCQBriN2QQ,lpEvBL9ccZlMvZFZaDvP8w", matchesLine: line))
+        XCTAssertFalse(LCOVParser.checksum("PJM2w+MlLGvtGcH6xqwYDA,lpEvBL9ccZlMvZFZaDvP8w", matchesLine: line))
         XCTAssertFalse(LCOVParser.checksum("PJM2w+MlLGvtGcH6xqwYDA", matchesLine: line))
         // Without a carriage return or form feed, every producer writes the same checksum.
         let plain = Substring("    go()").utf8

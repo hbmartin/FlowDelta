@@ -608,6 +608,12 @@ extension MemberTypeNames {
         {
             return .init(path: [leaf], external: true, standard: true, bindings: [], globs: [])
         }
+        // A glob of a standard module that declares its own type of that name brings in that type by its path.
+        if path.count == 1, !expanded.expanded, !expanded.absolute,
+           let standard = location.lookup.flatMap({ rustStandardGlobTypePath(leaf, in: location.module, lookup: $0) })
+        {
+            return .init(path: standard, external: true, standard: false, bindings: [], globs: [])
+        }
         // A complex non-path spelling keeps its whole spelling. A generic path keeps its constructor and
         // is compared recursively, so equal text cannot hide different indexed arguments.
         let qualified = path.count > 1 && isUnanalyzedRustCrate(root, absolute: expanded.absolute, in: location.module)

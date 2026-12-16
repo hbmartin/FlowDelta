@@ -77,7 +77,8 @@ struct CoverageSuffixMatching {
 
     /// Scores every unused coverage file against the changed files with its file name. A coverage file counts
     /// only for the changed files it shares the most components with, and not at all when one of those is
-    /// already resolved. A coverage file a root with a directory placed is not scored: it is where the root says.
+    /// already resolved. A coverage file placed by a root with a directory, or by an exclusive root, is not
+    /// scored: it is where the root says.
     ///
     /// Two paths share a suffix only when one path's components end the other's, so a coverage file walks the
     /// changed files' components from the end, as a tree, along its own: the changed files that end on the way

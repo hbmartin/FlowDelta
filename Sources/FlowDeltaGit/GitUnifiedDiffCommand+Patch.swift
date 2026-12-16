@@ -83,15 +83,15 @@ struct GitPatchSection {
             }
             if line.hasPrefix("@@") {
                 break
-            } else if let rest = line.dropping(prefix: "diff --git ") {
+            } else if let rest = line.droppingPrefixBytes("diff --git ") {
                 gitLine = rest
-            } else if let rest = line.dropping(prefix: "--- ") {
+            } else if let rest = line.droppingPrefixBytes("--- ") {
                 oldPath = Self.filePath(rest, prefix: "a/")
-            } else if let rest = line.dropping(prefix: "+++ ") {
+            } else if let rest = line.droppingPrefixBytes("+++ ") {
                 newPath = Self.filePath(rest, prefix: "b/")
-            } else if let rest = line.dropping(prefix: "rename from ") ?? line.dropping(prefix: "copy from ") {
+            } else if let rest = line.droppingPrefixBytes("rename from ") ?? line.droppingPrefixBytes("copy from ") {
                 oldPath = .path(UnifiedDiffParser.headerPath(rest))
-            } else if let rest = line.dropping(prefix: "rename to ") ?? line.dropping(prefix: "copy to ") {
+            } else if let rest = line.droppingPrefixBytes("rename to ") ?? line.droppingPrefixBytes("copy to ") {
                 newPath = .path(UnifiedDiffParser.headerPath(rest))
             } else if line.hasPrefix("new file mode ") {
                 isNew = true
@@ -112,7 +112,7 @@ struct GitPatchSection {
     private static func filePath(_ field: Substring, prefix: String) -> HeaderPath {
         let path = UnifiedDiffParser.headerPath(field)
         guard path != "/dev/null" else { return .missing }
-        return .path(path.hasPrefix(prefix) ? String(path.dropFirst(prefix.count)) : path)
+        return .path(UnifiedDiffParser.path(path, droppingPrefix: prefix) ?? path)
     }
 
     /// The paths of a `diff --git a/<old> b/<new>` line, less their prefixes: each quoted path as git quotes it, or,
@@ -136,9 +136,10 @@ struct GitPatchSection {
             old = first
             new = second
         }
-        guard old.hasPrefix("a/"), new.hasPrefix("b/") else { return nil }
-        let paths = (old: String(old.dropFirst(2)), new: String(new.dropFirst(2)))
-        return rest.hasPrefix("\"") || paths.old == paths.new ? paths : nil
+        guard let oldPath = UnifiedDiffParser.path(old, droppingPrefix: "a/"),
+              let newPath = UnifiedDiffParser.path(new, droppingPrefix: "b/")
+        else { return nil }
+        return rest.hasPrefix("\"") || oldPath == newPath ? (oldPath, newPath) : nil
     }
 
     /// The index of the double quote that closes the quoted string `text` starts with.
@@ -158,12 +159,5 @@ struct GitPatchSection {
             index = bytes.index(after: index)
         }
         return nil
-    }
-}
-
-private extension Substring {
-    /// The text after `prefix`, or nil when it does not start with it.
-    func dropping(prefix: String) -> Substring? {
-        hasPrefix(prefix) ? dropFirst(prefix.count) : nil
     }
 }

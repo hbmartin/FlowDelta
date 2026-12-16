@@ -7,19 +7,24 @@ import XCTest
 
 /// `--coverage-root` repeats, and each value is a prefix, or a prefix and the repository directory it stands for.
 final class CoverageRootOptionTests: XCTestCase {
+    /// A value with `=` maps its prefix explicitly, so its root is exclusive; a bare prefix's root is not.
     func testValuesAreAPrefixAndARepositoryDirectory() throws {
+        func explicit(_ prefix: String, _ directory: String) -> CoverageRoot {
+            CoverageRoot(prefix: prefix, directory: directory, exclusive: true)
+        }
         let cases: [(String, CoverageRoot)] = [
             ("example.com/m", CoverageRoot(prefix: "example.com/m")),
             ("", CoverageRoot(prefix: "")),
-            ("example.com/tools=tools", CoverageRoot(prefix: "example.com/tools", directory: "tools")),
-            ("example.com/tools=./tools/gen/", CoverageRoot(prefix: "example.com/tools", directory: "tools/gen")),
-            ("/ci=a//b/./c", CoverageRoot(prefix: "/ci", directory: "a/b/c")),
-            ("/ci=a\\b", CoverageRoot(prefix: "/ci", directory: "a/b")),
-            ("/ci=tools/../cmd", CoverageRoot(prefix: "/ci", directory: "cmd")),
-            ("/ci=tools/..", CoverageRoot(prefix: "/ci", directory: "")),
-            ("/ci=.", CoverageRoot(prefix: "/ci", directory: "")),
-            ("/a=b=c", CoverageRoot(prefix: "/a=b", directory: "c")),
-            ("/a=b=", CoverageRoot(prefix: "/a=b", directory: ""))
+            ("example.com/tools=tools", explicit("example.com/tools", "tools")),
+            ("example.com/tools=./tools/gen/", explicit("example.com/tools", "tools/gen")),
+            ("/ci=a//b/./c", explicit("/ci", "a/b/c")),
+            ("/ci=a\\b", explicit("/ci", "a/b")),
+            ("/ci=tools/../cmd", explicit("/ci", "cmd")),
+            ("/ci=tools/..", explicit("/ci", "")),
+            ("/ci=.", explicit("/ci", "")),
+            ("/ci=", explicit("/ci", "")),
+            ("/a=b=c", explicit("/a=b", "c")),
+            ("/a=b=", explicit("/a=b", ""))
         ]
         for (value, root) in cases {
             XCTAssertEqual(try CoverageOptions.root(value), root, value)
@@ -66,7 +71,10 @@ final class CoverageRootOptionTests: XCTestCase {
     func testHelpTellsAPrefixHoldingAnEqualsSignToEndWithOne() throws {
         let help = FlowDeltaCommand.helpMessage(for: AnalyzeCommand.self, columns: 1000)
         XCTAssertTrue(help.contains("a prefix that holds = takes a trailing =, as in /tmp/build=/project="), help)
-        XCTAssertEqual(try CoverageOptions.root("/tmp/build=/project="), CoverageRoot(prefix: "/tmp/build=/project"))
+        XCTAssertEqual(
+            try CoverageOptions.root("/tmp/build=/project="),
+            CoverageRoot(prefix: "/tmp/build=/project", exclusive: true)
+        )
         XCTAssertThrowsError(try CoverageOptions.root("/tmp/build=/project"), "Without it, /project is a directory")
     }
 
@@ -109,6 +117,33 @@ final class CoverageRootOptionTests: XCTestCase {
         XCTAssertEqual(coverage.files.map(\.path), ["tools/main.go"])
         XCTAssertEqual(coverage.files.first?.coveragePaths, ["/build/gen/main.go"])
         XCTAssertEqual(coverage.files.first?.kind, .root)
+    }
+
+    /// `prefix=` and `prefix=.` say that the paths under the prefix are paths from the repository's root, so
+    /// `/ci/checkout/lib/a.swift` is `lib/a.swift` and does not cover `nested/lib/a.swift` by suffix. A bare prefix
+    /// only strips itself, so the path may still match by suffix.
+    func testAnExplicitRepositoryRootMatchesItsPathsThereOnly() throws {
+        let fixture = try temporaryGitFixture()
+        let source = { (value: Int) in "func value() -> Int {\n    \(value)\n}\n" }
+        try fixture.write(source(1), to: "nested/lib/a.swift")
+        try fixture.commit("base")
+        try fixture.write(source(2), to: "nested/lib/a.swift")
+        try fixture.commit("target")
+        try fixture.write("SF:/ci/checkout/lib/a.swift\nDA:1,1\nDA:2,0\nend_of_record\n", to: "lcov.info")
+
+        for root in ["/ci/checkout=", "/ci/checkout=.", "/ci/checkout=./"] {
+            let coverage = try coverage(fixture.run([
+                "--coverage", "lcov.info", "--coverage-root", root, "--format", "json", "HEAD~1"
+            ]))
+            XCTAssertEqual(coverage.files, [], root)
+            XCTAssertEqual(coverage.diagnostics.map(\.path), ["nested/lib/a.swift"], root)
+            XCTAssertEqual(coverage.diagnostics.map(\.code), [.unmatchedFile], root)
+        }
+        let bare = try coverage(fixture.run([
+            "--coverage", "lcov.info", "--coverage-root", "/ci/checkout", "--format", "json", "HEAD~1"
+        ]))
+        XCTAssertEqual(bare.files.map(\.path), ["nested/lib/a.swift"])
+        XCTAssertEqual(bare.files.map(\.kind), [.suffix])
     }
 
     // MARK: Helpers

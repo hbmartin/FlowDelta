@@ -32,7 +32,13 @@ extension RustModules {
         /// The inline modules the trait is in, then the trait's name.
         let trait: [String]
         let name: String
+        /// Whether a `?Sized` bound relaxes it.
         let relaxed: Bool
+        /// The other bounds whose names may mean a trait that implies `Sized`, such as `Copy`. Whether one does
+        /// depends on what its name resolves to where the associated type is declared.
+        let sizedBounds: [String]
+        /// Where the associated type is declared, which is where its bounds' names resolve.
+        let offset: Int
         /// The block the trait is in, if any, which no module path names.
         var block: Range<Int>?
     }
@@ -96,24 +102,31 @@ extension RustModules {
               let traitName = trait.child(byFieldName: "name")
         else { return }
         var relaxed = false
-        var sized = false
+        var sizedBounds: [String] = []
         var bound = node.child(byFieldName: "bounds")?.namedChild(at: 0)
         while let current = bound {
             if current.nodeType == "removed_trait_bound" {
                 relaxed = true
-            } else {
-                sized = sized || boundImpliesSized(written(current))
+            } else if boundMayImplySized(written(current)) {
+                sizedBounds.append(written(current))
             }
             bound = current.nextNamedSibling
         }
         facts.sizing.associatedTypes.append(TraitAssociatedType(
-            trait: module + [identifier(written(traitName))], name: name, relaxed: relaxed && !sized, block: block
+            trait: module + [identifier(written(traitName))],
+            name: name,
+            relaxed: relaxed,
+            sizedBounds: sizedBounds,
+            offset: node.range.location,
+            block: block
         ))
     }
 
-    /// Whether a bound, as written, implies `Sized`: `Sized` itself, or a standard trait that has it as a
-    /// supertrait, such as `Copy` or `Default`, by its bare name or by a path in `std`, `core` or `alloc`.
-    static func boundImpliesSized(_ bound: String) -> Bool {
+    /// Whether a bound, as written, may imply `Sized`: it names `Sized` itself, or a standard trait that has it as
+    /// a supertrait, such as `Copy` or `Default`, by its bare name or by a path in `std`, `core` or `alloc`. A
+    /// module may declare or import its own trait of such a name, so the name must still resolve to the standard
+    /// trait.
+    static func boundMayImplySized(_ bound: String) -> Bool {
         let segments = pathSegments(bound).map(typeStem)
         guard let name = segments.last, sizedTraits.contains(name) else { return false }
         return segments.count == 1 ? !bound.hasPrefix("::") : ["std", "core", "alloc"].contains(segments[0])

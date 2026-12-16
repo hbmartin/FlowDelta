@@ -154,27 +154,32 @@ extension MemberTypeNames {
 
     /// An associated type is `Sized` unless the trait that declares it relaxes it. A binding such as
     /// `Deref<Target = str>` names its type, and a constraint such as `Walk<Stride: Copy>` proves it `Sized`, but
-    /// only for the trait's own arguments: a bound on other arguments, which may yet name the same types, leaves
-    /// the size unknown. `P::Name` finds that trait among the bounds on `P`. Only a caller's own generic is known to
-    /// leave a relaxed one unsized; an argument may still fill it with a sized type.
+    /// only for the trait's own arguments. Those bounds decide first, so the order of the bounds does not matter.
+    /// Without them, a bound on other arguments, which may yet name the same types, leaves the size unknown.
+    /// `P::Name` finds that trait among the bounds on `P`. Only a caller's own generic is known to leave a relaxed
+    /// one unsized; an argument may still fill it with a sized type.
     private func rustProjectionSizing(
         _ projection: RustSizingProjection, in context: RustSizingContext, remaining: inout Int
     ) -> RustApplicability {
         guard let trait = rustProjectionTrait(
             projection, in: context.module, scope: context.scope, bounds: context.bounds
-        ), let isSized = rustAssociatedTypeIsSized(projection.member, of: trait.origins)
+        ), let isSized = rustAssociatedTypeIsSized(projection.member, of: trait.origins, reader: context.scope)
         else { return .uncertain }
         if isSized {
             return .applies
         }
         var bindings: Set<String> = []
+        var otherArguments = false
         for bound in context.bounds where bound.subject == projection.base {
             let binding = Self.rustAssociatedBinding(projection.member, in: bound.bound)
             let constraint = Self.rustAssociatedConstraint(projection.member, in: bound.bound)
             guard binding != nil || constraint != nil else { continue }
             let instance = rustTraitInstance(of: bound)
             guard instance.origins == trait.origins else { continue }
-            guard instance.arguments == trait.arguments else { return .uncertain }
+            guard rustIsSameTraitInstance(instance, trait) else {
+                otherArguments = true
+                continue
+            }
             if let constraint, rustConstraintProvesSized(constraint, in: bound) {
                 return .applies
             }
@@ -185,19 +190,16 @@ extension MemberTypeNames {
         if let binding = bindings.first, bindings.count == 1 {
             return rustTypeSizing(binding, in: context, remaining: &remaining)
         }
+        if otherArguments {
+            return .uncertain
+        }
         return context.rigid && context.parameters[projection.base] != nil ? .different : .uncertain
     }
 
     /// Whether a constraint's bounds, such as `Copy` in `Walk<Stride: Copy>`, prove its associated type `Sized`:
     /// `Sized` does, and so does a standard trait that has it as a supertrait.
     private func rustConstraintProvesSized(_ constraint: [String], in bound: RustSizingBound) -> Bool {
-        constraint.contains { item in
-            let origins = rustTraitOrigins(Self.rustBoundTrait(item), in: bound.module, scope: bound.scope)
-            guard origins.count == 1, case let .standard(path) = origins.first, let name = path.first,
-                  path.count == 1
-            else { return false }
-            return RustModules.sizedTraits.contains(name)
-        }
+        constraint.contains { rustBoundProvesSized($0, in: bound.module, scope: bound.scope) == true }
     }
 
     /// Whether a generic argument is a lifetime, a quote before a name, rather than a char literal such as `'x'`.
@@ -249,41 +251,63 @@ extension MemberTypeNames {
     }
 
     /// References, pointers and function pointers are sized, and so is each primitive type but `str`, unless a type
-    /// in scope takes the primitive's name.
+    /// in scope takes the primitive's name. Where a crate outside the analysis decides whether one does, the size
+    /// is unknown.
     private func rustPrimitiveSizing(_ spelling: String, in context: RustSizingContext) -> RustApplicability? {
         if !RustModules.receiverIndirections(spelling).isEmpty || Self.rustIsFunctionPointer(spelling) {
             return .applies
         }
         let sized = Self.rustSizedPrimitives.contains(spelling)
-        guard sized || spelling == "str", !rustPrimitiveIsShadowed(spelling, in: context) else { return nil }
-        return sized ? .applies : .different
+        guard sized || spelling == "str" else { return nil }
+        switch rustPrimitiveBinding(spelling, in: context) {
+        case .primitive:
+            return sized ? .applies : .different
+        case .otherType:
+            return nil
+        case .unknown:
+            return .uncertain
+        }
     }
 
-    /// Whether a primitive's name binds to a type instead: one that a declaration, an import or a glob brings into
-    /// scope. A block's item takes the name only in its block. A type path that names a module falls back to the
+    /// What a primitive's name means in the type namespace where it is read.
+    private enum RustPrimitiveBinding {
+        /// The primitive type, as when nothing binds the name or only a module or a value does.
+        case primitive
+        /// Another type that a declaration, an import or a glob brings into scope.
+        case otherType
+        /// Either, because an import from a crate outside the analysis binds the name to an item it alone knows.
+        case unknown
+    }
+
+    /// What a primitive's name binds to: a type that a declaration, an import or a glob brings into scope takes the
+    /// name. A block's item takes the name only in its block. A type path that names a module falls back to the
     /// primitive, so a module of that name, such as `std::str`, a local `mod u8` or an imported module, leaves the
     /// primitive type as it is, as does an import of the same primitive from `std::primitive`.
-    private func rustPrimitiveIsShadowed(_ name: String, in context: RustSizingContext) -> Bool {
-        guard MemberReferences.isIdentifier(name) else { return false }
+    private func rustPrimitiveBinding(_ name: String, in context: RustSizingContext) -> RustPrimitiveBinding {
+        guard MemberReferences.isIdentifier(name) else { return .primitive }
         let scope = context.scope
         let lookup = RustLookup(file: scope.path, inline: scope.rustInlineModule, offset: scope.rustOffset ?? -1)
         let imports: [RustModules.Import]
         switch rustBlockTypeBinding(name, in: context.module, lookup: lookup) {
         case .declared:
-            return true
+            return .otherType
         case let .globbed(globs, _):
-            return rustBlockGlobOwners(name, of: globs, in: context.module, file: scope.path)?
-                .contains { rustHasTypeAtPath(Self.nominalRustOwner($0)) } ?? true
+            let owners = rustBlockGlobOwners(name, of: globs, in: context.module, file: scope.path)
+            return owners?.contains { rustHasTypeAtPath(Self.nominalRustOwner($0)) } == false ? .primitive : .otherType
         case let .imported(block, _):
             imports = block
         case nil:
             let owners = rustQualifiedOwners(name, in: context.module, scope: scope).map(Self.nominalRustOwner)
             if !owners.isEmpty {
-                return owners.contains(where: rustHasTypeAtPath)
+                return owners.contains(where: rustHasTypeAtPath) ? .otherType : .primitive
             }
             imports = visibleRustTypeImports(lookup, in: context.module).filter { $0.local == name }
         }
-        return imports.contains { rustImportNamesType($0, under: name, in: context.module, file: scope.path) }
+        let bindings = imports.map { rustImportBinding($0, under: name, in: context.module, file: scope.path) }
+        if bindings.contains(.otherType) {
+            return .otherType
+        }
+        return bindings.contains(.unknown) ? .unknown : .primitive
     }
 
     /// Whether a struct, enum, union, trait or alias is at the path, other than one a block declares, which the
@@ -294,30 +318,35 @@ extension MemberTypeNames {
         }
     }
 
-    /// Whether an import binds a primitive's name to another type, rather than to a module, to a value only, or to
-    /// the same primitive. An import from a crate outside the analysis follows Rust's naming conventions: a snake
-    /// case name other than a C type's, such as `atomic`, names a module or a function, and an upper case one names
-    /// a constant.
-    private func rustImportNamesType(
+    /// What an import binds a primitive's name to: another type, or a module, a value only or the same primitive,
+    /// which leave the primitive. An import of a crate outside the analysis names a module. An import from `std`,
+    /// `core` or `alloc` follows Rust's naming conventions: a snake case name other than a C type's, such as
+    /// `atomic`, names a module or a function, and an upper case one names a constant. Any other crate outside the
+    /// analysis may break them, as `pub type text_slice = str` does, so what its item is stays unknown.
+    private func rustImportBinding(
         _ binding: RustModules.Import, under name: String, in module: RustModules.Module, file: String
-    ) -> Bool {
+    ) -> RustPrimitiveBinding {
         let lookup = rustImportLookup(binding, file: file)
         let written = (binding.absolute ? "::" : "") + binding.path.joined(separator: "::")
         let targets = rustOwners(written, in: module, lookup: lookup)
         if !targets.isEmpty {
-            return targets.contains { rustHasTypeAtPath(Self.nominalRustOwner($0)) }
+            return targets.contains { rustHasTypeAtPath(Self.nominalRustOwner($0)) } ? .otherType : .primitive
         }
         guard let expanded = RustModules.expandImports(
             binding.path, imports: visibleRustImports(lookup), absolute: binding.absolute, qualifier: false
         ), let root = expanded.path.first, let leaf = expanded.path.last,
         isUnanalyzedRustCrate(root, absolute: expanded.absolute, in: module)
-        else { return true }
-        if Self.standardRustCrates.contains(root), expanded.path.count == 3, expanded.path[1] == "primitive" {
-            return leaf != name
+        else { return .otherType }
+        if expanded.path.count == 1 {
+            return .primitive
+        }
+        guard Self.standardRustCrates.contains(root) else { return .unknown }
+        if expanded.path.count == 3, expanded.path[1] == "primitive" {
+            return leaf == name ? .primitive : .otherType
         }
         let letters = leaf.filter(\.isLetter)
         let snake = letters.allSatisfy(\.isLowercase) && !leaf.hasPrefix("c_")
-        return !snake && !letters.allSatisfy(\.isUppercase)
+        return snake || letters.allSatisfy(\.isUppercase) ? .primitive : .otherType
     }
 
     /// Whether a normalized spelling is a function pointer type, such as `fn(u8)->u8`, `unsafe extern"C"fn()` or

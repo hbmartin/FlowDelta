@@ -136,6 +136,33 @@ extension MemberTypeNames {
         return rustPreludeTraits(in: module).contains(name)
     }
 
+    /// Whether a use or a glob visible in the scope brings the trait in, whatever the implicit prelude does: a named,
+    /// renamed or anonymous import of it, a glob of a standard module that exports it, or a glob of an analyzed
+    /// module that exports it. A trait that only the implicit prelude brings in has none of these.
+    package func rustTraitIsImported(
+        _ origins: Set<RustTraitOrigin>, in module: RustModules.Module, scope: MemberScope
+    ) -> Bool {
+        guard !origins.isEmpty else { return false }
+        let lookup = RustLookup(file: scope.path, inline: scope.rustInlineModule, offset: scope.rustOffset ?? -1)
+        let imports = visibleRustImports(lookup) + visibleRustAnonymousImports(lookup)
+        if imports.contains(where: { rustImportNamesTrait($0, in: module, file: lookup.file, origins: origins) }) {
+            return true
+        }
+        let preludeNames = origins.compactMap { origin -> String? in
+            guard case let .standard(path) = origin, path.count == 1 else { return nil }
+            return path.first
+        }
+        if !preludeNames.isEmpty, visibleRustGlobs(lookup).contains(where: { glob in
+            guard let path = rustExternalGlobPath(.init(file: lookup.file, entry: glob), in: module) else {
+                return false
+            }
+            return !Self.standardGlobPreludeTraits(path).isDisjoint(with: preludeNames)
+        }) {
+            return true
+        }
+        return rustGlobExposesTrait(origins, in: module, lookup: lookup)
+    }
+
     /// The traits that the implicit prelude brings into method scope in the module. Decision M1 keeps them there
     /// whatever shadows their names; this narrows it to the prelude the module actually has, without reversing it.
     /// That is std's, or core's in a `#![no_std]` crate, which has no `ToOwned` or `ToString`; before the 2021
@@ -151,6 +178,53 @@ extension MemberTypeNames {
         case (false, false): return Self.corePreludeTraitsBefore2021
         }
     }
+
+    /// The identity of the prelude trait of the name that a glob of the standard module brings into a module whose
+    /// own prelude lacks it, if the glob's module exports it. Where the module's prelude has the trait, the prelude
+    /// gives it the same identity.
+    func rustStandardGlobPreludeTrait(
+        _ name: String, glob path: [String], in module: RustModules.Module
+    ) -> Set<RustTraitOrigin> {
+        guard Self.standardGlobPreludeTraits(path).contains(name), !rustPreludeTraits(in: module).contains(name)
+        else { return [] }
+        return [.standard([name])]
+    }
+
+    /// The prelude traits that a glob of the standard module exports: those of a prelude module of std or core, or
+    /// those that the module declares. `v1` and the 2015 and 2018 preludes, which are `v1`, have no `FromIterator`,
+    /// `TryFrom` or `TryInto`; core's preludes and modules have no `ToOwned` or `ToString`, which are alloc's.
+    static func standardGlobPreludeTraits(_ path: [String]) -> Set<String> {
+        guard let root = path.first, standardRustCrates.contains(root) else { return [] }
+        let module = Array(path.dropFirst())
+        if module.count == 2, module[0] == "prelude", root != "alloc" {
+            switch module[1] {
+            case "v1", "rust_2015", "rust_2018":
+                return root == "core" ? corePreludeTraitsBefore2021 : preludeTraitsBefore2021
+            case "rust_2021", "rust_2024":
+                return root == "core" ? corePreludeTraits : preludeTraits
+            default:
+                return []
+            }
+        }
+        let declared = Set(preludeTraitModules.filter { $0.value == module }.keys)
+        switch root {
+        case "core": return declared.intersection(corePreludeTraits)
+        case "alloc": return declared.subtracting(corePreludeTraits)
+        default: return declared
+        }
+    }
+
+    /// The standard module that declares each prelude trait.
+    private static let preludeTraitModules: [String: [String]] = [
+        "AsMut": ["convert"], "AsRef": ["convert"], "From": ["convert"], "Into": ["convert"],
+        "TryFrom": ["convert"], "TryInto": ["convert"], "Clone": ["clone"], "Default": ["default"],
+        "Copy": ["marker"], "Send": ["marker"], "Sized": ["marker"], "Sync": ["marker"], "Unpin": ["marker"],
+        "DoubleEndedIterator": ["iter"], "ExactSizeIterator": ["iter"], "Extend": ["iter"],
+        "FromIterator": ["iter"], "IntoIterator": ["iter"], "Iterator": ["iter"],
+        "Drop": ["ops"], "Fn": ["ops"], "FnMut": ["ops"], "FnOnce": ["ops"],
+        "Eq": ["cmp"], "Ord": ["cmp"], "PartialEq": ["cmp"], "PartialOrd": ["cmp"],
+        "ToOwned": ["borrow"], "ToString": ["string"]
+    ]
 
     /// The traits of std's 2021 prelude, which name every trait whose identity is its bare name.
     static let preludeTraits: Set<String> = [

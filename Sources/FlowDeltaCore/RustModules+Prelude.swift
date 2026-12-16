@@ -54,6 +54,9 @@ package extension RustModules {
     }
 
     /// The attributes of a file's top level and of its inline modules' bodies that change the implicit prelude.
+    /// FlowDelta does not evaluate configuration predicates, so a module that one gates, on its declaration or by an
+    /// inner `#![cfg]` in its body, may be an alternate of the declaration that compiles: its `#[no_implicit_prelude]`
+    /// markers, and those of the modules inside it, are not read, and the module keeps the implicit prelude.
     internal static func preludeAttributes(in root: Node, text: NSString) -> PreludeAttributes {
         func name(_ node: Node?) -> String? {
             guard let node, node.nodeType == "identifier" else { return nil }
@@ -65,36 +68,60 @@ package extension RustModules {
             else { return nil }
             return name(attribute.namedChild(at: 0))
         }
+        func gates(_ item: Node) -> Bool {
+            guard let attribute = item.namedChild(at: 0), attribute.nodeType == "attribute" else { return false }
+            return configurationGatesItem(
+                name(attribute.namedChild(at: 0)),
+                arguments: attribute.child(byFieldName: "arguments"),
+                children: { node in
+                    var children: [Node] = []
+                    node.enumerateChildren { children.append($0) }
+                    return children
+                },
+                kind: { $0.nodeType ?? "" },
+                spelling: name
+            )
+        }
+        func outerAttributes(of item: Node) -> [Node] {
+            var attributes: [Node] = []
+            var previous = item.previousNamedSibling
+            while let sibling = previous,
+                  ["attribute_item", "line_comment", "block_comment"].contains(sibling.nodeType ?? "")
+            {
+                if sibling.nodeType == "attribute_item" {
+                    attributes.append(sibling)
+                }
+                previous = sibling.previousNamedSibling
+            }
+            return attributes
+        }
         var attributes = PreludeAttributes()
         var pending = [(container: root, module: [String]())]
         while let (container, module) = pending.popLast() {
+            var items: [Node] = []
             var next = container.namedChild(at: 0)
             while let node = next {
+                items.append(node)
                 next = node.nextNamedSibling
-                switch node.nodeType {
-                case "inner_attribute_item":
-                    let marker = attribute(node)
-                    if marker == "no_implicit_prelude" {
-                        attributes.noImplicitPrelude.append(module)
-                    } else if marker == "no_std", container.nodeType == "source_file" {
-                        attributes.noStd = true
-                    }
-                case "attribute_item" where attribute(node) == "no_implicit_prelude":
-                    var item = node.nextNamedSibling
-                    while let sibling = item,
-                          ["attribute_item", "line_comment", "block_comment"].contains(sibling.nodeType ?? "")
-                    {
-                        item = sibling.nextNamedSibling
-                    }
-                    if let item, item.nodeType == "mod_item", let child = name(item.child(byFieldName: "name")) {
-                        attributes.noImplicitPrelude.append(module + [child])
-                    }
-                case "mod_item":
-                    if let body = node.child(byFieldName: "body"), let child = name(node.child(byFieldName: "name")) {
-                        pending.append((body, module + [child]))
-                    }
-                default:
-                    break
+            }
+            let inner = items.filter { $0.nodeType == "inner_attribute_item" }
+            if inner.contains(where: { attribute($0) == "no_std" }), container.nodeType == "source_file" {
+                attributes.noStd = true
+            }
+            guard !inner.contains(where: gates) else { continue }
+            if inner.contains(where: { attribute($0) == "no_implicit_prelude" }) {
+                attributes.noImplicitPrelude.append(module)
+            }
+            for item in items where item.nodeType == "mod_item" {
+                let outer = outerAttributes(of: item)
+                guard !outer.contains(where: gates), let child = name(item.child(byFieldName: "name")) else {
+                    continue
+                }
+                if outer.contains(where: { attribute($0) == "no_implicit_prelude" }) {
+                    attributes.noImplicitPrelude.append(module + [child])
+                }
+                if let body = item.child(byFieldName: "body") {
+                    pending.append((body, module + [child]))
                 }
             }
         }
