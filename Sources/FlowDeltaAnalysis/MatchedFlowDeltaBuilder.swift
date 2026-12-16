@@ -96,16 +96,21 @@ public struct MatchedFlowDeltaBuilder: Sendable {
     static func firstNodeOfEachID(_ graph: ControlFlowGraph) -> ControlFlowGraph {
         var seen: Set<StableID> = []
         let nodes = graph.nodes.filter { seen.insert($0.id).inserted }
-        guard nodes.count < graph.nodes.count else { return graph }
-        return ControlFlowGraph(
-            entityID: graph.entityID,
-            nodes: nodes,
-            edges: graph.edges,
-            entryID: graph.entryID,
-            exitID: graph.exitID,
-            errorExitID: graph.errorExitID,
-            regions: graph.regions
-        )
+        // The rare graph that repeats an ID takes the `if` body, which has a coverage counter of its own. Swift counts
+        // the code after a `guard` as the calls less the `else` count, and concurrent builds bump both counters
+        // without atomics, so a difference of a few calls in ten thousand came out zero or negative in some runs.
+        if nodes.count < graph.nodes.count {
+            return ControlFlowGraph(
+                entityID: graph.entityID,
+                nodes: nodes,
+                edges: graph.edges,
+                entryID: graph.entryID,
+                exitID: graph.exitID,
+                errorExitID: graph.errorExitID,
+                regions: graph.regions
+            )
+        }
+        return graph
     }
 
     func deltaNodeID(old: StableID?, new: StableID?) -> StableID {
