@@ -63,7 +63,10 @@ public struct CoveragePathResolution: Hashable, Sendable {
 /// written, and one that names no changed file may still match by suffix.
 public struct CoverageRoot: Hashable, Sendable {
     /// What coverage paths carry first, such as `/ci/checkout` or `example.com/m`. It compares by components, as
-    /// coverage paths do, so a prefix without components, such as `/`, matches nothing.
+    /// coverage paths do, so a prefix without components, such as `/`, matches nothing. It is read as the path it
+    /// leads is: with `/` alone when the path is read as Git reads it, so `/ci/repo\copy` leads
+    /// `/ci/repo\copy/src\foo.swift` and leaves `src\foo.swift`, and with `\` too when `\` also separates the path,
+    /// so `C:\ci` leads `C:\ci\src\foo.swift` and leaves `src/foo.swift`.
     public let prefix: String
     /// The repository-relative directory the prefix stands for, or the empty string for the repository's root. A
     /// directory without components, such as `.`, also stands for the repository's root. Like a changed file's
@@ -93,9 +96,9 @@ public struct CoverageRoot: Hashable, Sendable {
 /// it. A changed file is a repository path, which Git separates with `/` alone: a `\` is part of a file name there,
 /// so `src\foo.swift` and `src/foo.swift` are different files. A coverage path is read the same way first, and that
 /// reading stands when it names a changed file, as written or under a root. Otherwise `\` also separates its
-/// components, as tools on Windows write them, so `C:\ci\src\foo.swift` can match `src/foo.swift`. Without
-/// `matchesBySuffix`, the host has already matched coverage to repository paths, so a coverage path is read only as
-/// Git reads it, and a `\` never separates.
+/// components, as tools on Windows write them, so `C:\ci\src\foo.swift` can match `src/foo.swift`. Each reading
+/// reads the roots' prefixes as it reads the path. Without `matchesBySuffix`, the host has already matched coverage
+/// to repository paths, so a coverage path is read only as Git reads it, and a `\` never separates.
 ///
 /// A coverage path takes the root whose prefix components lead its own and leave at least one more: of several,
 /// the root with the most prefix components, and of roots with the same prefix, the first given. The path is then
@@ -182,17 +185,27 @@ public struct CoveragePathResolver: Hashable, Sendable {
     /// The coverage files grouped by the file their paths name, sorted by components.
     private func spellings(of coverage: CoverageData, targetComponents: Set<[String]>) -> [CoverageFile] {
         let rootComponents = roots.compactMap(RootComponents.init)
+        let prefixesHoldBackslashes = rootComponents.contains { $0.gitPrefix != $0.windowsPrefix }
         var files: [[String]: CoverageFile] = [:]
         for record in coverage.files {
             var reading = Self.reading(
-                Self.components(record.path, splittingBackslashes: false),
+                record.path,
+                splittingBackslashes: false,
                 among: rootComponents,
                 targets: targetComponents
             )
             // A `\` is a separator only when the path, read with `/` alone as Git reads it, names no changed file,
-            // and never when the host matched coverage to repository paths and turned suffix matching off.
-            if matchesBySuffix, record.path.contains("\\"), !targetComponents.contains(reading.components) {
-                reading = Self.reading(Self.components(record.path), among: rootComponents, targets: targetComponents)
+            // and never when the host matched coverage to repository paths and turned suffix matching off. The
+            // readings differ only where the path or a root's prefix holds a `\`.
+            if matchesBySuffix, prefixesHoldBackslashes || record.path.contains("\\"),
+               !targetComponents.contains(reading.components)
+            {
+                reading = Self.reading(
+                    record.path,
+                    splittingBackslashes: true,
+                    among: rootComponents,
+                    targets: targetComponents
+                )
             }
             let components = reading.components
             guard !components.isEmpty else { continue }
@@ -205,27 +218,37 @@ public struct CoveragePathResolver: Hashable, Sendable {
         return files.values.sorted { $0.components.lexicographicallyPrecedes($1.components) }
     }
 
-    /// The file a coverage path with components `plain` names, and the root it was read under, if any. Under a root
-    /// at the repository's root that is not exclusive, a path that names a changed file as written stays as written.
+    /// The file the coverage path `path` names, read with `\` as a separator or not, and the root it was read
+    /// under, if any, whose prefix is read the same way. Under a root at the repository's root that is not
+    /// exclusive, a path that names a changed file as written stays as written.
     private static func reading(
-        _ plain: [String],
+        _ path: String,
+        splittingBackslashes: Bool,
         among roots: [RootComponents],
         targets: Set<[String]>
     ) -> (components: [String], root: RootComponents?) {
-        var root = Self.root(leading: plain, among: roots)
-        if root?.isAuthoritative == false, targets.contains(plain) {
-            root = nil
+        let plain = components(path, splittingBackslashes: splittingBackslashes)
+        var leading = root(leading: plain, splittingBackslashes: splittingBackslashes, among: roots)
+        if leading?.root.isAuthoritative == false, targets.contains(plain) {
+            leading = nil
         }
-        return (root.map { $0.directory + plain.dropFirst($0.prefix.count) } ?? plain, root)
+        return (leading.map { $0.root.directory + plain.dropFirst($0.prefixCount) } ?? plain, leading?.root)
     }
 
-    /// The root whose prefix leads `components` with the most components, the first given of several with the same
-    /// prefix, or nil when no root's prefix leads them and leaves at least one more.
-    private static func root(leading components: [String], among roots: [RootComponents]) -> RootComponents? {
-        var best: RootComponents?
-        for root in roots where components.count > root.prefix.count && components.starts(with: root.prefix) {
-            if root.prefix.count > (best?.prefix.count ?? 0) {
-                best = root
+    /// The root whose prefix, read with `\` as a separator or not, leads `components` with the most components, the
+    /// first given of several with the same prefix, and the prefix's component count, or nil when no root's prefix
+    /// leads them and leaves at least one more.
+    private static func root(
+        leading components: [String],
+        splittingBackslashes: Bool,
+        among roots: [RootComponents]
+    ) -> (root: RootComponents, prefixCount: Int)? {
+        var best: (root: RootComponents, prefixCount: Int)?
+        for root in roots {
+            let prefix = splittingBackslashes ? root.windowsPrefix : root.gitPrefix
+            guard !prefix.isEmpty, components.count > prefix.count, components.starts(with: prefix) else { continue }
+            if prefix.count > (best?.prefixCount ?? 0) {
+                best = (root, prefix.count)
             }
         }
         return best
@@ -255,15 +278,20 @@ public struct CoveragePathResolver: Hashable, Sendable {
 
 /// A coverage root's prefix and directory as components.
 private struct RootComponents {
-    let prefix: [String]
+    /// The prefix separated by `/` alone, which leads a coverage path read as Git reads it.
+    let gitPrefix: [String]
+    /// The prefix separated by `/` and `\`, which leads a coverage path read as tools on Windows write it.
+    let windowsPrefix: [String]
     let directory: [String]
     /// Whether the root says where the files under its prefix are: it has a directory, or it is exclusive.
     let isAuthoritative: Bool
 
-    /// The components of `root`, or nil when its prefix has none, which no path should be read under.
+    /// The components of `root`, or nil when its prefix has none either way, which no path should be read under.
+    /// A prefix without components one way leads no path read that way.
     init?(_ root: CoverageRoot) {
-        prefix = CoveragePathResolver.components(root.prefix)
-        guard !prefix.isEmpty else { return nil }
+        gitPrefix = CoveragePathResolver.components(root.prefix, splittingBackslashes: false)
+        windowsPrefix = CoveragePathResolver.components(root.prefix)
+        guard !gitPrefix.isEmpty || !windowsPrefix.isEmpty else { return nil }
         // The directory is a repository directory, which Git separates with `/` alone, as it does changed files.
         directory = CoveragePathResolver.components(root.directory, splittingBackslashes: false)
         isAuthoritative = root.isExclusive || !directory.isEmpty
