@@ -147,7 +147,15 @@ public struct CoverageDiagnostic: Codable, Hashable, Sendable, Identifiable {
         return "several revisions (\(revisions.map { named(RevisionIdentity(String($0))) }.joined(separator: ", ")))"
     }
 
+    /// The most paths a message names; it counts the rest, so it stays short however many paths tie.
+    static let listedPaths = 3
+
+    /// `paths` in order, as a message names them: the first `listedPaths`, then how many more there are. A
+    /// changed file can tie on as many coverage files as end with its path, so the full list stays in
+    /// `coveragePaths`.
     private static func listed(_ paths: [String]) -> String {
-        paths.sorted().joined(separator: ", ")
+        let sorted = paths.sorted()
+        let named = sorted.prefix(listedPaths).joined(separator: ", ")
+        return sorted.count > listedPaths ? "\(named) and \(sorted.count - listedPaths) more" : named
     }
 }

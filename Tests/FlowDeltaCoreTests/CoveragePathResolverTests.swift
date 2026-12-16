@@ -361,6 +361,39 @@ final class CoveragePathResolverTests: XCTestCase {
         XCTAssertTrue(resolution.diagnostics.first?.message.contains("b/src/x.ts") == true)
     }
 
+    /// A changed file ties on every coverage file that ends with its path, and shares only a file name with every
+    /// coverage file of that name, so thousands of them can match it. Its diagnostic keeps them all, but its message
+    /// names a few and counts the rest.
+    func testAFileTiedOnManyCoverageFilesNamesAFewAndCountsTheRest() throws {
+        let count = 1000
+        let tied = resolved(["src/index.ts"], coverage: (0 ..< count).map { "/ci/a\($0)/src/index.ts" })
+
+        XCTAssertEqual(tied.matches, [])
+        let ambiguous = try XCTUnwrap(tied.diagnostics.first)
+        XCTAssertEqual(ambiguous.code, .ambiguousFile)
+        XCTAssertEqual(ambiguous.coveragePaths.count, count)
+        XCTAssertEqual(
+            ambiguous.message,
+            "1000 coverage files match src/index.ts (/ci/a0/src/index.ts, /ci/a1/src/index.ts, /ci/a10/src/index.ts "
+                + "and 997 more), so its changes have unknown coverage. A coverage root can choose between them."
+        )
+
+        let named = resolved(["index.ts"], coverage: (0 ..< count).map { "/ci/a\($0)/index.ts" })
+
+        XCTAssertEqual(named.matches, [])
+        let nameOnly = try XCTUnwrap(named.diagnostics.first)
+        XCTAssertEqual(nameOnly.code, .unmatchedFile)
+        XCTAssertEqual(nameOnly.coveragePaths.count, count)
+        XCTAssertLessThan(nameOnly.message.utf8.count, 300, nameOnly.message)
+
+        let few = resolved(["src/index.ts"], coverage: ["/ci/a0/src/index.ts", "/ci/a1/src/index.ts"])
+        XCTAssertEqual(
+            few.diagnostics.first?.message,
+            "2 coverage files match src/index.ts (/ci/a0/src/index.ts, /ci/a1/src/index.ts), so its changes have "
+                + "unknown coverage. A coverage root can choose between them."
+        )
+    }
+
     /// One coverage file that ends thousands of changed files equally is ambiguous for each of them. Each diagnostic
     /// names only the first few of the others and counts the rest, so neither the work nor the messages grow with
     /// the square of the files, and a few ties are still named in full.
