@@ -148,7 +148,63 @@ final class ReviewCoverageAvailabilityTests: XCTestCase {
         XCTAssertFalse(view.lastReportedCoverageAvailability)
     }
 
+    /// In a 1,200-point window the graph bar is too narrow for a Coverage title that counts unknown changes. The
+    /// toggle cuts the title in the middle, so both counts stay in sight, and its tooltip spells the summary out.
+    func testTheCoverageToggleKeepsBothCountsInATwelveHundredPointWindow() throws {
+        let (window, view) = makeHostedReview(width: 1200)
+        let report = try makeShippingReport()
+        view.display(report)
+        let lines = [LineCoverage(line: 1, hits: 0)]
+        let coverage = FlowCoverageReport(
+            report: report,
+            coverage: CoverageData(files: [FileCoverage(path: "Sources/Checkout/Shipping.swift", lines: lines)])
+        )
+        view.setCoverage(coverage)
+        window.layoutIfNeeded()
+
+        let button = view.coverageButton
+        let counts = try XCTUnwrap(view.coverageCounts)
+        XCTAssertGreaterThan(counts.unknown, 0)
+        XCTAssertEqual(button.title, "Coverage (\(counts.untested) untested, \(counts.unknown) unknown)")
+        let cell = try XCTUnwrap(button.cell as? NSButtonCell)
+        XCTAssertLessThan(button.frame.width, cell.cellSize.width, "The title is cut at this width")
+        XCTAssertEqual(cell.lineBreakMode, .byTruncatingMiddle, "A cut keeps the title's start and end")
+        XCTAssertEqual(
+            button.toolTip,
+            "Mark changed nodes that no test runs, when the review has coverage\n"
+                + "\(counts.untested) of \(counts.changed) changed nodes are untested or partly tested. "
+                + "\(counts.unknown) have unknown coverage."
+        )
+
+        view.setCoverage(nil)
+        XCTAssertEqual(button.toolTip, "Mark changed nodes that no test runs, when the review has coverage")
+    }
+
     // MARK: Helpers
+
+    /// Hosts the review the way an app does: pinned by constraints inside a window's content view.
+    private func makeHostedReview(width: CGFloat) -> (NSWindow, FlowDeltaReviewView) {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: width, height: 600),
+            styleMask: [.titled, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        let host = NSView(frame: NSRect(x: 0, y: 0, width: width, height: 600))
+        window.contentView = host
+        let view = FlowDeltaReviewView(frame: host.bounds)
+        view.translatesAutoresizingMaskIntoConstraints = false
+        host.addSubview(view)
+        NSLayoutConstraint.activate([
+            view.leadingAnchor.constraint(equalTo: host.leadingAnchor),
+            view.trailingAnchor.constraint(equalTo: host.trailingAnchor),
+            view.topAnchor.constraint(equalTo: host.topAnchor),
+            view.bottomAnchor.constraint(equalTo: host.bottomAnchor)
+        ])
+        addTeardownBlock { window.close() }
+        return (window, view)
+    }
 
     /// Coverage of the shipping report's target in which the added guard (line 2) never ran.
     private func makeCoverage(for report: RevisionFlowDeltaReport) -> FlowCoverageReport {
