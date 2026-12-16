@@ -293,7 +293,7 @@ extension MemberTypeNames {
             return sameRustArgument(expected.nested(left[1]), actual.nested(right[1]), depth: depth + 1, search: search)
         }
         if sameRustParameterPath(expected, actual, depth: depth, search: search)
-            || sameRustParameterProjection(expected, actual, depth: depth, search: search)
+            || sameRustProjection(expected, actual, depth: depth, search: search)
         {
             return true
         }
@@ -318,14 +318,14 @@ extension MemberTypeNames {
             }
     }
 
-    /// Whether projections such as `<I as Iterator>::Item`, one with an owner rooted like such a path, take the same
-    /// member of one trait, with agreeing arguments, from agreeing owners.
-    private func sameRustParameterProjection(
+    /// Whether projections such as `<I as Iterator>::Item` take the same member of one trait, with agreeing
+    /// arguments, from agreeing owners. This holds whatever the owners are, as for `<Subject<T> as Has>::Item` over a
+    /// struct that only a where clause says implements `Has`, so it decides before an impl normalizes either side.
+    private func sameRustProjection(
         _ expected: RustTypeArgument, _ actual: RustTypeArgument, depth: Int, search: RustProjectionSearch
     ) -> Bool {
         guard let left = Self.rustProjection(expected.spelling), let right = Self.rustProjection(actual.spelling),
-              let leftScope = expected.scope, let rightScope = actual.scope, left.member == right.member,
-              expected.isParameterRooted(left.owner) || actual.isParameterRooted(right.owner)
+              let leftScope = expected.scope, let rightScope = actual.scope, left.member == right.member
         else { return false }
         let leftTrait = RustModules.pathSegments(left.trait).last ?? ""
         let rightTrait = RustModules.pathSegments(right.trait).last ?? ""

@@ -169,4 +169,48 @@ final class PR99RustSizingBinderTests: XCTestCase {
             "Wrap.run -> Wrap.pick receiver added"
         ])
     }
+
+    /// `<Subject<T> as Has>::Item` over a struct is the same projection where the candidate and the caller write it,
+    /// though only a where clause says `Subject<T>: Has` and no impl normalizes it, so the caller's binding on it
+    /// proves the candidate's `Stride` `Sized`, as rustc does. A binding on `<Other<T> as Has>::Item` is about
+    /// another type.
+    func testIdenticalProjectionsOverANominalOwnerAreTheSameType() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        pub trait Pick { fn pick() -> u8; }
+        pub trait Has { type Item; }
+        pub trait Walk { type Stride: ?Sized; }
+        pub struct Subject<T>(T);
+        pub struct Other<T>(T);
+        pub struct Wrap<T>(T);
+        impl<T> Wrap<T>
+        where
+            Subject<T>: Has,
+            <Subject<T> as Has>::Item: Walk,
+            <<Subject<T> as Has>::Item as Walk>::Stride: Sized,
+        {
+            fn pick() -> u8 { 4 }
+        }
+        impl<T> Pick for Wrap<T> { fn pick() -> u8 { 3 } }
+        impl<T> Wrap<T>
+        where
+            Subject<T>: Has,
+            <Subject<T> as Has>::Item: Walk + Walk<Stride = u8>,
+        {
+            fn run() -> u8 { Self::pick() }
+        }
+        impl<T> Wrap<T>
+        where
+            Subject<T>: Has,
+            <Subject<T> as Has>::Item: Walk,
+            Other<T>: Has,
+            <Other<T> as Has>::Item: Walk + Walk<Stride = u8>,
+        {
+            fn other() -> u8 { Self::pick() }
+        }
+        """)])
+        XCTAssertEqual(callEdges(in: report, from: ["Wrap.run", "Wrap.other"]), [
+            "Wrap.other -> ?pick - added",
+            "Wrap.run -> Wrap.pick receiver added"
+        ])
+    }
 }
