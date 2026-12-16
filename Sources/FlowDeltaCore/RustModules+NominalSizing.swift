@@ -32,6 +32,8 @@ extension RustModules {
         let trait: [String]
         let name: String
         let relaxed: Bool
+        /// The block the trait is in, if any, which no module path names.
+        var block: Range<Int>?
     }
 
     /// Records what a struct, enum, union or alias in a module or a block, or a trait's associated type, says about
@@ -48,7 +50,9 @@ extension RustModules {
               let name = node.child(byFieldName: "name")
         else { return }
         if kind == "associated_type" {
-            recordAssociatedType(node, named: identifier(written(name)), in: module, written: written, into: &facts)
+            recordAssociatedType(
+                node, named: identifier(written(name)), in: module, block: block, written: written, into: &facts
+            )
             return
         }
         let local = parent.nodeType == "block"
@@ -76,7 +80,12 @@ extension RustModules {
     ]
 
     private static func recordAssociatedType(
-        _ node: Node, named name: String, in module: [String], written: (Node) -> String, into facts: inout FileFacts
+        _ node: Node,
+        named name: String,
+        in module: [String],
+        block: Range<Int>?,
+        written: (Node) -> String,
+        into facts: inout FileFacts
     ) {
         guard let trait = node.parent?.parent, trait.nodeType == "trait_item",
               let traitName = trait.child(byFieldName: "name")
@@ -88,7 +97,7 @@ extension RustModules {
             bound = current.nextNamedSibling
         }
         facts.sizing.associatedTypes.append(TraitAssociatedType(
-            trait: module + [identifier(written(traitName))], name: name, relaxed: relaxed
+            trait: module + [identifier(written(traitName))], name: name, relaxed: relaxed, block: block
         ))
     }
 

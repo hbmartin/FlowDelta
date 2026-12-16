@@ -23,7 +23,9 @@ extension MemberTypeNames {
         let member: String
     }
 
-    /// Records each alias, and each trait's associated types, at its full path in each crate that includes its file.
+    /// Records each alias, and the associated types of each trait a module declares, at its full path in each crate
+    /// that includes its file. A trait in a block is not at its module's path, so its associated types say nothing
+    /// about a trait of the same name there.
     mutating func recordRustSizingFacts(_ facts: RustModules.SizingFacts?, in file: String) {
         let locations = rustIndex?.modules(at: file) ?? []
         for declaration in facts?.aliases ?? [] {
@@ -33,7 +35,7 @@ extension MemberTypeNames {
             }
         }
         rustBlockTypes[file] = facts?.blockTypes
-        for associated in facts?.associatedTypes ?? [] {
+        for associated in facts?.associatedTypes ?? [] where associated.block == nil {
             for location in locations {
                 let trait = RustModules.Module(crate: location.crate, path: location.path + associated.trait)
                 rustTraitAssociatedTypes[trait, default: []].append(associated)
