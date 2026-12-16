@@ -105,7 +105,8 @@ extension CallResolver {
         let exact = candidates.filter { rustDotEligible($0, site: site, for: caller, receiver: receiver) }
         guard receiver.indirections != nil || exact.isEmpty else { return exact }
         let exactTraits = exact.filter { $0.rustTrait != nil }
-        guard reached(exactTraits.filter { !rustIsPreludeTrait($0) }).isEmpty else { return exact }
+        guard reached(exactTraits.filter { !rustIsPreludeTrait($0, receiver: receiver, for: caller) }).isEmpty
+        else { return exact }
         let exactNodes = Set(exact.map(\.node))
         let lenient = candidates.filter {
             !exactNodes.contains($0.node)
@@ -115,12 +116,15 @@ extension CallResolver {
         return reached(exactTraits + lenient).contains { exactNodes.contains($0.node) } ? exact : exact + lenient
     }
 
-    /// Whether the candidate implements one of the implicit prelude's traits, which are in method scope whatever the
-    /// caller imports.
-    private func rustIsPreludeTrait(_ candidate: Callable) -> Bool {
+    /// Whether the candidate implements one of the traits that the implicit prelude of each module checking the call
+    /// brings into method scope, whatever the caller imports.
+    private func rustIsPreludeTrait(_ candidate: Callable, receiver: RustDotReceiver, for caller: Caller) -> Bool {
+        let names = index.typeNames(on: caller.scope.side)
+        let modules = receiver.module.map { [$0] } ?? caller.callables.rustModules.modules(of: caller.entity)
         let origins = candidate.rustTraitOrigins.values
-        return !origins.isEmpty && origins
-            .allSatisfy { !$0.isEmpty && $0.allSatisfy(MemberTypeNames.isRustPreludeTrait) }
+        return !origins.isEmpty && modules.allSatisfy { module in
+            origins.allSatisfy { !$0.isEmpty && $0.allSatisfy { names.isRustPreludeTrait($0, in: module) } }
+        }
     }
 
     /// The module that checks the receiver's impls, or else each module that compiles the caller, finds the trait

@@ -26,6 +26,7 @@ package extension RustModules {
         var modulePaths: [ModulePathOverride] = []
         /// Whether an inner `#![cfg(...)]` or `#![cfg_attr(...)]` gates the whole file.
         var isConditional = false
+        var prelude = PreludeAttributes()
         package var macros: [Macro] = []
         package var signatures: [Int: CallableSignature] = [:]
     }
@@ -100,7 +101,7 @@ package extension RustModules {
             valueBindings: facts?.valueBindings,
             arrayLengths: facts.flatMap { $0.arrayLengths.isEmpty ? nil : $0.arrayLengths.filter { $0.scope == nil } },
             typePaths: facts.flatMap { $0.typePaths.isEmpty ? nil : $0.typePaths }
-        )
+        ).with(prelude: facts?.prelude)
     }
 
     static func identifier(_ spelling: String) -> String {
@@ -121,7 +122,7 @@ package extension RustModules {
     }
 
     internal static func facts(in text: String, from root: Node) -> FileFacts? {
-        RustFileSyntax(text: text).read(root)
+        RustFileSyntax(text: text).read(root)?.readingPrelude(of: root, in: text)
     }
 }
 

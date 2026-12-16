@@ -95,15 +95,15 @@ extension MemberTypeNames {
         return rustTraitOrigins(trait, in: module, lookup: lookup)
     }
 
-    /// Whether the trait is in scope for method lookup. The builtin prelude's traits always are: a glob or a
-    /// declaration of the same name hides their name, not their methods. An imported trait stays in scope where an
-    /// inner block binds its name to something else. A lenient lookup also takes a dependency's trait to be in
-    /// scope where a re-export that the tables do not list could bring it in.
+    /// Whether the trait is in scope for method lookup. The traits of the prelude that the module has always are
+    /// (`rustPreludeTraits(in:)`): a glob or a declaration of the same name hides their name, not their methods. An
+    /// imported trait stays in scope where an inner block binds its name to something else. A lenient lookup also
+    /// takes a dependency's trait to be in scope where a re-export that the tables do not list could bring it in.
     package func rustTraitIsVisible(
         _ origins: Set<RustTraitOrigin>, in module: RustModules.Module, scope: MemberScope, lenient: Bool = false
     ) -> Bool {
         guard !origins.isEmpty else { return false }
-        if origins.contains(where: Self.isRustPreludeTrait) {
+        if origins.contains(where: { isRustPreludeTrait($0, in: module) }) {
             return true
         }
         let lookup = RustLookup(file: scope.path, inline: scope.rustInlineModule, offset: scope.rustOffset ?? -1)
@@ -224,7 +224,7 @@ extension MemberTypeNames {
         }
         guard !expanded.expanded, !expanded.absolute, MemberReferences.isIdentifier(root) else { return [] }
         let globs = rustGlobTraitOrigins(root, in: module, lookup: lookup)
-        if globs.isEmpty, Self.preludeTraits.contains(root) {
+        if globs.isEmpty, rustPreludeTraits(in: module).contains(root) {
             return [.standard([root])]
         }
         return globs
@@ -262,8 +262,10 @@ extension MemberTypeNames {
                     known.insert(.standard(identity))
                     continue
                 }
-                // The builtin prelude remains available alongside ordinary standard module globs.
+                // The prelude remains available alongside ordinary standard module globs. A module without the
+                // trait in its prelude takes it from such a glob, as from `core::prelude::v1::*`.
                 if Self.preludeTraits.contains(name) {
+                    known.formUnion(rustPreludeTraits(in: module).contains(name) ? [] : [.standard([name])])
                     continue
                 }
             } else if let identity = Self.documentedDependencyTrait(path + [name]) {
