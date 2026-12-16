@@ -12,14 +12,16 @@ final class StackHunkAlignmentTests: XCTestCase {
         DiffLineSpan(start: start, count: count)
     }
 
-    private func diff(_ path: String, _ hunks: [String]...) -> String {
-        (["diff --git a/\(path) b/\(path)", "--- a/\(path)", "+++ b/\(path)"] + hunks.joined())
-            .joined(separator: "\n") + "\n"
+    /// The file's diff of `hunks`, under file headers unless `headers` is false.
+    private func diff(_ path: String, headers: Bool = true, _ hunks: [String]...) -> String {
+        let fileHeaders = headers ? ["diff --git a/\(path) b/\(path)", "--- a/\(path)", "+++ b/\(path)"] : []
+        return (fileHeaders + hunks.joined()).joined(separator: "\n") + "\n"
     }
 
     /// `A.swift` holds `alpha` (lines 0–4, slice one) and `beta` (lines 10–14, slice two); `B.swift` holds `gamma`
-    /// (lines 0–9, one) and `delta` (lines 20–29, two); slice two alone changes `C.swift`.
-    private func report() -> RevisionFlowDeltaReport {
+    /// (lines 0–9, one) and `delta` (lines 20–29, two); slice two alone changes `C.swift`. Its diffs have file headers
+    /// unless `headers` is false.
+    private func report(headers: Bool = true) -> RevisionFlowDeltaReport {
         let alpha = Fixture.change(.modified, "alpha", path: "A.swift", lines: 0 ... 4)
         let beta = Fixture.change(.modified, "beta", path: "A.swift", lines: 10 ... 14)
         let gamma = Fixture.change(.modified, "gamma", path: "B.swift", lines: 0 ... 9)
@@ -29,13 +31,14 @@ final class StackHunkAlignmentTests: XCTestCase {
             [
                 Fixture.File("A.swift", [alpha, beta], diff: diff(
                     "A.swift",
+                    headers: headers,
                     ["@@ -2 +2 @@", "-x", "+y"],
                     ["@@ -7 +7 @@ between", "-x", "+y"],
                     ["@@ -12,0 +13,2 @@", "+z", "+w"],
                     ["@@ -15 +16,0 @@", "-q"]
                 )),
-                Fixture.File("B.swift", [gamma, delta], diff: diff("B.swift", ["@@ -5,20 +5,20 @@"])),
-                Fixture.File("C.swift", [epsilon], diff: diff("C.swift", ["@@ -1 +1 @@", "-a", "+b"]))
+                Fixture.File("B.swift", [gamma, delta], diff: diff("B.swift", headers: headers, ["@@ -5,20 +5,20 @@"])),
+                Fixture.File("C.swift", [epsilon], diff: diff("C.swift", headers: headers, ["@@ -1 +1 @@", "-a", "+b"]))
             ],
             concerns: [
                 Fixture.concern("one", .behavioral, [alpha, gamma]),
@@ -76,6 +79,16 @@ final class StackHunkAlignmentTests: XCTestCase {
         XCTAssertEqual(plan.slices.map { $0.files.map(\.path) }, [[], ["C.swift"]])
         XCTAssertFalse(plan.isFileAligned)
         XCTAssertEqual(plan.sharedHunks[0].header, "@@ -7,1 +7,1 @@")
+    }
+
+    /// File headers are optional: hunks alone align as they do under `diff --git`, `---` and `+++` lines.
+    func testHunksWithoutFileHeadersAlignAsWithThem() {
+        let bare = FlowStackPlanner.plan(report(headers: false), alignment: .hunks)
+
+        XCTAssertEqual(bare, FlowStackPlanner.plan(report(), alignment: .hunks))
+        XCTAssertEqual(bare.diagnostics, [])
+        XCTAssertEqual(bare.slices.map(\.hunks.count), [1, 3])
+        XCTAssertEqual(bare.sharedHunks.count, 2)
     }
 
     func testMixedAlignmentSplitsOnlySharedFilesIntoHunks() {

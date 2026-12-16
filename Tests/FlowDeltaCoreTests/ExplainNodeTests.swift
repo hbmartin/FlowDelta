@@ -173,6 +173,62 @@ final class ExplainNodeTests: XCTestCase {
         )
     }
 
+    func testUnknownCoverageSaysWhyFromTheReportsDiagnostic() throws {
+        let report = ExplainFixture.report()
+        let unmatched = FlowExplainOptions(coverage: FlowCoverageReport(
+            report: report,
+            coverage: CoverageData(files: [])
+        ))
+        let noMatch = "No coverage file matches \(ExplainFixture.path), so its changes have unknown coverage."
+        XCTAssertEqual(
+            try explain("x", options: unmatched).node?.coverage,
+            FlowExplainNodeCoverage(status: .unknown, reason: noMatch)
+        )
+        XCTAssertEqual(try explain("t", options: unmatched).node?.coverage?.reason, noMatch, "Unchanged")
+        XCTAssertEqual(
+            try explain("entry", options: unmatched).node?.coverage,
+            FlowExplainNodeCoverage(status: .notApplicable)
+        )
+        let explanation = try explain("x", options: unmatched)
+        XCTAssertTrue(
+            FlowExplanationOutline.textLines(explanation).contains { $0.hasSuffix("Coverage: unknown. \(noMatch)") },
+            FlowExplanationOutline.text(explanation)
+        )
+
+        // Coverage recorded at the base revision is stale for the target.
+        let records = coverageData([(1, 1), (2, 1), (3, 1), (4, 1), (5, 0), (8, 1), (9, 1)])
+        let atBase = CoverageData(files: records.files, revision: RevisionIdentity("base"))
+        let stale = FlowCoverageReport(report: report, coverage: atBase, options: FlowCoverageOptions(root: "/ci"))
+        let staleCoverage = try XCTUnwrap(
+            explain("x", options: FlowExplainOptions(coverage: stale, coverageData: atBase)).node?.coverage
+        )
+        XCTAssertEqual(staleCoverage.status, .unknown)
+        XCTAssertNil(staleCoverage.untestedLines, "Stale records are not read")
+        XCTAssertEqual(staleCoverage.reason, stale.diagnostics.first?.message)
+        XCTAssertEqual(
+            staleCoverage.reason?.contains("was recorded at revision base, but the target is revision head."),
+            true
+        )
+
+        // Coverage that matches gives no reason, even where it instruments none of a node's lines.
+        let current = FlowCoverageReport(report: report, coverage: records, options: FlowCoverageOptions(root: "/ci"))
+        let reportOnly = FlowExplainOptions(coverage: current)
+        XCTAssertEqual(
+            try explain("x", options: reportOnly).node?.coverage,
+            FlowExplainNodeCoverage(status: .uncovered)
+        )
+        XCTAssertEqual(try explain("t", options: reportOnly).node?.coverage, FlowExplainNodeCoverage(status: .unknown))
+        let sparse = coverageData([(5, 0)])
+        let withRecords = FlowExplainOptions(
+            coverage: FlowCoverageReport(report: report, coverage: sparse, options: FlowCoverageOptions(root: "/ci")),
+            coverageData: sparse
+        )
+        XCTAssertEqual(
+            try explain("i", options: withRecords).node?.coverage,
+            FlowExplainNodeCoverage(status: .unknown, untestedLines: [])
+        )
+    }
+
     /// Coverage records for the fixture's file under `/ci`, as 0-based lines and their hit counts.
     private func coverageData(_ lines: [(Int, Int)]) -> CoverageData {
         CoverageData(files: [FileCoverage(

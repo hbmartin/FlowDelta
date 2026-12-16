@@ -92,6 +92,8 @@ public final class FlowDeltaReviewView: NSView, NSTableViewDataSource, NSTableVi
     /// While above zero, state changes are reported once by whoever raised it, not as each update happens.
     var reportingSuspensionDepth = 0
     var lastReportedState: FlowReviewState?
+    /// `hasCoverage` as the delegate last heard it. A new view has no coverage, so it starts false.
+    var lastReportedCoverageAvailability = false
     /// Whether the detail pane's divider has been given its initial place; after that the panes hold their widths.
     var hasPlacedDetailDivider = false
     /// Whether the target graph was just shown and its pane still has to take half of the graph pane.

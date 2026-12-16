@@ -265,10 +265,15 @@ public struct FlowExplainNodeCoverage: Codable, Hashable, Sendable {
     /// The node's own 0-based target lines that the tests did not run fully, ascending, as
     /// `CoverageLineIndex.status(of:within:)` counts a node's lines. Nil without coverage records for the file.
     public let untestedLines: [Int]?
+    /// Why the coverage is `unknown`: the message of the coverage report's diagnostic for the node's target file,
+    /// which no coverage matched, several matched, or whose coverage is stale. Nil for any other status, or when the
+    /// report has no diagnostic for the file, as when coverage matched but instruments none of the node's lines.
+    public let reason: String?
 
-    public init(status: CoverageStatus, untestedLines: [Int]? = nil) {
+    public init(status: CoverageStatus, untestedLines: [Int]? = nil, reason: String? = nil) {
         self.status = status
         self.untestedLines = untestedLines
+        self.reason = reason
     }
 }
 

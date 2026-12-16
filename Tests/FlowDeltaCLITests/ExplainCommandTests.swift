@@ -69,6 +69,40 @@ final class ExplainCommandTests: XCTestCase {
         XCTAssertEqual(text.output, ExplanationRenderer().text(expected))
     }
 
+    func testStaleCoverageSaysWhyTheNodesCoverageIsUnknown() throws {
+        let fixture = try shopFixture()
+        try fixture.write(Self.baseLCOV, to: "base.info")
+        let report = try fixture.report(["HEAD~1"])
+        let data = try CoverageFormat.lcov.parse(Self.baseLCOV)
+        let options = FlowExplainOptions(
+            coverage: FlowCoverageReport(report: report, coverage: data),
+            coverageData: data
+        )
+        let expected = try FlowExplainer(report: report, options: options)
+            .explain(.location(path: "Shop.swift", line: 6))
+        let reason = "Coverage for Shop.swift (Shop.swift) records a checksum for line 5 that differs from the line's "
+            + "at the target revision. The coverage is stale, so the file's changes have unknown coverage."
+        XCTAssertEqual(expected.node?.coverage, FlowExplainNodeCoverage(status: .unknown, reason: reason))
+
+        let json = fixture.run([
+            "explain",
+            "--at",
+            "Shop.swift:6",
+            "--coverage",
+            "base.info",
+            "--format",
+            "json",
+            "HEAD~1"
+        ])
+        XCTAssertEqual(json.status, 0, json.error)
+        XCTAssertEqual(try decode(FlowExplanation.self, from: json.output), expected)
+
+        let text = fixture.run(["explain", "--at", "Shop.swift:6", "--coverage", "base.info", "HEAD~1"])
+        XCTAssertEqual(text.status, 0, text.error)
+        XCTAssertEqual(text.output, ExplanationRenderer().text(expected))
+        XCTAssertTrue(text.output.contains("├─ Coverage: unknown. \(reason)\n"), text.output)
+    }
+
     func testQueriesThatMatchNothingOrSeveralThingsListCandidatesAndExitWith1() throws {
         let fixture = try shopFixture()
         let ambiguous = fixture.run(["explain", "--function", "total", "HEAD~1"])
@@ -194,6 +228,18 @@ final class ExplainCommandTests: XCTestCase {
 
         """
     }
+
+    /// Coverage of the base `Shop.swift`, with lcov's line checksums, which the target's early return invalidates.
+    private static let baseLCOV = """
+    TN:
+    SF:Shop.swift
+    DA:5,3,/QeJDJ4a/Iy/OAROSk2oWA
+    DA:6,3,V3P3dD4G/aHeKjLaMMuHkQ
+    DA:7,5,qqY4L6Mnyp7j6HmXSLV01w
+    DA:9,3,kYiLFhfPLtEm7FvFLE+JoA
+    end_of_record
+
+    """
 
     /// Coverage of the target `Shop.swift` in which `Cart.total()`'s early return never ran.
     private static let lcov = """

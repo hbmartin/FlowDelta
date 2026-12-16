@@ -243,7 +243,7 @@ struct GitComparisonPlan: Sendable {
                     manifests[manifest] = .some(text)
                 }
                 if let cached = manifests[manifest], let text = cached {
-                    if let module = Self.goModuleName(in: text) {
+                    if let module = GoModFile.modulePath(in: text) {
                         let relativeDirectory = leafDirectory.dropFirst(directory.isEmpty ? 0 : directory.count + 1)
                         let importPath = relativeDirectory.isEmpty ? module : module + "/" + relativeDirectory
                         resolved[path] = importPath
@@ -279,15 +279,5 @@ struct GitComparisonPlan: Sendable {
             guard result.output.count <= limit else { return "" }
             return String(data: result.output, encoding: .utf8) ?? ""
         }
-    }
-
-    private static func goModuleName(in manifest: String) -> String? {
-        for line in manifest.split(whereSeparator: \.isNewline) {
-            let words = line.split(whereSeparator: \.isWhitespace)
-            guard words.first == "module", words.count > 1 else { continue }
-            let path = words[1].trimmingCharacters(in: CharacterSet(charactersIn: "\"`"))
-            return path.isEmpty ? nil : path
-        }
-        return nil
     }
 }

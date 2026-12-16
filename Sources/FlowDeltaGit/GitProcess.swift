@@ -100,12 +100,14 @@ struct GitCommandRunner: Sendable {
     }
 
     /// This process's environment, or the one given, with prompts, optional locks and localized messages off.
-    /// Pathspecs are literal, so a path such as `[id].swift` names only itself.
+    /// Pathspecs are literal, so a path such as `[id].swift` names only itself, and `GIT_DIFF_OPTS` is left out, so
+    /// it cannot override a unified diff's `-U0`.
     private var gitEnvironment: [String: String] {
         var environment = environment ?? ProcessInfo.processInfo.environment
         environment["LC_ALL"] = "C"
         environment["GIT_OPTIONAL_LOCKS"] = "0"
         environment["GIT_TERMINAL_PROMPT"] = "0"
+        environment["GIT_DIFF_OPTS"] = nil
         // Git rejects literal pathspecs combined with any other global pathspec mode.
         for key in ["GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"] {
             environment[key] = nil

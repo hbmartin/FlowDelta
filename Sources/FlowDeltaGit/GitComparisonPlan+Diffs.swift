@@ -2,28 +2,29 @@ import FlowDeltaCore
 import Foundation
 
 extension GitComparisonPlan {
-    /// The options every unified diff uses.
-    static let unifiedDiffOptions = ["diff", "-U0", "--no-color"] + GitRawDiff.rawContentOptions
-
     /// Runs `git diff -U0` for each change from the top level, at most eight at a time, and returns the diffs in
-    /// change order.
+    /// change order. `GitUnifiedDiffCommand` builds each command, without the global option that the runner's
+    /// environment already sets.
     ///
     /// An untracked file is compared with `/dev/null` through `git diff --no-index`. A file the index no longer tracks
     /// gets an empty placeholder here, and `diffAgainstDisk` once its texts are read.
     func unifiedDiffs(for changes: [GitRawChange], runner: GitCommandRunner) async throws -> [String] {
-        let selection = cachedOption + revisions
+        let (baseSide, targetSide) = (base.diffSide, target.diffSide)
         let topLevel = topLevel
         return try await changes.concurrentMap(maximumConcurrency: Self.maximumConcurrentDiffs) { change in
             switch change.origin {
             case .diff:
-                let arguments = Self.unifiedDiffOptions + ["--find-renames"] + selection + ["--"]
-                    + change.pathArguments
+                let arguments = try GitUnifiedDiffCommand.diffArguments(
+                    base: baseSide,
+                    target: targetSide,
+                    paths: change.pathArguments
+                )
                 return try await GitCommandRunner.decode(
                     runner.run(arguments, in: topLevel),
                     context: "diff for \(change.displayPath)"
                 )
             case .untracked:
-                let arguments = Self.unifiedDiffOptions + ["--no-index", "--", "/dev/null", change.displayPath]
+                let arguments = GitUnifiedDiffCommand.untrackedDiffArguments(path: change.displayPath)
                 return try await Self.noIndexDiff(
                     runner.execute(arguments, in: topLevel),
                     arguments: arguments,
@@ -57,7 +58,8 @@ extension GitComparisonPlan {
             )
             try Data(text.utf8).write(to: file)
         }
-        let arguments = Self.unifiedDiffOptions + ["--no-index", "--no-prefix", "--", "a/\(path)", "b/\(path)"]
+        let arguments = ["diff"] + GitUnifiedDiffCommand.options
+            + ["--no-index", "--no-prefix", "--", "a/\(path)", "b/\(path)"]
         return try await Self.noIndexDiff(runner.execute(arguments, in: directory), arguments: arguments, path: path)
     }
 
@@ -76,5 +78,16 @@ extension GitComparisonPlan {
             )
         }
         return diff
+    }
+}
+
+extension GitComparisonPlan.Source {
+    /// The side `GitUnifiedDiffCommand` reads this source as.
+    var diffSide: GitUnifiedDiffCommand.Side {
+        switch self {
+        case let .commit(objectID): .commit(objectID)
+        case .index: .index
+        case .workingTree: .workingTree
+        }
     }
 }
