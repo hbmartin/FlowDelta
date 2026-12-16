@@ -491,7 +491,8 @@ extension CallResolver {
         let base: [String]? = caller.family == .rust ? path.last
             .map { Array(path.dropLast()) + [RustModules.typeStem($0)] } : nil
         let members = caller.candidates(named: site.name).filter { callable in
-            (callable.containerPath == path || callable.containerPath == base)
+            (callable.containerPath == path || callable.containerPath == base
+                || rustIncludes(callable, at: path, receiver: receiver, for: caller))
                 && (isStatic == nil || isStatic == callable.isStatic)
                 && (rustReaches(callable, at: path, receiver: receiver, for: caller)
                     ?? index.canSee(
