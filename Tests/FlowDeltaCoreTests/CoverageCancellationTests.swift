@@ -6,6 +6,58 @@ import XCTest
 /// cancelled from a chosen check on, and log the order in which a parse checks and reads lines. They call the lcov
 /// and Go parsers directly, so what stops each is its own checks rather than those of format detection.
 final class CoverageCancellationTests: XCTestCase {
+    /// A parse checks for cancellation before it reads a line, so a cancelled task stops it before it scans even
+    /// its first line, however long that is. A blank line stands for one of any length: reading it means scanning
+    /// and trimming all of it.
+    func testAParseChecksForCancellationBeforeItReadsALine() {
+        let texts: [(Parser, [Substring])] = [
+            (.detecting, [""]),
+            (.detecting, ["neither"]),
+            (.detecting, ["mode: set", "a.go:1.1,1.9 1 1"]),
+            (.lcov, ["", "SF:a.swift"]),
+            (.goCoverProfile, ["", "mode: set"])
+        ]
+        for (parser, lines) in texts {
+            let run = Run(parser, lines, cancelledFromCheck: 1)
+            XCTAssertTrue(run.error is CancellationError, "\(parser) \(lines): \(String(describing: run.error))")
+            XCTAssertEqual(run.log.events, [.check], "\(parser) read a line before it first checked for cancellation")
+        }
+    }
+
+    /// A detecting parse in a cancelled task throws `CancellationError` for text that needs no parse: blank text,
+    /// even one long line of whitespace, and text in no format it knows, which would otherwise be
+    /// `unrecognizedFormat`.
+    func testADetectingParseInACancelledTaskThrowsCancellationForBlankOrUnrecognizedText() async {
+        let longBlankLine = String(repeating: " ", count: 1 << 20)
+        let texts = [
+            "",
+            " \n\t\r\n",
+            longBlankLine,
+            "neither",
+            "\n\nnot coverage\nSF:a.swift",
+            longBlankLine + "\nneither"
+        ]
+        // Every outcome other than cancellation, gathered for one assertion.
+        var outcomes: [String] = []
+        for text in texts {
+            let (started, resume) = AsyncStream<Void>.makeStream()
+            let task = Task { () throws -> CoverageData in
+                // Waits until cancelled, so the parse always runs in a cancelled task.
+                for await _ in started {}
+                return try CoverageFormat.parse(detecting: text)
+            }
+            task.cancel()
+            resume.finish()
+            do {
+                let data = try await task.value
+                outcomes.append("\(text.prefix(12).debugDescription) returned \(data)")
+            } catch let error where !(error is CancellationError) {
+                outcomes.append("\(text.prefix(12).debugDescription) threw \(error)")
+            } catch {}
+        }
+        XCTAssertEqual(outcomes, [], "Parses in a cancelled task that did not throw CancellationError")
+    }
+
     /// Cancellation that arrives during a long run of blank lines stops a parse at the next periodic check, inside
     /// the run, before it reads the records after it.
     func testAParseStopsWhenCancelledDuringARunOfBlankLines() {

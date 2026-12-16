@@ -29,8 +29,8 @@ public enum GoCoverProfileParser {
         var mode: Substring?
         var counts: [Block: Int] = [:]
         var entries = 0
-        for (number, line) in lines {
-            try checkpoint.check()
+        var iterator = lines.makeIterator()
+        while case let (number, line)? = try checkpoint.nextLine(from: &iterator) {
             guard !line.isEmpty else { continue }
             if line.hasPrefix("mode:") {
                 mode = mode ?? CoverageText.trimmed(line.dropFirst("mode:".count))

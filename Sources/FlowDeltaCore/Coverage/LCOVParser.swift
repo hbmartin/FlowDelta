@@ -21,8 +21,8 @@ public enum LCOVParser {
         checkpoint: inout CoverageCancellationCheckpoint
     ) throws -> CoverageData {
         var reader = Reader(maximumEntries: limits.maximumEntries)
-        for (number, line) in lines {
-            try checkpoint.check()
+        var iterator = lines.makeIterator()
+        while case let (number, line)? = try checkpoint.nextLine(from: &iterator) {
             guard !line.isEmpty else { continue }
             do throws(CoverageParseError.Reason) {
                 try reader.read(line)

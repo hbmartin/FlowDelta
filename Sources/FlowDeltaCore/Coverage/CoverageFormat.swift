@@ -43,8 +43,8 @@ public enum CoverageFormat: String, Codable, CaseIterable, Sendable {
     }
 
     /// Parses `text` in the format it appears to be in, within `limits`. Text with no records, such as an empty
-    /// file, holds no coverage. Looking for the first record checks for cancellation as a parse does, so a cancelled
-    /// task throws `CancellationError` even for such text.
+    /// file, holds no coverage. Looking for the first record checks for cancellation as a parse does, before it reads
+    /// each line, so a cancelled task throws `CancellationError` even for such text, without scanning any of it.
     public static func parse(detecting text: String, limits: CoverageParseLimits = .default) throws -> CoverageData {
         var checkpoint = CoverageCancellationCheckpoint()
         return try parse(detecting: CoverageText.lines(text), limits: limits, checkpoint: &checkpoint)
@@ -59,8 +59,8 @@ public enum CoverageFormat: String, Codable, CaseIterable, Sendable {
         checkpoint: inout CoverageCancellationCheckpoint
     ) throws -> CoverageData {
         var first: Substring?
-        for (_, line) in lines {
-            try checkpoint.check()
+        var iterator = lines.makeIterator()
+        while case let (_, line)? = try checkpoint.nextLine(from: &iterator) {
             if !line.isEmpty {
                 first = line
                 break
@@ -93,7 +93,7 @@ public struct CoverageParseLimits: Hashable, Sendable {
 }
 
 /// Checks for cancellation at its first call and then once every `CoverageParseLimits.cancellationInterval`
-/// calls. A parser calls it for every line it reads, blank or not, and every line a Go block expands to, so it
+/// calls. A parser calls it before every line it reads, blank or not, and every line a Go block expands to, so it
 /// stops promptly whatever the layout of its text.
 ///
 /// It asks the current task whether it is cancelled, unless it is made with another way to tell, as a test makes
@@ -120,6 +120,13 @@ package struct CoverageCancellationCheckpoint {
         if isCancelled() {
             throw CancellationError()
         }
+    }
+
+    /// The next of `lines`, counted as a unit of work like any other. Its check for cancellation comes before the
+    /// line is read, so a cancelled parse stops without scanning another line, however long that line is.
+    mutating func nextLine(from lines: inout some IteratorProtocol<CoverageTextLine>) throws -> CoverageTextLine? {
+        try check()
+        return lines.next()
     }
 }
 
