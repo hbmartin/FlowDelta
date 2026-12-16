@@ -94,6 +94,43 @@ final class ReviewCoverageAvailabilityTests: XCTestCase {
         XCTAssertEqual(recorder.events, [])
     }
 
+    /// The delegate hears net changes only: coverage that the state callback sets for a newly displayed range makes
+    /// it available again before the view reports availability, so the delegate hears of no change, although
+    /// `hasCoverage` was false during the callback.
+    func testCoverageRestoredFromTheStateCallbackIsNoChange() throws {
+        let view = FlowDeltaReviewView(frame: CGRect(x: 0, y: 0, width: 1280, height: 820))
+        let recorder = AvailabilityRecorder()
+        view.delegate = recorder
+        let report = try makeShippingReport()
+        view.display(report)
+        view.setCoverage(makeCoverage(for: report))
+        let other = RevisionFlowDeltaReport(
+            base: RevisionIdentity("older"),
+            target: report.target,
+            files: report.files,
+            callGraph: report.callGraph,
+            diagnostics: report.diagnostics
+        )
+        let otherCoverage = makeCoverage(for: other)
+        let node = try XCTUnwrap(view.currentGraphNodeStableIDs.first)
+        view.selectGraphNode(withStableID: node)
+        var availabilityInCallback: [Bool] = []
+        recorder.onState = { view in
+            availabilityInCallback.append(view.hasCoverage)
+            view.setCoverage(otherCoverage)
+        }
+        recorder.events = []
+        recorder.toggles = []
+
+        view.display(other)
+
+        XCTAssertEqual(availabilityInCallback, [false], "The callback saw the new range without coverage")
+        XCTAssertTrue(view.hasCoverage)
+        XCTAssertTrue(view.coverageButton.isEnabled)
+        XCTAssertEqual(recorder.events, [.state(.host)], "Coverage was available before and after the change")
+        XCTAssertTrue(view.lastReportedCoverageAvailability)
+    }
+
     func testADelegateCanLeaveTheAvailabilityCallbackOut() throws {
         let view = FlowDeltaReviewView(frame: CGRect(x: 0, y: 0, width: 1280, height: 820))
         let delegate = StateOnlyDelegate()

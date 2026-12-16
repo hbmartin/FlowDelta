@@ -25,6 +25,11 @@ public protocol FlowDeltaReviewViewDelegate: AnyObject {
     /// that the coverage does not cover, or covers again. A new view has no coverage, so the first call reports
     /// `true`. To support subclass overrides, implement this requirement on the class that declares conformance to
     /// the delegate protocol.
+    ///
+    /// The delegate hears net changes: the view compares `hasCoverage` with the value it last reported once the
+    /// change, and any change made from the state callback, is done. So when `display(_:)` shows a range the
+    /// coverage does not cover and the state callback calls `setCoverage(_:)` with coverage of that range, this is
+    /// not called, although `hasCoverage` was false during the state callback.
     func flowDeltaReviewView(_ view: FlowDeltaReviewView, didChangeCoverageAvailability hasCoverage: Bool)
 }
 
