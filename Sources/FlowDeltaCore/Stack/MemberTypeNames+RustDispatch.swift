@@ -331,7 +331,8 @@ extension MemberTypeNames {
     /// file outside the analysis, holds when the caller writes it the same way for the same subject and its trait
     /// has the same origins. Without any origin the text means the same only in the same module. Each name the
     /// bound uses as a type must be a type parameter on both sides that the call binds to the caller's parameter of
-    /// that name, or a parameter on neither.
+    /// that name, or a parameter on neither that binds to the same item on both sides. A keyword such as `for` or
+    /// `mut` is the same on both sides.
     private func rustBoundIsWrittenTheSame(
         _ required: ScopedRustBound,
         as entry: ScopedRustBound,
@@ -353,6 +354,9 @@ extension MemberTypeNames {
               )
         else { return false }
         return Self.rustTypeRoots(in: bound).allSatisfy { name in
+            if Self.rustTypeKeywords.contains(name) {
+                return true
+            }
             let parameter = declared.parameters.contains(name)
             guard parameter == supplied.parameters.contains(name) else { return false }
             if parameter {
