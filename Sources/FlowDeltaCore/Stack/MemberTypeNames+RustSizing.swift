@@ -68,17 +68,16 @@ extension MemberTypeNames {
               segments.allSatisfy({ MemberReferences.isIdentifier(RustModules.typeStem($0)) }),
               segments.count == 1 || root != "Self" && context.parameters[root] == nil
         else { return .uncertain }
-        let local = segments.count == 1 && !spelling.hasPrefix("::")
-            ? rustBlockSizingDeclarations(named: RustModules.typeStem(root), in: context.module, reader: context.scope)
-            : []
-        let owners = local.isEmpty ? rustQualifiedOwners(spelling, in: context.module, scope: context.scope) : []
-        if local.isEmpty, owners.isEmpty {
-            return rustStandardNominalIsSized(segments, absolute: spelling.hasPrefix("::"), in: context)
-                ? .applies : .uncertain
+        let local = Self.rustBareTypeName(spelling).flatMap {
+            rustBlockSizingDeclarations(named: $0, in: context.module, reader: context.scope)
         }
-        let declarations = local.isEmpty ? owners.compactMap {
+        let owners = local == nil ? rustQualifiedOwners(spelling, in: context.module, scope: context.scope) : []
+        if local?.isEmpty ?? owners.isEmpty {
+            return rustStandardNominalSizing(segments, absolute: spelling.hasPrefix("::"), in: context)
+        }
+        let declarations = local ?? owners.compactMap {
             rustSizingDeclaration(of: Self.nominalRustOwner($0), reader: context.scope)
-        } : local
+        }
         guard declarations.count == 1, owners.count <= 1, let declaration = declarations.first,
               let sizing = declaration.sizing
         else { return .uncertain }
@@ -208,13 +207,26 @@ extension MemberTypeNames {
         return !name.isEmpty && name.allSatisfy { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "#" }
     }
 
-    private func rustStandardNominalIsSized(
+    /// The size of a standard type a path names. A primitive that `std::primitive` or `core::primitive` names has
+    /// its own size, and the types in the table are sized whatever their arguments.
+    private func rustStandardNominalSizing(
         _ segments: [String], absolute: Bool, in context: RustSizingContext
-    ) -> Bool {
-        rustStandardPath(segments, absolute: absolute, in: context).map(Self.rustSizedStandardTypes.contains) == true
+    ) -> RustApplicability {
+        guard let path = rustStandardPath(segments, absolute: absolute, in: context) else { return .uncertain }
+        let parts = path.components(separatedBy: "::")
+        if parts.count == 3, ["std", "core"].contains(parts[0]), parts[1] == "primitive" {
+            if parts[2] == "str" {
+                return .different
+            }
+            if Self.rustSizedPrimitives.contains(parts[2]) {
+                return .applies
+            }
+        }
+        return Self.rustSizedStandardTypes.contains(path) ? .applies : .uncertain
     }
 
-    /// The path in `std`, `core` or `alloc` of the type a path names, or the name of a builtin prelude type.
+    /// The path in `std`, `core` or `alloc` of the type a path names, or the name of a builtin prelude type. A
+    /// block's own binding of the name comes first, so a block's alias named `Mutex` is no standard lock.
     private func rustStandardPath(_ segments: [String], absolute: Bool, in context: RustSizingContext) -> String? {
         guard segments.allSatisfy({ MemberReferences.isIdentifier(RustModules.typeStem($0)) }) else { return nil }
         let spelling = (absolute ? "::" : "") + segments.map(RustModules.typeStem).joined(separator: "::")
@@ -248,21 +260,64 @@ extension MemberTypeNames {
     }
 
     /// Whether a primitive's name binds to a type instead: one that a declaration, an import or a glob brings into
-    /// scope, or whatever an import from an unanalyzed crate names. A module of that name, such as `std::str` or a
-    /// local `mod u8`, leaves the primitive type as it is, as does an import from `std::primitive`.
+    /// scope. A block's item takes the name only in its block. A type path that names a module falls back to the
+    /// primitive, so a module of that name, such as `std::str`, a local `mod u8` or an imported module, leaves the
+    /// primitive type as it is, as does an import of the same primitive from `std::primitive`.
     private func rustPrimitiveIsShadowed(_ name: String, in context: RustSizingContext) -> Bool {
         guard MemberReferences.isIdentifier(name) else { return false }
-        let owners = rustQualifiedOwners(name, in: context.module, scope: context.scope).map(Self.nominalRustOwner)
-        if !owners.isEmpty {
-            return owners.contains { rustTypes[$0] != nil || rustIndex?.typePaths.contains($0) == true }
-        }
         let scope = context.scope
         let lookup = RustLookup(file: scope.path, inline: scope.rustInlineModule, offset: scope.rustOffset ?? -1)
-        return visibleRustTypeImports(lookup, in: context.module).contains { binding in
-            guard binding.local == name, let root = binding.path.first else { return false }
-            let standard = Self.standardRustCrates.contains(root)
-            return !(standard && [[root, name], [root, "primitive", name]].contains(binding.path))
+        let imports: [RustModules.Import]
+        switch rustBlockTypeBinding(name, in: context.module, lookup: lookup) {
+        case .declared:
+            return true
+        case let .globbed(globs, _):
+            return rustBlockGlobOwners(name, of: globs, in: context.module, file: scope.path)?
+                .contains { rustHasTypeAtPath(Self.nominalRustOwner($0)) } ?? true
+        case let .imported(block, _):
+            imports = block
+        case nil:
+            let owners = rustQualifiedOwners(name, in: context.module, scope: scope).map(Self.nominalRustOwner)
+            if !owners.isEmpty {
+                return owners.contains(where: rustHasTypeAtPath)
+            }
+            imports = visibleRustTypeImports(lookup, in: context.module).filter { $0.local == name }
         }
+        return imports.contains { rustImportNamesType($0, under: name, in: context.module, file: scope.path) }
+    }
+
+    /// Whether a struct, enum, union, trait or alias is at the path, other than one a block declares, which the
+    /// index records at its module's path although no path names it.
+    private func rustHasTypeAtPath(_ path: RustModules.Module) -> Bool {
+        rustIndex?.typePaths.contains(path) == true || (rustTypes[path] ?? []).contains { type in
+            !(rustBlockTypes[type.file] ?? []).contains { $0.offset == type.scope.rustOffset }
+        }
+    }
+
+    /// Whether an import binds a primitive's name to another type, rather than to a module, to a value only, or to
+    /// the same primitive. An import from a crate outside the analysis follows Rust's naming conventions: a snake
+    /// case name other than a C type's, such as `atomic`, names a module or a function, and an upper case one names
+    /// a constant.
+    private func rustImportNamesType(
+        _ binding: RustModules.Import, under name: String, in module: RustModules.Module, file: String
+    ) -> Bool {
+        let lookup = rustImportLookup(binding, file: file)
+        let written = (binding.absolute ? "::" : "") + binding.path.joined(separator: "::")
+        let targets = rustOwners(written, in: module, lookup: lookup)
+        if !targets.isEmpty {
+            return targets.contains { rustHasTypeAtPath(Self.nominalRustOwner($0)) }
+        }
+        guard let expanded = RustModules.expandImports(
+            binding.path, imports: visibleRustImports(lookup), absolute: binding.absolute, qualifier: false
+        ), let root = expanded.path.first, let leaf = expanded.path.last,
+        isUnanalyzedRustCrate(root, absolute: expanded.absolute, in: module)
+        else { return true }
+        if Self.standardRustCrates.contains(root), expanded.path.count == 3, expanded.path[1] == "primitive" {
+            return leaf != name
+        }
+        let letters = leaf.filter(\.isLetter)
+        let snake = letters.allSatisfy(\.isLowercase) && !leaf.hasPrefix("c_")
+        return !snake && !letters.allSatisfy(\.isUppercase)
     }
 
     /// Whether a normalized spelling is a function pointer type, such as `fn(u8)->u8`, `unsafe extern"C"fn()` or
