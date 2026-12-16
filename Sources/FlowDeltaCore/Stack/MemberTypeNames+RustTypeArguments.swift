@@ -49,11 +49,20 @@ extension MemberTypeNames {
     struct ScopedRustOwner {
         let owner: RustModules.Module?
         let source: RustTypeArgument
+        /// The block whose own item the source names. The index records such an item at its module's path, but it is
+        /// no other block's or the module's type of its name.
+        var block: RustDeclaringBlock?
 
         var arguments: [RustTypeArgument] {
             let last = owner?.path.last ?? RustModules.pathSegments(source.spelling).last
             return last.map { MemberTypeNames.rustArguments(in: $0).map(source.nested) } ?? []
         }
+    }
+
+    /// A block that declares a type, by its file and range.
+    struct RustDeclaringBlock: Hashable {
+        let file: String
+        let range: Range<Int>
     }
 
     struct RustArgumentKey: Hashable {

@@ -164,9 +164,18 @@ extension MemberTypeNames {
             return result
         }
         let owners = rustOwners(argument.spelling, in: location.module, lookup: location.lookup, depth: depth)
-        return owners.isEmpty ? [.init(owner: nil, source: argument)] : owners.map {
-            .init(owner: $0, source: argument)
+        let block = rustDeclaringBlock(of: argument)
+        return owners.isEmpty ? [.init(owner: nil, source: argument, block: block)] : owners.map {
+            .init(owner: $0, source: argument, block: block)
         }
+    }
+
+    /// The block around the reader whose own item a bare type name names, which is then no type of the module's.
+    private func rustDeclaringBlock(of argument: RustTypeArgument) -> RustDeclaringBlock? {
+        guard let lookup = argument.location.lookup, let name = Self.rustBareTypeName(argument.spelling),
+              case let .declared(_, block)? = rustBlockTypeBinding(name, in: argument.location.module, lookup: lookup)
+        else { return nil }
+        return RustDeclaringBlock(file: lookup.file, range: block)
     }
 
     /// The type that an impl gives the member a projection names, where `projected` is the projection as written.
@@ -195,7 +204,7 @@ extension MemberTypeNames {
                 let source = RustTypeArgument(spelling: entry.owner, location: .init(module: context, lookup: local))
                 let declaredOwners = scopedRustOwners(source, depth: depth, search: search)
                 guard declaredOwners.count == 1, let declared = declaredOwners.first, let nominal = declared.owner,
-                      Self.nominalRustOwner(nominal) == Self.nominalRustOwner(owner),
+                      Self.nominalRustOwner(nominal) == Self.nominalRustOwner(owner), declared.block == written.block,
                       rustOwners(entry.trait, in: context, lookup: local, depth: depth) == [trait],
                       let bindings = rustProjectionBindings(
                           entry, declared: declared, written: written, depth: depth, search: search
@@ -252,7 +261,9 @@ extension MemberTypeNames {
         }
         let declared = scopedRustOwners(expected, depth: depth, search: search)
         let written = scopedRustOwners(actual, depth: depth, search: search)
-        guard declared.count == 1, written.count == 1, let left = declared.first, let right = written.first
+        // A block's own type is the same only as itself, never the module's type at the path the index records it at.
+        guard declared.count == 1, written.count == 1, let left = declared.first, let right = written.first,
+              left.block == right.block
         else { return false }
         switch (left.owner, right.owner) {
         case let (left?, right?):

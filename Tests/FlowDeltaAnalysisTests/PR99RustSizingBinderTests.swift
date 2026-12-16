@@ -232,4 +232,31 @@ final class PR99RustSizingBinderTests: XCTestCase {
         """)])
         XCTAssertEqual(callEdges(in: report, from: ["Wrap.run"]), ["Wrap.run -> Wrap.pick receiver added"])
     }
+
+    /// A block's own `Subject` is not the module's, though the index records it at the module's path, so a binding on
+    /// the block's says nothing about `<crate::Subject<T> as Walk>::Stride`, which rustc normalizes to `str` and so
+    /// runs the trait's function. A binding on the module's `Subject` decides it.
+    func testABlocksTypeIsNoModuleTypeOfItsName() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        pub trait Pick { fn pick() -> u8; }
+        pub trait Walk { type Stride: ?Sized; }
+        pub struct Wrap<T>(T);
+        pub struct Subject<T>(T);
+        impl<T> Walk for Subject<T> { type Stride = str; }
+        impl<T> Wrap<T> where <Subject<T> as Walk>::Stride: Sized { fn pick() -> u8 { 4 } }
+        impl<T> Pick for Wrap<T> { fn pick() -> u8 { 3 } }
+        pub fn outer() {
+            struct Subject<T>(T);
+            impl<T> Walk for Subject<T> { type Stride = u8; }
+            impl<T> Wrap<T> where Subject<T>: Walk<Stride = u8> { fn local() -> u8 { Self::pick() } }
+            impl<T> Wrap<T> where Subject<T>: Walk<Stride = u8>, crate::Subject<T>: Walk<Stride = str> {
+                fn proven() -> u8 { Self::pick() }
+            }
+        }
+        """)])
+        XCTAssertEqual(callEdges(in: report, from: ["Wrap.local", "Wrap.proven"]), [
+            "Wrap.local -> ?pick - added",
+            "Wrap.proven -> <Wrap as Pick>.pick receiver added"
+        ])
+    }
 }
