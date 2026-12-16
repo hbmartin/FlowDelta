@@ -123,6 +123,44 @@ final class PR98RustResolutionTests: XCTestCase, RustResolutionFixtures {
         }
     }
 
+    /// A binary includes one file as two modules by `#[path]`. In the first, `super::other::Token` names its
+    /// library's type and `super::Trait` the binary's `Fetch`, which is in scope at the call; in the second, both
+    /// name other items. The first inclusion's by-value `fetch` reaches the library's type before its inherent `fetch`
+    /// that borrows, as Cargo builds it, whatever trait the second inclusion implements.
+    func testTheInclusionThatReachesTheReceiverDecidesTheTraitInScope() throws {
+        let report = try analyzeMembers([
+            ("pkg/src/lib.rs", .rust, "", """
+            pub mod other {
+                pub struct Token;
+                impl Token { pub fn fetch(&self) {} }
+            }
+            """),
+            ("pkg/src/main.rs", .rust, "", """
+            mod a;
+            mod b;
+            pub trait Fetch { fn fetch(self); }
+            fn run(x: pkg::other::Token) { x.fetch() }
+            fn main() {}
+            """),
+            ("pkg/src/a.rs", .rust, "", """
+            pub mod other { pub use pkg::other::Token; }
+            pub use crate::Fetch as Trait;
+            #[path = "shared.rs"]
+            mod imp;
+            """),
+            ("pkg/src/b.rs", .rust, "", """
+            pub mod other { pub struct Token; }
+            pub trait Trait { fn fetch(self); }
+            #[path = "shared.rs"]
+            mod imp;
+            """),
+            ("pkg/src/shared.rs", .rust, "", """
+            impl super::Trait for super::other::Token { fn fetch(self) {} }
+            """)
+        ])
+        XCTAssertEqual(callEdges(in: report, from: ["run"]), ["run -> <Token as super::Trait>.fetch receiver added"])
+    }
+
     /// A module body that declares a local `Dup` with a `clone` that borrows, implements it for the root's `Token`,
     /// which implements `Clone` too, and calls `clone` on a `Token`.
     private static let dupBody = """

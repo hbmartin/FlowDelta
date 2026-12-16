@@ -9,6 +9,10 @@ struct RustDotReceiver {
     /// The receiver's form, when it is known (`rustImpls(_:receiver:isPinned:)`).
     var indirections: [String]?
     var isPinned = false
+    /// The modules of the checking module's crate that declare a candidate's impl and whose written self type names
+    /// the receiver's type, by the candidate's node, for an impl that reaches the type only there
+    /// (`rustInclusions(of:at:receiver:for:)`). The trait in scope is checked as these modules name it.
+    var inclusions: [StableID: Set<RustModules.Module>] = [:]
 }
 
 extension CallResolver {
@@ -44,27 +48,55 @@ extension CallResolver {
     /// module of that crate that declares the impl, with the imports in scope there, so an absolute path or one into
     /// an unanalyzed crate, which only shares the spelling of the type's path, names no type of the library. Each
     /// module that includes the impl's file is an impl of its own, so the impl reaches the type when one of them
-    /// names it alone, whatever type another inclusion of the file names. Nil without a known receiver type.
+    /// names it alone, whatever type another inclusion of the file names, and those inclusions alone then say which
+    /// trait the impl is of (`rustReceiver(_:reaching:at:for:)`). Nil without a known receiver type.
     func rustReaches(
         _ callable: Callable, at path: [String], receiver: RustDotReceiver, for caller: Caller
     ) -> Bool? {
         guard let crate = receiver.crate else { return nil }
-        let side = caller.scope.side
-        if index.isRustCrate(crate, at: callable.path, side: side) {
+        if index.isRustCrate(crate, at: callable.path, side: caller.scope.side) {
             return true
         }
+        return rustInclusions(of: callable, at: path, receiver: receiver, for: caller)?.isEmpty == false
+    }
+
+    /// The modules of the checking module's crate that declare the impl and whose written self type names the
+    /// receiver's type at `path`, alone, with the imports in scope where each declares it (`rustReaches`). Nil where
+    /// the type's crate compiles the impl or the type is unknown, as every declaration then counts.
+    func rustInclusions(
+        of callable: Callable, at path: [String], receiver: RustDotReceiver, for caller: Caller
+    ) -> Set<RustModules.Module>? {
+        let side = caller.scope.side
+        guard let crate = receiver.crate, !index.isRustCrate(crate, at: callable.path, side: side) else { return nil }
         guard let module = receiver.module, index.isRustCrate(module.crate, at: callable.path, side: side),
               let owner = callable.rustImplOwner, let declared = callable.rustTraitScope
-        else { return false }
+        else { return [] }
         let names = index.typeNames(on: side)
         let type = MemberTypeNames.nominalRustOwner(RustModules.Module(crate: crate, path: path))
-        let declaring = callable.rustModules.filter { $0.crate == module.crate }
-        return declaring.contains { declaration in
+        return callable.rustModules.filter { declaration in
+            guard declaration.crate == module.crate else { return false }
             let owners = names.rustQualifiedOwners(
                 RustModules.receiverPointee(owner), in: declaration, scope: declared
             )
             return owners.count == 1 && owners.allSatisfy { MemberTypeNames.nominalRustOwner($0) == type }
         }
+    }
+
+    /// The receiver with the inclusions of each candidate's impl that reach its type at `path`
+    /// (`RustDotReceiver.inclusions`), so that another module that includes the impl's file, and names another type
+    /// or trait there, does not decide whether the trait is in scope for the call.
+    func rustReceiver(
+        _ receiver: RustDotReceiver, reaching candidates: [Callable], at path: [String], for caller: Caller
+    ) -> RustDotReceiver {
+        var reaching = receiver
+        for candidate in candidates {
+            if let inclusions = rustInclusions(of: candidate, at: path, receiver: receiver, for: caller),
+               !inclusions.isEmpty
+            {
+                reaching.inclusions[candidate.node] = inclusions
+            }
+        }
+        return reaching
     }
 
     /// The origins of a receiver's type that each module compiling the caller names: those of the module's own crate
@@ -142,12 +174,16 @@ extension CallResolver {
     }
 
     /// The trait origins by which the module checks the candidate: those of the impl as the module's own crate
-    /// declares it, or else as the receiver type's crate does. Without a known receiver type, an impl that the
-    /// module's crate does not compile is checked as each crate declares it.
+    /// declares it, only where it reaches the receiver's type when that is so for some declarations
+    /// (`RustDotReceiver.inclusions`), or else as the receiver type's crate does. Without a known receiver type, an
+    /// impl that the module's crate does not compile is checked as each crate declares it.
     private func rustTraitDeclarations(
         of candidate: Callable, in module: RustModules.Module, receiver: RustDotReceiver
     ) -> [RustModules.Module: Set<MemberTypeNames.RustTraitOrigin>] {
-        let compiled = candidate.rustTraitOrigins.filter { $0.key.crate == module.crate }
+        let reaching = receiver.inclusions[candidate.node]
+        let compiled = candidate.rustTraitOrigins.filter {
+            $0.key.crate == module.crate && reaching?.contains($0.key) != false
+        }
         let matching = compiled.isEmpty ? candidate.rustTraitOrigins.filter { $0.key.crate == receiver.crate }
             : compiled
         return receiver.crate == nil && matching.isEmpty ? candidate.rustTraitOrigins : matching
