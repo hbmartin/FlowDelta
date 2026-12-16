@@ -114,7 +114,8 @@ public struct UnifiedDiffParser: Sendable {
                     for _ in 0 ..< 2 {
                         guard index < quoted.endIndex, (UInt8(ascii: "0") ... UInt8(ascii: "7")).contains(quoted[index])
                         else { return nil }
-                        value = value * 8 + quoted[index] - UInt8(ascii: "0")
+                        // The digit is a number before it is added: its ASCII code would overflow a byte from \320.
+                        value = value * 8 + (quoted[index] - UInt8(ascii: "0"))
                         index = quoted.index(after: index)
                     }
                     bytes.append(value)
