@@ -105,6 +105,18 @@ public struct FileCoverage: Codable, Hashable, Sendable {
         FileCoverage(path: path, merging: [self, other])
     }
 
+    /// The first 0-based line whose `checksum` is not the checksum of that line of `text`, or that `text` does not
+    /// have; nil when every checksum agrees or no line has one. A coverage report checks this before applying
+    /// coverage, and a host can check it to learn whether the coverage describes a text before it has a report.
+    public func firstLineDifferingFromChecksums(in text: String) -> Int? {
+        let checksummed = lines.filter { $0.checksum != nil }
+        guard !checksummed.isEmpty else { return nil }
+        let textLines = LCOVParser.checksumLines(of: text)
+        return checksummed.first { line in
+            line.line >= textLines.count || line.checksum != LCOVParser.checksum(ofLine: textLines[line.line])
+        }?.line
+    }
+
     /// The largest line any record names, or nil without records.
     var lastRecordedLine: Int? {
         (lines.map(\.line) + branches.map(\.line)).max()

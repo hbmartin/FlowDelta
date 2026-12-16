@@ -31,6 +31,33 @@ final class CoverageStampTests: XCTestCase {
         XCTAssertEqual(LCOVParser.checksumLines(of: "").count, 1)
     }
 
+    /// A host can learn, before it has a report, whether checksummed coverage describes a text: the first line
+    /// whose checksum differs, or that the text lacks, or nil when all agree or none has a checksum.
+    func testTheFirstLineDifferingFromItsChecksumIsFound() {
+        let text = "let x = 1\n    return sum\n"
+        let checksum = { (line: String) in LCOVParser.checksum(ofLine: Substring(line).utf8) }
+        let agreeing = FileCoverage(path: "a.swift", lines: [
+            LineCoverage(line: 0, hits: 1, checksum: checksum("let x = 1")),
+            LineCoverage(line: 1, hits: 0, checksum: checksum("    return sum")),
+            LineCoverage(line: 2, hits: 0)
+        ])
+        XCTAssertNil(agreeing.firstLineDifferingFromChecksums(in: text))
+        XCTAssertNil(
+            FileCoverage(path: "a.swift", lines: [LineCoverage(line: 9, hits: 1)])
+                .firstLineDifferingFromChecksums(in: text),
+            "Without checksums nothing can differ"
+        )
+
+        let edited = FileCoverage(path: "a.swift", lines: [
+            LineCoverage(line: 0, hits: 1, checksum: checksum("let x = 1")),
+            LineCoverage(line: 1, hits: 0, checksum: checksum("    return total"))
+        ])
+        XCTAssertEqual(edited.firstLineDifferingFromChecksums(in: text), 1)
+
+        let longer = FileCoverage(path: "a.swift", lines: [LineCoverage(line: 5, hits: 1, checksum: checksum(""))])
+        XCTAssertEqual(longer.firstLineDifferingFromChecksums(in: text), 5, "A line past the end differs")
+    }
+
     func testLineChecksumsMergeIntoAValueNoLineMatches() {
         let first = "Y2tS7dm8HuHXQkpaDD6Aew"
         let second = "7B5I0xwsoeBxJpbThMM0Vw"

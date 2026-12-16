@@ -83,13 +83,16 @@ public struct CoverageRoot: Hashable, Sendable {
 /// match: the shorter path's components end the longer one's, sharing at least two components, and neither path
 /// shares more with another candidate, so `a/x.go` takes `/r/a/x.go` and leaves `/r/b/x.go` to `b/x.go`. A file
 /// name alone never matches, and a coverage file that best matches a file already resolved is not reused. A path
-/// left with no match, or with several, becomes a diagnostic.
+/// left with no match, or with several, becomes a diagnostic. Without `matchesBySuffix`, a changed file takes only
+/// the coverage file with its components.
 public struct CoveragePathResolver: Hashable, Sendable {
     /// The fewest trailing components a suffix match must share.
     static let minimumSharedComponents = 2
 
     /// The prefixes coverage paths carry, each with the repository directory it stands for.
     public let roots: [CoverageRoot]
+    /// Whether a changed file no coverage file names exactly may take one by a unique suffix.
+    public let matchesBySuffix: Bool
 
     /// The prefix of the first root that stands for the repository's root, such as the checkout's absolute path or
     /// a Go module path, or nil without one. Prefer `roots`, which this leaves the other roots out of.
@@ -97,13 +100,14 @@ public struct CoveragePathResolver: Hashable, Sendable {
         roots.first { Self.components($0.directory).isEmpty }?.prefix
     }
 
-    public init(roots: [CoverageRoot]) {
+    public init(roots: [CoverageRoot], matchesBySuffix: Bool = true) {
         self.roots = roots
+        self.matchesBySuffix = matchesBySuffix
     }
 
     /// A resolver with `root`, when given, as the one root, standing for the repository's root.
-    public init(root: String? = nil) {
-        self.init(roots: root.map { [CoverageRoot(prefix: $0)] } ?? [])
+    public init(root: String? = nil, matchesBySuffix: Bool = true) {
+        self.init(roots: root.map { [CoverageRoot(prefix: $0)] } ?? [], matchesBySuffix: matchesBySuffix)
     }
 
     public func resolve(_ paths: [String], in coverage: CoverageData) -> CoveragePathResolution {
@@ -124,10 +128,17 @@ public struct CoveragePathResolver: Hashable, Sendable {
             guard let index = fileIndex[target.components], used.insert(index).inserted else { continue }
             resolved[target.path] = (index, files[index].hasPlainSpelling ? .exact : .root)
         }
-        var suffix = CoverageSuffixMatching(targets: targets, files: files, resolved: Set(resolved.keys), used: used)
-        let diagnostics = suffix.run()
-        for (path, index) in suffix.matches {
-            resolved[path] = (index, .suffix)
+        let diagnostics: [CoverageDiagnostic]
+        if matchesBySuffix {
+            var suffix = CoverageSuffixMatching(
+                targets: targets, files: files, resolved: Set(resolved.keys), used: used
+            )
+            diagnostics = suffix.run()
+            for (path, index) in suffix.matches {
+                resolved[path] = (index, .suffix)
+            }
+        } else {
+            diagnostics = targets.filter { resolved[$0.path] == nil }.map { .unmatched($0.path) }
         }
         var coverageByPath: [String: FileCoverage] = [:]
         let matches = resolved.map { path, match in
