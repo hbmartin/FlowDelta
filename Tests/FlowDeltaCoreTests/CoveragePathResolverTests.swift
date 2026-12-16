@@ -336,6 +336,35 @@ final class CoveragePathResolverTests: XCTestCase {
         XCTAssertTrue(resolution.diagnostics.first?.message.contains("b/src/x.ts") == true)
     }
 
+    /// One coverage file that ends thousands of changed files equally is ambiguous for each of them. Each diagnostic
+    /// names only the first few of the others and counts the rest, so neither the work nor the messages grow with
+    /// the square of the files, and a few ties are still named in full.
+    func testFilesTiedOnOneCoverageFileNameAFewRivalsAndCountTheRest() throws {
+        let count = 5000
+        let resolution = resolved((0 ..< count).map { "d\($0)/shared/a.go" }, coverage: ["shared/a.go"])
+
+        XCTAssertEqual(resolution.matches, [])
+        XCTAssertEqual(resolution.diagnostics.count, count)
+        XCTAssertEqual(Set(resolution.diagnostics.map(\.code)), [.ambiguousFile])
+        XCTAssertEqual(Set(resolution.diagnostics.map(\.coveragePaths)), [["shared/a.go"]])
+        let first = try XCTUnwrap(resolution.diagnostics.first { $0.path == "d0/shared/a.go" })
+        XCTAssertEqual(
+            first.message,
+            "Coverage for shared/a.go matches d0/shared/a.go and 4999 other changed files equally (d1/shared/a.go, "
+                + "d10/shared/a.go, d100/shared/a.go and 4996 more), so their changes have unknown coverage."
+        )
+        let second = try XCTUnwrap(resolution.diagnostics.first { $0.path == "d1/shared/a.go" })
+        XCTAssertTrue(second.message.contains("(d0/shared/a.go, d10/shared/a.go, d100/shared/a.go and 4996 more)"))
+        XCTAssertLessThan(resolution.diagnostics.map(\.message.utf8.count).max() ?? .max, 250)
+
+        let few = resolved(["a/src/x.ts", "b/src/x.ts", "c/src/x.ts", "d/src/x.ts"], coverage: ["src/x.ts"])
+        XCTAssertEqual(
+            few.diagnostics.first?.message,
+            "Coverage for src/x.ts matches a/src/x.ts and b/src/x.ts, c/src/x.ts, d/src/x.ts equally, so their "
+                + "changes have unknown coverage."
+        )
+    }
+
     func testAPathBetterExplainedElsewhereIsNotARival() {
         // `src/x.go` matches both changed files by two components, but `a/src/x.go` has a three-component match.
         let resolution = resolved(["a/src/x.go", "b/src/x.go"], coverage: ["/r/a/src/x.go", "src/x.go"])
