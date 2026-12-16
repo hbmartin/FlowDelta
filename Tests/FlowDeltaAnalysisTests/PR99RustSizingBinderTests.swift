@@ -213,4 +213,23 @@ final class PR99RustSizingBinderTests: XCTestCase {
             "Wrap.run -> Wrap.pick receiver added"
         ])
     }
+
+    /// `::std::vec::Vec<T>` is an absolute path to the standard `Vec`, which a method's generic named `std` does not
+    /// root, so the caller's binding on it proves the candidate's projection over the same type `Sized`, as rustc
+    /// does.
+    func testAnAbsolutePathIsNoGenericOfItsFirstSegment() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        pub trait Pick { fn pick() -> u8; }
+        pub trait Walk { type Stride: ?Sized; }
+        pub struct Wrap<T>(T);
+        impl<T> Wrap<T> where ::std::vec::Vec<T>: Walk, <::std::vec::Vec<T> as Walk>::Stride: Sized {
+            fn pick() -> u8 { 4 }
+        }
+        impl<T> Pick for Wrap<T> { fn pick() -> u8 { 3 } }
+        impl<T> Wrap<T> {
+            fn run<std>() -> u8 where ::std::vec::Vec<T>: Walk + Walk<Stride = u8> { Self::pick() }
+        }
+        """)])
+        XCTAssertEqual(callEdges(in: report, from: ["Wrap.run"]), ["Wrap.run -> Wrap.pick receiver added"])
+    }
 }

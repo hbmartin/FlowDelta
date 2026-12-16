@@ -139,7 +139,9 @@ extension MemberTypeNames {
             return scopedRustOwners(bound, depth: depth + 1, search: search)
         }
         let location = argument.location
-        if !argument.parameters.isEmpty, let head = RustModules.pathSegments(argument.spelling).first,
+        // A path rooted in a generic names no item, but `::std::vec::Vec` is absolute whatever generic is named `std`.
+        if !argument.parameters.isEmpty, !argument.spelling.hasPrefix("::"),
+           let head = RustModules.pathSegments(argument.spelling).first,
            argument.parameters.contains(RustModules.typeStem(head))
         {
             return []
