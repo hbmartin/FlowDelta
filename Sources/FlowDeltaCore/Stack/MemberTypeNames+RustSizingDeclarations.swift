@@ -238,11 +238,12 @@ extension MemberTypeNames {
     }
 
     /// Whether a bound proves its subject `Sized`, where its trait's name resolves. A trait in the analysis answers
-    /// as its supertraits do (`rustTraitImpliesSized`). Any other name proves nothing unless it may mean a standard
-    /// trait that implies `Sized`, as `Clone` or `std::clone::Clone` may. Such a name is true for `Sized` or a
-    /// standard trait that has it as a supertrait, false for any other standard trait, and nil when it may mean
-    /// either, as when several traits, none, a glob of another crate or a dependency's item, which may re-export the
-    /// standard one, may give it.
+    /// as its supertraits do (`rustTraitImpliesSized`). A block around the bound may bind the name to its own trait
+    /// instead, whose supertraits are not indexed, and the answer is then nil. Any other name proves nothing unless
+    /// it may mean a standard trait that implies `Sized`, as `Clone` or `std::clone::Clone` may. Such a name is true
+    /// for `Sized` or a standard trait that has it as a supertrait, false for any other standard trait, and nil when
+    /// it may mean either, as when several traits, none, a glob of another crate or a dependency's item, which may
+    /// re-export the standard one, may give it.
     func rustBoundProvesSized(_ bound: String, in module: RustModules.Module, scope: MemberScope) -> Bool? {
         rustAnyBoundProvesSized([bound], in: module, scope: scope)
     }
@@ -250,8 +251,11 @@ extension MemberTypeNames {
     private func rustBoundProvesSized(
         _ bound: String, in module: RustModules.Module, scope: MemberScope, search: inout RustSupertraitSearch
     ) -> Bool? {
-        let origins = rustTraitOrigins(Self.rustBoundTrait(bound), in: module, scope: scope)
+        let name = Self.rustBoundTrait(bound)
+        let origins = rustTraitOrigins(name, in: module, scope: scope)
         if origins.count == 1, case let .indexed(trait)? = origins.first {
+            // The index records a block's own trait at its module's path, as if it were the module's.
+            guard rustLexicalTypeName(name, in: module, scope: scope) == .indexed(trait) else { return nil }
             return rustTraitImpliesSized(trait, reader: scope, search: &search)
         }
         guard RustModules.boundMayImplySized(bound) else { return false }
