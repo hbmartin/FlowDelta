@@ -146,6 +146,18 @@ public struct CoveragePathResolver: Hashable, Sendable {
     }
 
     public func resolve(_ paths: [String], in coverage: CoverageData) -> CoveragePathResolution {
+        resolveCountingSuffixWork(paths, in: coverage).resolution
+    }
+
+    /// Resolves `paths` as `resolve(_:in:)` does, and counts the work matching by suffix took: the components the
+    /// coverage paths walked among the changed files' components, and the changed files it gathered or examined
+    /// for them. Tests bound it to show that the work grows with the paths' components, not with how many changed
+    /// files share a suffix.
+    package func resolveCountingSuffixWork(
+        _ paths: [String],
+        in coverage: CoverageData
+    ) -> (resolution: CoveragePathResolution, suffixWork: Int) {
+        var suffixWork = 0
         var componentsByPath: [String: [String]] = [:]
         for path in paths where !path.isEmpty {
             componentsByPath[path] = Self.components(path, splittingBackslashes: false)
@@ -168,11 +180,15 @@ public struct CoveragePathResolver: Hashable, Sendable {
             resolved[target.path] = (index, files[index].hasPlainSpelling ? .exact : .root)
         }
         let diagnostics: [CoverageDiagnostic]
-        if matchesBySuffix {
+        if resolved.count == targets.count {
+            // Every changed file has its coverage, so no file is left to match by suffix or to diagnose.
+            diagnostics = []
+        } else if matchesBySuffix {
             var suffix = CoverageSuffixMatching(
                 targets: targets, files: files, resolved: Set(resolved.keys), used: used
             )
             diagnostics = suffix.run()
+            suffixWork = suffix.work
             for (path, index) in suffix.matches {
                 resolved[path] = (index, .suffix)
             }
@@ -185,7 +201,10 @@ public struct CoveragePathResolver: Hashable, Sendable {
             coverageByPath[path] = FileCoverage(path: path, merging: file.records)
             return CoveragePathMatch(path: path, coveragePaths: file.keys, kind: match.kind)
         }
-        return CoveragePathResolution(matches: matches, diagnostics: diagnostics, coverageByPath: coverageByPath)
+        return (
+            CoveragePathResolution(matches: matches, diagnostics: diagnostics, coverageByPath: coverageByPath),
+            suffixWork
+        )
     }
 
     /// The coverage files grouped by the file their paths name, sorted by components. `backslashed` holds the

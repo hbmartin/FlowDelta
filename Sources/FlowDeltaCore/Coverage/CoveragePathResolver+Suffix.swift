@@ -12,6 +12,8 @@ struct CoverageSuffixMatching {
     private(set) var used: Set<Int>
     /// Each changed file this tier resolved, with the coverage file it took.
     private(set) var matches: [String: Int] = [:]
+    /// The components coverage files walked in the tree, and the changed files gathered or examined for them.
+    private(set) var work = 0
 
     /// Each unresolved changed file's best coverage files, as candidates that share at least two components.
     private var viable: [String: [(file: Int, score: Int)]] = [:]
@@ -83,43 +85,49 @@ struct CoverageSuffixMatching {
     /// Two paths share a suffix only when one path's components end the other's, so a coverage file walks the
     /// changed files' components from the end, as a tree, along its own: the changed files that end on the way
     /// are suffixes of it, and when it walks all its components, every changed file below is longer and ends
-    /// with it. The work grows with the paths' components, not with how many changed files share a file name.
+    /// with it. The work grows with the paths' components, not with how many changed files share a file name. The
+    /// tree hands out the changed files at or below a node as one slice, and knows whether they hold a resolved
+    /// file, so a coverage file that best matches a resolved file is set aside without gathering the files below.
     private mutating func score() {
-        let tree = SuffixTree(targets)
+        let tree = SuffixTree(targets) { resolved.contains(targets[$0].path) }
         for (index, file) in files.enumerated() where !used.contains(index) && !file.isAuthoritative {
             let count = file.components.count
             var node = SuffixTree.root
             var depth = 0
-            var deepestEnding: (depth: Int, targets: [Int])?
+            var deepestEnding: (depth: Int, node: Int)?
             for component in file.components.reversed() {
                 guard let next = tree.child(of: node, named: component) else { break }
                 node = next
                 depth += 1
-                let ending = tree.targets(endingAt: node)
+                work += 1
                 if depth == 1, count > 1 {
                     // A changed file that is only this file name shares nothing else with the coverage file.
-                    noteNameOnly(index, for: ending)
-                } else if depth > 1, depth < count, !ending.isEmpty {
-                    deepestEnding = (depth, ending)
+                    noteNameOnly(index, for: tree.targets(endingAt: node))
+                } else if depth > 1, depth < count, !tree.targets(endingAt: node).isEmpty {
+                    deepestEnding = (depth, node)
                 }
             }
-            let top: [Int]
+            let top: ArraySlice<Int>
+            let holdsResolved: Bool
             let best: Int
             if depth == count, count == 1 {
                 // The coverage path is only a file name, which every changed file with that name ends with.
                 noteNameOnly(index, for: tree.targets(below: node))
                 continue
             } else if depth == count, count > 1 {
-                (top, best) = (tree.targets(below: node), count)
+                (top, holdsResolved, best) = (tree.targets(below: node), tree.holdsResolvedTarget(below: node), count)
             } else if let deepestEnding {
-                (top, best) = (deepestEnding.targets, deepestEnding.depth)
+                top = tree.targets(endingAt: deepestEnding.node)
+                holdsResolved = tree.holdsResolvedTarget(endingAt: deepestEnding.node)
+                best = deepestEnding.depth
             } else {
                 continue
             }
-            if top.contains(where: { resolved.contains(targets[$0].path) }) {
+            if holdsResolved {
                 claimed.insert(index)
                 continue
             }
+            work += top.count
             for target in top {
                 viable[targets[target].path, default: []].append((index, best))
             }
@@ -127,7 +135,8 @@ struct CoverageSuffixMatching {
     }
 
     /// Records that coverage file `index` shares only its file name with each unresolved changed file in `targets`.
-    private mutating func noteNameOnly(_ index: Int, for targets: [Int]) {
+    private mutating func noteNameOnly(_ index: Int, for targets: ArraySlice<Int>) {
+        work += targets.count
         for target in targets where !resolved.contains(self.targets[target].path) {
             nameOnly[self.targets[target].path, default: []].append(index)
         }
@@ -143,27 +152,72 @@ struct CoverageSuffixMatching {
 }
 
 /// The changed files' components, last first, as a tree: each node is a suffix that some changed file ends with.
+///
+/// The changed files are numbered depth first, each node's own files before those of the nodes below it, so the
+/// files that end at a node, and those that end at it or below it, are each a contiguous run of that numbering. The
+/// tree hands a run out as a slice, and counts the resolved files before each position of the numbering, so it
+/// tells whether a run holds a resolved file without walking the nodes below.
 struct SuffixTree {
     static let root = 0
 
     private var children: [[String: Int]] = [[:]]
-    /// The changed files whose components are exactly each node's suffix, by index into the targets.
-    private var ending: [[Int]] = [[]]
+    /// The changed files, by index into the targets, numbered depth first in the order the tree added them.
+    private var order: [Int] = []
+    /// Where each node's run starts in `order`: the files that end at the node, then those below it.
+    private var starts: [Int] = []
+    /// How many changed files end at each node.
+    private var endingCounts: [Int] = []
+    /// How many changed files end at each node or below it.
+    private var belowCounts: [Int] = []
+    /// How many resolved changed files `order` holds before each of its positions, and in all.
+    private var resolvedBefore: [Int] = [0]
 
-    init(_ targets: [CoverageTarget]) {
+    /// The tree of `targets`, which knows which of them are already resolved.
+    init(_ targets: [CoverageTarget], resolved: (Int) -> Bool = { _ in false }) {
+        var parents = [Self.root]
+        var childOrder: [[Int]] = [[]]
+        var ending: [[Int]] = [[]]
         for (index, target) in targets.enumerated() {
             var node = Self.root
             for component in target.components.reversed() {
                 if let next = children[node][component] {
                     node = next
-                } else {
-                    children.append([:])
-                    ending.append([])
-                    children[node][component] = children.count - 1
-                    node = children.count - 1
+                    continue
                 }
+                let next = children.count
+                children.append([:])
+                childOrder.append([])
+                ending.append([])
+                parents.append(node)
+                children[node][component] = next
+                childOrder[node].append(next)
+                node = next
             }
             ending[node].append(index)
+        }
+        // A node is added after its parent, so counting from the last node adds every child to its parent after
+        // the child's own children, and numbering from the first node places every parent before its children.
+        endingCounts = ending.map(\.count)
+        belowCounts = endingCounts
+        for node in children.indices.dropFirst().reversed() {
+            belowCounts[parents[node]] += belowCounts[node]
+        }
+        starts = Array(repeating: 0, count: children.count)
+        order = Array(repeating: 0, count: targets.count)
+        for node in children.indices {
+            var next = starts[node]
+            for target in ending[node] {
+                order[next] = target
+                next += 1
+            }
+            for child in childOrder[node] {
+                starts[child] = next
+                next += belowCounts[child]
+            }
+        }
+        resolvedBefore.reserveCapacity(order.count + 1)
+        for target in order {
+            resolvedBefore.append(resolvedBefore[resolvedBefore.count - 1] + (resolved(target) ? 1 : 0))
         }
     }
 
@@ -181,25 +235,34 @@ struct SuffixTree {
             guard let next = child(of: node, named: component) else { return false }
             node = next
             depth += 1
-            if depth >= minimum, !ending[node].isEmpty {
+            if depth >= minimum, endingCounts[node] > 0 {
                 return true
             }
         }
         return depth >= minimum
     }
 
-    func targets(endingAt node: Int) -> [Int] {
-        ending[node]
+    /// The changed files whose components are exactly `node`'s suffix.
+    func targets(endingAt node: Int) -> ArraySlice<Int> {
+        order[starts[node] ..< starts[node] + endingCounts[node]]
     }
 
     /// The changed files at `node` and every node below it.
-    func targets(below node: Int) -> [Int] {
-        var found: [Int] = []
-        var pending = [node]
-        while let next = pending.popLast() {
-            found += ending[next]
-            pending += children[next].values
-        }
-        return found
+    func targets(below node: Int) -> ArraySlice<Int> {
+        order[starts[node] ..< starts[node] + belowCounts[node]]
+    }
+
+    /// Whether a changed file whose components are exactly `node`'s suffix is resolved.
+    func holdsResolvedTarget(endingAt node: Int) -> Bool {
+        holdsResolvedTarget(from: starts[node], count: endingCounts[node])
+    }
+
+    /// Whether a changed file at `node` or below it is resolved.
+    func holdsResolvedTarget(below node: Int) -> Bool {
+        holdsResolvedTarget(from: starts[node], count: belowCounts[node])
+    }
+
+    private func holdsResolvedTarget(from start: Int, count: Int) -> Bool {
+        resolvedBefore[start + count] > resolvedBefore[start]
     }
 }

@@ -241,6 +241,31 @@ final class CoveragePathResolverTests: XCTestCase {
         XCTAssertEqual(resolution.diagnostics, [], "src/index.ts explains every file less well than its own path")
     }
 
+    /// A coverage path that ends thousands of changed files already resolved is set aside without gathering them,
+    /// and with every changed file resolved, nothing is matched by suffix at all. So 49 short paths nested in 4,000
+    /// deep ones cost their own components, not the files below them.
+    func testNestedSuffixesOfResolvedFilesCostOnlyTheirOwnComponents() {
+        let count = 4000
+        let tail = (0 ..< 49).map { "c\($0)" } + ["file.swift"]
+        let paths = (0 ..< count).map { "p\($0)/q\($0)/" + tail.joined(separator: "/") }
+        let nested = (2 ... tail.count).map { tail.suffix($0).joined(separator: "/") }
+        XCTAssertEqual(nested.count, 49)
+        let resolver = CoveragePathResolver()
+
+        let all = resolver.resolveCountingSuffixWork(paths, in: coverage(paths + nested))
+        XCTAssertEqual(all.resolution.matches.count, count)
+        XCTAssertEqual(Set(all.resolution.matches.map(\.kind)), [.exact])
+        XCTAssertEqual(all.resolution.diagnostics, [])
+        XCTAssertEqual(all.suffixWork, 0, "Every changed file is resolved, so nothing is matched by suffix")
+
+        let other = resolver.resolveCountingSuffixWork(paths + ["other/x.swift"], in: coverage(paths + nested))
+        XCTAssertEqual(other.resolution.matches, all.resolution.matches)
+        XCTAssertEqual(other.resolution.diagnostics.map(\.path), ["other/x.swift"])
+        XCTAssertEqual(other.resolution.diagnostics.map(\.code), [.unmatchedFile])
+        let walked = (2 ... tail.count).reduce(0, +)
+        XCTAssertEqual(other.suffixWork, walked, "Each nested path walks its components and is set aside")
+    }
+
     func testCoveragePathShorterThanTheRepositoryPathMatchesBySuffix() {
         let resolution = resolved(["packages/web/src/app.ts"], coverage: ["src/app.ts"])
         XCTAssertEqual(resolution.match(for: "packages/web/src/app.ts")?.kind, .suffix)
