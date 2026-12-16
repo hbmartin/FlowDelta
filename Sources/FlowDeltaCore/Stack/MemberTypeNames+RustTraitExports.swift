@@ -111,7 +111,10 @@ extension MemberTypeNames {
     }
 
     /// Whether two paths into one dependency can name one trait: a crate re-exports traits that its modules
-    /// declare at its root and from its preludes, so one of the paths is at the root or in a prelude.
+    /// declare at its root and from its preludes, so one of the paths is at the root or in a prelude. Pairing such a
+    /// path with a nested one, in either direction (decision M3), is a guess made without the dependency's source: a
+    /// dependency can define distinct traits at `dep::Widget` and `dep::widgets::Widget`, which this takes to be one.
+    /// The pairing is kept because a crate re-exporting a module's trait at its root is the common case.
     static func dependencyPathsMayNameOneTrait(_ lhs: [String], _ rhs: [String]) -> Bool {
         guard lhs != rhs, lhs.first == rhs.first, lhs.last == rhs.last else { return false }
         return [lhs, rhs].contains { $0.count == 2 || $0.dropLast().last == "prelude" }
