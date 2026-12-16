@@ -79,6 +79,70 @@ final class PR95RustSizingTests: XCTestCase {
         ])
     }
 
+    /// A predicate or a binding on `<Subject<T> as Walk<Key>>::Stride` is about the `Subject` its module names, so
+    /// one module's says nothing about another module's `Subject`, even with the same `Key` under another name. Only
+    /// a binding on the other module's `Subject`, under an alias, decides its size, as `str` here; rustc runs the
+    /// trait's function in each case, from the impl that sets `Stride = str`, which the sizes do not read.
+    func testAProjectionsOwnerIsTheTypeItsModuleNames() throws {
+        let report = try analyzeMembers([
+            ("src/lib.rs", .rust, "", """
+            mod first;
+            mod second;
+            pub trait Pick { fn pick() -> u8; }
+            pub trait Walk<X> { type Stride: ?Sized; }
+            pub struct Wrap<T>(T);
+            """),
+            ("src/first.rs", .rust, "", """
+            use crate::{Pick, Walk, Wrap};
+            pub struct Key;
+            pub struct Subject<T>(T);
+            impl<T> Walk<Key> for Subject<T> { type Stride = str; }
+            impl<T> Wrap<T> where <Subject<T> as Walk<Key>>::Stride: Sized { fn pick() -> u8 { 4 } }
+            impl<T> Pick for Wrap<T> { fn pick() -> u8 { 3 } }
+            """),
+            ("src/second.rs", .rust, "", """
+            use crate::{Pick, Walk, Wrap};
+            use crate::first::Key as FirstKey;
+            use crate::first::Subject as FirstSubject;
+            pub struct Subject<T>(T);
+            impl<T> Walk<FirstKey> for Subject<T> { type Stride = u8; }
+            impl<T> Wrap<T> where <Subject<T> as Walk<FirstKey>>::Stride: Sized { fn stated() -> u8 { Self::pick() } }
+            impl<T> Wrap<T> where Subject<T>: Walk<FirstKey, Stride = u8> { fn bound() -> u8 { Self::pick() } }
+            impl<T> Wrap<T>
+            where
+                <Subject<T> as Walk<FirstKey>>::Stride: Sized,
+                FirstSubject<T>: Walk<FirstKey, Stride = str>,
+            {
+                fn proven() -> u8 { Self::pick() }
+            }
+            """)
+        ])
+        XCTAssertEqual(callEdges(in: report, from: ["Wrap.stated", "Wrap.bound", "Wrap.proven"]), [
+            "Wrap.bound -> ?pick - added",
+            "Wrap.proven -> <Wrap as Pick>.pick receiver added",
+            "Wrap.stated -> ?pick - added"
+        ])
+    }
+
+    /// A candidate's projection on its own parameter is about the caller's type that the call fills it with, so with
+    /// `Pair<U, T>` for `impl<T, U> Pair<T, U>`, `<U as Walk>::Stride` is the caller's `<T as Walk>::Stride`: a
+    /// binding on the caller's `T` decides it, and one on the caller's `U` says nothing about it.
+    func testAProjectionsOwnerIsTheCallersTypeThatFillsIt() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        pub trait Pick { fn pick() -> u8; }
+        pub trait Walk { type Stride: ?Sized; }
+        pub struct Pair<A, B>(A, B);
+        impl<T, U: Walk> Pair<T, U> where <U as Walk>::Stride: Sized { fn pick() -> u8 { 4 } }
+        impl<T, U: Walk> Pick for Pair<T, U> { fn pick() -> u8 { 3 } }
+        impl<U: Walk, T: Walk + Walk<Stride = u8>> Pair<U, T> { fn bound() -> u8 { Self::pick() } }
+        impl<U: Walk + Walk<Stride = u8>, T: Walk> Pair<U, T> { fn unproven() -> u8 { Self::pick() } }
+        """)])
+        XCTAssertEqual(callEdges(in: report, from: ["Pair.bound", "Pair.unproven"]), [
+            "Pair.bound -> Pair.pick receiver added",
+            "Pair.unproven -> <Pair as Pick>.pick receiver added"
+        ])
+    }
+
     /// A trait in the analysis implies `Sized` when a supertrait does, after its name or as a `Self` predicate, and
     /// through another trait in the analysis, whatever its name. A trait without supertraits proves nothing, and a
     /// supertrait that may or may not be the standard one, or a cycle, leaves the size unknown.

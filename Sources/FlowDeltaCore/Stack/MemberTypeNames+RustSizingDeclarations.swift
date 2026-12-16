@@ -60,6 +60,18 @@ extension MemberTypeNames {
         var written: RustTypeSite?
         /// The types a call fills the parameters of `written` with, as the caller writes them.
         var substitution: RustSubstitution?
+
+        /// The projection's owner as written, at `site` unless the projection is written elsewhere.
+        func sitedBase(at site: RustTypeSite) -> RustSitedType {
+            RustSitedType(spelling: base, site: written ?? site, substitution: written == nil ? nil : substitution)
+        }
+
+        /// The caller's generic or other type that the owner is: the owner as written, unless it is a parameter of
+        /// the site where the projection is written, which the call fills with a caller's type, if any.
+        var callerBase: String? {
+            guard let written, written.parameters.contains(base) else { return base }
+            return substitution?.types[base].map(MemberTypeNames.rustNormalized)
+        }
     }
 
     /// The trait instance that declares an associated type: the trait's origins, and its arguments other than
@@ -320,6 +332,16 @@ extension MemberTypeNames {
             arguments: Self.rustTraitArguments(bound.bound),
             site: bound.site
         )
+    }
+
+    /// Whether a bound's or a predicate's subject is a projection's owner: the same type where each is written, so
+    /// that one module's `Subject<T>` is not another's. A parameter is the same only as the parameter of its name
+    /// from the same binder, and `Self` is the caller's type on either side.
+    func rustIsProjectionBase(_ subject: RustSitedType, _ base: RustSitedType) -> Bool {
+        if subject.spelling == "Self" || base.spelling == "Self" {
+            return subject.spelling == base.spelling
+        }
+        return rustSitedTypesAgree(subject, base)
     }
 
     /// Whether two trait instances are the same: the same trait, with arguments that name the same types where

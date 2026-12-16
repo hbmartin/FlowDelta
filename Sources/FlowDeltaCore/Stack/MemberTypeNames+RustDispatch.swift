@@ -454,7 +454,12 @@ extension MemberTypeNames {
         }
         if let trait = rustProjectionTrait(projection, at: caller, bounds: bounds),
            let stated = rustStatedSizing(by: rustPredicates(
-               on: projection, of: trait, own: own, available: available, bounds: bounds
+               on: projection.sitedBase(at: caller),
+               projection,
+               of: trait,
+               own: own,
+               available: available,
+               bounds: bounds
            ))
         {
             return stated
@@ -464,9 +469,11 @@ extension MemberTypeNames {
 
     /// The caller's predicates on the associated type a projection names as a member of `trait`, however they
     /// spell it: `T::Stride` is `<T as Walk>::Stride` when `Walk` is the one trait bound on `T` that declares
-    /// `Stride`, and in a trait's own function, `Self::Stride` is `<Self as Walk>::Stride`.
+    /// `Stride`, and in a trait's own function, `Self::Stride` is `<Self as Walk>::Stride`. The predicate's owner is
+    /// the projection's `base` where each is written, so one module's `Subject<T>` says nothing about another's.
     private func rustPredicates(
-        on projection: RustSizingProjection,
+        on base: RustSitedType,
+        _ projection: RustSizingProjection,
         of trait: RustProjectionTrait,
         own: RustSelfContext,
         available: [ScopedRustBound],
@@ -476,11 +483,13 @@ extension MemberTypeNames {
         return available.filter { entry in
             let subject = Self.rustNormalized(entry.predicate.subject)
             let spelling = Self.rustTraitSelfProjection(subject, own: own) ?? subject
+            let site = entry.location.site
             guard let other = Self.rustSizingProjection(spelling, isParameter: parameters.contains),
-                  other.base == projection.base, other.member == projection.member
+                  other.member == projection.member,
+                  rustIsProjectionBase(RustSitedType(spelling: other.base, site: site), base)
             else { return false }
-            return rustProjectionTrait(other, at: entry.location.site, bounds: bounds)
-                .map { rustIsSameTraitInstance($0, trait) } ?? false
+            return rustProjectionTrait(other, at: site, bounds: bounds).map { rustIsSameTraitInstance($0, trait) }
+                ?? false
         }
     }
 

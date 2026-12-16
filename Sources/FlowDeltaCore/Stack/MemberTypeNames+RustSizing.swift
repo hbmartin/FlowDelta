@@ -180,9 +180,10 @@ extension MemberTypeNames {
     /// `Deref<Target = str>` names its type, and a constraint such as `Walk<Stride: Copy>` proves it `Sized`, but
     /// only for the trait's own arguments. Those bounds decide first, so the order of the bounds does not matter,
     /// and they decide even where the declaration leaves the size unknown. Without them, a bound on other arguments,
-    /// which may yet name the same types, leaves the size unknown, and so does such a declaration. `P::Name` finds
-    /// that trait among the bounds on `P`. Only a caller's own generic is known to leave a relaxed one unsized; an
-    /// argument may still fill it with a sized type.
+    /// which may yet name the same types, leaves the size unknown, and so does such a declaration. A bound counts
+    /// only on the projection's owner, the same type where each is written (`rustIsProjectionBase`). `P::Name` finds
+    /// that trait among the bounds on `P`. Only a caller's own generic, as written or as a call fills a candidate's
+    /// parameter, is known to leave a relaxed one unsized; an argument may still fill it with a sized type.
     private func rustProjectionSizing(
         _ projection: RustSizingProjection, in context: RustSizingContext, remaining: inout Int
     ) -> RustApplicability {
@@ -195,10 +196,13 @@ extension MemberTypeNames {
         }
         var bindings: Set<String> = []
         var otherArguments = false
-        for bound in context.bounds where bound.subject == projection.base {
+        let base = projection.sitedBase(at: context.site)
+        for bound in context.bounds {
             let binding = Self.rustAssociatedBinding(projection.member, in: bound.bound)
             let constraint = Self.rustAssociatedConstraint(projection.member, in: bound.bound)
-            guard binding != nil || constraint != nil else { continue }
+            guard binding != nil || constraint != nil,
+                  rustIsProjectionBase(RustSitedType(spelling: bound.subject, site: bound.site), base)
+            else { continue }
             let instance = rustTraitInstance(of: bound)
             guard instance.origins == trait.origins else { continue }
             guard rustIsSameTraitInstance(instance, trait) else {
@@ -218,7 +222,8 @@ extension MemberTypeNames {
         if otherArguments || isSized == nil {
             return .uncertain
         }
-        return context.rigid && context.parameters[projection.base] != nil ? .different : .uncertain
+        let rigid = context.rigid && projection.callerBase.map { context.parameters[$0] != nil } == true
+        return rigid ? .different : .uncertain
     }
 
     /// Whether a constraint's bounds, such as `Copy` in `Walk<Stride: Copy>`, prove its associated type `Sized`:
