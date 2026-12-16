@@ -143,7 +143,7 @@ struct CoverageSuffixMatching {
 }
 
 /// The changed files' components, last first, as a tree: each node is a suffix that some changed file ends with.
-private struct SuffixTree {
+struct SuffixTree {
     static let root = 0
 
     private var children: [[String: Int]] = [[:]]
@@ -169,6 +169,23 @@ private struct SuffixTree {
 
     func child(of node: Int, named component: String) -> Int? {
         children[node][component]
+    }
+
+    /// Whether `components` and some changed file share at least `minimum` trailing components, the shorter path's
+    /// components ending the longer one's: a changed file ends on the way along `components`, or `components` ends
+    /// at a node, below which every changed file ends with them.
+    func sharesSuffix(with components: [String], atLeast minimum: Int) -> Bool {
+        var node = Self.root
+        var depth = 0
+        for component in components.reversed() {
+            guard let next = child(of: node, named: component) else { return false }
+            node = next
+            depth += 1
+            if depth >= minimum, !ending[node].isEmpty {
+                return true
+            }
+        }
+        return depth >= minimum
     }
 
     func targets(endingAt node: Int) -> [Int] {

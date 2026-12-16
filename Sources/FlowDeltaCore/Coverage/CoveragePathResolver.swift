@@ -95,10 +95,12 @@ public struct CoverageRoot: Hashable, Sendable {
 /// Paths compare by components, after empty and `.` components are dropped and `..` removes the component before
 /// it. A changed file is a repository path, which Git separates with `/` alone: a `\` is part of a file name there,
 /// so `src\foo.swift` and `src/foo.swift` are different files. A coverage path is read the same way first, and that
-/// reading stands when it names a changed file, as written or under a root. Otherwise `\` also separates its
-/// components, as tools on Windows write them, so `C:\ci\src\foo.swift` can match `src/foo.swift`. Each reading
-/// reads the roots' prefixes as it reads the path. Without `matchesBySuffix`, the host has already matched coverage
-/// to repository paths, so a coverage path is read only as Git reads it, and a `\` never separates.
+/// reading stands when it names a changed file, as written or under a root, or when it may match by suffix a changed
+/// file whose name holds a `\`, so `/ci/src/odd\name.swift` stays for `src/odd\name.swift` and is not given to
+/// `src/odd/name.swift`. Otherwise `\` also separates its components, as tools on Windows write them, so
+/// `C:\ci\src\foo.swift` can match `src/foo.swift`. Each reading reads the roots' prefixes as it reads the path.
+/// Without `matchesBySuffix`, the host has already matched coverage to repository paths, so a coverage path is read
+/// only as Git reads it, and a `\` never separates.
 ///
 /// A coverage path takes the root whose prefix components lead its own and leave at least one more: of several,
 /// the root with the most prefix components, and of roots with the same prefix, the first given. The path is then
@@ -150,7 +152,11 @@ public struct CoveragePathResolver: Hashable, Sendable {
         }
         let targets = componentsByPath.map { CoverageTarget(path: $0.key, components: $0.value) }
             .sorted { $0.path < $1.path }
-        let files = spellings(of: coverage, targetComponents: Set(componentsByPath.values))
+        let files = spellings(
+            of: coverage,
+            targetComponents: Set(componentsByPath.values),
+            backslashed: SuffixTree(targets.filter { $0.path.contains("\\") })
+        )
         let fileIndex = Dictionary(
             files.enumerated().map { ($1.components, $0) },
             uniquingKeysWith: { first, _ in first }
@@ -182,8 +188,13 @@ public struct CoveragePathResolver: Hashable, Sendable {
         return CoveragePathResolution(matches: matches, diagnostics: diagnostics, coverageByPath: coverageByPath)
     }
 
-    /// The coverage files grouped by the file their paths name, sorted by components.
-    private func spellings(of coverage: CoverageData, targetComponents: Set<[String]>) -> [CoverageFile] {
+    /// The coverage files grouped by the file their paths name, sorted by components. `backslashed` holds the
+    /// changed files whose names hold a `\`.
+    private func spellings(
+        of coverage: CoverageData,
+        targetComponents: Set<[String]>,
+        backslashed: SuffixTree
+    ) -> [CoverageFile] {
         let rootComponents = roots.compactMap(RootComponents.init)
         let prefixesHoldBackslashes = rootComponents.contains { $0.gitPrefix != $0.windowsPrefix }
         var files: [[String]: CoverageFile] = [:]
@@ -194,11 +205,18 @@ public struct CoveragePathResolver: Hashable, Sendable {
                 among: rootComponents,
                 targets: targetComponents
             )
-            // A `\` is a separator only when the path, read with `/` alone as Git reads it, names no changed file,
-            // and never when the host matched coverage to repository paths and turned suffix matching off. The
-            // readings differ only where the path or a root's prefix holds a `\`.
+            // A `\` is a separator only when the path, read with `/` alone as Git reads it, names no changed file
+            // and cannot match by suffix one whose name holds a `\`, and never when the host matched coverage to
+            // repository paths and turned suffix matching off. Any other changed file the Git reading may match by
+            // suffix, the Windows reading matches as well or better, and under a root that says where its files
+            // are, the file a path names matches nothing by suffix. The readings differ only where the path or a
+            // root's prefix holds a `\`.
             if matchesBySuffix, prefixesHoldBackslashes || record.path.contains("\\"),
-               !targetComponents.contains(reading.components)
+               !targetComponents.contains(reading.components),
+               reading.root?.isAuthoritative == true || !backslashed.sharesSuffix(
+                   with: reading.components,
+                   atLeast: Self.minimumSharedComponents
+               )
             {
                 reading = Self.reading(
                     record.path,
