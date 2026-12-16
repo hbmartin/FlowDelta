@@ -561,7 +561,7 @@ extension MemberTypeNames {
         !rustChild(name, of: module, reader: nil, visiting: [], includingInferred: false).isEmpty
     }
 
-    static func nominalRustOwner(_ module: RustModules.Module) -> RustModules.Module {
+    package static func nominalRustOwner(_ module: RustModules.Module) -> RustModules.Module {
         guard let last = module.path.last else { return module }
         return .init(crate: module.crate, path: Array(module.path.dropLast()) + [RustModules.typeStem(last)])
     }
