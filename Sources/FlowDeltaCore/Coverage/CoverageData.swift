@@ -16,7 +16,10 @@ public struct CoverageData: Codable, Hashable, Sendable {
     /// The revision the coverage was recorded at, as FlowDelta names revisions: a full commit object ID, or
     /// `RevisionIdentity.index` or `RevisionIdentity.workingTree`. A coverage report treats every file as stale when
     /// it differs from the report's target. The index and the working tree change without a new name, so coverage
-    /// recorded there should also carry each file's `sourceDigest`. Nil when unknown, and never encoded then.
+    /// recorded there should also carry each file's `sourceDigest`.
+    ///
+    /// Coverage merged from runs at different revisions names them all, sorted and joined with commas, which matches
+    /// no revision. Nil when unknown, and never encoded then.
     public let revision: RevisionIdentity?
 
     /// Merges entries that share a path and sorts them by path.
@@ -46,11 +49,17 @@ public struct CoverageData: Codable, Hashable, Sendable {
     /// Both sets of coverage combined, as if the runs that recorded them had run together: hits add up, and a line
     /// that ran fully in either run is fully covered.
     ///
-    /// The result keeps `revision` only when both sets name the same one; otherwise its revision is unknown and the
-    /// host decides, as without a revision. Digests and checksums merge as `FileCoverage` and `LineCoverage` merge
-    /// them.
+    /// The result's revision is the one both sets name. When they name different revisions, it is the distinct
+    /// revisions sorted and joined with commas, as digests and checksums merge, so it matches no target and a
+    /// coverage report reads the result as stale rather than count one run's hits against another run's source.
+    /// When either set's revision is unknown, so is the result's, and the host decides, as without a revision.
+    /// Digests and checksums merge as `FileCoverage` and `LineCoverage` merge them.
     public func merging(_ other: CoverageData) -> CoverageData {
-        CoverageData(files: files + other.files, revision: revision == other.revision ? revision : nil)
+        var merged: RevisionIdentity?
+        if let revision, let otherRevision = other.revision {
+            merged = CoverageStamp.merged(revision.value, otherRevision.value).map(RevisionIdentity.init)
+        }
+        return CoverageData(files: files + other.files, revision: merged)
     }
 }
 
@@ -276,11 +285,11 @@ enum LineExecution: Int, Comparable {
     }
 }
 
-/// What source coverage was recorded for, as a file digest or a line checksum names it.
+/// What source coverage was recorded for, as a revision, a file digest or a line checksum names it.
 enum CoverageStamp {
     /// Two stamps of the same source combined: the one given when they are equal or one is missing, or else the
-    /// distinct stamps sorted and joined with commas. Neither digests nor checksums hold commas, so a combined stamp
-    /// matches no source, and combining is the same in any order.
+    /// distinct stamps sorted and joined with commas. Neither revisions, digests nor checksums hold commas, so a
+    /// combined stamp matches no source, and combining is the same in any order.
     static func merged(_ lhs: String?, _ rhs: String?) -> String? {
         guard let lhs, let rhs, lhs != rhs else { return lhs ?? rhs }
         let stamps = Set(lhs.split(separator: ",", omittingEmptySubsequences: false))

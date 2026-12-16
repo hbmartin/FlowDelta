@@ -172,7 +172,11 @@ final class CoverageStampTests: XCTestCase {
         XCTAssertNil(CoverageData(files: files).revision)
         XCTAssertEqual(atHead.revision, head)
         XCTAssertEqual(atHead.merging(CoverageData(files: [], revision: head)).revision, head)
-        XCTAssertNil(atHead.merging(CoverageData(files: [], revision: .workingTree)).revision)
+        XCTAssertEqual(
+            atHead.merging(CoverageData(files: [], revision: .workingTree)).revision,
+            RevisionIdentity("WORKTREE," + head.value),
+            "Two revisions merge into one that matches neither"
+        )
         XCTAssertNil(atHead.merging(CoverageData(files: [])).revision)
         XCTAssertNil(CoverageData(files: []).merging(atHead).revision)
         XCTAssertEqual(atHead.merging(atHead).files.first?.lines, [LineCoverage(line: 0, hits: 2)])

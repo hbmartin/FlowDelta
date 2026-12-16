@@ -146,4 +146,94 @@ final class PR88CoverageFollowupTests: XCTestCase {
         default: _ = try JSONDecoder().decode(CoverageData.self, from: data)
         }
     }
+
+    // MARK: Merged revisions
+
+    /// Runs at two different revisions merge into a revision that names both and matches neither, so a report at
+    /// either one reads the merged coverage as stale rather than counting the other run's hits.
+    func testRunsAtDifferentRevisionsMergeIntoAStaleRevision() {
+        let lines = [LineCoverage(line: 1, hits: 1)]
+        let stale = CoverageData(
+            files: [FileCoverage(path: "Sources/Stale.swift", lines: lines)],
+            revision: .init("c0")
+        )
+        let current = CoverageData(
+            files: [FileCoverage(path: "Sources/Stale.swift", lines: [LineCoverage(line: 1, hits: 0)])],
+            revision: RevisionIdentity("target")
+        )
+
+        let merged = stale.merging(current)
+        XCTAssertEqual(merged.revision, RevisionIdentity("c0,target"))
+        XCTAssertEqual(current.merging(stale), merged)
+        let report = FlowCoverageReport(report: Self.report(text: "func stale() {\n    go()\n}"), coverage: merged)
+        XCTAssertEqual(report.functions.flatMap(\.nodes).map(\.status), [.unknown])
+        XCTAssertEqual(report.diagnostics.map(\.code), [.staleFile])
+        XCTAssertEqual(
+            report.diagnostics.first?.message,
+            "Coverage for Sources/Stale.swift (Sources/Stale.swift) was recorded at several revisions (revision c0, "
+                + "revision target), but the target is revision target. The coverage is stale, so the file's changes "
+                + "have unknown coverage."
+        )
+
+        let index = CoverageData(files: [], revision: .index)
+        let three = merged.merging(index)
+        XCTAssertEqual(three.revision, RevisionIdentity("INDEX,c0,target"))
+        XCTAssertEqual(three, stale.merging(current.merging(index)), "Merging is associative")
+        XCTAssertEqual(three.merging(stale).revision, three.revision)
+        XCTAssertEqual(stale.merging(stale).revision, stale.revision)
+        XCTAssertNil(stale.merging(CoverageData(files: [])).revision, "An unknown revision stays unknown")
+        XCTAssertNil(CoverageData(files: []).merging(current).revision)
+    }
+
+    // MARK: Fixtures
+
+    /// A report whose one change, `go()`, is on line 1 of `Sources/Stale.swift`, with `text` on both sides.
+    static func report(text: String, path: String = "Sources/Stale.swift") -> RevisionFlowDeltaReport {
+        func snapshot(_ revision: String) -> SourceSnapshot {
+            SourceSnapshot(path: path, revision: RevisionIdentity(revision), language: .swift, text: text)
+        }
+        func location(_ line: Int, _ column: Int) -> SourceLocation {
+            SourceLocation(
+                utf8Offset: line * 100 + column,
+                utf16Offset: line * 100 + column,
+                line: line,
+                utf16Column: column
+            )
+        }
+        let range = SourceRange(start: location(0, 0), end: location(0, 0))
+        let entity = SourceEntity(
+            id: StableID(rawValue: "entity-stale"),
+            kind: .function,
+            name: "stale",
+            qualifiedName: "stale",
+            path: path,
+            range: range,
+            body: SyntaxNode(id: StableID(rawValue: "body-stale"), kind: "body", range: range, text: "")
+        )
+        let node = FlowNode(
+            id: StableID(rawValue: "new-go()"),
+            kind: .basicBlock,
+            label: "go()",
+            sourceRanges: [SourceRange(start: location(1, 4), end: location(1, 8))],
+            sourceOrder: 1
+        )
+        let function = FunctionFlowDelta(
+            id: StableID(rawValue: "function-stale"),
+            entityChange: EntityChange(kind: .modified, old: entity, new: entity, confidence: nil),
+            editScript: nil,
+            oldGraph: nil,
+            newGraph: nil,
+            nodes: [FlowNodeDelta(id: StableID(rawValue: "delta-go()"), old: nil, new: node, state: .added)],
+            edges: []
+        )
+        return RevisionFlowDeltaReport(
+            base: RevisionIdentity("base"),
+            target: RevisionIdentity("target"),
+            files: [FileFlowDelta(
+                comparison: FileComparison(old: snapshot("base"), new: snapshot("target")),
+                entityChanges: [],
+                functionDeltas: [function]
+            )]
+        )
+    }
 }

@@ -123,13 +123,18 @@ public struct CoverageDiagnostic: Codable, Hashable, Sendable, Identifiable {
         )
     }
 
-    /// `the index`, `the working tree`, or `revision <value>`.
+    /// `the index`, `the working tree`, or `revision <value>`, or for revisions merged from several runs,
+    /// `several revisions (<each>)`.
     private static func named(_ revision: RevisionIdentity) -> String {
-        switch revision {
-        case .index: "the index"
-        case .workingTree: "the working tree"
-        default: "revision \(revision.value)"
+        let revisions = revision.value.split(separator: ",", omittingEmptySubsequences: false)
+        guard revisions.count > 1 else {
+            switch revision {
+            case .index: return "the index"
+            case .workingTree: return "the working tree"
+            default: return "revision \(revision.value)"
+            }
         }
+        return "several revisions (\(revisions.map { named(RevisionIdentity(String($0))) }.joined(separator: ", ")))"
     }
 
     private static func listed(_ paths: [String]) -> String {
