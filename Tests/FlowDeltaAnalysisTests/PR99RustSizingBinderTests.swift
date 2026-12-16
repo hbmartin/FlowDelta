@@ -97,4 +97,29 @@ final class PR99RustSizingBinderTests: XCTestCase {
             "Wrap<Token>.sized -> Wrap.pick receiver added"
         ])
     }
+
+    /// `<Key as Has>::Item` over a method's generic `Key` is no member of the struct `Key`, whose impl sets `u8`, so a
+    /// binding on `Walk<<Key as Has>::Item>` is on another instance than `Walk<u8>`, which leaves the size unknown;
+    /// rustc reads `u16` through the generic's bound and runs the trait's function. Over the struct, the impl
+    /// normalizes it to `u8`, and the binding decides.
+    func testAProjectionOverAGenericIsNoMemberOfATypeOfItsName() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        pub trait Pick { fn pick() -> u8; }
+        pub trait Has { type Item; }
+        pub trait Walk<X> { type Stride: ?Sized; }
+        pub struct Wrap<T>(T);
+        pub struct Key;
+        impl Has for Key { type Item = u8; }
+        impl<T: Walk<u8>> Wrap<T> where <T as Walk<u8>>::Stride: Sized { fn pick() -> u8 { 4 } }
+        impl<T: Walk<u8>> Pick for Wrap<T> { fn pick() -> u8 { 3 } }
+        impl<T: Walk<u8>> Wrap<T> {
+            fn run<Key: Has<Item = u16>>() -> u8 where T: Walk<<Key as Has>::Item, Stride = u8> { Self::pick() }
+            fn nominal() -> u8 where T: Walk<<Key as Has>::Item, Stride = u8> { Self::pick() }
+        }
+        """)])
+        XCTAssertEqual(callEdges(in: report, from: ["Wrap.run", "Wrap.nominal"]), [
+            "Wrap.nominal -> Wrap.pick receiver added",
+            "Wrap.run -> ?pick - added"
+        ])
+    }
 }

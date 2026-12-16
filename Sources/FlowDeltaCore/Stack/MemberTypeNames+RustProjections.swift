@@ -3,9 +3,9 @@ extension MemberTypeNames {
         _ spelling: String, in module: RustModules.Module, lookup: RustLookup?, depth: Int
     ) -> Set<RustModules.Module>? {
         guard let projection = Self.rustProjection(spelling) else { return nil }
-        let location = RustTypeLocation(module: module, lookup: lookup)
+        let written = RustTypeArgument(spelling: spelling, location: .init(module: module, lookup: lookup))
         let search = RustProjectionSearch()
-        let owners = projectedRustType(projection, at: location, depth: depth + 1, search: search)
+        let owners = projectedRustType(projection, of: written, depth: depth + 1, search: search)
         return search.exhausted ? [] : Set(owners.compactMap(\.owner))
     }
 
@@ -154,9 +154,7 @@ extension MemberTypeNames {
                 return []
             }
             let backEdges = search.backEdges
-            let result = projectedRustType(
-                projection, at: location, bindings: argument.bindings, depth: depth + 1, search: search
-            )
+            let result = projectedRustType(projection, of: argument, depth: depth + 1, search: search)
             search.active.remove(key)
             if backEdges == search.backEdges, !search.exhausted {
                 search.completed[key] = result
@@ -169,16 +167,15 @@ extension MemberTypeNames {
         }
     }
 
+    /// The type that an impl gives the member a projection names, where `projected` is the projection as written.
+    /// Its owner keeps the generics, binder and substitution of where it is written, so `<Key as Has>::Item` over a
+    /// generic `Key` is no member of a struct `Key`.
     private func projectedRustType(
-        _ projection: RustProjection,
-        at location: RustTypeLocation,
-        bindings: [String: RustTypeArgument] = [:],
-        depth: Int,
-        search: RustProjectionSearch
+        _ projection: RustProjection, of projected: RustTypeArgument, depth: Int, search: RustProjectionSearch
     ) -> [ScopedRustOwner] {
         guard depth < 64, search.step(), let index = rustIndex else { return [] }
-        let argument = RustTypeArgument(spelling: projection.owner, location: location, bindings: bindings)
-        let owners = scopedRustOwners(argument, depth: depth, search: search)
+        let location = projected.location
+        let owners = scopedRustOwners(projected.nested(projection.owner), depth: depth, search: search)
         let traits = rustOwners(projection.trait, in: location.module, lookup: location.lookup, depth: depth)
         guard owners.count == 1, traits.count == 1, let written = owners.first,
               let owner = written.owner, let trait = traits.first
