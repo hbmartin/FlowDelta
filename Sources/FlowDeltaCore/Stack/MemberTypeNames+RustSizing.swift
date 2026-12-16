@@ -206,7 +206,7 @@ extension MemberTypeNames {
                   rustIsProjectionBase(RustSitedType(spelling: bound.subject, site: bound.site), base)
             else { continue }
             let instance = rustTraitInstance(of: bound)
-            guard instance.origins == trait.origins else { continue }
+            guard Self.rustIsSameTrait(instance.origins, trait.origins) else { continue }
             guard rustIsSameTraitInstance(instance, trait) else {
                 otherArguments = true
                 continue

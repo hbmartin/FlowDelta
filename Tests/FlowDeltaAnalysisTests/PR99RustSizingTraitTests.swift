@@ -3,7 +3,7 @@
 import XCTest
 
 /// Whether a Rust trait bound proves an associated type `Sized` after PR #99: a trait that a configuration may leave
-/// out, and a block's own trait of a module trait's name.
+/// out, a block's own trait of a module trait's name, and traits whose identity is unknown.
 final class PR99RustSizingTraitTests: XCTestCase {
     /// A configuration may leave out a trait, and its name then means another trait, such as the prelude's `AsRef`,
     /// which `str` implements. The left-out trait's `Sized` supertrait proves nothing, so the size is unknown.
@@ -57,6 +57,32 @@ final class PR99RustSizingTraitTests: XCTestCase {
             "Wrap.fixed -> ?pick - added",
             "Wrap.loose -> ?pick - added",
             "Wrap.module -> Wrap.pick receiver added"
+        ])
+    }
+
+    /// Traits that a macro declares have no identity the analysis knows, so a binding, a constraint or a predicate
+    /// on `Second` says nothing about `First`'s associated type of the same name, which stays unknown.
+    func testTraitsOfUnknownIdentityAreNeverTheSame() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        macro_rules! traits {
+            () => {
+                pub trait First { type Item: ?Sized; }
+                pub trait Second { type Item: ?Sized; }
+            };
+        }
+        traits!();
+        pub trait Pick { fn pick() -> u8; }
+        pub struct Wrap<T>(T);
+        impl<T: First> Wrap<T> where <T as First>::Item: Sized { fn pick() -> u8 { 4 } }
+        impl<T: First> Pick for Wrap<T> { fn pick() -> u8 { 3 } }
+        impl<T: First + Second<Item = u8>> Wrap<T> { fn bound() -> u8 { Self::pick() } }
+        impl<T: First + Second<Item: Sized>> Wrap<T> { fn constrained() -> u8 { Self::pick() } }
+        impl<T: First + Second> Wrap<T> where <T as Second>::Item: Sized { fn stated() -> u8 { Self::pick() } }
+        """)])
+        XCTAssertEqual(callEdges(in: report, from: ["Wrap.bound", "Wrap.constrained", "Wrap.stated"]), [
+            "Wrap.bound -> ?pick - added",
+            "Wrap.constrained -> ?pick - added",
+            "Wrap.stated -> ?pick - added"
         ])
     }
 }

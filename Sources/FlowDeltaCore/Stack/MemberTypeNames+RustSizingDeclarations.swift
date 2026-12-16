@@ -353,17 +353,24 @@ extension MemberTypeNames {
         return rustSitedTypesAgree(subject, base)
     }
 
-    /// Whether two trait instances are the same: the same trait, with arguments that name the same types where
-    /// each is written (`rustSitedTypesAgree`). A spelling alone does not say, as two modules may each declare a
-    /// `Key`, and a function's generic `Key` is neither, while `<T as Has>::Item` is the same over the same `T`.
+    /// Whether two trait instances are the same: the same trait (`rustIsSameTrait`), with arguments that name the
+    /// same types where each is written (`rustSitedTypesAgree`). A spelling alone does not say, as two modules may
+    /// each declare a `Key`, and a function's generic `Key` is neither, while `<T as Has>::Item` is the same over the
+    /// same `T`.
     func rustIsSameTraitInstance(_ left: RustProjectionTrait, _ right: RustProjectionTrait) -> Bool {
-        left.origins == right.origins && left.arguments.count == right.arguments.count
+        Self.rustIsSameTrait(left.origins, right.origins) && left.arguments.count == right.arguments.count
             && zip(left.arguments, right.arguments).allSatisfy { expected, actual in
                 rustSitedTypesAgree(
                     RustSitedType(spelling: expected, site: left.site, substitution: left.substitution),
                     RustSitedType(spelling: actual, site: right.site, substitution: right.substitution)
                 )
             }
+    }
+
+    /// Whether two names' origins are one trait. Only a trait whose origin is known is the same as another, so two
+    /// whose names resolve to nothing, such as two traits a macro declares, are never the same.
+    static func rustIsSameTrait(_ left: Set<RustTraitOrigin>, _ right: Set<RustTraitOrigin>) -> Bool {
+        !left.isEmpty && left == right
     }
 
     /// The associated type a spelling names, if it is `<T as Trait>::Name` or `P::Name` for a parameter `P`.
