@@ -245,6 +245,53 @@ final class CoverageReportTests: XCTestCase {
         XCTAssertEqual(coverageReport, FlowCoverageReport(report: report, coverage: coverage))
     }
 
+    /// The paths coverage can speak for are the ones a provider is asked for: each has a changed target node, as
+    /// the noise policy shows it, that is neither structural nor without a source range. A file that only adds an
+    /// entry and an exit, a node without a source range or hidden formatting has none.
+    func testCoverablePathsAreTheOnesAProviderIsAskedFor() throws {
+        func added(_ node: FlowNode) -> FlowNodeDelta {
+            FlowNodeDelta(id: StableID(rawValue: "delta-\(node.label)"), old: nil, new: node, state: .added)
+        }
+        let entry = FlowNode(
+            id: StableID(rawValue: "new-entry"),
+            kind: .entry,
+            label: "entry",
+            sourceRanges: [SourceRange(start: location(0, 0), end: location(0, 14))],
+            sourceOrder: 0
+        )
+        let exit = FlowNode(id: StableID(rawValue: "new-exit"), kind: .exit, label: "exit", sourceOrder: 1)
+        let unplaced = FlowNode(id: StableID(rawValue: "new-unplaced"), kind: .basicBlock, label: "x()", sourceOrder: 0)
+        let empty = function("noop", path: "Sources/Empty.swift", [added(entry), added(exit)])
+        let bare = function("unplaced", path: "Sources/Unplaced.swift", [added(unplaced)])
+        let spacing = function("spacing", path: "Sources/Spacing.swift", [
+            node("f( )", .modified, lines: 0 ... 0, noise: .formatting)
+        ])
+        let report = RevisionFlowDeltaReport(
+            base: RevisionIdentity("base"),
+            target: RevisionIdentity("target"),
+            files: report.files + [
+                file("Sources/Empty.swift", text: "func noop() {}\n", functions: [empty]),
+                file("Sources/Unplaced.swift", text: "x()\n", functions: [bare]),
+                file("Sources/Spacing.swift", text: "f( )\n", functions: [spacing])
+            ]
+        )
+
+        for noise in [FlowNoisePolicy.showAll, .hideFormatting] {
+            let provider = RecordingProvider(CoverageData(files: []))
+            _ = try FlowCoverageReport(report: report, provider: provider, options: FlowCoverageOptions(noise: noise))
+            let coverable = FlowCoverageReport.coverablePaths(in: report, noise: noise)
+            XCTAssertEqual(provider.requests, [coverable], noise.rawValue)
+        }
+        XCTAssertEqual(
+            FlowCoverageReport.coverablePaths(in: report, noise: .hideFormatting),
+            ["Sources/Calc.swift", "Sources/Other.swift", "Sources/Stale.swift"]
+        )
+        XCTAssertEqual(
+            FlowCoverageReport.coverablePaths(in: report, noise: .showAll),
+            ["Sources/Calc.swift", "Sources/Other.swift", "Sources/Spacing.swift", "Sources/Stale.swift"]
+        )
+    }
+
     func testFunctionsWithoutChangedTargetNodesAreOmitted() {
         let removed = function("gone", path: "Sources/Gone.swift", [node("x()", .removed, lines: 1 ... 1)])
         let unchanged = function("same", path: "Sources/Gone.swift", [node("y()", .retained, lines: 2 ... 2)])
