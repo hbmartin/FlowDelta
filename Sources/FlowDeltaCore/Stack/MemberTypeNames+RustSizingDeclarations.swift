@@ -238,17 +238,29 @@ extension MemberTypeNames {
     }
 
     /// What a proof that follows supertraits knows. A trait that many paths reach answers once, so the order of the
-    /// bounds does not change what a hierarchy proves. A cycle or the depth limit stops only the path it is on, and
-    /// the unknown answers it gives the traits on that path are not kept for another path.
+    /// bounds does not change what an acyclic hierarchy proves. Where the depth limit leaves a trait unknown, it does
+    /// again on any path with no more depth left, so that answer is kept for a path that reads the trait at the same
+    /// depth or a greater one, and only a shallower path reads it again, at most once for each depth. A cycle stops
+    /// only the path it is on, and the unknown answers it gives the traits on that path below the trait it returns
+    /// to are not kept for another path.
     private struct RustSupertraitSearch {
         /// The traits whose supertraits the proof is reading, from the first, each with its depth on the path.
         var path: [RustModules.Module: Int] = [:]
         /// Each trait's answer, once one that holds on any path is known.
         var known: [RustModules.Module: Bool?] = [:]
-        /// The depth of the shallowest trait on the path that a cycle returned to, or 0 past the depth limit, since
-        /// the innermost trait being read began.
-        var stopped = Int.max
-        /// How many more traits the proof may read, which bounds its work where cycles keep answers from being kept.
+        /// The traits that the depth limit or the work cap left unknown, each with the depth it was read at.
+        var limited: [RustModules.Module: Int] = [:]
+        /// The traits whose unknown answers were not kept because a cycle stopped a path above them, which another
+        /// path may read again.
+        var repeated: Set<RustModules.Module> = []
+        /// The depth of the shallowest trait on the path that a cycle returned to since the innermost trait being
+        /// read began.
+        var cycle = Int.max
+        /// Whether the depth limit or the work cap stopped a path since the innermost trait being read began.
+        var cut = false
+        /// How many more times the proof may read a repeated trait again, which bounds its work in a cyclic
+        /// hierarchy. An acyclic one has no repeated traits, and the proof reads each of its traits at most once for
+        /// each depth.
         var remaining = 1024
     }
 
@@ -299,25 +311,36 @@ extension MemberTypeNames {
         }
         let depth = search.path.count
         if let cycle = search.path[trait] {
-            search.stopped = min(search.stopped, cycle)
+            search.cycle = min(search.cycle, cycle)
             return nil
         }
-        guard depth < Self.rustSupertraitDepth, search.remaining > 0 else {
-            search.stopped = 0
+        let repeated = search.repeated.contains(trait)
+        // With no more depth left than where the depth limit stopped a trait, it stops there again.
+        guard depth < Self.rustSupertraitDepth, search.limited[trait].map({ depth < $0 }) ?? true,
+              !repeated || search.remaining > 0
+        else {
+            search.cut = true
             return nil
         }
-        search.remaining -= 1
+        if repeated {
+            search.remaining -= 1
+        }
         search.path[trait] = depth
-        let outer = search.stopped
-        search.stopped = .max
+        let (cycle, cut) = (search.cycle, search.cut)
+        (search.cycle, search.cut) = (.max, false)
         let answer = rustSupertraitsImplySized(trait, reader: reader, search: &search)
         search.path[trait] = nil
-        // A proof or a disproof holds on any path. An unknown answer does too, unless a cycle or the depth limit
-        // stopped a path above this trait.
-        if answer != nil || search.stopped >= depth {
+        // A proof or a disproof holds on any path. An unknown answer does too, unless a cycle stopped a path above
+        // this trait, or the depth limit stopped one, which it does again with no more depth left.
+        if answer != nil || search.cycle >= depth && !search.cut {
             search.known[trait] = answer
+        } else if search.cycle >= depth {
+            search.limited[trait] = depth
+        } else {
+            search.repeated.insert(trait)
         }
-        search.stopped = min(outer, search.stopped)
+        search.cycle = min(cycle, search.cycle)
+        search.cut = cut || search.cut
         return answer
     }
 
