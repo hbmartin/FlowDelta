@@ -37,6 +37,7 @@ extension MemberTypeNames {
     static let dependencyPreludeNames: [[String]: [String]] = Dictionary(
         uniqueKeysWithValues: futuresTraits.filter { !futuresAnonymousPreludeTraits.contains($0.key) }
             .map { name, module in (["futures", "prelude", name], ["futures", module, name]) }
+            + tokioNamedPreludeTraits.map { (["tokio", "prelude", $0], ["tokio", "io", $0]) }
     )
 
     /// The paths through which futures re-exports core's `Future`, which identify the standard trait.
@@ -46,11 +47,23 @@ extension MemberTypeNames {
         ["futures", "prelude", "Future"]: ["future", "Future"]
     ]
 
+    /// The traits that dependency preludes are documented to bring into scope, named or as `_`.
     static let dependencyPreludeTraits: [[String]: Set<[String]>] = [
         ["futures", "prelude"]: Set(futuresTraits.map { name, module in ["futures", module, name] }),
-        // Tokio 0.2 exported this extension trait anonymously, so it has no named prelude alias.
-        ["tokio", "prelude"]: [["tokio", "io", "AsyncWriteExt"]]
+        ["tokio", "prelude"]: Set((tokioNamedPreludeTraits + tokioAnonymousPreludeTraits).map { ["tokio", "io", $0] })
     ]
+
+    /// The traits tokio 0.2's prelude names, all `tokio::io`'s. Tokio 0.1's prelude brought in other traits and 1.x
+    /// has none, so the prelude's lists are not exhaustive.
+    private static let tokioNamedPreludeTraits = ["AsyncBufRead", "AsyncRead", "AsyncWrite"]
+
+    /// The extension traits tokio 0.2's prelude imports as `_`.
+    private static let tokioAnonymousPreludeTraits = [
+        "AsyncBufReadExt", "AsyncReadExt", "AsyncSeekExt", "AsyncWriteExt"
+    ]
+
+    /// The preludes that bring no traits into scope besides those `dependencyPreludeTraits` lists.
+    static let exhaustiveDependencyPreludes: Set<[String]> = [["futures", "prelude"]]
 
     /// The identity of the trait a path into an unanalyzed dependency names through a documented re-export, if any.
     static func documentedDependencyTrait(_ path: [String]) -> RustTraitOrigin? {
@@ -64,8 +77,8 @@ extension MemberTypeNames {
         documentedDependencyTrait(path) ?? .dependency(path)
     }
 
-    /// Whether an unanalyzed dependency could re-export its trait to the scope: through an import of a trait of the
-    /// same name from the same crate, or through a glob of one of that crate's preludes.
+    /// Whether an unanalyzed dependency could re-export its trait to the scope: through an import of a path that can
+    /// name the same trait, or through a glob of one of that crate's preludes.
     func rustMayReexportTrait(
         _ origins: Set<RustTraitOrigin>,
         in module: RustModules.Module,
@@ -78,17 +91,12 @@ extension MemberTypeNames {
         }
         guard !paths.isEmpty else { return false }
         if imports.contains(where: { binding in
-            guard paths.contains(where: { $0.count > 2 && $0.last == binding.path.last }),
-                  binding.local == "_" || imports.filter({ $0.local == binding.local })
-                  .allSatisfy({ $0 == binding || ($0.scope?.count ?? .max) > (binding.scope?.count ?? .max) })
-            else { return false }
+            guard paths.contains(where: { $0.last == binding.path.last }) else { return false }
             let written = (binding.absolute ? "::" : "") + binding.path.joined(separator: "::")
             return rustTraitOrigins(written, in: module, lookup: rustImportLookup(binding, file: lookup.file))
                 .contains { imported in
                     guard case let .dependency(path) = imported else { return false }
-                    return path.count == 2 && paths.contains {
-                        $0.count > 2 && $0.first == path.first && $0.last == path.last
-                    }
+                    return paths.contains { Self.dependencyPathsMayNameOneTrait($0, path) }
                 }
         }) {
             return true
@@ -96,10 +104,17 @@ extension MemberTypeNames {
         return visibleRustGlobs(lookup).contains { glob in
             guard let path = rustExternalGlobPath(.init(file: lookup.file, entry: glob), in: module),
                   let root = path.first, !Self.standardRustCrates.contains(root), path.last == "prelude",
-                  Self.dependencyPreludeTraits[path] == nil
+                  !Self.exhaustiveDependencyPreludes.contains(path)
             else { return false }
             return paths.contains { $0.first == root }
         }
+    }
+
+    /// Whether two paths into one dependency can name one trait: a crate re-exports traits that its modules
+    /// declare at its root and from its preludes, so one of the paths is at the root or in a prelude.
+    static func dependencyPathsMayNameOneTrait(_ lhs: [String], _ rhs: [String]) -> Bool {
+        guard lhs != rhs, lhs.first == rhs.first, lhs.last == rhs.last else { return false }
+        return [lhs, rhs].contains { $0.count == 2 || $0.dropLast().last == "prelude" }
     }
 
     static func standardTraitPath(_ path: [String]) -> [String] {
@@ -109,6 +124,12 @@ extension MemberTypeNames {
             return [name]
         }
         return path
+    }
+
+    /// Whether the trait is one of the builtin prelude's, whose identity is its bare name.
+    static func isRustPreludeTrait(_ origin: RustTraitOrigin) -> Bool {
+        guard case let .standard(path) = origin, path.count == 1, let name = path.first else { return false }
+        return preludeTraits.contains(name)
     }
 
     static let preludeTraits: Set<String> = [

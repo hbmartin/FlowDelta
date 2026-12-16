@@ -95,26 +95,30 @@ extension MemberTypeNames {
         return rustTraitOrigins(trait, in: module, lookup: lookup)
     }
 
-    /// Whether the trait is in scope. A lenient lookup also takes a dependency's trait to be in scope where a
-    /// re-export that the tables do not list could bring it in.
+    /// Whether the trait is in scope for method lookup. The builtin prelude's traits always are: a glob or a
+    /// declaration of the same name hides their name, not their methods. An imported trait stays in scope where an
+    /// inner block binds its name to something else. A lenient lookup also takes a dependency's trait to be in
+    /// scope where a re-export that the tables do not list could bring it in.
     package func rustTraitIsVisible(
         _ origins: Set<RustTraitOrigin>, in module: RustModules.Module, scope: MemberScope, lenient: Bool = false
     ) -> Bool {
         guard !origins.isEmpty else { return false }
+        if origins.contains(where: Self.isRustPreludeTrait) {
+            return true
+        }
         let lookup = RustLookup(file: scope.path, inline: scope.rustInlineModule, offset: scope.rustOffset ?? -1)
-        let imports = visibleRustImports(lookup)
-        let names = Set(origins.compactMap(\.name)).union(imports.map(\.local))
+        let names = Set(origins.compactMap(\.name))
         if names.contains(where: { rustTraitNames($0, in: module, lookup: lookup, origins: origins) }) {
             return true
         }
-        let anonymous = visibleRustAnonymousImports(lookup)
-        if anonymous.contains(where: { rustImportNamesTrait($0, in: module, file: lookup.file, origins: origins) }) {
+        let imports = visibleRustImports(lookup) + visibleRustAnonymousImports(lookup)
+        if imports.contains(where: { rustImportNamesTrait($0, in: module, file: lookup.file, origins: origins) }) {
             return true
         }
         if rustGlobExposesTrait(origins, in: module, lookup: lookup) {
             return true
         }
-        return lenient && rustMayReexportTrait(origins, in: module, lookup: lookup, imports: imports + anonymous)
+        return lenient && rustMayReexportTrait(origins, in: module, lookup: lookup, imports: imports)
     }
 
     private func rustImportNamesTrait(
@@ -265,8 +269,8 @@ extension MemberTypeNames {
             } else if let identity = Self.documentedDependencyTrait(path + [name]) {
                 known.insert(identity)
                 continue
-            } else if path == ["futures", "prelude"] {
-                // The documented named exports are exhaustive. Its anonymous traits are handled by dot lookup.
+            } else if Self.exhaustiveDependencyPreludes.contains(path) {
+                // Such a prelude's named exports are all documented. Its anonymous traits are handled by dot lookup.
                 continue
             }
             opaque.insert(.glob(name: name, module: module, file: lookup.file, entry: glob))

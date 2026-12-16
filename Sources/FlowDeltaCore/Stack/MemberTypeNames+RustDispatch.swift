@@ -331,7 +331,8 @@ extension MemberTypeNames {
     /// file outside the analysis, holds when the caller writes it the same way for the same subject and its trait
     /// has the same origins. Without any origin the text means the same only in the same module. Each name the
     /// bound uses as a type must be a type parameter on both sides that the call binds to the caller's parameter of
-    /// that name, or a parameter on neither.
+    /// that name, or a parameter on neither that binds to the same item on both sides. A keyword such as `for` or
+    /// `mut` is the same on both sides.
     private func rustBoundIsWrittenTheSame(
         _ required: ScopedRustBound,
         as entry: ScopedRustBound,
@@ -353,6 +354,9 @@ extension MemberTypeNames {
               )
         else { return false }
         return Self.rustTypeRoots(in: bound).allSatisfy { name in
+            if Self.rustTypeKeywords.contains(name) {
+                return true
+            }
             let parameter = declared.parameters.contains(name)
             guard parameter == supplied.parameters.contains(name) else { return false }
             if parameter {
@@ -377,16 +381,13 @@ extension MemberTypeNames {
     }
 
     /// Whether `subject`, a type the caller writes in `module`, is `Sized`: a type parameter unless the caller
-    /// relaxes it, and `Self` as its impl's type. A trait's default function may run for an unsized `Self`.
+    /// relaxes it, and `Self` as its impl's type. A trait's default function may run for an unsized `Self`. A
+    /// predicate the caller states for `Self`, or for the impl's type as written, decides before its structure.
     private func rustSizing(
         _ subject: String, own: RustSelfContext, module: RustModules.Module, available: [ScopedRustBound]
     ) -> RustApplicability {
-        let predicates = available.filter { Self.rustNormalized($0.predicate.subject) == subject }
-        if predicates.contains(where: { rustIsSized($0, relaxed: false) }) {
-            return .applies
-        }
-        if predicates.contains(where: { rustIsSized($0, relaxed: true) }) {
-            return .different
+        if let stated = rustStatedSizing(of: subject, in: available) {
+            return stated
         }
         let parameters = (own.implementation?.typeParameters ?? []).union(own.methodParameters)
         let sizing = Dictionary(uniqueKeysWithValues: parameters.map { parameter in
@@ -395,10 +396,34 @@ extension MemberTypeNames {
             let sized = bounds.contains { rustIsSized($0, relaxed: false) }
             return (parameter, relaxed && !sized ? RustApplicability.different : .applies)
         })
-        let written = subject == "Self" ? Self.rustNormalized(own.spelling) : subject
+        let written = subject == "Self"
+            ? Self.rustNormalized(own.spelling) : Self.rustTraitSelfProjection(subject, own: own) ?? subject
         guard written != "Self", subject != "Self" || own.implementation != nil else { return .uncertain }
+        if subject == "Self", let stated = rustStatedSizing(of: written, in: available) {
+            return stated
+        }
         let scope = own.implementation.map { own.scope.atRustOffset($0.offset) } ?? own.scope
-        return rustTypeSizing(written, in: module, scope: scope, parameters: sizing)
+        let bounds = available.map {
+            RustSizingBound(
+                subject: Self.rustNormalized($0.predicate.subject),
+                bound: $0.predicate.bound,
+                module: $0.location.module,
+                scope: $0.location.scope
+            )
+        }
+        return rustTypeSizing(written, in: module, scope: scope, parameters: sizing, bounds: bounds)
+    }
+
+    /// What the caller's predicates on `subject` say about its size: `Sized` proves it, and `?Sized` lifts it.
+    private func rustStatedSizing(of subject: String, in available: [ScopedRustBound]) -> RustApplicability? {
+        let predicates = available.filter { Self.rustNormalized($0.predicate.subject) == subject }
+        if predicates.contains(where: { rustIsSized($0, relaxed: false) }) {
+            return .applies
+        }
+        if predicates.contains(where: { rustIsSized($0, relaxed: true) }) {
+            return .different
+        }
+        return nil
     }
 
     static func rustNormalized(_ spelling: String) -> String {
