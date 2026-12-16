@@ -193,6 +193,46 @@ final class CoveragePathResolverTests: XCTestCase {
         ])
     }
 
+    /// A host that already matched coverage to repository-relative paths turns suffix matching off, so coverage it
+    /// left out of a file is not given to that file because its path ends the same way.
+    func testWithoutSuffixMatchingOnlyExactAndRootedPathsResolve() {
+        let paths = ["src/foo.swift", "lib/bar.swift", "app/baz.swift"]
+        let keys = ["vendor/src/foo.swift", "lib/bar.swift", "/ci/app/baz.swift"]
+        XCTAssertEqual(
+            CoveragePathResolver(root: "/ci").resolve(paths, in: coverage(keys)).match(for: "src/foo.swift")?.kind,
+            .suffix
+        )
+
+        let exact = CoveragePathResolver(root: "/ci", matchesBySuffix: false).resolve(paths, in: coverage(keys))
+
+        XCTAssertEqual(exact.matches, [
+            CoveragePathMatch(path: "app/baz.swift", coveragePaths: ["/ci/app/baz.swift"], kind: .root),
+            CoveragePathMatch(path: "lib/bar.swift", coveragePaths: ["lib/bar.swift"], kind: .exact)
+        ])
+        XCTAssertEqual(exact.diagnostics.map(\.path), ["src/foo.swift"])
+        XCTAssertEqual(exact.diagnostics.map(\.code), [.unmatchedFile])
+        XCTAssertEqual(exact.diagnostics.map(\.coveragePaths), [[]], "Without suffixes, no file-name hint either")
+        XCTAssertTrue(FlowCoverageOptions().matchesBySuffix)
+        XCTAssertFalse(FlowCoverageOptions(root: "/ci", matchesBySuffix: false).matchesBySuffix)
+    }
+
+    /// Matching by suffix walks each coverage path's components, so it takes time in proportion to the paths, not to
+    /// how many changed files share a file name, as thousands of `src/index.ts` in a monorepo do.
+    func testManyFilesSharingAFileNameResolveInOnePassEach() {
+        let count = 20000
+        let paths = (0 ..< count).map { "packages/p\($0)/src/index.ts" }
+        let keys = (0 ..< count).map { "/ci/checkout/packages/p\($0)/src/index.ts" } + ["src/index.ts"]
+
+        let resolution = resolved(paths, coverage: keys)
+
+        XCTAssertEqual(resolution.matches.count, count)
+        XCTAssertEqual(Set(resolution.matches.map(\.kind)), [.suffix])
+        XCTAssertEqual(resolution.match(for: "packages/p7/src/index.ts")?.coveragePaths, [
+            "/ci/checkout/packages/p7/src/index.ts"
+        ])
+        XCTAssertEqual(resolution.diagnostics, [], "src/index.ts explains every file less well than its own path")
+    }
+
     func testCoveragePathShorterThanTheRepositoryPathMatchesBySuffix() {
         let resolution = resolved(["packages/web/src/app.ts"], coverage: ["src/app.ts"])
         XCTAssertEqual(resolution.match(for: "packages/web/src/app.ts")?.kind, .suffix)

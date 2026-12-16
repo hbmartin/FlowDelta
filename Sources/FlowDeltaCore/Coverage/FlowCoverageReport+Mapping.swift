@@ -12,15 +12,20 @@ public struct FlowCoverageOptions: Hashable, Sendable {
 
     /// The noise to leave out: a change the policy hides needs no test.
     public var noise: FlowNoisePolicy
+    /// Whether a changed file no coverage path names, as written or under a root, may take coverage whose path
+    /// ends with its own. A host that already matched coverage to repository-relative paths turns it off, so
+    /// coverage it left out of a file is not given to that file by suffix. See `CoveragePathResolver`.
+    public var matchesBySuffix: Bool
 
-    public init(roots: [CoverageRoot], noise: FlowNoisePolicy = .showAll) {
+    public init(roots: [CoverageRoot], noise: FlowNoisePolicy = .showAll, matchesBySuffix: Bool = true) {
         self.roots = roots
         self.noise = noise
+        self.matchesBySuffix = matchesBySuffix
     }
 
     /// Options with `root`, when given, as the one root, standing for the repository's root.
-    public init(root: String? = nil, noise: FlowNoisePolicy = .showAll) {
-        self.init(roots: CoveragePathResolver(root: root).roots, noise: noise)
+    public init(root: String? = nil, noise: FlowNoisePolicy = .showAll, matchesBySuffix: Bool = true) {
+        self.init(roots: CoveragePathResolver(root: root).roots, noise: noise, matchesBySuffix: matchesBySuffix)
     }
 
     public static let `default` = FlowCoverageOptions()
@@ -69,7 +74,8 @@ extension FlowCoverageReport {
         coverage: CoverageData,
         options: FlowCoverageOptions
     ) {
-        let resolution = CoveragePathResolver(roots: options.roots).resolve(changes.paths, in: coverage)
+        let resolution = CoveragePathResolver(roots: options.roots, matchesBySuffix: options.matchesBySuffix)
+            .resolve(changes.paths, in: coverage)
         var indexes: [String: CoverageLineIndex] = [:]
         var files: [CoveragePathMatch] = []
         var diagnostics = resolution.diagnostics
@@ -159,13 +165,9 @@ extension FlowCoverageReport {
         if let digest, digest != FileCoverage.sourceDigest(of: text) {
             return .staleDigest(match.path, coveragePaths: match.coveragePaths)
         }
-        let checksummed = file.lines.filter { $0.checksum != nil }
-        guard !checksummed.isEmpty else { return nil }
-        let lines = LCOVParser.checksumLines(of: text)
-        let differing = checksummed.first { line in
-            line.line >= lines.count || line.checksum != LCOVParser.checksum(ofLine: lines[line.line])
+        return file.firstLineDifferingFromChecksums(in: text).map {
+            .staleChecksum(match.path, coveragePaths: match.coveragePaths, line: $0)
         }
-        return differing.map { .staleChecksum(match.path, coveragePaths: match.coveragePaths, line: $0.line) }
     }
 }
 

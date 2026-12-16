@@ -9,11 +9,15 @@ public enum CoverageFormat: String, Codable, CaseIterable, Sendable {
 
     /// The format `text` appears to be in, judged by its first record, or nil when it is neither.
     public static func detect(_ text: String) -> CoverageFormat? {
-        let first = CoverageText.lines(text).first { !$0.text.isEmpty }?.text ?? ""
-        if first.hasPrefix("mode:") {
+        format(ofFirstRecord: CoverageText.lines(text).first { !$0.text.isEmpty }?.text ?? "")
+    }
+
+    /// The format whose files start with `record`, or nil.
+    private static func format(ofFirstRecord record: Substring) -> CoverageFormat? {
+        if record.hasPrefix("mode:") {
             return .goCoverProfile
         }
-        if ["TN:", "SF:", "VER:"].contains(where: first.hasPrefix) {
+        if ["TN:", "SF:", "VER:"].contains(where: record.hasPrefix) {
             return .lcov
         }
         return nil
@@ -28,12 +32,21 @@ public enum CoverageFormat: String, Codable, CaseIterable, Sendable {
     }
 
     /// Parses `text` in the format it appears to be in, within `limits`. Text with no records, such as an empty
-    /// file, holds no coverage.
+    /// file, holds no coverage. Looking for the first record checks for cancellation as a parse does.
     public static func parse(detecting text: String, limits: CoverageParseLimits = .default) throws -> CoverageData {
-        if CoverageText.lines(text).allSatisfy(\.text.isEmpty) {
+        var checkpoint = CoverageCancellationCheckpoint()
+        var first: Substring?
+        for (_, line) in CoverageText.lines(text) {
+            try checkpoint.check()
+            if !line.isEmpty {
+                first = line
+                break
+            }
+        }
+        guard let first else {
             return CoverageData(files: [])
         }
-        guard let format = detect(text) else {
+        guard let format = format(ofFirstRecord: first) else {
             throw CoverageParseError(reason: .unrecognizedFormat, line: 1)
         }
         return try format.parse(text, limits: limits)
@@ -150,12 +163,11 @@ public struct CoverageFileProvider: CoverageProviding {
 enum CoverageText {
     private static let byteOrderMark: [UInt8] = [0xEF, 0xBB, 0xBF]
 
-    /// Each line with its 1-based number, without its line ending or surrounding whitespace.
-    static func lines(_ text: String) -> [(number: Int, text: Substring)] {
+    /// Each line with its 1-based number, without its line ending or surrounding whitespace, found as it is read,
+    /// so a text of many short lines costs no more memory than one line.
+    static func lines(_ text: String) -> CoverageLines {
         let bytes = text.utf8.starts(with: byteOrderMark) ? text.utf8.dropFirst(byteOrderMark.count) : text.utf8[...]
-        return bytes.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: false).enumerated().map {
-            ($0.offset + 1, trimmed(Substring($0.element)))
-        }
+        return CoverageLines(bytes: bytes)
     }
 
     /// `text` without leading or trailing whitespace.
@@ -172,5 +184,30 @@ enum CoverageText {
         guard !digits.isEmpty, digits.utf8.allSatisfy({ (UInt8(ascii: "0") ... UInt8(ascii: "9")).contains($0) })
         else { return nil }
         return Int(text) ?? (text.hasPrefix("-") ? Int.min : Int.max)
+    }
+}
+
+/// The lines of coverage text, read one at a time. A text ending in a line feed ends with an empty line, and an
+/// empty text is one empty line.
+struct CoverageLines: Sequence {
+    let bytes: Substring.UTF8View
+
+    func makeIterator() -> Iterator {
+        Iterator(bytes: bytes, start: bytes.startIndex)
+    }
+
+    struct Iterator: IteratorProtocol {
+        let bytes: Substring.UTF8View
+        /// Where the next line starts, or nil after the last.
+        var start: Substring.UTF8View.Index?
+        var number = 0
+
+        mutating func next() -> (number: Int, text: Substring)? {
+            guard let lineStart = start else { return nil }
+            let end = bytes[lineStart...].firstIndex(of: UInt8(ascii: "\n")) ?? bytes.endIndex
+            start = end == bytes.endIndex ? nil : bytes.index(after: end)
+            number += 1
+            return (number, CoverageText.trimmed(Substring(bytes[lineStart ..< end])))
+        }
     }
 }

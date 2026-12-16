@@ -332,6 +332,39 @@ final class CoverageParserTests: XCTestCase {
         }
     }
 
+    /// Lines are read one at a time, so blank lines cost no memory of their own: a text of many blank lines and
+    /// one record parses, numbers its lines as before, and stops in a cancelled task before reading them.
+    func testBlankHeavyCoverageParsesAndNumbersItsLines() async throws {
+        let blanks = String(repeating: "\n", count: 200_000)
+        let lcov = blanks + "SF:a.swift\r\nDA:1,1\nend_of_record"
+        XCTAssertEqual(CoverageFormat.detect(lcov), .lcov)
+        XCTAssertEqual(
+            try CoverageFormat.parse(detecting: lcov).file(at: "a.swift")?.lines,
+            [LineCoverage(line: 0, hits: 1)]
+        )
+        XCTAssertThrowsError(try CoverageFormat.parse(detecting: blanks + "SF:a.swift\nDA:one,1\n")) { error in
+            XCTAssertEqual((error as? CoverageParseError)?.line, 200_002, "Numbered past every blank line")
+        }
+        XCTAssertThrowsError(try CoverageFormat.parse(detecting: blanks + "neither")) { error in
+            XCTAssertEqual((error as? CoverageParseError)?.reason, .unrecognizedFormat)
+        }
+        XCTAssertEqual(try CoverageFormat.parse(detecting: blanks), CoverageData(files: []))
+
+        let (started, resume) = AsyncStream<Void>.makeStream()
+        let task = Task { () throws -> CoverageData in
+            for await _ in started {}
+            return try CoverageFormat.parse(detecting: blanks + "mode: set\na.go:1.1,1.9 1 1\n")
+        }
+        task.cancel()
+        resume.finish()
+        do {
+            _ = try await task.value
+            XCTFail("Detecting the format finished in a cancelled task")
+        } catch {
+            XCTAssertTrue(error is CancellationError, "\(error)")
+        }
+    }
+
     func testEmptyAndWhitespaceOnlyCoverageIsEmpty() throws {
         for text in ["", "  \n\n\t\r\n", "\u{FEFF}", "\u{FEFF}\n  \n"] {
             XCTAssertEqual(try CoverageFormat.parse(detecting: text), CoverageData(files: []), text.debugDescription)

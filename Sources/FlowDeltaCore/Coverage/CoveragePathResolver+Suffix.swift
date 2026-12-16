@@ -64,30 +64,57 @@ struct CoverageSuffixMatching {
     /// Scores every unused coverage file against the changed files with its file name. A coverage file counts
     /// only for the changed files it shares the most components with, and not at all when one of those is
     /// already resolved.
+    ///
+    /// Two paths share a suffix only when one path's components end the other's, so a coverage file walks the
+    /// changed files' components from the end, as a tree, along its own: the changed files that end on the way
+    /// are suffixes of it, and when it walks all its components, every changed file below is longer and ends
+    /// with it. The work grows with the paths' components, not with how many changed files share a file name.
     private mutating func score() {
-        let targetsByName = Dictionary(grouping: targets) { $0.components.last ?? "" }
+        let tree = SuffixTree(targets)
         for (index, file) in files.enumerated() where !used.contains(index) {
-            guard let name = file.components.last else { continue }
-            var scored: [(path: String, score: Int)] = []
-            for target in targetsByName[name] ?? [] {
-                guard let shared = CoveragePathResolver.sharedSuffix(target.components, file.components) else {
-                    continue
-                }
-                if shared >= CoveragePathResolver.minimumSharedComponents {
-                    scored.append((target.path, shared))
-                } else if !resolved.contains(target.path) {
-                    nameOnly[target.path, default: []].append(index)
+            let count = file.components.count
+            var node = SuffixTree.root
+            var depth = 0
+            var deepestEnding: (depth: Int, targets: [Int])?
+            for component in file.components.reversed() {
+                guard let next = tree.child(of: node, named: component) else { break }
+                node = next
+                depth += 1
+                let ending = tree.targets(endingAt: node)
+                if depth == 1, count > 1 {
+                    // A changed file that is only this file name shares nothing else with the coverage file.
+                    noteNameOnly(index, for: ending)
+                } else if depth > 1, depth < count, !ending.isEmpty {
+                    deepestEnding = (depth, ending)
                 }
             }
-            guard let best = scored.map(\.score).max() else { continue }
-            let top = scored.filter { $0.score == best }
-            if top.contains(where: { resolved.contains($0.path) }) {
+            let top: [Int]
+            let best: Int
+            if depth == count, count == 1 {
+                // The coverage path is only a file name, which every changed file with that name ends with.
+                noteNameOnly(index, for: tree.targets(below: node))
+                continue
+            } else if depth == count, count > 1 {
+                (top, best) = (tree.targets(below: node), count)
+            } else if let deepestEnding {
+                (top, best) = (deepestEnding.targets, deepestEnding.depth)
+            } else {
+                continue
+            }
+            if top.contains(where: { resolved.contains(targets[$0].path) }) {
                 claimed.insert(index)
                 continue
             }
-            for candidate in top {
-                viable[candidate.path, default: []].append((index, best))
+            for target in top {
+                viable[targets[target].path, default: []].append((index, best))
             }
+        }
+    }
+
+    /// Records that coverage file `index` shares only its file name with each unresolved changed file in `targets`.
+    private mutating func noteNameOnly(_ index: Int, for targets: [Int]) {
+        for target in targets where !resolved.contains(self.targets[target].path) {
+            nameOnly[self.targets[target].path, default: []].append(index)
         }
     }
 
@@ -97,5 +124,50 @@ struct CoverageSuffixMatching {
             let best = candidates.map(\.score).max()
             return candidates.filter { $0.score == best }.map(\.file).sorted()
         }
+    }
+}
+
+/// The changed files' components, last first, as a tree: each node is a suffix that some changed file ends with.
+private struct SuffixTree {
+    static let root = 0
+
+    private var children: [[String: Int]] = [[:]]
+    /// The changed files whose components are exactly each node's suffix, by index into the targets.
+    private var ending: [[Int]] = [[]]
+
+    init(_ targets: [CoverageTarget]) {
+        for (index, target) in targets.enumerated() {
+            var node = Self.root
+            for component in target.components.reversed() {
+                if let next = children[node][component] {
+                    node = next
+                } else {
+                    children.append([:])
+                    ending.append([])
+                    children[node][component] = children.count - 1
+                    node = children.count - 1
+                }
+            }
+            ending[node].append(index)
+        }
+    }
+
+    func child(of node: Int, named component: String) -> Int? {
+        children[node][component]
+    }
+
+    func targets(endingAt node: Int) -> [Int] {
+        ending[node]
+    }
+
+    /// The changed files at `node` and every node below it.
+    func targets(below node: Int) -> [Int] {
+        var found: [Int] = []
+        var pending = [node]
+        while let next = pending.popLast() {
+            found += ending[next]
+            pending += children[next].values
+        }
+        return found
     }
 }
