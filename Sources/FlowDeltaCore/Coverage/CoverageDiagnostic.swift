@@ -55,13 +55,23 @@ public struct CoverageDiagnostic: Codable, Hashable, Sendable, Identifiable {
         )
     }
 
-    static func ambiguous(_ path: String, coveragePaths: [String], otherPaths: [String]) -> CoverageDiagnostic {
-        CoverageDiagnostic(
+    /// The diagnostic for a changed file that ties with `otherCount` others on one coverage file. `otherPaths` names
+    /// some of them, sorted; the message counts the rest, so it stays short however many files tie.
+    static func ambiguous(
+        _ path: String,
+        coveragePaths: [String],
+        otherPaths: [String],
+        otherCount: Int
+    ) -> CoverageDiagnostic {
+        let others = otherCount > otherPaths.count
+            ? "\(otherCount) other changed files equally (\(listed(otherPaths)) and \(otherCount - otherPaths.count) more)"
+            : "\(listed(otherPaths)) equally"
+        return CoverageDiagnostic(
             code: .ambiguousFile,
             path: path,
             coveragePaths: coveragePaths,
-            message: "Coverage for \(listed(coveragePaths)) matches \(path) and \(listed(otherPaths)) equally, so "
-                + "their changes have unknown coverage."
+            message: "Coverage for \(listed(coveragePaths)) matches \(path) and \(others), so their changes have "
+                + "unknown coverage."
         )
     }
 

@@ -336,6 +336,77 @@ final class CoveragePathResolverTests: XCTestCase {
         XCTAssertTrue(resolution.diagnostics.first?.message.contains("b/src/x.ts") == true)
     }
 
+    /// One coverage file that ends thousands of changed files equally is ambiguous for each of them. Each diagnostic
+    /// names only the first few of the others and counts the rest, so neither the work nor the messages grow with
+    /// the square of the files, and a few ties are still named in full.
+    func testFilesTiedOnOneCoverageFileNameAFewRivalsAndCountTheRest() throws {
+        let count = 5000
+        let resolution = resolved((0 ..< count).map { "d\($0)/shared/a.go" }, coverage: ["shared/a.go"])
+
+        XCTAssertEqual(resolution.matches, [])
+        XCTAssertEqual(resolution.diagnostics.count, count)
+        XCTAssertEqual(Set(resolution.diagnostics.map(\.code)), [.ambiguousFile])
+        XCTAssertEqual(Set(resolution.diagnostics.map(\.coveragePaths)), [["shared/a.go"]])
+        let first = try XCTUnwrap(resolution.diagnostics.first { $0.path == "d0/shared/a.go" })
+        XCTAssertEqual(
+            first.message,
+            "Coverage for shared/a.go matches d0/shared/a.go and 4999 other changed files equally (d1/shared/a.go, "
+                + "d10/shared/a.go, d100/shared/a.go and 4996 more), so their changes have unknown coverage."
+        )
+        let second = try XCTUnwrap(resolution.diagnostics.first { $0.path == "d1/shared/a.go" })
+        XCTAssertTrue(second.message.contains("(d0/shared/a.go, d10/shared/a.go, d100/shared/a.go and 4996 more)"))
+        XCTAssertLessThan(resolution.diagnostics.map(\.message.utf8.count).max() ?? .max, 250)
+
+        let few = resolved(["a/src/x.ts", "b/src/x.ts", "c/src/x.ts", "d/src/x.ts"], coverage: ["src/x.ts"])
+        XCTAssertEqual(
+            few.diagnostics.first?.message,
+            "Coverage for src/x.ts matches a/src/x.ts and b/src/x.ts, c/src/x.ts, d/src/x.ts equally, so their "
+                + "changes have unknown coverage."
+        )
+    }
+
+    /// Git separates a repository path with `/` alone, so a coverage path that names the file `src\foo.swift` as
+    /// written, plainly or under a root, is that file and never `src/foo.swift`, with or without suffix matching. A
+    /// path a tool on Windows wrote still matches `src/foo.swift` when it names no file as written.
+    func testABackslashSeparatesOnlyWhenTheGitReadingNamesNoChangedFile() {
+        let paths = ["src/foo.swift", "src\\foo.swift"]
+        for matchesBySuffix in [true, false] {
+            let resolver = CoveragePathResolver(root: "/repo", matchesBySuffix: matchesBySuffix)
+            for (key, kind) in [("src\\foo.swift", CoveragePathMatchKind.exact), ("/repo/src\\foo.swift", .root)] {
+                let resolution = resolver.resolve(paths, in: coverage([key]))
+
+                XCTAssertEqual(
+                    resolution.matches,
+                    [CoveragePathMatch(path: "src\\foo.swift", coveragePaths: [key], kind: kind)],
+                    "\(key), matchesBySuffix: \(matchesBySuffix)"
+                )
+                XCTAssertNil(resolution.coverage(for: "src/foo.swift"))
+                XCTAssertEqual(resolution.diagnostics.map(\.path), ["src/foo.swift"])
+                XCTAssertEqual(resolution.diagnostics.map(\.code), [.unmatchedFile])
+            }
+        }
+
+        let both = CoveragePathResolver(matchesBySuffix: false)
+            .resolve(paths, in: coverage(["src/foo.swift", "src\\foo.swift"]))
+        XCTAssertEqual(both.matches, [
+            CoveragePathMatch(path: "src/foo.swift", coveragePaths: ["src/foo.swift"], kind: .exact),
+            CoveragePathMatch(path: "src\\foo.swift", coveragePaths: ["src\\foo.swift"], kind: .exact)
+        ])
+
+        let alone = CoveragePathResolver(matchesBySuffix: false).resolve(
+            ["src/foo.swift"],
+            in: coverage(["src\\foo.swift"])
+        )
+        XCTAssertEqual(alone.matches.map(\.path), ["src/foo.swift"], "Without that file, a \\ separates")
+        let windows = CoveragePathResolver(root: "C:\\ci\\checkout")
+            .resolve(["src/foo.swift"], in: coverage(["C:\\ci\\checkout\\src\\foo.swift"]))
+        XCTAssertEqual(windows.matches, [
+            CoveragePathMatch(path: "src/foo.swift", coveragePaths: ["C:\\ci\\checkout\\src\\foo.swift"], kind: .root)
+        ])
+        let suffix = resolved(["src/foo.swift"], coverage: ["D:\\agent\\work\\src\\foo.swift"])
+        XCTAssertEqual(suffix.match(for: "src/foo.swift")?.kind, .suffix)
+    }
+
     func testAPathBetterExplainedElsewhereIsNotARival() {
         // `src/x.go` matches both changed files by two components, but `a/src/x.go` has a three-component match.
         let resolution = resolved(["a/src/x.go", "b/src/x.go"], coverage: ["/r/a/src/x.go", "src/x.go"])

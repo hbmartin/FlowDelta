@@ -78,13 +78,17 @@ public struct CoverageRoot: Hashable, Sendable {
 /// Matches repository-relative paths to the paths a coverage tool wrote, which may be absolute, relative to another
 /// directory, or Go import paths.
 ///
-/// Paths compare by components, after `\` becomes `/`, empty and `.` components are dropped and `..` removes the
-/// component before it. A coverage path takes the root whose prefix components lead its own and leave at least one
-/// more: of several, the root with the most prefix components, and of roots with the same prefix, the first given.
-/// The path is then read as the root's directory followed by the rest of the path. Under a root at the
-/// repository's root, a path that already names a changed file as written stays as written. Coverage paths that
-/// then name the same file, such as `./src/x.ts`, `src/x.ts` and `/repo/src/x.ts` under the root `/repo`, are one
-/// file and their records merge.
+/// Paths compare by components, after empty and `.` components are dropped and `..` removes the component before
+/// it. A changed file is a repository path, which Git separates with `/` alone: a `\` is part of a file name there,
+/// so `src\foo.swift` and `src/foo.swift` are different files. A coverage path is read the same way first, and that
+/// reading stands when it names a changed file, as written or under a root. Otherwise `\` also separates its
+/// components, as tools on Windows write them, so `C:\ci\src\foo.swift` can match `src/foo.swift`.
+///
+/// A coverage path takes the root whose prefix components lead its own and leave at least one more: of several,
+/// the root with the most prefix components, and of roots with the same prefix, the first given. The path is then
+/// read as the root's directory followed by the rest of the path. Under a root at the repository's root, a path
+/// that already names a changed file as written stays as written. Coverage paths that then name the same file, such
+/// as `./src/x.ts`, `src/x.ts` and `/repo/src/x.ts` under the root `/repo`, are one file and their records merge.
 ///
 /// Each changed file takes the coverage file with the same components. Failing that, it takes a unique suffix
 /// match: the shorter path's components end the longer one's, sharing at least two components, and neither path
@@ -121,7 +125,7 @@ public struct CoveragePathResolver: Hashable, Sendable {
     public func resolve(_ paths: [String], in coverage: CoverageData) -> CoveragePathResolution {
         var componentsByPath: [String: [String]] = [:]
         for path in paths where !path.isEmpty {
-            componentsByPath[path] = Self.components(path)
+            componentsByPath[path] = Self.components(path, splittingBackslashes: false)
         }
         let targets = componentsByPath.map { CoverageTarget(path: $0.key, components: $0.value) }
             .sorted { $0.path < $1.path }
@@ -162,20 +166,41 @@ public struct CoveragePathResolver: Hashable, Sendable {
         let rootComponents = roots.compactMap(RootComponents.init)
         var files: [[String]: CoverageFile] = [:]
         for record in coverage.files {
-            let plain = Self.components(record.path)
-            var root = Self.root(leading: plain, among: rootComponents)
-            if root?.directory.isEmpty == true, targetComponents.contains(plain) {
-                root = nil
+            var reading = Self.reading(Self.components(record.path), among: rootComponents, targets: targetComponents)
+            if record.path.contains("\\") {
+                // A `\` is a separator only when the path, read with `/` alone as Git reads it, names no changed file.
+                let literal = Self.reading(
+                    Self.components(record.path, splittingBackslashes: false),
+                    among: rootComponents,
+                    targets: targetComponents
+                )
+                if targetComponents.contains(literal.components) {
+                    reading = literal
+                }
             }
-            let components = root.map { $0.directory + plain.dropFirst($0.prefix.count) } ?? plain
+            let components = reading.components
             guard !components.isEmpty else { continue }
             files[components, default: CoverageFile(components: components)].add(
                 record,
-                plain: root == nil,
-                authoritative: root?.directory.isEmpty == false
+                plain: reading.root == nil,
+                authoritative: reading.root?.directory.isEmpty == false
             )
         }
         return files.values.sorted { $0.components.lexicographicallyPrecedes($1.components) }
+    }
+
+    /// The file a coverage path with components `plain` names, and the root it was read under, if any. Under a root
+    /// at the repository's root, a path that names a changed file as written stays as written.
+    private static func reading(
+        _ plain: [String],
+        among roots: [RootComponents],
+        targets: Set<[String]>
+    ) -> (components: [String], root: RootComponents?) {
+        var root = Self.root(leading: plain, among: roots)
+        if root?.directory.isEmpty == true, targets.contains(plain) {
+            root = nil
+        }
+        return (root.map { $0.directory + plain.dropFirst($0.prefix.count) } ?? plain, root)
     }
 
     /// The root whose prefix leads `components` with the most components, the first given of several with the same
@@ -190,11 +215,12 @@ public struct CoveragePathResolver: Hashable, Sendable {
         return best
     }
 
-    /// The path's components after `\` becomes `/`, without empty or `.` components, and with each `..` removing
-    /// the component before it.
-    static func components(_ path: String) -> [String] {
+    /// The path's components, separated by `/` and, unless `splittingBackslashes` is false, by `\`, without empty
+    /// or `.` components, and with each `..` removing the component before it.
+    static func components(_ path: String, splittingBackslashes: Bool = true) -> [String] {
         var components: [String] = []
-        for component in path.split(whereSeparator: { $0 == "/" || $0 == "\\" }) where component != "." {
+        let parts = path.split(whereSeparator: { $0 == "/" || splittingBackslashes && $0 == "\\" })
+        for component in parts where component != "." {
             if component == "..", let last = components.last, last != ".." {
                 components.removeLast()
             } else {

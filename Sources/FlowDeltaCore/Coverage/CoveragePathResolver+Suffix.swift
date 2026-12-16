@@ -1,6 +1,9 @@
 /// The suffix tier of `CoveragePathResolver`: pairs the changed files the earlier tiers left with the coverage
 /// files they left.
 struct CoverageSuffixMatching {
+    /// The most other changed files an ambiguity diagnostic names; it counts the rest.
+    static let listedRivals = 3
+
     let targets: [CoverageTarget]
     let files: [CoverageFile]
     /// The changed files an earlier tier resolved.
@@ -30,23 +33,34 @@ struct CoverageSuffixMatching {
         var pending: [CoverageTarget] = []
         var diagnostics: [CoverageDiagnostic] = []
         let topFiles = topFilesByPath()
+        // Every changed file a coverage file explains best, sorted once: a target's rivals are the others, and its
+        // diagnostic names only the first few of them, so thousands of files tied on one coverage file cost a
+        // sort, not a list of every rival for each of them.
         var pathsByFile: [Int: [String]] = [:]
         for (path, indexes) in topFiles {
             for index in indexes {
                 pathsByFile[index, default: []].append(path)
             }
         }
+        pathsByFile = pathsByFile.mapValues { $0.sorted() }
         for target in targets where !resolved.contains(target.path) {
             let indexes = topFiles[target.path] ?? []
             guard let index = indexes.first else {
                 pending.append(target)
                 continue
             }
-            let rivals = (pathsByFile[index] ?? []).filter { $0 != target.path }
+            // The target is among the changed files its one best coverage file explains best.
+            let tied = pathsByFile[index] ?? []
             if indexes.count > 1 {
                 diagnostics.append(.ambiguous(target.path, coveragePaths: indexes.flatMap { files[$0].keys }))
-            } else if !rivals.isEmpty {
-                diagnostics.append(.ambiguous(target.path, coveragePaths: files[index].keys, otherPaths: rivals))
+            } else if tied.count > 1 {
+                let named = tied.lazy.filter { $0 != target.path }.prefix(Self.listedRivals)
+                diagnostics.append(.ambiguous(
+                    target.path,
+                    coveragePaths: files[index].keys,
+                    otherPaths: Array(named),
+                    otherCount: tied.count - 1
+                ))
             } else {
                 matches[target.path] = index
                 used.insert(index)
