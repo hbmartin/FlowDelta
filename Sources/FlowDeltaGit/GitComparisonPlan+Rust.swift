@@ -470,6 +470,7 @@ extension GitComparisonPlan {
                 .union(reached.modules)
             if let manifest = manifests[directory] {
                 context.libraryNames[directory] = manifest.libraryName
+                context.editions = manifest.edition.map { [directory: $0] }
                 if let library = manifest.libraryRoot(in: directory, files: files.existing) {
                     context.libraryRoots = [directory: library]
                 }
