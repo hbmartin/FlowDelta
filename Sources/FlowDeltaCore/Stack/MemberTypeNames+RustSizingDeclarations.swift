@@ -21,15 +21,19 @@ extension MemberTypeNames {
         let base: String
         let trait: String?
         let member: String
-        /// The origins of `trait` where the projection is written, when it is sized in another module.
-        var origins: Set<RustTraitOrigin>?
+        /// The module and scope where the projection is written, where `trait` and its arguments resolve, when it
+        /// is sized in another module.
+        var written: (module: RustModules.Module, scope: MemberScope)?
     }
 
     /// The trait instance that declares an associated type: the trait's origins, and its arguments other than
-    /// bindings and constraints, as written.
-    struct RustProjectionTrait: Hashable {
+    /// bindings and constraints, as written in `module` and `scope`. Two instances are the same when their
+    /// arguments name the same types (`rustIsSameTraitInstance`), however they spell them.
+    struct RustProjectionTrait {
         let origins: Set<RustTraitOrigin>
         let arguments: [String]
+        let module: RustModules.Module
+        let scope: MemberScope
     }
 
     /// Records each alias, and the associated types of each trait a module declares, at its full path in each crate
@@ -121,13 +125,22 @@ extension MemberTypeNames {
         _ projection: RustSizingProjection, in module: RustModules.Module, scope: MemberScope, bounds: [RustSizingBound]
     ) -> RustProjectionTrait? {
         if let trait = projection.trait {
-            let origins = projection.origins ?? rustTraitOrigins(trait, in: module, scope: scope)
-            return RustProjectionTrait(origins: origins, arguments: Self.rustTraitArguments(trait))
+            let (module, scope) = projection.written ?? (module, scope)
+            return RustProjectionTrait(
+                origins: rustTraitOrigins(trait, in: module, scope: scope),
+                arguments: Self.rustTraitArguments(trait),
+                module: module,
+                scope: scope
+            )
         }
-        let declaring = Set(bounds.filter { $0.subject == projection.base }.compactMap { bound in
+        var declaring: [RustProjectionTrait] = []
+        for bound in bounds where bound.subject == projection.base {
             let trait = rustTraitInstance(of: bound)
-            return rustAssociatedTypeIsSized(projection.member, of: trait.origins) == nil ? nil : trait
-        })
+            guard rustAssociatedTypeIsSized(projection.member, of: trait.origins) != nil,
+                  !declaring.contains(where: { rustIsSameTraitInstance($0, trait) })
+            else { continue }
+            declaring.append(trait)
+        }
         return declaring.count == 1 ? declaring.first : nil
     }
 
@@ -135,8 +148,27 @@ extension MemberTypeNames {
     func rustTraitInstance(of bound: RustSizingBound) -> RustProjectionTrait {
         RustProjectionTrait(
             origins: rustTraitOrigins(Self.rustBoundTrait(bound.bound), in: bound.module, scope: bound.scope),
-            arguments: Self.rustTraitArguments(bound.bound)
+            arguments: Self.rustTraitArguments(bound.bound),
+            module: bound.module,
+            scope: bound.scope
         )
+    }
+
+    /// Whether two trait instances are the same: the same trait, with arguments that name the same types where
+    /// each is written. A spelling alone does not say, as two modules may each declare a `Key`.
+    func rustIsSameTraitInstance(_ left: RustProjectionTrait, _ right: RustProjectionTrait) -> Bool {
+        left.origins == right.origins && left.arguments.count == right.arguments.count
+            && zip(left.arguments, right.arguments).allSatisfy { expected, actual in
+                rustConcreteArgumentsAgree(
+                    expected,
+                    actual,
+                    in: left.module,
+                    left.scope,
+                    and: right.module,
+                    right.scope,
+                    requiresKnownIdentity: true
+                )
+            }
     }
 
     /// The associated type a spelling names, if it is `<T as Trait>::Name` or `P::Name` for a parameter `P`.

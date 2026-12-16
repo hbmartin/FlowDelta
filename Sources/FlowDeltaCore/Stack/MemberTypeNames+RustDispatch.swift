@@ -402,7 +402,10 @@ extension MemberTypeNames {
         available: [ScopedRustBound],
         writtenIn location: RustBoundScope? = nil
     ) -> RustApplicability {
-        if let stated = rustStatedSizing(of: subject, in: available) {
+        // `<T as Walk>::Stride` may name another trait `Walk` where a predicate spells it the same way, so such a
+        // projection finds its predicates by the trait they name, below.
+        let qualified = Self.rustSizingProjection(subject, isParameter: { _ in false })?.trait != nil
+        if !qualified, let stated = rustStatedSizing(of: subject, in: available) {
             return stated
         }
         let parameters = (own.implementation?.typeParameters ?? []).union(own.methodParameters)
@@ -430,8 +433,8 @@ extension MemberTypeNames {
         guard var projection = Self.rustSizingProjection(written, isParameter: { sizing[$0] != nil }) else {
             return rustTypeSizing(written, in: module, scope: scope, parameters: sizing, bounds: bounds)
         }
-        if let location, written == subject, let trait = projection.trait {
-            projection.origins = rustTraitOrigins(trait, in: location.module, scope: location.scope)
+        if let location, written == subject, projection.trait != nil {
+            projection.written = (location.module, location.scope)
         }
         if let trait = rustProjectionTrait(projection, in: module, scope: scope, bounds: bounds),
            let stated = rustStatedSizing(by: rustPredicates(
@@ -461,7 +464,8 @@ extension MemberTypeNames {
                   other.base == projection.base, other.member == projection.member
             else { return false }
             let location = entry.location
-            return rustProjectionTrait(other, in: location.module, scope: location.scope, bounds: bounds) == trait
+            return rustProjectionTrait(other, in: location.module, scope: location.scope, bounds: bounds)
+                .map { rustIsSameTraitInstance($0, trait) } ?? false
         }
     }
 

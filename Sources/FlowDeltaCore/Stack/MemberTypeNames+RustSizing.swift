@@ -176,7 +176,7 @@ extension MemberTypeNames {
             guard binding != nil || constraint != nil else { continue }
             let instance = rustTraitInstance(of: bound)
             guard instance.origins == trait.origins else { continue }
-            guard instance.arguments == trait.arguments else {
+            guard rustIsSameTraitInstance(instance, trait) else {
                 otherArguments = true
                 continue
             }
