@@ -326,22 +326,26 @@ public struct FileComparison: Codable, Hashable, Sendable {
     ///
     /// The source gutter (`FlowSourceMarks`), the stack planner's hunk alignment and affected ranges read it so:
     ///
-    /// - It is this file's diff alone. Every hunk in it is read as one of this file's.
+    /// - It is this file's diff. `GitCLIRevisionProvider` keeps only the file's own patch, which a host can do with
+    ///   `GitUnifiedDiffCommand.patch(in:path:oldPath:)`.
     /// - Each hunk is a header, `@@ -<old start>[,<old count>] +<new start>[,<new count>] @@` with 1-based lines, a
     ///   count of 1 when it is left out and a span of no lines starting at the line before it, followed by the hunk's
     ///   `-` and `+` lines, and any `\ No newline at end of file`.
     /// - A hunk has no context lines. Each hunk's span is read as changed from its first line to its last, so a context
     ///   line in it would read as changed.
-    /// - File headers are optional, so a diff of hunks alone works. When `---` and `+++` lines name paths, the gutter
-    ///   reads the hunks of the patches whose path, less an `a/` or `b/` prefix, is the side's, or every hunk when
-    ///   none is. Other lines outside hunks, such as `diff --git`, `index` and mode lines, are skipped.
+    /// - File headers are optional, so a diff of hunks alone works, and every hunk in it is the file's. When `---` and
+    ///   `+++` lines name paths, as `UnifiedDiffParser` reads them, only the hunks of the patches that name the file
+    ///   are read, as `UnifiedFilePatch.hunks(in:oldPath:newPath:)` gives them: the gutter, the patches whose path is
+    ///   its side's; the stack planner and affected ranges, the patches whose `---` path is `old`'s or whose `+++`
+    ///   path is `new`'s. When no patch names the file, every hunk is read as its. Other lines outside hunks, such as
+    ///   `diff --git`, `index` and mode lines, are skipped.
     /// - An empty diff, or one without hunks, marks no lines in the gutter; the stack planner keeps such a file whole,
     ///   as one hunk.
     ///
     /// Nil leaves the changed lines unknown: the gutter marks only the lines of the file's function changes, the stack
     /// planner treats the whole file as one hunk and reports `missingUnifiedDiff`, and affected ranges take no lines
-    /// from it. The gutter and the stack planner read a diff with a hunk header that does not parse as nil, and the
-    /// planner reports `malformedUnifiedDiff` instead.
+    /// from it. The gutter, the stack planner and affected ranges read a diff with a hunk header that does not parse as
+    /// nil, and the planner reports `malformedUnifiedDiff` instead.
     public let unifiedDiff: String?
 
     public init(old: SourceSnapshot?, new: SourceSnapshot?, unifiedDiff: String? = nil) {

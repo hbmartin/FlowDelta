@@ -26,8 +26,10 @@ public enum GitUnifiedDiffCommand {
     private static let globalOptions = ["--literal-pathspecs"]
 
     /// The `git diff` options of every unified diff: no context lines, not even between hunks when the repository
-    /// configures `diff.interHunkContext`, no color, no external diff driver and no textconv filter.
-    public static let options = ["-U0", "--inter-hunk-context=0", "--no-color"] + GitRawDiff.rawContentOptions
+    /// configures `diff.interHunkContext`, no color, the `a/` and `b/` path prefixes whatever `diff.noprefix` or
+    /// `diff.mnemonicPrefix` configure, no external diff driver and no textconv filter.
+    public static let options = ["-U0", "--inter-hunk-context=0", "--no-color", "--src-prefix=a/", "--dst-prefix=b/"]
+        + GitRawDiff.rawContentOptions
 
     /// The arguments that diff one file from `base` to `target`.
     ///
@@ -35,6 +37,9 @@ public enum GitUnifiedDiffCommand {
     /// `git diff A B`, `git diff --cached A` and `git diff A` compare them, and the index with the working tree, as
     /// `git diff` does. Renames are found, so a renamed file is one diff when both of its paths are given. Git exits
     /// with status 0.
+    ///
+    /// A path also names the files under a directory of that name, so when a file and a directory trade places, git
+    /// prints their patches too. `patch(in:path:oldPath:)` keeps the file's own.
     ///
     /// - Parameters:
     ///   - path: The file's path: its path in `target`, or in `base` when `target` no longer has it.
@@ -50,6 +55,31 @@ public enum GitUnifiedDiffCommand {
     /// status 1 is success here. The diff starts with `diff --git ` and names the file as `new file`.
     public static func untrackedArguments(path: String) -> [String] {
         globalOptions + untrackedDiffArguments(path: path)
+    }
+
+    /// The arguments that diff two texts of the file at `path` that git cannot compare by itself, through
+    /// `git diff --no-index --no-prefix`.
+    ///
+    /// A host needs them when a commit's blob is compared with a file outside the index: after `git rm --cached`
+    /// keeps a file on disk, `git diff <commit>` reports it deleted and lists the file on disk as untracked, and once
+    /// the file is edited, `GitCLIRevisionProvider` compares the blob with the file directly. Write the old text to
+    /// `textPaths(path:).old` and the new text to `textPaths(path:).new`, both relative to an empty directory, and
+    /// run git there. Git exits with status 0 when the texts match, with no diff, and 1 when they differ, with a diff
+    /// that starts with `diff --git ` and whose headers name `a/<path>` and `b/<path>`, as `git diff` would.
+    public static func textArguments(path: String) -> [String] {
+        globalOptions + textDiffArguments(path: path)
+    }
+
+    /// Where `textArguments(path:)` reads the two texts of the file at `path`, relative to the directory git runs
+    /// in: `a/<path>` for the old text and `b/<path>` for the new.
+    public static func textPaths(path: String) -> (old: String, new: String) {
+        ("a/\(path)", "b/\(path)")
+    }
+
+    /// `textArguments(path:)` without the global options.
+    static func textDiffArguments(path: String) -> [String] {
+        let paths = textPaths(path: path)
+        return ["diff"] + options + ["--no-index", "--no-prefix", "--", paths.old, paths.new]
     }
 
     /// `arguments(base:target:path:oldPath:)` without the global options, for a runner whose environment already
