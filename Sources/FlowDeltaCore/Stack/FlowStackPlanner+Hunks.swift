@@ -64,7 +64,7 @@ struct StackAlignment {
         }
     }
 
-    /// The file's hunks, or nil when the whole file is one hunk.
+    /// The file's hunks, from the patches of its diff that name it, or nil when the whole file is one hunk.
     private mutating func readHunks(of file: StackFile) -> [UnifiedDiffHunk]? {
         guard let diff = file.comparison.unifiedDiff else {
             diagnostics.append(FlowStackDiagnostic(
@@ -75,7 +75,11 @@ struct StackAlignment {
             return nil
         }
         do {
-            let hunks = try UnifiedDiffParser().parse(diff).flatMap(\.hunks)
+            let hunks = try UnifiedFilePatch.hunks(
+                in: UnifiedDiffParser().parse(diff),
+                oldPath: file.comparison.old?.path,
+                newPath: file.comparison.new?.path
+            )
             return hunks.isEmpty ? nil : hunks
         } catch {
             diagnostics.append(FlowStackDiagnostic(

@@ -2,9 +2,10 @@ import FlowDeltaCore
 import Foundation
 import XCTest
 
-/// Follow-ups to the coverage review of #87 and #88: parses stop in a cancelled task whatever the text holds, coverage
+/// Follow-ups to the reviews of #87 and #88: parses stop in a cancelled task whatever the text holds, coverage
 /// decodes as its initializers build it, merged runs keep their disagreements, every supported producer's line
-/// checksums read as fresh, and a root with a directory decides where the paths under it live.
+/// checksums read as fresh, a root with a directory decides where the paths under it live, and a file reads only
+/// the hunks of the patches that name it.
 final class PR88CoverageFollowupTests: XCTestCase {
     // MARK: Cancellation
 
@@ -312,6 +313,104 @@ final class PR88CoverageFollowupTests: XCTestCase {
                 [CoveragePathMatch(path: "src/a.go", coveragePaths: ["/ci/x/src/a.go"], kind: .suffix)]
             )
         }
+    }
+
+    // MARK: A file's hunks
+
+    /// When `Value.swift` became a directory holding `Value.swift/Child.swift`, git's diff for the path
+    /// `Value.swift` holds both patches.
+    private static let replacedByADirectory = """
+    diff --git a/Value.swift b/Value.swift
+    deleted file mode 100644
+    --- a/Value.swift
+    +++ /dev/null
+    @@ -1,2 +0,0 @@
+    -let a = 1
+    -let b = 2
+    diff --git a/Value.swift/Child.swift b/Value.swift/Child.swift
+    new file mode 100644
+    --- /dev/null
+    +++ b/Value.swift/Child.swift
+    @@ -0,0 +1 @@
+    +struct Child {}
+
+    """
+
+    func testAFileReadsTheHunksOfThePatchesThatNameIt() throws {
+        let patches = try UnifiedDiffParser().parse(Self.replacedByADirectory)
+        let deletion = UnifiedFilePatch.hunks(in: patches, oldPath: "Value.swift", newPath: nil)
+        XCTAssertEqual(deletion.map(\.oldLines), [DiffLineSpan(start: 1, count: 2)])
+        let addition = UnifiedFilePatch.hunks(in: patches, oldPath: nil, newPath: "Value.swift/Child.swift")
+        XCTAssertEqual(addition.map(\.newLines), [DiffLineSpan(start: 1, count: 1)])
+        XCTAssertTrue(patches[0].names(oldPath: "Value.swift", newPath: "Other.swift"))
+        XCTAssertFalse(patches[0].names(oldPath: nil, newPath: "Value.swift"))
+        XCTAssertFalse(patches[1].names(oldPath: nil, newPath: nil))
+
+        XCTAssertEqual(
+            UnifiedFilePatch.hunks(in: patches, oldPath: "Other.swift", newPath: "Other.swift").count,
+            2,
+            "When no patch names the file, every hunk is its"
+        )
+        let bare = try UnifiedDiffParser().parse("@@ -1 +1 @@\n-a\n+b\n")
+        XCTAssertEqual(UnifiedFilePatch.hunks(in: bare, oldPath: "Value.swift", newPath: "Value.swift").count, 1)
+    }
+
+    /// Git quotes a path that holds a double quote, a backslash, a control character or a byte outside ASCII, and
+    /// the parser reads the path it stands for.
+    func testQuotedHeaderPathsAreUnquoted() throws {
+        let diff = "diff --git \"a/Na\\303\\257ve \\\"q\\\".swift\" \"b/Na\\303\\257ve \\\"q\\\".swift\"\n"
+            + "--- \"a/Na\\303\\257ve \\\"q\\\".swift\"\t\n+++ \"b/Na\\303\\257ve \\\"q\\\".swift\"\t\n"
+            + "@@ -1 +1 @@\n-a\n+b\n"
+        let patch = try XCTUnwrap(UnifiedDiffParser().parse(diff).first)
+        XCTAssertEqual(patch.oldPath, "Na\u{EF}ve \"q\".swift")
+        XCTAssertEqual(patch.newPath, "Na\u{EF}ve \"q\".swift")
+        let escapes = try XCTUnwrap(UnifiedDiffParser().parse("+++ \"b/t\\tn\\nb\\\\.swift\"\n").first)
+        XCTAssertEqual(escapes.newPath, "t\tn\nb\\.swift")
+        let unclosed = try XCTUnwrap(UnifiedDiffParser().parse("+++ \"b/open.swift\n").first)
+        XCTAssertEqual(unclosed.newPath, "\"b/open.swift", "A quote that does not close is read as written")
+    }
+
+    /// The stack planner reads only the hunks of the file's own patch, so a file replaced by a directory does not
+    /// take the hunk of the file under it.
+    func testTheStackPlannerReadsOnlyTheFilesOwnHunks() {
+        let value = StackFixture.change(.removed, "value", path: "Value.swift", lines: 0 ... 1)
+        let child = StackFixture.change(.added, "child", path: "Value.swift/Child.swift", lines: 0 ... 0)
+        let report = StackFixture.report(
+            [
+                StackFixture.File(oldPath: "Value.swift", newPath: nil, [value], diff: Self.replacedByADirectory),
+                StackFixture.File(oldPath: nil, newPath: "Value.swift/Child.swift", [child], diff: """
+                diff --git a/Value.swift/Child.swift b/Value.swift/Child.swift
+                --- /dev/null
+                +++ b/Value.swift/Child.swift
+                @@ -0,0 +1 @@
+                +struct Child {}
+
+                """)
+            ],
+            concerns: [
+                StackFixture.concern("one", .behavioral, [value]),
+                StackFixture.concern("two", .behavioral, [child])
+            ]
+        )
+        let plan = FlowStackPlanner.plan(report, alignment: .hunks)
+        let hunks = plan.slices.flatMap(\.hunks) + plan.sharedHunks
+        XCTAssertEqual(hunks.filter { $0.path == "Value.swift" }.map(\.oldLines), [DiffLineSpan(start: 1, count: 2)])
+        XCTAssertEqual(hunks.filter { $0.path == "Value.swift" }.map(\.newLines), [DiffLineSpan(start: 0, count: 0)])
+        XCTAssertEqual(hunks.count { $0.path == "Value.swift/Child.swift" }, 1)
+        XCTAssertEqual(plan.diagnostics, [])
+    }
+
+    /// The gutter of each side still reads the hunks of the patches that name the side's path.
+    func testTheGutterReadsTheHunksOfItsSidesPatch() throws {
+        let removed = Self.report(text: "let a = 1\nlet b = 2\n", path: "Value.swift")
+        let file = removed.files[0]
+        let deleted = FileFlowDelta(
+            comparison: FileComparison(old: file.comparison.old, new: nil, unifiedDiff: Self.replacedByADirectory),
+            entityChanges: [],
+            functionDeltas: []
+        )
+        let marks = try XCTUnwrap(FlowSourceMarks(file: deleted, side: .base))
+        XCTAssertEqual(marks.marks, [FlowSourceMark(kind: .removed, line: 0), FlowSourceMark(kind: .removed, line: 1)])
     }
 
     // MARK: Fixtures

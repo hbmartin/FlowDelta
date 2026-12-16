@@ -177,9 +177,10 @@ private struct FlowSourceMarkBuilder {
 
     mutating func addHunks(of diff: String?, path: String) {
         guard let diff, let patches = try? UnifiedDiffParser().parse(diff) else { return }
-        let side = side
-        let matching = patches.filter { (side == .target ? $0.newPath : $0.oldPath) == path }
-        for hunk in (matching.isEmpty ? patches : matching).flatMap(\.hunks) {
+        let hunks = side == .target
+            ? UnifiedFilePatch.hunks(in: patches, oldPath: nil, newPath: path)
+            : UnifiedFilePatch.hunks(in: patches, oldPath: path, newPath: nil)
+        for hunk in hunks {
             let (own, other) = side == .target ? (hunk.newLines, hunk.oldLines) : (hunk.oldLines, hunk.newLines)
             if own.count >= 1 {
                 let kind: FlowSourceMark.Kind = other.count < 1 ? (side == .target ? .added : .removed) : .modified
