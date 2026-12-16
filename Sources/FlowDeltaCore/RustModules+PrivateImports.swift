@@ -1,12 +1,18 @@
-extension RustModules.Module {
+package extension RustModules.Module {
     /// Whether this module lies inside `ancestor` in the same crate, where `ancestor`'s private imports and globs
     /// can be named.
-    package func isStrictDescendant(of ancestor: Self) -> Bool {
+    func isStrictDescendant(of ancestor: Self) -> Bool {
         crate == ancestor.crate && path.count > ancestor.path.count && path.starts(with: ancestor.path)
     }
 
+    /// Whether this module is `ancestor` or lies inside it, where `ancestor`'s private items, imports and globs can
+    /// be named, as a module always names its own.
+    func isWithin(_ ancestor: Self) -> Bool {
+        self == ancestor || isStrictDescendant(of: ancestor)
+    }
+
     /// The innermost module containing both, or `nil` across crates.
-    func commonAncestor(with other: Self) -> Self? {
+    internal func commonAncestor(with other: Self) -> Self? {
         guard crate == other.crate else { return nil }
         return .init(crate: crate, path: zip(path, other.path).prefix { $0 == $1 }.map(\.0))
     }
@@ -35,7 +41,7 @@ package extension RustModules.Index {
                 continue
             }
             let imports = moduleImports[module, default: []]
-            let inside = reader == module || reader?.isStrictDescendant(of: module) == true
+            let inside = reader?.isWithin(module) == true
             let visible = inside ? imports : exports[module, default: []]
             func expand(_ path: [String], file: String, absolute: Bool) -> Set<RustModules.Module> {
                 let bindings = imports.filter { $0.file == file }.map(\.entry)

@@ -74,6 +74,55 @@ final class PR98RustResolutionTests: XCTestCase, RustResolutionFixtures {
         XCTAssertEqual(try cloneEdges(unmarked, from: "m.copy"), ["m.copy -> ?clone - added"])
     }
 
+    /// In Rust 2015 `::dep` starts at the crate root, where `pub use crate::real as dep;` binds `dep` to the local
+    /// module, so `use ::dep::helper` and `use ::dep::*` bind its `helper` and not the dependency's. From 2018 on
+    /// `::dep` names the dependency.
+    func testA2015ImportThroughARootAliasStartsAtTheCrateRoot() throws {
+        let expected = [
+            2015: ["a.named -> real.helper direct added", "b.globbed -> real.helper direct added"],
+            2018: ["a.named -> helper direct added", "b.globbed -> helper direct added"]
+        ]
+        for (edition, edges) in expected {
+            let report = try analyzeRust([
+                "dep/src/lib.rs": "pub fn helper() {}\n",
+                "pkg/src/lib.rs": """
+                pub use crate::real as dep;
+                mod real { pub fn helper() {} }
+                mod a {
+                    use ::dep::helper;
+                    fn named() { helper() }
+                }
+                mod b {
+                    use ::dep::*;
+                    fn globbed() { helper() }
+                }
+                """
+            ], editions: ["pkg/src": edition])
+            XCTAssertEqual(callEdges(in: report, from: ["a.named", "b.globbed"]), edges, "\(edition)")
+        }
+    }
+
+    /// The crate root sees its own private imports, so `crate::dep` and, in Rust 2015, `::dep` read at the root
+    /// reach the module that its private `use crate::real as dep;` binds. From 2018 on `::dep` names the dependency.
+    func testTheCrateRootSeesItsOwnPrivateAlias() throws {
+        let expected = [
+            2015: ["absolute -> real.helper direct added", "relative -> real.helper direct added"],
+            2018: ["absolute -> helper direct added", "relative -> real.helper direct added"]
+        ]
+        for (edition, edges) in expected {
+            let report = try analyzeRust([
+                "dep/src/lib.rs": "pub fn helper() {}\n",
+                "pkg/src/lib.rs": """
+                use crate::real as dep;
+                mod real { pub fn helper() {} }
+                fn absolute() { ::dep::helper() }
+                fn relative() { crate::dep::helper() }
+                """
+            ], editions: ["pkg/src": edition])
+            XCTAssertEqual(callEdges(in: report, from: ["absolute", "relative"]), edges, "\(edition)")
+        }
+    }
+
     /// A module body that declares a local `Dup` with a `clone` that borrows, implements it for the root's `Token`,
     /// which implements `Clone` too, and calls `clone` on a `Token`.
     private static let dupBody = """

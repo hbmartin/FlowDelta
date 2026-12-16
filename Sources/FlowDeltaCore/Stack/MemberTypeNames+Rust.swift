@@ -472,8 +472,9 @@ extension MemberTypeNames {
         }
     }
 
-    /// A name `module` declares or imports, as `reader` sees it: a reader strictly inside the module also sees its
-    /// private imports and globs.
+    /// A name `module` declares or imports, as `reader` sees it: the module itself and a reader inside it also see
+    /// its private imports and globs, so `crate::x` and a 2015 `::x` read at the crate root reach the root's own
+    /// private `use` of `x`.
     func rustChild(
         _ spelling: String,
         of module: RustModules.Module,
@@ -489,7 +490,7 @@ extension MemberTypeNames {
             return specialize([key], written: spelling)
         }
         let visited = visiting.union([visit])
-        let readsPrivate = reader?.isStrictDescendant(of: module) == true
+        let readsPrivate = reader?.isWithin(module) == true
         let imports = readsPrivate ? index.moduleImports : index.exports
         let exports = imports[module, default: []].filter { $0.entry.local == name }
         let explicit = Set(exports.flatMap {
