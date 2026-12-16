@@ -241,6 +241,31 @@ final class CoveragePathResolverTests: XCTestCase {
         XCTAssertEqual(resolution.diagnostics, [], "src/index.ts explains every file less well than its own path")
     }
 
+    /// A coverage path that ends thousands of changed files already resolved is set aside without gathering them,
+    /// and with every changed file resolved, nothing is matched by suffix at all. So 49 short paths nested in 4,000
+    /// deep ones cost their own components, not the files below them.
+    func testNestedSuffixesOfResolvedFilesCostOnlyTheirOwnComponents() {
+        let count = 4000
+        let tail = (0 ..< 49).map { "c\($0)" } + ["file.swift"]
+        let paths = (0 ..< count).map { "p\($0)/q\($0)/" + tail.joined(separator: "/") }
+        let nested = (2 ... tail.count).map { tail.suffix($0).joined(separator: "/") }
+        XCTAssertEqual(nested.count, 49)
+        let resolver = CoveragePathResolver()
+
+        let all = resolver.resolveCountingSuffixWork(paths, in: coverage(paths + nested))
+        XCTAssertEqual(all.resolution.matches.count, count)
+        XCTAssertEqual(Set(all.resolution.matches.map(\.kind)), [.exact])
+        XCTAssertEqual(all.resolution.diagnostics, [])
+        XCTAssertEqual(all.suffixWork, 0, "Every changed file is resolved, so nothing is matched by suffix")
+
+        let other = resolver.resolveCountingSuffixWork(paths + ["other/x.swift"], in: coverage(paths + nested))
+        XCTAssertEqual(other.resolution.matches, all.resolution.matches)
+        XCTAssertEqual(other.resolution.diagnostics.map(\.path), ["other/x.swift"])
+        XCTAssertEqual(other.resolution.diagnostics.map(\.code), [.unmatchedFile])
+        let walked = (2 ... tail.count).reduce(0, +)
+        XCTAssertEqual(other.suffixWork, walked, "Each nested path walks its components and is set aside")
+    }
+
     func testCoveragePathShorterThanTheRepositoryPathMatchesBySuffix() {
         let resolution = resolved(["packages/web/src/app.ts"], coverage: ["src/app.ts"])
         XCTAssertEqual(resolution.match(for: "packages/web/src/app.ts")?.kind, .suffix)
@@ -366,8 +391,8 @@ final class CoveragePathResolverTests: XCTestCase {
     }
 
     /// Git separates a repository path with `/` alone, so a coverage path that names the file `src\foo.swift` as
-    /// written, plainly or under a root, is that file and never `src/foo.swift`, with or without suffix matching. A
-    /// path a tool on Windows wrote still matches `src/foo.swift` when it names no file as written.
+    /// written, plainly or under a root, is that file and never `src/foo.swift`, with or without suffix matching. With
+    /// it, a path a tool on Windows wrote still matches `src/foo.swift` when it names no file as written.
     func testABackslashSeparatesOnlyWhenTheGitReadingNamesNoChangedFile() {
         let paths = ["src/foo.swift", "src\\foo.swift"]
         for matchesBySuffix in [true, false] {
@@ -393,10 +418,7 @@ final class CoveragePathResolverTests: XCTestCase {
             CoveragePathMatch(path: "src\\foo.swift", coveragePaths: ["src\\foo.swift"], kind: .exact)
         ])
 
-        let alone = CoveragePathResolver(matchesBySuffix: false).resolve(
-            ["src/foo.swift"],
-            in: coverage(["src\\foo.swift"])
-        )
+        let alone = CoveragePathResolver().resolve(["src/foo.swift"], in: coverage(["src\\foo.swift"]))
         XCTAssertEqual(alone.matches.map(\.path), ["src/foo.swift"], "Without that file, a \\ separates")
         let windows = CoveragePathResolver(root: "C:\\ci\\checkout")
             .resolve(["src/foo.swift"], in: coverage(["C:\\ci\\checkout\\src\\foo.swift"]))
@@ -423,6 +445,14 @@ final class CoveragePathResolverTests: XCTestCase {
         XCTAssertEqual(both.matches.map(\.path), ["src\\generated/foo.swift"])
         XCTAssertEqual(both.diagnostics.map(\.path), ["src/generated/foo.swift"])
         XCTAssertEqual(CoveragePathResolver(roots: [CoverageRoot(prefix: "/build", directory: "./")]).root, "/build")
+        XCTAssertEqual(
+            CoveragePathResolver(roots: [
+                CoverageRoot(prefix: "/a", directory: "\\"),
+                CoverageRoot(prefix: "/b", directory: "./")
+            ]).root,
+            "/b",
+            "The directory \\ is the folder of that name, not the repository's root"
+        )
     }
 
     func testAPathBetterExplainedElsewhereIsNotARival() {
