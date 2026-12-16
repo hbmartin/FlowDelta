@@ -281,6 +281,37 @@ final class CoverageParserTests: XCTestCase {
         }
     }
 
+    /// The first check for cancellation comes before any work, and every line counts toward the next, blank or
+    /// not: a short file stops, and so does one whose blank lines fall on every multiple of the check interval.
+    func testParsersStopInACancelledTaskWhateverTheLayoutOfTheirText() async {
+        let goRecords = (1 ... 10000).map { "a.go:\($0).1,\($0).9 1 1" }
+        let lcovRecords = (1 ... 10000).map { "DA:\($0),1" }
+        let texts = [
+            "mode: set\na.go:1.1,1.9 1 1",
+            "SF:a.swift\nDA:1,1",
+            // Records on odd lines, so every multiple of the interval is a blank line.
+            "mode: set\n\n" + goRecords.joined(separator: "\n\n"),
+            "SF:a.swift\n\n" + lcovRecords.joined(separator: "\n\n")
+        ]
+        for text in texts {
+            let (started, resume) = AsyncStream<Void>.makeStream()
+            let task = Task { () throws -> CoverageData in
+                for await _ in started {}
+                return try CoverageFormat.parse(detecting: text)
+            }
+            task.cancel()
+            resume.finish()
+            do {
+                let data = try await task.value
+                XCTFail(
+                    "The parse of \(text.prefix(20).debugDescription) finished in a cancelled task: \(data.files.count) files"
+                )
+            } catch {
+                XCTAssertTrue(error is CancellationError, "\(error)")
+            }
+        }
+    }
+
     func testEmptyAndWhitespaceOnlyCoverageIsEmpty() throws {
         for text in ["", "  \n\n\t\r\n", "\u{FEFF}", "\u{FEFF}\n  \n"] {
             XCTAssertEqual(try CoverageFormat.parse(detecting: text), CoverageData(files: []), text.debugDescription)

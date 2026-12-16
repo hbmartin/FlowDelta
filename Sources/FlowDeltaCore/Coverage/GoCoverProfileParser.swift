@@ -17,10 +17,10 @@ public enum GoCoverProfileParser {
     public static func parse(_ text: String, limits: CoverageParseLimits = .default) throws -> CoverageData {
         var mode: Substring?
         var counts: [Block: Int] = [:]
-        for (number, line) in CoverageText.lines(text) where !line.isEmpty {
-            if number.isMultiple(of: CoverageParseLimits.cancellationInterval) {
-                try Task.checkCancellation()
-            }
+        var checkpoint = CoverageCancellationCheckpoint()
+        for (number, line) in CoverageText.lines(text) {
+            try checkpoint.check()
+            guard !line.isEmpty else { continue }
             if line.hasPrefix("mode:") {
                 mode = mode ?? CoverageText.trimmed(line.dropFirst("mode:".count))
                 continue
@@ -36,10 +36,7 @@ public enum GoCoverProfileParser {
         }
         var linesByPath: [String: [Int: LineCounts]] = [:]
         var entries = 0
-        for (index, (block, count)) in counts.enumerated() {
-            if index.isMultiple(of: CoverageParseLimits.cancellationInterval) {
-                try Task.checkCancellation()
-            }
+        for (block, count) in counts {
             let lastLine = block.endColumn <= 1 && block.endLine > block.startLine ? block.endLine - 1 : block.endLine
             // Counted before the block expands, so a damaged profile stops before it allocates.
             entries += lastLine - block.startLine + 1
@@ -47,6 +44,7 @@ public enum GoCoverProfileParser {
                 throw CoverageParseError(reason: .entryLimitExceeded)
             }
             for line in block.startLine ... lastLine {
+                try checkpoint.check()
                 linesByPath[block.path, default: [:]][line - 1, default: LineCounts()].add(count)
             }
         }
