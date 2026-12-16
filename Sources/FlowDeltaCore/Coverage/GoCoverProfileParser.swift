@@ -7,8 +7,9 @@
 /// adding counts, or in `set` mode by keeping the larger. Later `mode:` lines, as in concatenated profiles, are
 /// skipped. A block that ends before it starts, or spans more than `maximumBlockLines` lines, is malformed.
 ///
-/// The lines all blocks span count against `CoverageParseLimits.maximumEntries`, and the parse stops with
-/// `CancellationError` when its task is cancelled.
+/// The lines all blocks span count against `CoverageParseLimits.maximumEntries`: each block's lines count once, when
+/// the parse first reads the block, so a profile that describes too many lines stops at the record that passes the
+/// limit, before any block expands. The parse stops with `CancellationError` when its task is cancelled.
 public enum GoCoverProfileParser {
     /// The most lines one block may span. Go blocks cover a statement run within one function, so a longer block
     /// comes from a damaged profile, and expanding it line by line would exhaust memory.
@@ -17,6 +18,7 @@ public enum GoCoverProfileParser {
     public static func parse(_ text: String, limits: CoverageParseLimits = .default) throws -> CoverageData {
         var mode: Substring?
         var counts: [Block: Int] = [:]
+        var entries = 0
         var checkpoint = CoverageCancellationCheckpoint()
         for (number, line) in CoverageText.lines(text) {
             try checkpoint.check()
@@ -32,22 +34,26 @@ public enum GoCoverProfileParser {
                 throw CoverageParseError(reason: .malformedRecord, line: number, record: String(line))
             }
             guard block.statements > 0 else { continue }
-            counts[block] = counts[block].map { mode == "set" ? max($0, count) : saturatingSum($0, count) } ?? count
+            if let earlier = counts[block] {
+                counts[block] = mode == "set" ? max(earlier, count) : saturatingSum(earlier, count)
+                continue
+            }
+            // Counted when the block is first read, so a damaged profile stops at its record, before any block
+            // expands; a repeated block merges without counting again.
+            entries += block.lines.count
+            guard entries <= limits.maximumEntries else {
+                throw CoverageParseError(reason: .entryLimitExceeded, line: number, record: String(line))
+            }
+            counts[block] = count
         }
         var linesByPath: [String: [Int: LineCounts]] = [:]
-        var entries = 0
         for (block, count) in counts {
-            let lastLine = block.endColumn <= 1 && block.endLine > block.startLine ? block.endLine - 1 : block.endLine
-            // Counted before the block expands, so a damaged profile stops before it allocates.
-            entries += lastLine - block.startLine + 1
-            guard entries <= limits.maximumEntries else {
-                throw CoverageParseError(reason: .entryLimitExceeded)
-            }
-            for line in block.startLine ... lastLine {
+            for line in block.lines {
                 try checkpoint.check()
                 linesByPath[block.path, default: [:]][line - 1, default: LineCounts()].add(count)
             }
         }
+        try Task.checkCancellation()
         return CoverageData(files: linesByPath.map { path, lines in
             FileCoverage(path: path, lines: lines.map { line, counts in
                 LineCoverage(line: line, hits: counts.largest, isPartial: counts.ran && counts.missed)
@@ -62,6 +68,12 @@ public enum GoCoverProfileParser {
         let endLine: Int
         let endColumn: Int
         let statements: Int
+
+        /// The 1-based lines the block counts for: every line it spans, except an end line it reaches only at
+        /// column 1.
+        var lines: ClosedRange<Int> {
+            startLine ... (endColumn <= 1 && endLine > startLine ? endLine - 1 : endLine)
+        }
     }
 
     private struct LineCounts {

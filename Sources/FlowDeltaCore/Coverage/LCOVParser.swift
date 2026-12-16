@@ -22,6 +22,7 @@ public enum LCOVParser {
             }
         }
         reader.finishFile()
+        try Task.checkCancellation()
         return CoverageData(files: reader.files)
     }
 
