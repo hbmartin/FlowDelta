@@ -119,6 +119,15 @@ extension MemberTypeNames {
         return RustSizingProjection(base: segments[0], trait: nil, member: segments[1])
     }
 
+    /// In a trait's own function, `Self::Name` is `<Self as Trait>::Name`, which the trait itself declares.
+    static func rustTraitSelfProjection(_ subject: String, own: RustSelfContext) -> String? {
+        let segments = RustModules.pathSegments(subject)
+        guard own.implementation == nil, !own.spelling.isEmpty, segments.count == 2, segments[0] == "Self",
+              MemberReferences.isIdentifier(segments[1])
+        else { return nil }
+        return "<Self as \(own.spelling)>::\(segments[1])"
+    }
+
     /// The trait a bound names, without the arguments of `Fn` sugar such as `FnOnce() -> u8`.
     static func rustBoundTrait(_ bound: String) -> String {
         let syntax = RustTypeSpelling(bound)

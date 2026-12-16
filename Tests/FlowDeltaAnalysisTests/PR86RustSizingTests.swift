@@ -204,6 +204,24 @@ final class PR86RustSizingTests: XCTestCase {
         ])
     }
 
+    /// In a trait's own function, `Self::Name` is the trait's associated type, `Sized` unless the trait relaxes it.
+    func testATraitsOwnAssociatedTypeIsSizedUnlessItRelaxesIt() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        pub trait Walk {
+            type Step;
+            type Stride: ?Sized;
+            fn go() -> u8 where Self::Step: Sized { 1 }
+            fn caller() -> u8 { Self::go() }
+            fn far() -> u8 where Self::Stride: Sized { 2 }
+            fn far_caller() -> u8 { Self::far() }
+        }
+        """)])
+        XCTAssertEqual(callEdges(in: report, from: ["Walk.caller", "Walk.far_caller"]), [
+            "Walk.caller -> Walk.go receiver added",
+            "Walk.far_caller -> ?far - added"
+        ])
+    }
+
     /// A struct, enum, union or alias that a block declares is the one its name means in that block, over one the
     /// module declares, unless an import in an inner block rebinds the name. No other block's declaration hides the
     /// module's.

@@ -392,7 +392,8 @@ extension MemberTypeNames {
             let sized = bounds.contains { rustIsSized($0, relaxed: false) }
             return (parameter, relaxed && !sized ? RustApplicability.different : .applies)
         })
-        let written = subject == "Self" ? Self.rustNormalized(own.spelling) : subject
+        let written = subject == "Self"
+            ? Self.rustNormalized(own.spelling) : Self.rustTraitSelfProjection(subject, own: own) ?? subject
         guard written != "Self", subject != "Self" || own.implementation != nil else { return .uncertain }
         if subject == "Self", let stated = rustStatedSizing(of: written, in: available) {
             return stated
