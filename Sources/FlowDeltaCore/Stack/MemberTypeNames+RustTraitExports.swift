@@ -37,6 +37,7 @@ extension MemberTypeNames {
     static let dependencyPreludeNames: [[String]: [String]] = Dictionary(
         uniqueKeysWithValues: futuresTraits.filter { !futuresAnonymousPreludeTraits.contains($0.key) }
             .map { name, module in (["futures", "prelude", name], ["futures", module, name]) }
+            + tokioNamedPreludeTraits.map { (["tokio", "prelude", $0], ["tokio", "io", $0]) }
     )
 
     /// The paths through which futures re-exports core's `Future`, which identify the standard trait.
@@ -49,13 +50,16 @@ extension MemberTypeNames {
     /// The traits that dependency preludes are documented to bring into scope, named or as `_`.
     static let dependencyPreludeTraits: [[String]: Set<[String]>] = [
         ["futures", "prelude"]: Set(futuresTraits.map { name, module in ["futures", module, name] }),
-        ["tokio", "prelude"]: Set(tokioPreludeTraits.map { ["tokio", "io", $0] })
+        ["tokio", "prelude"]: Set((tokioNamedPreludeTraits + tokioAnonymousPreludeTraits).map { ["tokio", "io", $0] })
     ]
 
-    /// The traits of tokio 0.2's prelude, all from `tokio::io`. It names the first three and imports the extension
-    /// traits as `_`. Tokio 0.1's prelude brought in other traits and 1.x has none, so the list is not exhaustive.
-    private static let tokioPreludeTraits = [
-        "AsyncBufRead", "AsyncRead", "AsyncWrite", "AsyncBufReadExt", "AsyncReadExt", "AsyncSeekExt", "AsyncWriteExt"
+    /// The traits tokio 0.2's prelude names, all `tokio::io`'s. Tokio 0.1's prelude brought in other traits and 1.x
+    /// has none, so the prelude's lists are not exhaustive.
+    private static let tokioNamedPreludeTraits = ["AsyncBufRead", "AsyncRead", "AsyncWrite"]
+
+    /// The extension traits tokio 0.2's prelude imports as `_`.
+    private static let tokioAnonymousPreludeTraits = [
+        "AsyncBufReadExt", "AsyncReadExt", "AsyncSeekExt", "AsyncWriteExt"
     ]
 
     /// The preludes that bring no traits into scope besides those `dependencyPreludeTraits` lists.

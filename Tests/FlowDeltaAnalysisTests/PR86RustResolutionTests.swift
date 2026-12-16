@@ -245,4 +245,30 @@ final class PR86RustResolutionTests: XCTestCase {
             "trait_shadow -> <Mem as Store>.sibling receiver added"
         ])
     }
+
+    /// A trait that tokio's prelude names is `tokio::io`'s, so an impl under the glob matches a caller's import of it.
+    func testTheTokioPreludesNamedTraitsKeepTheirIOIdentity() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        pub mod conn {
+            use tokio::prelude::*;
+            pub struct Conn;
+            impl AsyncRead for Conn { fn poll_read(&self) {} }
+            impl AsyncWrite for Conn { fn poll_write(&self) {} }
+        }
+        pub mod user {
+            use crate::conn::Conn;
+            use tokio::io::{AsyncRead, AsyncWrite};
+            fn go(c: Conn) { c.poll_read(); c.poll_write(); }
+        }
+        pub mod stranger {
+            use crate::conn::Conn;
+            fn go(c: Conn) { c.poll_read(); }
+        }
+        """)])
+        XCTAssertEqual(callEdges(in: report, from: ["user.go", "stranger.go"]), [
+            "stranger.go -> ?poll_read - added",
+            "user.go -> conn.<Conn as AsyncRead>.poll_read receiver added",
+            "user.go -> conn.<Conn as AsyncWrite>.poll_write receiver added"
+        ])
+    }
 }
