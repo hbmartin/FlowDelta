@@ -599,8 +599,11 @@ extension MemberTypeNames {
         let localRoot = !expanded.absolute && !lexical && path.count > 1
             && hasRustLocalOwner(root, in: location.module)
         let standardRoot = !localRoot && ["std", "core", "alloc"].contains(root)
+        // A bare name is the prelude's type unless something in scope, such as a block's alias or a glob of
+        // `std::io`, may give it another meaning.
         if let spellings = Self.standardRustTypes[leaf],
            path.count == 1 && !expanded.expanded && !expanded.absolute
+           && location.lookup.map({ rustPreludeTypeIsRebound(leaf, in: location.module, lookup: $0) }) != true
            || standardRoot && spellings.contains(path.joined(separator: "::"))
         {
             return .init(path: [leaf], external: true, standard: true, bindings: [], globs: [])

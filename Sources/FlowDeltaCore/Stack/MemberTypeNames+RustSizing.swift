@@ -178,7 +178,8 @@ extension MemberTypeNames {
         rustStandardPath(segments, absolute: absolute, in: context).map(Self.rustSizedStandardTypes.contains) == true
     }
 
-    /// The path in `std`, `core` or `alloc` of the type a path names, or the name of a builtin prelude type.
+    /// The path in `std`, `core` or `alloc` of the type a path names, or the name of a builtin prelude type. A
+    /// block's own binding of the name comes first, so a block's alias named `Mutex` is no standard lock.
     private func rustStandardPath(_ segments: [String], absolute: Bool, in context: RustSizingContext) -> String? {
         guard segments.allSatisfy({ MemberReferences.isIdentifier(RustModules.typeStem($0)) }) else { return nil }
         let spelling = (absolute ? "::" : "") + segments.map(RustModules.typeStem).joined(separator: "::")
