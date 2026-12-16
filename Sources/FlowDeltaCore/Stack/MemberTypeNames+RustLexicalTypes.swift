@@ -289,4 +289,27 @@ extension MemberTypeNames {
 
     /// Keywords that a type or bound can contain, which mean the same in every scope.
     static let rustTypeKeywords: Set<String> = ["as", "const", "dyn", "extern", "fn", "for", "impl", "mut", "unsafe"]
+
+    /// The builtin prelude's types, by name, and their paths in the standard crates.
+    static let standardRustTypes: [String: [String]] = [
+        "String": ["std::string::String", "alloc::string::String"],
+        "Vec": ["std::vec::Vec", "alloc::vec::Vec"],
+        "Box": ["std::boxed::Box", "alloc::boxed::Box"],
+        "Option": ["std::option::Option", "core::option::Option"],
+        "Result": ["std::result::Result", "core::result::Result"]
+    ]
+
+    /// The generic arguments of a path segment, such as `u8` and `T` in `Map<u8, T>`.
+    static func rustArguments(in last: String) -> [String] {
+        guard let open = last.firstIndex(of: "<"), open != last.startIndex, last.last == ">" else { return [] }
+        return rustTypeList(String(last[last.index(after: open) ..< last.index(before: last.endIndex)]), separator: ",")
+    }
+
+    /// The items of a type list, split where `separator` appears outside any brackets.
+    static func rustTypeList(_ list: String, separator: String) -> [String] {
+        let syntax = RustTypeSpelling(list)
+        let separators = syntax.topLevelOffsets().filter { syntax.matches(separator, at: $0) }
+        return zip([0] + separators.map { $0 + 1 }, separators + [syntax.count])
+            .map { start, end in syntax.normalized(start ..< end) }.filter { !$0.isEmpty }
+    }
 }

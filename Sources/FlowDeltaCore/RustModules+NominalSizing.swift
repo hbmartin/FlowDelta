@@ -14,6 +14,7 @@ extension RustModules {
         /// The structs, enums, unions and aliases that blocks declare, which only their blocks can name.
         var blockTypes: [SizingDeclaration] = []
         var associatedTypes: [TraitAssociatedType] = []
+        var traits: [TraitSupertraits] = []
     }
 
     /// A module's type alias, which no entity records, or a block's type, with what it says about its size.
@@ -34,19 +35,32 @@ extension RustModules {
         let name: String
         /// Whether a `?Sized` bound relaxes it.
         let relaxed: Bool
-        /// The other bounds whose names may mean a trait that implies `Sized`, such as `Copy`. Whether one does
-        /// depends on what its name resolves to where the associated type is declared.
-        let sizedBounds: [String]
+        /// Its other trait bounds. A standard trait such as `Copy` implies `Sized`, and so does a trait in the
+        /// analysis that has such a supertrait. Whether one does depends on what its name resolves to where the
+        /// associated type is declared.
+        let bounds: [String]
         /// Where the associated type is declared, which is where its bounds' names resolve.
         let offset: Int
         /// The block the trait is in, if any, which no module path names.
         var block: Range<Int>?
     }
 
+    /// A trait's supertraits: the bounds after its name, and those its where clause puts on `Self`.
+    struct TraitSupertraits: Hashable, Sendable {
+        /// The inline modules the trait is in, then the trait's name.
+        let trait: [String]
+        let supertraits: [String]
+        /// Where the trait is declared, which is where its supertraits' names resolve.
+        let offset: Int
+        /// The block the trait is in, if any, which no module path names.
+        var block: Range<Int>?
+    }
+
     /// Records what a struct, enum, union or alias in a module or a block, or a trait's associated type, says about
-    /// its size. A `type` item in a trait or an impl is an associated type, which no path names. A configuration may
-    /// leave out an item that `gatesItem` says it gates, and the item's name then means another type, such as the
-    /// prelude's `String`, so such an item's size is unknown.
+    /// its size, and a trait's supertraits, which may imply `Sized`. A `type` item in a trait or an impl is an
+    /// associated type, which no path names. A configuration may leave out an item that `gatesItem` says it gates,
+    /// and the item's name then means another type, such as the prelude's `String`, so such an item's size is
+    /// unknown.
     static func recordSizing(
         of node: Node,
         in module: [String],
@@ -63,6 +77,15 @@ extension RustModules {
             recordAssociatedType(
                 node, named: identifier(written(name)), in: module, block: block, written: written, into: &facts
             )
+            return
+        }
+        if kind == "trait_item" {
+            facts.sizing.traits.append(TraitSupertraits(
+                trait: module + [identifier(written(name))],
+                supertraits: supertraits(of: node, written: written),
+                offset: node.range.location,
+                block: block
+            ))
             return
         }
         let local = parent.nodeType == "block"
@@ -87,8 +110,29 @@ extension RustModules {
     }
 
     private static let sizedKinds: Set<String> = [
-        "struct_item", "enum_item", "union_item", "type_item", "associated_type"
+        "struct_item", "enum_item", "union_item", "type_item", "associated_type", "trait_item"
     ]
+
+    /// The bounds after a trait's name and those its where clause puts on `Self`, other than lifetimes.
+    private static func supertraits(of trait: Node, written: (Node) -> String) -> [String] {
+        var supertraits: [String] = []
+        var bound = trait.child(byFieldName: "bounds")?.namedChild(at: 0)
+        while let current = bound {
+            if isTraitBound(current) {
+                supertraits.append(written(current))
+            }
+            bound = current.nextNamedSibling
+        }
+        let predicates = genericBounds(of: trait, written: written).filter { $0.subject == "Self" }
+        return supertraits + predicates.map(\.bound).filter { !$0.hasPrefix("'") }.sorted()
+    }
+
+    /// Whether a node in a list of bounds names a trait, rather than a lifetime, a `?Sized` that relaxes `Sized`,
+    /// or a comment.
+    private static func isTraitBound(_ node: Node) -> Bool {
+        let kind = node.nodeType ?? ""
+        return !["lifetime", "removed_trait_bound"].contains(kind) && !kind.hasSuffix("comment")
+    }
 
     private static func recordAssociatedType(
         _ node: Node,
@@ -102,13 +146,13 @@ extension RustModules {
               let traitName = trait.child(byFieldName: "name")
         else { return }
         var relaxed = false
-        var sizedBounds: [String] = []
+        var bounds: [String] = []
         var bound = node.child(byFieldName: "bounds")?.namedChild(at: 0)
         while let current = bound {
             if current.nodeType == "removed_trait_bound" {
                 relaxed = true
-            } else if boundMayImplySized(written(current)) {
-                sizedBounds.append(written(current))
+            } else if isTraitBound(current) {
+                bounds.append(written(current))
             }
             bound = current.nextNamedSibling
         }
@@ -116,14 +160,14 @@ extension RustModules {
             trait: module + [identifier(written(traitName))],
             name: name,
             relaxed: relaxed,
-            sizedBounds: sizedBounds,
+            bounds: bounds,
             offset: node.range.location,
             block: block
         ))
     }
 
-    /// Whether a bound, as written, may imply `Sized`: it names `Sized` itself, or a standard trait that has it as
-    /// a supertrait, such as `Copy` or `Default`, by its bare name or by a path in `std`, `core` or `alloc`. A
+    /// Whether a bound, as written, may name a standard trait that implies `Sized`: `Sized` itself, or one that has
+    /// it as a supertrait, such as `Copy` or `Default`, by its bare name or by a path in `std`, `core` or `alloc`. A
     /// module may declare or import its own trait of such a name, so the name must still resolve to the standard
     /// trait.
     static func boundMayImplySized(_ bound: String) -> Bool {

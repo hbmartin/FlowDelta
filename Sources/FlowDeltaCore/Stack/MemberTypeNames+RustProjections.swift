@@ -35,6 +35,29 @@ extension MemberTypeNames {
         )
     }
 
+    /// Whether two types name the same type, each read at its own site, with known identity. A generic parameter of
+    /// a site is the same type only as the parameter of its name that the same item declares, never a type of its
+    /// name, and a parameter that a substitution fills reads as the type the caller fills it with.
+    func rustSitedTypesAgree(_ expected: RustSitedType, _ actual: RustSitedType) -> Bool {
+        sameRustArgument(
+            rustSitedArgument(expected.spelling, at: expected.site, filling: expected.substitution),
+            rustSitedArgument(actual.spelling, at: actual.site, filling: actual.substitution),
+            depth: 0,
+            search: RustProjectionSearch(requiresKnownIdentity: true)
+        )
+    }
+
+    private func rustSitedArgument(
+        _ spelling: String, at site: RustTypeSite, filling substitution: RustSubstitution?
+    ) -> RustTypeArgument {
+        var argument = rustComparisonArgument(spelling, in: site.module, scope: site.scope, parameters: site.parameters)
+        argument.binder = site.binder
+        argument.bindings = substitution.map { filled in
+            filled.types.mapValues { rustSitedArgument($0, at: filled.site, filling: nil) }
+        } ?? [:]
+        return argument
+    }
+
     func rustBoundArgumentsAgree(
         _ expected: String,
         _ actual: String,
@@ -116,15 +139,25 @@ extension MemberTypeNames {
     }
 
     private struct RustTypeArgument {
-        let spelling: String
+        var spelling: String
         let location: RustTypeLocation
         var bindings: [String: Self] = [:]
         var parameters: Set<String> = []
         /// The reader's scope, where a trait the argument names resolves; an impl found by a projection has none.
         var scope: MemberScope?
+        /// The item that declares `parameters`, which may be written at several locations; without one, the
+        /// parameters are those of `location` alone.
+        var binder: RustBinder?
 
         func nested(_ spelling: String) -> Self {
-            Self(spelling: spelling, location: location, bindings: bindings, parameters: parameters, scope: scope)
+            var nested = self
+            nested.spelling = spelling
+            return nested
+        }
+
+        /// Whether a parameter of this argument's and one of the other's, of the same name, are the same parameter.
+        func sharesParameters(with other: Self) -> Bool {
+            binder == nil && other.binder == nil ? location == other.location : binder == other.binder
         }
 
         /// Whether a path in this argument's scope starts at a type parameter or a name the argument binds.
@@ -360,7 +393,7 @@ extension MemberTypeNames {
             return sameRustArgument(expected, substitution, depth: depth + 1, search: search)
         }
         if expected.parameters.contains(leftName) || actual.parameters.contains(rightName) {
-            return leftName == rightName && expected.location == actual.location
+            return leftName == rightName && expected.sharesParameters(with: actual)
                 && expected.parameters.contains(leftName) && actual.parameters.contains(rightName)
         }
         let left = Self.rustTypeList(expected.spelling, separator: "=")
@@ -527,14 +560,6 @@ extension MemberTypeNames {
         return parts.count == 2 ? .array(element, length: parts[1]) : .slice(element)
     }
 
-    static let standardRustTypes: [String: [String]] = [
-        "String": ["std::string::String", "alloc::string::String"],
-        "Vec": ["std::vec::Vec", "alloc::vec::Vec"],
-        "Box": ["std::boxed::Box", "alloc::boxed::Box"],
-        "Option": ["std::option::Option", "core::option::Option"],
-        "Result": ["std::result::Result", "core::result::Result"]
-    ]
-
     private static let rustPrimitives: Set<String> = [
         "bool", "char", "str", "f32", "f64", "i8", "i16", "i32", "i64", "i128", "isize",
         "u8", "u16", "u32", "u64", "u128", "usize", "true", "false"
@@ -620,18 +645,5 @@ extension MemberTypeNames {
         let external = !lexical && !localRoot
             && (standardRoot || (requiresKnownIdentity ? qualified : expanded.absolute || expanded.expanded))
         return .init(path: path, external: external, standard: false, bindings: Set(bindings), globs: globs)
-    }
-
-    static func rustArguments(in last: String) -> [String] {
-        guard let open = last.firstIndex(of: "<"), open != last.startIndex, last.last == ">" else { return [] }
-        return rustTypeList(String(last[last.index(after: open) ..< last.index(before: last.endIndex)]), separator: ",")
-    }
-
-    /// The items of a type list, split where `separator` appears outside any brackets.
-    static func rustTypeList(_ list: String, separator: String) -> [String] {
-        let syntax = RustTypeSpelling(list)
-        let separators = syntax.topLevelOffsets().filter { syntax.matches(separator, at: $0) }
-        return zip([0] + separators.map { $0 + 1 }, separators + [syntax.count])
-            .map { start, end in syntax.normalized(start ..< end) }.filter { !$0.isEmpty }
     }
 }
