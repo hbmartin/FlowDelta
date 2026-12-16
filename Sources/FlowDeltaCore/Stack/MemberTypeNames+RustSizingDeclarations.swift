@@ -23,6 +23,13 @@ extension MemberTypeNames {
         let member: String
     }
 
+    /// The trait instance that declares an associated type: the trait's origins, and its arguments other than
+    /// bindings and constraints, as written.
+    struct RustProjectionTrait: Hashable {
+        let origins: Set<RustTraitOrigin>
+        let arguments: [String]
+    }
+
     /// Records each alias, and the associated types of each trait a module declares, at its full path in each crate
     /// that includes its file. A trait in a block is not at its module's path, so its associated types say nothing
     /// about a trait of the same name there.
@@ -104,6 +111,31 @@ extension MemberTypeNames {
         }
     }
 
+    /// The trait instance that declares the associated type a projection names. `<T as Trait>::Name` names it,
+    /// resolved where the projection is written. `P::Name` takes the one trait instance among the bounds on `P` that
+    /// declares `Name`.
+    func rustProjectionTrait(
+        _ projection: RustSizingProjection, in module: RustModules.Module, scope: MemberScope, bounds: [RustSizingBound]
+    ) -> RustProjectionTrait? {
+        if let trait = projection.trait {
+            let origins = rustTraitOrigins(trait, in: module, scope: scope)
+            return RustProjectionTrait(origins: origins, arguments: Self.rustTraitArguments(trait))
+        }
+        let declaring = Set(bounds.filter { $0.subject == projection.base }.compactMap { bound in
+            let trait = rustTraitInstance(of: bound)
+            return rustAssociatedTypeIsSized(projection.member, of: trait.origins) == nil ? nil : trait
+        })
+        return declaring.count == 1 ? declaring.first : nil
+    }
+
+    /// The trait instance a bound names, resolved where the bound is written.
+    func rustTraitInstance(of bound: RustSizingBound) -> RustProjectionTrait {
+        RustProjectionTrait(
+            origins: rustTraitOrigins(Self.rustBoundTrait(bound.bound), in: bound.module, scope: bound.scope),
+            arguments: Self.rustTraitArguments(bound.bound)
+        )
+    }
+
     /// The associated type a spelling names, if it is `<T as Trait>::Name` or `P::Name` for a parameter `P`.
     static func rustSizingProjection(_ spelling: String, isParameter: (String) -> Bool) -> RustSizingProjection? {
         if spelling.hasPrefix("<") {
@@ -142,14 +174,43 @@ extension MemberTypeNames {
 
     /// The type a bound such as `Deref<Target = str>` binds to its trait's associated type `member`.
     static func rustAssociatedBinding(_ member: String, in bound: String) -> String? {
-        let arguments = rustArguments(in: RustModules.pathSegments(bound).last ?? "")
-        return arguments.lazy.compactMap { argument -> String? in
-            let syntax = RustTypeSpelling(argument)
-            guard let equals = syntax.topLevelOffsets().first(where: { syntax.matches("=", at: $0) }),
-                  syntax.normalized(0 ..< equals) == member
-            else { return nil }
-            return syntax.normalized(equals + 1 ..< syntax.count)
-        }.first
+        rustAssociatedArguments(in: bound).first { $0.name == member && $0.binds }?.value
+    }
+
+    /// The arguments of the trait a bound names, other than its bindings and constraints, such as `u8` in
+    /// `Walk<u8, Stride = str>`.
+    static func rustTraitArguments(_ bound: String) -> [String] {
+        rustArguments(in: RustModules.pathSegments(rustBoundTrait(bound)).last ?? "").filter {
+            rustAssociatedArgument($0) == nil
+        }
+    }
+
+    /// A trait argument that binds an associated type, such as `Target = str`, or constrains it, such as
+    /// `Item: Copy`.
+    private struct RustAssociatedArgument {
+        let name: String
+        /// Whether the argument binds the type rather than constrains it.
+        let binds: Bool
+        /// The type the argument binds, or the bounds of its constraint.
+        let value: String
+    }
+
+    private static func rustAssociatedArguments(in bound: String) -> [RustAssociatedArgument] {
+        rustArguments(in: RustModules.pathSegments(bound).last ?? "").compactMap(rustAssociatedArgument)
+    }
+
+    /// The associated type an argument binds or constrains, or nil for any other argument, such as a type.
+    private static func rustAssociatedArgument(_ argument: String) -> RustAssociatedArgument? {
+        let syntax = RustTypeSpelling(argument)
+        guard let split = syntax.topLevelOffsets().first(where: { index in
+            syntax.matches("=", at: index) || syntax.matches(":", at: index) && !syntax.matches("::", at: index)
+                && (index == 0 || !syntax.matches(":", at: index - 1))
+        }) else { return nil }
+        return RustAssociatedArgument(
+            name: syntax.normalized(0 ..< split),
+            binds: syntax.matches("=", at: split),
+            value: syntax.normalized(split + 1 ..< syntax.count)
+        )
     }
 
     /// Whether each associated type of a standard trait is `Sized`, by the trait's path from its crate.

@@ -5,6 +5,26 @@ import XCTest
 /// Rust `Self::` paths after PR #89: whether an associated type, or a type that a configuration gates, is `Sized`
 /// through the trait instance, module, block and bounds that declare it.
 final class PR89RustAssociatedTypeTests: XCTestCase {
+    /// A binding answers only for the trait instance it binds: `Walk<u16, Stride = u8>` says nothing about
+    /// `<T as Walk<u8>>::Stride`.
+    func testABindingAnswersOnlyForItsTraitsArguments() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        pub trait Pick { fn pick() -> u8; }
+        pub trait Walk<X> { type Stride: ?Sized; }
+        pub struct Wrap<T>(T);
+        impl<T: Walk<u8>> Wrap<T> where <T as Walk<u8>>::Stride: Sized { fn pick() -> u8 { 4 } }
+        impl<T: Walk<u8>> Pick for Wrap<T> { fn pick() -> u8 { 3 } }
+        impl<T: Walk<u8> + Walk<u16, Stride = u8>> Wrap<T> { fn other() -> u8 { Self::pick() } }
+        impl<T: Walk<u8> + Walk<u8, Stride = u8>> Wrap<T> { fn same() -> u8 { Self::pick() } }
+        impl<T: Walk<u8>> Wrap<T> { fn unbound() -> u8 { Self::pick() } }
+        """)])
+        XCTAssertEqual(callEdges(in: report, from: ["Wrap.other", "Wrap.same", "Wrap.unbound"]), [
+            "Wrap.other -> ?pick - added",
+            "Wrap.same -> Wrap.pick receiver added",
+            "Wrap.unbound -> <Wrap as Pick>.pick receiver added"
+        ])
+    }
+
     /// A trait that a block declares has its own associated types, which say nothing about a trait of the same name
     /// that the module declares, such as one that inherits the name from a supertrait.
     func testABlockTraitSaysNothingAboutTheModulesTrait() throws {

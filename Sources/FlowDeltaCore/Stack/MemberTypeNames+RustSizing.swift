@@ -138,27 +138,29 @@ extension MemberTypeNames {
         return rustTypeSizing(tail, in: declaration, remaining: &remaining)
     }
 
-    /// An associated type is `Sized` unless the trait that declares it relaxes it, and a binding such as
-    /// `Deref<Target = str>` names its type. `P::Name` finds that trait among the bounds on `P`. Only a caller's own
-    /// generic is known to leave a relaxed one unsized; an argument may still fill it with a sized type.
+    /// An associated type is `Sized` unless the trait that declares it relaxes it. A binding such as
+    /// `Deref<Target = str>` names its type, but only for the trait's own arguments: a binding on other arguments,
+    /// which may yet name the same types, leaves the size unknown. `P::Name` finds that trait among the bounds on
+    /// `P`. Only a caller's own generic is known to leave a relaxed one unsized; an argument may still fill it with
+    /// a sized type.
     private func rustProjectionSizing(
         _ projection: RustSizingProjection, in context: RustSizingContext, remaining: inout Int
     ) -> RustApplicability {
-        let bounds = context.bounds.filter { $0.subject == projection.base }.map { bound in
-            let origins = rustTraitOrigins(Self.rustBoundTrait(bound.bound), in: bound.module, scope: bound.scope)
-            return (written: bound.bound, origins: origins)
-        }
-        let origins = projection.trait.map { [rustTraitOrigins($0, in: context.module, scope: context.scope)] }
-            ?? bounds.map(\.origins).filter { rustAssociatedTypeIsSized(projection.member, of: $0) != nil }
-        guard let trait = origins.first, Set(origins).count == 1,
-              let isSized = rustAssociatedTypeIsSized(projection.member, of: trait)
+        guard let trait = rustProjectionTrait(
+            projection, in: context.module, scope: context.scope, bounds: context.bounds
+        ), let isSized = rustAssociatedTypeIsSized(projection.member, of: trait.origins)
         else { return .uncertain }
         if isSized {
             return .applies
         }
-        let bindings = Set(bounds.filter { $0.origins == trait }.compactMap {
-            Self.rustAssociatedBinding(projection.member, in: $0.written)
-        })
+        var bindings: Set<String> = []
+        for bound in context.bounds where bound.subject == projection.base {
+            guard let binding = Self.rustAssociatedBinding(projection.member, in: bound.bound) else { continue }
+            let instance = rustTraitInstance(of: bound)
+            guard instance.origins == trait.origins else { continue }
+            guard instance.arguments == trait.arguments else { return .uncertain }
+            bindings.insert(binding)
+        }
         if let binding = bindings.first, bindings.count == 1 {
             return rustTypeSizing(binding, in: context, remaining: &remaining)
         }
