@@ -18,6 +18,11 @@ package extension RustModules {
         /// The modules that unmarked `mod` items without a body declare, one for each item, whose files' inner
         /// attributes then decide; absent when there is none.
         var unmarkedExternal: [[String]]?
+        /// The files that marked `mod` items without a body load by `#[path]`, with the modules they declare, one for
+        /// each item; absent when there is none and in earlier encodings.
+        var markedPaths: [ModulePathOverride]?
+        /// The files that unmarked `mod` items without a body load by `#[path]`, as `markedPaths` lists them.
+        var unmarkedPaths: [ModulePathOverride]?
 
         var isEmpty: Bool {
             !noStd && noImplicitPrelude.isEmpty
@@ -47,6 +52,9 @@ package extension RustModules {
         /// The modules that an item marks and no unmarked item without a body declares, so that every file that such
         /// an item brings in is marked, whatever an alternate with a body says.
         let markedDeclarations: Set<Module>
+        /// The modules that each file is loaded as only by marked items without a body
+        /// (`ModuleFileChild.marked`), as alternate items can load distinct files by `#[path]`.
+        let markedLoads: [String: Set<Module>]
 
         /// Places each file's attributes in the modules that the file is, in each crate that compiles it. A module is
         /// a crate and a path in it, which alternate `mod` items gated by opposite configuration predicates share.
@@ -54,7 +62,12 @@ package extension RustModules {
         /// declares it is marked, as the one that compiles then is. An item without a body is also marked when every
         /// file of its module marks its own top, and a module that no item declares, such as a crate root, is marked
         /// when its files are. A file without attributes marks nothing, so all of its `mod` items are unmarked.
-        init(files: [String: Set<Module>], declarations: [String: ModuleDeclarations], editions: [String: Int]) {
+        init(
+            files: [String: Set<Module>],
+            declarations: [String: ModuleDeclarations],
+            editions: [String: Int],
+            markedLoads: [String: Set<Module>] = [:]
+        ) {
             var noStd: Set<String> = []
             var marked: Set<Module> = []
             var markedFiles: Set<Module> = []
@@ -106,11 +119,13 @@ package extension RustModules {
             self.markedTops = markedTops
             self.markedBodies = markedBodies
             markedDeclarations = marked.subtracting(unmarkedExternal)
+            self.markedLoads = markedLoads
         }
 
         /// Whether no file or item marks anything.
         var isUnmarked: Bool {
             noImplicitPrelude.isEmpty && markedTops.isEmpty && markedBodies.isEmpty && markedDeclarations.isEmpty
+                && markedLoads.isEmpty
         }
 
         /// The modules that a file's `mod` items with a body declare, one for each item.
@@ -164,6 +179,8 @@ package extension RustModules {
         var attributes = PreludeAttributes()
         var inline: [[String]] = []
         var external: [[String]] = []
+        var markedPaths: [ModulePathOverride] = []
+        var unmarkedPaths: [ModulePathOverride] = []
         let top = items(of: root)
         attributes.noStd = root.nodeType == "source_file" && inner("no_std", in: top)
         let file = inner("no_implicit_prelude", in: top)
@@ -177,6 +194,14 @@ package extension RustModules {
                 let body = item.child(byFieldName: "body").map(items(of:))
                 let inside = body.map { inner("no_implicit_prelude", in: $0) } ?? false
                 let marked = enclosing || hasOuterMarker(item) || inside
+                if body == nil, let path = modulePathAttribute(of: item, in: text) {
+                    let loaded = ModulePathOverride(module: module + [child], path: path)
+                    if marked {
+                        markedPaths.append(loaded)
+                    } else {
+                        unmarkedPaths.append(loaded)
+                    }
+                }
                 if marked {
                     attributes.noImplicitPrelude.append(module + [child])
                 } else if body == nil {
@@ -191,6 +216,8 @@ package extension RustModules {
         }
         attributes.unmarkedInline = inline.isEmpty ? nil : inline
         attributes.unmarkedExternal = external.isEmpty ? nil : external
+        attributes.markedPaths = markedPaths.isEmpty ? nil : markedPaths
+        attributes.unmarkedPaths = unmarkedPaths.isEmpty ? nil : unmarkedPaths
         return attributes
     }
 }
@@ -210,6 +237,18 @@ extension RustModules.ModuleDeclarations {
         var declarations = self
         declarations.prelude = prelude?.isEmpty == false ? prelude : nil
         return declarations
+    }
+
+    /// Whether `#[no_implicit_prelude]` marks every `mod` item without a body in the file that declares `module` and
+    /// loads `path` by `#[path]`, or, without a `path`, the module's conventional file. Where the attributes list no
+    /// such item's path, as in earlier encodings, every unmarked item without a body that declares the module counts.
+    func marksFile(of module: [String], path: String?) -> Bool {
+        guard let prelude else { return false }
+        if let path, prelude.markedPaths != nil || prelude.unmarkedPaths != nil {
+            let item = RustModules.ModulePathOverride(module: module, path: path)
+            return prelude.markedPaths?.contains(item) == true && prelude.unmarkedPaths?.contains(item) != true
+        }
+        return prelude.noImplicitPrelude.contains(module) && prelude.unmarkedExternal?.contains(module) != true
     }
 }
 
@@ -239,7 +278,8 @@ package extension RustModules.Index {
     /// The implicit prelude of code written in the file, inside its inline modules `inline`, which compiles in
     /// `module`, one of the file's modules followed by `inline`. The code compiles only where its file or inline body
     /// does, so where it is written decides, whatever an alternate declaration of the module says: a marker at the
-    /// top of the file, on every item without a body that declares the file's module, or on every body in the file at
+    /// top of the file, on every item without a body that declares the file's module, on every such item that loads
+    /// the file itself, as alternate items can load distinct files by `#[path]`, or on every body in the file at
     /// `inline` takes the prelude away. The modules around the file's own module count as `prelude(of:)` reads them,
     /// and the module's own answer applies where the file does not compile it.
     func prelude(of module: RustModules.Module, file: String, inline: [String]) -> RustModules.Prelude {
@@ -249,7 +289,8 @@ package extension RustModules.Index {
         guard depth >= 0, module.path.dropFirst(depth).elementsEqual(inline), modules(at: file).contains(own)
         else { return prelude(of: module) }
         let marked = hasMarkedAncestor(own, through: depth - 1) || preludes.markedTops.contains(file)
-            || preludes.markedDeclarations.contains(own) || preludes.markedBodies[file]?.contains(inline) == true
+            || preludes.markedDeclarations.contains(own) || preludes.markedLoads[file]?.contains(own) == true
+            || preludes.markedBodies[file]?.contains(inline) == true
         return prelude(of: module, marked: marked)
     }
 

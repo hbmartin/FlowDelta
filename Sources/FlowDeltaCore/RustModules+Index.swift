@@ -62,6 +62,14 @@ extension RustModules {
         var ancestors: Set<String> = []
     }
 
+    /// The modules each file is, those it is wherever the configuration predicates go, and those that only marked
+    /// `mod` items without a body load it as (`ModuleFileChild.marked`), as `mod` declarations reach them.
+    private struct FollowedModules {
+        var files: [String: Set<Module>] = [:]
+        var unconditional: [String: Set<Module>] = [:]
+        var markedLoads: [String: Set<Module>] = [:]
+    }
+
     struct LocatedUse<Entry: Hashable & Sendable>: Hashable, Sendable {
         let file: String
         let entry: Entry
@@ -120,33 +128,22 @@ extension RustModules {
                 let production = !SourcePathRole.isTest(path) && declarations[path]?.conditional != true
                 return .init(file: .init(root: path), module: .init(crate: root, path: []), unconditional: production)
             }
-            let (declaredFiles, unconditional) = Self.followDeclarations(
+            let followed = Self.followDeclarations(
                 from: pending, in: declarations, layouts: layouts, unavailable: context.unavailableModulePaths ?? []
             )
             for (path, layout) in layouts {
                 if let root = layout.root {
-                    guard declaredFiles[path]?.contains(.init(crate: root, path: [])) == true else { continue }
+                    guard followed.files[path]?.contains(.init(crate: root, path: [])) == true else { continue }
                     rootsByDirectory[layout.directory, default: []].insert(root)
                     declaredByRoot[root] = declarations[path]?.external ?? []
                 }
             }
-            productionTestNamedFiles = Self.productionTestNamedFiles(in: unconditional.keys)
-            var resolved = declaredFiles
-            // A file no changed `mod` tree reaches belongs to the roots of its directory that declare its top module,
-            // or to all of them when none does, as a library and a binary share `src/`.
+            productionTestNamedFiles = Self.productionTestNamedFiles(in: followed.unconditional.keys)
+            var resolved = followed.files
             for (path, layout) in layouts where resolved[path] == nil {
-                let roots = rootsByDirectory[layout.directory, default: []]
-                let declaring = roots.filter { root in
-                    declaredByRoot[root, default: []].contains { layout.module.starts(with: $0) }
-                }
-                let crates: Set<String> = if !declaring.isEmpty {
-                    declaring
-                } else if roots.count > 1 || roots.first?.hasSuffix("/lib.rs") == true {
-                    roots
-                } else {
-                    [layout.directory]
-                }
-                resolved[path] = Set(crates.map { Module(crate: $0, path: layout.module) })
+                resolved[path] = Self.unreachedModules(
+                    of: layout, rootsByDirectory: rootsByDirectory, declaredByRoot: declaredByRoot
+                )
             }
             declaredModules = Set(resolved.flatMap { path, modules in
                 modules.flatMap { module in
@@ -191,7 +188,28 @@ extension RustModules {
                 among: crates, packageSources: packageSources, targetPackages: targets, libraries: libraries
             )
             let editions = Self.editions(of: crates, context: context, sources: packageSources, libraries: libraries)
-            preludes = Preludes(files: resolved, declarations: declarations, editions: editions)
+            preludes = Preludes(
+                files: resolved, declarations: declarations, editions: editions, markedLoads: followed.markedLoads
+            )
+        }
+
+        /// The modules of a file that no changed `mod` tree reaches: those of the roots of its directory that declare
+        /// its top module, or of all of them when none does, as a library and a binary share `src/`.
+        private static func unreachedModules(
+            of layout: Layout, rootsByDirectory: [String: Set<String>], declaredByRoot: [String: [[String]]]
+        ) -> Set<Module> {
+            let roots = rootsByDirectory[layout.directory, default: []]
+            let declaring = roots.filter { root in
+                declaredByRoot[root, default: []].contains { layout.module.starts(with: $0) }
+            }
+            let crates: Set<String> = if !declaring.isEmpty {
+                declaring
+            } else if roots.count > 1 || roots.first?.hasSuffix("/lib.rs") == true {
+                roots
+            } else {
+                [layout.directory]
+            }
+            return Set(crates.map { Module(crate: $0, path: layout.module) })
         }
 
         private static func moduleLayouts(
@@ -315,12 +333,12 @@ extension RustModules {
             in declarations: [String: ModuleDeclarations],
             layouts: [String: Layout],
             unavailable: [String]
-        ) -> ([String: Set<Module>], [String: Set<Module>]) {
+        ) -> FollowedModules {
             let available = Set(declarations.keys).union(unavailable)
             let every = followDeclarations(roots, in: declarations, available: available)
             let rootIndices = Dictionary(uniqueKeysWithValues: roots.indices.map { (roots[$0].module.crate, $0) })
             let claims = roots.map { entry in
-                Set(every.0[entry.file.path, default: []].compactMap { module in
+                Set(every.files[entry.file.path, default: []].compactMap { module in
                     module.path.isEmpty ? nil : rootIndices[module.crate]
                 })
             }
@@ -371,16 +389,16 @@ extension RustModules {
 
         private static func followDeclarations(
             _ roots: [PendingModule], in declarations: [String: ModuleDeclarations], available: Set<String>
-        ) -> ([String: Set<Module>], [String: Set<Module>]) {
+        ) -> FollowedModules {
             var pending = roots
-            var resolved: [String: Set<Module>] = [:]
-            var unconditional: [String: Set<Module>] = [:]
+            var followed = FollowedModules()
+            var unmarkedLoads: [String: Set<Module>] = [:]
             while let entry = pending.popLast() {
                 let file = entry.file.path
                 let module = entry.module
                 let always = entry.unconditional
-                let reached = resolved[file, default: []].insert(module).inserted
-                let proven = always && unconditional[file, default: []].insert(module).inserted
+                let reached = followed.files[file, default: []].insert(module).inserted
+                let proven = always && followed.unconditional[file, default: []].insert(module).inserted
                 guard reached || proven, let facts = declarations[file] else { continue }
                 let ancestors = entry.ancestors.union([file])
                 for child in entry.file.children(in: facts) {
@@ -389,15 +407,20 @@ extension RustModules {
                     else { continue }
                     let included = always && facts.unconditional?.contains(child.module) == true
                         && contents.conditional != true
-                    pending.append(.init(
-                        file: target,
-                        module: Module(crate: module.crate, path: module.path + child.module),
-                        unconditional: included,
-                        ancestors: ancestors
-                    ))
+                    let loaded = Module(crate: module.crate, path: module.path + child.module)
+                    if child.marked {
+                        followed.markedLoads[target.path, default: []].insert(loaded)
+                    } else {
+                        unmarkedLoads[target.path, default: []].insert(loaded)
+                    }
+                    pending.append(.init(file: target, module: loaded, unconditional: included, ancestors: ancestors))
                 }
             }
-            return (resolved, unconditional)
+            for (file, modules) in unmarkedLoads {
+                followed.markedLoads[file]?.subtract(modules)
+            }
+            followed.markedLoads = followed.markedLoads.filter { !$0.value.isEmpty }
+            return followed
         }
 
         private static func declarationContext(for sources: [String: SourceSnapshot]) -> RevisionContext {

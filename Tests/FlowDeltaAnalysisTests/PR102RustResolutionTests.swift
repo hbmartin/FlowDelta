@@ -140,6 +140,72 @@ final class PR102RustResolutionTests: XCTestCase, RustResolutionFixtures {
         )
     }
 
+    /// Alternate declarations of `m` load distinct files by `#[path]`, and `#[no_implicit_prelude]` marks only the
+    /// one that loads `marked.rs`. Code in that file compiles only where that declaration does, so it has no
+    /// implicit prelude whatever the other declaration says, and the call reaches the local `Dup::clone`, as Cargo
+    /// builds it. Code in `unmarked.rs` keeps the prelude however the marked alternate reads, so `Clone::clone` and
+    /// `Dup::clone` both apply and the call has no single target, as in a file that both alternates load.
+    func testAnAlternateFileKeepsItsOwnDeclarationsPreludeMarker() throws {
+        let marked = try cloneEdges([
+            "src/lib.rs": Self.alternatePaths,
+            "src/marked.rs": Self.dupBody,
+            "src/unmarked.rs": "pub fn other() {}\n"
+        ], from: "copy")
+        XCTAssertEqual(marked, ["copy -> <Token as Dup>.clone receiver added"])
+        let unmarked = try cloneEdges([
+            "src/lib.rs": Self.alternatePaths,
+            "src/marked.rs": "pub fn other() {}\n",
+            "src/unmarked.rs": Self.dupBody
+        ], from: "copy")
+        XCTAssertEqual(unmarked, ["copy -> ?clone - added"])
+        let shared = try cloneEdges([
+            "src/lib.rs": Self.alternatePaths.replacingOccurrences(of: "unmarked.rs", with: "marked.rs"),
+            "src/marked.rs": Self.dupBody
+        ], from: "copy")
+        XCTAssertEqual(shared, ["copy -> ?clone - added"])
+    }
+
+    /// Which file each alternate declaration loads, and whether it is marked, survive a saved revision context. An
+    /// earlier encoding, which lists no item's `#[path]` among the prelude attributes, still decodes, and there an
+    /// unmarked alternate leaves every file of the module unmarked, as before.
+    func testAlternateFilesPreludeMarkersSurviveSavedContext() throws {
+        let facts = try XCTUnwrap(RustModules.moduleDeclarations(in: Self.alternatePaths))
+        let decoded = try JSONDecoder().decode(RustModules.ModuleDeclarations.self, from: JSONEncoder().encode(facts))
+        XCTAssertEqual(decoded, facts)
+        let root = RustModules.ModuleFile(root: "src/lib.rs")
+        let children = root.children(in: decoded).map { "\($0.module) \($0.files.map(\.path)) \($0.marked)" }
+        XCTAssertEqual(children, [#"["m"] ["src/marked.rs"] true"#, #"["m"] ["src/unmarked.rs"] false"#])
+        let legacy = """
+        {"external":[["m"],["m"]],"declared":[["m"],["m"]],
+         "modulePaths":[{"module":["m"],"path":"marked.rs"},{"module":["m"],"path":"unmarked.rs"}],
+         "prelude":{"noStd":false,"noImplicitPrelude":[["m"]],"unmarkedExternal":[["m"]]}}
+        """
+        let prior = try JSONDecoder().decode(RustModules.ModuleDeclarations.self, from: Data(legacy.utf8))
+        XCTAssertNil(prior.prelude?.markedPaths)
+        XCTAssertEqual(root.children(in: prior).map(\.marked), [false, false])
+    }
+
+    /// Alternate declarations of `m`, gated by opposite configuration predicates, that load `marked.rs` and
+    /// `unmarked.rs` by `#[path]`, where `#[no_implicit_prelude]` marks the first.
+    private static let alternatePaths = """
+    #[cfg(unix)]
+    #[path = "marked.rs"]
+    #[no_implicit_prelude]
+    mod m;
+    #[cfg(not(unix))]
+    #[path = "unmarked.rs"]
+    mod m;
+    """
+
+    /// A module body that declares a local `Dup` with a `clone` that borrows, implements it for the root's `Token`,
+    /// which implements `Clone` too, and calls `clone` on a `Token`.
+    private static let dupBody = """
+    use crate::Token;
+    trait Dup { fn clone(&self) -> Token; }
+    impl Dup for Token { fn clone(&self) -> Token { Token } }
+    pub fn copy(x: Token) -> Token { x.clone() }
+    """
+
     /// A library whose modules `a` and `b` each include `shared.rs`, which implements `super::Trait` for
     /// `super::other::Token`: in `a` the library's `Fetch` for its `Token` in the module `types`, which has an
     /// inherent `fetch` that borrows, and in `b` its own `Trait` for its own `Token`. The root's `run` calls `fetch`
