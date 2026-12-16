@@ -52,8 +52,22 @@ public struct CoverageParseLimits: Hashable, Sendable {
 
     public static let `default` = CoverageParseLimits()
 
-    /// How many records a parser reads between checks for cancellation.
+    /// How many units of work a parser does between checks for cancellation.
     static let cancellationInterval = 4096
+}
+
+/// Checks for cancellation at its first call and then once every `CoverageParseLimits.cancellationInterval`
+/// calls. A parser calls it for every line it reads, blank or not, and every line a Go block expands to, so it
+/// stops promptly whatever the layout of its text.
+struct CoverageCancellationCheckpoint {
+    private var calls = 0
+
+    mutating func check() throws {
+        if calls.isMultiple(of: CoverageParseLimits.cancellationInterval) {
+            try Task.checkCancellation()
+        }
+        calls &+= 1
+    }
 }
 
 /// Why coverage text could not be read.

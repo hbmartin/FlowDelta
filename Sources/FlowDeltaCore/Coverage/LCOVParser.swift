@@ -11,10 +11,10 @@
 public enum LCOVParser {
     public static func parse(_ text: String, limits: CoverageParseLimits = .default) throws -> CoverageData {
         var reader = Reader(maximumEntries: limits.maximumEntries)
-        for (number, line) in CoverageText.lines(text) where !line.isEmpty {
-            if number.isMultiple(of: CoverageParseLimits.cancellationInterval) {
-                try Task.checkCancellation()
-            }
+        var checkpoint = CoverageCancellationCheckpoint()
+        for (number, line) in CoverageText.lines(text) {
+            try checkpoint.check()
+            guard !line.isEmpty else { continue }
             do throws(CoverageParseError.Reason) {
                 try reader.read(line)
             } catch {
