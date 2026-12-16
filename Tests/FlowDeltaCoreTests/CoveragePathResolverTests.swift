@@ -266,6 +266,41 @@ final class CoveragePathResolverTests: XCTestCase {
         XCTAssertEqual(other.suffixWork, walked, "Each nested path walks its components and is set aside")
     }
 
+    /// Matching by suffix builds a tree of the changed files' components only when some coverage file is left for
+    /// it: one that no changed file took, read under no root that says where its files are. Without one, every
+    /// changed file left is unmatched, so thousands of changed files beside one coverage file cost no tree. The tree
+    /// of the changed files whose names hold a `\` holds those files alone.
+    func testNoSuffixTreeIsBuiltWithoutCoverageLeftToMatch() {
+        let count = 1000
+        let paths = (0 ..< count).map { "p\($0)/src/file.swift" }
+        let resolver = CoveragePathResolver()
+        func assertUnmatched(_ resolution: CoveragePathResolution, _ unmatched: [String], _ context: String) {
+            XCTAssertEqual(resolution.diagnostics.map(\.path), unmatched.sorted(), context)
+            XCTAssertEqual(Set(resolution.diagnostics.map(\.code)), [.unmatchedFile], context)
+            XCTAssertEqual(resolution.diagnostics.flatMap(\.coveragePaths), [], context)
+        }
+
+        let suffix = resolver.resolveCountingSuffixWork(paths, in: coverage(["/ci/p0/src/file.swift"]))
+        XCTAssertEqual(suffix.resolution.matches.map(\.kind), [.suffix])
+        XCTAssertGreaterThan(suffix.suffixTreeNodes, 0, "A coverage file is left, so the tree is built to match it")
+
+        let exact = resolver.resolveCountingSuffixWork(paths, in: coverage(["p0/src/file.swift"]))
+        XCTAssertEqual(exact.resolution.matches.map(\.kind), [.exact])
+        assertUnmatched(exact.resolution, Array(paths.dropFirst()), "exact")
+        XCTAssertEqual(exact.suffixWork, 0)
+        XCTAssertEqual(exact.suffixTreeNodes, 0, "The one coverage file was taken, so no tree was built")
+
+        let placed = CoveragePathResolver(roots: [CoverageRoot(prefix: "/ci", directory: "lib")])
+            .resolveCountingSuffixWork(paths, in: coverage(["/ci/p0/src/file.swift"]))
+        XCTAssertEqual(placed.resolution.matches, [])
+        assertUnmatched(placed.resolution, paths, "placed")
+        XCTAssertEqual(placed.suffixTreeNodes, 0, "The one coverage file is where its root says, so no tree was built")
+
+        let odd = resolver.resolveCountingSuffixWork(paths + ["a/odd\\name.swift"], in: coverage(["p0/src/file.swift"]))
+        assertUnmatched(odd.resolution, Array(paths.dropFirst()) + ["a/odd\\name.swift"], "odd")
+        XCTAssertEqual(odd.suffixTreeNodes, 2, "Only the changed file whose name holds a \\ is in a tree")
+    }
+
     func testCoveragePathShorterThanTheRepositoryPathMatchesBySuffix() {
         let resolution = resolved(["packages/web/src/app.ts"], coverage: ["src/app.ts"])
         XCTAssertEqual(resolution.match(for: "packages/web/src/app.ts")?.kind, .suffix)

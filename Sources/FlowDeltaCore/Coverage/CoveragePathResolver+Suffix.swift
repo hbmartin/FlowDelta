@@ -14,6 +14,8 @@ struct CoverageSuffixMatching {
     private(set) var matches: [String: Int] = [:]
     /// The components coverage files walked in the tree, and the changed files gathered or examined for them.
     private(set) var work = 0
+    /// The nodes of the tree of the changed files' components, or 0 when it was not built.
+    private(set) var treeNodes = 0
 
     /// Each unresolved changed file's best coverage files, as candidates that share at least two components.
     private var viable: [String: [(file: Int, score: Int)]] = [:]
@@ -88,8 +90,12 @@ struct CoverageSuffixMatching {
     /// with it. The work grows with the paths' components, not with how many changed files share a file name. The
     /// tree hands out the changed files at or below a node as one slice, and knows whether they hold a resolved
     /// file, so a coverage file that best matches a resolved file is set aside without gathering the files below.
+    ///
+    /// Without a coverage file to score, no changed file has a candidate, so it builds no tree.
     private mutating func score() {
+        guard files.indices.contains(where: { !used.contains($0) && !files[$0].isAuthoritative }) else { return }
         let tree = SuffixTree(targets) { resolved.contains(targets[$0].path) }
+        treeNodes = tree.nodeCount
         for (index, file) in files.enumerated() where !used.contains(index) && !file.isAuthoritative {
             let count = file.components.count
             var node = SuffixTree.root
@@ -219,6 +225,11 @@ struct SuffixTree {
         for target in order {
             resolvedBefore.append(resolvedBefore[resolvedBefore.count - 1] + (resolved(target) ? 1 : 0))
         }
+    }
+
+    /// The nodes other than the root: one for each distinct suffix of a changed file's components.
+    var nodeCount: Int {
+        children.count - 1
     }
 
     func child(of node: Int, named component: String) -> Int? {

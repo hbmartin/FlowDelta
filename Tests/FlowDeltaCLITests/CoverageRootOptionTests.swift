@@ -19,6 +19,7 @@ final class CoverageRootOptionTests: XCTestCase {
             ("example.com/tools=./tools/gen/", explicit("example.com/tools", "tools/gen")),
             ("/ci=a//b/./c", explicit("/ci", "a/b/c")),
             ("/ci=a\\b", explicit("/ci", "a/b")),
+            ("tools\\checkout=vendor", explicit("tools\\checkout", "vendor")),
             ("/ci=tools/../cmd", explicit("/ci", "cmd")),
             ("/ci=tools/..", explicit("/ci", "")),
             ("/ci=.", explicit("/ci", "")),
