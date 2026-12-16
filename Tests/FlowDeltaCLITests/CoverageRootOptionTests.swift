@@ -42,6 +42,8 @@ final class CoverageRootOptionTests: XCTestCase {
             "x=/abs": "--coverage-root x=/abs gives the directory /abs, which must be relative to the repository's "
                 + "root.",
             "x=~/d": "--coverage-root x=~/d gives the directory ~/d, which must be relative to the repository's root.",
+            "x=\\abs": "--coverage-root x=\\abs gives the directory \\abs, which must be relative to the repository's "
+                + "root.",
             "x=../d": "--coverage-root x=../d gives the directory ../d, which leaves the repository.",
             "x=a/../../d": "--coverage-root x=a/../../d gives the directory a/../../d, which leaves the repository."
         ]
@@ -57,6 +59,15 @@ final class CoverageRootOptionTests: XCTestCase {
             XCTAssertTrue(result.error.hasPrefix("Error: \(message)\n"), result.error)
             XCTAssertEqual(result.output, "", value)
         }
+    }
+
+    /// The value splits at its last `=`, so a prefix that holds `=` needs a trailing `=`, which reads as the
+    /// repository's root, and the help says so.
+    func testHelpTellsAPrefixHoldingAnEqualsSignToEndWithOne() throws {
+        let help = FlowDeltaCommand.helpMessage(for: AnalyzeCommand.self, columns: 1000)
+        XCTAssertTrue(help.contains("a prefix that holds = takes a trailing =, as in /tmp/build=/project="), help)
+        XCTAssertEqual(try CoverageOptions.root("/tmp/build=/project="), CoverageRoot(prefix: "/tmp/build=/project"))
+        XCTAssertThrowsError(try CoverageOptions.root("/tmp/build=/project"), "Without it, /project is a directory")
     }
 
     func testGoModulesInSubdirectoriesResolveUnderTheirDirectories() throws {

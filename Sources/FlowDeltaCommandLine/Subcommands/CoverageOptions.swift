@@ -44,9 +44,10 @@ struct CoverageOptions: ParsableArguments {
             """
             A prefix coverage paths carry before repository-relative paths: the checkout's directory, for \
             absolute paths, or a Go module path. prefix=dir reads the paths under prefix as paths in the \
-            repository directory dir, such as a Go module's own directory; the value splits at its last =. \
-            Repeatable; each coverage path takes the longest prefix that leads it. A prefix starting with /, . or ~ \
-            is made absolute.
+            repository directory dir, such as a Go module's own directory, and matches them there only. The value \
+            splits at its last =, so a prefix that holds = takes a trailing =, as in /tmp/build=/project=; an \
+            empty dir is the repository's root. Repeatable; each coverage path takes the longest prefix that leads \
+            it. A prefix starting with /, . or ~ is made absolute.
             """,
             valueName: "prefix[=dir]"
         )
@@ -110,9 +111,10 @@ struct CoverageOptions: ParsableArguments {
         }
     }
 
-    /// A `--coverage-root` value as a root: `PREFIX`, or `PREFIX=DIR` split at the last `=`. DIR must be relative and
-    /// stay in the repository; it is given without `.` components or a trailing `/`, and each `..` removes the
-    /// component before it.
+    /// A `--coverage-root` value as a root: `PREFIX`, or `PREFIX=DIR` split at the last `=`, so a prefix that holds
+    /// `=` needs a trailing `=` for an empty DIR, the repository's root. DIR must be relative and stay in the
+    /// repository, so it cannot start with `/`, `\` or `~`; it is given without `.` components or a trailing `/`,
+    /// and each `..` removes the component before it.
     static func root(_ value: String) throws -> CoverageRoot {
         guard let separator = value.lastIndex(of: "=") else { return CoverageRoot(prefix: value) }
         let prefix = String(value[..<separator])
@@ -123,7 +125,7 @@ struct CoverageOptions: ParsableArguments {
                     + "module path."
             )
         }
-        guard !directory.hasPrefix("/"), !directory.hasPrefix("~") else {
+        guard !directory.hasPrefix("/"), !directory.hasPrefix("\\"), !directory.hasPrefix("~") else {
             throw ValidationError(
                 "--coverage-root \(value) gives the directory \(directory), which must be relative to the "
                     + "repository's root."
