@@ -66,7 +66,9 @@ public struct CoverageRoot: Hashable, Sendable {
     /// coverage paths do, so a prefix without components, such as `/`, matches nothing. It is read as the path it
     /// leads is: with `/` alone when the path is read as Git reads it, so `/ci/repo\copy` leads
     /// `/ci/repo\copy/src\foo.swift` and leaves `src\foo.swift`, and with `\` too when `\` also separates the path,
-    /// so `C:\ci` leads `C:\ci\src\foo.swift` and leaves `src/foo.swift`.
+    /// so `C:\ci` leads `C:\ci\src\foo.swift` and leaves `src/foo.swift`. A path read as Git reads it may also
+    /// separate with `/` the folders the prefix separates with `\`, so `tools\checkout` leads
+    /// `tools/checkout/src/foo.swift` too, and leaves `src/foo.swift`.
     public let prefix: String
     /// The repository-relative directory the prefix stands for, or the empty string for the repository's root. A
     /// directory without components, such as `.`, also stands for the repository's root. Like a changed file's
@@ -98,16 +100,17 @@ public struct CoverageRoot: Hashable, Sendable {
 /// reading stands when it names a changed file, as written or under a root, or when it may match by suffix a changed
 /// file whose name holds a `\`, so `/ci/src/odd\name.swift` stays for `src/odd\name.swift` and is not given to
 /// `src/odd/name.swift`. Otherwise `\` also separates its components, as tools on Windows write them, so
-/// `C:\ci\src\foo.swift` can match `src/foo.swift`. Each reading reads the roots' prefixes as it reads the path.
-/// Without `matchesBySuffix`, the host has already matched coverage to repository paths, so a coverage path is read
-/// only as Git reads it, and a `\` never separates.
+/// `C:\ci\src\foo.swift` can match `src/foo.swift`. Each reading reads the roots' prefixes as it reads the path,
+/// and the Git reading also reads them with `\` as a separator, so `tools\checkout` leads
+/// `tools/checkout/src/foo.swift`. Without `matchesBySuffix`, the host has already matched coverage to repository
+/// paths, so a coverage path is read only as Git reads it, and a `\` in it never separates.
 ///
 /// A coverage path takes the root whose prefix components lead its own and leave at least one more: of several,
-/// the root with the most prefix components, and of roots with the same prefix, the first given. The path is then
-/// read as the root's directory followed by the rest of the path. Under a root at the repository's root that is
-/// not exclusive, a path that already names a changed file as written stays as written. Coverage paths that then
-/// name the same file, such as `./src/x.ts`, `src/x.ts` and `/repo/src/x.ts` under the root `/repo`, are one file
-/// and their records merge.
+/// the root whose prefix leads the most of its components, and of roots that lead as many, the first given. The
+/// path is then read as the root's directory followed by the rest of the path. Under a root at the repository's
+/// root that is not exclusive, a path that already names a changed file as written stays as written. Coverage
+/// paths that then name the same file, such as `./src/x.ts`, `src/x.ts` and `/repo/src/x.ts` under the root
+/// `/repo`, are one file and their records merge.
 ///
 /// Each changed file takes the coverage file with the same components. Failing that, it takes a unique suffix
 /// match: the shorter path's components end the longer one's, sharing at least two components, and neither path
@@ -152,11 +155,12 @@ public struct CoveragePathResolver: Hashable, Sendable {
     /// Resolves `paths` as `resolve(_:in:)` does, and counts the work matching by suffix took: the components the
     /// coverage paths walked among the changed files' components, and the changed files it gathered or examined
     /// for them. Tests bound it to show that the work grows with the paths' components, not with how many changed
-    /// files share a suffix.
+    /// files share a suffix. It also counts the nodes of the trees of changed files' components it built, one for
+    /// each distinct suffix of a changed file in a tree, so tests can show which trees it left unbuilt.
     package func resolveCountingSuffixWork(
         _ paths: [String],
         in coverage: CoverageData
-    ) -> (resolution: CoveragePathResolution, suffixWork: Int) {
+    ) -> (resolution: CoveragePathResolution, suffixWork: Int, suffixTreeNodes: Int) {
         var suffixWork = 0
         var componentsByPath: [String: [String]] = [:]
         for path in paths where !path.isEmpty {
@@ -164,11 +168,10 @@ public struct CoveragePathResolver: Hashable, Sendable {
         }
         let targets = componentsByPath.map { CoverageTarget(path: $0.key, components: $0.value) }
             .sorted { $0.path < $1.path }
-        let files = spellings(
-            of: coverage,
-            targetComponents: Set(componentsByPath.values),
-            backslashed: SuffixTree(targets.filter { $0.path.contains("\\") })
-        )
+        // A tree of only the changed files whose names hold a `\`, which are few if any.
+        let backslashed = SuffixTree(targets.filter { $0.path.contains("\\") })
+        var suffixTreeNodes = backslashed.nodeCount
+        let files = spellings(of: coverage, targetComponents: Set(componentsByPath.values), backslashed: backslashed)
         let fileIndex = Dictionary(
             files.enumerated().map { ($1.components, $0) },
             uniquingKeysWith: { first, _ in first }
@@ -189,6 +192,7 @@ public struct CoveragePathResolver: Hashable, Sendable {
             )
             diagnostics = suffix.run()
             suffixWork = suffix.work
+            suffixTreeNodes += suffix.treeNodes
             for (path, index) in suffix.matches {
                 resolved[path] = (index, .suffix)
             }
@@ -203,7 +207,8 @@ public struct CoveragePathResolver: Hashable, Sendable {
         }
         return (
             CoveragePathResolution(matches: matches, diagnostics: diagnostics, coverageByPath: coverageByPath),
-            suffixWork
+            suffixWork,
+            suffixTreeNodes
         )
     }
 
@@ -272,20 +277,29 @@ public struct CoveragePathResolver: Hashable, Sendable {
         return (leading.map { $0.root.directory + plain.dropFirst($0.prefixCount) } ?? plain, leading?.root)
     }
 
-    /// The root whose prefix, read with `\` as a separator or not, leads `components` with the most components, the
-    /// first given of several with the same prefix, and the prefix's component count, or nil when no root's prefix
-    /// leads them and leaves at least one more.
+    /// The root whose prefix leads `components` with the most components, the first given of several that lead as
+    /// many, and how many components its prefix leads, or nil when no root's prefix leads them and leaves at least
+    /// one more.
+    ///
+    /// Components read with `\` as a separator take a prefix read the same way. Components read as Git reads them
+    /// take a prefix read either way, since `/` may separate the folders a prefix separates with `\`, as
+    /// `tools/checkout/src/foo.swift` separates those of `tools\checkout`. Of the two readings of a prefix that holds
+    /// a `\`, only one can lead them: a component that holds a `\` never equals one split at `\`.
     private static func root(
         leading components: [String],
         splittingBackslashes: Bool,
         among roots: [RootComponents]
     ) -> (root: RootComponents, prefixCount: Int)? {
+        func count(_ prefix: [String]) -> Int {
+            !prefix.isEmpty && components.count > prefix.count && components.starts(with: prefix) ? prefix.count : 0
+        }
         var best: (root: RootComponents, prefixCount: Int)?
         for root in roots {
-            let prefix = splittingBackslashes ? root.windowsPrefix : root.gitPrefix
-            guard !prefix.isEmpty, components.count > prefix.count, components.starts(with: prefix) else { continue }
-            if prefix.count > (best?.prefixCount ?? 0) {
-                best = (root, prefix.count)
+            let prefixCount = splittingBackslashes
+                ? count(root.windowsPrefix)
+                : max(count(root.gitPrefix), count(root.windowsPrefix))
+            if prefixCount > (best?.prefixCount ?? 0) {
+                best = (root, prefixCount)
             }
         }
         return best
@@ -317,7 +331,8 @@ public struct CoveragePathResolver: Hashable, Sendable {
 private struct RootComponents {
     /// The prefix separated by `/` alone, which leads a coverage path read as Git reads it.
     let gitPrefix: [String]
-    /// The prefix separated by `/` and `\`, which leads a coverage path read as tools on Windows write it.
+    /// The prefix separated by `/` and `\`, which leads a coverage path read as tools on Windows write it, and one
+    /// read as Git reads it that separates the same folders with `/`.
     let windowsPrefix: [String]
     let directory: [String]
     /// Whether the root says where the files under its prefix are: it has a directory, or it is exclusive.

@@ -110,11 +110,13 @@ package extension MemberIndex {
     }
 
     /// The full path of the type a Rust entity is or is declared in, as `typePath(of:)` gives it, except that a
-    /// member's `impl` type is named through the `use` declarations in scope where the member is.
+    /// member's `impl` type is named through the `use` declarations in scope where the member is, and, where the
+    /// crates compiling it are of Rust 2015 (`absoluteAtRoot`), a type that starts with `::` from the crate root.
     internal static func rustTypePath(
         of entity: SourceEntity,
         facts: RustModules.FileFacts?,
-        module: [String]
+        module: [String],
+        absoluteAtRoot: Bool = false
     ) -> [String] {
         if entity.kind == .type || entity.kind == .typeExtension {
             return module + [RustModules.identifier(entity.name)]
@@ -123,7 +125,9 @@ package extension MemberIndex {
         let inline = RustModules.inlineModules(of: entity)
         let offset = entity.range.start.utf16Offset
         let visible = facts?.imports.filter { $0.module == inline && ($0.scope?.contains(offset) ?? true) } ?? []
-        let written = RustModules.pathSegments(RustModules.receiverPointee(owner))
+        let pointee = RustModules.receiverPointee(owner)
+        // A path that starts with `::` begins at the crate root in Rust 2015, as one that starts with `crate::` does.
+        let written = (absoluteAtRoot && pointee.hasPrefix("::") ? ["crate"] : []) + RustModules.pathSegments(pointee)
         let expansion = RustModules.expandImports(
             written,
             imports: visible,

@@ -105,7 +105,7 @@ final class PR91GitPatchTests: XCTestCase {
     /// `foo.swift` became `bar.swift`, and a directory `foo.swift` took its place, whose `Child.swift` is the old
     /// `baz.swift`. The whole comparison pairs `foo.swift` with `bar.swift`, but a diff of only their paths also
     /// sees `foo.swift/Child.swift`, closer to the old file, and pairs it instead, which would make `bar.swift` a
-    /// new file. The renamed file's diff compares its two blobs, so it keeps the comparison's pairing.
+    /// new file. The renamed file's diff names its file on each side, so it keeps the comparison's pairing.
     func testARenamedFileKeepsTheComparisonsPairingWhenADirectoryTakesItsOldPath() async throws {
         let repository = try TemporaryGitRepository()
         let body = (1 ... 12).map { "let value\($0) = \($0)\n" }.joined()
@@ -159,40 +159,69 @@ final class PR91GitPatchTests: XCTestCase {
         XCTAssertEqual(movedHunks.map(\.newLines), [DiffLineSpan(start: 15, count: 1)])
     }
 
-    /// A blob diff's headers name the blobs. Relabeled, they read as git writes the paths when it diffs the two
-    /// files by name: quoted when a path holds a double quote, a tab or a byte outside ASCII, with a tab after a
-    /// `---` or `+++` path that holds a space, and in a binary file's `Binary files` line too.
-    func testARelabeledBlobDiffNamesThePathsAsGitDoes() throws {
+    /// A renamed file's diff is git's diff of its two paths without the lines that name the rename, so its headers
+    /// name the paths as git writes them: quoted when a path holds a double quote, a tab or a byte outside ASCII, with
+    /// a tab after a `---` or `+++` path that holds a space, and in a binary file's `Binary files` line too.
+    func testARenamedFilesDiffNamesThePathsAsGitDoes() throws {
         let repository = try TemporaryGitRepository()
         try repository.git(["config", "core.quotePath", "true"])
+        let body = (1 ... 6).map { "let value\($0) = \($0)\n" }.joined()
         let renames = [
             ("Old.swift", "New.swift"),
             ("Old Name.swift", "New \"Name\" \u{754C}.swift"),
             ("t\tab.swift", "\u{301}x.swift")
         ]
         for (old, _) in renames {
-            try repository.write("let a = 1\nlet b = 2\n", to: old)
+            try repository.write(body + "let a = 1\n", to: old)
         }
-        try repository.write(Data([0x61, 0x00, 0x62, 0x0A]), to: "Old.bin")
+        let bytes = Data(repeating: 0x61, count: 64) + [0x00]
+        try repository.write(bytes + [0x62, 0x0A], to: "Old.bin")
         try repository.commit("base")
         for (old, new) in renames {
             try repository.remove(old)
-            try repository.write("let a = 1\nlet b = 3\n", to: new)
+            try repository.write(body + "let a = 2\n", to: new)
         }
         try repository.remove("Old.bin")
-        try repository.write(Data([0x61, 0x00, 0x63, 0x0A]), to: "New.bin")
+        try repository.write(bytes + [0x63, 0x0A], to: "New.bin")
         try repository.commit("target")
+        let (base, target) = try (repository.objectID("HEAD^"), repository.objectID("HEAD"))
 
         for (old, new) in renames + [("Old.bin", "New.bin")] {
-            let blobs = try (repository.objectID("HEAD^:\(old)"), repository.objectID("HEAD:\(new)"))
-            let output = try repository.git(Command.blobArguments(oldObjectID: blobs.0, newObjectID: blobs.1))
-            let named = try repository.git(["diff"] + Command.options + ["HEAD^:\(old)", "HEAD:\(new)", "--"])
-            XCTAssertEqual(Command.patch(relabeling: output, oldPath: old, newPath: new), named, "\(old) -> \(new)")
+            let named = try repository.git(XCTUnwrap(
+                Command.renameArguments(base: .commit(base), target: .commit(target), oldPath: old, newPath: new)
+            ))
+            let paths = try repository.git(
+                Command.arguments(base: .commit(base), target: .commit(target), path: new, oldPath: old)
+            )
+            XCTAssertTrue(paths.contains("\nrename to "), paths)
+            let unrenamed = paths.split(separator: "\n", omittingEmptySubsequences: false).filter { line in
+                !["similarity index ", "rename from ", "rename to "].contains { line.hasPrefix($0) }
+            }
+            XCTAssertEqual(named, unrenamed.joined(separator: "\n"), "\(old) -> \(new)")
+            if new.hasSuffix(".bin") {
+                XCTAssertTrue(named.contains("\nBinary files "), named)
+            } else {
+                let patches = try UnifiedDiffParser().parse(named)
+                XCTAssertEqual(patches.map(\.oldPath), [old], named)
+                XCTAssertEqual(patches.map(\.newPath), [new], named)
+            }
         }
-        XCTAssertEqual(Command.patch(relabeling: "", oldPath: "Old.swift", newPath: "New.swift"), "")
         XCTAssertEqual(
-            Command.blobArguments(oldObjectID: "1111", newObjectID: "2222"),
-            ["--literal-pathspecs", "diff"] + Command.options + ["1111", "2222", "--"]
+            try Command.renameArguments(
+                base: .commit("1111"),
+                target: .index,
+                oldPath: "Old.swift",
+                newPath: "1:N.swift"
+            ),
+            ["--literal-pathspecs", "diff"] + Command.options + ["1111:Old.swift", ":0:1:N.swift", "--"]
         )
+        XCTAssertNil(try Command.renameArguments(
+            base: .commit("1111"),
+            target: .workingTree,
+            oldPath: "a",
+            newPath: "b"
+        ))
+        XCTAssertNil(try Command.renameArguments(base: .index, target: .workingTree, oldPath: "a", newPath: "b"))
+        XCTAssertThrowsError(try Command.renameArguments(base: .index, target: .index, oldPath: "a", newPath: "b"))
     }
 }

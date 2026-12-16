@@ -163,13 +163,47 @@ package extension LCOVParser {
     /// merge into checksums that all match it; a part recorded for another text matches no convention, and neither
     /// does an empty part.
     static func checksum(_ checksum: String, matchesLine line: Substring.UTF8View) -> Bool {
-        // The conventions differ only in carriage returns and form feeds.
-        let conventions: [LineChecksumConvention] = line.contains { $0 == UInt8(ascii: "\r") || $0 == formFeed }
-            ? LineChecksumConvention.allCases
-            : [.lcov]
-        let expected = Set(conventions.map { Self.checksum(ofLine: line, convention: $0) })
-        return checksum.split(separator: ",", omittingEmptySubsequences: false)
-            .allSatisfy { expected.contains(String($0)) }
+        Self.checksum(checksum, matchesLine: line) { Self.checksum(ofLine: line, convention: $0) }
+    }
+
+    /// Whether `checksum` matches the line whose checksum by each convention `digest` gives, as
+    /// `checksum(_:matchesLine:)` decides. It asks `digest` for each convention's checksum at most once, and only when
+    /// it needs it: lcov's first, which most checksums are, and another only for a part that is not lcov's of a line
+    /// that holds a carriage return or a form feed, since the conventions differ only in those. Tests count what it
+    /// asks for.
+    static func checksum(
+        _ checksum: String,
+        matchesLine line: Substring.UTF8View,
+        digest: (LineChecksumConvention) -> String
+    ) -> Bool {
+        let lcov = digest(.lcov)
+        // Most checksums are one tool's, without a comma, and lcov's checksum of the line.
+        if checksum == lcov {
+            return true
+        }
+        var conventionsDiffer: Bool?
+        var keepingCarriageReturns: String?
+        var coveragePy: String?
+        func known(_ convention: LineChecksumConvention, in cache: inout String?) -> String {
+            if let cached = cache {
+                return cached
+            }
+            let computed = digest(convention)
+            cache = computed
+            return computed
+        }
+        func matches(_ part: Substring) -> Bool {
+            if part == lcov {
+                return true
+            }
+            if conventionsDiffer == nil {
+                conventionsDiffer = line.contains { $0 == UInt8(ascii: "\r") || $0 == formFeed }
+            }
+            return conventionsDiffer == true
+                && (part == known(.lcovKeepingCarriageReturns, in: &keepingCarriageReturns)
+                    || part == known(.coveragePy, in: &coveragePy))
+        }
+        return checksum.split(separator: ",", omittingEmptySubsequences: false).allSatisfy(matches)
     }
 
     /// The lines of `text` as lcov reads them to checksum, by 0-based line: the UTF-8 bytes between line feeds.

@@ -57,6 +57,56 @@ final class CoveragePathReadingTests: XCTestCase {
         }
     }
 
+    /// A prefix written with `\`, as the command line's `tools\checkout=vendor` keeps it, also leads a coverage
+    /// path that separates the same folders with `/`, read as Git reads it. The root says where its files are, so
+    /// `tools/checkout/src/foo.swift` is `vendor/src/foo.swift`, even when a changed file has the path as written.
+    func testABackslashedPrefixLeadsAGitReadingThatSeparatesItsFoldersWithSlashes() {
+        let key = "tools/checkout/src/foo.swift"
+        let expected = [CoveragePathMatch(path: "vendor/src/foo.swift", coveragePaths: [key], kind: .root)]
+        for matchesBySuffix in [true, false] {
+            let resolver = CoveragePathResolver(
+                roots: [CoverageRoot(prefix: "tools\\checkout", directory: "vendor", exclusive: true)],
+                matchesBySuffix: matchesBySuffix
+            )
+            let context = "matchesBySuffix: \(matchesBySuffix)"
+
+            let mapped = resolver.resolve(["vendor/src/foo.swift"], in: coverage([key]))
+            XCTAssertEqual(mapped.matches, expected, context)
+            XCTAssertEqual(mapped.diagnostics, [], context)
+
+            let both = resolver.resolve([key, "vendor/src/foo.swift"], in: coverage([key]))
+            XCTAssertEqual(both.matches, expected, context)
+            XCTAssertNotNil(both.coverage(for: "vendor/src/foo.swift"), context)
+            XCTAssertNil(both.coverage(for: key), context)
+            XCTAssertEqual(both.diagnostics.map(\.path), [key], context)
+            XCTAssertEqual(both.diagnostics.map(\.code), [.unmatchedFile], context)
+        }
+    }
+
+    /// Of the roots that lead a path, the one whose prefix leads the most of its components wins, however its
+    /// prefix separates them: `/ci\x=vendor` leads all of `/ci/x/src/foo.swift` that `/ci` leads and more, in
+    /// either order, so the coverage is `vendor/src/foo.swift`'s and never `x/src/foo.swift`'s.
+    func testALongerPrefixWrittenWithBackslashesWinsOverAShorterOne() {
+        let key = "/ci/x/src/foo.swift"
+        let expected = [CoveragePathMatch(path: "vendor/src/foo.swift", coveragePaths: [key], kind: .root)]
+        let shorter = CoverageRoot(prefix: "/ci")
+        let longer = CoverageRoot(prefix: "/ci\\x", directory: "vendor", exclusive: true)
+        for roots in [[shorter, longer], [longer, shorter]] {
+            let resolver = CoveragePathResolver(roots: roots)
+            let context = "roots: \(roots.map(\.prefix))"
+
+            let mapped = resolver.resolve(["vendor/src/foo.swift"], in: coverage([key]))
+            XCTAssertEqual(mapped.matches, expected, context)
+            XCTAssertEqual(mapped.diagnostics, [], context)
+
+            let both = resolver.resolve(["x/src/foo.swift", "vendor/src/foo.swift"], in: coverage([key]))
+            XCTAssertEqual(both.matches, expected, context)
+            XCTAssertNil(both.coverage(for: "x/src/foo.swift"), context)
+            XCTAssertEqual(both.diagnostics.map(\.path), ["x/src/foo.swift"], context)
+            XCTAssertEqual(both.diagnostics.map(\.code), [.unmatchedFile], context)
+        }
+    }
+
     /// A coverage path whose Git reading may match a changed file by suffix stays as Git reads it, so it can match
     /// only as that reading does: `/ci/checkout/src/odd\name.swift` ends `src/odd\name.swift`, and its coverage is
     /// that file's and never the sibling `src/odd/name.swift`'s, which only the Windows reading ends.

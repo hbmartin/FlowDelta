@@ -44,7 +44,8 @@ public enum CoverageFormat: String, Codable, CaseIterable, Sendable {
 
     /// Parses `text` in the format it appears to be in, within `limits`. Text with no records, such as an empty
     /// file, holds no coverage. Looking for the first record checks for cancellation as a parse does, before it reads
-    /// each line, so a cancelled task throws `CancellationError` even for such text, without scanning any of it.
+    /// each line, so a cancelled task throws `CancellationError` even for such text, without scanning any of it. It
+    /// checks again when it stops looking, so cancellation that comes while it scans a long line stops it too.
     public static func parse(detecting text: String, limits: CoverageParseLimits = .default) throws -> CoverageData {
         var checkpoint = CoverageCancellationCheckpoint()
         return try parse(detecting: CoverageText.lines(text), limits: limits, checkpoint: &checkpoint)
@@ -52,7 +53,8 @@ public enum CoverageFormat: String, Codable, CaseIterable, Sendable {
 
     /// Parses `lines` in the format they appear to be in, as `parse(detecting:limits:)` does, checking for
     /// cancellation at `checkpoint`. It reads `lines` twice: up to the first record to detect their format, and then
-    /// from the start to parse them, and one checkpoint counts both readings.
+    /// from the start to parse them, and one checkpoint counts both readings. It checks once more between the two,
+    /// whatever the count, so cancellation that comes while it reads the last line it looks at stops it there.
     package static func parse(
         detecting lines: some Sequence<CoverageTextLine>,
         limits: CoverageParseLimits,
@@ -66,6 +68,9 @@ public enum CoverageFormat: String, Codable, CaseIterable, Sendable {
                 break
             }
         }
+        // The last line read may have been long, and cancellation may have come while it was read: stop now rather
+        // than return no coverage, or parse the text from the start up to the next periodic check.
+        try checkpoint.checkNow()
         guard let first else {
             return CoverageData(files: [])
         }

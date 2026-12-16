@@ -239,8 +239,8 @@ final class GitUnifiedDiffCommandTests: XCTestCase {
     }
 
     /// Run in the top level by a git without FlowDelta's environment, the commands print the provider's diffs for every
-    /// pair, a renamed file, whose blobs are compared, and an untracked one; `--literal-pathspecs` keeps `[id].swift`
-    /// from matching `i.swift`.
+    /// pair, a renamed file, which is named on each side, and an untracked one; `--literal-pathspecs` keeps
+    /// `[id].swift` from matching `i.swift`.
     func testTheCommandsPrintTheProvidersDiffs() async throws {
         let repository = try TemporaryGitRepository()
         let body = (1 ... 12).map { "let value\($0) = \($0)\n" }.joined()
@@ -269,18 +269,15 @@ final class GitUnifiedDiffCommandTests: XCTestCase {
         for (spec, base, target) in comparisons {
             let comparison = try await GitCLIRevisionProvider().comparison(repositoryURL: repository.url, spec: spec)
             for file in comparison.files {
-                if let old = file.old?.path, old != file.path, case let .commit(from) = base,
-                   case let .commit(to) = target
+                if let old = file.old?.path, old != file.path,
+                   let arguments = try Command.renameArguments(
+                       base: base,
+                       target: target,
+                       oldPath: old,
+                       newPath: file.path
+                   )
                 {
-                    let arguments = try Command.blobArguments(
-                        oldObjectID: repository.objectID("\(from):\(old)"),
-                        newObjectID: repository.objectID("\(to):\(file.path)")
-                    )
-                    let output = try git(arguments, in: repository)
-                    XCTAssertEqual(
-                        Command.patch(relabeling: output, oldPath: old, newPath: file.path),
-                        file.unifiedDiff
-                    )
+                    XCTAssertEqual(try git(arguments, in: repository), file.unifiedDiff, "\(spec) \(file.path)")
                     diffs += 1
                     continue
                 }

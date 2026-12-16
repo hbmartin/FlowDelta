@@ -230,7 +230,8 @@ package struct MemberIndex: Sendable {
             facts: reader?.scriptFacts,
             paths: scriptModulePaths[side],
             rustFacts: reader?.rustFacts,
-            rustModule: isRust ? rustModules[side]?.agreedPath(of: entity) : nil
+            rustModule: isRust ? rustModules[side]?.agreedPath(of: entity) : nil,
+            rustAbsoluteAtRoot: isRust && rustModules[side]?.startsAbsolutePathsAtRoot(of: entity) == true
         )
     }
 
@@ -247,16 +248,23 @@ package struct MemberIndex: Sendable {
     /// The full path of the type an entity is or is declared in (`typePath(of:)`), as its file's facts place it: in
     /// a script's ambient module, under its canonical module path, or for a Rust member, the type its `impl` names
     /// through the `use` declarations of its file that are in scope there, so `impl Cart` after `use super::Cart`
-    /// in `src/cart/ops.rs` extends `["cart", "Cart"]`.
+    /// in `src/cart/ops.rs` extends `["cart", "Cart"]`. `rustAbsoluteAtRoot` says that the crates compiling a Rust
+    /// entity are of Rust 2015, where a path that starts with `::` begins at the crate root.
     static func indexedTypePath(
         of entity: SourceEntity,
         facts: ScriptModuleFacts?,
         paths: ScriptModulePaths? = nil,
         rustFacts: RustModules.FileFacts? = nil,
-        rustModule: [String]? = nil
+        rustModule: [String]? = nil,
+        rustAbsoluteAtRoot: Bool = false
     ) -> [String] {
         if rustFacts != nil || rustModule != nil {
-            return rustTypePath(of: entity, facts: rustFacts, module: rustModule ?? RustModules.module(of: entity))
+            return rustTypePath(
+                of: entity,
+                facts: rustFacts,
+                module: rustModule ?? RustModules.module(of: entity),
+                absoluteAtRoot: rustAbsoluteAtRoot
+            )
         }
         let path = typePath(of: entity)
         guard !path.isEmpty else { return path }
