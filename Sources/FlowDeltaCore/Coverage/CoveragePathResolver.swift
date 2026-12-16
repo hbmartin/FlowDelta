@@ -155,11 +155,12 @@ public struct CoveragePathResolver: Hashable, Sendable {
     /// Resolves `paths` as `resolve(_:in:)` does, and counts the work matching by suffix took: the components the
     /// coverage paths walked among the changed files' components, and the changed files it gathered or examined
     /// for them. Tests bound it to show that the work grows with the paths' components, not with how many changed
-    /// files share a suffix.
+    /// files share a suffix. It also counts the nodes of the trees of changed files' components it built, one for
+    /// each distinct suffix of a changed file in a tree, so tests can show which trees it left unbuilt.
     package func resolveCountingSuffixWork(
         _ paths: [String],
         in coverage: CoverageData
-    ) -> (resolution: CoveragePathResolution, suffixWork: Int) {
+    ) -> (resolution: CoveragePathResolution, suffixWork: Int, suffixTreeNodes: Int) {
         var suffixWork = 0
         var componentsByPath: [String: [String]] = [:]
         for path in paths where !path.isEmpty {
@@ -167,11 +168,10 @@ public struct CoveragePathResolver: Hashable, Sendable {
         }
         let targets = componentsByPath.map { CoverageTarget(path: $0.key, components: $0.value) }
             .sorted { $0.path < $1.path }
-        let files = spellings(
-            of: coverage,
-            targetComponents: Set(componentsByPath.values),
-            backslashed: SuffixTree(targets.filter { $0.path.contains("\\") })
-        )
+        // A tree of only the changed files whose names hold a `\`, which are few if any.
+        let backslashed = SuffixTree(targets.filter { $0.path.contains("\\") })
+        var suffixTreeNodes = backslashed.nodeCount
+        let files = spellings(of: coverage, targetComponents: Set(componentsByPath.values), backslashed: backslashed)
         let fileIndex = Dictionary(
             files.enumerated().map { ($1.components, $0) },
             uniquingKeysWith: { first, _ in first }
@@ -192,6 +192,7 @@ public struct CoveragePathResolver: Hashable, Sendable {
             )
             diagnostics = suffix.run()
             suffixWork = suffix.work
+            suffixTreeNodes += suffix.treeNodes
             for (path, index) in suffix.matches {
                 resolved[path] = (index, .suffix)
             }
@@ -206,7 +207,8 @@ public struct CoveragePathResolver: Hashable, Sendable {
         }
         return (
             CoveragePathResolution(matches: matches, diagnostics: diagnostics, coverageByPath: coverageByPath),
-            suffixWork
+            suffixWork,
+            suffixTreeNodes
         )
     }
 
