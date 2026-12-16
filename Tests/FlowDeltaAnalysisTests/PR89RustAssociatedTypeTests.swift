@@ -25,6 +25,41 @@ final class PR89RustAssociatedTypeTests: XCTestCase {
         ])
     }
 
+    /// A required projection names the trait where the function that requires it is written, not where its caller
+    /// is, even when the caller's module declares a trait of the same name.
+    func testARequiredProjectionNamesTheTraitWhereItIsWritten() throws {
+        let report = try analyzeMembers([
+            ("src/lib.rs", .rust, "", """
+            mod first;
+            mod second;
+            pub trait Pick { fn pick() -> u8; }
+            pub struct Wrap<T>(T);
+            pub struct Keep<T>(T);
+            """),
+            ("src/first.rs", .rust, "", """
+            use crate::{Keep, Pick, Wrap};
+            pub trait Side { type Item: ?Sized; }
+            pub trait Edge { type Item; }
+            impl<T: Side> Wrap<T> where <T as Side>::Item: Sized { fn pick() -> u8 { 4 } }
+            impl<T: Side> Pick for Wrap<T> { fn pick() -> u8 { 3 } }
+            impl<T: Edge> Keep<T> where <T as Edge>::Item: Sized { fn pick() -> u8 { 4 } }
+            impl<T: Edge> Pick for Keep<T> { fn pick() -> u8 { 3 } }
+            """),
+            ("src/second.rs", .rust, "", """
+            use crate::{Keep, Pick, Wrap};
+            use crate::first::{Edge as OtherEdge, Side as OtherSide};
+            pub trait Side { type Item; }
+            pub trait Edge { type Item: ?Sized; }
+            impl<T: OtherSide> Wrap<T> { fn picker() -> u8 { Self::pick() } }
+            impl<T: OtherEdge> Keep<T> { fn keeper() -> u8 { Self::pick() } }
+            """)
+        ])
+        XCTAssertEqual(callEdges(in: report, from: ["Wrap.picker", "Keep.keeper"]), [
+            "Keep.keeper -> Keep.pick receiver added",
+            "Wrap.picker -> <Wrap as Pick>.pick receiver added"
+        ])
+    }
+
     /// A trait that a block declares has its own associated types, which say nothing about a trait of the same name
     /// that the module declares, such as one that inherits the name from a supertrait.
     func testABlockTraitSaysNothingAboutTheModulesTrait() throws {

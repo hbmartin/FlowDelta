@@ -138,6 +138,21 @@ extension MemberTypeNames {
         return rustTypeSizing(tail, in: declaration, remaining: &remaining)
     }
 
+    /// Whether the associated type a projection names is `Sized`, where `parameters` are the caller's own generics.
+    func rustProjectionSizing(
+        _ projection: RustSizingProjection,
+        in module: RustModules.Module,
+        scope: MemberScope,
+        parameters: [String: RustApplicability],
+        bounds: [RustSizingBound]
+    ) -> RustApplicability {
+        var remaining = 128
+        let context = RustSizingContext(
+            module: module, scope: scope, parameters: parameters, bounds: bounds, rigid: true
+        )
+        return rustProjectionSizing(projection, in: context, remaining: &remaining)
+    }
+
     /// An associated type is `Sized` unless the trait that declares it relaxes it. A binding such as
     /// `Deref<Target = str>` names its type, but only for the trait's own arguments: a binding on other arguments,
     /// which may yet name the same types, leaves the size unknown. `P::Name` finds that trait among the bounds on

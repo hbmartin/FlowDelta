@@ -21,6 +21,8 @@ extension MemberTypeNames {
         let base: String
         let trait: String?
         let member: String
+        /// The origins of `trait` where the projection is written, when it is sized in another module.
+        var origins: Set<RustTraitOrigin>?
     }
 
     /// The trait instance that declares an associated type: the trait's origins, and its arguments other than
@@ -111,14 +113,14 @@ extension MemberTypeNames {
         }
     }
 
-    /// The trait instance that declares the associated type a projection names. `<T as Trait>::Name` names it,
-    /// resolved where the projection is written. `P::Name` takes the one trait instance among the bounds on `P` that
-    /// declares `Name`.
+    /// The trait instance that declares the associated type a projection names. `<T as Trait>::Name` names it, with
+    /// the origins the projection carries from where it is written, or else those `Trait` has in `module`. `P::Name`
+    /// takes the one trait instance among the bounds on `P` that declares `Name`.
     func rustProjectionTrait(
         _ projection: RustSizingProjection, in module: RustModules.Module, scope: MemberScope, bounds: [RustSizingBound]
     ) -> RustProjectionTrait? {
         if let trait = projection.trait {
-            let origins = rustTraitOrigins(trait, in: module, scope: scope)
+            let origins = projection.origins ?? rustTraitOrigins(trait, in: module, scope: scope)
             return RustProjectionTrait(origins: origins, arguments: Self.rustTraitArguments(trait))
         }
         let declaring = Set(bounds.filter { $0.subject == projection.base }.compactMap { bound in

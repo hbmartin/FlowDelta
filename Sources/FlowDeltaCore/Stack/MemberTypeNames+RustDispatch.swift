@@ -297,8 +297,18 @@ extension MemberTypeNames {
             return .applies
         }
         if rustIsSized(required, relaxed: false) {
-            let subject = Self.rustNormalized(bindings[predicate.subject] ?? predicate.subject)
-            return rustSizing(subject, own: own, module: module, available: available)
+            // A subject the call binds is the caller's type. Any other is written where the bound is, which is where
+            // the trait of a projection such as `<T as Side>::Item` resolves.
+            if let actual = bindings[predicate.subject] {
+                return rustSizing(Self.rustNormalized(actual), own: own, module: module, available: available)
+            }
+            return rustSizing(
+                Self.rustNormalized(predicate.subject),
+                own: own,
+                module: module,
+                available: available,
+                writtenIn: required.location
+            )
         }
         let mustHave = rustTraitOrigins(bound, in: required.location.module, scope: required.location.scope)
         guard mustHave.count == 1 else {
@@ -382,9 +392,15 @@ extension MemberTypeNames {
 
     /// Whether `subject`, a type the caller writes in `module`, is `Sized`: a type parameter unless the caller
     /// relaxes it, and `Self` as its impl's type. A trait's default function may run for an unsized `Self`. A
-    /// predicate the caller states for `Self`, or for the impl's type as written, decides before its structure.
+    /// predicate the caller states for `Self`, or for the impl's type as written, decides before its structure. A
+    /// subject that a bound at `writtenIn` writes, rather than the caller, names the trait of a projection such as
+    /// `<T as Side>::Item` there.
     private func rustSizing(
-        _ subject: String, own: RustSelfContext, module: RustModules.Module, available: [ScopedRustBound]
+        _ subject: String,
+        own: RustSelfContext,
+        module: RustModules.Module,
+        available: [ScopedRustBound],
+        writtenIn location: RustBoundScope? = nil
     ) -> RustApplicability {
         if let stated = rustStatedSizing(of: subject, in: available) {
             return stated
@@ -411,7 +427,13 @@ extension MemberTypeNames {
                 scope: $0.location.scope
             )
         }
-        return rustTypeSizing(written, in: module, scope: scope, parameters: sizing, bounds: bounds)
+        guard var projection = Self.rustSizingProjection(written, isParameter: { sizing[$0] != nil }) else {
+            return rustTypeSizing(written, in: module, scope: scope, parameters: sizing, bounds: bounds)
+        }
+        if let location, written == subject, let trait = projection.trait {
+            projection.origins = rustTraitOrigins(trait, in: location.module, scope: location.scope)
+        }
+        return rustProjectionSizing(projection, in: module, scope: scope, parameters: sizing, bounds: bounds)
     }
 
     /// What the caller's predicates on `subject` say about its size: `Sized` proves it, and `?Sized` lifts it.
