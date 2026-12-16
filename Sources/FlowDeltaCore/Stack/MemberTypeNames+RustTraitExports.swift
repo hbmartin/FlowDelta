@@ -127,7 +127,7 @@ extension MemberTypeNames {
     }
 
     /// Whether the trait is one of the builtin prelude's, whose identity is its bare name.
-    static func isRustPreludeTrait(_ origin: RustTraitOrigin) -> Bool {
+    package static func isRustPreludeTrait(_ origin: RustTraitOrigin) -> Bool {
         guard case let .standard(path) = origin, path.count == 1, let name = path.first else { return false }
         return preludeTraits.contains(name)
     }

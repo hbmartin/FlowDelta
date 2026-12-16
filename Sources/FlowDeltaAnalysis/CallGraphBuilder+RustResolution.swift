@@ -40,8 +40,13 @@ extension CallResolver {
         )
     }
 
-    /// An exactly visible trait with a usable receiver takes precedence over speculative re-exports. Inherent
-    /// methods and inferred trait methods still compete in receiver order when there is no such trait.
+    /// An exactly visible trait that a use or a glob names, with a usable receiver, takes precedence over speculative
+    /// re-exports. A trait in scope only through the implicit prelude competes with them in receiver order instead,
+    /// and keeps the call only when the probe does not reach one of them at a strictly earlier step. Rust probes each
+    /// step before it looks at where a method comes from, so on an owned receiver a re-exported trait's method that
+    /// takes `self` comes before `Clone::clone(&self)`; at the same step the prelude trait keeps the call, as the
+    /// re-export would make it ambiguous. Inherent methods and inferred trait methods still compete in receiver order
+    /// when there is no exactly visible trait.
     func rustEligible(
         _ candidates: [Callable],
         site: CallSite,
@@ -51,18 +56,27 @@ extension CallResolver {
         isPinned: Bool = false
     ) -> [Callable] {
         let exact = candidates.filter { rustDotEligible($0, site: site, for: caller, receiverCrate: receiverCrate) }
-        if receiver == nil {
-            guard exact.isEmpty else { return exact }
-        } else {
-            let exactTraits = exact.filter { $0.rustTrait != nil }
-            guard rustImpls(exactTraits, receiver: receiver, isPinned: isPinned).isEmpty else { return exact }
-        }
+        guard receiver != nil || exact.isEmpty else { return exact }
+        let exactTraits = exact.filter { $0.rustTrait != nil }
+        let named = exactTraits.filter { !rustIsPreludeTrait($0) }
+        guard rustImpls(named, receiver: receiver, isPinned: isPinned).isEmpty else { return exact }
         let exactNodes = Set(exact.map(\.node))
-        return exact + candidates.filter {
+        let lenient = candidates.filter {
             !exactNodes.contains($0.node) && rustDotEligible(
                 $0, site: site, for: caller, receiverCrate: receiverCrate, lenient: true
             )
         }
+        guard !rustImpls(exactTraits, receiver: receiver, isPinned: isPinned).isEmpty else { return exact + lenient }
+        let first = rustImpls(exactTraits + lenient, receiver: receiver, isPinned: isPinned)
+        return first.contains { exactNodes.contains($0.node) } ? exact : exact + lenient
+    }
+
+    /// Whether the candidate implements one of the implicit prelude's traits, which are in method scope whatever the
+    /// caller imports.
+    private func rustIsPreludeTrait(_ candidate: Callable) -> Bool {
+        let origins = candidate.rustTraitOrigins.values
+        return !origins.isEmpty && origins
+            .allSatisfy { !$0.isEmpty && $0.allSatisfy(MemberTypeNames.isRustPreludeTrait) }
     }
 
     /// Each crate that compiles the caller checks the trait of its own receiver type, when the receiver's crate is
