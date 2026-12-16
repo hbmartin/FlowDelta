@@ -29,6 +29,15 @@ public struct CoverageData: Codable, Hashable, Sendable {
         self.revision = revision
     }
 
+    /// Decodes as `init(files:revision:)` builds coverage, so entries that share a path merge and sort.
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(
+            files: container.decode([FileCoverage].self, forKey: .files),
+            revision: container.decodeIfPresent(RevisionIdentity.self, forKey: .revision)
+        )
+    }
+
     /// The coverage recorded for the source at exactly `path`, if any.
     public func file(at path: String) -> FileCoverage? {
         files.first { $0.path == path }
@@ -83,6 +92,17 @@ public struct FileCoverage: Codable, Hashable, Sendable {
         self.branches = branchByKey.values.sorted { $0.key < $1.key }
     }
 
+    /// Decodes as `init(path:lines:branches:sourceDigest:)` builds coverage, so records merge and sort.
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(
+            path: container.decode(String.self, forKey: .path),
+            lines: container.decode([LineCoverage].self, forKey: .lines),
+            branches: container.decode([BranchCoverage].self, forKey: .branches),
+            sourceDigest: container.decodeIfPresent(String.self, forKey: .sourceDigest)
+        )
+    }
+
     /// The records of every file in `files` merged under `path`, with their digests merged as `merging(_:)` merges
     /// them.
     package init(path: String, merging files: [FileCoverage]) {
@@ -113,7 +133,8 @@ public struct FileCoverage: Codable, Hashable, Sendable {
         guard !checksummed.isEmpty else { return nil }
         let textLines = LCOVParser.checksumLines(of: text)
         return checksummed.first { line in
-            line.line >= textLines.count || line.checksum != LCOVParser.checksum(ofLine: textLines[line.line])
+            !textLines.indices.contains(line.line)
+                || line.checksum != LCOVParser.checksum(ofLine: textLines[line.line])
         }?.line
     }
 
@@ -147,6 +168,17 @@ public struct LineCoverage: Codable, Hashable, Sendable {
         self.hits = max(0, hits)
         self.isPartial = isPartial && hits > 0 ? true : nil
         self.checksum = checksum?.isEmpty == false ? checksum : nil
+    }
+
+    /// Decodes as `init(line:hits:isPartial:checksum:)` builds a record. A line below 0 is corrupt data.
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(
+            line: CoverageLineDecoding.line(in: container, forKey: .line),
+            hits: container.decode(Int.self, forKey: .hits),
+            isPartial: container.decodeIfPresent(Bool.self, forKey: .isPartial) ?? false,
+            checksum: container.decodeIfPresent(String.self, forKey: .checksum)
+        )
     }
 
     /// The line's state ignoring branch records.
@@ -184,6 +216,17 @@ public struct BranchCoverage: Codable, Hashable, Sendable {
         self.taken = taken.map { max(0, $0) }
     }
 
+    /// Decodes as `init(line:block:branch:taken:)` builds a record. A line below 0 is corrupt data.
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(
+            line: CoverageLineDecoding.line(in: container, forKey: .line),
+            block: container.decode(String.self, forKey: .block),
+            branch: container.decode(String.self, forKey: .branch),
+            taken: container.decodeIfPresent(Int.self, forKey: .taken)
+        )
+    }
+
     struct Key: Hashable, Comparable {
         let line: Int
         let block: String
@@ -202,6 +245,23 @@ public struct BranchCoverage: Codable, Hashable, Sendable {
         guard let taken, let otherTaken = other.taken else { return taken == nil ? other : self }
         let (sum, overflow) = taken.addingReportingOverflow(otherTaken)
         return BranchCoverage(line: line, block: block, branch: branch, taken: overflow ? Int.max : sum)
+    }
+}
+
+/// Reads the 0-based line of a coverage record.
+private enum CoverageLineDecoding {
+    /// The line at `key`, or a `DecodingError.dataCorrupted` when it is below 0, which the record's initializer
+    /// refuses.
+    static func line<Key: CodingKey>(in container: KeyedDecodingContainer<Key>, forKey key: Key) throws -> Int {
+        let line = try container.decode(Int.self, forKey: key)
+        guard line >= 0 else {
+            throw DecodingError.dataCorruptedError(
+                forKey: key,
+                in: container,
+                debugDescription: "Coverage lines are 0-based, so \(line) names no line."
+            )
+        }
+        return line
     }
 }
 
