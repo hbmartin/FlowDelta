@@ -66,7 +66,8 @@ public struct CoverageRoot: Hashable, Sendable {
     /// coverage paths do, so a prefix without components, such as `/`, matches nothing.
     public let prefix: String
     /// The repository-relative directory the prefix stands for, or the empty string for the repository's root. A
-    /// directory without components, such as `.`, also stands for the repository's root.
+    /// directory without components, such as `.`, also stands for the repository's root. Like a changed file's
+    /// path, it is separated by `/` alone: a `\` is part of a folder's name.
     public let directory: String
 
     public init(prefix: String, directory: String = "") {
@@ -109,7 +110,7 @@ public struct CoveragePathResolver: Hashable, Sendable {
     /// The prefix of the first root that stands for the repository's root, such as the checkout's absolute path or
     /// a Go module path, or nil without one. Prefer `roots`, which this leaves the other roots out of.
     public var root: String? {
-        roots.first { Self.components($0.directory).isEmpty }?.prefix
+        roots.first { Self.components($0.directory, splittingBackslashes: false).isEmpty }?.prefix
     }
 
     public init(roots: [CoverageRoot], matchesBySuffix: Bool = true) {
@@ -246,7 +247,8 @@ private struct RootComponents {
     init?(_ root: CoverageRoot) {
         prefix = CoveragePathResolver.components(root.prefix)
         guard !prefix.isEmpty else { return nil }
-        directory = CoveragePathResolver.components(root.directory)
+        // The directory is a repository directory, which Git separates with `/` alone, as it does changed files.
+        directory = CoveragePathResolver.components(root.directory, splittingBackslashes: false)
     }
 }
 
