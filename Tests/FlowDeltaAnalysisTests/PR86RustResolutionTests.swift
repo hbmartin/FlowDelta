@@ -187,4 +187,33 @@ final class PR86RustResolutionTests: XCTestCase {
             "trait_user.draw -> model.<W as dep::widgets::Widget>.render_widget receiver added"
         ])
     }
+
+    /// Tokio 0.2's prelude names `AsyncRead` and imports `AsyncReadExt` as `_`, so both are in scope exactly and win
+    /// over a speculative re-export. Other versions' preludes differ, so an unlisted tokio trait can still be one.
+    func testTheTokioPreludeListsItsTraitsWithoutExcludingOthers() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        pub mod conn {
+            pub struct Conn;
+            impl tokio::io::AsyncRead for Conn { fn poll_read(&self) {} }
+            impl tokio::io::AsyncReadExt for Conn { fn read_u8(&self) {} }
+            impl tokio::stream::StreamExt for Conn { fn next_item(&self) {} }
+            impl tokio::net::Probe for Conn {
+                fn poll_read(&self) {}
+                fn read_u8(&self) {}
+            }
+        }
+        pub mod user {
+            use crate::conn::Conn;
+            use tokio::prelude::*;
+            fn listed(c: Conn) { c.poll_read(); }
+            fn anonymous(c: Conn) { c.read_u8(); }
+            fn unlisted(c: Conn) { c.next_item(); }
+        }
+        """)])
+        XCTAssertEqual(callEdges(in: report, from: ["user.listed", "user.anonymous", "user.unlisted"]), [
+            "user.anonymous -> conn.<Conn as tokio::io::AsyncReadExt>.read_u8 receiver added",
+            "user.listed -> conn.<Conn as tokio::io::AsyncRead>.poll_read receiver added",
+            "user.unlisted -> conn.<Conn as tokio::stream::StreamExt>.next_item receiver added"
+        ])
+    }
 }

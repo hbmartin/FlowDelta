@@ -269,8 +269,8 @@ extension MemberTypeNames {
             } else if let identity = Self.documentedDependencyTrait(path + [name]) {
                 known.insert(identity)
                 continue
-            } else if path == ["futures", "prelude"] {
-                // The documented named exports are exhaustive. Its anonymous traits are handled by dot lookup.
+            } else if Self.exhaustiveDependencyPreludes.contains(path) {
+                // Such a prelude's named exports are all documented. Its anonymous traits are handled by dot lookup.
                 continue
             }
             opaque.insert(.glob(name: name, module: module, file: lookup.file, entry: glob))

@@ -46,11 +46,20 @@ extension MemberTypeNames {
         ["futures", "prelude", "Future"]: ["future", "Future"]
     ]
 
+    /// The traits that dependency preludes are documented to bring into scope, named or as `_`.
     static let dependencyPreludeTraits: [[String]: Set<[String]>] = [
         ["futures", "prelude"]: Set(futuresTraits.map { name, module in ["futures", module, name] }),
-        // Tokio 0.2 exported this extension trait anonymously, so it has no named prelude alias.
-        ["tokio", "prelude"]: [["tokio", "io", "AsyncWriteExt"]]
+        ["tokio", "prelude"]: Set(tokioPreludeTraits.map { ["tokio", "io", $0] })
     ]
+
+    /// The traits of tokio 0.2's prelude, all from `tokio::io`. It names the first three and imports the extension
+    /// traits as `_`. Tokio 0.1's prelude brought in other traits and 1.x has none, so the list is not exhaustive.
+    private static let tokioPreludeTraits = [
+        "AsyncBufRead", "AsyncRead", "AsyncWrite", "AsyncBufReadExt", "AsyncReadExt", "AsyncSeekExt", "AsyncWriteExt"
+    ]
+
+    /// The preludes that bring no traits into scope besides those `dependencyPreludeTraits` lists.
+    static let exhaustiveDependencyPreludes: Set<[String]> = [["futures", "prelude"]]
 
     /// The identity of the trait a path into an unanalyzed dependency names through a documented re-export, if any.
     static func documentedDependencyTrait(_ path: [String]) -> RustTraitOrigin? {
@@ -91,7 +100,7 @@ extension MemberTypeNames {
         return visibleRustGlobs(lookup).contains { glob in
             guard let path = rustExternalGlobPath(.init(file: lookup.file, entry: glob), in: module),
                   let root = path.first, !Self.standardRustCrates.contains(root), path.last == "prelude",
-                  Self.dependencyPreludeTraits[path] == nil
+                  !Self.exhaustiveDependencyPreludes.contains(path)
             else { return false }
             return paths.contains { $0.first == root }
         }
