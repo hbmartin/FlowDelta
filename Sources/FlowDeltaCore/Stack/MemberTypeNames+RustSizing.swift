@@ -3,18 +3,24 @@ extension MemberTypeNames {
         let module: RustModules.Module
         let scope: MemberScope
         let parameters: [String: RustApplicability]
+        /// The bounds that say which trait declares an associated type a parameter names.
+        var bounds: [RustSizingBound] = []
+        /// Whether the parameters are the caller's own generics rather than a declaration's, which arguments fill.
+        var rigid = false
     }
 
+    /// Whether a type the caller writes is `Sized`, where `parameters` are the caller's own generics.
     func rustTypeSizing(
         _ spelling: String,
         in module: RustModules.Module,
         scope: MemberScope,
-        parameters: [String: RustApplicability]
+        parameters: [String: RustApplicability],
+        bounds: [RustSizingBound] = []
     ) -> RustApplicability {
         var remaining = 128
         return rustTypeSizing(
             spelling,
-            in: RustSizingContext(module: module, scope: scope, parameters: parameters),
+            in: RustSizingContext(module: module, scope: scope, parameters: parameters, bounds: bounds, rigid: true),
             remaining: &remaining
         )
     }
@@ -54,60 +60,116 @@ extension MemberTypeNames {
     private func rustNominalSizing(
         _ spelling: String, in context: RustSizingContext, remaining: inout Int
     ) -> RustApplicability {
+        if let projection = Self.rustSizingProjection(spelling, isParameter: { context.parameters[$0] != nil }) {
+            return rustProjectionSizing(projection, in: context, remaining: &remaining)
+        }
         let segments = RustModules.pathSegments(spelling)
         guard let root = segments.first, let leaf = segments.last, !spelling.hasPrefix("<"),
               segments.allSatisfy({ MemberReferences.isIdentifier(RustModules.typeStem($0)) }),
               segments.count == 1 || root != "Self" && context.parameters[root] == nil
         else { return .uncertain }
-        let owners = rustQualifiedOwners(spelling, in: context.module, scope: context.scope)
-        if owners.isEmpty {
+        let local = segments.count == 1 && !spelling.hasPrefix("::")
+            ? rustBlockSizingDeclarations(named: RustModules.typeStem(root), in: context.module, reader: context.scope)
+            : []
+        let owners = local.isEmpty ? rustQualifiedOwners(spelling, in: context.module, scope: context.scope) : []
+        if local.isEmpty, owners.isEmpty {
             return rustStandardNominalIsSized(segments, absolute: spelling.hasPrefix("::"), in: context)
                 ? .applies : .uncertain
         }
-        guard owners.count == 1, let owner = owners.first,
-              let declarations = rustTypes[Self.nominalRustOwner(owner)], declarations.count == 1,
-              let declaration = declarations.first, let sizing = declaration.sizing
+        let declarations = local.isEmpty ? owners.compactMap {
+            rustSizingDeclaration(of: Self.nominalRustOwner($0), reader: context.scope)
+        } : local
+        guard declarations.count == 1, owners.count <= 1, let declaration = declarations.first,
+              let sizing = declaration.sizing
         else { return .uncertain }
         switch sizing {
         case .sized:
             return .applies
-        case let .tail(tail, parameters):
-            let arguments = Self.rustArguments(in: leaf).filter { !$0.hasPrefix("'") }
+        case let .tail(tail, parameters, bounds):
+            let arguments = Self.rustArguments(in: leaf).filter { !Self.isRustLifetime($0) }
+            let declared = bounds.map { bound in
+                RustSizingBound(
+                    subject: Self.rustNormalized(bound.subject),
+                    bound: bound.bound,
+                    module: declaration.module,
+                    scope: declaration.scope
+                )
+            }
             return rustTailSizing(
                 tail,
                 parameters: parameters,
                 arguments: arguments,
-                owner: owner,
-                scope: declaration.scope,
+                declaration: declaration,
+                bounds: declared,
                 in: context,
                 remaining: &remaining
             )
         }
     }
 
+    /// The size of a declaration's tail once its arguments fill its parameters. An omitted argument takes its
+    /// parameter's default, which is sized where the declaration is, after the parameters before it.
     private func rustTailSizing(
         _ tail: String,
-        parameters: [String?],
+        parameters: [RustModules.SizingParameter],
         arguments: [String],
-        owner: RustModules.Module,
-        scope: MemberScope,
+        declaration: RustSizingDeclaration,
+        bounds: [RustSizingBound],
         in context: RustSizingContext,
         remaining: inout Int
     ) -> RustApplicability {
         guard arguments.count <= parameters.count else { return .uncertain }
+        let module = declaration.module
+        let scope = declaration.scope
         var sizing: [String: RustApplicability] = [:]
         for (index, parameter) in parameters.enumerated() {
-            guard let parameter else { continue }
-            guard sizing[parameter] == nil else { return .uncertain }
-            sizing[parameter] = arguments.indices.contains(index)
-                ? rustTypeSizing(arguments[index], in: context, remaining: &remaining) : .uncertain
+            guard let name = parameter.name else { continue }
+            guard sizing[name] == nil else { return .uncertain }
+            if arguments.indices.contains(index) {
+                sizing[name] = rustTypeSizing(arguments[index], in: context, remaining: &remaining)
+            } else if let defaultType = parameter.defaultType {
+                let earlier = RustSizingContext(module: module, scope: scope, parameters: sizing, bounds: bounds)
+                sizing[name] = rustTypeSizing(defaultType, in: earlier, remaining: &remaining)
+            } else {
+                sizing[name] = .uncertain
+            }
         }
-        let declaration = RustSizingContext(
-            module: .init(crate: owner.crate, path: Array(owner.path.dropLast())),
-            scope: scope,
-            parameters: sizing
-        )
+        let declaration = RustSizingContext(module: module, scope: scope, parameters: sizing, bounds: bounds)
         return rustTypeSizing(tail, in: declaration, remaining: &remaining)
+    }
+
+    /// An associated type is `Sized` unless the trait that declares it relaxes it, and a binding such as
+    /// `Deref<Target = str>` names its type. `P::Name` finds that trait among the bounds on `P`. Only a caller's own
+    /// generic is known to leave a relaxed one unsized; an argument may still fill it with a sized type.
+    private func rustProjectionSizing(
+        _ projection: RustSizingProjection, in context: RustSizingContext, remaining: inout Int
+    ) -> RustApplicability {
+        let bounds = context.bounds.filter { $0.subject == projection.base }.map { bound in
+            let origins = rustTraitOrigins(Self.rustBoundTrait(bound.bound), in: bound.module, scope: bound.scope)
+            return (written: bound.bound, origins: origins)
+        }
+        let origins = projection.trait.map { [rustTraitOrigins($0, in: context.module, scope: context.scope)] }
+            ?? bounds.map(\.origins).filter { rustAssociatedTypeIsSized(projection.member, of: $0) != nil }
+        guard let trait = origins.first, Set(origins).count == 1,
+              let isSized = rustAssociatedTypeIsSized(projection.member, of: trait)
+        else { return .uncertain }
+        if isSized {
+            return .applies
+        }
+        let bindings = Set(bounds.filter { $0.origins == trait }.compactMap {
+            Self.rustAssociatedBinding(projection.member, in: $0.written)
+        })
+        if let binding = bindings.first, bindings.count == 1 {
+            return rustTypeSizing(binding, in: context, remaining: &remaining)
+        }
+        return context.rigid && context.parameters[projection.base] != nil ? .different : .uncertain
+    }
+
+    /// Whether a generic argument is a lifetime, a quote before a name, rather than a char literal such as `'x'`.
+    private static func isRustLifetime(_ argument: String) -> Bool {
+        guard argument.first == "'" else { return false }
+        let name = argument.dropFirst()
+        return !name.isEmpty && name.allSatisfy { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "#" }
     }
 
     private func rustStandardNominalIsSized(
