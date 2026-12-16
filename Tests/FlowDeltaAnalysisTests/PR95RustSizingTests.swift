@@ -32,6 +32,53 @@ final class PR95RustSizingTests: XCTestCase {
         ])
     }
 
+    /// A function's generic `Key` names no struct `Key`, so a predicate on `<T as Walk<Key>>::Stride` with the
+    /// generic says nothing about the struct's, which rustc leaves unproven and so runs the trait's function. A
+    /// constraint on the generic's instance makes the struct's unknown, as any instance with other arguments does.
+    func testAGenericParameterIsNoNominalTypeOfItsName() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        pub trait Pick { fn pick() -> u8; }
+        pub trait Walk<X> { type Stride: ?Sized; }
+        pub struct Wrap<T>(T);
+        pub struct Key;
+        impl<T: Walk<Key>> Wrap<T> where <T as Walk<Key>>::Stride: Sized { fn pick() -> u8 { 4 } }
+        impl<T: Walk<Key>> Pick for Wrap<T> { fn pick() -> u8 { 3 } }
+        impl<T: Walk<Key>> Wrap<T> {
+            fn stated<Key>() -> u8 where T: Walk<Key>, <T as Walk<Key>>::Stride: Sized { Self::pick() }
+            fn constrained<Key>() -> u8 where T: Walk<Key, Stride: Sized> { Self::pick() }
+        }
+        """)])
+        XCTAssertEqual(callEdges(in: report, from: ["Wrap.stated", "Wrap.constrained"]), [
+            "Wrap.constrained -> ?pick - added",
+            "Wrap.stated -> <Wrap as Pick>.pick receiver added"
+        ])
+    }
+
+    /// The same projection over the same generic, such as `<T as Has>::Item`, is the same trait argument in the
+    /// caller's predicate or constraint and in the function's bound, which rustc proves `Sized`.
+    func testIdenticalProjectionsOverTheSameParametersAreTheSameArgument() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        pub trait Pick { fn pick() -> u8; }
+        pub trait Has { type Item; }
+        pub trait Walk<X> { type Stride: ?Sized; }
+        pub struct Wrap<T>(T);
+        impl<T: Has + Walk<<T as Has>::Item>> Wrap<T> where <T as Walk<<T as Has>::Item>>::Stride: Sized {
+            fn pick() -> u8 { 4 }
+        }
+        impl<T: Has + Walk<<T as Has>::Item>> Pick for Wrap<T> { fn pick() -> u8 { 3 } }
+        impl<T: Has + Walk<<T as Has>::Item>> Wrap<T> where <T as Walk<<T as Has>::Item>>::Stride: Sized {
+            fn stated() -> u8 { Self::pick() }
+        }
+        impl<T: Has + Walk<<T as Has>::Item> + Walk<<T as Has>::Item, Stride: Sized>> Wrap<T> {
+            fn constrained() -> u8 { Self::pick() }
+        }
+        """)])
+        XCTAssertEqual(callEdges(in: report, from: ["Wrap.stated", "Wrap.constrained"]), [
+            "Wrap.constrained -> Wrap.pick receiver added",
+            "Wrap.stated -> Wrap.pick receiver added"
+        ])
+    }
+
     /// A trait in the analysis implies `Sized` when a supertrait does, after its name or as a `Self` predicate, and
     /// through another trait in the analysis, whatever its name. A trait without supertraits proves nothing, and a
     /// supertrait that may or may not be the standard one, or a cycle, leaves the size unknown.

@@ -7,12 +7,46 @@ extension MemberTypeNames {
         let sizing: RustModules.NominalSizing?
     }
 
-    /// A trait bound on a type, with the module and scope where its trait's name resolves.
+    /// The item that declares a set of generic parameters, by its file and offset: a caller's function, whose
+    /// parameters include its impl's, a candidate's, or a struct or an alias. A parameter is the same type only as the
+    /// parameter of its name that the same item declares.
+    struct RustBinder: Hashable {
+        let file: String
+        let offset: Int
+
+        init(_ scope: MemberScope) {
+            file = scope.path
+            offset = scope.rustOffset ?? -1
+        }
+    }
+
+    /// Where a type is written: the module and scope where its names resolve, and the generic parameters in scope
+    /// there, with the item that declares them. A parameter names no type of its name.
+    struct RustTypeSite {
+        let module: RustModules.Module
+        let scope: MemberScope
+        var parameters: Set<String> = []
+        var binder: RustBinder?
+    }
+
+    /// The types a call fills an item's generic parameters with, by parameter, as the caller writes them at `site`.
+    struct RustSubstitution {
+        let types: [String: String]
+        let site: RustTypeSite
+    }
+
+    /// A type as written at a site, where a substitution may fill the site's parameters.
+    struct RustSitedType {
+        let spelling: String
+        let site: RustTypeSite
+        var substitution: RustSubstitution?
+    }
+
+    /// A trait bound on a type, with where it is written, which is where its trait's name resolves.
     struct RustSizingBound {
         let subject: String
         let bound: String
-        let module: RustModules.Module
-        let scope: MemberScope
+        let site: RustTypeSite
     }
 
     /// An associated type that a sizing spelling names: `P::Name` for a type parameter `P`, or
@@ -21,19 +55,21 @@ extension MemberTypeNames {
         let base: String
         let trait: String?
         let member: String
-        /// The module and scope where the projection is written, where `trait` and its arguments resolve, when it
-        /// is sized in another module.
-        var written: (module: RustModules.Module, scope: MemberScope)?
+        /// Where the projection is written, where `trait` and its arguments resolve, when it is sized at another
+        /// site, such as a candidate's bound sized for its caller.
+        var written: RustTypeSite?
+        /// The types a call fills the parameters of `written` with, as the caller writes them.
+        var substitution: RustSubstitution?
     }
 
     /// The trait instance that declares an associated type: the trait's origins, and its arguments other than
-    /// bindings and constraints, as written in `module` and `scope`. Two instances are the same when their
-    /// arguments name the same types (`rustIsSameTraitInstance`), however they spell them.
+    /// bindings and constraints, as written at `site`, where `substitution` may fill its parameters. Two instances
+    /// are the same when their arguments name the same types (`rustIsSameTraitInstance`), however they spell them.
     struct RustProjectionTrait {
         let origins: Set<RustTraitOrigin>
         let arguments: [String]
-        let module: RustModules.Module
-        let scope: MemberScope
+        let site: RustTypeSite
+        var substitution: RustSubstitution?
     }
 
     /// Records each alias, and the associated types and supertraits of each trait a module declares, at its full path
@@ -251,19 +287,19 @@ extension MemberTypeNames {
         ).atRustOffset(offset)
     }
 
-    /// The trait instance that declares the associated type a projection names. `<T as Trait>::Name` names it, with
-    /// the origins the projection carries from where it is written, or else those `Trait` has in `module`. `P::Name`
-    /// takes the one trait instance among the bounds on `P` that declares `Name`.
+    /// The trait instance that declares the associated type a projection names. `<T as Trait>::Name` names it, as
+    /// written where the projection is, with the substitution it carries there, or else as written at `site`.
+    /// `P::Name` takes the one trait instance among the bounds on `P` that declares `Name`.
     func rustProjectionTrait(
-        _ projection: RustSizingProjection, in module: RustModules.Module, scope: MemberScope, bounds: [RustSizingBound]
+        _ projection: RustSizingProjection, at site: RustTypeSite, bounds: [RustSizingBound]
     ) -> RustProjectionTrait? {
         if let trait = projection.trait {
-            let (module, scope) = projection.written ?? (module, scope)
+            let written = projection.written ?? site
             return RustProjectionTrait(
-                origins: rustTraitOrigins(trait, in: module, scope: scope),
+                origins: rustTraitOrigins(trait, in: written.module, scope: written.scope),
                 arguments: Self.rustTraitArguments(trait),
-                module: module,
-                scope: scope
+                site: written,
+                substitution: projection.written == nil ? nil : projection.substitution
             )
         }
         var declaring: [RustProjectionTrait] = []
@@ -280,26 +316,21 @@ extension MemberTypeNames {
     /// The trait instance a bound names, resolved where the bound is written.
     func rustTraitInstance(of bound: RustSizingBound) -> RustProjectionTrait {
         RustProjectionTrait(
-            origins: rustTraitOrigins(Self.rustBoundTrait(bound.bound), in: bound.module, scope: bound.scope),
+            origins: rustTraitOrigins(Self.rustBoundTrait(bound.bound), in: bound.site.module, scope: bound.site.scope),
             arguments: Self.rustTraitArguments(bound.bound),
-            module: bound.module,
-            scope: bound.scope
+            site: bound.site
         )
     }
 
     /// Whether two trait instances are the same: the same trait, with arguments that name the same types where
-    /// each is written. A spelling alone does not say, as two modules may each declare a `Key`.
+    /// each is written (`rustSitedTypesAgree`). A spelling alone does not say, as two modules may each declare a
+    /// `Key`, and a function's generic `Key` is neither, while `<T as Has>::Item` is the same over the same `T`.
     func rustIsSameTraitInstance(_ left: RustProjectionTrait, _ right: RustProjectionTrait) -> Bool {
         left.origins == right.origins && left.arguments.count == right.arguments.count
             && zip(left.arguments, right.arguments).allSatisfy { expected, actual in
-                rustConcreteArgumentsAgree(
-                    expected,
-                    actual,
-                    in: left.module,
-                    left.scope,
-                    and: right.module,
-                    right.scope,
-                    requiresKnownIdentity: true
+                rustSitedTypesAgree(
+                    RustSitedType(spelling: expected, site: left.site, substitution: left.substitution),
+                    RustSitedType(spelling: actual, site: right.site, substitution: right.substitution)
                 )
             }
     }
