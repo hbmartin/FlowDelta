@@ -3,7 +3,8 @@ import Foundation
 import XCTest
 
 /// Follow-ups to the review of #91: a quoted path's octal escapes stand for any byte, including those of a CJK file
-/// name, and a hunk heading is opaque text, whatever characters it holds.
+/// name, a hunk heading is opaque text, whatever characters it holds, and an exclusive root at the repository's root
+/// places the paths under it there only.
 final class PR91CoverageDiffTests: XCTestCase {
     // MARK: Quoted paths
 
@@ -64,5 +65,47 @@ final class PR91CoverageDiffTests: XCTestCase {
                 XCTAssertEqual(error as? UnifiedDiffParserError, .malformedHunkHeader(header))
             }
         }
+    }
+
+    // MARK: Exclusive roots
+
+    /// An exclusive root says where every path under its prefix is, even at the repository's root: the path it reads
+    /// takes only the changed file with its components, not one that the path names as written, nor one by suffix.
+    func testAnExclusiveRootAtTheRepositoryRootMatchesItsPathsThereOnly() {
+        func resolved(_ paths: [String], root: CoverageRoot) -> CoveragePathResolution {
+            CoveragePathResolver(roots: [root]).resolve(paths, in: CoverageData(files: [
+                FileCoverage(path: "/ci/checkout/lib/a.swift", lines: [LineCoverage(line: 1, hits: 1)])
+            ]))
+        }
+        for exclusive in [
+            CoverageRoot(prefix: "/ci/checkout", exclusive: true),
+            CoverageRoot(prefix: "/ci/checkout/", directory: ".", exclusive: true)
+        ] {
+            XCTAssertTrue(exclusive.isExclusive)
+            let nested = resolved(["nested/lib/a.swift"], root: exclusive)
+            XCTAssertEqual(nested.matches, [])
+            XCTAssertEqual(nested.diagnostics.map(\.path), ["nested/lib/a.swift"])
+            XCTAssertEqual(nested.diagnostics.map(\.code), [.unmatchedFile])
+            XCTAssertEqual(
+                resolved(["ci/checkout/lib/a.swift", "lib/a.swift", "nested/lib/a.swift"], root: exclusive).matches,
+                [CoveragePathMatch(path: "lib/a.swift", coveragePaths: ["/ci/checkout/lib/a.swift"], kind: .root)]
+            )
+        }
+        let bare = CoverageRoot(prefix: "/ci/checkout")
+        XCTAssertFalse(bare.isExclusive)
+        XCTAssertEqual(
+            resolved(["nested/lib/a.swift"], root: bare).matches,
+            [CoveragePathMatch(path: "nested/lib/a.swift", coveragePaths: ["/ci/checkout/lib/a.swift"], kind: .suffix)]
+        )
+        XCTAssertEqual(
+            resolved(["ci/checkout/lib/a.swift", "lib/a.swift"], root: bare).matches,
+            [CoveragePathMatch(
+                path: "ci/checkout/lib/a.swift",
+                coveragePaths: ["/ci/checkout/lib/a.swift"],
+                kind: .exact
+            )]
+        )
+        XCTAssertEqual(CoveragePathResolver(root: "/ci").roots.map(\.isExclusive), [false])
+        XCTAssertEqual(FlowCoverageOptions(root: "/ci").roots.map(\.isExclusive), [false])
     }
 }
