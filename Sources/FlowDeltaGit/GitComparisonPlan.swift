@@ -221,12 +221,23 @@ struct GitComparisonPlan: Sendable {
         }
     }
 
+    /// A `go.mod` file as `goPackageImports` finds it in a directory.
+    private enum GoModuleManifest {
+        /// No `go.mod` file, so the package's module is declared further up, if anywhere.
+        case missing
+        /// A `go.mod` file, read once, with the module path it declares, or nil when it declares none `GoModFile`
+        /// accepts. Either way it ends the search: the package belongs to this module.
+        case present(module: String?)
+    }
+
+    /// The import path of each Go file's package at `paths`, from the module path of the nearest `go.mod` above it,
+    /// for the files whose nearest `go.mod` declares one. Each `go.mod` is read and parsed at most once.
     private func goPackageImports(
         for paths: [String], source: Source, runner: GitCommandRunner, limit: Int
     ) async throws -> [String: String] {
         var resolved: [String: String] = [:]
         var importPaths: [String: String] = [:]
-        var manifests: [String: String?] = [:]
+        var manifests: [String: GoModuleManifest] = [:]
         for path in paths {
             var directories = path.split(separator: "/").dropLast()
             let leafDirectory = directories.joined(separator: "/")
@@ -237,13 +248,17 @@ struct GitComparisonPlan: Sendable {
             while true {
                 try Task.checkCancellation()
                 let directory = directories.joined(separator: "/")
-                let manifest = directory.isEmpty ? "go.mod" : directory + "/go.mod"
-                if manifests[manifest] == nil {
-                    let text = try await goModuleManifest(manifest, source: source, runner: runner, limit: limit)
-                    manifests[manifest] = .some(text)
+                let manifestPath = directory.isEmpty ? "go.mod" : directory + "/go.mod"
+                let manifest: GoModuleManifest
+                if let cached = manifests[manifestPath] {
+                    manifest = cached
+                } else {
+                    let text = try await goModuleManifest(manifestPath, source: source, runner: runner, limit: limit)
+                    manifest = text.map { .present(module: GoModFile.modulePath(in: $0)) } ?? .missing
+                    manifests[manifestPath] = manifest
                 }
-                if let cached = manifests[manifest], let text = cached {
-                    if let module = GoModFile.modulePath(in: text) {
+                if case let .present(module) = manifest {
+                    if let module {
                         let relativeDirectory = leafDirectory.dropFirst(directory.isEmpty ? 0 : directory.count + 1)
                         let importPath = relativeDirectory.isEmpty ? module : module + "/" + relativeDirectory
                         resolved[path] = importPath
