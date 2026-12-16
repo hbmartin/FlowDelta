@@ -26,20 +26,41 @@ public enum CoverageFormat: String, Codable, CaseIterable, Sendable {
 
     /// Parses `text` in this format, within `limits`. Throws `CancellationError` when the task is cancelled.
     public func parse(_ text: String, limits: CoverageParseLimits = .default) throws -> CoverageData {
+        var checkpoint = CoverageCancellationCheckpoint()
+        return try parse(CoverageText.lines(text), limits: limits, checkpoint: &checkpoint)
+    }
+
+    /// Parses `lines` in this format, within `limits`, checking for cancellation at `checkpoint`.
+    package func parse(
+        _ lines: some Sequence<CoverageTextLine>,
+        limits: CoverageParseLimits,
+        checkpoint: inout CoverageCancellationCheckpoint
+    ) throws -> CoverageData {
         switch self {
-        case .lcov: try LCOVParser.parse(text, limits: limits)
-        case .goCoverProfile: try GoCoverProfileParser.parse(text, limits: limits)
+        case .lcov: try LCOVParser.parse(lines, limits: limits, checkpoint: &checkpoint)
+        case .goCoverProfile: try GoCoverProfileParser.parse(lines, limits: limits, checkpoint: &checkpoint)
         }
     }
 
     /// Parses `text` in the format it appears to be in, within `limits`. Text with no records, such as an empty
-    /// file, holds no coverage. Looking for the first record checks for cancellation as a parse does, so a cancelled
-    /// task throws `CancellationError` even for such text.
+    /// file, holds no coverage. Looking for the first record checks for cancellation as a parse does, before it reads
+    /// each line, so a cancelled task throws `CancellationError` even for such text, without scanning any of it.
     public static func parse(detecting text: String, limits: CoverageParseLimits = .default) throws -> CoverageData {
         var checkpoint = CoverageCancellationCheckpoint()
+        return try parse(detecting: CoverageText.lines(text), limits: limits, checkpoint: &checkpoint)
+    }
+
+    /// Parses `lines` in the format they appear to be in, as `parse(detecting:limits:)` does, checking for
+    /// cancellation at `checkpoint`. It reads `lines` twice: up to the first record to detect their format, and then
+    /// from the start to parse them, and one checkpoint counts both readings.
+    package static func parse(
+        detecting lines: some Sequence<CoverageTextLine>,
+        limits: CoverageParseLimits,
+        checkpoint: inout CoverageCancellationCheckpoint
+    ) throws -> CoverageData {
         var first: Substring?
-        for (_, line) in CoverageText.lines(text) {
-            try checkpoint.check()
+        var iterator = lines.makeIterator()
+        while case let (_, line)? = try checkpoint.nextLine(from: &iterator) {
             if !line.isEmpty {
                 first = line
                 break
@@ -49,9 +70,9 @@ public enum CoverageFormat: String, Codable, CaseIterable, Sendable {
             return CoverageData(files: [])
         }
         guard let format = format(ofFirstRecord: first) else {
-            throw CoverageParseError(reason: .unrecognizedFormat, line: 1)
+            throw checkpoint.failure(CoverageParseError(reason: .unrecognizedFormat, line: 1))
         }
-        return try format.parse(text, limits: limits)
+        return try format.parse(lines, limits: limits, checkpoint: &checkpoint)
     }
 }
 
@@ -68,20 +89,50 @@ public struct CoverageParseLimits: Hashable, Sendable {
     public static let `default` = CoverageParseLimits()
 
     /// How many units of work a parser does between checks for cancellation.
-    static let cancellationInterval = 4096
+    package static let cancellationInterval = 4096
 }
 
 /// Checks for cancellation at its first call and then once every `CoverageParseLimits.cancellationInterval`
-/// calls. A parser calls it for every line it reads, blank or not, and every line a Go block expands to, so it
+/// calls. A parser calls it before every line it reads, blank or not, and every line a Go block expands to, so it
 /// stops promptly whatever the layout of its text.
-struct CoverageCancellationCheckpoint {
-    private var calls = 0
+///
+/// It asks the current task whether it is cancelled, unless it is made with another way to tell, as a test makes
+/// one to cancel a parse at a chosen check.
+package struct CoverageCancellationCheckpoint {
+    private let isCancelled: () -> Bool
+    /// The units of work counted so far: one for each call to `check()`.
+    package private(set) var steps = 0
 
+    package init(isCancelled: @escaping () -> Bool = { Task.isCancelled }) {
+        self.isCancelled = isCancelled
+    }
+
+    /// Counts a unit of work, first checking for cancellation if it is the first unit or a whole interval after it.
     mutating func check() throws {
-        if calls.isMultiple(of: CoverageParseLimits.cancellationInterval) {
-            try Task.checkCancellation()
+        if steps.isMultiple(of: CoverageParseLimits.cancellationInterval) {
+            try checkNow()
         }
-        calls &+= 1
+        steps &+= 1
+    }
+
+    /// Throws `CancellationError` if the task is cancelled, whatever the count.
+    func checkNow() throws {
+        if isCancelled() {
+            throw CancellationError()
+        }
+    }
+
+    /// `error`, or `CancellationError` if the task is cancelled. A cancelled parse reports its cancellation rather
+    /// than a problem it finds in the text, as it does rather than return coverage: its caller wants neither.
+    func failure(_ error: CoverageParseError) -> any Error {
+        isCancelled() ? CancellationError() : error
+    }
+
+    /// The next of `lines`, counted as a unit of work like any other. Its check for cancellation comes before the
+    /// line is read, so a cancelled parse stops without scanning another line, however long that line is.
+    mutating func nextLine(from lines: inout some IteratorProtocol<CoverageTextLine>) throws -> CoverageTextLine? {
+        try check()
+        return lines.next()
     }
 }
 
@@ -161,6 +212,9 @@ public struct CoverageFileProvider: CoverageProviding {
     }
 }
 
+/// A line of coverage text, without its line ending or surrounding whitespace, and its 1-based number.
+package typealias CoverageTextLine = (number: Int, text: Substring)
+
 /// Splits coverage text into lines, accepting `\n` and `\r\n` endings and a leading UTF-8 byte order mark.
 enum CoverageText {
     private static let byteOrderMark: [UInt8] = [0xEF, 0xBB, 0xBF]
@@ -204,7 +258,7 @@ struct CoverageLines: Sequence {
         var start: Substring.UTF8View.Index?
         var number = 0
 
-        mutating func next() -> (number: Int, text: Substring)? {
+        mutating func next() -> CoverageTextLine? {
             guard let lineStart = start else { return nil }
             let end = bytes[lineStart...].firstIndex(of: UInt8(ascii: "\n")) ?? bytes.endIndex
             start = end == bytes.endIndex ? nil : bytes.index(after: end)

@@ -46,8 +46,9 @@ struct CoverageOptions: ParsableArguments {
             absolute paths, or a Go module path. prefix=dir reads the paths under prefix as paths in the \
             repository directory dir, such as a Go module's own directory, and matches them there only. The value \
             splits at its last =, so a prefix that holds = takes a trailing =, as in /tmp/build=/project=; an \
-            empty dir is the repository's root. Repeatable; each coverage path takes the longest prefix that leads \
-            it. A prefix starting with /, . or ~ is made absolute.
+            empty dir is the repository's root. A \\ in dir separates folders as / does, so dir cannot name a \
+            folder whose name holds \\. Repeatable; each coverage path takes the longest prefix that leads it. A \
+            prefix starting with /, . or ~ is made absolute.
             """,
             valueName: "prefix[=dir]"
         )
@@ -115,8 +116,10 @@ struct CoverageOptions: ParsableArguments {
     /// A `--coverage-root` value as a root: `PREFIX`, or `PREFIX=DIR` split at the last `=`, so a prefix that holds
     /// `=` needs a trailing `=` for an empty DIR, the repository's root. DIR must be relative and stay in the
     /// repository, so it cannot start with `/`, `\` or `~`; it is given without `.` components or a trailing `/`,
-    /// and each `..` removes the component before it. A value with `=` maps its prefix explicitly, so its root is
-    /// exclusive, and the paths under the prefix match in DIR only, even when DIR is empty or `.`.
+    /// and each `..` removes the component before it. As a shorthand for directories written on Windows, a `\` in
+    /// DIR separates folders as `/` does, so DIR cannot name a folder whose name holds `\`, though
+    /// `CoverageRoot.directory`, which `/` alone separates, can. A value with `=` maps its prefix explicitly, so its
+    /// root is exclusive, and the paths under the prefix match in DIR only, even when DIR is empty or `.`.
     static func root(_ value: String) throws -> CoverageRoot {
         guard let separator = value.lastIndex(of: "=") else { return CoverageRoot(prefix: value) }
         let prefix = String(value[..<separator])

@@ -1,0 +1,144 @@
+import FlowDeltaCore
+import XCTest
+
+/// A coverage path is read as Git reads a repository path, with `/` alone, and that reading stands when it can name
+/// a changed file. Otherwise `\` also separates its components, as tools on Windows write them.
+final class CoveragePathReadingTests: XCTestCase {
+    private func coverage(_ paths: [String]) -> CoverageData {
+        CoverageData(files: paths.map { FileCoverage(path: $0, lines: [LineCoverage(line: 0, hits: 1)]) })
+    }
+
+    /// A host that turns suffix matching off has matched coverage to repository paths already, so a coverage path
+    /// is the repository path it spells, and a `\` in it is part of a name. Coverage for the unchanged
+    /// `src\foo.swift` is not given to the changed `src/foo.swift`, under a root or not.
+    func testWithoutSuffixMatchingABackslashNeverSeparates() {
+        let resolver = CoveragePathResolver(root: "/repo", matchesBySuffix: false)
+        for key in ["src\\foo.swift", "/repo/src\\foo.swift"] {
+            let resolution = resolver.resolve(["src/foo.swift"], in: coverage([key]))
+
+            XCTAssertEqual(resolution.matches, [], key)
+            XCTAssertNil(resolution.coverage(for: "src/foo.swift"), key)
+            XCTAssertEqual(resolution.diagnostics.map(\.path), ["src/foo.swift"], key)
+            XCTAssertEqual(resolution.diagnostics.map(\.code), [.unmatchedFile], key)
+        }
+
+        let named = resolver.resolve(["src/foo.swift"], in: coverage(["src\\foo.swift", "/repo/src/foo.swift"]))
+        XCTAssertEqual(
+            named.matches,
+            [CoveragePathMatch(path: "src/foo.swift", coveragePaths: ["/repo/src/foo.swift"], kind: .root)]
+        )
+        XCTAssertEqual(named.diagnostics, [])
+    }
+
+    /// A root's prefix is read as the coverage path it leads is. Read as Git reads it, `/ci/repo\copy` leads
+    /// `/ci/repo\copy/src\foo.swift` and leaves `src\foo.swift`, so the coverage is that file's and never its
+    /// sibling `src/foo.swift`'s, with or without suffix matching, under a plain root or an exclusive one.
+    func testARootsPrefixIsReadAsThePathItLeads() {
+        let key = "/ci/repo\\copy/src\\foo.swift"
+        let expected = [CoveragePathMatch(path: "src\\foo.swift", coveragePaths: [key], kind: .root)]
+        for exclusive in [false, true] {
+            for matchesBySuffix in [true, false] {
+                let resolver = CoveragePathResolver(
+                    roots: [CoverageRoot(prefix: "/ci/repo\\copy", exclusive: exclusive)],
+                    matchesBySuffix: matchesBySuffix
+                )
+                let context = "exclusive: \(exclusive), matchesBySuffix: \(matchesBySuffix)"
+
+                let alone = resolver.resolve(["src\\foo.swift"], in: coverage([key]))
+                XCTAssertEqual(alone.matches, expected, context)
+                XCTAssertEqual(alone.diagnostics, [], context)
+
+                let both = resolver.resolve(["src/foo.swift", "src\\foo.swift"], in: coverage([key]))
+                XCTAssertEqual(both.matches, expected, context)
+                XCTAssertNil(both.coverage(for: "src/foo.swift"), context)
+                XCTAssertEqual(both.diagnostics.map(\.path), ["src/foo.swift"], context)
+                XCTAssertEqual(both.diagnostics.map(\.code), [.unmatchedFile], context)
+            }
+        }
+    }
+
+    /// A coverage path whose Git reading may match a changed file by suffix stays as Git reads it, so it can match
+    /// only as that reading does: `/ci/checkout/src/odd\name.swift` ends `src/odd\name.swift`, and its coverage is
+    /// that file's and never the sibling `src/odd/name.swift`'s, which only the Windows reading ends.
+    func testAGitReadingThatMayMatchBySuffixStaysAsGitReadsIt() {
+        let key = "/ci/checkout/src/odd\\name.swift"
+        let expected = [CoveragePathMatch(path: "src/odd\\name.swift", coveragePaths: [key], kind: .suffix)]
+        let resolver = CoveragePathResolver()
+
+        let alone = resolver.resolve(["src/odd\\name.swift"], in: coverage([key]))
+        XCTAssertEqual(alone.matches, expected)
+        XCTAssertEqual(alone.diagnostics, [])
+
+        let both = resolver.resolve(["src/odd/name.swift", "src/odd\\name.swift"], in: coverage([key]))
+        XCTAssertEqual(both.matches, expected)
+        XCTAssertNil(both.coverage(for: "src/odd/name.swift"))
+        XCTAssertEqual(both.diagnostics.map(\.path), ["src/odd/name.swift"])
+        XCTAssertEqual(both.diagnostics.map(\.code), [.unmatchedFile])
+
+        let shorter = resolver.resolve(
+            ["ci/checkout/src/odd/name.swift", "ci/checkout/src/odd\\name.swift"],
+            in: coverage(["checkout/src/odd\\name.swift"])
+        )
+        let longer = CoveragePathMatch(
+            path: "ci/checkout/src/odd\\name.swift",
+            coveragePaths: ["checkout/src/odd\\name.swift"],
+            kind: .suffix
+        )
+        XCTAssertEqual(shorter.matches, [longer], "A Git reading that a changed file's path ends stays too")
+        XCTAssertEqual(shorter.diagnostics.map(\.path), ["ci/checkout/src/odd/name.swift"])
+    }
+
+    /// A Git reading stays for suffix matching only where it can: under a root that says where its files are, the
+    /// file it names matches nothing by suffix, so the Windows reading stands unless the Git reading names a file.
+    func testAGitReadingUnderAnAuthoritativeRootStaysOnlyWhenItNamesAFile() {
+        let resolution = CoveragePathResolver(roots: [CoverageRoot(prefix: "/ci", directory: "lib")]).resolve(
+            ["lib/x/y/a/b.swift", "x\\y/a\\b.swift"],
+            in: coverage(["/ci/x\\y/a\\b.swift"])
+        )
+        XCTAssertEqual(resolution.matches, [
+            CoveragePathMatch(path: "lib/x/y/a/b.swift", coveragePaths: ["/ci/x\\y/a\\b.swift"], kind: .root)
+        ])
+        XCTAssertEqual(resolution.diagnostics.map(\.path), ["x\\y/a\\b.swift"])
+    }
+
+    /// A path a tool on Windows wrote, whose Git reading names no changed file and ends none, still matches by its
+    /// Windows reading, whose components a `\` separates.
+    func testAWindowsPathStillMatchesBySuffix() {
+        let resolver = CoveragePathResolver()
+        let windows = resolver.resolve(["src/foo.swift", "src\\odd.swift"], in: coverage(["C:\\ci\\src\\foo.swift"]))
+        XCTAssertEqual(windows.matches, [
+            CoveragePathMatch(path: "src/foo.swift", coveragePaths: ["C:\\ci\\src\\foo.swift"], kind: .suffix)
+        ])
+
+        let mixed = resolver.resolve(
+            ["checkout/src/foo/bar.swift", "src/foo/bar.swift", "odd\\name.swift"],
+            in: coverage(["C:\\ci\\checkout/src/foo/bar.swift"])
+        )
+        let deepest = CoveragePathMatch(
+            path: "checkout/src/foo/bar.swift",
+            coveragePaths: ["C:\\ci\\checkout/src/foo/bar.swift"],
+            kind: .suffix
+        )
+        XCTAssertEqual(mixed.matches, [deepest], "The Windows reading shares the most with the file it ends")
+    }
+
+    /// A prefix a tool on Windows wrote still leads the paths written beside it, with `\` or with `/`, when the Git
+    /// reading names no changed file.
+    func testAWindowsPrefixStillLeadsWindowsPaths() {
+        let keys = ["C:\\ci\\checkout\\src\\foo.swift", "C:/ci/checkout/src/foo.swift"]
+        for root in [
+            CoverageRoot(prefix: "C:\\ci\\checkout"),
+            CoverageRoot(prefix: "C:\\ci\\checkout", exclusive: true)
+        ] {
+            let resolution = CoveragePathResolver(roots: [root]).resolve(
+                ["src/foo.swift", "nested/src/foo.swift"],
+                in: coverage(keys)
+            )
+            XCTAssertEqual(
+                resolution.matches,
+                [CoveragePathMatch(path: "src/foo.swift", coveragePaths: keys, kind: .root)],
+                "exclusive: \(root.isExclusive)"
+            )
+        }
+    }
+}
