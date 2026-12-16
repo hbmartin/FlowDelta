@@ -334,6 +334,7 @@ extension MemberTypeNames {
     /// Whether projections such as `<I as Iterator>::Item` take the same member of one trait, with agreeing
     /// arguments, from agreeing owners. This holds whatever the owners are, as for `<Subject<T> as Has>::Item` over a
     /// struct that only a where clause says implements `Has`, so it decides before an impl normalizes either side.
+    /// A block's own trait has no identity here (`rustLexicalTraitOrigins`), so its projection is no other's.
     private func sameRustProjection(
         _ expected: RustTypeArgument, _ actual: RustTypeArgument, depth: Int, search: RustProjectionSearch
     ) -> Bool {
@@ -344,8 +345,8 @@ extension MemberTypeNames {
         let rightTrait = RustModules.pathSegments(right.trait).last ?? ""
         let leftTerms = [left.owner] + Self.rustArguments(in: leftTrait)
         let rightTerms = [right.owner] + Self.rustArguments(in: rightTrait)
-        let traits = rustTraitOrigins(left.trait, in: expected.location.module, scope: leftScope)
-        let rightTraits = rustTraitOrigins(right.trait, in: actual.location.module, scope: rightScope)
+        let traits = rustLexicalTraitOrigins(left.trait, in: expected.location.module, scope: leftScope)
+        let rightTraits = rustLexicalTraitOrigins(right.trait, in: actual.location.module, scope: rightScope)
         // A parenthesized `Fn(A) -> B` trait has arguments this does not compare.
         guard traits.count == 1, traits == rightTraits, leftTerms.count == rightTerms.count,
               ![leftTrait, rightTrait].contains(where: { RustModules.typeStem($0).contains("(") })

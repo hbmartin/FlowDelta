@@ -79,9 +79,10 @@ extension MemberTypeNames {
         }
     }
 
-    /// The trait instance that declares an associated type: the trait's origins, and its arguments other than
-    /// bindings and constraints, as written at `site`, where `substitution` may fill its parameters. Two instances
-    /// are the same when their arguments name the same types (`rustIsSameTraitInstance`), however they spell them.
+    /// The trait instance that declares an associated type: the trait's origins where its name is read, none for a
+    /// block's own trait (`rustLexicalTraitOrigins`), and its arguments other than bindings and constraints, as
+    /// written at `site`, where `substitution` may fill its parameters. Two instances are the same when their
+    /// arguments name the same types (`rustIsSameTraitInstance`), however they spell them.
     struct RustProjectionTrait {
         let origins: Set<RustTraitOrigin>
         let arguments: [String]
@@ -270,9 +271,10 @@ extension MemberTypeNames {
     ) -> Bool? {
         let name = Self.rustBoundTrait(bound)
         let origins = rustTraitOrigins(name, in: module, scope: scope)
-        if origins.count == 1, case let .indexed(trait)? = origins.first {
+        if origins.count == 1, case .indexed? = origins.first {
             // The index records a block's own trait at its module's path, as if it were the module's.
-            guard rustLexicalTypeName(name, in: module, scope: scope) == .indexed(trait) else { return nil }
+            guard case let .indexed(trait)? = rustLexicalTraitOrigins(origins, of: name, in: module, scope: scope).first
+            else { return nil }
             return rustTraitImpliesSized(trait, reader: scope, search: &search)
         }
         guard RustModules.boundMayImplySized(bound) else { return false }
@@ -362,7 +364,7 @@ extension MemberTypeNames {
         if let trait = projection.trait {
             let written = projection.written ?? site
             return RustProjectionTrait(
-                origins: rustTraitOrigins(trait, in: written.module, scope: written.scope),
+                origins: rustLexicalTraitOrigins(trait, in: written.module, scope: written.scope),
                 arguments: Self.rustTraitArguments(trait),
                 site: written,
                 substitution: projection.written == nil ? nil : projection.substitution
@@ -382,7 +384,9 @@ extension MemberTypeNames {
     /// The trait instance a bound names, resolved where the bound is written.
     func rustTraitInstance(of bound: RustSizingBound) -> RustProjectionTrait {
         RustProjectionTrait(
-            origins: rustTraitOrigins(Self.rustBoundTrait(bound.bound), in: bound.site.module, scope: bound.site.scope),
+            origins: rustLexicalTraitOrigins(
+                Self.rustBoundTrait(bound.bound), in: bound.site.module, scope: bound.site.scope
+            ),
             arguments: Self.rustTraitArguments(bound.bound),
             site: bound.site
         )
