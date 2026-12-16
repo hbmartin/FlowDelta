@@ -16,11 +16,20 @@ public enum GoCoverProfileParser {
     public static let maximumBlockLines = 100_000
 
     public static func parse(_ text: String, limits: CoverageParseLimits = .default) throws -> CoverageData {
+        var checkpoint = CoverageCancellationCheckpoint()
+        return try parse(CoverageText.lines(text), limits: limits, checkpoint: &checkpoint)
+    }
+
+    /// Parses `lines`, checking for cancellation at `checkpoint`.
+    package static func parse(
+        _ lines: some Sequence<CoverageTextLine>,
+        limits: CoverageParseLimits,
+        checkpoint: inout CoverageCancellationCheckpoint
+    ) throws -> CoverageData {
         var mode: Substring?
         var counts: [Block: Int] = [:]
         var entries = 0
-        var checkpoint = CoverageCancellationCheckpoint()
-        for (number, line) in CoverageText.lines(text) {
+        for (number, line) in lines {
             try checkpoint.check()
             guard !line.isEmpty else { continue }
             if line.hasPrefix("mode:") {
@@ -53,7 +62,7 @@ public enum GoCoverProfileParser {
                 linesByPath[block.path, default: [:]][line - 1, default: LineCounts()].add(count)
             }
         }
-        try Task.checkCancellation()
+        try checkpoint.checkNow()
         return CoverageData(files: linesByPath.map { path, lines in
             FileCoverage(path: path, lines: lines.map { line, counts in
                 LineCoverage(line: line, hits: counts.largest, isPartial: counts.ran && counts.missed)

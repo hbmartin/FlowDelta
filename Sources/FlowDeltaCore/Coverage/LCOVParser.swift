@@ -10,9 +10,18 @@
 /// `CancellationError` when its task is cancelled.
 public enum LCOVParser {
     public static func parse(_ text: String, limits: CoverageParseLimits = .default) throws -> CoverageData {
-        var reader = Reader(maximumEntries: limits.maximumEntries)
         var checkpoint = CoverageCancellationCheckpoint()
-        for (number, line) in CoverageText.lines(text) {
+        return try parse(CoverageText.lines(text), limits: limits, checkpoint: &checkpoint)
+    }
+
+    /// Parses `lines`, checking for cancellation at `checkpoint`.
+    package static func parse(
+        _ lines: some Sequence<CoverageTextLine>,
+        limits: CoverageParseLimits,
+        checkpoint: inout CoverageCancellationCheckpoint
+    ) throws -> CoverageData {
+        var reader = Reader(maximumEntries: limits.maximumEntries)
+        for (number, line) in lines {
             try checkpoint.check()
             guard !line.isEmpty else { continue }
             do throws(CoverageParseError.Reason) {
@@ -22,7 +31,7 @@ public enum LCOVParser {
             }
         }
         reader.finishFile()
-        try Task.checkCancellation()
+        try checkpoint.checkNow()
         return CoverageData(files: reader.files)
     }
 
