@@ -49,7 +49,9 @@ extension RustModules {
     struct TraitSupertraits: Hashable, Sendable {
         /// The inline modules the trait is in, then the trait's name.
         let trait: [String]
-        let supertraits: [String]
+        /// The supertraits, or nil when a configuration may leave the trait out. Its name then means another trait,
+        /// such as the prelude's, so its supertraits prove nothing.
+        let supertraits: [String]?
         /// Where the trait is declared, which is where its supertraits' names resolve.
         let offset: Int
         /// The block the trait is in, if any, which no module path names.
@@ -60,7 +62,7 @@ extension RustModules {
     /// its size, and a trait's supertraits, which may imply `Sized`. A `type` item in a trait or an impl is an
     /// associated type, which no path names. A configuration may leave out an item that `gatesItem` says it gates,
     /// and the item's name then means another type, such as the prelude's `String`, so such an item's size is
-    /// unknown.
+    /// unknown, and so are such a trait's supertraits.
     static func recordSizing(
         of node: Node,
         in module: [String],
@@ -82,7 +84,7 @@ extension RustModules {
         if kind == "trait_item" {
             facts.sizing.traits.append(TraitSupertraits(
                 trait: module + [identifier(written(name))],
-                supertraits: supertraits(of: node, written: written),
+                supertraits: gatesItem(node) ? nil : supertraits(of: node, written: written),
                 offset: node.range.location,
                 block: block
             ))

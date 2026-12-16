@@ -266,7 +266,8 @@ extension MemberTypeNames {
 
     /// Whether a trait in the analysis implies `Sized`: true when one of its supertraits does, each resolved where the
     /// trait is declared, and false when none may. It is nil when a supertrait may or may not, when no declaration
-    /// of the trait is known or its declarations disagree, and in a cycle of supertraits or past a long chain.
+    /// of the trait is known, a configuration may leave one out or its declarations disagree, and in a cycle of
+    /// supertraits or past a long chain.
     private func rustTraitImpliesSized(
         _ trait: RustModules.Module, reader: MemberScope, search: inout RustSupertraitSearch
     ) -> Bool? {
@@ -277,10 +278,14 @@ extension MemberTypeNames {
         var answers: Set<Bool?> = []
         for entry in rustTraitSupertraits[trait] ?? [] {
             let declaration = entry.declaration
+            guard let supertraits = declaration.supertraits else {
+                answers.insert(nil)
+                continue
+            }
             let scope = Self.rustDeclarationScope(
                 file: entry.file, path: declaration.trait, offset: declaration.offset, reader: reader, index: rustIndex
             )
-            answers.insert(rustAnyBoundProvesSized(declaration.supertraits, in: module, scope: scope, search: &search))
+            answers.insert(rustAnyBoundProvesSized(supertraits, in: module, scope: scope, search: &search))
         }
         guard answers.count == 1, let answer = answers.first else { return nil }
         return answer
