@@ -250,6 +250,70 @@ final class PR88CoverageFollowupTests: XCTestCase {
         XCTAssertEqual(LCOVParser.checksum(ofLine: interior, convention: .coveragePy), "ITKzvaANYOUnhSCBZL/xyA")
     }
 
+    // MARK: Authoritative roots
+
+    /// A root with a directory says where the paths under its prefix live, so a path it reads that names no changed
+    /// file is not offered to another file by suffix.
+    func testAPathARootWithADirectoryReadsIsNotMatchedBySuffix() {
+        let roots = [CoverageRoot(prefix: "example.com/tools", directory: "nested/lib")]
+        let coverage = CoverageData(files: [FileCoverage(path: "example.com/tools/a.go", lines: [
+            LineCoverage(line: 1, hits: 1)
+        ])])
+        let resolution = CoveragePathResolver(roots: roots).resolve(["lib/a.go"], in: coverage)
+        XCTAssertEqual(resolution.matches, [])
+        XCTAssertEqual(resolution.diagnostics.map(\.code), [.unmatchedFile])
+        XCTAssertEqual(resolution.diagnostics.first?.coveragePaths, [])
+
+        let report = FlowCoverageReport(
+            report: Self.report(text: "package lib\n    go()\n", path: "lib/a.go"),
+            coverage: coverage,
+            options: FlowCoverageOptions(roots: roots)
+        )
+        XCTAssertEqual(report.files, [])
+        XCTAssertEqual(report.functions.flatMap(\.nodes).map(\.status), [.unknown], "lib/a.go takes no hits")
+
+        let underTheRoot = CoveragePathResolver(roots: roots).resolve(["nested/lib/a.go", "lib/a.go"], in: coverage)
+        XCTAssertEqual(
+            underTheRoot.matches,
+            [CoveragePathMatch(path: "nested/lib/a.go", coveragePaths: ["example.com/tools/a.go"], kind: .root)]
+        )
+    }
+
+    /// An absolute path under a root with a directory is read there, even when as written it names a changed file.
+    func testAnAbsolutePathARootWithADirectoryLeadsIsReadUnderIt() {
+        let coverage = CoverageData(files: [FileCoverage(
+            path: "/ci/src/a.go",
+            lines: [LineCoverage(line: 1, hits: 1)]
+        )])
+        let resolution = CoveragePathResolver(roots: [CoverageRoot(prefix: "/ci/src", directory: "pkg")])
+            .resolve(["ci/src/a.go", "pkg/a.go"], in: coverage)
+        XCTAssertEqual(
+            resolution.matches,
+            [CoveragePathMatch(path: "pkg/a.go", coveragePaths: ["/ci/src/a.go"], kind: .root)]
+        )
+        XCTAssertEqual(resolution.diagnostics.map(\.path), ["ci/src/a.go"])
+    }
+
+    /// A root at the repository's root only strips a prefix, as before: a path naming a changed file as written
+    /// stays so, and a path it reads can still match by suffix.
+    func testARootAtTheRepositoryRootKeepsItsShortcutAndSuffixMatching() {
+        func resolved(_ paths: [String], _ coverage: String, root: CoverageRoot) -> CoveragePathResolution {
+            CoveragePathResolver(roots: [root]).resolve(paths, in: CoverageData(files: [
+                FileCoverage(path: coverage, lines: [LineCoverage(line: 1, hits: 1)])
+            ]))
+        }
+        for root in [CoverageRoot(prefix: "/ci"), CoverageRoot(prefix: "/ci", directory: "./")] {
+            XCTAssertEqual(
+                resolved(["ci/src/a.go", "src/a.go"], "/ci/src/a.go", root: root).matches,
+                [CoveragePathMatch(path: "ci/src/a.go", coveragePaths: ["/ci/src/a.go"], kind: .exact)]
+            )
+            XCTAssertEqual(
+                resolved(["src/a.go"], "/ci/x/src/a.go", root: root).matches,
+                [CoveragePathMatch(path: "src/a.go", coveragePaths: ["/ci/x/src/a.go"], kind: .suffix)]
+            )
+        }
+    }
+
     // MARK: Fixtures
 
     /// A report whose one change, `go()`, is on line 1 of `Sources/Stale.swift`, with `text` on both sides.
