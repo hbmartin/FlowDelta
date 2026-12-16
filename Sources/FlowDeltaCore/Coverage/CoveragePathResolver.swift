@@ -56,11 +56,17 @@ public struct CoveragePathResolution: Hashable, Sendable {
 /// A checkout's absolute path, or the path of a Go module at the repository's root, stands for the repository's
 /// root. A Go module in a subdirectory stands for that directory: under the prefix `example.com/tools` and the
 /// directory `tools`, the coverage path `example.com/tools/gen/a.go` reads as `tools/gen/a.go`.
+///
+/// A root with a directory says where the files under its prefix are, so `CoveragePathResolver` reads every path
+/// it leads in that directory and matches it there only. A root at the repository's root only strips its prefix,
+/// so a path it leads that names a changed file as written stays as written, and one that names no changed file
+/// may still match by suffix.
 public struct CoverageRoot: Hashable, Sendable {
     /// What coverage paths carry first, such as `/ci/checkout` or `example.com/m`. It compares by components, as
     /// coverage paths do, so a prefix without components, such as `/`, matches nothing.
     public let prefix: String
-    /// The repository-relative directory the prefix stands for, or the empty string for the repository's root.
+    /// The repository-relative directory the prefix stands for, or the empty string for the repository's root. A
+    /// directory without components, such as `.`, also stands for the repository's root.
     public let directory: String
 
     public init(prefix: String, directory: String = "") {
@@ -75,16 +81,18 @@ public struct CoverageRoot: Hashable, Sendable {
 /// Paths compare by components, after `\` becomes `/`, empty and `.` components are dropped and `..` removes the
 /// component before it. A coverage path takes the root whose prefix components lead its own and leave at least one
 /// more: of several, the root with the most prefix components, and of roots with the same prefix, the first given.
-/// The path is then read as the root's directory followed by the rest of the path, unless it already names a
-/// changed file as written. Coverage paths that then name the same file, such as `./src/x.ts`, `src/x.ts` and
-/// `/repo/src/x.ts` under the root `/repo`, are one file and their records merge.
+/// The path is then read as the root's directory followed by the rest of the path. Under a root at the
+/// repository's root, a path that already names a changed file as written stays as written. Coverage paths that
+/// then name the same file, such as `./src/x.ts`, `src/x.ts` and `/repo/src/x.ts` under the root `/repo`, are one
+/// file and their records merge.
 ///
 /// Each changed file takes the coverage file with the same components. Failing that, it takes a unique suffix
 /// match: the shorter path's components end the longer one's, sharing at least two components, and neither path
 /// shares more with another candidate, so `a/x.go` takes `/r/a/x.go` and leaves `/r/b/x.go` to `b/x.go`. A file
-/// name alone never matches, and a coverage file that best matches a file already resolved is not reused. A path
-/// left with no match, or with several, becomes a diagnostic. Without `matchesBySuffix`, a changed file takes only
-/// the coverage file with its components.
+/// name alone never matches, and a coverage file that best matches a file already resolved is not reused. A
+/// coverage file read under a root with a directory is where that root says, so it matches only the changed file
+/// with its components, never by suffix. A path left with no match, or with several, becomes a diagnostic.
+/// Without `matchesBySuffix`, a changed file takes only the coverage file with its components.
 public struct CoveragePathResolver: Hashable, Sendable {
     /// The fewest trailing components a suffix match must share.
     static let minimumSharedComponents = 2
@@ -155,24 +163,31 @@ public struct CoveragePathResolver: Hashable, Sendable {
         var files: [[String]: CoverageFile] = [:]
         for record in coverage.files {
             let plain = Self.components(record.path)
-            let rooted = targetComponents.contains(plain) ? nil : Self.read(plain, under: rootComponents)
-            let components = rooted ?? plain
+            var root = Self.root(leading: plain, among: rootComponents)
+            if root?.directory.isEmpty == true, targetComponents.contains(plain) {
+                root = nil
+            }
+            let components = root.map { $0.directory + plain.dropFirst($0.prefix.count) } ?? plain
             guard !components.isEmpty else { continue }
-            files[components, default: CoverageFile(components: components)].add(record, plain: rooted == nil)
+            files[components, default: CoverageFile(components: components)].add(
+                record,
+                plain: root == nil,
+                authoritative: root?.directory.isEmpty == false
+            )
         }
         return files.values.sorted { $0.components.lexicographicallyPrecedes($1.components) }
     }
 
-    /// `components` read under the root whose prefix leads them with the most components, the first given of
-    /// several with the same prefix, or nil when no root's prefix leads them and leaves at least one more.
-    private static func read(_ components: [String], under roots: [RootComponents]) -> [String]? {
+    /// The root whose prefix leads `components` with the most components, the first given of several with the same
+    /// prefix, or nil when no root's prefix leads them and leaves at least one more.
+    private static func root(leading components: [String], among roots: [RootComponents]) -> RootComponents? {
         var best: RootComponents?
         for root in roots where components.count > root.prefix.count && components.starts(with: root.prefix) {
             if root.prefix.count > (best?.prefix.count ?? 0) {
                 best = root
             }
         }
-        return best.map { $0.directory + components.dropFirst($0.prefix.count) }
+        return best
     }
 
     /// The path's components after `\` becomes `/`, without empty or `.` components, and with each `..` removing
@@ -221,10 +236,14 @@ struct CoverageFile {
     private(set) var records: [FileCoverage] = []
     /// Whether some spelling named the file as written, without a root.
     private(set) var hasPlainSpelling = false
+    /// Whether some spelling was read under a root with a directory, which says where the file is, so the file
+    /// matches only the changed file with its components and is never offered to another by suffix.
+    private(set) var isAuthoritative = false
 
-    mutating func add(_ record: FileCoverage, plain: Bool) {
+    mutating func add(_ record: FileCoverage, plain: Bool, authoritative: Bool) {
         keys.append(record.path)
         records.append(record)
         hasPlainSpelling = hasPlainSpelling || plain
+        isAuthoritative = isAuthoritative || authoritative
     }
 }

@@ -7,6 +7,11 @@ public enum UnifiedDiffParserError: Error, Equatable {
 /// Reads `git diff` output. Lines end at each LF byte, so a patch of CRLF source keeps its hunks apart: in Swift,
 /// `"\r\n"` is one `Character`, and splitting on the `Character` `"\n"` would join a CRLF line to the next. Header
 /// and path lines are read without a trailing CR; hunk body lines keep theirs, as the source has it.
+///
+/// A `---` or `+++` path is read as git writes it: up to the tab git adds after a path that holds a space,
+/// unquoted when git writes it in C-style double quotes, as it does for a path that holds a double quote, a
+/// backslash, a control character or, unless `core.quotePath` is off, a byte outside ASCII, and without an `a/` or
+/// `b/` prefix. `/dev/null` reads as no path.
 public struct UnifiedDiffParser: Sendable {
     public init() {}
 
@@ -67,7 +72,7 @@ public struct UnifiedDiffParser: Sendable {
     }
 
     private func normalizedPath(_ value: String) -> String? {
-        let path = value.split(separator: "\t", maxSplits: 1).first.map(String.init) ?? value
+        let path = Self.headerPath(value[...])
         if path == "/dev/null" {
             return nil
         }
@@ -76,6 +81,59 @@ public struct UnifiedDiffParser: Sendable {
         }
         return path
     }
+
+    /// A path field of a patch header as git writes it, with its side's prefix: up to a tab, and unquoted when it is
+    /// in C-style double quotes. A quoted field that does not close, or holds an escape git does not write, is read
+    /// as written.
+    package static func headerPath(_ field: Substring) -> String {
+        let field = field.firstIndex(of: "\t").map { field[..<$0] } ?? field
+        guard field.hasPrefix("\""), let unquoted = unquoted(field.utf8) else { return String(field) }
+        return unquoted
+    }
+
+    /// The text of a C-style quoted string as git writes one, with `\a`, `\b`, `\t`, `\n`, `\v`, `\f`, `\r`, `\"`,
+    /// `\\` and three octal digits for a byte, or nil when it is not one or its bytes are not UTF-8. Text after the
+    /// closing quote is ignored.
+    package static func unquoted(_ quoted: Substring.UTF8View) -> String? {
+        var bytes: [UInt8] = []
+        var index = quoted.index(after: quoted.startIndex)
+        while index < quoted.endIndex {
+            let byte = quoted[index]
+            index = quoted.index(after: index)
+            switch byte {
+            case UInt8(ascii: "\""):
+                return String(validating: bytes, as: UTF8.self)
+            case UInt8(ascii: "\\"):
+                guard index < quoted.endIndex else { return nil }
+                let escape = quoted[index]
+                index = quoted.index(after: index)
+                if let value = escapes[escape] {
+                    bytes.append(value)
+                } else if (UInt8(ascii: "0") ... UInt8(ascii: "3")).contains(escape) {
+                    var value = escape - UInt8(ascii: "0")
+                    for _ in 0 ..< 2 {
+                        guard index < quoted.endIndex, (UInt8(ascii: "0") ... UInt8(ascii: "7")).contains(quoted[index])
+                        else { return nil }
+                        value = value * 8 + quoted[index] - UInt8(ascii: "0")
+                        index = quoted.index(after: index)
+                    }
+                    bytes.append(value)
+                } else {
+                    return nil
+                }
+            default:
+                bytes.append(byte)
+            }
+        }
+        return nil
+    }
+
+    /// The byte each one-letter escape of a C-style quoted path stands for.
+    private static let escapes: [UInt8: UInt8] = [
+        UInt8(ascii: "a"): 0x07, UInt8(ascii: "b"): 0x08, UInt8(ascii: "t"): 0x09, UInt8(ascii: "n"): 0x0A,
+        UInt8(ascii: "v"): 0x0B, UInt8(ascii: "f"): 0x0C, UInt8(ascii: "r"): 0x0D, UInt8(ascii: "\""): 0x22,
+        UInt8(ascii: "\\"): 0x5C
+    ]
 
     private func parseHunkHeader(
         _ line: String
@@ -109,5 +167,22 @@ public struct UnifiedDiffParser: Sendable {
             DiffLineSpan(start: newStart, count: newCount),
             context
         )
+    }
+}
+
+public extension UnifiedFilePatch {
+    /// Whether the patch names the file at `oldPath` before the change or at `newPath` after it: its `---` path is
+    /// `oldPath`, or its `+++` path is `newPath`. A nil path names no file on its side.
+    func names(oldPath: String?, newPath: String?) -> Bool {
+        (oldPath != nil && self.oldPath == oldPath) || (newPath != nil && self.newPath == newPath)
+    }
+
+    /// The hunks of the file at `oldPath` before the change and `newPath` after it, from `patches`: those of the
+    /// patches that name it, as `names(oldPath:newPath:)` reads them, or every hunk when none does, as for hunks
+    /// without file headers. Git's diff for one path also holds the patches of the files under a directory of that
+    /// name, as when a file and a directory trade places, and this leaves theirs out.
+    static func hunks(in patches: [UnifiedFilePatch], oldPath: String?, newPath: String?) -> [UnifiedDiffHunk] {
+        let named = patches.filter { $0.names(oldPath: oldPath, newPath: newPath) }
+        return (named.isEmpty ? patches : named).flatMap(\.hunks)
     }
 }

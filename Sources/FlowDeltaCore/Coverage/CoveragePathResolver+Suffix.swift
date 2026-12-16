@@ -63,7 +63,7 @@ struct CoverageSuffixMatching {
 
     /// Scores every unused coverage file against the changed files with its file name. A coverage file counts
     /// only for the changed files it shares the most components with, and not at all when one of those is
-    /// already resolved.
+    /// already resolved. A coverage file a root with a directory placed is not scored: it is where the root says.
     ///
     /// Two paths share a suffix only when one path's components end the other's, so a coverage file walks the
     /// changed files' components from the end, as a tree, along its own: the changed files that end on the way
@@ -71,7 +71,7 @@ struct CoverageSuffixMatching {
     /// with it. The work grows with the paths' components, not with how many changed files share a file name.
     private mutating func score() {
         let tree = SuffixTree(targets)
-        for (index, file) in files.enumerated() where !used.contains(index) {
+        for (index, file) in files.enumerated() where !used.contains(index) && !file.isAuthoritative {
             let count = file.components.count
             var node = SuffixTree.root
             var depth = 0

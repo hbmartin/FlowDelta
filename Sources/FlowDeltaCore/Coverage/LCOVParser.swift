@@ -1,10 +1,10 @@
 /// Reads lcov tracefiles: `SF` starts a source file, `DA` and `BRDA` record line and branch hits, and
 /// `end_of_record` ends the file. lcov numbers lines from 1; the result numbers them from 0.
 ///
-/// A `DA` record's optional third field is the line's checksum, which `lcov --checksum` writes and the result keeps
-/// as `LineCoverage.checksum`; a fourth field, the end line lcov 2 may add, is skipped. Other uppercase records,
-/// such as `TN`, `VER`, `FN`, `FNDA`, `FNF`, `FNH`, `LF`, `LH`, `BRF` and `BRH`, are skipped. Records for a line
-/// below 1 are skipped, and a source file that appears more than once is merged.
+/// A `DA` record's optional third field is the line's checksum, which `lcov --checksum` and coverage.py write and
+/// the result keeps as `LineCoverage.checksum`; a fourth field, the end line lcov 2 may add, is skipped. Other
+/// uppercase records, such as `TN`, `VER`, `FN`, `FNDA`, `FNF`, `FNH`, `LF`, `LH`, `BRF` and `BRH`, are skipped.
+/// Records for a line below 1 are skipped, and a source file that appears more than once is merged.
 ///
 /// `DA` and `BRDA` records count against `CoverageParseLimits.maximumEntries`, and the parse stops with
 /// `CancellationError` when its task is cancelled.
@@ -22,6 +22,7 @@ public enum LCOVParser {
             }
         }
         reader.finishFile()
+        try Task.checkCancellation()
         return CoverageData(files: reader.files)
     }
 
@@ -107,16 +108,61 @@ public enum LCOVParser {
 }
 
 package extension LCOVParser {
-    /// The checksum lcov writes in a `DA` record for the source line `line`, given without its line feed: the MD5 of
-    /// its bytes after the first carriage return is removed, in base64 without `=` padding, as Perl's
-    /// `Digest::MD5::md5_base64` writes it.
-    static func checksum(ofLine line: Substring.UTF8View) -> String {
-        guard let carriageReturn = line.firstIndex(of: UInt8(ascii: "\r")) else { return MD5.base64Digest(line) }
-        return MD5.base64Digest(Array(line[..<carriageReturn]) + line[line.index(after: carriageReturn)...])
+    /// How a coverage tool turns a source line into the checksum of its `DA` record. Every convention hashes UTF-8
+    /// bytes with MD5 and writes the digest in base64 without `=` padding, as Perl's `Digest::MD5::md5_base64` does;
+    /// they differ in the bytes of the line they hash. A line is given as `checksumLines(of:)` splits text: the bytes
+    /// between line feeds.
+    enum LineChecksumConvention: CaseIterable, Sendable {
+        /// lcov 2, and lcov 1.16 from gcov's text output: the line without its first carriage return, as `s/\r//`
+        /// leaves it.
+        case lcov
+        /// lcov 1.16's geninfo when it reads gcov's intermediate format: it reads the source file and only `chomp`s
+        /// each line, so a CRLF line keeps its carriage return.
+        case lcovKeepingCarriageReturns
+        /// coverage.py's lcov report: it reads CRLF and a lone CR as LF and each form feed as a space, splits the
+        /// text with `str.splitlines()` and hashes each line's UTF-8 encoding. The line here is without a carriage
+        /// return that ends it, and with each form feed as a space.
+        ///
+        /// A lone carriage return inside a line, and the other separators `splitlines()` breaks at (`\v`,
+        /// `\u{1C}` to `\u{1E}`, U+0085, U+2028 and U+2029), start a new line for coverage.py, which numbers the
+        /// lines after it differently. That numbering is not followed, so coverage.py's checksums of such a file
+        /// read as stale.
+        case coveragePy
+    }
+
+    /// The checksum a tool following `convention` writes in a `DA` record for the source line `line`, given without
+    /// its line feed.
+    static func checksum(ofLine line: Substring.UTF8View, convention: LineChecksumConvention = .lcov) -> String {
+        let carriageReturn = UInt8(ascii: "\r")
+        switch convention {
+        case .lcov:
+            guard let first = line.firstIndex(of: carriageReturn) else { return MD5.base64Digest(line) }
+            return MD5.base64Digest(Array(line[..<first]) + line[line.index(after: first)...])
+        case .lcovKeepingCarriageReturns:
+            return MD5.base64Digest(line)
+        case .coveragePy:
+            let text = line.last == carriageReturn ? line.dropLast() : line[...]
+            return MD5.base64Digest(text.map { $0 == formFeed ? UInt8(ascii: " ") : $0 })
+        }
+    }
+
+    /// Whether `checksum` is the checksum some supported tool writes for the source line `line`, given without its
+    /// line feed, by any of the `LineChecksumConvention`s. Checksums merged from different lines match no line.
+    static func checksum(_ checksum: String, matchesLine line: Substring.UTF8View) -> Bool {
+        if checksum == Self.checksum(ofLine: line, convention: .lcov) {
+            return true
+        }
+        // The conventions differ only in carriage returns and form feeds.
+        guard line.contains(where: { $0 == UInt8(ascii: "\r") || $0 == formFeed }) else { return false }
+        return [LineChecksumConvention.lcovKeepingCarriageReturns, .coveragePy].contains { convention in
+            checksum == Self.checksum(ofLine: line, convention: convention)
+        }
     }
 
     /// The lines of `text` as lcov reads them to checksum, by 0-based line: the UTF-8 bytes between line feeds.
     static func checksumLines(of text: String) -> [Substring.UTF8View] {
         text.utf8.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: false)
     }
+
+    private static let formFeed: UInt8 = 0x0C
 }

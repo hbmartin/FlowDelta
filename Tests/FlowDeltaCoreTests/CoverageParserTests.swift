@@ -242,24 +242,38 @@ final class CoverageParserTests: XCTestCase {
         XCTAssertNoThrow(try GoCoverProfileParser.parse("mode: set\nx.go:1.1,100000.5 1 1\n"))
     }
 
-    /// Each block may span up to `maximumBlockLines`, so the limit on entries bounds what all of them expand to.
+    /// Each block may span up to `maximumBlockLines`, so the limit on entries bounds what all of them expand to. A
+    /// block counts when it is first read, and the error names the record that passes the limit.
     func testCoverProfileBoundsTheLinesAllBlocksSpan() {
         let limits = CoverageParseLimits(maximumEntries: 1000)
         let twoBlocks = "mode: set\na.go:1.1,400.2 1 1\nb.go:1.1,400.2 1 0\n"
         XCTAssertEqual(try GoCoverProfileParser.parse(twoBlocks, limits: limits).files.count, 2)
+        XCTAssertEqual(
+            try GoCoverProfileParser.parse(twoBlocks + "a.go:1.1,400.2 1 1\n", limits: limits).files.count,
+            2,
+            "A repeated block merges without counting again"
+        )
         XCTAssertThrowsError(try GoCoverProfileParser.parse(
             twoBlocks + "c.go:1.1,400.2 1 1\n",
             limits: limits
         )) { error in
-            XCTAssertEqual(error as? CoverageParseError, CoverageParseError(reason: .entryLimitExceeded))
+            XCTAssertEqual(
+                error as? CoverageParseError,
+                CoverageParseError(reason: .entryLimitExceeded, line: 4, record: "c.go:1.1,400.2 1 1")
+            )
         }
 
-        // Thousands of blocks that each stay under the per-block limit stop at the default limit's count, not
-        // after expanding all of them.
+        // Thousands of blocks that each stay under the per-block limit stop at the default limit's count: the 101st
+        // block of 99,999 lines passes 10,000,000, before any block expands.
         let records = (0 ..< 2000).map { "x\($0).go:1.1,99999.2 1 1" }.joined(separator: "\n")
         let start = Date()
-        XCTAssertThrowsError(try GoCoverProfileParser.parse("mode: count\n" + records, limits: limits))
-        XCTAssertLessThan(Date().timeIntervalSince(start), 5)
+        XCTAssertThrowsError(try GoCoverProfileParser.parse("mode: count\n" + records)) { error in
+            XCTAssertEqual(
+                error as? CoverageParseError,
+                CoverageParseError(reason: .entryLimitExceeded, line: 102, record: "x100.go:1.1,99999.2 1 1")
+            )
+        }
+        XCTAssertLessThan(Date().timeIntervalSince(start), 1)
     }
 
     func testLCOVCountsLineAndBranchRecordsAgainstTheLimit() {

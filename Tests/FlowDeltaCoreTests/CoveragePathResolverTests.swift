@@ -117,17 +117,25 @@ final class CoveragePathResolverTests: XCTestCase {
         XCTAssertEqual(swapped.matches.map(\.path), ["b/x/y.go"])
     }
 
-    func testAPathNamingAChangedFileStaysAsWritten() {
-        let resolution = resolved(
-            ["tools/gen/a.go", "cmd/gen/a.go"],
+    func testAPathNamingAChangedFileStaysAsWrittenUnlessItsRootHasADirectory() {
+        let paths = ["tools/gen/a.go", "cmd/gen/a.go", "gen/a.go"]
+        let atTheRoot = resolved(paths, coverage: ["tools/gen/a.go"], roots: [CoverageRoot(prefix: "tools")])
+        XCTAssertEqual(
+            atTheRoot.matches,
+            [CoveragePathMatch(path: "tools/gen/a.go", coveragePaths: ["tools/gen/a.go"], kind: .exact)]
+        )
+        XCTAssertEqual(atTheRoot.diagnostics.map(\.path), ["cmd/gen/a.go", "gen/a.go"])
+
+        let inADirectory = resolved(
+            paths,
             coverage: ["tools/gen/a.go"],
             roots: [CoverageRoot(prefix: "tools", directory: "cmd")]
         )
         XCTAssertEqual(
-            resolution.matches,
-            [CoveragePathMatch(path: "tools/gen/a.go", coveragePaths: ["tools/gen/a.go"], kind: .exact)]
+            inADirectory.matches,
+            [CoveragePathMatch(path: "cmd/gen/a.go", coveragePaths: ["tools/gen/a.go"], kind: .root)]
         )
-        XCTAssertEqual(resolution.diagnostics.map(\.path), ["cmd/gen/a.go"])
+        XCTAssertEqual(inADirectory.diagnostics.map(\.path), ["gen/a.go", "tools/gen/a.go"])
     }
 
     func testARootNeedsPrefixComponentsAndAPathLongerThanItsPrefix() {

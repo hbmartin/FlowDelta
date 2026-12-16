@@ -1,9 +1,16 @@
-/// Reads `go.mod` files as the Go command reads them, with the lexer and block grammar of `golang.org/x/mod/modfile`.
+/// Reads the `module` directive of `go.mod` files, with the lexer and block grammar of `golang.org/x/mod/modfile`.
+/// It is not a full go.mod parser: other directives are read past without being checked.
 public enum GoModFile {
-    /// The module path that `text`, the contents of a `go.mod` file, declares, or nil when it declares none or the Go
-    /// command refuses the declaration.
+    /// The module path that `text`, the contents of a `go.mod` file, declares in its `module` directive, or nil when
+    /// it declares none or the declaration is one this reader refuses.
     ///
-    /// The file is read as the Go command reads it:
+    /// The reader follows the Go command as far as FlowDelta's tests (`GoModFileTests`) check it, against Go 1.27.5:
+    /// each expectation with `go mod edit -json`, or, for a path the grammar accepts and the Go command refuses as
+    /// malformed, with `go list -m`. It does not check everything the Go command does, and it differs in two known
+    /// ways: `go mod edit -json` accepts some `module` directive arguments that this reader refuses, and this reader
+    /// accepts a double-quoted path holding spaces, which `go list -m` refuses.
+    ///
+    /// The file is read so:
     ///
     /// - A `//` comment runs to the end of its line. It ends a word even right after a path, so
     ///   `module example.com/m// note` declares `example.com/m`.
@@ -13,13 +20,13 @@ public enum GoModFile {
     /// - A double-quoted path is unquoted as Go's `strconv.Unquote` does, so `"example.com/\x6d"` declares
     ///   `example.com/m`.
     ///
-    /// Nil when no `module` directive names a path, and when the Go command refuses the declaration: a directive
+    /// Nil when no `module` directive names a path, and when this reader refuses the declaration: a directive
     /// without a path or with more than one, more than one directive, an empty path, a backquoted path, a quote in a
-    /// path outside double quotes, or a double-quoted path with an escape Go cannot read. Nil also when Go's lexer or
-    /// block syntax refuses the file anywhere: a `/*` comment, a string that does not end on its line, a block that
-    /// does not close, text after a block's `)`, or, outside comments and strings, a character other than a space,
-    /// tab, carriage return or newline that Go's `unicode.IsPrint` rejects, such as a no-break space or a byte order
-    /// mark.
+    /// path outside double quotes, or a double-quoted path with an escape Go cannot read. Nil also when the file
+    /// breaks Go's lexer or block syntax anywhere: a `/*` comment, a string that does not end on its line, a block
+    /// that does not close, text after a block's `)`, or, outside comments and strings, a character other than a
+    /// space, tab, carriage return or newline that Go's `unicode.IsPrint` rejects, such as a no-break space or a byte
+    /// order mark.
     public static func modulePath(in text: String) -> String? {
         guard let lines = GoModLexer.lines(of: text), let directives = moduleDirectives(in: lines),
               directives.count == 1, directives[0].count == 1,
