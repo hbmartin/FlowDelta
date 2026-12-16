@@ -3,7 +3,8 @@ import FlowDeltaCore
 import Foundation
 import XCTest
 
-/// Follow-ups to the review of #102: a file renamed into a directory of its own old name keeps both of its paths.
+/// Follow-ups to the review of #102: a file renamed into a directory of its own old name keeps both of its paths, and
+/// the copy of the index is private to its user.
 final class PR102GitTests: XCTestCase {
     private typealias Command = GitUnifiedDiffCommand
 
@@ -130,6 +131,30 @@ final class PR102GitTests: XCTestCase {
                 ":(literal)Nest.swift", ":(literal)Nested.swift/x.swift",
                 ":(exclude,literal)Nest.swift/", ":(exclude,literal)Nested.swift/x.swift/"
             ]
+        )
+    }
+
+    /// The copy of the index holds the repository's paths, staged object IDs and file metadata, so its directory is
+    /// created at once with mode 0700 and the copy has mode 0600, whatever the umask, as they would be in a shared
+    /// temporary directory.
+    func testTheIndexCopyIsPrivateToItsUser() async throws {
+        let repository = try TemporaryGitRepository()
+        try repository.write(Self.body, to: "Value.swift")
+        try repository.commit("base")
+        let runner = GitCommandRunner(executableURL: URL(fileURLWithPath: "/usr/bin/git"), environment: nil)
+
+        let copy = try await GitIndexCopy.capture(runner: runner, topLevel: repository.url)
+        defer { copy.remove() }
+
+        let mode = { (url: URL) in
+            try (FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? NSNumber)?.intValue
+        }
+        XCTAssertEqual(try mode(copy.directory), 0o700)
+        XCTAssertEqual(try mode(copy.file), 0o600)
+        XCTAssertTrue(copy.directory.lastPathComponent.hasPrefix("FlowDelta-index-"), copy.directory.path)
+        XCTAssertEqual(
+            copy.directory.deletingLastPathComponent().resolvingSymlinksInPath(),
+            FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
         )
     }
 }

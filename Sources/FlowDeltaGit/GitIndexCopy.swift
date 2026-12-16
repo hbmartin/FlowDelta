@@ -1,4 +1,11 @@
 import Foundation
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#elseif canImport(Musl)
+    import Musl
+#endif
 
 /// A copy of the repository's index, which every git command of one comparison reads in place of the index itself.
 ///
@@ -17,6 +24,10 @@ import Foundation
 /// modified no earlier than the index was written: then its contents are compared. The copy is given a modification
 /// time a second or two before the original's, so git compares the contents of every file it would have compared,
 /// and a few more.
+///
+/// The copy holds the repository's paths, the object IDs staged for them and their files' metadata, so only its
+/// user may read it, even in a temporary directory other users share: the directory is created at once with mode
+/// 0700, and the copy has mode 0600.
 struct GitIndexCopy: Sendable {
     /// The temporary directory that holds the copy.
     let directory: URL
@@ -32,9 +43,7 @@ struct GitIndexCopy: Sendable {
         let original = path.hasPrefix("/")
             ? URL(fileURLWithPath: path, isDirectory: false)
             : topLevel.appendingPathComponent(path, isDirectory: false)
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("FlowDelta-index-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let directory = try privateDirectory()
         let copy = GitIndexCopy(directory: directory, file: directory.appendingPathComponent("index"))
         do {
             try copy.fill(from: original.resolvingSymlinksInPath())
@@ -43,6 +52,18 @@ struct GitIndexCopy: Sendable {
             throw error
         }
         return copy
+    }
+
+    /// Creates a new directory in the temporary directory that only this user may enter, with `mkdtemp`, which makes
+    /// it with mode 0700 under a name no other directory has.
+    private static func privateDirectory() throws -> URL {
+        let template = FileManager.default.temporaryDirectory.appendingPathComponent("FlowDelta-index-XXXXXX").path
+        var bytes = Array(template.utf8CString)
+        let path = bytes.withUnsafeMutableBufferPointer { buffer in
+            mkdtemp(buffer.baseAddress).map { String(cString: $0) }
+        }
+        guard let path else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        return URL(fileURLWithPath: path, isDirectory: true)
     }
 
     /// Removes the copy and its directory.
@@ -57,6 +78,7 @@ struct GitIndexCopy: Sendable {
         guard manager.fileExists(atPath: original.path) else { return }
         let modified = try manager.attributesOfItem(atPath: original.path)[.modificationDate] as? Date
         try manager.copyItem(at: original, to: file)
+        try manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
         // A whole second, less one, is early enough however the date's fraction rounds. Git checks no entry against
         // an index dated zero, so the copy is dated a second later at the earliest.
         let seconds = max(1, (modified?.timeIntervalSince1970 ?? 0).rounded(.down) - 1)
