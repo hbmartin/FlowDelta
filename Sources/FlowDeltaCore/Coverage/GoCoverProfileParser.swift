@@ -6,15 +6,21 @@
 /// when none did; its hits are the largest block count. Repeated blocks merge as `go tool cover` merges them: by
 /// adding counts, or in `set` mode by keeping the larger. Later `mode:` lines, as in concatenated profiles, are
 /// skipped. A block that ends before it starts, or spans more than `maximumBlockLines` lines, is malformed.
+///
+/// The lines all blocks span count against `CoverageParseLimits.maximumEntries`, and the parse stops with
+/// `CancellationError` when its task is cancelled.
 public enum GoCoverProfileParser {
     /// The most lines one block may span. Go blocks cover a statement run within one function, so a longer block
     /// comes from a damaged profile, and expanding it line by line would exhaust memory.
     public static let maximumBlockLines = 100_000
 
-    public static func parse(_ text: String) throws -> CoverageData {
+    public static func parse(_ text: String, limits: CoverageParseLimits = .default) throws -> CoverageData {
         var mode: Substring?
         var counts: [Block: Int] = [:]
         for (number, line) in CoverageText.lines(text) where !line.isEmpty {
+            if number.isMultiple(of: CoverageParseLimits.cancellationInterval) {
+                try Task.checkCancellation()
+            }
             if line.hasPrefix("mode:") {
                 mode = mode ?? CoverageText.trimmed(line.dropFirst("mode:".count))
                 continue
@@ -29,8 +35,17 @@ public enum GoCoverProfileParser {
             counts[block] = counts[block].map { mode == "set" ? max($0, count) : saturatingSum($0, count) } ?? count
         }
         var linesByPath: [String: [Int: LineCounts]] = [:]
-        for (block, count) in counts {
+        var entries = 0
+        for (index, (block, count)) in counts.enumerated() {
+            if index.isMultiple(of: CoverageParseLimits.cancellationInterval) {
+                try Task.checkCancellation()
+            }
             let lastLine = block.endColumn <= 1 && block.endLine > block.startLine ? block.endLine - 1 : block.endLine
+            // Counted before the block expands, so a damaged profile stops before it allocates.
+            entries += lastLine - block.startLine + 1
+            guard entries <= limits.maximumEntries else {
+                throw CoverageParseError(reason: .entryLimitExceeded)
+            }
             for line in block.startLine ... lastLine {
                 linesByPath[block.path, default: [:]][line - 1, default: LineCounts()].add(count)
             }

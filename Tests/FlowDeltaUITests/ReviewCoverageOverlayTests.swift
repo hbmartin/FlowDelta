@@ -38,6 +38,30 @@ final class ReviewCoverageOverlayTests: XCTestCase {
         XCTAssertNil(view.overlays.coverage)
     }
 
+    /// Coverage that names none of the changed files leaves every change unknown, which the toggle says rather than
+    /// reading as nothing untested.
+    func testTheToggleCountsChangesWhoseCoverageIsUnknown() throws {
+        let view = FlowDeltaReviewView(frame: CGRect(x: 0, y: 0, width: 1280, height: 820))
+        let report = try makeShippingReport()
+        view.display(report)
+        let coverage = FlowCoverageReport(report: report, coverage: CoverageData(files: []))
+        view.setCoverage(coverage)
+
+        let counts = try XCTUnwrap(view.coverageCounts)
+        XCTAssertEqual(counts.untested, 0)
+        XCTAssertGreaterThan(counts.unknown, 0)
+        XCTAssertEqual(counts.unknown, coverage.count(of: .unknown))
+        XCTAssertEqual(view.coverageButton.title, "Coverage (0 untested, \(counts.unknown) unknown)")
+        XCTAssertEqual(
+            view.coverageButton.accessibilityHelp(),
+            "0 of \(counts.changed) changed nodes are untested or partly tested. \(counts.unknown) have unknown coverage."
+        )
+
+        view.setCoverage(makeCoverage(for: report))
+        XCTAssertEqual(view.coverageCounts?.unknown, 0)
+        XCTAssertFalse(view.coverageButton.title.contains("unknown"), "Complete coverage keeps the short title")
+    }
+
     func testCoverageBadgesAppearOnlyWhileCoverageIsOn() throws {
         let view = FlowDeltaReviewView(frame: CGRect(x: 0, y: 0, width: 1280, height: 820))
         let report = try makeShippingReport()
