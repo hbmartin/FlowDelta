@@ -117,19 +117,33 @@ extension CallResolver {
     }
 
     /// Whether the candidate implements one of the traits that the implicit prelude of each module checking the call
-    /// brings into method scope, whatever the caller imports.
+    /// brings into method scope, whatever the caller imports. Each module reads the trait as `rustDotEligible` does,
+    /// so another crate that compiles the impl's file does not change how this one ranks the candidate.
     private func rustIsPreludeTrait(_ candidate: Callable, receiver: RustDotReceiver, for caller: Caller) -> Bool {
         let names = index.typeNames(on: caller.scope.side)
         let modules = receiver.module.map { [$0] } ?? caller.callables.rustModules.modules(of: caller.entity)
-        let origins = candidate.rustTraitOrigins.values
-        return !origins.isEmpty && modules.allSatisfy { module in
-            origins.allSatisfy { !$0.isEmpty && $0.allSatisfy { names.isRustPreludeTrait($0, in: module) } }
+        return modules.allSatisfy { module in
+            let declarations = rustTraitDeclarations(of: candidate, in: module, receiver: receiver)
+            return !declarations.isEmpty && declarations.values.allSatisfy { origins in
+                !origins.isEmpty && origins.allSatisfy { names.isRustPreludeTrait($0, in: module) }
+            }
         }
     }
 
+    /// The trait origins by which the module checks the candidate: those of the impl as the module's own crate
+    /// declares it, or else as the receiver type's crate does. Without a known receiver type, an impl that the
+    /// module's crate does not compile is checked as each crate declares it.
+    private func rustTraitDeclarations(
+        of candidate: Callable, in module: RustModules.Module, receiver: RustDotReceiver
+    ) -> [RustModules.Module: Set<MemberTypeNames.RustTraitOrigin>] {
+        let compiled = candidate.rustTraitOrigins.filter { $0.key.crate == module.crate }
+        let matching = compiled.isEmpty ? candidate.rustTraitOrigins.filter { $0.key.crate == receiver.crate }
+            : compiled
+        return receiver.crate == nil && matching.isEmpty ? candidate.rustTraitOrigins : matching
+    }
+
     /// The module that checks the receiver's impls, or else each module that compiles the caller, finds the trait
-    /// in scope as its own crate declares the impl, or else as the receiver type's crate does. Without a known
-    /// receiver type, an impl that the module's crate does not compile is checked as each crate declares it.
+    /// in scope as `rustTraitDeclarations(of:in:receiver:)` reads it.
     private func rustDotEligible(
         _ candidate: Callable, site: CallSite, for caller: Caller, receiver: RustDotReceiver, lenient: Bool = false
     ) -> Bool {
@@ -141,10 +155,7 @@ extension CallResolver {
         let callerMethods = caller.candidates(named: RustModules.identifier(caller.entity.name))
         let enclosing = callerMethods.first { $0.node == caller.node }?.rustTraitOrigins ?? [:]
         return !modules.isEmpty && modules.allSatisfy { module in
-            let compiled = candidate.rustTraitOrigins.filter { $0.key.crate == module.crate }
-            let matching = compiled.isEmpty ? candidate.rustTraitOrigins.filter { $0.key.crate == receiver.crate }
-                : compiled
-            let declarations = receiver.crate == nil && matching.isEmpty ? candidate.rustTraitOrigins : matching
+            let declarations = rustTraitDeclarations(of: candidate, in: module, receiver: receiver)
             return !declarations.isEmpty && declarations.allSatisfy { declaration, origins in
                 if origins.isEmpty {
                     guard module == declaration, let declared = candidate.rustTraitScope else { return false }

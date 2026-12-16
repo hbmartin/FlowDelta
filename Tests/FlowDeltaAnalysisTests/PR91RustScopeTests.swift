@@ -117,6 +117,34 @@ final class PR91RustScopeTests: XCTestCase {
         ])
     }
 
+    /// A library-only call ranks a candidate by the trait that the library's crate implements. A binary that also
+    /// compiles the impl's file, and names its own `Clone` there, does not make the library's prelude `Clone` an
+    /// imported trait, so a by-value `dep::Dup::clone` that the library's dependency prelude may bring in still wins.
+    func testABinaryCompilingTheImplDoesNotChangeHowALibraryCallRanksIt() throws {
+        for traits in ["pub trait Clone { fn clone(&self) -> Self; }", ""] {
+            let report = try analyzeMembers([
+                ("pkg/src/lib.rs", .rust, "", "pub mod shared;\npub mod traits {}\nmod a;\n"),
+                ("pkg/src/main.rs", .rust, "", "mod shared;\nmod traits { \(traits) }\nfn main() {}\n"),
+                ("pkg/src/shared.rs", .rust, "", """
+                use crate::traits::*;
+                pub struct Token;
+                impl Clone for Token { fn clone(&self) -> Self { Token } }
+                impl dep::Dup for Token { fn clone(self) -> Token { Token } }
+                """),
+                ("pkg/src/a.rs", .rust, "", """
+                use dep::prelude::*;
+                use crate::shared::Token;
+                fn copy(t: Token) -> Token { t.clone() }
+                """)
+            ])
+            XCTAssertEqual(
+                callEdges(in: report, from: ["copy"]),
+                ["copy -> <Token as dep::Dup>.clone receiver added"],
+                traits
+            )
+        }
+    }
+
     /// A file records no `#[no_implicit_prelude]` marker of a module that a configuration predicate gates, on its
     /// declaration or inside its body, nor of any module inside it. Ungated markers beside them still count.
     func testAFileRecordsNoPreludeMarkerOfAGatedModule() throws {
