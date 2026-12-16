@@ -3,7 +3,7 @@ import Foundation
 import XCTest
 
 /// Follow-ups to the review of #91: a quoted path's octal escapes stand for any byte, including those of a CJK file
-/// name.
+/// name, and a hunk heading is opaque text, whatever characters it holds.
 final class PR91CoverageDiffTests: XCTestCase {
     // MARK: Quoted paths
 
@@ -35,5 +35,34 @@ final class PR91CoverageDiffTests: XCTestCase {
         XCTAssertEqual(patch.oldPath, "\u{754C}.swift")
         XCTAssertEqual(patch.newPath, "\u{754C}.swift")
         XCTAssertEqual(patch.hunks.map(\.newLines), [DiffLineSpan(start: 2, count: 1)])
+    }
+
+    // MARK: Hunk headings
+
+    /// Git ends a hunk header with the line it finds before the hunk, as it is. Characters that a regular expression
+    /// reads as line terminators, such as a form feed in a Python comment, are part of the heading, not its end.
+    func testAHeadingHoldingLineTerminatorsIsOpaqueText() throws {
+        for separator in ["\u{0C}", "\u{0B}", "\u{2028}", "\u{2029}", "\u{0085}", "\r"] {
+            let heading = "value = 1  # note\(separator)more"
+            let diff = "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -2 +2,3 @@ \(heading)\n-x = 1\n+x = 2\n"
+            let patch = try XCTUnwrap(UnifiedDiffParser().parse(diff).first, separator.debugDescription)
+            XCTAssertEqual(patch.hunks.map(\.context), [heading], separator.debugDescription)
+            XCTAssertEqual(patch.hunks.map(\.oldLines), [DiffLineSpan(start: 2, count: 1)], separator.debugDescription)
+            XCTAssertEqual(patch.hunks.map(\.newLines), [DiffLineSpan(start: 2, count: 3)], separator.debugDescription)
+            XCTAssertEqual(patch.hunks.first?.lines, ["-x = 1", "+x = 2", ""], separator.debugDescription)
+        }
+        let trailing = try XCTUnwrap(UnifiedDiffParser().parse("@@ -1 +1 @@ end\u{2028}\n+x\n").first?.hunks)
+        XCTAssertEqual(trailing.map(\.context), ["end\u{2028}"])
+        let crlf = try XCTUnwrap(UnifiedDiffParser().parse("@@ -1 +1 @@ a\u{0C}b\r\n+x\r\n").first?.hunks)
+        XCTAssertEqual(crlf.map(\.context), ["a\u{0C}b"], "A carriage return that ends the header is git's")
+    }
+
+    /// Only the spans are read; a header without them is still malformed.
+    func testAHeaderWithoutSpansIsStillMalformed() {
+        for header in ["@@ -a +1 @@ x", "@@ -1 +1\u{0C} @@", "@@\u{0C}-1 +1 @@"] {
+            XCTAssertThrowsError(try UnifiedDiffParser().parse(header + "\n+x\n"), header.debugDescription) { error in
+                XCTAssertEqual(error as? UnifiedDiffParserError, .malformedHunkHeader(header))
+            }
+        }
     }
 }

@@ -68,6 +68,21 @@ final class FormatOptionTests: XCTestCase {
         }
     }
 
+    /// Git heads the hunk of line 2 with line 1, whose comment holds a form feed. The heading is opaque text, so the
+    /// range is the changed line rather than the whole file.
+    func testRangesOfAHunkWhoseHeadingHoldsAFormFeedNameItsLine() throws {
+        let fixture = try temporaryGitFixture()
+        try fixture.write("value = 1  # note\u{0C}more\nx = 1\n", to: "a.py")
+        try fixture.commit("base")
+        try fixture.write("value = 1  # note\u{0C}more\nx = 2\n", to: "a.py")
+        try fixture.commit("target")
+
+        let result = fixture.run(["--format", "ranges", "--range-scope", "changed", "HEAD~1"])
+        XCTAssertEqual(result.status, 0, result.error)
+        let ranges = try decode(AffectedRanges.self, from: result.output)
+        XCTAssertEqual(ranges.files, [AffectedRanges.File(path: "a.py", ranges: [AffectedRanges.LineRange(2, 2)])])
+    }
+
     func testRangesListUntrackedFilesOfTheWorkingTree() throws {
         let repository = try ChangeRepository(test: self)
         try repository.fixture.write("draft\n", to: "drafts/idea.txt")

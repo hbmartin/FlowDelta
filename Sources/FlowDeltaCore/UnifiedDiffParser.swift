@@ -6,7 +6,8 @@ public enum UnifiedDiffParserError: Error, Equatable {
 
 /// Reads `git diff` output. Lines end at each LF byte, so a patch of CRLF source keeps its hunks apart: in Swift,
 /// `"\r\n"` is one `Character`, and splitting on the `Character` `"\n"` would join a CRLF line to the next. Header
-/// and path lines are read without a trailing CR; hunk body lines keep theirs, as the source has it.
+/// and path lines are read without a trailing CR; hunk body lines keep theirs, as the source has it. A hunk header's
+/// heading, the source line git copies after its spans, is kept as written, form feeds and other separators included.
 ///
 /// A `---` or `+++` path is read as git writes it: up to the tab git adds after a path that holds a space,
 /// unquoted when git writes it in C-style double quotes, as it does for a path that holds a double quote, a
@@ -136,12 +137,13 @@ public struct UnifiedDiffParser: Sendable {
         UInt8(ascii: "\\"): 0x5C
     ]
 
+    /// The spans of a hunk header and its heading: the text after the second `@@` and one space, as git copied it
+    /// from the source. Only the spans are matched, since the heading can hold a form feed, a vertical tab, U+0085,
+    /// U+2028 or U+2029, which `.` and `$` would read as the end of a line.
     private func parseHunkHeader(
         _ line: String
     ) throws -> (old: DiffLineSpan, new: DiffLineSpan, context: String) {
-        let expression = try NSRegularExpression(
-            pattern: #"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(?: ?(.*))?$"#
-        )
+        let expression = try NSRegularExpression(pattern: #"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@ ?"#)
         let range = NSRange(location: 0, length: line.utf16.count)
         guard let match = expression.firstMatch(in: line, range: range), match.range.location != NSNotFound else {
             throw UnifiedDiffParserError.malformedHunkHeader(line)
@@ -162,7 +164,7 @@ public struct UnifiedDiffParser: Sendable {
         else {
             throw UnifiedDiffParserError.malformedHunkHeader(line)
         }
-        let context = text(5) ?? ""
+        let context = line.utf16Substring(NSMaxRange(match.range) ..< line.utf16.count)
         return (
             DiffLineSpan(start: oldStart, count: oldCount),
             DiffLineSpan(start: newStart, count: newCount),
