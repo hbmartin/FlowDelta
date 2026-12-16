@@ -141,18 +141,19 @@ extension MemberTypeNames {
         _ projection: RustSizingProjection, in context: RustSizingContext, remaining: inout Int
     ) -> RustApplicability {
         let bounds = context.bounds.filter { $0.subject == projection.base }.map { bound in
-            (bound, rustTraitOrigins(Self.rustBoundTrait(bound.bound), in: bound.module, scope: bound.scope))
+            let origins = rustTraitOrigins(Self.rustBoundTrait(bound.bound), in: bound.module, scope: bound.scope)
+            return (written: bound.bound, origins: origins)
         }
         let origins = projection.trait.map { [rustTraitOrigins($0, in: context.module, scope: context.scope)] }
-            ?? bounds.map(\.1).filter { rustAssociatedTypeIsSized(projection.member, of: $0) != nil }
+            ?? bounds.map(\.origins).filter { rustAssociatedTypeIsSized(projection.member, of: $0) != nil }
         guard let trait = origins.first, Set(origins).count == 1,
               let isSized = rustAssociatedTypeIsSized(projection.member, of: trait)
         else { return .uncertain }
         if isSized {
             return .applies
         }
-        let bindings = Set(bounds.filter { $0.1 == trait }.compactMap {
-            Self.rustAssociatedBinding(projection.member, in: $0.0.bound)
+        let bindings = Set(bounds.filter { $0.origins == trait }.compactMap {
+            Self.rustAssociatedBinding(projection.member, in: $0.written)
         })
         if let binding = bindings.first, bindings.count == 1 {
             return rustTypeSizing(binding, in: context, remaining: &remaining)
