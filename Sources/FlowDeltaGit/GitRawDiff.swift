@@ -54,13 +54,10 @@ struct GitRawChange: Equatable, Sendable {
         Array(Set([oldPath, newPath].compactMap(\.self))).sorted()
     }
 
-    /// The two blobs and paths of a renamed or copied file, or nil for any other change or when git names a side
-    /// with zeros. A side in the working tree can name a blob that was never stored, so its caller checks the side.
-    var renamedBlobs: (oldObjectID: String, newObjectID: String, oldPath: String, newPath: String)? {
-        guard let oldPath, let newPath, oldPath != newPath,
-              ![oldObjectID, newObjectID].contains(where: { $0.allSatisfy { $0 == "0" } })
-        else { return nil }
-        return (oldObjectID, newObjectID, oldPath, newPath)
+    /// The two paths of a renamed or copied file, or nil for any other change.
+    var renamedPaths: (old: String, new: String)? {
+        guard let oldPath, let newPath, oldPath != newPath else { return nil }
+        return (oldPath, newPath)
     }
 
     /// The path that names this change in messages.

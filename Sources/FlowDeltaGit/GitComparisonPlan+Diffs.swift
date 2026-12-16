@@ -8,10 +8,11 @@ extension GitComparisonPlan {
     /// `GitUnifiedDiffCommand.patch(in:path:oldPath:)` reads it: a path also names the files under a directory of
     /// that name, so a file replaced by a directory, or a directory by a file, would otherwise carry their patches.
     ///
-    /// A file renamed between commits or the index is diffed blob to blob, as `GitUnifiedDiffCommand.blobArguments`
-    /// does, and its headers name its paths, so its diff pairs the paths as the comparison did: given only the two
-    /// paths, git can pair the old one with a file in a directory that took its place. The working tree's files are
-    /// not stored as blobs, so a file renamed there is diffed by its paths.
+    /// A file renamed between commits or the index is diffed by naming its file on each side, as
+    /// `GitUnifiedDiffCommand.renameArguments` does, so its diff pairs the paths as the comparison did: given only the
+    /// two paths, git can pair the old one with a file in a directory that took its place. Git still reads the paths'
+    /// attributes, so their diff driver chooses the algorithm and whether the file is binary, as in a diff of the
+    /// paths. Git cannot name a file in the working tree so, and a file renamed there is diffed by its paths.
     ///
     /// An untracked file is compared with `/dev/null` through `git diff --no-index`. A file the index no longer tracks
     /// gets an empty placeholder here, and `diffAgainstDisk` once its texts are read.
@@ -21,19 +22,15 @@ extension GitComparisonPlan {
         return try await changes.concurrentMap(maximumConcurrency: Self.maximumConcurrentDiffs) { change in
             switch change.origin {
             case .diff:
-                if targetSide != .workingTree, let blobs = change.renamedBlobs {
-                    let arguments = GitUnifiedDiffCommand.blobDiffArguments(
-                        oldObjectID: blobs.oldObjectID,
-                        newObjectID: blobs.newObjectID
-                    )
-                    let output = try await GitCommandRunner.decode(
+                if let paths = change.renamedPaths, let arguments = try GitUnifiedDiffCommand.renameDiffArguments(
+                    base: baseSide,
+                    target: targetSide,
+                    oldPath: paths.old,
+                    newPath: paths.new
+                ) {
+                    return try await GitCommandRunner.decode(
                         runner.run(arguments, in: topLevel),
                         context: "diff for \(change.displayPath)"
-                    )
-                    return GitUnifiedDiffCommand.patch(
-                        relabeling: output,
-                        oldPath: blobs.oldPath,
-                        newPath: blobs.newPath
                     )
                 }
                 let arguments = try GitUnifiedDiffCommand.diffArguments(
