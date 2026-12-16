@@ -251,4 +251,66 @@ final class CoveragePathReadingTests: XCTestCase {
             }
         }
     }
+
+    /// `C:/ci/repo\copy=a` and `C:/ci/repo/copy=b` both lead `C:/ci/repo/copy/file.swift` with four components, the
+    /// first only once its prefix is split at `\`. A path that starts with a drive takes the Windows reading, which
+    /// ranked the two roots alike, so the first given won and `a/file.swift` took the hits. The second's prefix leads
+    /// the path as written, with `/` alone, so it wins in either reading and in either order: the hits are
+    /// `b/file.swift`'s, with or without suffix matching. It wins too for a path whose `\` the Windows reading
+    /// splits after the prefix, so `C:/ci/repo/copy/src\file.swift` is `b/src/file.swift`'s coverage.
+    func testADrivePathTakesTheRootThatLeadsItAsWritten() {
+        let split = CoverageRoot(prefix: "C:/ci/repo\\copy", directory: "a", exclusive: true)
+        let written = CoverageRoot(prefix: "C:/ci/repo/copy", directory: "b", exclusive: true)
+        let cases = [
+            ("C:/ci/repo/copy/file.swift", "file.swift", [true, false]),
+            ("C:/ci/repo/copy/src\\file.swift", "src/file.swift", [true])
+        ]
+        for (key, file, suffixModes) in cases {
+            let recorded = CoverageData(files: [
+                FileCoverage(path: key, lines: [1, 2].map { LineCoverage(line: $0, hits: 5) })
+            ])
+            for roots in [[split, written], [written, split]] {
+                for matchesBySuffix in suffixModes {
+                    let resolution = CoveragePathResolver(roots: roots, matchesBySuffix: matchesBySuffix)
+                        .resolve(["a/\(file)", "b/\(file)"], in: recorded)
+                    let context = "\(key), roots: \(roots.map(\.prefix)), matchesBySuffix: \(matchesBySuffix)"
+
+                    XCTAssertEqual(
+                        resolution.matches,
+                        [CoveragePathMatch(path: "b/\(file)", coveragePaths: [key], kind: .root)],
+                        context
+                    )
+                    XCTAssertEqual(resolution.coverage(for: "b/\(file)")?.lines.map(\.hits), [5, 5], context)
+                    XCTAssertNil(resolution.coverage(for: "a/\(file)"), context)
+                    XCTAssertEqual(resolution.diagnostics.map(\.path), ["a/\(file)"], context)
+                    XCTAssertEqual(resolution.diagnostics.map(\.code), [.unmatchedFile], context)
+                }
+            }
+        }
+    }
+
+    /// Under `/ci/repo\copy=a` and `/ci/repo/copy=b`, the second leads `/ci/repo/copy/file.swift` as written and
+    /// places it at `b/file.swift`. When only `a/file.swift` changed, that is no changed file, so the path was read
+    /// again as Windows reads it, which ranked the roots alike and, with `a` first, gave the hits to `a/file.swift`.
+    /// A path without a `\` names the same components either way, so the root that leads it as written keeps it:
+    /// `a/file.swift` stays unmatched, in either order, with or without suffix matching, and so it does under the
+    /// drive path `C:/ci/repo/copy/file.swift`.
+    func testAPathThatReadsTheSameEitherWayKeepsTheRootThatLeadsItAsWritten() {
+        for (prefix, key) in [("/ci/repo", "/ci/repo/copy/file.swift"), ("C:/ci/repo", "C:/ci/repo/copy/file.swift")] {
+            let split = CoverageRoot(prefix: prefix + "\\copy", directory: "a", exclusive: true)
+            let written = CoverageRoot(prefix: prefix + "/copy", directory: "b", exclusive: true)
+            for roots in [[split, written], [written, split]] {
+                for matchesBySuffix in [true, false] {
+                    let resolution = CoveragePathResolver(roots: roots, matchesBySuffix: matchesBySuffix)
+                        .resolve(["a/file.swift"], in: coverage([key]))
+                    let context = "roots: \(roots.map(\.prefix)), matchesBySuffix: \(matchesBySuffix)"
+
+                    XCTAssertEqual(resolution.matches, [], context)
+                    XCTAssertNil(resolution.coverage(for: "a/file.swift"), context)
+                    XCTAssertEqual(resolution.diagnostics.map(\.path), ["a/file.swift"], context)
+                    XCTAssertEqual(resolution.diagnostics.map(\.code), [.unmatchedFile], context)
+                }
+            }
+        }
+    }
 }

@@ -105,16 +105,19 @@ extension MemberTypeNames {
             return rustProjectionSizing(projection, in: context, remaining: &remaining)
         }
         let segments = RustModules.pathSegments(spelling)
+        let absolute = spelling.hasPrefix("::")
+        // A path rooted in `Self` or a generic names no item, but `::std::vec::Vec` is absolute whatever generic is
+        // named `std`.
         guard let root = segments.first, let leaf = segments.last, !spelling.hasPrefix("<"),
               segments.allSatisfy({ MemberReferences.isIdentifier(RustModules.typeStem($0)) }),
-              segments.count == 1 || root != "Self" && context.parameters[root] == nil
+              segments.count == 1 || absolute || root != "Self" && context.parameters[root] == nil
         else { return .uncertain }
         let local = Self.rustBareTypeName(spelling).flatMap {
             rustBlockSizingDeclarations(named: $0, in: context.module, reader: context.scope)
         }
         let owners = local == nil ? rustQualifiedOwners(spelling, in: context.module, scope: context.scope) : []
         if local?.isEmpty ?? owners.isEmpty {
-            return rustStandardNominalSizing(segments, absolute: spelling.hasPrefix("::"), in: context)
+            return rustStandardNominalSizing(segments, absolute: absolute, in: context)
         }
         let declarations = local ?? owners.compactMap {
             rustSizingDeclaration(of: Self.nominalRustOwner($0), reader: context.scope)

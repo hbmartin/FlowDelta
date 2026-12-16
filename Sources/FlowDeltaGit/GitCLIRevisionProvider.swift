@@ -47,7 +47,7 @@ public enum GitRevisionProviderError: Error, Equatable, Sendable, CustomStringCo
 /// every blob, and one `diff -U0` per file, eight at a time. Blobs are read raw, without textconv, and working tree
 /// files as they are on disk, without clean filters. A comparison with the index or the working tree first copies
 /// the index, and every later command reads the copy, so a file staged or unstaged meanwhile changes none of its
-/// reads.
+/// reads. A split index is copied whole, so the copy needs no shared index, which git may remove meanwhile.
 public struct GitCLIRevisionProvider: RevisionSpecProvider, Sendable {
     private static let logger = Logger(subsystem: "com.hbmartin.FlowDelta", category: "Git")
     public let executableURL: URL

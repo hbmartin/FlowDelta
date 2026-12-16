@@ -196,7 +196,7 @@ private struct RustFileSyntax {
         facts.declaredModules.append(children.module)
         children.scope = nil
         children.conditionalModule = location.conditionalModule || hasConditionalAttribute(node)
-        if let path = modulePathAttribute(node) {
+        if let path = RustModules.modulePathAttribute(of: node, in: text) {
             facts.modulePaths.append(.init(module: children.module, path: path))
         }
         if let body = node.child(byFieldName: "body") {
@@ -207,39 +207,6 @@ private struct RustFileSyntax {
             facts.unconditionalModules.append(children.module)
         }
         return nil
-    }
-
-    private func modulePathAttribute(_ node: Node) -> String? {
-        var previous = node.previousNamedSibling
-        var path: String?
-        while let sibling = previous,
-              ["attribute_item", "line_comment", "block_comment"].contains(sibling.nodeType ?? "")
-        {
-            if sibling.nodeType == "attribute_item", let attribute = sibling.namedChild(at: 0),
-               spelling(attribute.namedChild(at: 0)) == "path", let value = attribute.child(byFieldName: "value")
-            {
-                path = literalPath(value) ?? ""
-            }
-            previous = sibling.previousNamedSibling
-        }
-        return path
-    }
-
-    private func literalPath(_ node: Node) -> String? {
-        let literal = text.substring(with: node.range)
-        switch node.nodeType {
-        case "raw_string_literal":
-            guard let open = literal.firstIndex(of: "\""), let close = literal.lastIndex(of: "\""), open < close
-            else { return nil }
-            return String(literal[literal.index(after: open) ..< close])
-        case "string_literal":
-            // Ordinary unescaped paths (including Unicode) use the literal value directly.
-            let contents = String(literal.dropFirst().dropLast())
-            guard contents.contains("\\") else { return contents }
-            return try? JSONDecoder().decode(String.self, from: Data(literal.utf8))
-        default:
-            return nil
-        }
     }
 
     private func hasConditionalAttribute(_ node: Node) -> Bool {

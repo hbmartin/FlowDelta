@@ -102,17 +102,19 @@ public struct CoverageRoot: Hashable, Sendable {
 /// `src/odd/name.swift`. Otherwise `\` also separates its components, as tools on Windows write them, so
 /// `C:\ci\src\foo.swift` can match `src/foo.swift`. A path that starts with a drive, such as `C:/` or `c:\`, is
 /// always read that way, since `\` separates every Windows path: `C:/ci/src/odd\name.swift` is `src/odd/name.swift`'s
-/// coverage. Each reading reads the roots' prefixes as it reads the path,
-/// and the Git reading also reads them with `\` as a separator, so `tools\checkout` leads
-/// `tools/checkout/src/foo.swift`. Without `matchesBySuffix`, the host has already matched coverage to repository
-/// paths, so a coverage path is read only as Git reads it, and a `\` in it never separates.
+/// coverage. A path without a `\` names the same components either way, so its Git reading stands. Each reading
+/// reads the roots' prefixes as it reads the path, and the Git reading also reads them with `\` as a separator, so
+/// `tools\checkout` leads `tools/checkout/src/foo.swift`. Without `matchesBySuffix`, the host has already matched
+/// coverage to repository paths, so a coverage path is read only as Git reads it, and a `\` in it never separates.
 ///
 /// A coverage path takes the root whose prefix components lead its own and leave at least one more: of several, the
-/// root whose prefix leads the most of its components, then one whose prefix leads them as written over one that leads
-/// them only once its `\` separates, and then the first given. The path is then read as the root's directory followed
-/// by the rest of the path. Under a root at the repository's root that is not exclusive, a path that already names a
-/// changed file as written stays as written. Coverage paths that then name the same file, such as `./src/x.ts`,
-/// `src/x.ts` and `/repo/src/x.ts` under the root `/repo`, are one file and their records merge.
+/// root whose prefix leads the most of its components, then, in either reading, one whose prefix leads the path as
+/// written, with `/` alone, over one that leads it only once a `\` separates, and then the first given. So of
+/// `/ci/repo\copy` and `/ci/repo/copy`, the second takes `/ci/repo/copy/file.swift` and `C:/ci/repo/copy/src\x.swift`
+/// in either order. The path is then read as the root's directory followed by the rest of the path. Under a root at
+/// the repository's root that is not exclusive, a path that already names a changed file as written stays as written.
+/// Coverage paths that then name the same file, such as `./src/x.ts`, `src/x.ts` and `/repo/src/x.ts` under the root
+/// `/repo`, are one file and their records merge.
 ///
 /// Each changed file takes the coverage file with the same components. Failing that, it takes a unique suffix
 /// match: the shorter path's components end the longer one's, sharing at least two components, and neither path
@@ -222,7 +224,6 @@ public struct CoveragePathResolver: Hashable, Sendable {
         backslashed: SuffixTree
     ) -> [CoverageFile] {
         let rootComponents = roots.compactMap(RootComponents.init)
-        let prefixesHoldBackslashes = rootComponents.contains { $0.gitPrefix != $0.windowsPrefix }
         var files: [[String]: CoverageFile] = [:]
         for record in coverage.files {
             var reading = Self.reading(
@@ -236,9 +237,9 @@ public struct CoveragePathResolver: Hashable, Sendable {
             // repository paths and turned suffix matching off. Any other changed file the Git reading may match by
             // suffix, the Windows reading matches as well or better, and under a root that says where its files
             // are, the file a path names matches nothing by suffix. A path that starts with a drive is a Windows
-            // path, whose `\` always separates. The readings differ only where the path or a root's prefix holds a
-            // `\`.
-            if matchesBySuffix, prefixesHoldBackslashes || record.path.contains("\\"),
+            // path, whose `\` always separates. A path without a `\` has the same components either way, and both
+            // readings rank the roots that lead them alike, so its Git reading stands.
+            if matchesBySuffix, record.path.contains("\\"),
                Self.startsWithDrive(record.path) || !targetComponents.contains(reading.components)
                && (reading.root?.isAuthoritative == true || !backslashed.sharesSuffix(
                    with: reading.components,
@@ -273,7 +274,8 @@ public struct CoveragePathResolver: Hashable, Sendable {
         targets: Set<[String]>
     ) -> (components: [String], root: RootComponents?) {
         let plain = components(path, splittingBackslashes: splittingBackslashes)
-        var leading = root(leading: plain, splittingBackslashes: splittingBackslashes, among: roots)
+        let written = splittingBackslashes ? components(path, splittingBackslashes: false) : plain
+        var leading = root(leading: plain, written: written, splittingBackslashes: splittingBackslashes, among: roots)
         if leading?.root.isAuthoritative == false, targets.contains(plain) {
             leading = nil
         }
@@ -287,22 +289,25 @@ public struct CoveragePathResolver: Hashable, Sendable {
     /// take a prefix read either way, since `/` may separate the folders a prefix separates with `\`, as
     /// `tools/checkout/src/foo.swift` separates those of `tools\checkout`. Of the two readings of a prefix that holds
     /// a `\`, only one can lead them: a component that holds a `\` never equals one split at `\`. Of roots that lead
-    /// as many components, one whose prefix leads them as Git reads it, with `/` alone, wins over one whose prefix
-    /// leads them only split at `\`, so `/ci/repo/copy` takes `/ci/repo/copy/file.swift` from `/ci/repo\copy`; of
-    /// several still, the first given wins.
+    /// as many components, one whose prefix, read with `/` alone, leads `written`, the path's own components read as
+    /// Git reads them, wins over one whose prefix leads them only split at `\`, whichever way `components` were read,
+    /// so `/ci/repo/copy` takes `/ci/repo/copy/file.swift` from `/ci/repo\copy` in either reading; of several still,
+    /// the first given wins.
     private static func root(
         leading components: [String],
+        written: [String],
         splittingBackslashes: Bool,
         among roots: [RootComponents]
     ) -> (root: RootComponents, prefixCount: Int)? {
-        func count(_ prefix: [String]) -> Int {
+        func count(_ prefix: [String], in components: [String]) -> Int {
             !prefix.isEmpty && components.count > prefix.count && components.starts(with: prefix) ? prefix.count : 0
         }
-        // A root ranks by the components its prefix leads, then by whether it leads them as Git reads them.
+        // A root ranks by the components its prefix leads, then by whether it leads the path as written.
         var best: (root: RootComponents, prefixCount: Int, rank: (Int, Int))?
         for root in roots {
-            let asWritten = splittingBackslashes ? 0 : count(root.gitPrefix)
-            let prefixCount = max(asWritten, count(root.windowsPrefix))
+            let asWritten = count(root.gitPrefix, in: written)
+            let leads = count(root.windowsPrefix, in: components)
+            let prefixCount = splittingBackslashes ? leads : max(asWritten, leads)
             let rank = (prefixCount, asWritten > 0 ? 1 : 0)
             if prefixCount > 0, best.map({ rank > $0.rank }) ?? true {
                 best = (root, prefixCount, rank)

@@ -62,9 +62,24 @@ extension RustModules {
         var ancestors: Set<String> = []
     }
 
+    /// The modules each file is, those it is wherever the configuration predicates go, and those that only marked
+    /// `mod` items without a body load it as (`ModuleFileChild.marked`), as `mod` declarations reach them.
+    private struct FollowedModules {
+        var files: [String: Set<Module>] = [:]
+        var unconditional: [String: Set<Module>] = [:]
+        var markedLoads: [String: Set<Module>] = [:]
+    }
+
     struct LocatedUse<Entry: Hashable & Sendable>: Hashable, Sendable {
         let file: String
         let entry: Entry
+    }
+
+    /// What a Rust 2015 path that starts with `::` reads at its crate's root (`Index.qualifierModules`): the root's
+    /// `use` bindings of one name, keyed by that name's path from the root, or the root's globs, keyed by the root.
+    enum RootRead: Hashable {
+        case binding(Module)
+        case globs(Module)
     }
 
     /// The modules a file belongs to on one revision. A file can be included by more than one root.
@@ -113,33 +128,22 @@ extension RustModules {
                 let production = !SourcePathRole.isTest(path) && declarations[path]?.conditional != true
                 return .init(file: .init(root: path), module: .init(crate: root, path: []), unconditional: production)
             }
-            let (declaredFiles, unconditional) = Self.followDeclarations(
+            let followed = Self.followDeclarations(
                 from: pending, in: declarations, layouts: layouts, unavailable: context.unavailableModulePaths ?? []
             )
             for (path, layout) in layouts {
                 if let root = layout.root {
-                    guard declaredFiles[path]?.contains(.init(crate: root, path: [])) == true else { continue }
+                    guard followed.files[path]?.contains(.init(crate: root, path: [])) == true else { continue }
                     rootsByDirectory[layout.directory, default: []].insert(root)
                     declaredByRoot[root] = declarations[path]?.external ?? []
                 }
             }
-            productionTestNamedFiles = Self.productionTestNamedFiles(in: unconditional.keys)
-            var resolved = declaredFiles
-            // A file no changed `mod` tree reaches belongs to the roots of its directory that declare its top module,
-            // or to all of them when none does, as a library and a binary share `src/`.
+            productionTestNamedFiles = Self.productionTestNamedFiles(in: followed.unconditional.keys)
+            var resolved = followed.files
             for (path, layout) in layouts where resolved[path] == nil {
-                let roots = rootsByDirectory[layout.directory, default: []]
-                let declaring = roots.filter { root in
-                    declaredByRoot[root, default: []].contains { layout.module.starts(with: $0) }
-                }
-                let crates: Set<String> = if !declaring.isEmpty {
-                    declaring
-                } else if roots.count > 1 || roots.first?.hasSuffix("/lib.rs") == true {
-                    roots
-                } else {
-                    [layout.directory]
-                }
-                resolved[path] = Set(crates.map { Module(crate: $0, path: layout.module) })
+                resolved[path] = Self.unreachedModules(
+                    of: layout, rootsByDirectory: rootsByDirectory, declaredByRoot: declaredByRoot
+                )
             }
             declaredModules = Set(resolved.flatMap { path, modules in
                 modules.flatMap { module in
@@ -184,7 +188,28 @@ extension RustModules {
                 among: crates, packageSources: packageSources, targetPackages: targets, libraries: libraries
             )
             let editions = Self.editions(of: crates, context: context, sources: packageSources, libraries: libraries)
-            preludes = Preludes(files: resolved, declarations: declarations, editions: editions)
+            preludes = Preludes(
+                files: resolved, declarations: declarations, editions: editions, markedLoads: followed.markedLoads
+            )
+        }
+
+        /// The modules of a file that no changed `mod` tree reaches: those of the roots of its directory that declare
+        /// its top module, or of all of them when none does, as a library and a binary share `src/`.
+        private static func unreachedModules(
+            of layout: Layout, rootsByDirectory: [String: Set<String>], declaredByRoot: [String: [[String]]]
+        ) -> Set<Module> {
+            let roots = rootsByDirectory[layout.directory, default: []]
+            let declaring = roots.filter { root in
+                declaredByRoot[root, default: []].contains { layout.module.starts(with: $0) }
+            }
+            let crates: Set<String> = if !declaring.isEmpty {
+                declaring
+            } else if roots.count > 1 || roots.first?.hasSuffix("/lib.rs") == true {
+                roots
+            } else {
+                [layout.directory]
+            }
+            return Set(crates.map { Module(crate: $0, path: layout.module) })
         }
 
         private static func moduleLayouts(
@@ -308,12 +333,12 @@ extension RustModules {
             in declarations: [String: ModuleDeclarations],
             layouts: [String: Layout],
             unavailable: [String]
-        ) -> ([String: Set<Module>], [String: Set<Module>]) {
+        ) -> FollowedModules {
             let available = Set(declarations.keys).union(unavailable)
             let every = followDeclarations(roots, in: declarations, available: available)
             let rootIndices = Dictionary(uniqueKeysWithValues: roots.indices.map { (roots[$0].module.crate, $0) })
             let claims = roots.map { entry in
-                Set(every.0[entry.file.path, default: []].compactMap { module in
+                Set(every.files[entry.file.path, default: []].compactMap { module in
                     module.path.isEmpty ? nil : rootIndices[module.crate]
                 })
             }
@@ -364,16 +389,16 @@ extension RustModules {
 
         private static func followDeclarations(
             _ roots: [PendingModule], in declarations: [String: ModuleDeclarations], available: Set<String>
-        ) -> ([String: Set<Module>], [String: Set<Module>]) {
+        ) -> FollowedModules {
             var pending = roots
-            var resolved: [String: Set<Module>] = [:]
-            var unconditional: [String: Set<Module>] = [:]
+            var followed = FollowedModules()
+            var unmarkedLoads: [String: Set<Module>] = [:]
             while let entry = pending.popLast() {
                 let file = entry.file.path
                 let module = entry.module
                 let always = entry.unconditional
-                let reached = resolved[file, default: []].insert(module).inserted
-                let proven = always && unconditional[file, default: []].insert(module).inserted
+                let reached = followed.files[file, default: []].insert(module).inserted
+                let proven = always && followed.unconditional[file, default: []].insert(module).inserted
                 guard reached || proven, let facts = declarations[file] else { continue }
                 let ancestors = entry.ancestors.union([file])
                 for child in entry.file.children(in: facts) {
@@ -382,15 +407,20 @@ extension RustModules {
                     else { continue }
                     let included = always && facts.unconditional?.contains(child.module) == true
                         && contents.conditional != true
-                    pending.append(.init(
-                        file: target,
-                        module: Module(crate: module.crate, path: module.path + child.module),
-                        unconditional: included,
-                        ancestors: ancestors
-                    ))
+                    let loaded = Module(crate: module.crate, path: module.path + child.module)
+                    if child.marked {
+                        followed.markedLoads[target.path, default: []].insert(loaded)
+                    } else {
+                        unmarkedLoads[target.path, default: []].insert(loaded)
+                    }
+                    pending.append(.init(file: target, module: loaded, unconditional: included, ancestors: ancestors))
                 }
             }
-            return (resolved, unconditional)
+            for (file, modules) in unmarkedLoads {
+                followed.markedLoads[file]?.subtract(modules)
+            }
+            followed.markedLoads = followed.markedLoads.filter { !$0.value.isEmpty }
+            return followed
         }
 
         private static func declarationContext(for sources: [String: SourceSnapshot]) -> RevisionContext {
@@ -409,26 +439,42 @@ extension RustModules {
         /// Resolves the owner of a qualified call or type within this revision. A path that starts with `::` names
         /// an external crate, but in Rust 2015 it begins at the crate root, as `crate::` does: there it names the
         /// root's module of its first segment, or what the root's own `use` of that name binds, private ones included
-        /// as every module lies inside the root, and an analyzed crate of that name only where the root has neither.
+        /// as every module lies inside the root, or a module of that name that one of the root's globs brings in,
+        /// and an analyzed crate of that name only where the root has none of these.
         package func qualifierModules(
             _ segments: [String], from module: Module, imports: [Import], absolute: Bool
         ) -> Set<Module> {
-            qualifierModules(segments, from: module, imports: imports, absolute: absolute, readsRoot: true)
+            qualifierModules(segments, from: module, imports: imports, absolute: absolute, reading: [])
         }
 
-        /// `qualifierModules(_:from:imports:absolute:)`, where a 2015 path that starts with `::` reads the root's
-        /// imports only when `readsRoot` is set, so a root import that names itself that way is read once.
+        /// `qualifierModules(_:from:imports:absolute:)`, where a 2015 path that starts with `::` reads none of the
+        /// root's bindings and globs in `reading`, those the path is already being read through. A chain of them so
+        /// ends where it would read one of them again, however many modules it probes on the way.
         private func qualifierModules(
-            _ segments: [String], from module: Module, imports: [Import], absolute: Bool, readsRoot: Bool
+            _ segments: [String], from module: Module, imports: [Import], absolute: Bool, reading: Set<RootRead>
         ) -> Set<Module> {
-            guard let expansion = RustModules.expandImports(
+            guard let expansion = expansion(
+                segments, from: module, imports: imports, absolute: absolute, reading: reading
+            ) else { return [] }
+            return qualifierModules(expansion, from: module, reading: reading)
+        }
+
+        private func expansion(
+            _ segments: [String], from module: Module, imports: [Import], absolute: Bool, reading: Set<RootRead>
+        ) -> ExpandedImport? {
+            RustModules.expandImports(
                 segments,
                 imports: imports,
                 absolute: absolute,
                 qualifier: true,
                 localModule: { declaresModule(.init(crate: module.crate, path: module.path + [$0])) },
-                importsModule: { importsModule($0, from: module) }
-            ) else { return [] }
+                importsModule: { importsModule($0, from: module, reading: reading) }
+            )
+        }
+
+        private func qualifierModules(
+            _ expansion: ExpandedImport, from module: Module, reading: Set<RootRead>
+        ) -> Set<Module> {
             let path = expansion.path
             guard let first = path.first else { return expansion.absolute ? [] : [module] }
             let rest = Array(path.dropFirst())
@@ -452,7 +498,7 @@ extension RustModules {
             }
             let external = externalCrates[first, default: []].subtracting([module.crate])
             if expansion.absolute, !expansion.externCrate, let root = absolutePathRoot(of: module),
-               let modules = rootModules(path, at: root, readsRoot: readsRoot, external: external)
+               let modules = rootModules(path, at: root, reading: reading, external: external)
             {
                 return modules
             }
@@ -463,26 +509,57 @@ extension RustModules {
         }
 
         /// What a 2015 path that starts with `::` names at the crate root: the root's module of its first segment, or
-        /// what the root's own `use` of that name binds, read from the root once when `readsRoot` is set, or else the
-        /// path from the root where no analyzed crate has the name. Nil where it names that crate.
+        /// the path that the root's own `use` of that name expands to, or else a module of that name that a glob of
+        /// the root brings in, as a `use` named like its own head that names no module (`use ::x::x;` for a function)
+        /// leaves the name of a module to the globs. Where none applies, it is the path from the root when no analyzed
+        /// crate has the name, and nil where it names that crate. A binding or glob in `reading` is not read again.
         private func rootModules(
-            _ path: [String], at root: Module, readsRoot: Bool, external: Set<String>
+            _ path: [String], at root: Module, reading: Set<RootRead>, external: Set<String>
         ) -> Set<Module>? {
             guard let first = path.first else { return nil }
             if declaresModule(.init(crate: root.crate, path: [first])) {
                 return [Module(crate: root.crate, path: path)]
             }
+            let head = RustModules.typeStem(first)
+            let binding = RootRead.binding(.init(crate: root.crate, path: [head]))
             let bindings = moduleImports[root, default: []].map(\.entry)
-            if readsRoot, bindings.contains(where: { $0.local == RustModules.typeStem(first) }) {
-                return qualifierModules(path, from: root, imports: bindings, absolute: false, readsRoot: false)
+            if !reading.contains(binding), bindings.contains(where: { $0.local == head }) {
+                let reads = reading.union([binding])
+                guard let expansion = expansion(path, from: root, imports: bindings, absolute: false, reading: reads)
+                else { return [] }
+                if expansion.expanded {
+                    return qualifierModules(expansion, from: root, reading: reads)
+                }
+            }
+            let globbed = rootGlobModules(named: head, at: root, reading: reading)
+            if !globbed.isEmpty {
+                return Set(globbed.map { Module(crate: $0.crate, path: $0.path + path.dropFirst()) })
             }
             return external.isEmpty ? [Module(crate: root.crate, path: path)] : nil
         }
 
+        /// The modules named `name` that the analyzed files declare in what the root's globs read, each glob's path
+        /// resolved with the root's imports of its file. A glob's own path is resolved without the root's globs, so
+        /// each is read once for the name rather than again through every other glob whose path starts with `::`;
+        /// the globs are not read at all where `reading` already reads them.
+        private func rootGlobModules(named name: String, at root: Module, reading: Set<RootRead>) -> Set<Module> {
+            let read = RootRead.globs(root)
+            guard !reading.contains(read) else { return [] }
+            let reads = reading.union([read])
+            return Set(moduleGlobs[root, default: []].flatMap { located -> [Module] in
+                let bindings = moduleImports[root, default: []].filter { $0.file == located.file }.map(\.entry)
+                let sources = qualifierModules(
+                    located.entry.path, from: root, imports: bindings, absolute: located.entry.absolute, reading: reads
+                )
+                return sources.map { Module(crate: $0.crate, path: $0.path + [name]) }.filter(declaresModule)
+            })
+        }
+
         /// Whether a `use` declaration in the module names a module the analyzed files declare, which lets a
-        /// qualifier expand through an import named like its own head (`RustModules.expandImports`).
-        func importsModule(_ binding: Import, from module: Module) -> Bool {
-            qualifierModules(binding.path, from: module, imports: [], absolute: binding.absolute)
+        /// qualifier expand through an import named like its own head (`RustModules.expandImports`). The root's
+        /// bindings and globs in `reading` are not read again.
+        private func importsModule(_ binding: Import, from module: Module, reading: Set<RootRead>) -> Bool {
+            qualifierModules(binding.path, from: module, imports: [], absolute: binding.absolute, reading: reading)
                 .contains(where: declaresModule)
         }
 
