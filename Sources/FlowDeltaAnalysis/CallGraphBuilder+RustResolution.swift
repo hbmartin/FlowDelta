@@ -38,9 +38,12 @@ extension CallResolver {
         return answer
     }
 
-    /// Whether a callable of the receiver type's path is one of its impls: one of the type's crate, or one of the
-    /// checking module's crate whose type path names the type there, as a binary implements its own trait for a
-    /// type of its library that it re-exports. Nil without a known receiver type.
+    /// Whether a callable of the receiver type's path is one of its impls: one of the type's crate, or a trait impl of
+    /// the checking module's crate whose written self type names the type where the impl is declared, as a binary
+    /// implements its own trait for a type of its library that it re-exports. The written type is resolved in each
+    /// module of that crate that declares the impl, with the imports in scope there, so an absolute path or one into
+    /// an unanalyzed crate, which only shares the spelling of the type's path, names no type of the library. Nil
+    /// without a known receiver type.
     func rustReaches(
         _ callable: Callable, at path: [String], receiver: RustDotReceiver, for caller: Caller
     ) -> Bool? {
@@ -49,16 +52,17 @@ extension CallResolver {
         if index.isRustCrate(crate, at: callable.path, side: side) {
             return true
         }
-        guard let module = receiver.module, index.isRustCrate(module.crate, at: callable.path, side: side)
+        guard let module = receiver.module, index.isRustCrate(module.crate, at: callable.path, side: side),
+              let owner = callable.rustImplOwner, let declared = callable.rustTraitScope
         else { return false }
-        let owners = index.typeNames(on: side).rustQualifiedOwners(
-            (["crate"] + callable.containerPath).joined(separator: "::"),
-            in: RustModules.Module(crate: module.crate, path: []),
-            scope: caller.scope
-        )
-        let type = RustModules.Module(crate: crate, path: path)
-        return owners.count == 1 && owners.allSatisfy {
-            MemberTypeNames.nominalRustOwner($0) == MemberTypeNames.nominalRustOwner(type)
+        let names = index.typeNames(on: side)
+        let type = MemberTypeNames.nominalRustOwner(RustModules.Module(crate: crate, path: path))
+        let declaring = callable.rustModules.filter { $0.crate == module.crate }
+        return !declaring.isEmpty && declaring.allSatisfy { declaration in
+            let owners = names.rustQualifiedOwners(
+                RustModules.receiverPointee(owner), in: declaration, scope: declared
+            )
+            return owners.count == 1 && owners.allSatisfy { MemberTypeNames.nominalRustOwner($0) == type }
         }
     }
 

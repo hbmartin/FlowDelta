@@ -5,6 +5,35 @@ import XCTest
 
 /// Rust dot-call scope after PR #91: a module's implicit prelude comes only from the declarations that compile it.
 final class PR91RustScopeTests: XCTestCase {
+    /// A binary that re-exports its library's `other::Token` implements its own trait for the dependency's
+    /// `::other::Token`, a different type that only shares the spelling of its path. The binary's impl does not reach
+    /// the library's type, so the call keeps the library's inherent `fetch`, as Cargo does.
+    func testABinaryImplForADependencyTypeDoesNotReachALibraryTypeOfTheSamePath() throws {
+        let impls = [
+            ("pub mod other { pub use pkg::other::Token; }", "::other::Token"),
+            ("pub use pkg::other;\nuse ::other::Token as Foreign;", "Foreign"),
+            ("pub use pkg::other;", "::other::Token")
+        ]
+        for (lines, owner) in impls {
+            let edges = try binaryImplEdges(lines, owner: owner)
+            XCTAssertEqual(edges, ["run -> other.Token.fetch receiver added"], "\(lines) \(owner)")
+        }
+    }
+
+    /// The binary's impl for the library's type itself, through a path that names it where the impl is declared,
+    /// does reach it, and its by-value `fetch` comes before the inherent one that borrows.
+    func testABinaryImplForItsLibrarysTypeReachesIt() throws {
+        let impls = [
+            ("pub mod other { pub use pkg::other::Token; }", "other::Token"),
+            ("pub mod other { pub use pkg::other::Token; }", "crate::other::Token"),
+            ("pub use pkg::other;", "crate::other::Token")
+        ]
+        for (lines, owner) in impls {
+            let edges = try binaryImplEdges(lines, owner: owner)
+            XCTAssertEqual(edges, ["run -> <Token as Fetch>.fetch receiver added"], "\(lines) \(owner)")
+        }
+    }
+
     /// A configuration predicate may disable a module declaration that `#[no_implicit_prelude]` marks, while an
     /// alternate declaration of the same module is the one that compiles. FlowDelta does not evaluate the predicate,
     /// so the gated marker says nothing and the module keeps the implicit prelude, with its `Clone`.
@@ -195,6 +224,28 @@ final class PR91RustScopeTests: XCTestCase {
         }
         """))
         XCTAssertEqual(declarations.prelude, .init(noImplicitPrelude: [["kept"], ["open"]]))
+    }
+
+    /// The edges from a binary's call of `fetch` on its library's `other::Token`, which has an inherent `fetch` that
+    /// borrows, where the binary, after the lines that name the library's type, implements its own by-value `Fetch`
+    /// for the owner.
+    private func binaryImplEdges(_ lines: String, owner: String) throws -> [String] {
+        let report = try analyzeMembers([
+            ("pkg/src/lib.rs", .rust, "", """
+            pub mod other {
+                pub struct Token;
+                impl Token { pub fn fetch(&self) {} }
+            }
+            """),
+            ("pkg/src/main.rs", .rust, "", """
+            \(lines)
+            trait Fetch { fn fetch(self); }
+            impl Fetch for \(owner) { fn fetch(self) {} }
+            fn run(x: other::Token) { x.fetch() }
+            fn main() {}
+            """)
+        ])
+        return callEdges(in: report, from: ["run"])
     }
 
     /// The edges of a call to `clone` on an owned `Token`, which implements both `Clone` and a by-value `dep::Dup`,
