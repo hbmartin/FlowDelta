@@ -179,6 +179,13 @@ extension MemberTypeNames {
         rustAssociatedArguments(in: bound).first { $0.name == member && $0.binds }?.value
     }
 
+    /// The bounds a constraint such as `Walk<Stride: Clone + Send>` puts on its trait's associated type `member`.
+    static func rustAssociatedConstraint(_ member: String, in bound: String) -> [String]? {
+        rustAssociatedArguments(in: bound).first { $0.name == member && !$0.binds }.map {
+            rustTypeList($0.value, separator: "+")
+        }
+    }
+
     /// The arguments of the trait a bound names, other than its bindings and constraints, such as `u8` in
     /// `Walk<u8, Stride = str>`.
     static func rustTraitArguments(_ bound: String) -> [String] {

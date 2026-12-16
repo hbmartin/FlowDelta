@@ -60,6 +60,49 @@ final class PR89RustAssociatedTypeTests: XCTestCase {
         ])
     }
 
+    /// `T::Stride` is `<T as Walk>::Stride` when `Walk` is the one trait bound on `T` that declares `Stride`, so a
+    /// predicate on either spelling proves the other, and so does the constraint `Walk<Stride: Sized>`.
+    func testEquivalentSpellingsOfAProjectionProveItSized() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        pub trait Pick { fn pick() -> u8; }
+        pub trait Walk { type Stride: ?Sized; }
+        pub struct Wrap<T>(T);
+        impl<T: Walk> Wrap<T> where T::Stride: Sized { fn pick() -> u8 { 4 } }
+        impl<T: Walk> Pick for Wrap<T> { fn pick() -> u8 { 3 } }
+        impl<T: Walk> Wrap<T> where <T as Walk>::Stride: Sized { fn qualified() -> u8 { Self::pick() } }
+        impl<T: Walk> Wrap<T> where T: Walk<Stride: Sized> { fn constrained() -> u8 { Self::pick() } }
+        impl<T: Walk> Wrap<T> where T: Walk<Stride: Clone + Send> { fn cloned() -> u8 { Self::pick() } }
+        impl<T: Walk> Wrap<T> where T: Walk<Stride: Send> { fn sent() -> u8 { Self::pick() } }
+        pub struct Step<T>(T);
+        impl<T: Walk> Step<T> where <T as Walk>::Stride: Sized { fn pick() -> u8 { 4 } }
+        impl<T: Walk> Pick for Step<T> { fn pick() -> u8 { 3 } }
+        impl<T: Walk> Step<T> where T::Stride: Sized { fn shorthand() -> u8 { Self::pick() } }
+        """)])
+        XCTAssertEqual(callEdges(in: report, from: [
+            "Wrap.qualified", "Wrap.constrained", "Wrap.cloned", "Wrap.sent", "Step.shorthand"
+        ]), [
+            "Step.shorthand -> Step.pick receiver added",
+            "Wrap.cloned -> Wrap.pick receiver added",
+            "Wrap.constrained -> Wrap.pick receiver added",
+            "Wrap.qualified -> Wrap.pick receiver added",
+            "Wrap.sent -> <Wrap as Pick>.pick receiver added"
+        ])
+    }
+
+    /// In a trait's own function, `Self::Stride` and `<Self as Walk>::Stride` are the same associated type.
+    func testATraitsOwnProjectionIsProvedInEitherSpelling() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        pub trait Walk {
+            type Stride: ?Sized;
+            fn far() -> u8 where Self::Stride: Sized { 2 }
+            fn far_caller() -> u8 where <Self as Walk>::Stride: Sized { Self::far() }
+        }
+        """)])
+        XCTAssertEqual(callEdges(in: report, from: ["Walk.far_caller"]), [
+            "Walk.far_caller -> Walk.far receiver added"
+        ])
+    }
+
     /// A trait that a block declares has its own associated types, which say nothing about a trait of the same name
     /// that the module declares, such as one that inherits the name from a supertrait.
     func testABlockTraitSaysNothingAboutTheModulesTrait() throws {
