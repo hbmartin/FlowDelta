@@ -137,18 +137,20 @@ package enum RustModules {
     /// Expands the visible import at a path's head. A same-name value import can coexist with a local module.
     /// A same-head module alias expands once, preserving the full target and the absolute marker. An import named
     /// like its own head (`use trace::trace;`) more often binds a function or a macro than a module, so a qualifier
-    /// expands through it only when `importsModule` has evidence that it names a module.
+    /// expands through it only when `importsModule` has evidence that it names a module. A path that an `extern
+    /// crate` item makes (`externCrate`) keeps naming the external crate.
     package static func expandImports(
         _ segments: [String],
         imports: [Import],
         absolute: Bool = false,
+        externCrate: Bool = false,
         qualifier: Bool,
         localModule: (String) -> Bool = { _ in false },
         importsModule: (Import) -> Bool = { _ in false }
     ) -> ExpandedImport? {
         var path = segments
         var absolute = absolute
-        var externCrate = false
+        var externCrate = externCrate
         var visited: Set<String> = []
         while !absolute, let first = path.first {
             let head = typeStem(first)

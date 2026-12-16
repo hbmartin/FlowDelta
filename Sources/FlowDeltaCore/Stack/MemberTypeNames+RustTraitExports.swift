@@ -93,7 +93,8 @@ extension MemberTypeNames {
         if imports.contains(where: { binding in
             guard paths.contains(where: { $0.last == binding.path.last }) else { return false }
             let written = (binding.absolute ? "::" : "") + binding.path.joined(separator: "::")
-            return rustTraitOrigins(written, in: module, lookup: rustImportLookup(binding, file: lookup.file))
+            let declared = rustImportLookup(binding, file: lookup.file)
+            return rustTraitOrigins(written, in: module, lookup: declared, externCrate: binding.externCrate == true)
                 .contains { imported in
                     guard case let .dependency(path) = imported else { return false }
                     return paths.contains { Self.dependencyPathsMayNameOneTrait($0, path) }
@@ -108,6 +109,17 @@ extension MemberTypeNames {
             else { return false }
             return paths.contains { $0.first == root }
         }
+    }
+
+    /// Whether the import names the trait, read by its own path where it is declared. An `extern crate` binding names
+    /// its crate in every edition (`Import.externCrate`), never what a Rust 2015 crate root binds to the crate's name.
+    func rustImportNamesTrait(
+        _ binding: RustModules.Import, in module: RustModules.Module, file: String, origins: Set<RustTraitOrigin>
+    ) -> Bool {
+        let written = (binding.absolute ? "::" : "") + binding.path.joined(separator: "::")
+        let lookup = rustImportLookup(binding, file: file)
+        let resolved = rustTraitOrigins(written, in: module, lookup: lookup, externCrate: binding.externCrate == true)
+        return resolved.count == 1 && resolved.isSubset(of: origins)
     }
 
     /// Whether two paths into one dependency can name one trait: a crate re-exports traits that its modules

@@ -31,6 +31,109 @@ final class PR98RustResolutionTests: XCTestCase, RustResolutionFixtures {
         }
     }
 
+    /// `external::LEN` names the dependency's `LEN` through `extern crate dep as external;` in every edition,
+    /// whatever `LEN` the crate root's `mod dep` declares, so `[u8; external::LEN]` has the dependency's length and
+    /// selects the impl for `[u8; 4]`, as Cargo builds it.
+    func testAnExternCrateAliasNamesTheDependencysArrayLength() throws {
+        for edition in [2015, 2018] {
+            let report = try analyzeRust([
+                "dep/src/lib.rs": "pub const LEN: usize = 4;\n",
+                "pkg/src/lib.rs": """
+                extern crate dep as external;
+                mod dep { pub const LEN: usize = 2; }
+                pub struct Holder<T>(T);
+                pub trait Shop { type Out; }
+                pub struct Two;
+                pub struct Four;
+                impl Two { pub fn load() -> usize { 2 } }
+                impl Four { pub fn load() -> usize { 4 } }
+                impl Shop for Holder<[u8; 2]> { type Out = Two; }
+                impl Shop for Holder<[u8; 4]> { type Out = Four; }
+                pub fn run() -> usize { <Holder<[u8; external::LEN]> as Shop>::Out::load() }
+                """
+            ], editions: ["pkg/src": edition])
+            XCTAssertEqual(callEdges(in: report, from: ["run"]), ["run -> Four.load receiver added"], "\(edition)")
+        }
+    }
+
+    /// `extern crate dep as external;` binds the dependency, never what a Rust 2015 crate root binds to `dep`, here
+    /// its trait `Fetch` through `pub use Fetch as dep;`. So neither the binding in `m` nor the glob of `m` that
+    /// `m::inner` reads brings `Fetch` into scope, and `x.fetch()` reaches the inherent `fetch` that borrows rather
+    /// than the trait's by-value one, as rustc picks. `use external::Fetch;` brings in the dependency's `Fetch`,
+    /// whatever `Fetch` the root's `mod dep` declares, so there the by-value `fetch` comes first.
+    func testAnExternCrateBindingNamesNoTraitThatTheRootNamesLikeTheCrate() throws {
+        for edition in [2015, 2018] {
+            let report = try analyzeRust([
+                "dep/src/lib.rs": "pub trait Fetch { fn fetch(self); }\n",
+                "pkg/src/lib.rs": """
+                pub trait Fetch { fn fetch(self); }
+                pub use Fetch as dep;
+                pub struct Token;
+                impl Token { pub fn fetch(&self) {} }
+                impl Fetch for Token { fn fetch(self) {} }
+                mod m {
+                    extern crate dep as external;
+                    fn run(x: super::Token) { x.fetch() }
+                    mod inner {
+                        use super::*;
+                        fn globbed(x: super::super::Token) { x.fetch() }
+                    }
+                }
+                """,
+                "app/src/lib.rs": """
+                extern crate dep as external;
+                use external::Fetch;
+                mod dep { pub trait Fetch { fn fetch(self); } }
+                pub struct Item;
+                impl Item { pub fn fetch(&self) {} }
+                impl Fetch for Item { fn fetch(self) {} }
+                fn imported(x: Item) { x.fetch() }
+                """
+            ], editions: ["pkg/src": edition, "app/src": edition])
+            let edges = callEdges(in: report, from: ["m.run", "m.inner.globbed", "imported"])
+            let expected = [
+                "imported -> <Item as Fetch>.fetch receiver added",
+                "m.inner.globbed -> Token.fetch receiver added",
+                "m.run -> Token.fetch receiver added"
+            ]
+            XCTAssertEqual(edges, expected, "\(edition)")
+        }
+    }
+
+    /// `extern crate dep as u32;` binds `u32` to a crate, a module, which leaves the primitive in every edition, so
+    /// `Holder<u32>` is sized and the call reaches the inherent `choose`, as rustc does. What a Rust 2015 crate root
+    /// declares as `dep`, here an unsized struct, is not what the binding names, whether the crate is outside the
+    /// analysis or, for the binding in a block, analyzed.
+    func testAnExternCrateUnderAPrimitivesNameLeavesThePrimitive() throws {
+        for edition in [2015, 2018] {
+            let report = try analyzeRust([
+                "dep/src/lib.rs": "pub fn helper() {}\n",
+                "pkg/src/lib.rs": """
+                pub struct Holder<T: ?Sized>(Box<T>);
+                impl<T: ?Sized> Holder<T> { fn choose() where T: Sized {} }
+                pub trait Choose { fn choose(); }
+                pub struct dep(str);
+                pub struct unanalyzed(str);
+                mod deps {
+                    extern crate unanalyzed as u32;
+                    use super::{Choose, Holder};
+                    impl Choose for Holder<u32> { fn choose() {} }
+                    impl Holder<u32> { fn root() { Self::choose() } }
+                    fn block() {
+                        extern crate dep as u16;
+                        impl Choose for Holder<u16> { fn choose() {} }
+                        impl Holder<u16> { fn inner() { Self::choose() } }
+                    }
+                }
+                """
+            ], editions: ["pkg/src": edition])
+            let edges = callEdges(in: report, from: ["deps.Holder<u32>.root", "deps.Holder<u16>.inner"])
+            let expected = ["deps.Holder<u16>.inner", "deps.Holder<u32>.root"]
+                .map { "\($0) -> Holder.choose receiver added" }
+            XCTAssertEqual(edges, expected, "\(edition)")
+        }
+    }
+
     /// Code in a file compiles only where that file is the module, so a file that marks its own top with
     /// `#![no_implicit_prelude]`, or that only marked items bring in, has no implicit prelude whatever an inline
     /// alternate of the module says, and the call reaches the local `Dup::clone`, as Cargo builds it. Code in an
