@@ -29,6 +29,15 @@ extension MemberTypeNames {
             binder == nil && other.binder == nil ? location == other.location : binder == other.binder
         }
 
+        /// Whether `name` here and `otherName` in the other's scope are the same type or const parameter, or nil
+        /// when neither is a parameter. A parameter is the same only as the parameter of its name that the same item
+        /// declares, never an item of its name.
+        func sameParameter(_ name: String, as otherName: String, of other: Self) -> Bool? {
+            guard parameters.contains(name) || other.parameters.contains(otherName) else { return nil }
+            return name == otherName && sharesParameters(with: other) && parameters.contains(name)
+                && other.parameters.contains(otherName)
+        }
+
         /// Whether a path in this argument's scope starts at a type parameter or a name the argument binds.
         func isParameterRooted(_ path: String) -> Bool {
             guard let first = RustModules.pathSegments(path).first, !path.hasPrefix("::") else { return false }

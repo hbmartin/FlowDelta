@@ -122,4 +122,51 @@ final class PR99RustSizingBinderTests: XCTestCase {
             "Wrap.run -> ?pick - added"
         ])
     }
+
+    /// A method's const generic `KEY` is no module constant `KEY`, so its binding on `Walk<KEY>` is on another
+    /// instance than the candidate's, which leaves the size unknown, where rustc runs the trait's function. A
+    /// binding on the module's constant, in the impl's header, decides.
+    func testAConstGenericIsNoConstantOfItsName() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        pub trait Pick { fn pick() -> u8; }
+        pub trait Walk<const N: usize> { type Stride: ?Sized; }
+        pub struct Wrap<T>(T);
+        pub const KEY: usize = 0;
+        impl<T: Walk<KEY>> Wrap<T> where <T as Walk<KEY>>::Stride: Sized { fn pick() -> u8 { 4 } }
+        impl<T: Walk<KEY>> Pick for Wrap<T> { fn pick() -> u8 { 3 } }
+        impl<T: Walk<KEY>> Wrap<T> {
+            fn run<const KEY: usize>() -> u8 where T: Walk<KEY, Stride = u8> { Self::pick() }
+            fn module() -> u8 where T: Walk<KEY, Stride = u8> { Self::pick() }
+        }
+        impl<T: Walk<KEY> + Walk<KEY, Stride = str>> Wrap<T> {
+            fn proven<const KEY: usize>() -> u8 where T: Walk<KEY, Stride = u8> { Self::pick() }
+        }
+        """)])
+        XCTAssertEqual(callEdges(in: report, from: ["Wrap.run", "Wrap.module", "Wrap.proven"]), [
+            "Wrap.module -> Wrap.pick receiver added",
+            "Wrap.proven -> <Wrap as Pick>.pick receiver added",
+            "Wrap.run -> ?pick - added"
+        ])
+    }
+
+    /// The length of `[T; N]` is the const generic that the call fills the candidate's `N` with, so the caller's
+    /// binding on its own `[T; N]` decides the candidate's projection, which rustc proves `Sized`. Another const
+    /// generic `M` is another length.
+    func testAnArrayLengthIsTheConstGenericThatFillsIt() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        pub trait Pick { fn pick() -> u8; }
+        pub trait Walk { type Stride: ?Sized; }
+        pub struct Wrap<T, const N: usize>([T; N]);
+        impl<T, const N: usize> Wrap<T, N> where <[T; N] as Walk>::Stride: Sized { fn pick() -> u8 { 4 } }
+        impl<T, const N: usize> Pick for Wrap<T, N> { fn pick() -> u8 { 3 } }
+        impl<T, const N: usize> Wrap<T, N> where [T; N]: Walk<Stride = u8> { fn run() -> u8 { Self::pick() } }
+        impl<T, const N: usize> Wrap<T, N> {
+            fn other<const M: usize>() -> u8 where [T; M]: Walk<Stride = u8> { Self::pick() }
+        }
+        """)])
+        XCTAssertEqual(callEdges(in: report, from: ["Wrap.run", "Wrap.other"]), [
+            "Wrap.other -> ?pick - added",
+            "Wrap.run -> Wrap.pick receiver added"
+        ])
+    }
 }

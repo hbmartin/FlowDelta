@@ -282,9 +282,8 @@ extension MemberTypeNames {
         if let substitution = actual.bindings[rightName] {
             return sameRustArgument(expected, substitution, depth: depth + 1, search: search)
         }
-        if expected.parameters.contains(leftName) || actual.parameters.contains(rightName) {
-            return leftName == rightName && expected.sharesParameters(with: actual)
-                && expected.parameters.contains(leftName) && actual.parameters.contains(rightName)
+        if let same = expected.sameParameter(leftName, as: rightName, of: actual) {
+            return same
         }
         let left = Self.rustTypeList(expected.spelling, separator: "=")
         let right = Self.rustTypeList(actual.spelling, separator: "=")
@@ -374,10 +373,8 @@ extension MemberTypeNames {
         case let (.slice(left), .slice(right)):
             return same(left, right)
         case let (.array(left, leftLength), .array(right, rightLength)):
-            guard let leftCount = rustArrayLength(leftLength, at: expected.location),
-                  let rightCount = rustArrayLength(rightLength, at: actual.location)
-            else { return false }
-            return leftCount == rightCount && same(left, right)
+            return sameRustArrayLength(expected.nested(leftLength), actual.nested(rightLength), depth: depth + 1)
+                && same(left, right)
         default:
             return false
         }
@@ -390,6 +387,27 @@ extension MemberTypeNames {
         init(_ constant: RustModules.ArrayLengthConstant, file: String) {
             self = constant.literal.map(Self.literal) ?? .constant(file: file, offset: constant.offset)
         }
+    }
+
+    /// Whether two array lengths are the same: a const generic as a substitution fills it, or as the parameter of its
+    /// name that the same item declares, and otherwise the same value of a literal or constant item.
+    private func sameRustArrayLength(_ expected: RustTypeArgument, _ actual: RustTypeArgument, depth: Int) -> Bool {
+        guard depth < 64 else { return false }
+        let leftName = RustModules.identifier(expected.spelling)
+        let rightName = RustModules.identifier(actual.spelling)
+        if let filled = expected.bindings[leftName] {
+            return sameRustArrayLength(filled, actual, depth: depth + 1)
+        }
+        if let filled = actual.bindings[rightName] {
+            return sameRustArrayLength(expected, filled, depth: depth + 1)
+        }
+        if let same = expected.sameParameter(leftName, as: rightName, of: actual) {
+            return same
+        }
+        guard let left = rustArrayLength(expected.spelling, at: expected.location),
+              let right = rustArrayLength(actual.spelling, at: actual.location)
+        else { return false }
+        return left == right
     }
 
     private func rustArrayLength(_ spelling: String, at location: RustTypeLocation) -> RustArrayLength? {
