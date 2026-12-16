@@ -11,10 +11,20 @@ struct IndexStoreFixture {
     let sourceFiles: [String]
 
     /// Writes `files`, keyed by repository-relative paths, into a checkout at `checkout` below the fixture's root,
-    /// and compiles them.
+    /// and compiles them. A fixture that cannot be made removes its root, which no caller holds to remove.
     init(files: [String: String], checkout: String = "", includeLocalSymbols: Bool = false) throws {
-        root = FileManager.default.temporaryDirectory
+        let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("FlowDeltaIndexStoreFixture-\(UUID().uuidString)", isDirectory: true)
+        do {
+            self = try Self(root: root, files: files, checkout: checkout, includeLocalSymbols: includeLocalSymbols)
+        } catch {
+            try? FileManager.default.removeItem(at: root)
+            throw error
+        }
+    }
+
+    private init(root: URL, files: [String: String], checkout: String, includeLocalSymbols: Bool) throws {
+        self.root = root
         let store = root.appendingPathComponent("index", isDirectory: true)
         let database = root.appendingPathComponent("database", isDirectory: true)
         try FileManager.default.createDirectory(at: store, withIntermediateDirectories: true)
