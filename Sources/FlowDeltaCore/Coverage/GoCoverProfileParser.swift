@@ -9,29 +9,41 @@
 ///
 /// The lines all blocks span count against `CoverageParseLimits.maximumEntries`: each block's lines count once, when
 /// the parse first reads the block, so a profile that describes too many lines stops at the record that passes the
-/// limit, before any block expands. The parse stops with `CancellationError` when its task is cancelled.
+/// limit, before any block expands. The parse stops with `CancellationError` when its task is cancelled, which it
+/// reports rather than a problem it then finds in the text.
 public enum GoCoverProfileParser {
     /// The most lines one block may span. Go blocks cover a statement run within one function, so a longer block
     /// comes from a damaged profile, and expanding it line by line would exhaust memory.
     public static let maximumBlockLines = 100_000
 
     public static func parse(_ text: String, limits: CoverageParseLimits = .default) throws -> CoverageData {
+        var checkpoint = CoverageCancellationCheckpoint()
+        return try parse(CoverageText.lines(text), limits: limits, checkpoint: &checkpoint)
+    }
+
+    /// Parses `lines`, checking for cancellation at `checkpoint`.
+    package static func parse(
+        _ lines: some Sequence<CoverageTextLine>,
+        limits: CoverageParseLimits,
+        checkpoint: inout CoverageCancellationCheckpoint
+    ) throws -> CoverageData {
         var mode: Substring?
         var counts: [Block: Int] = [:]
         var entries = 0
-        var checkpoint = CoverageCancellationCheckpoint()
-        for (number, line) in CoverageText.lines(text) {
-            try checkpoint.check()
+        var iterator = lines.makeIterator()
+        while case let (number, line)? = try checkpoint.nextLine(from: &iterator) {
             guard !line.isEmpty else { continue }
             if line.hasPrefix("mode:") {
                 mode = mode ?? CoverageText.trimmed(line.dropFirst("mode:".count))
                 continue
             }
             guard mode != nil else {
-                throw CoverageParseError(reason: .missingMode, line: number)
+                throw checkpoint.failure(CoverageParseError(reason: .missingMode, line: number))
             }
             guard let (block, count) = record(line) else {
-                throw CoverageParseError(reason: .malformedRecord, line: number, record: String(line))
+                throw checkpoint.failure(
+                    CoverageParseError(reason: .malformedRecord, line: number, record: String(line))
+                )
             }
             guard block.statements > 0 else { continue }
             if let earlier = counts[block] {
@@ -42,10 +54,15 @@ public enum GoCoverProfileParser {
             // expands; a repeated block merges without counting again.
             entries += block.lines.count
             guard entries <= limits.maximumEntries else {
-                throw CoverageParseError(reason: .entryLimitExceeded, line: number, record: String(line))
+                throw checkpoint.failure(
+                    CoverageParseError(reason: .entryLimitExceeded, line: number, record: String(line))
+                )
             }
             counts[block] = count
         }
+        // No block starts to expand in a cancelled task. Expansion carries on the count of lines read, so without
+        // this check it could expand most of an interval's lines after the last periodic check saw the task running.
+        try checkpoint.checkNow()
         var linesByPath: [String: [Int: LineCounts]] = [:]
         for (block, count) in counts {
             for line in block.lines {
@@ -53,7 +70,7 @@ public enum GoCoverProfileParser {
                 linesByPath[block.path, default: [:]][line - 1, default: LineCounts()].add(count)
             }
         }
-        try Task.checkCancellation()
+        try checkpoint.checkNow()
         return CoverageData(files: linesByPath.map { path, lines in
             FileCoverage(path: path, lines: lines.map { line, counts in
                 LineCoverage(line: line, hits: counts.largest, isPartial: counts.ran && counts.missed)

@@ -7,22 +7,31 @@
 /// Records for a line below 1 are skipped, and a source file that appears more than once is merged.
 ///
 /// `DA` and `BRDA` records count against `CoverageParseLimits.maximumEntries`, and the parse stops with
-/// `CancellationError` when its task is cancelled.
+/// `CancellationError` when its task is cancelled, which it reports rather than a problem it then finds in the text.
 public enum LCOVParser {
     public static func parse(_ text: String, limits: CoverageParseLimits = .default) throws -> CoverageData {
-        var reader = Reader(maximumEntries: limits.maximumEntries)
         var checkpoint = CoverageCancellationCheckpoint()
-        for (number, line) in CoverageText.lines(text) {
-            try checkpoint.check()
+        return try parse(CoverageText.lines(text), limits: limits, checkpoint: &checkpoint)
+    }
+
+    /// Parses `lines`, checking for cancellation at `checkpoint`.
+    package static func parse(
+        _ lines: some Sequence<CoverageTextLine>,
+        limits: CoverageParseLimits,
+        checkpoint: inout CoverageCancellationCheckpoint
+    ) throws -> CoverageData {
+        var reader = Reader(maximumEntries: limits.maximumEntries)
+        var iterator = lines.makeIterator()
+        while case let (number, line)? = try checkpoint.nextLine(from: &iterator) {
             guard !line.isEmpty else { continue }
             do throws(CoverageParseError.Reason) {
                 try reader.read(line)
             } catch {
-                throw CoverageParseError(reason: error, line: number, record: String(line))
+                throw checkpoint.failure(CoverageParseError(reason: error, line: number, record: String(line)))
             }
         }
         reader.finishFile()
-        try Task.checkCancellation()
+        try checkpoint.checkNow()
         return CoverageData(files: reader.files)
     }
 
