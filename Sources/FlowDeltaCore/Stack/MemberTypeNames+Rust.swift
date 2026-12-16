@@ -6,7 +6,7 @@ extension MemberTypeNames {
         var skipping: String?
     }
 
-    private enum RustVisit: Hashable {
+    enum RustVisit: Hashable {
         case child(RustModules.Module)
         case binding(RustModules.Module, String, RustModules.Import)
         case glob(RustModules.Module, String, RustModules.Glob)
@@ -230,11 +230,6 @@ extension MemberTypeNames {
         return globs
     }
 
-    func isUnanalyzedRustCrate(_ root: String, absolute: Bool, in module: RustModules.Module) -> Bool {
-        rustIndex?.externalCrates[root] == nil && (absolute
-            || !["crate", "self", "super", "Self"].contains(root) && !hasRustLocalOwner(root, in: module))
-    }
-
     func rustExternalGlobPath(
         _ located: RustModules.LocatedUse<RustModules.Glob>, in module: RustModules.Module
     ) -> [String]? {
@@ -337,9 +332,8 @@ extension MemberTypeNames {
         lookup: RustLookup?,
         visiting: Set<RustVisit>
     ) -> Set<RustModules.Module> {
-        guard let index = rustIndex, visiting.count < 64 else { return [] }
+        guard rustIndex != nil, visiting.count < 64 else { return [] }
         guard let first = path.first else { return absolute ? [] : [module] }
-        let head = RustModules.typeStem(first)
         let tail = Array(path.dropFirst())
         let roots: Set<RustModules.Module>
         if !absolute, ["crate", "self", "super"].contains(first) {
@@ -353,9 +347,7 @@ extension MemberTypeNames {
             }
             roots = [first == "self" ? module : .init(crate: module.crate, path: [])]
         } else if absolute {
-            roots = Set(index.externalCrates[head, default: []].subtracting([module.crate]).map {
-                .init(crate: $0, path: [])
-            })
+            roots = rustAbsoluteRoots(first, in: module, visiting: visiting)
         } else {
             roots = rustHead(first, in: module, lookup: lookup, visiting: visiting)
         }
@@ -479,7 +471,7 @@ extension MemberTypeNames {
 
     /// A name `module` declares or imports, as `reader` sees it: a reader strictly inside the module also sees its
     /// private imports and globs.
-    private func rustChild(
+    func rustChild(
         _ spelling: String,
         of module: RustModules.Module,
         reader: RustModules.Module?,

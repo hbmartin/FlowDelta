@@ -173,7 +173,24 @@ package extension RustModules.Index {
         return .init(
             isImplicit: !marked,
             isStandard: !preludes.noStdCrates.contains(module.crate),
-            edition: preludes.editions[module.crate] ?? 2021
+            edition: edition(of: module.crate)
         )
+    }
+
+    /// The Cargo edition of the crate's package, and 2021 when that is unknown.
+    func edition(of crate: String) -> Int {
+        preludes.editions[crate] ?? 2021
+    }
+
+    /// The crate root, where a path in the module that starts with `::` begins in Rust 2015; nil from 2018 on, where
+    /// such a path names an external crate.
+    func absolutePathRoot(of module: RustModules.Module) -> RustModules.Module? {
+        edition(of: module.crate) < 2018 ? .init(crate: module.crate, path: []) : nil
+    }
+
+    /// Whether every crate that compiles the entity's file begins a path that starts with `::` at its root.
+    func startsAbsolutePathsAtRoot(of entity: SourceEntity) -> Bool {
+        let modules = modules(at: entity.path)
+        return !modules.isEmpty && modules.allSatisfy { absolutePathRoot(of: $0) != nil }
     }
 }
