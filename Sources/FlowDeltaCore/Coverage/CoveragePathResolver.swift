@@ -100,7 +100,9 @@ public struct CoverageRoot: Hashable, Sendable {
 /// reading stands when it names a changed file, as written or under a root, or when it may match by suffix a changed
 /// file whose name holds a `\`, so `/ci/src/odd\name.swift` stays for `src/odd\name.swift` and is not given to
 /// `src/odd/name.swift`. Otherwise `\` also separates its components, as tools on Windows write them, so
-/// `C:\ci\src\foo.swift` can match `src/foo.swift`. Each reading reads the roots' prefixes as it reads the path,
+/// `C:\ci\src\foo.swift` can match `src/foo.swift`. A path that starts with a drive, such as `C:/` or `c:\`, is
+/// always read that way, since `\` separates every Windows path: `C:/ci/src/odd\name.swift` is `src/odd/name.swift`'s
+/// coverage. Each reading reads the roots' prefixes as it reads the path,
 /// and the Git reading also reads them with `\` as a separator, so `tools\checkout` leads
 /// `tools/checkout/src/foo.swift`. Without `matchesBySuffix`, the host has already matched coverage to repository
 /// paths, so a coverage path is read only as Git reads it, and a `\` in it never separates.
@@ -233,14 +235,15 @@ public struct CoveragePathResolver: Hashable, Sendable {
             // and cannot match by suffix one whose name holds a `\`, and never when the host matched coverage to
             // repository paths and turned suffix matching off. Any other changed file the Git reading may match by
             // suffix, the Windows reading matches as well or better, and under a root that says where its files
-            // are, the file a path names matches nothing by suffix. The readings differ only where the path or a
-            // root's prefix holds a `\`.
+            // are, the file a path names matches nothing by suffix. A path that starts with a drive is a Windows
+            // path, whose `\` always separates. The readings differ only where the path or a root's prefix holds a
+            // `\`.
             if matchesBySuffix, prefixesHoldBackslashes || record.path.contains("\\"),
-               !targetComponents.contains(reading.components),
-               reading.root?.isAuthoritative == true || !backslashed.sharesSuffix(
+               Self.startsWithDrive(record.path) || !targetComponents.contains(reading.components)
+               && (reading.root?.isAuthoritative == true || !backslashed.sharesSuffix(
                    with: reading.components,
                    atLeast: Self.minimumSharedComponents
-               )
+               ))
             {
                 reading = Self.reading(
                     record.path,
@@ -306,6 +309,15 @@ public struct CoveragePathResolver: Hashable, Sendable {
             }
         }
         return best.map { ($0.root, $0.prefixCount) }
+    }
+
+    /// Whether `path` starts with a drive, such as `C:\` or `c:/`, as only a path a tool on Windows wrote does.
+    static func startsWithDrive(_ path: String) -> Bool {
+        var bytes = path.utf8.makeIterator()
+        guard let drive = bytes.next(), let colon = bytes.next(), let separator = bytes.next() else { return false }
+        // Setting bit 5 lowers an ASCII capital letter and leaves a lowercase one as it is.
+        return (UInt8(ascii: "a") ... UInt8(ascii: "z")).contains(drive | 0x20) && colon == UInt8(ascii: ":")
+            && (separator == UInt8(ascii: "/") || separator == UInt8(ascii: "\\"))
     }
 
     /// The path's components, separated by `/` and, unless `splittingBackslashes` is false, by `\`, without empty

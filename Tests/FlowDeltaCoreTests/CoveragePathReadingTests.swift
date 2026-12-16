@@ -172,6 +172,37 @@ final class CoveragePathReadingTests: XCTestCase {
         XCTAssertEqual(mixed.matches, [deepest], "The Windows reading shares the most with the file it ends")
     }
 
+    /// A path that starts with a drive, such as `C:/` or `c:\`, is one a tool on Windows wrote, where `\` always
+    /// separates, so it takes the Windows reading even where its Git reading ends, or under a root names, a changed
+    /// file whose name holds a `\`: `C:/ci/repo/src/unit\foo.swift` is `src/unit/foo.swift`'s coverage. A path
+    /// without a drive still stays as Git reads it.
+    func testADriveQualifiedPathIsReadAsWindowsReadsIt() {
+        let targets = ["src/unit/foo.swift", "src/unit\\foo.swift"]
+        for key in ["C:/ci/repo/src/unit\\foo.swift", "c:\\ci\\repo/src/unit\\foo.swift"] {
+            let resolution = CoveragePathResolver().resolve(targets, in: coverage([key]))
+            XCTAssertEqual(
+                resolution.matches,
+                [CoveragePathMatch(path: "src/unit/foo.swift", coveragePaths: [key], kind: .suffix)],
+                key
+            )
+            XCTAssertEqual(resolution.diagnostics.map(\.path), ["src/unit\\foo.swift"], key)
+        }
+
+        let key = "C:/ci/repo/src/unit\\foo.swift"
+        let rooted = CoveragePathResolver(root: "C:/ci/repo").resolve(targets, in: coverage([key]))
+        XCTAssertEqual(
+            rooted.matches,
+            [CoveragePathMatch(path: "src/unit/foo.swift", coveragePaths: [key], kind: .root)]
+        )
+
+        let posix = CoveragePathResolver().resolve(targets, in: coverage(["/ci/repo/src/unit\\foo.swift"]))
+        XCTAssertEqual(posix.matches.map(\.path), ["src/unit\\foo.swift"], "Without a drive, the Git reading stays")
+
+        let gitPath = "C:/ci/foo\\bar.swift"
+        let exact = CoveragePathResolver(matchesBySuffix: false).resolve([gitPath], in: coverage([gitPath]))
+        XCTAssertEqual(exact.matches.map(\.path), [gitPath], "A host that matched paths reads them as Git does")
+    }
+
     /// A prefix a tool on Windows wrote still leads the paths written beside it, with `\` or with `/`, when the Git
     /// reading names no changed file.
     func testAWindowsPrefixStillLeadsWindowsPaths() {
