@@ -66,11 +66,16 @@ extension MemberTypeNames {
             RustSitedType(spelling: base, site: written ?? site, substitution: written == nil ? nil : substitution)
         }
 
-        /// The caller's generic or other type that the owner is: the owner as written, unless it is a parameter of
-        /// the site where the projection is written, which the call fills with a caller's type, if any.
-        var callerBase: String? {
-            guard let written, written.parameters.contains(base) else { return base }
-            return substitution?.types[base].map(MemberTypeNames.rustNormalized)
+        /// The caller's type that the owner is, with where it is written: the owner itself, at `site` or where the
+        /// projection is written, or for a parameter of the site where the projection is written, the caller's type
+        /// that the call fills it with, where the caller writes it, if any.
+        func callerBase(at site: RustTypeSite) -> RustSitedType? {
+            guard let written else { return RustSitedType(spelling: base, site: site) }
+            guard written.parameters.contains(base) else { return RustSitedType(spelling: base, site: written) }
+            return substitution.flatMap { filled in
+                filled.types[base]
+                    .map { RustSitedType(spelling: MemberTypeNames.rustNormalized($0), site: filled.site) }
+            }
         }
     }
 
