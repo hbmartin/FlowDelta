@@ -196,7 +196,7 @@ extension MemberTypeNames {
               let path = rustStandardPath(segments, absolute: spelling.hasPrefix("::"), in: context),
               Self.rustStandardCells.contains(path)
         else { return nil }
-        let arguments = Self.rustArguments(in: leaf).filter { !$0.hasPrefix("'") }
+        let arguments = Self.rustArguments(in: leaf).filter { !Self.isRustLifetime($0) }
         return arguments.count == 1 ? arguments.first : nil
     }
 
