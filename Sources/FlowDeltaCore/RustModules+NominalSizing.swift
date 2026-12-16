@@ -62,7 +62,7 @@ extension RustModules {
     /// its size, and a trait's supertraits, which may imply `Sized`. A `type` item in a trait or an impl is an
     /// associated type, which no path names. A configuration may leave out an item that `gatesItem` says it gates,
     /// and the item's name then means another type, such as the prelude's `String`, so such an item's size is
-    /// unknown, and so are such a trait's supertraits.
+    /// unknown, and so are such a trait's supertraits and its associated types, which are not recorded.
     static func recordSizing(
         of node: Node,
         in module: [String],
@@ -76,6 +76,7 @@ extension RustModules {
               let name = node.child(byFieldName: "name")
         else { return }
         if kind == "associated_type" {
+            guard let trait = parent.parent, !gatesItem(trait) else { return }
             recordAssociatedType(
                 node, named: identifier(written(name)), in: module, block: block, written: written, into: &facts
             )

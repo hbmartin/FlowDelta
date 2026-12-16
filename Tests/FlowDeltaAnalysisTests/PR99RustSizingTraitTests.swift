@@ -32,6 +32,26 @@ final class PR99RustSizingTraitTests: XCTestCase {
         ])
     }
 
+    /// A configuration may leave out a trait, and its name then means another trait, such as the prelude's
+    /// `Iterator`, whose `Item` is `Sized`. The left-out trait's `?Sized` relaxes nothing, so the size is unknown,
+    /// however the projection names the trait.
+    func testATraitThatAConfigurationMayLeaveOutDeclaresNoAssociatedType() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        #[cfg(any())]
+        pub trait Iterator { type Item: ?Sized; }
+        pub struct Wrap<T>(T);
+        pub trait Pick { fn named() -> u8; fn bare() -> u8; }
+        impl<T: Iterator> Pick for Wrap<T> { fn named() -> u8 { 0 } fn bare() -> u8 { 0 } }
+        impl<T: Iterator> Wrap<T> where <T as Iterator>::Item: Sized { fn named() -> u8 { 1 } }
+        impl<T: Iterator> Wrap<T> where T::Item: Sized { fn bare() -> u8 { 1 } }
+        impl<T: Iterator> Wrap<T> { fn run() -> u8 { Self::named() + Self::bare() } }
+        """)])
+        XCTAssertEqual(callEdges(in: report, from: ["Wrap.run"]), [
+            "Wrap.run -> ?bare - added",
+            "Wrap.run -> ?named - added"
+        ])
+    }
+
     /// A block's own trait is the one its bounds name there, not the module's trait of that name, but its
     /// supertraits are not indexed. A constraint with the block's `Fixed`, which has none, or its `Loose: Sized`
     /// leaves the size unknown, where rustc runs the trait's function for the first and the inherent one for the
