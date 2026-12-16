@@ -561,7 +561,8 @@ extension TemporaryGitRepository {
     }
 
     /// The comparison the provider built before it read `--raw` changes and batched blobs: `--name-status` changes,
-    /// one `git show` per side and one `git diff -U0` per file.
+    /// one `git show` per side and one `git diff -U0` per file. A renamed file's diff compares its two sides by name,
+    /// as the provider compares its blobs, so the paths pair as the change list pairs them.
     func nameStatusComparison(base: String, target: String) throws -> RevisionComparison {
         let baseID = try objectID("\(base)^{commit}")
         let targetID = try objectID("\(target)^{commit}")
@@ -580,7 +581,11 @@ extension TemporaryGitRepository {
             let new = try newPath.flatMap { try snapshot(path: $0, revision: targetID) }
             guard old != nil || new != nil else { continue }
             let paths = Array(Set([oldPath, newPath].compactMap(\.self))).sorted()
-            let diff = try git(["diff", "-U0", "--no-color", "--find-renames", baseID, targetID, "--"] + paths)
+            let diff = if renamed, let oldPath, let newPath {
+                try git(["diff", "-U0", "--no-color", "\(baseID):\(oldPath)", "\(targetID):\(newPath)", "--"])
+            } else {
+                try git(["diff", "-U0", "--no-color", "--find-renames", baseID, targetID, "--"] + paths)
+            }
             files.append(FileComparison(old: old, new: new, unifiedDiff: diff))
         }
         return RevisionComparison(base: RevisionIdentity(baseID), target: RevisionIdentity(targetID), files: files)
