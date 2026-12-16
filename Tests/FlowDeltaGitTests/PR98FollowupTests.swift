@@ -145,4 +145,109 @@ final class PR98FollowupTests: XCTestCase {
             }
         }
     }
+
+    /// A git that runs `/usr/bin/git` and, once the comparison has listed its changes with `diff --raw`, runs
+    /// `change` in the repository against its own index, as another process staging files at that moment would.
+    private static func git(changingTheIndexAfterDiscovery change: String, in repository: TemporaryGitRepository)
+        throws -> URL
+    {
+        let gitDirectory = repository.url.appendingPathComponent(".git", isDirectory: true)
+        let executable = gitDirectory.appendingPathComponent("flowdelta-git")
+        let marker = gitDirectory.appendingPathComponent("flowdelta-changed").path
+        let script = """
+        #!/bin/sh
+        /usr/bin/git "$@"
+        status=$?
+        case " $* " in
+        *" --raw "*)
+            if mkdir '\(marker)' 2>/dev/null; then
+                unset GIT_INDEX_FILE
+                cd '\(repository.url.path)' && \(change) >&2 || exit 99
+            fi
+            ;;
+        esac
+        exit $status
+        """
+        try Data(script.utf8).write(to: executable)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
+        return executable
+    }
+
+    /// Staged files change after the comparison lists them: restaged with a line more, or unstaged. Every command
+    /// of the comparison reads the index it started with, so each patch is the one between the snapshots it read:
+    /// `New.swift`, renamed from `Old.swift`, adds lines 13-14 of its 14, and `Edited.swift` line 13 of its 13. Read
+    /// from the live index, the patches would add a line 15 the snapshot does not have, or none at all. From the
+    /// index to the working tree, the staged `Edited.swift` is the base, and restaging it with the file on disk
+    /// leaves its patch adding line 14.
+    func testEveryCommandOfAComparisonReadsTheIndexItStartedWith() async throws {
+        let later = "printf 'let later = 1\\n' | tee -a New.swift >> Edited.swift"
+        let scenarios: [(RevisionEndpoint, String, [String: DiffLineSpan])] = [
+            (.index, "\(later) && /usr/bin/git add New.swift Edited.swift", [
+                "New.swift": DiffLineSpan(start: 13, count: 2), "Edited.swift": DiffLineSpan(start: 13, count: 1)
+            ]),
+            (.index, "/usr/bin/git rm -q --cached New.swift Edited.swift", [
+                "New.swift": DiffLineSpan(start: 13, count: 2), "Edited.swift": DiffLineSpan(start: 13, count: 1)
+            ]),
+            (.workingTree, "/usr/bin/git add Edited.swift", ["Edited.swift": DiffLineSpan(start: 14, count: 1)])
+        ]
+        for (target, change, expected) in scenarios {
+            let repository = try TemporaryGitRepository()
+            try repository.write(Self.body, to: "Old.swift")
+            try repository.write(Self.body.replacingOccurrences(of: "value", with: "edited"), to: "Edited.swift")
+            try repository.commit("base")
+            try repository.git(["mv", "Old.swift", "New.swift"])
+            try repository.write(Self.body + "let extra1 = 1\nlet extra2 = 2\n", to: "New.swift")
+            let edited = Self.body.replacingOccurrences(of: "value", with: "edited") + "let more = 1\n"
+            try repository.write(edited, to: "Edited.swift")
+            try repository.git(["add", "-A"])
+            if target == .workingTree {
+                try repository.write(edited + "let most = 1\n", to: "Edited.swift")
+            }
+            let base: RevisionEndpoint = target == .index ? .commit("HEAD") : .index
+            let provider = try GitCLIRevisionProvider(
+                executableURL: Self.git(changingTheIndexAfterDiscovery: change, in: repository),
+                environment: nil
+            )
+
+            let comparison = try await provider.comparison(
+                repositoryURL: repository.url,
+                spec: RevisionSpec(base: base, target: target)
+            )
+
+            XCTAssertEqual(Set(comparison.files.map(\.path)), Set(expected.keys), change)
+            for file in comparison.files {
+                let lines = try XCTUnwrap(file.new?.text).split(separator: "\n", omittingEmptySubsequences: false)
+                let spans = try Self.newLines(file.unifiedDiff, oldPath: file.old?.path ?? "", newPath: file.path)
+                XCTAssertEqual(spans, expected[file.path].map { [$0] }, "\(change): \(file.unifiedDiff ?? "nil")")
+                XCTAssertEqual(spans.last.map { $0.start + $0.count - 1 }, lines.count - 1, "\(change): \(file.path)")
+            }
+        }
+    }
+
+    /// The index copied is the one git reads: a linked worktree's own index, whose staged edit the comparison sees
+    /// and the main worktree's does not, and none at all when the index file is missing, which git reads as an
+    /// empty index, so every file of the commit reads as deleted.
+    func testTheIndexCopiedIsTheOneGitReads() async throws {
+        let repository = try TemporaryGitRepository()
+        try repository.write(Self.body, to: "Value.swift")
+        try repository.commit("base")
+        let linked = repository.url.appendingPathComponent(".git/flowdelta-linked", isDirectory: true)
+        try repository.git(["worktree", "add", "-q", "--detach", linked.path])
+        try Data((Self.body + "let linked = 1\n").utf8).write(to: linked.appendingPathComponent("Value.swift"))
+        try repository.git(["-C", linked.path, "add", "Value.swift"])
+        let spec = try RevisionSpec(base: .commit("HEAD"), target: .index)
+
+        let staged = try await GitCLIRevisionProvider().comparison(repositoryURL: linked, spec: spec)
+        XCTAssertEqual(staged.files.map(\.path), ["Value.swift"])
+        XCTAssertEqual(
+            try Self.newLines(staged.files.first?.unifiedDiff, oldPath: "Value.swift", newPath: "Value.swift"),
+            [DiffLineSpan(start: 13, count: 1)]
+        )
+        let main = try await GitCLIRevisionProvider().comparison(repositoryURL: repository.url, spec: spec)
+        XCTAssertEqual(main.files, [])
+
+        try repository.remove(".git/index")
+        let missing = try await GitCLIRevisionProvider().comparison(repositoryURL: repository.url, spec: spec)
+        XCTAssertEqual(missing.files.map { [$0.old?.path, $0.new?.path] }, [["Value.swift", nil]])
+    }
 }
