@@ -395,12 +395,17 @@ extension MemberTypeNames {
     ) -> RustPrimitiveBinding {
         let lookup = rustImportLookup(binding, file: file)
         let written = (binding.absolute ? "::" : "") + binding.path.joined(separator: "::")
-        let targets = rustOwners(written, in: module, lookup: lookup)
+        let externCrate = binding.externCrate == true
+        let targets = rustOwners(written, in: module, lookup: lookup, externCrate: externCrate)
         if !targets.isEmpty {
             return targets.contains { rustHasTypeAtPath(Self.nominalRustOwner($0)) } ? .otherType : .primitive
         }
         guard let expanded = RustModules.expandImports(
-            binding.path, imports: visibleRustImports(lookup), absolute: binding.absolute, qualifier: false
+            binding.path,
+            imports: visibleRustImports(lookup),
+            absolute: binding.absolute,
+            externCrate: externCrate,
+            qualifier: false
         ), let root = expanded.path.first, let leaf = expanded.path.last, isUnanalyzedRustCrate(expanded, in: module)
         else { return .otherType }
         if expanded.path.count == 1 {

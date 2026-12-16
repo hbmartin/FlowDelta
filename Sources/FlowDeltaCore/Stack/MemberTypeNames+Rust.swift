@@ -121,13 +121,6 @@ extension MemberTypeNames {
         return lenient && rustMayReexportTrait(origins, in: module, lookup: lookup, imports: imports)
     }
 
-    func rustImportNamesTrait(
-        _ binding: RustModules.Import, in module: RustModules.Module, file: String, origins: Set<RustTraitOrigin>
-    ) -> Bool {
-        let written = (binding.absolute ? "::" : "") + binding.path.joined(separator: "::")
-        return rustTraitNames(written, in: module, lookup: rustImportLookup(binding, file: file), origins: origins)
-    }
-
     private func rustTraitNames(
         _ trait: String, in module: RustModules.Module, lookup: RustLookup, origins: Set<RustTraitOrigin>
     ) -> Bool {
@@ -203,17 +196,19 @@ extension MemberTypeNames {
         return false
     }
 
+    /// The traits a path names where it is read, a path that an `extern crate` item makes (`externCrate`) starting at
+    /// the external crate in every edition (`Import.externCrate`).
     func rustTraitOrigins(
-        _ trait: String, in module: RustModules.Module, lookup: RustLookup
+        _ trait: String, in module: RustModules.Module, lookup: RustLookup, externCrate: Bool = false
     ) -> Set<RustTraitOrigin> {
-        let resolved = rustOwners(trait, in: module, lookup: lookup)
+        let resolved = rustOwners(trait, in: module, lookup: lookup, externCrate: externCrate)
         if !resolved.isEmpty {
             return Set(resolved.map { .indexed(Self.nominalRustOwner($0)) })
         }
         let path = RustModules.pathSegments(trait).map(RustModules.typeStem)
         let imports = visibleRustImports(lookup).filter { $0.local != lookup.skipping }
         guard let expanded = RustModules.expandImports(
-            path, imports: imports, absolute: trait.hasPrefix("::"), qualifier: false
+            path, imports: imports, absolute: trait.hasPrefix("::"), externCrate: externCrate, qualifier: false
         ), let root = expanded.path.first else { return [] }
         if expanded.path.count > 1 {
             guard isUnanalyzedRustCrate(expanded, in: module) else { return [] }
@@ -304,8 +299,14 @@ extension MemberTypeNames {
         }
     }
 
+    /// The items a path names where it is read, a path that an `extern crate` item makes (`externCrate`) starting at
+    /// the external crate in every edition.
     func rustOwners(
-        _ spelling: String, in module: RustModules.Module, lookup: RustLookup?, depth: Int = 0
+        _ spelling: String,
+        in module: RustModules.Module,
+        lookup: RustLookup?,
+        externCrate: Bool = false,
+        depth: Int = 0
     ) -> Set<RustModules.Module> {
         guard depth < 64 else { return [] }
         if spelling.hasPrefix("<"), let projected = rustProjectedOwners(
@@ -319,6 +320,7 @@ extension MemberTypeNames {
         return rustPath(
             RustModules.pathSegments(spelling),
             absolute: spelling.hasPrefix("::"),
+            externCrate: externCrate,
             in: module,
             lookup: lookup,
             visiting: []

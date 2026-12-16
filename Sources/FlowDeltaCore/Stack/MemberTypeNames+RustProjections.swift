@@ -448,7 +448,10 @@ extension MemberTypeNames {
         else { return nil }
         let prefix = path.path.dropLast()
         let parents = prefix.isEmpty && !path.absolute ? [location.module] : rustOwners(
-            (path.absolute ? "::" : "") + prefix.joined(separator: "::"), in: location.module, lookup: lookup
+            (path.absolute ? "::" : "") + prefix.joined(separator: "::"),
+            in: location.module,
+            lookup: lookup,
+            externCrate: path.externCrate
         )
         let matches = Set(parents.flatMap { parent in
             index.arrayLengths[.init(crate: parent.crate, path: parent.path + [name]), default: []]
