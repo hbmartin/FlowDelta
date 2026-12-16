@@ -262,10 +262,10 @@ extension MemberTypeNames {
                     known.insert(.standard(identity))
                     continue
                 }
-                // The prelude remains available alongside ordinary standard module globs. A module without the
-                // trait in its prelude takes it from such a glob, as from `core::prelude::v1::*`.
+                // The prelude remains available alongside standard module globs. A module without the trait in its
+                // prelude takes it from a glob that exports it, as `core::prelude::v1::*` or `core::clone::*` does.
                 if Self.preludeTraits.contains(name) {
-                    known.formUnion(rustPreludeTraits(in: module).contains(name) ? [] : [.standard([name])])
+                    known.formUnion(rustStandardGlobPreludeTrait(name, glob: path, in: module))
                     continue
                 }
             } else if let identity = Self.documentedDependencyTrait(path + [name]) {
