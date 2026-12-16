@@ -17,7 +17,8 @@ extension MemberTypeNames {
         case indexed(RustModules.Module)
         case local(RustModules.Module)
         /// A path outside the analyzed crates. A primitive or builtin prelude name that nothing in scope rebinds is
-        /// its only segment, and means the same in every scope.
+        /// its only segment, and means the same in every scope. A standard module's own type of such a name that
+        /// the module's glob brings in has the module's path, as an import of it does.
         case external([String], absolute: Bool)
         case lexical(file: String, module: RustModules.Module, block: Range<Int>?, globs: Set<RustModules.Glob>)
     }
@@ -39,7 +40,8 @@ extension MemberTypeNames {
                 return .lexical(file: lookup.file, module: module, block: block, globs: [])
             case let .globbed(globs, block):
                 guard let owners = rustBlockGlobOwners(bare, of: globs, in: module, file: lookup.file) else {
-                    return .lexical(file: lookup.file, module: module, block: block, globs: Set(globs))
+                    return rustStandardGlobName(bare, of: globs, in: module, file: lookup.file)
+                        ?? .lexical(file: lookup.file, module: module, block: block, globs: Set(globs))
                 }
                 return owners.count == 1 ? owners.first.map { .indexed(Self.nominalRustOwner($0)) } : nil
             case .imported, nil:
@@ -110,23 +112,52 @@ extension MemberTypeNames {
         }
     }
 
-    /// A bare name that no item or import binds. A primitive or builtin prelude name has one identity everywhere
-    /// unless a glob in scope may bring in another type of that name: any glob but a standard module's, or that of a
-    /// standard module that declares its own such type, as `std::io` and `std::thread` each declare a one-parameter
-    /// `Result`. Any other standard module's glob brings in the same item under such a name, if any. Any other name
-    /// keeps the block, module and globs it is read in.
+    /// A bare name that no item or import binds. A primitive or builtin prelude name that only standard modules'
+    /// globs may rebind has the identity `rustStandardGlobName` gives it. Any other name, or one that another glob
+    /// may bring in, keeps the block, module and globs it is read in.
     private func rustBareName(
         _ name: String, in module: RustModules.Module, lookup: RustLookup
     ) -> RustLexicalTypeName {
         let globs = visibleRustGlobs(lookup)
-        if Self.rustStandardNames.contains(name), globs.allSatisfy({ glob in
-            rustExternalGlobPath(.init(file: lookup.file, entry: glob), in: module)
-                .flatMap { Self.rustStandardGlobRebinds(name, path: $0) } == false
-        }) {
-            return .external([name], absolute: false)
+        if let standard = rustStandardGlobName(name, of: globs, in: module, file: lookup.file) {
+            return standard
         }
         let block = rustInnermostBlock(containing: lookup.offset, in: lookup.file)
         return .lexical(file: lookup.file, module: module, block: block, globs: Set(globs))
+    }
+
+    /// The path of a standard module's own type that a glob in scope brings in under a bare builtin prelude name,
+    /// such as `std::io::Result` under `Result` after `use std::io::*`, or nil when the name binds anything else.
+    func rustStandardGlobTypePath(_ name: String, in module: RustModules.Module, lookup: RustLookup) -> [String]? {
+        guard Self.rustStandardGlobTypes[name] != nil,
+              case let .external(path, absolute: false)? = rustLexicalTypeName(name, in: module, lookup: lookup),
+              path.count > 1, let root = path.first, Self.standardRustCrates.contains(root)
+        else { return nil }
+        return path
+    }
+
+    /// The identity of a primitive or builtin prelude name where every glob in scope is a standard module's. A
+    /// standard module that declares its own type of that name, as `std::io` and `std::thread` each declare a
+    /// one-parameter `Result`, brings it in by its path, such as `std::io::Result`, which is what an import of it
+    /// names. Any other standard module's glob brings in the same item under such a name, if any, so with no such
+    /// module the name has one identity everywhere. The result is nil for any other name, when a glob reads an
+    /// analyzed module or a crate other than `std`, `core` or `alloc`, or when two modules' globs bring in their
+    /// own types.
+    private func rustStandardGlobName(
+        _ name: String, of globs: [RustModules.Glob], in module: RustModules.Module, file: String
+    ) -> RustLexicalTypeName? {
+        guard Self.rustStandardNames.contains(name) else { return nil }
+        var declaring: Set<[String]> = []
+        for glob in globs {
+            guard let path = rustExternalGlobPath(.init(file: file, entry: glob), in: module),
+                  let rebinds = Self.rustStandardGlobRebinds(name, path: path)
+            else { return nil }
+            if rebinds {
+                declaring.insert(path)
+            }
+        }
+        guard declaring.count <= 1 else { return nil }
+        return .external((declaring.first ?? []) + [name], absolute: false)
     }
 
     private func rustInnermostBlock(containing offset: Int, in file: String) -> Range<Int>? {
