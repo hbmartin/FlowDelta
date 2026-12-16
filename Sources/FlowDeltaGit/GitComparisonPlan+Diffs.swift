@@ -12,7 +12,8 @@ extension GitComparisonPlan {
     /// `GitUnifiedDiffCommand.renameArguments` does, so its diff pairs the paths as the comparison did: given only the
     /// two paths, git can pair the old one with a file in a directory that took its place. Git still reads the paths'
     /// attributes, so their diff driver chooses the algorithm and whether the file is binary, as in a diff of the
-    /// paths. Git cannot name a file in the working tree so, and a file renamed there is diffed by its paths.
+    /// paths, and compares the two sides' modes, so a renamed file made executable keeps that change. Git cannot name
+    /// a file in the working tree so, and a file renamed there is diffed by its paths.
     ///
     /// An untracked file is compared with `/dev/null` through `git diff --no-index`. A file the index no longer tracks
     /// gets an empty placeholder here, and `diffAgainstDisk` once its texts are read.

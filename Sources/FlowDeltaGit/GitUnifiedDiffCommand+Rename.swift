@@ -3,7 +3,7 @@ import FlowDeltaCore
 public extension GitUnifiedDiffCommand {
     /// The arguments that diff a file renamed from `oldPath` in `base` to `newPath` in `target`, with the options of
     /// every unified diff, or nil when either side is the working tree. Git exits with status 0, and with no output
-    /// when the file is the same on both sides.
+    /// when the file's bytes and mode are the same on both sides.
     ///
     /// `arguments(base:target:path:oldPath:)` gives git only the file's two paths, which also name the files under a
     /// directory of either name, so git can pair the paths otherwise than the whole comparison did: when a file is
@@ -11,7 +11,8 @@ public extension GitUnifiedDiffCommand {
     /// renamed file then reads as new. These arguments name the file on each side instead, `<commit>:<path>` in a
     /// commit and `:0:<path>` in the index, so git compares only those two and keeps the comparison's pairing. Git
     /// still reads the paths' `.gitattributes` rules as when it diffs the two paths: the old path's diff driver
-    /// chooses the diff algorithm, and either path can mark the file binary. The headers name `a/<oldPath>` and
+    /// chooses the diff algorithm, and either path can mark the file binary. Each side's file keeps its mode, so a
+    /// change of mode reads as `old mode` and `new mode` lines, before any hunk. The headers name `a/<oldPath>` and
     /// `b/<newPath>`, without the `similarity index`, `rename from` and `rename to` lines of a diff of the two paths.
     ///
     /// Git cannot name a file in the working tree this way, so diff a file renamed there with

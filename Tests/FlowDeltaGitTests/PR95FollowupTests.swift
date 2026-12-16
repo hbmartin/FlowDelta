@@ -4,8 +4,8 @@ import Foundation
 import XCTest
 
 /// Follow-ups to the review of #95: a renamed file's diff names its paths to git, so the diff driver and binary
-/// attributes of its paths apply, and a Cargo manifest keeps the parts of a dotted key apart, so a quoted key that
-/// holds a dot names one key, as Cargo reads it.
+/// attributes of its paths apply and its change of mode is kept, and a Cargo manifest keeps the parts of a dotted key
+/// apart, so a quoted key that holds a dot names one key, as Cargo reads it.
 final class PR95FollowupTests: XCTestCase {
     private typealias Command = GitUnifiedDiffCommand
 
@@ -72,6 +72,50 @@ final class PR95FollowupTests: XCTestCase {
             DiffLineSpan(start: 1, count: 2), DiffLineSpan(start: 4, count: 1),
             DiffLineSpan(start: 6, count: 1), DiffLineSpan(start: 8, count: 1)
         ])
+    }
+
+    /// A file renamed and made executable keeps the change of mode in its diff, between commits and from a commit to
+    /// the index: as the only change when its bytes are the same, and before its hunk when they changed.
+    func testARenamedFileKeepsItsModeChange() async throws {
+        let repository = try TemporaryGitRepository()
+        try repository.write("let a = 1\nlet b = 2\n", to: "Same.swift")
+        try repository.write("let c = 1\nlet d = 2\nlet e = 3\n", to: "Edited.swift")
+        try repository.commit("base")
+        let base = try repository.objectID("HEAD")
+        try repository.move("Same.swift", to: "SameMoved.swift")
+        try repository.move("Edited.swift", to: "EditedMoved.swift")
+        try repository.write("let c = 1\nlet d = 2\nlet e = 4\n", to: "EditedMoved.swift")
+        for path in ["SameMoved.swift", "EditedMoved.swift"] {
+            try FileManager.default.setAttributes(
+                [.posixPermissions: 0o755],
+                ofItemAtPath: repository.url.appendingPathComponent(path).path
+            )
+        }
+        try repository.git(["add", "-A"])
+        let modes = "old mode 100644\nnew mode 100755\n"
+
+        for target in [RevisionEndpoint.index, .commit("HEAD")] {
+            if target == .commit("HEAD") {
+                try repository.commit("target")
+            }
+            let comparison = try await GitCLIRevisionProvider().comparison(
+                repositoryURL: repository.url,
+                spec: RevisionSpec(base: .commit(base), target: target)
+            )
+            let same = try XCTUnwrap(comparison.files.first { $0.path == "SameMoved.swift" }?.unifiedDiff)
+            XCTAssertTrue(same.hasPrefix("diff --git a/Same.swift b/SameMoved.swift\n\(modes)"), "\(target): \(same)")
+            XCTAssertFalse(same.contains("@@"), "\(target): \(same)")
+            let edited = try XCTUnwrap(comparison.files.first { $0.path == "EditedMoved.swift" }?.unifiedDiff)
+            XCTAssertTrue(
+                edited.hasPrefix("diff --git a/Edited.swift b/EditedMoved.swift\n\(modes)index "),
+                "\(target): \(edited)"
+            )
+            XCTAssertEqual(
+                try Self.newLines(edited, oldPath: "Edited.swift", newPath: "EditedMoved.swift"),
+                [DiffLineSpan(start: 3, count: 1)],
+                "\(target): \(edited)"
+            )
+        }
     }
 
     /// `"edition.workspace"` is one key that Cargo does not know, so `edition = "2018"` beside it keeps the package at
