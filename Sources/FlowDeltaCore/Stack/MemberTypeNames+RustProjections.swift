@@ -63,7 +63,7 @@ extension MemberTypeNames {
         _ actual: String,
         declared: RustBoundScope,
         supplied: RustBoundScope,
-        bindings: [String: String]
+        filling: RustSubstitution
     ) -> Bool {
         let left = Self.rustArguments(in: RustModules.pathSegments(expected).last ?? "")
         let right = Self.rustArguments(in: RustModules.pathSegments(actual).last ?? "")
@@ -71,7 +71,7 @@ extension MemberTypeNames {
         let search = RustProjectionSearch(requiresKnownIdentity: true)
         return zip(left, right).allSatisfy { expected, actual in
             rustBoundTermAgrees(
-                expected, actual, declared: declared, supplied: supplied, bindings: bindings, search: search
+                expected, actual, declared: declared, supplied: supplied, filling: filling, search: search
             )
         }
     }
@@ -81,7 +81,7 @@ extension MemberTypeNames {
         _ actual: String,
         declared: RustBoundScope,
         supplied: RustBoundScope,
-        bindings: [String: String]
+        filling: RustSubstitution
     ) -> Bool {
         if expected == "Self", actual == "Self" {
             return true
@@ -91,29 +91,27 @@ extension MemberTypeNames {
             actual,
             declared: declared,
             supplied: supplied,
-            bindings: bindings,
+            filling: filling,
             search: RustProjectionSearch(requiresKnownIdentity: true)
         )
     }
 
+    /// Whether a candidate's bound term, which the call's substitution fills, names the caller's term. The caller's
+    /// types that fill the candidate's parameters are read where its impl writes them.
     private func rustBoundTermAgrees(
         _ expected: String,
         _ actual: String,
         declared: RustBoundScope,
         supplied: RustBoundScope,
-        bindings: [String: String],
+        filling: RustSubstitution,
         search: RustProjectionSearch
     ) -> Bool {
-        var required = rustComparisonArgument(
-            expected, in: declared.module, scope: declared.scope, parameters: declared.parameters
+        sameRustArgument(
+            rustSitedArgument(expected, at: declared.site, filling: filling),
+            rustSitedArgument(actual, at: supplied.site, filling: nil),
+            depth: 0,
+            search: search
         )
-        required.bindings = bindings.mapValues {
-            rustComparisonArgument($0, in: supplied.module, scope: supplied.scope, parameters: supplied.parameters)
-        }
-        let available = rustComparisonArgument(
-            actual, in: supplied.module, scope: supplied.scope, parameters: supplied.parameters
-        )
-        return sameRustArgument(required, available, depth: 0, search: search)
     }
 
     private struct RustProjection {

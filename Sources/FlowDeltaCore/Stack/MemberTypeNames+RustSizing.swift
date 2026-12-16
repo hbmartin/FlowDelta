@@ -245,7 +245,12 @@ extension MemberTypeNames {
         if otherArguments || isSized == nil {
             return .uncertain
         }
-        let rigid = context.rigid && projection.callerBase.map { context.parameters[$0] != nil } == true
+        // The owner is the context's own generic only as a parameter that the context's item declares where the
+        // owner is written, never a type of the generic's name.
+        let rigid = projection.callerBase(at: context.site).map { base in
+            context.rigid && base.site.binder == context.binder && base.site.parameters.contains(base.spelling)
+                && context.parameters[base.spelling] != nil
+        } == true
         return rigid ? .different : .uncertain
     }
 
