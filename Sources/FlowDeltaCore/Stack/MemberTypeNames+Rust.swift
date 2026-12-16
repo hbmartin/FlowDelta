@@ -96,8 +96,9 @@ extension MemberTypeNames {
     }
 
     /// Whether the trait is in scope for method lookup. The builtin prelude's traits always are: a glob or a
-    /// declaration of the same name hides their name, not their methods. A lenient lookup also takes a
-    /// dependency's trait to be in scope where a re-export that the tables do not list could bring it in.
+    /// declaration of the same name hides their name, not their methods. An imported trait stays in scope where an
+    /// inner block binds its name to something else. A lenient lookup also takes a dependency's trait to be in
+    /// scope where a re-export that the tables do not list could bring it in.
     package func rustTraitIsVisible(
         _ origins: Set<RustTraitOrigin>, in module: RustModules.Module, scope: MemberScope, lenient: Bool = false
     ) -> Bool {
@@ -106,19 +107,18 @@ extension MemberTypeNames {
             return true
         }
         let lookup = RustLookup(file: scope.path, inline: scope.rustInlineModule, offset: scope.rustOffset ?? -1)
-        let imports = visibleRustImports(lookup)
-        let names = Set(origins.compactMap(\.name)).union(imports.map(\.local))
+        let names = Set(origins.compactMap(\.name))
         if names.contains(where: { rustTraitNames($0, in: module, lookup: lookup, origins: origins) }) {
             return true
         }
-        let anonymous = visibleRustAnonymousImports(lookup)
-        if anonymous.contains(where: { rustImportNamesTrait($0, in: module, file: lookup.file, origins: origins) }) {
+        let imports = visibleRustImports(lookup) + visibleRustAnonymousImports(lookup)
+        if imports.contains(where: { rustImportNamesTrait($0, in: module, file: lookup.file, origins: origins) }) {
             return true
         }
         if rustGlobExposesTrait(origins, in: module, lookup: lookup) {
             return true
         }
-        return lenient && rustMayReexportTrait(origins, in: module, lookup: lookup, imports: imports + anonymous)
+        return lenient && rustMayReexportTrait(origins, in: module, lookup: lookup, imports: imports)
     }
 
     private func rustImportNamesTrait(

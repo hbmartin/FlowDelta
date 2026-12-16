@@ -78,10 +78,7 @@ extension MemberTypeNames {
         }
         guard !paths.isEmpty else { return false }
         if imports.contains(where: { binding in
-            guard paths.contains(where: { $0.last == binding.path.last }),
-                  binding.local == "_" || imports.filter({ $0.local == binding.local })
-                  .allSatisfy({ $0 == binding || ($0.scope?.count ?? .max) > (binding.scope?.count ?? .max) })
-            else { return false }
+            guard paths.contains(where: { $0.last == binding.path.last }) else { return false }
             let written = (binding.absolute ? "::" : "") + binding.path.joined(separator: "::")
             return rustTraitOrigins(written, in: module, lookup: rustImportLookup(binding, file: lookup.file))
                 .contains { imported in

@@ -88,4 +88,103 @@ final class PR86RustResolutionTests: XCTestCase {
             "widget_user.draw -> model.<W as dep::Widget>.render_widget receiver added"
         ])
     }
+
+    /// A block that imports a function or another trait under the name of an imported trait hides the name, but
+    /// the outer trait stays in method scope. A block's own import stays inside the block.
+    func testAnInnerImportOfTheSameNameKeepsAnAnalyzedTraitInScope() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        pub mod traits {
+            pub trait Ops { fn operate(&self); }
+            pub trait Thing { fn other(&self); }
+        }
+        pub mod helpers {
+            #[allow(non_snake_case)]
+            pub fn Ops() {}
+        }
+        pub mod model {
+            pub struct X;
+            impl crate::traits::Ops for X { fn operate(&self) {} }
+        }
+        pub mod function_user {
+            use crate::model::X;
+            use crate::traits::Ops;
+            fn run(x: X) {
+                use crate::helpers::Ops;
+                x.operate();
+            }
+        }
+        pub mod trait_user {
+            use crate::model::X;
+            use crate::traits::Ops;
+            fn run(x: X) {
+                use crate::traits::Thing as Ops;
+                x.operate();
+            }
+        }
+        pub mod block_user {
+            use crate::model::X;
+            fn inside(x: X) {
+                use crate::traits::Ops;
+                x.operate();
+            }
+            fn outside(x: X) { x.operate(); }
+        }
+        """)])
+        XCTAssertEqual(callEdges(in: report, from: [
+            "function_user.run", "trait_user.run", "block_user.inside", "block_user.outside"
+        ]), [
+            "block_user.inside -> model.<X as crate::traits::Ops>.operate receiver added",
+            "block_user.outside -> ?operate - added",
+            "function_user.run -> model.<X as crate::traits::Ops>.operate receiver added",
+            "trait_user.run -> model.<X as crate::traits::Ops>.operate receiver added"
+        ])
+    }
+
+    func testAnInnerImportOfTheSameNameKeepsADependencyReexportInScope() throws {
+        let report = try analyzeMembers([("src/lib.rs", .rust, "", """
+        pub mod traits {
+            pub trait Thing { fn other(&self); }
+        }
+        pub mod helpers {
+            #[allow(non_snake_case)]
+            pub fn Widget() {}
+        }
+        pub mod model {
+            pub struct W;
+            impl dep::widgets::Widget for W { fn render_widget(&self) {} }
+        }
+        pub mod function_user {
+            use crate::model::W;
+            use dep::Widget;
+            fn draw(w: W) {
+                use crate::helpers::Widget;
+                w.render_widget();
+            }
+        }
+        pub mod trait_user {
+            use crate::model::W;
+            use dep::Widget;
+            fn draw(w: W) {
+                use crate::traits::Thing as Widget;
+                w.render_widget();
+            }
+        }
+        pub mod block_user {
+            use crate::model::W;
+            fn inside(w: W) {
+                use dep::Widget;
+                w.render_widget();
+            }
+            fn outside(w: W) { w.render_widget(); }
+        }
+        """)])
+        XCTAssertEqual(callEdges(in: report, from: [
+            "function_user.draw", "trait_user.draw", "block_user.inside", "block_user.outside"
+        ]), [
+            "block_user.inside -> model.<W as dep::widgets::Widget>.render_widget receiver added",
+            "block_user.outside -> ?render_widget - added",
+            "function_user.draw -> model.<W as dep::widgets::Widget>.render_widget receiver added",
+            "trait_user.draw -> model.<W as dep::widgets::Widget>.render_widget receiver added"
+        ])
+    }
 }
