@@ -10,10 +10,12 @@ extension GitComparisonPlan {
     ///
     /// A renamed file is diffed with `GitUnifiedDiffCommand.renameArguments`, which leaves out the files under a
     /// directory of either of its names, so its diff pairs the paths as the comparison did: given only the two paths,
-    /// git can pair the old one with a file in a directory that took its place. Its paths stay pathspecs, so git
-    /// reads their attributes, which choose the diff algorithm and whether the file is binary, and compares the two
-    /// sides' modes, so a renamed file made executable keeps that change. Its command keeps its own global option,
-    /// `--no-literal-pathspecs`, which lets its pathspecs carry their magic.
+    /// git can pair the old one with a file in a directory that took its place. Where one name's directory holds the
+    /// other path, it leaves out instead the change list's other paths there, which `changes(runner:)` noted before
+    /// it set aside the files of other languages. Its paths stay pathspecs, so git reads their attributes, which
+    /// choose the diff algorithm and whether the file is binary, and compares the two sides' modes, so a renamed file
+    /// made executable keeps that change. Its command keeps its own global option, `--no-literal-pathspecs`, which
+    /// lets its pathspecs carry their magic.
     ///
     /// An untracked file is compared with `/dev/null` through `git diff --no-index`. A file the index no longer tracks
     /// gets an empty placeholder here, and `diffAgainstDisk` once its texts are read.
@@ -28,7 +30,8 @@ extension GitComparisonPlan {
                         base: baseSide,
                         target: targetSide,
                         oldPath: paths.old,
-                        newPath: paths.new
+                        newPath: paths.new,
+                        changedPaths: change.changedPathsBesideRename
                     )
                 } else {
                     try GitUnifiedDiffCommand.diffArguments(

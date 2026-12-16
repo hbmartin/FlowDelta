@@ -98,9 +98,9 @@ struct GitComparisonPlan: Sendable {
             )
             guard paths.isEmpty else { throw UnmergedIndexError(paths: paths) }
         }
-        var changes = try await GitRawDiff.parse(
+        var changes = try await GitRawDiff.notingChangedPathsBesideRenames(in: GitRawDiff.parse(
             runner.run(["diff"] + cachedOption + GitRawDiff.options + revisions + ["--"], in: topLevel)
-        )
+        ))
         if let workingTree, case .commit = base {
             changes = try await GitRawDiff.adding(untracked: workingTree.untrackedPaths(runner: runner), to: changes)
         }
