@@ -3,8 +3,9 @@ import Foundation
 import XCTest
 
 /// Follow-ups to the review of #91: a quoted path's octal escapes stand for any byte, including those of a CJK file
-/// name, a hunk heading is opaque text, whatever characters it holds, an exclusive root at the repository's root
-/// places the paths under it there only, and fresh traces stay fresh when their line checksums merge.
+/// name, a side's prefix is dropped before a combining mark, a hunk heading is opaque text whatever characters it
+/// holds, an exclusive root at the repository's root places the paths under it there only, and fresh traces stay
+/// fresh when their line checksums merge.
 final class PR91CoverageDiffTests: XCTestCase {
     // MARK: Quoted paths
 
@@ -36,6 +37,22 @@ final class PR91CoverageDiffTests: XCTestCase {
         XCTAssertEqual(patch.oldPath, "\u{754C}.swift")
         XCTAssertEqual(patch.newPath, "\u{754C}.swift")
         XCTAssertEqual(patch.hunks.map(\.newLines), [DiffLineSpan(start: 2, count: 1)])
+    }
+
+    /// A file name that starts with a combining mark joins it to the `/` of the side's prefix as one `Character`,
+    /// and the prefix is still dropped, whether git quotes the name or not.
+    func testASideIsDroppedBeforeANameStartingWithACombiningMark() throws {
+        for (old, new) in [
+            ("a/\u{301}Value.swift", "b/\u{301}Value.swift"),
+            (#""a/\314\201Value.swift""#, #""b/\314\201Value.swift""#)
+        ] {
+            let diff = "diff --git \(old) \(new)\n--- \(old)\n+++ \(new)\n@@ -1 +1 @@\n-a\n+b\n"
+            let patch = try XCTUnwrap(UnifiedDiffParser().parse(diff).first)
+            XCTAssertEqual(patch.oldPath, "\u{301}Value.swift", old)
+            XCTAssertEqual(patch.newPath, "\u{301}Value.swift", new)
+        }
+        XCTAssertEqual(UnifiedDiffParser.path("a/\u{301}x", droppingPrefix: "a/"), "\u{301}x")
+        XCTAssertNil(UnifiedDiffParser.path("b/x", droppingPrefix: "a/"))
     }
 
     // MARK: Hunk headings

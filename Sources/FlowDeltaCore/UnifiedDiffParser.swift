@@ -38,10 +38,10 @@ public struct UnifiedDiffParser: Sendable {
             let line = lines[index]
             if line.hasPrefix("diff --git ") {
                 finishPatch()
-            } else if line.hasPrefix("--- ") {
-                oldPath = normalizedPath(Self.droppingCarriageReturn(line.dropFirst(4)))
-            } else if line.hasPrefix("+++ ") {
-                newPath = normalizedPath(Self.droppingCarriageReturn(line.dropFirst(4)))
+            } else if let field = line[...].droppingPrefixBytes("--- ") {
+                oldPath = normalizedPath(Self.droppingCarriageReturn(field))
+            } else if let field = line[...].droppingPrefixBytes("+++ ") {
+                newPath = normalizedPath(Self.droppingCarriageReturn(field))
             } else if line.hasPrefix("@@") {
                 let header = try parseHunkHeader(Self.droppingCarriageReturn(line[...]))
                 var body: [String] = []
@@ -77,10 +77,14 @@ public struct UnifiedDiffParser: Sendable {
         if path == "/dev/null" {
             return nil
         }
-        if path.hasPrefix("a/") || path.hasPrefix("b/") {
-            return String(path.dropFirst(2))
-        }
-        return path
+        return Self.path(path, droppingPrefix: "a/") ?? Self.path(path, droppingPrefix: "b/") ?? path
+    }
+
+    /// `path` without the side prefix `prefix`, such as `a/`, or nil when it does not start with it. The bytes are
+    /// compared rather than the `Character`s, since a file name that starts with a combining mark joins the mark to
+    /// the prefix's `/`.
+    package static func path(_ path: String, droppingPrefix prefix: String) -> String? {
+        path[...].droppingPrefixBytes(prefix).map(String.init)
     }
 
     /// A path field of a patch header as git writes it, with its side's prefix: up to a tab, and unquoted when it is
@@ -187,5 +191,14 @@ public extension UnifiedFilePatch {
     static func hunks(in patches: [UnifiedFilePatch], oldPath: String?, newPath: String?) -> [UnifiedDiffHunk] {
         let named = patches.filter { $0.names(oldPath: oldPath, newPath: newPath) }
         return (named.isEmpty ? patches : named).flatMap(\.hunks)
+    }
+}
+
+package extension Substring {
+    /// The text after `prefix` when the text's UTF-8 bytes start with the prefix's, or nil. Unlike `hasPrefix(_:)`,
+    /// which compares `Character`s, this finds a prefix that a combining mark follows, as in `a/` before `\u{301}x`.
+    func droppingPrefixBytes(_ prefix: String) -> Substring? {
+        guard utf8.starts(with: prefix.utf8) else { return nil }
+        return self[utf8.index(utf8.startIndex, offsetBy: prefix.utf8.count)...]
     }
 }
