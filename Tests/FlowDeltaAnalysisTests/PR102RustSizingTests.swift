@@ -2,8 +2,8 @@
 @testable import FlowDeltaCore
 import XCTest
 
-/// Whether a Rust associated type is `Sized` after PR #102: the identity of a trait that a block declares under a
-/// module trait's name.
+/// Whether a Rust type is `Sized` after PR #102: the identity of a trait that a block declares under a module trait's
+/// name, and an absolute path whose first segment a generic shares.
 final class PR102RustSizingTests: XCTestCase {
     /// A block's `Has` is not the module's `Has`, although the index records both at the module's path. The binding
     /// on the block's `<Key<T> as Has>::Item` says nothing about the module's projection, so rustc cannot prove the
@@ -137,6 +137,30 @@ final class PR102RustSizingTests: XCTestCase {
         XCTAssertEqual(callEdges(in: report, from: ["Wrap.module", "Wrap.block"]), [
             "Wrap.block -> Wrap.pick receiver added",
             "Wrap.module -> Wrap.pick receiver added"
+        ])
+    }
+
+    /// `::std::vec::Vec<std>` starts at the crate `std` whatever generic is named `std`, so the generic does not
+    /// make the type's size unknown. A `Vec` is `Sized`, so rustc runs the inherent function, as it does where the
+    /// generic has another name.
+    func testAnAbsolutePathIsNotRootedInAGenericOfItsFirstSegmentsName() throws {
+        let report = try analyzeMembers([("src/main.rs", .rust, "", """
+        pub trait Pick { fn pick() -> u8; }
+        pub struct Wrap<T: ?Sized>(Box<T>);
+        impl<T: ?Sized> Wrap<T> where T: Sized { fn pick() -> u8 { 4 } }
+        impl<T: ?Sized> Pick for Wrap<T> { fn pick() -> u8 { 3 } }
+        impl<std> Wrap<::std::vec::Vec<std>> { fn run() -> u8 { Self::pick() } }
+        pub struct Pair<T: ?Sized>(Box<T>);
+        impl<T: ?Sized> Pair<T> where T: Sized { fn pick() -> u8 { 4 } }
+        impl<T: ?Sized> Pick for Pair<T> { fn pick() -> u8 { 3 } }
+        impl<Element> Pair<::std::vec::Vec<Element>> { fn run() -> u8 { Self::pick() } }
+        fn main() { assert_eq!(Wrap::<Vec<u8>>::run(), 4); }
+        """)])
+        XCTAssertEqual(callEdges(in: report, from: [
+            "Wrap<::std::vec::Vec<std>>.run", "Pair<::std::vec::Vec<Element>>.run"
+        ]), [
+            "Pair<::std::vec::Vec<Element>>.run -> Pair.pick receiver added",
+            "Wrap<::std::vec::Vec<std>>.run -> Wrap.pick receiver added"
         ])
     }
 }
