@@ -129,11 +129,15 @@ extension MemberTypeNames {
         return path
     }
 
-    /// Whether the trait is one of those that the implicit prelude brings into method scope in the module
-    /// (`rustPreludeTraits(in:)`), whose identity is its bare name.
-    package func isRustPreludeTrait(_ origin: RustTraitOrigin, in module: RustModules.Module) -> Bool {
+    /// Whether the trait is one of those that the implicit prelude brings into method scope in the module, read at
+    /// the scope where the code is written when it is given (`rustPreludeTraits(in:lookup:)`), whose identity is its
+    /// bare name.
+    package func isRustPreludeTrait(
+        _ origin: RustTraitOrigin, in module: RustModules.Module, scope: MemberScope? = nil
+    ) -> Bool {
         guard case let .standard(path) = origin, path.count == 1, let name = path.first else { return false }
-        return rustPreludeTraits(in: module).contains(name)
+        let lookup = scope.map { RustLookup(file: $0.path, inline: $0.rustInlineModule, offset: $0.rustOffset ?? -1) }
+        return rustPreludeTraits(in: module, lookup: lookup).contains(name)
     }
 
     /// Whether a use or a glob visible in the scope brings the trait in, whatever the implicit prelude does: a named,
@@ -167,9 +171,13 @@ extension MemberTypeNames {
     /// whatever shadows their names; this narrows it to the prelude the module actually has, without reversing it.
     /// That is std's, or core's in a `#![no_std]` crate, which has no `ToOwned` or `ToString`; before the 2021
     /// edition it has no `FromIterator`, `TryFrom` or `TryInto`; and under `#[no_implicit_prelude]` there is none.
-    /// An unknown edition is taken to be 2021, and a module outside the analyzed crates has std's prelude.
-    func rustPreludeTraits(in module: RustModules.Module) -> Set<String> {
-        guard let prelude = rustIndex?.prelude(of: module) else { return Self.preludeTraits }
+    /// An unknown edition is taken to be 2021, and a module outside the analyzed crates has std's prelude. Where the
+    /// lookup tells the file and the inline modules that the code is written in, the prelude there applies, which an
+    /// alternate declaration of the module does not change.
+    func rustPreludeTraits(in module: RustModules.Module, lookup: RustLookup? = nil) -> Set<String> {
+        guard let index = rustIndex else { return Self.preludeTraits }
+        let prelude = lookup.map { index.prelude(of: module, file: $0.file, inline: $0.inline) }
+            ?? index.prelude(of: module)
         guard prelude.isImplicit else { return [] }
         switch (prelude.isStandard, prelude.edition >= 2021) {
         case (true, true): return Self.preludeTraits
@@ -183,9 +191,10 @@ extension MemberTypeNames {
     /// own prelude lacks it, if the glob's module exports it. Where the module's prelude has the trait, the prelude
     /// gives it the same identity.
     func rustStandardGlobPreludeTrait(
-        _ name: String, glob path: [String], in module: RustModules.Module
+        _ name: String, glob path: [String], in module: RustModules.Module, lookup: RustLookup
     ) -> Set<RustTraitOrigin> {
-        guard Self.standardGlobPreludeTraits(path).contains(name), !rustPreludeTraits(in: module).contains(name)
+        guard Self.standardGlobPreludeTraits(path).contains(name),
+              !rustPreludeTraits(in: module, lookup: lookup).contains(name)
         else { return [] }
         return [.standard([name])]
     }

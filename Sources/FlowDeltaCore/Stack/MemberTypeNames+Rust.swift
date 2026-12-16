@@ -103,7 +103,7 @@ extension MemberTypeNames {
         _ origins: Set<RustTraitOrigin>, in module: RustModules.Module, scope: MemberScope, lenient: Bool = false
     ) -> Bool {
         guard !origins.isEmpty else { return false }
-        if origins.contains(where: { isRustPreludeTrait($0, in: module) }) {
+        if origins.contains(where: { isRustPreludeTrait($0, in: module, scope: scope) }) {
             return true
         }
         let lookup = RustLookup(file: scope.path, inline: scope.rustInlineModule, offset: scope.rustOffset ?? -1)
@@ -224,7 +224,7 @@ extension MemberTypeNames {
         }
         guard !expanded.expanded, !expanded.absolute, MemberReferences.isIdentifier(root) else { return [] }
         let globs = rustGlobTraitOrigins(root, in: module, lookup: lookup)
-        if globs.isEmpty, rustPreludeTraits(in: module).contains(root) {
+        if globs.isEmpty, rustPreludeTraits(in: module, lookup: lookup).contains(root) {
             return [.standard([root])]
         }
         return globs
@@ -260,7 +260,7 @@ extension MemberTypeNames {
                 // The prelude remains available alongside standard module globs. A module without the trait in its
                 // prelude takes it from a glob that exports it, as `core::prelude::v1::*` or `core::clone::*` does.
                 if Self.preludeTraits.contains(name) {
-                    known.formUnion(rustStandardGlobPreludeTrait(name, glob: path, in: module))
+                    known.formUnion(rustStandardGlobPreludeTrait(name, glob: path, in: module, lookup: lookup))
                     continue
                 }
             } else if let identity = Self.documentedDependencyTrait(path + [name]) {

@@ -135,7 +135,7 @@ extension CallResolver {
         return modules.allSatisfy { module in
             let declarations = rustTraitDeclarations(of: candidate, in: module, receiver: receiver)
             return !declarations.isEmpty && declarations.values.allSatisfy { origins in
-                !origins.isEmpty && origins.allSatisfy { names.isRustPreludeTrait($0, in: module) }
+                !origins.isEmpty && origins.allSatisfy { names.isRustPreludeTrait($0, in: module, scope: scope) }
                     && !names.rustTraitIsImported(origins, in: module, scope: scope)
             }
         }

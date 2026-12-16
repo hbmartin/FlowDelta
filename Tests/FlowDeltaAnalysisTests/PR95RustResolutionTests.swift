@@ -178,8 +178,11 @@ final class PR95RustResolutionTests: XCTestCase, RustResolutionFixtures {
         }
     }
 
-    /// Where one alternate declaration of a module carries the marker and another does not, the module keeps the
-    /// implicit prelude, so `Clone::clone` and the local `Dup::clone` both apply and the call has no single target.
+    /// Where alternate bodies of a module in one file disagree on the marker, which FlowDelta does not tell apart, or
+    /// an unmarked body has a marked alternate without a body, code in the body keeps the implicit prelude, so
+    /// `Clone::clone` and the local `Dup::clone` both apply and the call has no single target. A marked body whose
+    /// alternate has no body is no longer one of these: its code has no implicit prelude
+    /// (`PR98RustResolutionTests.testCodeInAnInlineBodyKeepsThatBodysPreludeMarker`).
     func testAlternatesThatDisagreeOnTheMarkerKeepThePrelude() throws {
         let body = """
         use crate::Token;
@@ -189,10 +192,6 @@ final class PR95RustResolutionTests: XCTestCase, RustResolutionFixtures {
         """
         let alternates = [
             ["src/lib.rs": "#[cfg(unix)]\n#[no_implicit_prelude]\nmod m {\n\(body)\n}\n#[cfg(not(unix))]\nmod m {}"],
-            [
-                "src/lib.rs": "#[cfg(unix)]\nmod m {\n#![no_implicit_prelude]\n\(body)\n}\n#[cfg(not(unix))]\nmod m;",
-                "src/m.rs": "#![cfg(not(unix))]"
-            ],
             [
                 "src/lib.rs": "#[cfg(unix)]\nmod m {\n\(body)\n}\n#[cfg(not(unix))]\n#[no_implicit_prelude]\nmod m;",
                 "src/m.rs": "#![cfg(not(unix))]"
