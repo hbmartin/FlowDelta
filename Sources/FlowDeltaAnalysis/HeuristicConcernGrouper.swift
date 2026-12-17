@@ -223,7 +223,7 @@ public struct HeuristicConcernGrouper: Sendable {
         for index in members.indices where members[index].kind == .container {
             guard let key = members[index].ownTypeKey else { continue }
             let contains = { (member: Int) in
-                members[member].typeKey.map { $0 == key || $0.hasPrefix(key + ".") } ?? false
+                members[member].typeKey.map(key.contains) ?? false
             }
             anchors[index] = behavioral.first(where: contains) ?? members.indices.first {
                 members[$0].kind != .container && contains($0)
@@ -289,21 +289,21 @@ public struct HeuristicConcernGrouper: Sendable {
         let name: String
         let kind: MemberKind
         /// The file and type that contain the entity, when it is inside one.
-        let typeKey: String?
+        let typeKey: TypeKey?
         /// The file and type the entity is, when it is a type.
-        let ownTypeKey: String?
+        let ownTypeKey: TypeKey?
         /// The name other bodies refer to the entity by, if they can.
         let referenceName: String?
         let referencedNames: Set<String>
 
         /// The type keys that put the entity in a type: the type it is in, and the type it is.
-        var typeKeys: Set<String> {
+        var typeKeys: Set<TypeKey> {
             Set([typeKey, ownTypeKey].compactMap(\.self))
         }
     }
 
     static func members(of report: RevisionFlowDeltaReport, resolvedScopes: ConcernTypeScopes) -> [Member] {
-        var members: [(order: (String, Int, String), member: Member)] = []
+        var members: [(order: (ExactPath, Int, String), member: Member)] = []
         for file in report.files {
             let functions = FunctionDeltaLookup(file.functionDeltas)
             let entities = file.entityChanges
@@ -312,14 +312,14 @@ public struct HeuristicConcernGrouper: Sendable {
                 let kind = classify(change, function: functions.function(for: change), in: entities)
                 let isType = entity.kind == .type || entity.kind == .typeExtension
                 members.append((
-                    (entity.path, entity.range.start.utf16Offset, entity.qualifiedName),
+                    (ExactPath(entity.path), entity.range.start.utf16Offset, entity.qualifiedName),
                     Member(
                         change: change,
                         id: id,
                         name: entity.name,
                         kind: kind,
-                        typeKey: container(of: entity).map { "\(entity.path)#\($0)" },
-                        ownTypeKey: isType ? "\(entity.path)#\(entity.qualifiedName)" : nil,
+                        typeKey: container(of: entity).map { TypeKey(path: ExactPath(entity.path), type: $0) },
+                        ownTypeKey: isType ? TypeKey(path: ExactPath(entity.path), type: entity.qualifiedName) : nil,
                         referenceName: referenceName(of: entity),
                         referencedNames: referencedNames(
                             of: change,
@@ -460,10 +460,11 @@ public struct HeuristicConcernGrouper: Sendable {
         return tokens
     }
 
+    /// The ranges of the members declared inside the type in its file, whose path has the type's path's bytes.
     private static func memberRanges(in type: SourceEntity, members: [SourceEntity]) -> [SourceRange] {
         members.filter {
-            $0.id != type.id && $0.path == type.path && type.range.start <= $0.range.start && $0.range.end <= type
-                .range.end
+            $0.id != type.id && ExactPath.isSame($0.path, as: type.path) && type.range.start <= $0.range.start
+                && $0.range.end <= type.range.end
         }.map(\.range)
     }
 

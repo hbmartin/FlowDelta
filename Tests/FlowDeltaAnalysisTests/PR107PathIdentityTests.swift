@@ -203,11 +203,7 @@ final class PR107PathIdentityTests: XCTestCase {
     /// A file that fails leaves the file at the other spelling of its path analyzed: its change keeps its node in the
     /// call graph and its concern, and its stack slice is not unanalyzed.
     func testAFailedFileLeavesItsTwinAnalyzed() throws {
-        let nested = String(repeating: "f(", count: 5000) + "1" + String(repeating: ")", count: 5000)
-        let report = try PathTwins.analyze([
-            ("\(decomposed)/A.swift", "func deep() -> Int { 1 }\n", "func deep() -> Int { \(nested) }\n"),
-            ("\(precomposed)/A.swift", "func healthy() -> Int { 1 }\n", "func healthy() -> Int { 2 }\n")
-        ])
+        let report = try failedTwinReport()
 
         XCTAssertEqual(report.files.map { $0.diagnostics.map(\.code) }, [[.resourceLimit], []])
         XCTAssertEqual(report.files.map(\.functionDeltas.count), [0, 1])
@@ -221,5 +217,39 @@ final class PR107PathIdentityTests: XCTestCase {
             "\(slice.isUnanalyzed == true ? "unanalyzed" : slice.kind.rawValue) \(slice.members.map(\.qualifiedName))"
         }
         XCTAssertEqual(slices.sorted(), ["behavioral [\"healthy()\"]", "unanalyzed []"])
+    }
+
+    // MARK: Concerns and stacks
+
+    /// Edits to two types of one name, in the files at the two spellings of a path, are separate concerns.
+    func testTwinFilesTypesOfOneNameAreSeparateConcerns() throws {
+        let report = try PathTwins.analyze([
+            (
+                "\(decomposed)/a.go",
+                "package cafe\ntype Counter struct{}\nfunc (c Counter) Inc() int { return 1 }\n",
+                "package cafe\ntype Counter struct{}\nfunc (c Counter) Inc() int { return 2 }\n"
+            ),
+            (
+                "\(precomposed)/a.go",
+                "package other\ntype Counter struct{}\nfunc (c Counter) Dec() int { return 1 }\n",
+                "package other\ntype Counter struct{}\nfunc (c Counter) Dec() int { return 2 }\n"
+            )
+        ])
+
+        let concerns = try XCTUnwrap(report.concerns)
+        XCTAssertEqual(concerns.count, 2, "\(concerns)")
+        XCTAssertEqual(concerns.flatMap(\.links).map(\.reason), [])
+    }
+
+    // MARK: Support
+
+    /// A report of two Swift files at the two spellings of one path: the decomposed one fails on its target side,
+    /// where it nests too deeply, and the precomposed one changes `healthy()`.
+    private func failedTwinReport() throws -> RevisionFlowDeltaReport {
+        let nested = String(repeating: "f(", count: 5000) + "1" + String(repeating: ")", count: 5000)
+        return try PathTwins.analyze([
+            ("\(decomposed)/A.swift", "func deep() -> Int { 1 }\n", "func deep() -> Int { \(nested) }\n"),
+            ("\(precomposed)/A.swift", "func healthy() -> Int { 1 }\n", "func healthy() -> Int { 2 }\n")
+        ])
     }
 }
