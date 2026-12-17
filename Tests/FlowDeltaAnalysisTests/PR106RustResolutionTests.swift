@@ -101,6 +101,52 @@ final class PR106RustResolutionTests: XCTestCase {
         }
     }
 
+    /// The modules `a` and `b` each include `shared.rs`, which implements the library's `Fetch` for
+    /// `super::other::Token<Arg>`, the root's `other::Token` that `run`'s parameter and its inherent impl spell the
+    /// same way, while `a` imports `A` as `Arg`, `b` imports `C`, and the root and `other` import `B`. Neither impl
+    /// of `Fetch` is `Token<B>`'s, so `run` reaches the inherent `fetch` of `Token<B>`, as Cargo builds it. So it
+    /// goes for an impl of `Fetch` that one module declares, whose `Arg` is `A`.
+    func testAnImplWhoseArgumentsAreProvenToDifferIsNoneOfTheReceivers() throws {
+        let root = """
+        pub struct A;
+        pub struct B;
+        pub struct C;
+        pub trait Fetch { fn fetch(self); }
+        pub mod other {
+            use crate::B as Arg;
+            pub struct Token<T>(pub T);
+            impl Token<Arg> { pub fn fetch(&self) {} }
+        """
+        let caller = "use B as Arg;\npub fn run(x: other::Token<Arg>) { x.fetch() }\n"
+        let module = """
+        pub mod other { pub use crate::other::Token; }
+        pub use crate::Fetch as Trait;
+        pub use crate::A as Arg;
+        #[path = "shared.rs"]
+        mod implementation;
+        """
+        let shared = try analyzeMembers([
+            ("src/lib.rs", .rust, "", "mod a;\nmod b;\n\(root)\n}\n\(caller)"),
+            ("src/a.rs", .rust, "", module),
+            ("src/b.rs", .rust, "", module.replacingOccurrences(of: "crate::A as Arg", with: "crate::C as Arg")),
+            ("src/shared.rs", .rust, "", """
+            use super::Arg;
+            impl super::Trait for super::other::Token<Arg> { fn fetch(self) {} }
+            """)
+        ])
+        XCTAssertEqual(callEdges(in: shared, from: ["run"]), ["run -> other.Token<Arg>.fetch receiver added"])
+        let single = try analyzeMembers([("src/lib.rs", .rust, "", """
+        \(root)
+            mod imp {
+                use crate::A as Arg;
+                impl crate::Fetch for super::Token<Arg> { fn fetch(self) {} }
+            }
+        }
+        \(caller)
+        """)])
+        XCTAssertEqual(callEdges(in: single, from: ["run"]), ["run -> other.Token<Arg>.fetch receiver added"])
+    }
+
     /// The library `pkg`, whose modules `a` and `b` each include `shared.rs`, which implements `super::Trait` for
     /// `super::other::Token`: in `a` the library's `Fetch` for its `Token` in `types`, which has an inherent `fetch`
     /// that borrows, and in `b` its own `Trait` for its own `Token`.
