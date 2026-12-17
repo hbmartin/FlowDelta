@@ -61,31 +61,8 @@ extension RustModules {
         let unconditional: Bool
         var ancestors: Set<String> = []
         var route = LoadRoute()
-    }
-
-    /// What every way that `mod` items take to a file as a module says about the code in it.
-    private struct LoadRoute: Equatable {
-        /// The file that every way loads for each module on it that alternate `mod` items load from distinct files
-        /// (`Index.compatibility(of:with:)`). A module for which the ways load distinct files has none.
-        var branch: [Module: String] = [:]
-        /// Whether `#[no_implicit_prelude]` marks one of the `mod` items without a body on every way
-        /// (`ModuleFileChild.marked`), which takes the prelude from every file that the way then loads.
-        var marked = false
-        /// Whether every way loads the same alternate files, so that `branch` names each of them.
-        var exact = true
-        /// Whether some way loads none of the alternate files.
-        var free = true
-
-        /// What both this and another way say: the files that both load for a module, a marker on both, whether
-        /// both load the same alternate files, and whether either loads none.
-        func common(with other: LoadRoute) -> LoadRoute {
-            LoadRoute(
-                branch: branch.filter { other.branch[$0.key] == $0.value },
-                marked: marked && other.marked,
-                exact: exact && other.exact && branch == other.branch,
-                free: free || other.free
-            )
-        }
+        /// Where the file is one of alternate files of its module, what every one of them loads alike.
+        var sharedLoads: SharedLoads?
     }
 
     /// The modules each file is, those it is wherever the configuration predicates go, and those that every way that
@@ -430,6 +407,7 @@ extension RustModules {
             var followed = FollowedModules()
             var routes: [String: [Module: LoadRoute]] = [:]
             var sharedAncestors: [String: [Module: Set<String>]] = [:]
+            var released: [String: [Module: [ChildLoad: LoadRoute]]] = [:]
             while let entry = pending.popLast() {
                 let file = entry.file.path
                 let module = entry.module
@@ -442,6 +420,20 @@ extension RustModules {
                 let known = routes[file]?[module]
                 let route = known.map { $0.common(with: entry.route) } ?? entry.route
                 routes[file, default: [:]][module] = route
+                // A child that every alternate of the module loads alike (`SharedLoads`) takes, on a way through
+                // those alternates, the route of the file that declares them, and on any other way the way's route,
+                // and it keeps only what every way says, as the module does.
+                let kept = released[file]?[module] ?? [:]
+                var freed = kept
+                for (load, common) in kept {
+                    freed[load] = common.common(with: entry.sharedLoads?.route(of: load) ?? entry.route)
+                }
+                if let sharing = entry.sharedLoads {
+                    for load in sharing.loads where freed[load] == nil {
+                        freed[load] = known.map { $0.common(with: sharing.route) } ?? sharing.route
+                    }
+                }
+                released[file, default: [:]][module] = freed
                 // A `mod` item that loads a file already loaded on the way to it is a cycle on that way only. So a way
                 // without some file that every way before it loaded may reach children, here or further down, that none
                 // of those could: it is followed again, with the files that it loaded itself, and each module can lose
@@ -453,14 +445,18 @@ extension RustModules {
                 let shared = sharedAncestors[file]?[module]
                 let ancestry = shared?.intersection(entry.ancestors) ?? entry.ancestors
                 sharedAncestors[file, default: [:]][module] = ancestry
-                guard reached || proven || route != known || ancestry != shared, let facts = declarations[file]
+                guard reached || proven || route != known || ancestry != shared || freed != kept,
+                      let facts = declarations[file]
                 else { continue }
                 let ancestors = entry.ancestors.union([file])
                 let children = entry.file.children(in: facts).compactMap { child in
                     child.resolve(in: available).map { (child: child, target: $0) }
                 }
-                let alternates = Set(Dictionary(grouping: children, by: \.child.module)
-                    .filter { Set($0.value.map(\.target.path)).count > 1 }.keys)
+                let groups = Dictionary(grouping: children, by: \.child.module)
+                    .filter { Set($0.value.map(\.target.path)).count > 1 }
+                    .mapValues { group in
+                        RustModules.loadsShared(by: Set(group.map(\.target)), in: declarations, available: available)
+                    }
                 for (child, target) in children {
                     guard let contents = declarations[target.path], !ancestors.contains(target.path) else { continue }
                     let included = always && facts.unconditional?.contains(child.module) == true
@@ -472,11 +468,12 @@ extension RustModules {
                         unconditional: included,
                         ancestors: ancestors
                     )
-                    next.route = route
+                    next.route = freed[ChildLoad(module: child.module, file: target)] ?? route
                     next.route.marked = route.marked || child.marked
-                    if alternates.contains(child.module) {
+                    if let loads = groups[child.module] {
                         next.route.branch[loaded] = target.path
                         next.route.free = false
+                        next.sharedLoads = loads.isEmpty ? nil : SharedLoads(route: route, loads: loads)
                     }
                     pending.append(next)
                 }

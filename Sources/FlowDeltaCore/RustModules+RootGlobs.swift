@@ -444,7 +444,11 @@ extension RustModules.Index {
     /// Whether a `use` declaration of the module binds only a value, and so leaves the type namespace to the module's
     /// globs: where the modules that its path's qualifier names each declare a function, a constant or a static of its
     /// last name, and nothing of that name in the type namespace, and neither import that name nor have a glob that
-    /// could bring a type of it in. A path of one segment, or one whose qualifier names no analyzed module, may bind a
+    /// could bring a type of it in. An item of the type namespace that a configuration predicate may remove counts as
+    /// absent (`Index.indexUnconditionalTypePaths(_:declarations:)`), as one that the module itself declares does:
+    /// where it is there, the `use` binds it and shadows the module that the globs bring in, which is so there only
+    /// where the item is not, and a module of the name that another glob of the root brings in leaves the name to both
+    /// rather than to that one. A path of one segment, or one whose qualifier names no analyzed module, may bind a
     /// type or a module.
     private func bindsOnlyValue(
         _ located: RustModules.LocatedUse<RustModules.Import>,
@@ -458,7 +462,7 @@ extension RustModules.Index {
         )
         return !owners.isEmpty && owners.allSatisfy { owner in
             let target = RustModules.Module(crate: owner.crate, path: owner.path + [last])
-            return valueBindings[target] != nil && !typePaths.contains(target) && !declaresModule(target)
+            return valueBindings[target] != nil && !unconditionalTypePaths.contains(target) && !declaresModule(target)
                 && !moduleImports[owner, default: []].contains { $0.entry.local == last }
                 && moduleGlobs[owner, default: []].isEmpty
         }
