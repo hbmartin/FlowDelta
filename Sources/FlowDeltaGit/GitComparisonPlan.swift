@@ -289,10 +289,27 @@ struct GitComparisonPlan: Sendable {
                 ?? ""
         case .commit, .index:
             let revision = source == .index ? "" : source.identity.value
-            let object = "\(revision):\(path)"
-            let size = try await runner.execute(["cat-file", "-s", object], in: topLevel)
-            guard size.status == 0 else { return nil }
-            let byteCount = String(data: size.output, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            var object = "\(revision):\(path)"
+            let size: String?
+            if GitPath.isASCII(path) {
+                let result = try await runner.execute(["cat-file", "-s", object], in: topLevel)
+                guard result.status == 0 else { return nil }
+                size = String(data: result.output, encoding: .utf8)
+            } else {
+                // Foundation on macOS would decompose the path as an argument, so git reads it on its standard input,
+                // byte for byte, and names the blob by its object ID. A line there cannot hold a newline.
+                guard !path.contains(where: \.isNewline) else { return nil }
+                let result = try await runner.execute(
+                    ["cat-file", "--batch-check"],
+                    in: topLevel,
+                    input: Data("\(object)\n".utf8)
+                )
+                let fields = String(data: result.output, encoding: .utf8)?.split(separator: " ") ?? []
+                guard result.status == 0, fields.count == 3, fields[1] == "blob" else { return nil }
+                object = String(fields[0])
+                size = String(fields[2])
+            }
+            let byteCount = size?.trimmingCharacters(in: .whitespacesAndNewlines)
             guard let byteCount, let count = Int(byteCount), count <= limit else { return "" }
             let result = try await runner.execute(["cat-file", "blob", object], in: topLevel)
             guard result.status == 0 else { return nil }

@@ -91,8 +91,7 @@ final class PR102GitTests: XCTestCase {
             "Nest.swift", "Nest.swift/Moved.swift", "Nest.swift/Child.swift", "Nest.swift/[a].swift", "baz.swift",
             "Nested.swift/x.swift", "Nest.swift/Child.swift"
         ]
-        let options = ["-c", "core.precomposeUnicode=true", "diff"] + Command.options
-            + ["--find-renames", "1111", "2222", "--"]
+        let options = ["diff"] + Command.options + ["--find-renames", "1111", "2222", "--"]
         XCTAssertEqual(
             try Command.renameArguments(
                 base: .commit("1111"),

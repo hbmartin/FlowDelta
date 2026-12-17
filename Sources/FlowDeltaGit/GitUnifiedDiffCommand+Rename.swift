@@ -26,9 +26,9 @@ public extension GitUnifiedDiffCommand {
     /// comparison instead, with the same sides and options and no pathspec, so git finds the renames among all of its
     /// changes and pairs the file as `git diff --raw` did. A directory's changes alone could pair otherwise. Its
     /// output holds every changed file's patch, and `patch(in:path:oldPath:)` keeps the file's own: keep it from the
-    /// output's bytes, before decoding it, since another file's patch need not be UTF-8. So do they when
-    /// one of the paths they would name is not in Unicode normalization form C: Foundation on macOS passes git such a
-    /// path in another form, and git reads it as the precomposed name, which can be another file's.
+    /// output's bytes, before decoding it, since another file's patch need not be UTF-8. So do they when one of the
+    /// paths they would name is outside ASCII, which Foundation on macOS would pass git decomposed, as
+    /// `arguments(base:target:path:oldPath:)` does.
     ///
     /// The paths are only ever pathspecs, never revisions, so a name such as `New..swift` cannot read as a range.
     /// Leaving a directory out takes pathspec magic, so the list starts with the global option
@@ -78,7 +78,7 @@ extension GitUnifiedDiffCommand {
         } ?? []
         guard others.count <= maximumExcludedPaths,
               others.reduce(0, { $0 + $1.utf8.count }) <= maximumExcludedPathBytes,
-              (paths + others).allSatisfy(GitPath.isPrecomposed)
+              (paths + others).allSatisfy(GitPath.isASCII)
         else {
             return nil
         }

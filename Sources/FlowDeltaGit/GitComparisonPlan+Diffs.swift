@@ -30,9 +30,10 @@ extension GitComparisonPlan {
     /// made executable keeps that change. Its command keeps its own global option, `--no-literal-pathspecs`, which
     /// lets its pathspecs carry their magic.
     ///
-    /// Where those arguments would diff the whole comparison instead, past a few hundred paths left out, the whole
-    /// comparison's diff runs once, beside the others, however many files need it, and each keeps its own patch from
-    /// its bytes, as `GitWholeDiff` finds it, so that another file's patch need not be UTF-8.
+    /// Where a file's arguments would diff the whole comparison instead, because one of its paths is outside ASCII,
+    /// or a rename would leave out more than a few hundred paths, the whole comparison's diff runs once, beside the
+    /// others, however many files need it, and each keeps its own patch from its bytes, as `GitWholeDiff` finds it,
+    /// so that another file's patch need not be UTF-8.
     ///
     /// An untracked file is compared with `/dev/null` through `git diff --no-index`. A file the index no longer tracks
     /// gets an empty placeholder here, and `diffAgainstDisk` once its texts are read.
@@ -77,10 +78,13 @@ extension GitComparisonPlan {
         switch change.origin {
         case .diff:
             guard let paths = change.renamedPaths else {
+                guard let pathspecs = GitUnifiedDiffCommand.pathspecs(change.pathArguments) else {
+                    return .wholeComparison
+                }
                 return try .paths(GitUnifiedDiffCommand.diffArguments(
                     base: baseSide,
                     target: targetSide,
-                    paths: change.pathArguments
+                    paths: pathspecs
                 ))
             }
             guard let pathspecs = GitUnifiedDiffCommand.renamePathspecs(
