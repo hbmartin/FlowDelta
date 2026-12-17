@@ -49,9 +49,11 @@ public extension GitUnifiedDiffCommand {
         let holding = directoryHoldingRename(oldPath: oldPath, newPath: newPath)
         // A changed path that holds one of the file's paths as a directory would leave that path out too.
         let others = holding.map { directory in
-            Set(changedPaths.filter { changed in
-                changed.hasPrefix(directory) && !paths.contains { $0 == changed || $0.hasPrefix(changed + "/") }
-            }).sorted()
+            GitPath.distinctSorted(changedPaths.filter { changed in
+                GitPath.hasPrefix(changed, directory) && !paths.contains { path in
+                    GitPath.isSame(path, as: changed) || GitPath.hasPrefix(path, changed + "/")
+                }
+            })
         } ?? []
         guard others.count <= maximumExcludedPaths,
               others.reduce(0, { $0 + $1.utf8.count }) <= maximumExcludedPathBytes
@@ -61,7 +63,9 @@ public extension GitUnifiedDiffCommand {
         let files = paths.map { ":(literal)\($0)" }
         let exclusions = paths.flatMap { path in
             let directory = path + "/"
-            guard directory == holding else { return [":(exclude,literal)\(directory)"] }
+            guard let holding, GitPath.isSame(directory, as: holding) else {
+                return [":(exclude,literal)\(directory)"]
+            }
             return others.map { ":(exclude,literal)\($0)" }
         }
         return try ["--no-literal-pathspecs"] + diffArguments(base: base, target: target, paths: files + exclusions)
@@ -86,11 +90,11 @@ extension GitUnifiedDiffCommand {
     static let maximumExcludedPathBytes = 64 * 1024
 
     /// The directory, with its trailing `/`, that one of a renamed file's paths names and that holds the other, or
-    /// nil when neither path lies under the other.
+    /// nil when neither path lies under the other. The paths are compared by their bytes, as git compares them.
     static func directoryHoldingRename(oldPath: String, newPath: String) -> String? {
-        if newPath.hasPrefix(oldPath + "/") {
+        if GitPath.hasPrefix(newPath, oldPath + "/") {
             return oldPath + "/"
         }
-        return oldPath.hasPrefix(newPath + "/") ? newPath + "/" : nil
+        return GitPath.hasPrefix(oldPath, newPath + "/") ? newPath + "/" : nil
     }
 }

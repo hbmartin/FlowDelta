@@ -49,7 +49,11 @@ public enum GitUnifiedDiffCommand {
     ///   - oldPath: The file's path in `base` when it differs from `path`, as for a renamed file.
     /// - Throws: `RevisionSpecError.unsupportedComparison` for any other pair.
     public static func arguments(base: Side, target: Side, path: String, oldPath: String? = nil) throws -> [String] {
-        try globalOptions + diffArguments(base: base, target: target, paths: Set([path, oldPath ?? path]).sorted())
+        try globalOptions + diffArguments(
+            base: base,
+            target: target,
+            paths: GitPath.distinctSorted([path, oldPath ?? path])
+        )
     }
 
     /// The arguments that diff an untracked file at `path` with `/dev/null`, through `git diff --no-index`.
@@ -86,7 +90,7 @@ public enum GitUnifiedDiffCommand {
     }
 
     /// `arguments(base:target:path:oldPath:)` without the global options, for a runner whose environment already
-    /// makes pathspecs literal, and with the file's distinct paths, sorted.
+    /// makes pathspecs literal, and with the file's paths, distinct by their bytes and sorted.
     static func diffArguments(base: Side, target: Side, paths: [String]) throws -> [String] {
         _ = try RevisionSpec(base: base.endpoint, target: target.endpoint)
         let cached: [String] = target == .index ? ["--cached"] : []

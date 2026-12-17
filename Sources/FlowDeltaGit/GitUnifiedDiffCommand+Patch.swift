@@ -40,12 +40,12 @@ struct GitPatchSection {
     private(set) var newPath = HeaderPath.unknown
 
     /// Whether the patch can be the one of a file at `oldPath` before the change and `newPath` after it: neither of
-    /// its paths names another file.
+    /// its paths names another file, by its bytes.
     func belongs(oldPath: String, newPath: String) -> Bool {
-        if case let .path(path) = self.oldPath, path != oldPath {
+        if case let .path(path) = self.oldPath, !GitPath.isSame(path, as: oldPath) {
             return false
         }
-        if case let .path(path) = self.newPath, path != newPath {
+        if case let .path(path) = self.newPath, !GitPath.isSame(path, as: newPath) {
             return false
         }
         return true
@@ -141,7 +141,7 @@ struct GitPatchSection {
         guard let oldPath = UnifiedDiffParser.path(old, droppingPrefix: "a/"),
               let newPath = UnifiedDiffParser.path(new, droppingPrefix: "b/")
         else { return nil }
-        return rest.hasPrefix("\"") || oldPath == newPath ? (oldPath, newPath) : nil
+        return rest.hasPrefix("\"") || GitPath.isSame(oldPath, as: newPath) ? (oldPath, newPath) : nil
     }
 
     /// The index of the double quote that closes the quoted string `text` starts with.
