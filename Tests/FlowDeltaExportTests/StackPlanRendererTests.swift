@@ -119,6 +119,19 @@ final class StackPlanRendererTests: XCTestCase {
         """#), value)
     }
 
+    /// A file renamed to the other spelling of its path, whose accent is composed the other way, reads as renamed.
+    func testARenameToTheOtherSpellingOfAPathNamesBothSpellings() {
+        let plan = StackPlanFixture.plan([StackPlanFixture.Slice(
+            name: "respell",
+            title: "Respell",
+            files: [StackPlanFixture.file("\(PathSpellings.precomposed).swift", "\(PathSpellings.decomposed).swift")]
+        )])
+
+        let value = PathSpellings.spelled(FlowStackPlanRenderer().text(plan))
+
+        XCTAssertTrue(value.contains(#"   Files: cafe\u{301}.swift (from caf\u{e9}.swift)"#), value)
+    }
+
     func testJSONIsSortedAndRoundTrips() throws {
         let plan = StackPlanFixture.mixedPlan()
 

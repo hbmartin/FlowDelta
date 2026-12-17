@@ -151,11 +151,13 @@ public struct FlowStackPlanRenderer: Sendable {
         return lines
     }
 
+    /// The file's path, with its old path when it was renamed, even to the other spelling of the path, whose accent
+    /// is composed the other way.
     private func describe(_ file: FlowStackFile) -> String {
         switch (file.oldPath, file.newPath) {
         case let (old?, nil): "\(old) (removed)"
         case let (nil, new?): "\(new) (added)"
-        case let (old?, new?) where old != new: "\(new) (from \(old))"
+        case let (old?, new?) where !ExactPath.isSame(old, as: new): "\(new) (from \(old))"
         default: file.path
         }
     }
