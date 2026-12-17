@@ -225,7 +225,7 @@ extension MemberReceiverBindings {
 }
 
 /// Where a Rust binding's type is written.
-package enum RustBindingTypeSite: Equatable {
+package enum RustBindingTypeSite: Hashable, Sendable {
     /// The signature of the callable that declares the binding as a parameter.
     case signature
     /// The statement of the body, at this offset, that spells the type.
@@ -234,15 +234,13 @@ package enum RustBindingTypeSite: Equatable {
 
 package extension MemberReceiverBindings {
     /// Where the Rust binding that `name` reads at `offset` has its type written: the signature for a parameter, or
-    /// the statement that spells it, as a `let`'s annotation or its value's constructor does. It is nil for a type
-    /// that a function's result or a collection's element gives, which is written elsewhere, and for a name that
-    /// nothing in the body binds.
+    /// the statement that spells it, as a `let`'s annotation or its value's constructor does, and for a binding that
+    /// borrows or copies another, as `let y = &x` does, wherever the other's is. A closure's annotated parameter
+    /// reads as the signature's. It is nil for a type that a function's result or a collection's element gives,
+    /// which is written elsewhere, and for a name that nothing in the body binds.
     func rustTypeSite(of name: String, at offset: Int) -> RustBindingTypeSite? {
         guard let binding = binding(named: name, at: offset), binding.type != nil else { return nil }
-        if binding.evidence == .annotated {
-            return .signature
-        }
-        return binding.hint.rustSpelledAt.map(RustBindingTypeSite.body)
+        return binding.hint.rustSpelledAt ?? (binding.evidence == .annotated ? .signature : nil)
     }
 }
 
@@ -250,7 +248,14 @@ extension ReceiverTypeHint {
     /// The hint with its type spelled where `node` starts (`rustSpelledAt`).
     func spelled(at node: SyntaxNode) -> Self {
         var hint = self
-        hint.rustSpelledAt = type == nil ? nil : node.range.start.utf16Offset
+        hint.rustSpelledAt = type == nil ? nil : .body(node.range.start.utf16Offset)
+        return hint
+    }
+
+    /// The hint of a Rust parameter, whose type its callable's signature spells (`rustSpelledAt`).
+    func spelledInSignature() -> Self {
+        var hint = self
+        hint.rustSpelledAt = type == nil ? nil : .signature
         return hint
     }
 

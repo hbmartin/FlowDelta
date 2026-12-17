@@ -45,6 +45,8 @@ struct CallResolver {
     let index: MemberIndex
     let base: SideCallables
     let target: SideCallables
+    /// Counts the candidates that each match admits, where a Rust call is resolved again (`resolveRust(_:for:)`).
+    var tally: PickTally?
 
     init(
         files: [FileFlowDelta],
@@ -151,13 +153,17 @@ struct CallResolver {
             if let name = site.goTypeIndex, caller.binds(name, at: site) {
                 return nil
             }
-            let resolved: Resolved? = switch site.shape {
-            case .bare: resolveBare(site, for: caller)
-            case let .member(offset, operand): resolveMember(site, at: offset, operand: operand, for: caller)
-            case .implicitMember:
-                site.expectedType.flatMap { resolveType($0, site: site, for: caller, isStatic: true) }
-            }
+            let resolved = caller.family == .rust ? resolveRust(site, for: caller) : resolve(site, for: caller)
             return resolved.map { .node($0.node, $0.resolution) } ?? .external(site.name)
+        }
+    }
+
+    /// Where one call goes, by its shape.
+    func resolve(_ site: CallSite, for caller: Caller) -> Resolved? {
+        switch site.shape {
+        case .bare: resolveBare(site, for: caller)
+        case let .member(offset, operand): resolveMember(site, at: offset, operand: operand, for: caller)
+        case .implicitMember: site.expectedType.flatMap { resolveType($0, site: site, for: caller, isStatic: true) }
         }
     }
 
@@ -244,7 +250,7 @@ struct CallResolver {
         guard let modules = caller.callables.unambiguousScriptStems(binding.module, importedBy: caller.entity.path)
         else { return nil }
         let targets = binding.kind == .esModule || binding.kind == .typeOnly
-            ? modules.flatMap { Array(caller.callables.scriptModulesByStem[$0] ?? [:]) }
+            ? modules.flatMap(caller.callables.scriptModules(stem:))
             : caller.callables.requireModules(binding.module, importedBy: caller.entity.path)
         let free = targets.flatMap { path, facts -> [Callable] in
             let target: ScriptModuleFacts.ExportTarget? = switch binding.kind {
@@ -597,7 +603,7 @@ extension CallResolver {
                 }
                 return pick(candidates, for: site, as: .direct)
             }
-            matches = { modules.contains(MemberImports.scriptStem(of: $0)) }
+            matches = { SideCallables.isScriptModule($0, among: modules) }
         case .swift, .rust:
             return nil
         }
@@ -612,6 +618,7 @@ extension CallResolver {
     /// The only callable among the matches that can take the call's arguments; nil when none or several can.
     func pick(_ matches: [Callable], for site: CallSite, as resolution: CallResolution) -> Resolved? {
         let admitted = matches.filter { $0.parameters?.admit(site) ?? true }
+        tally?.admitted += admitted.count
         let nodes = Set(admitted.map(\.node))
         if nodes.count == 1, let only = nodes.first {
             return (only, resolution)

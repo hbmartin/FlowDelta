@@ -176,7 +176,8 @@ extension ConflictFinder {
                 for calleeIndex in index.callees(calledBy: new.label, from: container) {
                     let callee = index.callees[calleeIndex]
                     if let targets = rustTargets[callee.symbol], !targets.contains(where: {
-                        $0.external || $0.path == callee.path && $0.name == callee.qualifiedName
+                        $0.external || $0.path.map { ExactPath.isSame($0, as: callee.path) } == true
+                            && $0.name == callee.qualifiedName
                     }) {
                         continue
                     }
@@ -300,7 +301,9 @@ extension ConflictFinder {
         let node = side.callNodeIdentities.node(for: caller.entityChange)
         for id in node.flatMap({ side.calleesByCaller[$0] }) ?? [] {
             guard let node = side.callGraphNodes[id] else { continue }
-            if !node.external, node.name == callee.qualifiedName, node.path == callee.path {
+            if !node.external, node.name == callee.qualifiedName,
+               node.path.map({ ExactPath.isSame($0, as: callee.path) }) == true
+            {
                 return .high
             }
             if node.external, node.name == callee.symbol {
@@ -320,7 +323,7 @@ extension ConflictFinder {
             guard let leftEntity = leftAdditions[key], let rightEntity = rightAdditions[key] else { continue }
             func end(_ entity: SourceEntity) -> ConflictEnd {
                 ConflictEnd(
-                    key: "added-entity:\(key)",
+                    key: "added-entity:\(key.text)",
                     location: FlowConflictLocation(
                         path: entity.path,
                         range: entity.range,
@@ -341,17 +344,40 @@ extension ConflictFinder {
     }
 
     /// A branch's added declarations by path, qualified name and container; the smallest ID wins a repeated key.
-    private static func additions(_ side: ConflictSide) -> [String: SourceEntity] {
-        var result: [String: SourceEntity] = [:]
+    private static func additions(_ side: ConflictSide) -> [AdditionKey: SourceEntity] {
+        var result: [AdditionKey: SourceEntity] = [:]
         for change in side.report.entityChanges where change.kind == .added {
             guard let entity = change.new else { continue }
-            let key = [entity.path, entity.qualifiedName, entity.resolvedContainerPath.joined(separator: "\u{1}")]
-                .joined(separator: "\u{0}")
+            let key = AdditionKey(entity)
             if let current = result[key], current.id <= entity.id {
                 continue
             }
             result[key] = entity
         }
         return result
+    }
+}
+
+/// Where a branch adds a declaration: its file, by the bytes of its path, its qualified name and its container. Two
+/// files whose paths differ only in how an accent is composed are two places. Keys sort by path, as `ExactPath` does,
+/// then by name and container.
+private struct AdditionKey: Hashable, Comparable {
+    let path: ExactPath
+    let qualifiedName: String
+    let container: String
+
+    init(_ entity: SourceEntity) {
+        path = ExactPath(entity.path)
+        qualifiedName = entity.qualifiedName
+        container = entity.resolvedContainerPath.joined(separator: "\u{1}")
+    }
+
+    /// The key as one string, which a finding's ends name.
+    var text: String {
+        [path.path, qualifiedName, container].joined(separator: "\u{0}")
+    }
+
+    static func < (lhs: Self, rhs: Self) -> Bool {
+        (lhs.path, lhs.qualifiedName, lhs.container) < (rhs.path, rhs.qualifiedName, rhs.container)
     }
 }

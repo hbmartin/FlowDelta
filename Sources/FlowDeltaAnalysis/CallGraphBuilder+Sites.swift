@@ -7,7 +7,8 @@ struct CallSite: Hashable, Sendable {
         case bare
         /// A member call such as `x.N()`: the UTF-16 offset in the file of N's token, which keys
         /// `MemberReads.receiverAt`, and the receiver's text when it is a plain identifier, such as a Go package
-        /// or a Python module, or in Swift a dotted type name such as `Outer.Inner`.
+        /// or a Python module, or in Swift a dotted type name such as `Outer.Inner`, or in Rust the name that a
+        /// receiver in parentheses or borrowed reads, such as `x` in `(&x).total()`.
         case member(nameOffset: Int, operand: String?)
         /// A Swift implicit member call such as `.N()`, whose type only the context gives.
         case implicitMember

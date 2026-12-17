@@ -100,7 +100,7 @@ extension MemberReader {
         switch receiver {
         case let .pythonImportedType(imported):
             switch imported.origin {
-            case let .localClass(local) where local.path == context.path:
+            case let .localClass(local) where ExactPath.isSame(local.path, as: context.path):
                 declaration = local
                 type = imported.typePath
             case .module, .alternatives:
@@ -111,7 +111,7 @@ extension MemberReader {
             }
         case let .type(name):
             type = name.split(separator: ".").map(String.init)
-            let matches = entities.filter { $0.kind == .type && $0.path == context.path
+            let matches = entities.filter { $0.kind == .type && ExactPath.isSame($0.path, as: context.path)
                 && MemberIndex.typePath(of: $0) == type
             }
             guard matches.count == 1, let owner = matches.first else { return nil }
@@ -129,7 +129,8 @@ extension MemberReader {
         _ name: String, on declaration: PythonModuleClass, type: [String], context: Context
     ) -> String? {
         guard let owner = entities.first(where: {
-            $0.kind == .type && $0.path == declaration.path && $0.range.start.utf16Offset == declaration.offset
+            $0.kind == .type && ExactPath.isSame($0.path, as: declaration.path)
+                && $0.range.start.utf16Offset == declaration.offset
         }) else { return nil }
         let methods = entities.filter {
             $0.kind == .method && $0.name == name && MemberIndex.typePath(of: $0) == type

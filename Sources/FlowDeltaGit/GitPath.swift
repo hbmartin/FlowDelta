@@ -30,4 +30,34 @@ enum GitPath {
         return paths.filter { seen.insert(Array($0.utf8)).inserted }
             .sorted { $0.utf8.lexicographicallyPrecedes($1.utf8) }
     }
+
+    /// A pathspec in ASCII that names `path`, a path outside ASCII, through `:(glob)` magic, so that it reaches git as
+    /// it is: each byte outside ASCII becomes `?`, and `*`, `?`, `[` and `\` are escaped with a `\`.
+    ///
+    /// Git matches a glob by bytes, and its `?` matches any one byte but `/`, so the pathspec selects `path` and every
+    /// other path that `globSelects(_:_:)` says it does. Unlike a literal pathspec, a glob with a wildcard never
+    /// selects the files under a directory it matches, so it selects no file under a directory named `path` either.
+    /// Git reads the magic only when pathspecs are not literal, so the arguments need `--no-literal-pathspecs`.
+    static func globPathspec(_ path: String) -> String {
+        var pattern = ":(glob)"
+        for byte in path.utf8 {
+            switch byte {
+            case UInt8(ascii: "*"), UInt8(ascii: "?"), UInt8(ascii: "["), UInt8(ascii: "\\"):
+                pattern += "\\" + String(UnicodeScalar(byte))
+            case 0x80...:
+                pattern += "?"
+            default:
+                pattern.unicodeScalars.append(UnicodeScalar(byte))
+            }
+        }
+        return pattern
+    }
+
+    /// Whether `globPathspec(_:)` of `path` selects `other`: they have as many bytes, and `other` has the byte of
+    /// `path` wherever `path` is ASCII, and a byte other than `/` wherever it is not.
+    static func globSelects(_ path: String, _ other: String) -> Bool {
+        path.utf8.count == other.utf8.count && zip(path.utf8, other.utf8).allSatisfy { own, byte in
+            own < 0x80 ? own == byte : byte != UInt8(ascii: "/")
+        }
+    }
 }

@@ -55,15 +55,29 @@ extension GitCommandRunner {
         return directory.appendingPathComponent(path, isDirectory: true)
     }
 
+    /// Whether `cat-file --batch-check` reads requests that end with a NUL, and ends its answers with one, under `-Z`,
+    /// which git 2.43 added. A git whose version cannot be read is taken not to.
+    func batchReadsNULTerminatedRequests(in directory: URL) async -> Bool {
+        guard let version = await version(in: directory) else { return false }
+        return (version.major, version.minor) >= (2, 43)
+    }
+
     /// Returns a message naming the git version when it is older than 2.30, and `nil` otherwise.
     private func oldVersionHint(in directory: URL) async -> String? {
+        guard let version = await version(in: directory), (version.major, version.minor) < (2, 30) else { return nil }
+        return "FlowDelta needs git 2.30 or later, which understands --end-of-options; found git version \(version.name). "
+    }
+
+    /// The version `git --version` prints, as `name`, such as `2.43.0`, and its first two numbers, or nil when it
+    /// prints no version.
+    private func version(in directory: URL) async -> (name: String, major: Int, minor: Int)? {
         guard let output = try? await string(["--version"], in: directory, context: "git version") else {
             return nil
         }
         let words = output.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: " ")
         guard words.count >= 3, words[0] == "git", words[1] == "version" else { return nil }
         let numbers = words[2].split(separator: ".").prefix(2).compactMap { Int($0) }
-        guard numbers.count == 2, (numbers[0], numbers[1]) < (2, 30) else { return nil }
-        return "FlowDelta needs git 2.30 or later, which understands --end-of-options; found git version \(words[2]). "
+        guard numbers.count == 2 else { return nil }
+        return (String(words[2]), numbers[0], numbers[1])
     }
 }

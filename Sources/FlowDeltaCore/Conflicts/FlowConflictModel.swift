@@ -115,8 +115,9 @@ public struct FlowConflictFinding: Codable, Hashable, Sendable, Identifiable {
         self.prompt = prompt
     }
 
-    /// Whether the finding comes before `other`: more severe kinds first, then higher confidence, then by path,
-    /// function name (none last, as text and Markdown list findings outside functions last in their file) and ID.
+    /// Whether the finding comes before `other`: more severe kinds first, then higher confidence, then by path, with
+    /// two spellings of one path in byte order, function name (none last, as text and Markdown list findings outside
+    /// functions last in their file) and ID.
     public func ranks(before other: FlowConflictFinding) -> Bool {
         if kind.severity != other.kind.severity {
             return kind.severity < other.kind.severity
@@ -124,8 +125,8 @@ public struct FlowConflictFinding: Codable, Hashable, Sendable, Identifiable {
         if confidence.rank != other.confidence.rank {
             return confidence.rank < other.confidence.rank
         }
-        if path != other.path {
-            return path < other.path
+        if !ExactPath.isSame(path, as: other.path) {
+            return ExactPath.precedes(path, other.path)
         }
         if functionName != other.functionName {
             return (functionName == nil ? 1 : 0, functionName ?? "")

@@ -373,7 +373,7 @@ final class ConcernTypeScopeTests: XCTestCase {
             return try analyze([comparison(path, .swift, before, after)])
         }
         let inputs = reports.map { TypeScopeInputs(files: $0.files, swiftExtensionsOnly: true) }
-        XCTAssertNotEqual(inputs[0].requests[path]?.bodies, inputs[1].requests[path]?.bodies)
+        XCTAssertNotEqual(inputs[0].requests[ExactPath(path)]?.bodies, inputs[1].requests[ExactPath(path)]?.bodies)
         let cache = TypeScopeCache { _ in throw SourceSyntaxParserError.nodeLimitExceeded(limit: 2) }
 
         for (report, request) in zip(reports, inputs) {

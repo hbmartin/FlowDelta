@@ -21,8 +21,9 @@ extension ConflictFinder {
     mutating func findTextualOverlap() {
         let leftItems = Self.textItems(left)
         let rightItems = Self.textItems(right)
-        for path in leftItems.keys.sorted() {
-            guard let lefts = leftItems[path], let rights = rightItems[path] else { continue }
+        for file in leftItems.keys.sorted() {
+            guard let lefts = leftItems[file], let rights = rightItems[file] else { continue }
+            let path = file.path
             for leftItem in lefts {
                 for rightItem in rights {
                     if rightItem.lines.lowerBound > leftItem.lines.upperBound {
@@ -69,18 +70,19 @@ extension ConflictFinder {
         )
     }
 
-    /// A branch's changed base lines by base path, each path's items sorted by first line, then key: the changed
-    /// statements of functions, the headers of declarations it renames or whose header tokens it changes, and the
-    /// whole range of other declaration changes that count as text (see `isTextual`).
-    private static func textItems(_ side: ConflictSide) -> [String: [ConflictTextItem]] {
-        var items: [String: [ConflictTextItem]] = [:]
+    /// A branch's changed base lines by the bytes of their base path, each path's items sorted by first line, then
+    /// key: the changed statements of functions, the headers of declarations it renames or whose header tokens it
+    /// changes, and the whole range of other declaration changes that count as text (see `isTextual`). Two files whose
+    /// paths differ only in how an accent is composed keep their lines apart.
+    private static func textItems(_ side: ConflictSide) -> [ExactPath: [ConflictTextItem]] {
+        var items: [ExactPath: [ConflictTextItem]] = [:]
         var functionEntities: Set<StableID> = []
         for function in side.functions {
             guard let old = function.entityChange.old else { continue }
             functionEntities.insert(old.id)
             for unit in side.changes(of: function).units {
                 guard let lines = unit.lines else { continue }
-                items[old.path, default: []].append(ConflictTextItem(
+                items[ExactPath(old.path), default: []].append(ConflictTextItem(
                     key: unit.key,
                     lines: lines,
                     isInsertion: unit.isInsertion,
@@ -92,9 +94,9 @@ extension ConflictFinder {
                 ))
             }
             guard let header = ConflictDeclaration.headerChange(function.entityChange) else { continue }
-            items[old.path, default: []].append(ConflictTextItem(
+            items[ExactPath(old.path), default: []].append(ConflictTextItem(
                 key: header.key,
-                lines: old.declarationHeaderLines(in: side.baseTexts[old.path]),
+                lines: old.declarationHeaderLines(in: side.baseTexts[ExactPath(old.path)]),
                 isInsertion: false,
                 functionID: old.id,
                 functionName: function.conflictShortName,
@@ -105,12 +107,12 @@ extension ConflictFinder {
         }
         for change in side.report.entityChanges where change.kind != .unchanged {
             guard let old = change.old, !functionEntities.contains(old.id),
-                  let lines = lines(of: change, baseText: side.baseTexts[old.path])
+                  let lines = lines(of: change, baseText: side.baseTexts[ExactPath(old.path)])
             else {
                 continue
             }
             let entity = change.new ?? old
-            items[old.path, default: []].append(ConflictTextItem(
+            items[ExactPath(old.path), default: []].append(ConflictTextItem(
                 key: ConflictDeclaration.key(old),
                 lines: lines,
                 isInsertion: false,

@@ -60,7 +60,7 @@ package struct MemberReceiverBindings: Sendable {
         // A Rust `self` with a written type, such as `self: Box<Self>`, is still the method's own receiver.
         for (name, hint) in parameters where language != .rust || name != "self" {
             result[language == .rust ? RustModules.identifier(name) : name, default: []].append(Binding(
-                hint: hint,
+                hint: language == .rust ? hint.spelledInSignature() : hint,
                 evidence: .annotated,
                 from: start,
                 through: end,

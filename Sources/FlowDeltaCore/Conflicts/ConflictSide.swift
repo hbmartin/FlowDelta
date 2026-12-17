@@ -32,7 +32,8 @@ struct ConflictSide {
     let callGraphNodes: [StableID: CallGraphNode]
     let callNodeIdentities: CallNodeIdentity
     /// The base text of each file the report compares, by base path.
-    let baseTexts: [String: String]
+    /// Each file's base text, by the bytes of its base path.
+    let baseTexts: [ExactPath: String]
 
     init(_ branch: ConflictBranch, report: RevisionFlowDeltaReport) {
         self.branch = branch
@@ -59,7 +60,7 @@ struct ConflictSide {
             uniquingKeysWith: { first, _ in first }
         )
         baseTexts = Dictionary(
-            report.files.compactMap { file in file.comparison.old.map { ($0.path, $0.text) } },
+            report.files.compactMap { file in file.comparison.old.map { (ExactPath($0.path), $0.text) } },
             uniquingKeysWith: { first, _ in first }
         )
     }

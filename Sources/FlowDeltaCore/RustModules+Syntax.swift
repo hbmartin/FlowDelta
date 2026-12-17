@@ -18,6 +18,9 @@ package extension RustModules {
         var valueBindings: [ValueBinding] = []
         var arrayLengths: [ArrayLengthConstant] = []
         var typePaths: [[String]] = []
+        /// The paths of `typePaths` whose item a `#[cfg]` or `#[cfg_attr]` of its own may remove, once for each such
+        /// item.
+        var conditionalTypePaths: [[String]] = []
         var associatedTypes: [AssociatedType] = []
         /// External modules by their enclosing inline path, including the module's own name.
         package var externalModules: [[String]] = []
@@ -102,7 +105,8 @@ package extension RustModules {
             valuePaths: facts.flatMap { $0.valuePaths.isEmpty ? nil : $0.valuePaths },
             valueBindings: facts?.valueBindings,
             arrayLengths: facts.flatMap { $0.arrayLengths.isEmpty ? nil : $0.arrayLengths.filter { $0.scope == nil } },
-            typePaths: facts.flatMap { $0.typePaths.isEmpty ? nil : $0.typePaths }
+            typePaths: facts.flatMap { $0.typePaths.isEmpty ? nil : $0.typePaths },
+            conditionalTypePaths: facts.flatMap { $0.typePaths.isEmpty ? nil : $0.conditionalTypePaths }
         ).with(prelude: facts?.prelude)
     }
 
@@ -386,13 +390,21 @@ private struct RustFileSyntax {
         case "macro_definition":
             facts.valuePaths.append(path)
         case "struct_item":
-            facts.typePaths.append(path)
+            recordType(node, at: path, into: &facts)
             if node.child(byFieldName: "body")?.nodeType != "field_declaration_list" {
                 facts.valueBindings.append(binding)
             }
         case "enum_item", "union_item", "trait_item", "type_item":
-            facts.typePaths.append(path)
+            recordType(node, at: path, into: &facts)
         default: break
+        }
+    }
+
+    /// Records an item of the type namespace, and whether a configuration predicate of its own may remove it.
+    private func recordType(_ node: Node, at path: [String], into facts: inout RustModules.FileFacts) {
+        facts.typePaths.append(path)
+        if hasConditionalAttribute(node) {
+            facts.conditionalTypePaths.append(path)
         }
     }
 

@@ -186,9 +186,14 @@ public struct UnifiedDiffParser: Sendable {
 
 public extension UnifiedFilePatch {
     /// Whether the patch names the file at `oldPath` before the change or at `newPath` after it: its `---` path is
-    /// `oldPath`, or its `+++` path is `newPath`. A nil path names no file on its side.
+    /// `oldPath`, or its `+++` path is `newPath`, byte for byte, as git tells files apart. A nil path names no file on
+    /// its side.
     func names(oldPath: String?, newPath: String?) -> Bool {
-        (oldPath != nil && self.oldPath == oldPath) || (newPath != nil && self.newPath == newPath)
+        func isSame(_ named: String?, _ path: String?) -> Bool {
+            guard let named, let path else { return false }
+            return ExactPath.isSame(named, as: path)
+        }
+        return isSame(self.oldPath, oldPath) || isSame(self.newPath, newPath)
     }
 
     /// The hunks of the file at `oldPath` before the change and `newPath` after it, from `patches`: those of the

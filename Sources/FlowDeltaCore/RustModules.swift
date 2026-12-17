@@ -124,6 +124,10 @@ package enum RustModules {
         var valueBindings: [ValueBinding]?
         var arrayLengths: [ArrayLengthConstant]?
         var typePaths: [[String]]?
+        /// The paths of `typePaths` whose item a `#[cfg]` or `#[cfg_attr]` of its own may remove, once for each such
+        /// item. It is empty where no item of `typePaths` has one, and absent where `typePaths` is and in earlier
+        /// encodings, where whether a predicate may remove an item is unknown.
+        var conditionalTypePaths: [[String]]?
         /// The file's attributes that change the implicit prelude; absent when it has none and in earlier encodings.
         var prelude: PreludeAttributes?
     }

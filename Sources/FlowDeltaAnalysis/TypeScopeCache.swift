@@ -17,7 +17,9 @@ struct TypeScopeInputs {
         }
     }
 
-    let requests: [String: Request]
+    /// Each file's request, by the bytes of its path, so two files whose paths differ only in how an accent is
+    /// composed each read their own text.
+    let requests: [ExactPath: Request]
 
     init(files: [FileFlowDelta], swiftExtensionsOnly: Bool = false) {
         requests = files.reduce(into: [:]) { requests, file in
@@ -25,24 +27,31 @@ struct TypeScopeInputs {
             let targets = file.entityChanges.filter { $0.kind != .unchanged }.compactMap(\.new)
             let bodies = Self.requestedBodies(targets, in: file, swiftExtensionsOnly: swiftExtensionsOnly)
             if !bodies.isEmpty {
-                let previous = requests[snapshot.path]?.bodies ?? []
-                requests[snapshot.path] = Request(snapshot: snapshot, bodies: bodies.union(previous))
+                let path = ExactPath(snapshot.path)
+                let previous = requests[path]?.bodies ?? []
+                requests[path] = Request(snapshot: snapshot, bodies: bodies.union(previous))
             }
         }
     }
 
-    func resolve(using resolver: inout SwiftExtensionScopes, cancelledPaths: Set<String> = []) -> ConcernTypeScopes {
+    /// The scopes of the requested bodies, by path and then body ID. The scopes of two files whose paths differ only
+    /// in how an accent is composed share their path's entry, where their body IDs, which hold the paths' bytes, keep
+    /// them apart.
+    func resolve(using resolver: inout SwiftExtensionScopes, cancelledPaths: Set<ExactPath> = []) -> ConcernTypeScopes {
         requests.reduce(into: [:]) { resolved, entry in
             let (path, request) = entry
             let scopes = resolver.files[path]?.bodies ?? [:]
             if scopes.count < request.bodies.count, !cancelledPaths.contains(path) {
                 Self.logger.debug(
-                    "Type scope unavailable for \(request.bodies.count - scopes.count) declarations in \(Self.logPath(path), privacy: .public)"
+                    "Type scope unavailable for \(request.bodies.count - scopes.count) declarations in \(Self.logPath(path.path), privacy: .public)"
                 )
             }
-            resolved[path] = Dictionary(uniqueKeysWithValues: scopes.map { id, scope in
-                (id.rawValue, resolver.parameters(for: scope, in: path).sorted())
-            })
+            for (id, scope) in scopes {
+                resolved[path.path, default: [:]][id.rawValue] = resolver.parameters(for: scope, in: path.path).sorted()
+            }
+            if scopes.isEmpty, resolved[path.path] == nil {
+                resolved[path.path] = [:]
+            }
         }
     }
 
@@ -129,7 +138,7 @@ final class TypeScopeCache: Sendable {
         _ inputs: TypeScopeInputs, retaining stored: ConcernTypeScopes? = nil
     ) throws(CancellationError) -> Resolution {
         try checkRegroupCancellation()
-        var files: [String: TypeScopeFacts] = [:]
+        var files: [ExactPath: TypeScopeFacts] = [:]
         var misses: [(Key, TypeScopeInputs.Request)] = []
         // Capture the hits before inserting misses can evict them.
         for (path, request) in inputs.requests {
@@ -141,14 +150,14 @@ final class TypeScopeCache: Sendable {
                 misses.append((key, request))
             }
         }
-        var cancelledPaths: Set<String> = []
+        var cancelledPaths: Set<ExactPath> = []
         for (key, request) in misses {
             try checkRegroupCancellation()
             switch try parseFacts(for: request, key: key) {
             case let .completed(facts):
-                files[key.path] = facts
+                files[ExactPath(key.path)] = facts
             case .cancelled:
-                cancelledPaths.insert(key.path)
+                cancelledPaths.insert(ExactPath(key.path))
             }
         }
         try checkRegroupCancellation()
@@ -163,14 +172,15 @@ final class TypeScopeCache: Sendable {
         _ recovered: ConcernTypeScopes,
         into stored: ConcernTypeScopes,
         for inputs: TypeScopeInputs,
-        cancelledPaths: Set<String>,
+        cancelledPaths: Set<ExactPath>,
         checkCancellation: () throws(CancellationError) -> Void = checkRegroupCancellation
     ) throws(CancellationError) -> Resolution {
         var result = stored
         var fallbackFiles: [(path: String, declarations: Int)] = []
         var retainedDeclarations = 0
-        for (path, request) in inputs.requests where !cancelledPaths.contains(path) {
+        for (file, request) in inputs.requests where !cancelledPaths.contains(file) {
             try checkCancellation()
+            let path = file.path
             var retained = 0
             for body in request.bodies {
                 if let scope = recovered[path]?[body.rawValue] {
@@ -185,7 +195,7 @@ final class TypeScopeCache: Sendable {
             }
         }
         try checkCancellation()
-        fallbackFiles.sort { $0.path < $1.path }
+        fallbackFiles.sort { ExactPath.precedes($0.path, $1.path) }
         var diagnostics = fallbackFiles.map { file in
             FallbackDiagnostic.file(path: file.path, declarations: file.declarations)
         }
@@ -233,7 +243,9 @@ final class TypeScopeCache: Sendable {
         return .completed(facts)
     }
 
-    /// Identifies a request by path, language, requested bodies and the SHA-256 of the UTF-8 text.
+    /// Identifies a request by path, language, requested bodies and the SHA-256 of the UTF-8 text. The requested
+    /// bodies' IDs hold the bytes of their path, which tell apart the requests of two files whose paths differ only in
+    /// how an accent is composed.
     struct Key: Hashable {
         let path: String
         let language: SourceLanguage

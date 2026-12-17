@@ -4,9 +4,9 @@ import Foundation
 import XCTest
 
 /// Follow-ups to the review of #106 for paths outside ASCII: Foundation on macOS passes every argument with its
-/// accents decomposed, so no such path reaches git as an argument, and each file named by one takes its patch from
-/// the whole comparison's diff, the same on every platform, for either normalization and either setting of
-/// `core.precomposeUnicode`.
+/// accents decomposed, so no such path reaches git as an argument, and each file named by one takes its patch from a
+/// diff that names it by a glob in ASCII, or from the whole comparison's diff, the same on every platform, for either
+/// normalization and either setting of `core.precomposeUnicode`.
 final class PR106UnicodePathTests: XCTestCase {
     private typealias Command = GitUnifiedDiffCommand
 
@@ -43,9 +43,9 @@ final class PR106UnicodePathTests: XCTestCase {
     /// `é.swift`, committed with its accent decomposed in a repository whose `core.precomposeUnicode` is off, had its
     /// fifth line edited. Every diff that named paths turned the setting on, git composed the path Foundation passed
     /// it, matched no file, and the edit was lost. No path outside ASCII now reaches git as an argument: the file
-    /// takes its patch from the whole comparison's diff, whose headers spell its path as it was committed. The same
-    /// holds for either name, either setting, and a commit or the index as the target, and every such file of a
-    /// comparison shares one run of that diff.
+    /// takes its patch from a diff by its glob pathspec in ASCII, as `GitPath.globPathspec(_:)` makes it, whose
+    /// headers spell its path as it was committed. The same holds for either name, either setting, and a commit or the
+    /// index as the target.
     func testAFileNamedOutsideASCIIKeepsItsEditedLineWhateverItsNormalizationAndTheSetting() async throws {
         for (name, setting) in [
             (Self.decomposed, "false"), (Self.decomposed, "true"), (Self.precomposed, "false"),
@@ -77,7 +77,11 @@ final class PR106UnicodePathTests: XCTestCase {
                     XCTAssertEqual(file.unifiedDiff?.components(separatedBy: "diff --git ").count, 2, context)
                 }
                 let runs = try String(contentsOf: log, encoding: .utf8).split(separator: "\n")
-                XCTAssertEqual(runs.filter { $0.contains(" -U0 ") && $0.hasSuffix(" --") }.count, 1, context)
+                XCTAssertEqual(runs.filter { $0.contains(" -U0 ") && $0.hasSuffix(" --") }.count, 0, context)
+                for path in [name, nested] {
+                    let pathspec = " -- \(GitPath.globPathspec(path))"
+                    XCTAssertEqual(runs.filter { $0.contains(" -U0 ") && $0.hasSuffix(pathspec) }.count, 1, context)
+                }
                 XCTAssertEqual(runs.filter { $0.hasSuffix(" -- Plain.swift") }.count, 1, context)
                 XCTAssertEqual(runs.filter { !$0.utf8.allSatisfy { $0 < 0x80 } }, [], context)
             }

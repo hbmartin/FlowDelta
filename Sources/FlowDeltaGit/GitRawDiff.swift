@@ -29,6 +29,10 @@ struct GitRawChange: Equatable, Sendable {
     /// For a file renamed into a directory of its old name, or out of one of its new name, the paths of the
     /// comparison's other changes under that directory, which its diff leaves out in place of the whole directory.
     var changedPathsBesideRename: [String] = []
+    /// Whether the glob pathspec of one of this change's paths outside ASCII, as `GitPath.globPathspec(_:)` makes it,
+    /// also selects another path the comparison changes, so that a diff by its pathspecs could pair a file otherwise
+    /// than the comparison did.
+    var sharesGlobPathspec = false
 
     /// Whether either side is a submodule commit rather than a file.
     var isGitlink: Bool {
@@ -144,6 +148,26 @@ enum GitRawDiff {
             })
         }
         return changes
+    }
+
+    /// Notes, for each of `changes`, whether the glob pathspec of one of its paths outside ASCII also selects another
+    /// path of `listed`, the changes `git diff --raw` listed, whatever their language, since git pairs any added file
+    /// with any deleted one. Paths are compared by their bytes, as `GitPath.globSelects(_:_:)` compares them.
+    static func notingSharedGlobPathspecs(in changes: [GitRawChange], listed: [GitRawChange]) -> [GitRawChange] {
+        guard changes.contains(where: { !$0.pathArguments.allSatisfy(GitPath.isASCII) }) else { return changes }
+        let paths = Dictionary(grouping: listed.flatMap { [$0.oldPath, $0.newPath].compactMap(\.self) }) {
+            $0.utf8.count
+        }
+        return changes.map { change in
+            var change = change
+            let own = change.pathArguments
+            change.sharesGlobPathspec = own.contains { path in
+                !GitPath.isASCII(path) && paths[path.utf8.count, default: []].contains { other in
+                    GitPath.globSelects(path, other) && !own.contains { GitPath.isSame($0, as: other) }
+                }
+            }
+            return change
+        }
     }
 
     /// Parses records of the form `:<old mode> <new mode> <old object> <new object> <status>`, each followed by its
