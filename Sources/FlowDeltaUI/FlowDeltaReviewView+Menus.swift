@@ -100,7 +100,7 @@ extension FlowDeltaReviewView {
             reportUserPreference(.slice(nil))
             return
         case .copyLabel:
-            copy(callNodesByID[id]?.name ?? flowNode(id, in: graph)?.label)
+            copy(callNodesByID[id]?.name ?? flowNode(id, in: graph)?.node.label)
         case .copyLocation:
             copy(callNodesByID[id].flatMap(callLocation(of:)) ?? flowLocation(of: id, in: graph))
         case .expandRegion, .collapseRegion:
@@ -162,19 +162,27 @@ extension FlowDeltaReviewView {
         return FlowNodeMenu.location(path: path, range: range)
     }
 
-    /// The flow node as the given graph draws it: the base side in the before graph, otherwise the target side.
-    private func flowNode(_ id: StableID, in graph: FlowGraphView) -> FlowNode? {
+    /// The flow node as the given graph draws it, and whether it is the base's: the base side in the before graph,
+    /// otherwise the target side, or the other side when the node has none there.
+    private func flowNode(_ id: StableID, in graph: FlowGraphView) -> (node: FlowNode, isBase: Bool)? {
         guard let projection = currentProjection else { return nil }
         let delta = projection.nodeDeltas[id]
             ?? projection.nodeDeltas.values.first { $0.old?.id == id || $0.new?.id == id }
         guard let delta else { return nil }
-        let usesBase = graph === graphView && presentation == .beforeAfter
-        return usesBase ? (delta.old ?? delta.new) : (delta.new ?? delta.old)
+        let prefersBase = graph === graphView && presentation == .beforeAfter
+        if prefersBase, let old = delta.old {
+            return (old, true)
+        }
+        return delta.new.map { ($0, false) } ?? delta.old.map { ($0, true) }
     }
 
+    /// Where a flow node is: its range in the path of its own side, which a rename changed.
     private func flowLocation(of id: StableID, in graph: FlowGraphView) -> String? {
-        guard let file = currentFile, let range = flowNode(id, in: graph)?.sourceRanges.first else { return nil }
-        return FlowNodeMenu.location(path: file.path, range: range)
+        guard let file = currentFile, let drawn = flowNode(id, in: graph),
+              let range = drawn.node.sourceRanges.first
+        else { return nil }
+        let path = (drawn.isBase ? file.comparison.old : file.comparison.new)?.path ?? file.path
+        return FlowNodeMenu.location(path: path, range: range)
     }
 }
 

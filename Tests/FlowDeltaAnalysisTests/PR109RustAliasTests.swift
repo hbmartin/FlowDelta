@@ -90,15 +90,19 @@ final class PR109RustAliasTests: XCTestCase {
         }
     }
 
-    /// With `u32`'s `Item = Token<u8>`, `call` on a `Token<u8>`, which has no inherent `fetch`, reaches the impl for
-    /// the projection alias `other::Token<u32>`, as Cargo builds it (`call: trait`), as no other candidate takes it.
     /// With `Item = Token<u16>`, `call` on a `&Token<u16>` reaches the inherent `fetch`, which takes the reference as
-    /// it is, before the impl's by-value `fetch` could take the type, as Cargo builds it (`call: inherent`). So a call
-    /// goes where it goes whether or not the impl is the receiver type's.
+    /// it is, before the impl's by-value `fetch` could take the type, as Cargo builds it (`call: inherent`), so the
+    /// call goes there whether or not the impl is the receiver type's. With `u32`'s `Item = Token<u8>`, `call` on a
+    /// `Token<u8>`, which has no inherent `fetch`, reaches the impl for the projection alias `other::Token<u32>`, as
+    /// Cargo builds it (`call: trait`), and no other candidate takes it. But nothing that the analysis reads says that
+    /// the impl is `Token<u8>`'s, and where it is another type's, a `Deref` that the analysis does not read may take
+    /// such a call to a method outside it, as in
+    /// `PR110RustAlternateTests.testAnImplForAProjectionAliasTakesNoCallThatNoOtherCandidateTakes`, so this call has
+    /// no target either.
     func testAnImplForAProjectionAliasLeavesTheCallsItDoesNotDecide() throws {
         for alias in Self.projections {
             for (item, receiver, expected) in [
-                ("u8", "pkg::types::Token<u8>", "call -> <Token<u32> as super::Trait>.fetch receiver added"),
+                ("u8", "pkg::types::Token<u8>", "call -> ?fetch - added"),
                 ("u16", "&pkg::types::Token<u16>", Self.inherent)
             ] {
                 let other = Self.projecting(item) + alias

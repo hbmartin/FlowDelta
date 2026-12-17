@@ -88,6 +88,13 @@ enum GitPath {
         globSelects(Array(path.utf8), Array(other.utf8))
     }
 
+    /// `globSelects(_:_:)` for the bytes of `path` and those of `other`, read where they lie.
+    static func globSelects(_ path: [UInt8], _ other: UnsafeBufferPointer<UInt8>) -> Bool {
+        path.count == other.count && zip(path, other).allSatisfy { own, byte in
+            own < 0x80 ? own == byte : byte != UInt8(ascii: "/")
+        }
+    }
+
     /// `globSelects(_:_:)` for the bytes of two paths, from their byte at `start`, the bytes before which agree.
     static func globSelects(_ path: [UInt8], _ other: [UInt8], from start: Int = 0) -> Bool {
         guard path.count == other.count else { return false }
