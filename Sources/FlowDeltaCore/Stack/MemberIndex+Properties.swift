@@ -297,8 +297,11 @@ extension MemberIndex {
 
     /// The files that the Python module, imported from the scope's file, can name, by their paths' bytes: a package's
     /// `__init__.py` in place of a module file of the same stem. The files at two spellings of one path are two files,
-    /// and a relative module names only the one under its importer's spelling of its folder.
+    /// and a relative module names only the one under its importer's spelling of its folder. The module's names take
+    /// their NFKC form first, as Python reads them, so `cafe\u{301}` names only `caf\u{e9}.py`. The candidates, keyed
+    /// by the names in the files' paths, are the files whose names are canonically that form; their bytes then pick.
     package func pythonModulePaths(_ module: String, from scope: MemberScope) -> Set<ExactPath> {
+        let module = MemberImports.pythonModule(module)
         guard let last = module.split(separator: ".").last.map(String.init) else {
             guard !module.isEmpty else { return [] }
             let parts = scope.path.split(separator: "/")
