@@ -63,31 +63,6 @@ extension RustModules {
         var route = LoadRoute()
     }
 
-    /// What every way that `mod` items take to a file as a module says about the code in it.
-    private struct LoadRoute: Equatable {
-        /// The file that every way loads for each module on it that alternate `mod` items load from distinct files
-        /// (`Index.compatibility(of:with:)`). A module for which the ways load distinct files has none.
-        var branch: [Module: String] = [:]
-        /// Whether `#[no_implicit_prelude]` marks one of the `mod` items without a body on every way
-        /// (`ModuleFileChild.marked`), which takes the prelude from every file that the way then loads.
-        var marked = false
-        /// Whether every way loads the same alternate files, so that `branch` names each of them.
-        var exact = true
-        /// Whether some way loads none of the alternate files.
-        var free = true
-
-        /// What both this and another way say: the files that both load for a module, a marker on both, whether
-        /// both load the same alternate files, and whether either loads none.
-        func common(with other: LoadRoute) -> LoadRoute {
-            LoadRoute(
-                branch: branch.filter { other.branch[$0.key] == $0.value },
-                marked: marked && other.marked,
-                exact: exact && other.exact && branch == other.branch,
-                free: free || other.free
-            )
-        }
-    }
-
     /// The modules each file is, those it is wherever the configuration predicates go, and those that every way that
     /// loads it as them goes through a marked `mod` item without a body (`LoadRoute.marked`), as `mod` declarations
     /// reach them, with the alternate files that every way to a file goes through, for the files that no way reaches

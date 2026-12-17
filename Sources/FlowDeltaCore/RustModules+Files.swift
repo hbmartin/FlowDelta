@@ -31,6 +31,31 @@ package extension RustModules {
         let exact: Bool
     }
 
+    /// What every way that `mod` items take to a file as a module says about the code in it.
+    internal struct LoadRoute: Equatable {
+        /// The file that every way loads for each module on it that alternate `mod` items load from distinct files
+        /// (`Index.compatibility(of:with:)`). A module for which the ways load distinct files has none.
+        var branch: [Module: String] = [:]
+        /// Whether `#[no_implicit_prelude]` marks one of the `mod` items without a body on every way
+        /// (`ModuleFileChild.marked`), which takes the prelude from every file that the way then loads.
+        var marked = false
+        /// Whether every way loads the same alternate files, so that `branch` names each of them.
+        var exact = true
+        /// Whether some way loads none of the alternate files.
+        var free = true
+
+        /// What both this and another way say: the files that both load for a module, a marker on both, whether
+        /// both load the same alternate files, and whether either loads none.
+        func common(with other: LoadRoute) -> LoadRoute {
+            LoadRoute(
+                branch: branch.filter { other.branch[$0.key] == $0.value },
+                marked: marked && other.marked,
+                exact: exact && other.exact && branch == other.branch,
+                free: free || other.free
+            )
+        }
+    }
+
     /// Whether code in one file compiles with code in another, as alternate `mod` items load them
     /// (`Index.compatibility(of:with:)`).
     enum FileCompatibility: Sendable {
