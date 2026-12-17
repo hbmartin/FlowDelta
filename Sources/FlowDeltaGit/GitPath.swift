@@ -32,14 +32,24 @@ enum GitPath {
     }
 
     /// A pathspec in ASCII that names `path`, a path outside ASCII, through `:(glob)` magic, so that it reaches git as
-    /// it is: each byte outside ASCII becomes `?`, and `*`, `?`, `[` and `\` are escaped with a `\`.
+    /// it is: `:(glob)` and the path's `globPattern(_:)`.
     ///
     /// Git matches a glob by bytes, and its `?` matches any one byte but `/`, so the pathspec selects `path` and every
-    /// other path that `globSelects(_:_:)` says it does. Unlike a literal pathspec, a glob with a wildcard never
-    /// selects the files under a directory it matches, so it selects no file under a directory named `path` either.
-    /// Git reads the magic only when pathspecs are not literal, so the arguments need `--no-literal-pathspecs`.
+    /// other path that `globSelects(_:_:)` says it does. A glob with a wildcard selects no file under a directory its
+    /// wildcards match, so it selects no file under a directory named `path`. But git first compares a pattern with a
+    /// path as it would a literal pathspec, character for character, so the pathspec also selects a path that reads
+    /// as the pattern does, and every file under a directory of that name: `:(glob)Caf??.swift` selects
+    /// `Caf??.swift/Child.swift`, and `:(glob)a\*??.swift` selects `a\*??.swift`. `globDirectoryExclusion(_:)`
+    /// leaves out that directory. Git reads the magic only when pathspecs are not literal, so the arguments need
+    /// `--no-literal-pathspecs`.
     static func globPathspec(_ path: String) -> String {
-        var pattern = ":(glob)"
+        ":(glob)" + globPattern(path)
+    }
+
+    /// The pattern of `globPathspec(_:)` for `path`, after its magic: each byte outside ASCII becomes `?`, and `*`,
+    /// `?`, `[` and `\` are escaped with a `\`. It is ASCII whatever `path` holds.
+    static func globPattern(_ path: String) -> String {
+        var pattern = ""
         for byte in path.utf8 {
             switch byte {
             case UInt8(ascii: "*"), UInt8(ascii: "?"), UInt8(ascii: "["), UInt8(ascii: "\\"):
@@ -53,11 +63,40 @@ enum GitPath {
         return pattern
     }
 
-    /// Whether `globPathspec(_:)` of `path` selects `other`: they have as many bytes, and `other` has the byte of
-    /// `path` wherever `path` is ASCII, and a byte other than `/` wherever it is not.
+    /// The pathspec that leaves out the files under a directory named as `globPattern(_:)` of `path` reads, which
+    /// `globPathspec(_:)` of `path` also selects. Git reads it so whatever `GIT_LITERAL_PATHSPECS`,
+    /// `GIT_GLOB_PATHSPECS` and `GIT_NOGLOB_PATHSPECS` hold, but only with `--no-literal-pathspecs`.
+    static func globDirectoryExclusion(_ path: String) -> String {
+        ":(exclude,literal)\(globPattern(path))/"
+    }
+
+    /// The pathspecs of `globDirectoryExclusion(_:)` for each of `paths` outside ASCII, but for one whose directory
+    /// holds one of `paths`, which the exclusion would leave out too, as `globDirectoryHolds(_:oneOf:)` finds it.
+    static func globDirectoryExclusions(_ paths: [String]) -> [String] {
+        paths.filter { !isASCII($0) && !globDirectoryHolds($0, oneOf: paths) }.map(globDirectoryExclusion)
+    }
+
+    /// Whether the directory named as `globPattern(_:)` of `path` reads holds one of `paths`, by their bytes.
+    static func globDirectoryHolds(_ path: String, oneOf paths: [String]) -> Bool {
+        let directory = globPattern(path) + "/"
+        return paths.contains { hasPrefix($0, directory) }
+    }
+
+    /// Whether the wildcards of `globPathspec(_:)` of `path` select `other`: they have as many bytes, and `other` has
+    /// the byte of `path` wherever `path` is ASCII, and a byte other than `/` wherever it is not.
     static func globSelects(_ path: String, _ other: String) -> Bool {
-        path.utf8.count == other.utf8.count && zip(path.utf8, other.utf8).allSatisfy { own, byte in
-            own < 0x80 ? own == byte : byte != UInt8(ascii: "/")
+        globSelects(Array(path.utf8), Array(other.utf8))
+    }
+
+    /// `globSelects(_:_:)` for the bytes of two paths, from their byte at `start`, the bytes before which agree.
+    static func globSelects(_ path: [UInt8], _ other: [UInt8], from start: Int = 0) -> Bool {
+        guard path.count == other.count else { return false }
+        var index = start
+        while index < path.count {
+            let (own, byte) = (path[index], other[index])
+            guard own < 0x80 ? own == byte : byte != UInt8(ascii: "/") else { return false }
+            index += 1
         }
+        return true
     }
 }

@@ -70,7 +70,9 @@ extension GitUnifiedDiffCommand {
     /// `GitComparisonPlan` also diffs a file with a path outside ASCII this way, and names that path by its glob
     /// pathspec, as `GitPath.globPathspec(_:)` makes it, in place of `:(literal)`: a glob with a wildcard selects no
     /// file under a directory of its path's name, so only a path in ASCII needs the files under its directory left
-    /// out. The plan uses them only where no other changed path matches either glob, and `renameArguments` never does.
+    /// out. A glob does select the files under a directory named as its pattern reads, which
+    /// `GitPath.globDirectoryExclusions(_:)` leaves out, unless the file's other path lies there. The plan uses them
+    /// only where no other changed path matches either glob, and `renameArguments` never does.
     static func renamePathspecs(oldPath: String, newPath: String, changedPaths: [String]) -> [String]? {
         let paths = [oldPath, newPath]
         // Only a literal pathspec selects the files under a directory of its path's name.
@@ -99,7 +101,7 @@ extension GitUnifiedDiffCommand {
             }
             return others.map { ":(exclude,literal)\($0)" }
         }
-        return files + exclusions
+        return files + exclusions + GitPath.globDirectoryExclusions(paths)
     }
 
     /// The most changed paths `renameArguments(base:target:oldPath:newPath:changedPaths:)` leaves out one by one,

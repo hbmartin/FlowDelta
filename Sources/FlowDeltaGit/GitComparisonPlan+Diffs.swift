@@ -24,20 +24,26 @@ extension GitComparisonPlan {
     /// A renamed file is diffed with `GitUnifiedDiffCommand.renameArguments`, which leaves out the files under a
     /// directory of either of its names, so its diff pairs the paths as the comparison did: given only the two paths,
     /// git can pair the old one with a file in a directory that took its place. Where one name's directory holds the
-    /// other path, it leaves out instead the change list's other paths there, which `changes(runner:)` noted before
-    /// it set aside the files of other languages. Its paths stay pathspecs, so git reads their attributes, which
+    /// other path, it leaves out instead the change list's other paths there, in every language, which
+    /// `changes(runner:limit:)` noted. Its paths stay pathspecs, so git reads their attributes, which
     /// choose the diff algorithm and whether the file is binary, and compares the two sides' modes, so a renamed file
     /// made executable keeps that change. Its command keeps its own global option, `--no-literal-pathspecs`, which
     /// lets its pathspecs carry their magic.
     ///
     /// A path outside ASCII cannot reach git as an argument, so it is named by its glob pathspec, as
     /// `GitPath.globPathspec(_:)` makes it, in ASCII, which also selects any other path of as many bytes that agrees
-    /// with it wherever it is ASCII. Git could pair such a path with the file, so where one of the comparison's other
-    /// changed paths matches, as `changes(runner:)` noted, the file is diffed with the whole comparison instead. So is
-    /// a rename that would leave out more than a few hundred paths. The whole comparison's diff runs once, beside the
-    /// others, however many files need it, and is read as it arrives, keeping only the patches that name their paths.
-    /// Each keeps its own patch from their bytes, as `GitWholeDiff` finds it, so that another file's patch need not be
-    /// UTF-8. That diff is one of the eight, so seven others run beside it.
+    /// with it wherever it is ASCII, and a path that reads as its pattern does. Git could pair such a path with the
+    /// file, so where one of the comparison's other changed paths matches, as `changes(runner:limit:)` noted, the file
+    /// is diffed with the whole comparison instead. So is a rename that would leave out more than a few hundred paths.
+    /// The files under a directory named as the pattern reads are left out by `GitPath.globDirectoryExclusions(_:)`.
+    /// A diff by glob pathspecs that still pairs the file's paths otherwise than the change does, as
+    /// `GitPatchSection.pairs(_:path:oldPath:)` checks, or holds no patch of the file, is set aside, and the file
+    /// diffed with the whole comparison too, by a run of that diff once the others have ended.
+    ///
+    /// The whole comparison's diff runs once, beside the others, however many files need it, and is read as it
+    /// arrives, keeping only the patches that name their paths. Each keeps its own patch from their bytes, as
+    /// `GitWholeDiff` finds it, so that another file's patch need not be UTF-8. That diff is one of the eight, so
+    /// seven others run beside it.
     ///
     /// An untracked file is compared with `/dev/null` through `git diff --no-index`. A file the index no longer tracks
     /// gets an empty placeholder here, and `diffAgainstDisk` once its texts are read.
@@ -48,12 +54,16 @@ extension GitComparisonPlan {
         let needsWhole = !wholePaths.isEmpty
         async let whole = wholeDiff(keeping: wholePaths, runner: runner)
         let topLevel = topLevel
-        let diffs = try await Array(zip(changes, commands)).concurrentMap(
+        // Nil for a change whose patch comes from the whole comparison's diff.
+        let diffs: [String?] = try await Array(zip(changes, commands)).concurrentMap(
             maximumConcurrency: Self.maximumConcurrentDiffs - (needsWhole ? 1 : 0)
         ) { change, command in
             switch command {
             case let .paths(arguments):
                 let output = try await runner.run(arguments, in: topLevel)
+                guard change.pathArguments.allSatisfy(GitPath.isASCII)
+                    || GitPatchSection.pairs(output, path: change.displayPath, oldPath: change.oldPath)
+                else { return nil }
                 return try GitCommandRunner.decode(
                     GitUnifiedDiffCommand.patch(in: output, path: change.displayPath, oldPath: change.oldPath),
                     context: "diff for \(change.displayPath)"
@@ -64,16 +74,28 @@ extension GitComparisonPlan {
                     arguments: arguments,
                     path: change.displayPath
                 )
-            case .wholeComparison, .placeholder:
+            case .wholeComparison:
+                return nil
+            case .placeholder:
                 return ""
             }
         }
-        guard let whole = try await whole else { return diffs }
+        let planned = try await whole
+        let unpaired = zip(changes, commands).enumerated().filter { index, pair in
+            diffs[index] == nil && pair.1 != .wholeComparison
+        }
+        let retried = try await wholeDiff(
+            keeping: unpaired.flatMap { _, pair in [pair.0.oldPath, pair.0.newPath].compactMap(\.self) },
+            runner: runner
+        )
         return try zip(changes, commands).enumerated().map { index, pair in
             let (change, command) = pair
-            guard command == .wholeComparison else { return diffs[index] }
+            if let diff = diffs[index] {
+                return diff
+            }
+            let whole = command == .wholeComparison ? planned : retried
             return try GitCommandRunner.decode(
-                whole.patch(path: change.displayPath, oldPath: change.oldPath),
+                whole?.patch(path: change.displayPath, oldPath: change.oldPath) ?? Data(),
                 context: "diff for \(change.displayPath)"
             )
         }
@@ -97,6 +119,7 @@ extension GitComparisonPlan {
                     base: baseSide,
                     target: targetSide,
                     paths: change.pathArguments.map(GitPath.globPathspec)
+                        + GitPath.globDirectoryExclusions(change.pathArguments)
                 ))
             }
             guard !change.sharesGlobPathspec, let pathspecs = GitUnifiedDiffCommand.renamePathspecs(

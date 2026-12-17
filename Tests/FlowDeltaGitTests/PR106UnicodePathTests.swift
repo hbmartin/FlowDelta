@@ -79,7 +79,7 @@ final class PR106UnicodePathTests: XCTestCase {
                 let runs = try String(contentsOf: log, encoding: .utf8).split(separator: "\n")
                 XCTAssertEqual(runs.filter { $0.contains(" -U0 ") && $0.hasSuffix(" --") }.count, 0, context)
                 for path in [name, nested] {
-                    let pathspec = " -- \(GitPath.globPathspec(path))"
+                    let pathspec = " -- \(GitPath.globPathspec(path)) \(GitPath.globDirectoryExclusion(path))"
                     XCTAssertEqual(runs.filter { $0.contains(" -U0 ") && $0.hasSuffix(pathspec) }.count, 1, context)
                 }
                 XCTAssertEqual(runs.filter { $0.hasSuffix(" -- Plain.swift") }.count, 1, context)
