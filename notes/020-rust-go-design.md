@@ -13,6 +13,13 @@ Started 2026-12-12 from `origin/main` at `b283f8d`, on the branch `claude/rust-g
   - **Generic calls.** In 0.25, `Pick[int](x)` parses as a call whose function is an `index_expression`. `goInstantiatedCallee` reads it as a call to `Pick` when the operand names a declared generic function. Any other indexed callee, such as `handlers[k]()`, is still dropped.
 - **tree-sitter-swift 0.7.4 was not adopted.** It parses `a + f(2)` as `(a + f)(2)`, which breaks call sites and data flow. Swift stays on 0.7.3.
 - **tree-sitter-rust 0.24.2.** It is ABI 15. Its manifest lists `parser.c` and `scanner.c` and uses ChimeHQ's SwiftTreeSitter, so it resolves beside the other grammars.
+- **SwiftTreeSitter 0.10.0 (2026-12-17).** Upstream deleted the `0.25.0` tag that FlowDelta required exactly, sometime between 2026-12-15 and 2026-12-17. `ChimeHQ/SwiftTreeSitter` and `tree-sitter/swift-tree-sitter` now list only 0.9.0 and 0.10.0. A lockfile still checked out the pinned commit `08ef81eb`, but any fresh resolution failed: "no versions of 'swifttreesitter' match the requirement 0.25.0". That broke GitX too, since it resolves FlowDelta's graph.
+  - FlowDelta now requires exact 0.10.0 (`f97df585`), the newest tag. It is `08ef81eb` plus 14 commits.
+  - Those commits add API (`Node.text`, `Tree.applyEdit`, public `LanguageLayer.apply(_:)` and `parse(with:affecting:resolveSublayers:)`) and fix `LanguageConfiguration`, which FlowDelta does not use. They also rename `Parser.parse(_:)`'s internal parameter name. FlowDelta's own `Node` extension adds only `cursorChildren`.
+  - The core requirement is still `.upToNextMinor(from: "0.25.0")`, so the runtime stays at 0.25.10.
+  - Every grammar's SwiftTreeSitter requirement (`from: "0.8.0"` or `from: "0.9.0"`) admits 0.10.0, and the `ChimeHQ/SwiftTreeSitter` URL keeps the package identity the grammars share.
+  - A revision pin would not do: SwiftPM rejects a semantically versioned package whose dependencies use revisions (note 010).
+  - The root, IndexStore and benchmark lockfiles moved only this pin. swift-argument-parser stays at 0.5.0 in the root lockfile, because GitX's Sparkle 2.11.0 still allows only 0.4.3 to below 1.0.
 
 ## Rust
 
