@@ -36,6 +36,9 @@ extension GitComparisonPlan {
     /// file, so where one of the comparison's other changed paths matches, as `changes(runner:)` noted, the file is
     /// diffed with the whole comparison instead. So is a rename that would leave out more than a few hundred paths.
     /// The files under a directory named as the pattern reads are left out by `GitPath.globDirectoryExclusions(_:)`.
+    /// A diff by glob pathspecs that still pairs the file's paths otherwise than the change does, as
+    /// `GitPatchSection.pairs(_:path:oldPath:)` checks, or holds no patch of the file, is set aside, and the file
+    /// diffed with the whole comparison too, by a run of that diff once the others have ended.
     ///
     /// The whole comparison's diff runs once, beside the others, however many files need it, and is read as it
     /// arrives, keeping only the patches that name their paths. Each keeps its own patch from their bytes, as
@@ -51,12 +54,16 @@ extension GitComparisonPlan {
         let needsWhole = !wholePaths.isEmpty
         async let whole = wholeDiff(keeping: wholePaths, runner: runner)
         let topLevel = topLevel
-        let diffs = try await Array(zip(changes, commands)).concurrentMap(
+        // Nil for a change whose patch comes from the whole comparison's diff.
+        let diffs: [String?] = try await Array(zip(changes, commands)).concurrentMap(
             maximumConcurrency: Self.maximumConcurrentDiffs - (needsWhole ? 1 : 0)
         ) { change, command in
             switch command {
             case let .paths(arguments):
                 let output = try await runner.run(arguments, in: topLevel)
+                guard change.pathArguments.allSatisfy(GitPath.isASCII)
+                    || GitPatchSection.pairs(output, path: change.displayPath, oldPath: change.oldPath)
+                else { return nil }
                 return try GitCommandRunner.decode(
                     GitUnifiedDiffCommand.patch(in: output, path: change.displayPath, oldPath: change.oldPath),
                     context: "diff for \(change.displayPath)"
@@ -67,16 +74,28 @@ extension GitComparisonPlan {
                     arguments: arguments,
                     path: change.displayPath
                 )
-            case .wholeComparison, .placeholder:
+            case .wholeComparison:
+                return nil
+            case .placeholder:
                 return ""
             }
         }
-        guard let whole = try await whole else { return diffs }
+        let planned = try await whole
+        let unpaired = zip(changes, commands).enumerated().filter { index, pair in
+            diffs[index] == nil && pair.1 != .wholeComparison
+        }
+        let retried = try await wholeDiff(
+            keeping: unpaired.flatMap { _, pair in [pair.0.oldPath, pair.0.newPath].compactMap(\.self) },
+            runner: runner
+        )
         return try zip(changes, commands).enumerated().map { index, pair in
             let (change, command) = pair
-            guard command == .wholeComparison else { return diffs[index] }
+            if let diff = diffs[index] {
+                return diff
+            }
+            let whole = command == .wholeComparison ? planned : retried
             return try GitCommandRunner.decode(
-                whole.patch(path: change.displayPath, oldPath: change.oldPath),
+                whole?.patch(path: change.displayPath, oldPath: change.oldPath) ?? Data(),
                 context: "diff for \(change.displayPath)"
             )
         }

@@ -121,6 +121,28 @@ final class PR109GlobPathspecTests: XCTestCase {
         }
     }
 
+    /// A git that ignores the pathspecs that leave files out pairs `Café.swift`, in its diff by glob pathspec, with
+    /// `Caf??.swift/Child.swift`, as the comparison did not. The diff is checked against the change git listed, and
+    /// the file takes its patch from the whole comparison's diff instead.
+    func testADiffByGlobPathspecThatPairsAFileOtherwiseFallsBackToTheWholeComparison() async throws {
+        let name = "Caf\u{E9}.swift"
+        let child = "Caf??.swift/Child.swift"
+        let repository = try TemporaryGitRepository()
+        let base = try repository.commitTree([(child, Self.body)])
+        let target = try repository.commitTree([("Moved.swift", Self.body), (name, Self.longer)])
+        let log = repository.url.appendingPathComponent(".git/flowdelta-runs")
+        let executable = try Self.git(noting: log, dropping: [":(exclude"], in: repository)
+
+        let comparison = try await GitCLIRevisionProvider(executableURL: executable, environment: nil).comparison(
+            repositoryURL: repository.url,
+            spec: RevisionSpec(base: .commit(base), target: .commit(target))
+        )
+
+        try Self.assertMovedChild(child, andAdded: name, in: comparison, "")
+        let diffs = try Self.unifiedDiffs(in: log)
+        XCTAssertEqual(diffs.filter { $0.hasSuffix(" --") }.count, 1, diffs.joined(separator: "\n"))
+    }
+
     /// `a*é.swift` was deleted while `Src.swift`, whose lines are the deleted file's and one more, moved unchanged
     /// to `a\*??.swift`, the very characters of the deleted file's glob pattern. Git selects a path that reads as a
     /// pattern does, so the deleted file's diff by its glob paired it with `a\*??.swift`, and held one line. The
