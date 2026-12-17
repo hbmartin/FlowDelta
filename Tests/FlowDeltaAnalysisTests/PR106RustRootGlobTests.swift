@@ -97,8 +97,8 @@ final class PR106RustRootGlobTests: XCTestCase, RustResolutionFixtures {
     /// `a` re-exports the root's `z` as `w` and `b` the root's `w` as `z`, so each of the two reads the other through
     /// the root's globs, and `e` declares a module `z` that the root's glob of it brings in. Both `::w` and `::z` so
     /// name `e::z`, as Cargo builds them. A query that reads one of them reads the other through it with the first in
-    /// progress, so the answer it reads on the way is cut short and does not settle, and each name is the same whether
-    /// a query reads it alone or after the other.
+    /// progress, and the two settle together once the first ends, so each name is the same whether a query reads it
+    /// alone or after the other.
     func testWhatAQuerySettlesDoesNotDependOnTheOrderItReadsIn() {
         var context = RustModules.RevisionContext()
         context.editions = ["src": 2015]

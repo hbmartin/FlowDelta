@@ -5,7 +5,7 @@ import XCTest
 
 /// Rust 2015 paths that start with `::` and name a module that a glob of the crate root brings in, after PR #108: an
 /// item of the type namespace shadows the module that its source globs only where it is declared whenever its module
-/// is, and a bare `use` path of Rust 2015 starts at the crate root.
+/// is, a bare `use` path of Rust 2015 starts at the crate root, and the reads of a re-export cycle settle together.
 final class PR108RustRootGlobTests: XCTestCase, RustResolutionFixtures {
     /// `left` declares a struct `x` only with the feature `hide`, in each of the ways a configuration predicate can
     /// remove it: on the struct, through `cfg_attr`, on one of two inline `left` modules, or on one of two `mod`
@@ -129,6 +129,54 @@ final class PR108RustRootGlobTests: XCTestCase, RustResolutionFixtures {
         }
     }
 
+    /// Four modules that the root globs each re-export a chain of nine aliases that starts at `::w`, and `::w` is in
+    /// a cycle: `p` re-exports the root's `z` as `w`, `q` the root's `w` as `z`, and `e` declares the module `z`.
+    /// Cargo builds it, and the import of `::m9::helper` calls `e::z::helper`. The reads of the cycle settle together
+    /// once the first of them ends, so each alias of the chain is read once, in moments, rather than in a time that
+    /// grows with the four globs to the power of the chain's length.
+    func testAnAliasChainThatReadsThroughAReExportCycleSettlesEachAliasOnce() throws {
+        let hops = (["    pub use ::w as m1;"] + (2 ... 9).map { "    pub use ::m\($0 - 1) as m\($0);" })
+            .joined(separator: "\n")
+        let sources = ["a", "b", "c", "d"]
+        let text = (sources + ["p", "q", "e"]).map { "pub use ::\($0)::*;\n" }.joined()
+            + "mod p { pub use ::z as w; }\nmod q { pub use ::w as z; }\nmod e { pub mod z { pub fn helper() {} } }\n"
+            + sources.map { "mod \($0) {\n\(hops)\n}\n" }.joined()
+            + "mod sub {\n    use ::m9::helper;\n    pub fn call() { helper() }\n}\n"
+        let start = Self.processorTime()
+        let report = try analyzeRust(["src/lib.rs": text], editions: ["src": 2015])
+        let elapsed = Self.processorTime() - start
+        XCTAssertLessThan(elapsed, 2)
+        XCTAssertEqual(callEdges(in: report, from: ["sub.call"]), ["sub.call -> e.z.helper direct added"])
+    }
+
+    /// `p` re-exports the root's `z` as `w` and `q` the root's `w` as `z`, and `e` declares the module `z`, as Cargo
+    /// builds them. A query that reads `::w` reads `::z` on the way with `::w` in progress, and once `::w` ends, both
+    /// settle, so the query gives `::z` again without reading it.
+    func testTheReadsOfACycleSettleTogether() {
+        var context = RustModules.RevisionContext()
+        context.editions = ["src": 2015]
+        let index = RustModules.Index(snapshots: [
+            SourceSnapshot(path: "src/lib.rs", revision: RevisionIdentity("r"), language: .rust, text: """
+            pub use ::p::*;
+            pub use ::q::*;
+            pub use ::e::*;
+            mod p { pub use ::z as w; }
+            mod q { pub use ::w as z; }
+            mod e { pub mod z {} }
+            mod sub {}
+            """).with(rustRevisionContext: context)
+        ])
+        let reading = RustModules.RootReading()
+        let root = RustModules.Module(crate: "src/lib.rs", path: [])
+        let found = index.qualifierModules(
+            ["w"], from: .init(crate: "src/lib.rs", path: ["sub"]), imports: [], absolute: true, reading: reading
+        )
+        let module: Set<RustModules.Module> = [.init(crate: "src/lib.rs", path: ["e", "z"])]
+        XCTAssertEqual(found, module)
+        XCTAssertEqual(reading.settled[.globbed(name: "w", root: root)], module)
+        XCTAssertEqual(reading.settled[.globbed(name: "z", root: root)], module)
+    }
+
     /// The callers of `helper` through `::x` that the tests share: a named import of `::x::helper`, a glob of `::x`
     /// and a direct path.
     private static let callers = """
@@ -158,4 +206,11 @@ final class PR108RustRootGlobTests: XCTestCase, RustResolutionFixtures {
         pub fn call() { helper() }
     }
     """
+
+    /// The processor time that every thread of the test's process has run for, in seconds.
+    private static func processorTime() -> Double {
+        var time = timespec()
+        clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &time)
+        return Double(time.tv_sec) + Double(time.tv_nsec) / 1e9
+    }
 }
