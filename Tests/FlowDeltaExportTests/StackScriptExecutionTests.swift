@@ -133,6 +133,41 @@ final class StackScriptExecutionTests: XCTestCase {
         XCTAssertEqual(try repository.show("stack/2-a", "b.swift"), "1\n")
     }
 
+    /// A file renamed to the other spelling of its path, with its accent decomposed where the base precomposed it,
+    /// leaves no file at its old spelling: the branch's tree is the target's.
+    func testARenameToTheOtherSpellingOfItsPathLeavesOnlyTheNewSpelling() throws {
+        let (precomposed, decomposed) = ("Caf\u{e9}.swift", "Cafe\u{301}.swift")
+        let text = "func cafe() {\n}\n"
+        let baseID = try repository.commitTree([(precomposed, text), ("Other.swift", "1\n")], message: "base")
+        let targetID = try repository.commitTree([(decomposed, text), ("Other.swift", "1\n")], message: "target")
+        try repository.git("reset", "-q", "--hard", baseID)
+        func snapshot(_ path: String, _ revision: String) -> SourceSnapshot {
+            SourceSnapshot(path: path, revision: RevisionIdentity(revision), language: .swift, text: text)
+        }
+        let report = RevisionFlowDeltaReport(
+            base: RevisionIdentity(baseID),
+            target: RevisionIdentity(targetID),
+            files: [FileFlowDelta(
+                comparison: FileComparison(old: snapshot(precomposed, baseID), new: snapshot(decomposed, targetID)),
+                entityChanges: [],
+                functionDeltas: []
+            )]
+        )
+
+        let result = try repository.run(script(report))
+
+        XCTAssertEqual(result.status, 0, result.error)
+        XCTAssertEqual(result.error, "")
+        XCTAssertEqual(
+            try repository.files(at: "HEAD").map(PathSpellings.spelled),
+            [#"Cafe\u{301}.swift"#, "Other.swift"]
+        )
+        XCTAssertEqual(
+            try repository.git("rev-parse", "HEAD^{tree}"),
+            try repository.git("rev-parse", "\(targetID)^{tree}")
+        )
+    }
+
     func testScriptRefusesUntrackedAndIgnoredFilesItWouldOverwrite() throws {
         let base = ["keep.swift": "1\n"]
         let target = ["keep.swift": "2\n", "a.swift": "theirs\n"]

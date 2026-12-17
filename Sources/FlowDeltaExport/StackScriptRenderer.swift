@@ -93,8 +93,9 @@ public struct FlowStackScriptRenderer: Sendable {
         }
         let names = branchNames(for: plan, prefix: options.branchPrefix)
         let count = plan.slices.count
-        // A path that another file is renamed to is written by that file's checkout, so it is never removed.
-        let newPaths = Set(plan.slices.flatMap(\.files).compactMap(\.newPath))
+        // A path that another file is renamed to is written by that file's checkout, so it is never removed. A path
+        // is its bytes, so the other spelling of a path, with an accent composed the other way, is still removed.
+        let newPaths = Set(plan.slices.flatMap(\.files).compactMap { $0.newPath.map(ExactPath.init) })
         let operations = plan.slices.map { Self.fileOperations(of: $0, keeping: newPaths) }
         var lines = Self.header(count: count, base: base, target: target)
         lines += StackScriptChecks.lines(
@@ -132,13 +133,17 @@ public struct FlowStackScriptRenderer: Sendable {
     }
 
     /// The paths a slice removes with `git rm` and checks out from the target, in the order the script runs them.
+    ///
+    /// A renamed file's old path is removed unless some file of the plan is renamed or added to it. Paths compare by
+    /// their bytes, as Git compares them, so a rename that only composes an accent the other way removes the old
+    /// spelling.
     private static func fileOperations(
         of slice: FlowStackSlice,
-        keeping newPaths: Set<String>
+        keeping newPaths: Set<ExactPath>
     ) -> [StackFileOperation] {
         slice.files.flatMap { file -> [StackFileOperation] in
             var operations: [StackFileOperation] = []
-            if let oldPath = file.oldPath, oldPath != file.newPath, !newPaths.contains(oldPath) {
+            if let oldPath = file.oldPath, !newPaths.contains(ExactPath(oldPath)) {
                 operations.append(StackFileOperation(path: oldPath, removes: true))
             }
             if let newPath = file.newPath {

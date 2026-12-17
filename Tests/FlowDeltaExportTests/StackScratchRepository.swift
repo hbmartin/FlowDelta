@@ -45,6 +45,26 @@ final class StackScratchRepository {
         return try git("rev-parse", "HEAD")
     }
 
+    /// Commits `files`, each a path and its text, as the whole tree, and returns the commit ID.
+    ///
+    /// Only the index is written, so the working tree is left as it is, and the paths reach git byte for byte on its
+    /// standard input: a file system such as APFS holds one file for two names that differ only in how an accent is
+    /// composed. Git on macOS also precomposes the accents of the paths it is given, by default, so the repository
+    /// stops doing that, as git elsewhere never does, and a script's decomposed path stays decomposed.
+    @discardableResult
+    func commitTree(_ files: [(path: String, text: String)], message: String) throws -> String {
+        try git("config", "core.precomposeunicode", "false")
+        var entries = Data()
+        for file in files {
+            let blob = try git(["hash-object", "-w", "--stdin"], input: Data(file.text.utf8))
+            entries += Data("100644 \(blob)\t".utf8) + Data(file.path.utf8) + Data([0])
+        }
+        try git("read-tree", "--empty")
+        try git(["update-index", "-z", "--index-info"], input: entries)
+        try git("commit", "-q", "--allow-empty", "-m", message)
+        return try git("rev-parse", "HEAD")
+    }
+
     func write(_ text: String, to path: String) throws {
         let file = url.appendingPathComponent(path)
         try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -74,7 +94,13 @@ final class StackScratchRepository {
     /// Runs git in the repository and returns its trimmed standard output.
     @discardableResult
     func git(_ arguments: String...) throws -> String {
-        let result = try execute("/usr/bin/git", arguments)
+        try git(arguments)
+    }
+
+    /// Runs git in the repository with `input` on its standard input, and returns its trimmed standard output.
+    @discardableResult
+    func git(_ arguments: [String], input: Data? = nil) throws -> String {
+        let result = try execute("/usr/bin/git", arguments, input: input)
         if result.status != 0 {
             throw NSError(
                 domain: "StackScratchRepository",
@@ -118,7 +144,8 @@ final class StackScratchRepository {
         _ executable: String,
         _ arguments: [String],
         path: String? = nil,
-        in directory: URL? = nil
+        in directory: URL? = nil,
+        input: Data? = nil
     ) throws -> StackProcessResult {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
@@ -131,9 +158,18 @@ final class StackScratchRepository {
         }
         let output = Pipe()
         let error = Pipe()
+        let standardInput = Pipe()
         process.standardOutput = output
         process.standardError = error
+        if input != nil {
+            process.standardInput = standardInput
+        }
         try process.run()
+        if let input {
+            // The inputs are a few short lines, well inside a pipe's buffer, so writing them first cannot block.
+            try standardInput.fileHandleForWriting.write(contentsOf: input)
+            try standardInput.fileHandleForWriting.close()
+        }
         let outputData = output.fileHandleForReading.readDataToEndOfFile()
         let errorData = error.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
