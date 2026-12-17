@@ -342,6 +342,32 @@ final class PR107PathIdentityTests: XCTestCase {
         XCTAssertEqual(marks.marks, [])
     }
 
+    /// The type parameters in scope in each changed generic function are kept for the files at both spellings of a
+    /// path, which concern grouping reads to tell a type parameter from a type.
+    func testTwinFilesKeepTheTypeScopesOfTheirFunctions() throws {
+        let generic = { (name: String, parameter: String, body: String) in
+            "func \(name)<\(parameter)>(_ x: \(parameter)) -> \(parameter) {\n\(body)}\n"
+        }
+        let report = try PathTwins.analyze([
+            (
+                "\(decomposed)/A.swift",
+                generic("a", "Item", "    x\n"),
+                generic("a", "Item", "    print(x)\n    return x\n")
+            ),
+            (
+                "\(precomposed)/A.swift",
+                generic("b", "Value", "    x\n"),
+                generic("b", "Value", "    print(x)\n    return x\n")
+            )
+        ])
+
+        let scopes = try XCTUnwrap(report.concernTypeScopes)
+        XCTAssertEqual(
+            scopes.values.flatMap(\.values).sorted { $0.lexicographicallyPrecedes($1) },
+            [["Item"], ["Value"]]
+        )
+    }
+
     // MARK: Support
 
     /// A report of two Swift files at the two spellings of one path: the decomposed one fails on its target side,

@@ -50,7 +50,7 @@ struct AnalysisPipeline: Sendable {
         var newLanguages: [ExactPath: SourceLanguage] = [:]
         var oldRust: [ExactPath: RustModules.FileFacts] = [:]
         var newRust: [ExactPath: RustModules.FileFacts] = [:]
-        var targetAnalyses: [String: SourceFileAnalysis] = [:]
+        var targetAnalyses: [ExactPath: SourceFileAnalysis] = [:]
         for file in files {
             let matches = !file.failedOnEitherSide
             if let analysis = file.old.analysis, let snapshot = file.comparison.old {
@@ -68,7 +68,7 @@ struct AnalysisPipeline: Sendable {
                     if let facts = snapshot.rustFacts {
                         newRust[ExactPath(snapshot.path)] = facts
                     }
-                    targetAnalyses[snapshot.path] = analysis
+                    targetAnalyses[ExactPath(snapshot.path)] = analysis
                     newEntities.append(contentsOf: analysis.entities)
                 }
             }
@@ -243,7 +243,7 @@ struct AnalysisPipeline: Sendable {
         let scopes = try swiftExtensionScopes.resolve(
             for: failures.analyzed(in: assembled.files),
             target: revision.comparison.target,
-            analyses: revision.targetAnalyses.filter { !failures.contains(path: $0.key) },
+            analyses: revision.targetAnalyses.filter { !failures.contains(path: $0.key.path) },
             unavailablePaths: Set(assembled.files.filter(failures.contains).compactMap { $0.comparison.new?.path }),
             limits: limits
         )
@@ -413,8 +413,8 @@ struct TriagedRevision: Sendable {
     /// The changes of each file in `files`, by index.
     let fileChanges: [[EntityChange]]
     let flowRequests: [FlowRequest]
-    /// The target side of each file by path, for resolving concern type scopes.
-    let targetAnalyses: [String: SourceFileAnalysis]
+    /// The target side of each file by the bytes of its path, for resolving concern type scopes.
+    let targetAnalyses: [ExactPath: SourceFileAnalysis]
 }
 
 /// The outcome of one flow request: a function delta, or the diagnostic that explains its absence, and the flow
