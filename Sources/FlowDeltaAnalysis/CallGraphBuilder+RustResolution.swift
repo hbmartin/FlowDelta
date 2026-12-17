@@ -13,26 +13,32 @@ struct RustDotReceiver {
     /// candidate's node, for an impl that reaches the type only through some of the modules that include its file
     /// (`rustInclusions(of:at:receiver:for:)`). The trait in scope is checked as these modules name it.
     var inclusions: [StableID: Set<RustModules.Module>] = [:]
+    /// Where the receiver's type is written, which is where its generic arguments are read, when that is known.
+    var site: (module: RustModules.Module, scope: MemberScope)?
 }
 
 extension CallResolver {
     /// Each module that compiles the caller names the receiver's type by its own origins, and checks the impls of the
     /// type's crate and of its own crate with the traits in scope there. A file that a library and a binary both
     /// compile can so reach a different impl in each crate, and the call has a target only when every module that
-    /// names the type agrees on one. A module that names no origin says nothing.
+    /// names the type agrees on one. A module that names no origin says nothing. The type is written at
+    /// `typeScope`, in `typeModule` or else in each module that names it.
     func resolveRustReceiver(
         _ origins: [RustModules.Module: Set<RustModules.Module>],
         indirections: [String]?,
         pinned: Bool = false,
+        typeScope: MemberScope? = nil,
+        typeModule: RustModules.Module? = nil,
         site: CallSite,
         for caller: Caller
     ) -> Resolved? {
         var answer: Resolved?
         for (module, owned) in origins {
             for origin in owned {
-                let receiver = RustDotReceiver(
+                var receiver = RustDotReceiver(
                     crate: origin.crate, module: module, indirections: indirections, isPinned: pinned
                 )
+                receiver.site = typeScope.map { (typeModule ?? module, $0) }
                 guard let found = resolveTypePath(origin.path, written: nil, site: site, for: caller, rust: receiver),
                       answer == nil || answer?.node == found.node
                 else { return nil }
@@ -71,7 +77,7 @@ extension CallResolver {
               callable.rustModules.contains(where: { $0.path != first.path })
         else { return false }
         return Set([crate, receiver.module?.crate].compactMap(\.self)).contains { declaring in
-            rustInclusions(of: callable, in: declaring, naming: path, of: crate, for: caller)?.isEmpty == false
+            rustInclusions(of: callable, in: declaring, naming: path, of: receiver, for: caller)?.isEmpty == false
         }
     }
 
@@ -88,22 +94,29 @@ extension CallResolver {
         guard let crate = receiver.crate else { return nil }
         guard !index.isRustCrate(crate, at: callable.path, side: side) else {
             guard callable.rustModules.count(where: { $0.crate == crate }) > 1,
-                  let reaching = rustInclusions(of: callable, in: crate, naming: path, of: crate, for: caller),
+                  let reaching = rustInclusions(of: callable, in: crate, naming: path, of: receiver, for: caller),
                   !reaching.isEmpty
             else { return nil }
             return reaching.union(callable.rustModules.filter { $0.crate != crate })
         }
         guard let module = receiver.module, index.isRustCrate(module.crate, at: callable.path, side: side)
         else { return [] }
-        return rustInclusions(of: callable, in: module.crate, naming: path, of: crate, for: caller) ?? []
+        return rustInclusions(of: callable, in: module.crate, naming: path, of: receiver, for: caller) ?? []
     }
 
-    /// The modules of `declaring` that declare the impl and whose written self type names the type at `path` of
-    /// `crate` alone, with the imports in scope where each declares it; nil for an impl of no trait or no self type.
+    /// The modules of `declaring` that declare the impl and whose written self type names the receiver's type at
+    /// `path` alone, with the imports in scope where each declares it, and with no generic argument known to differ
+    /// from the receiver's where that is written (`MemberTypeNames.rustArgumentsDiffer`), as an impl for `Token<u8>`
+    /// is none of `Token<u16>`'s; nil for an impl of no trait or no self type, or for a receiver of unknown type.
     private func rustInclusions(
-        of callable: Callable, in declaring: String, naming path: [String], of crate: String, for caller: Caller
+        of callable: Callable,
+        in declaring: String,
+        naming path: [String],
+        of receiver: RustDotReceiver,
+        for caller: Caller
     ) -> Set<RustModules.Module>? {
-        guard let owner = callable.rustImplOwner, let declared = callable.rustTraitScope else { return nil }
+        guard let crate = receiver.crate, let owner = callable.rustImplOwner, let declared = callable.rustTraitScope
+        else { return nil }
         let names = index.typeNames(on: caller.scope.side)
         let type = MemberTypeNames.nominalRustOwner(RustModules.Module(crate: crate, path: path))
         return callable.rustModules.filter { declaration in
@@ -111,7 +124,14 @@ extension CallResolver {
             let owners = names.rustQualifiedOwners(
                 RustModules.receiverPointee(owner), in: declaration, scope: declared
             )
-            return owners.count == 1 && owners.allSatisfy { MemberTypeNames.nominalRustOwner($0) == type }
+            guard owners.count == 1, owners.allSatisfy({ MemberTypeNames.nominalRustOwner($0) == type }) else {
+                return false
+            }
+            guard let site = receiver.site, let parameters = callable.rustImplParameters, let last = path.last
+            else { return true }
+            return !names.rustArgumentsDiffer(
+                owner, in: declaration, scope: declared, parameters: parameters, from: last, at: site
+            )
         }
     }
 
@@ -154,6 +174,7 @@ extension CallResolver {
             index.rustTypeOriginsByModule(owner, in: scope),
             indirections: RustModules.receiverIndirections(owner),
             pinned: wrapped != nil,
+            typeScope: scope,
             site: site,
             for: caller
         )
