@@ -114,9 +114,10 @@ extension RustModules {
             let order = start()
             let first = ended.count
             var last: [SettledRead: Set<Module>] = [:]
+            var approximated: Set<SettledRead> = []
             var rounds = 0
             defer {
-                for member in last.keys {
+                for member in approximated {
                     previous[member] = nil
                 }
             }
@@ -153,6 +154,7 @@ extension RustModules {
                     return found
                 }
                 previous.merge(group) { $1 }
+                approximated.formUnion(group.keys)
                 last = group
             }
         }
