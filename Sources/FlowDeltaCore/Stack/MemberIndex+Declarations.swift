@@ -98,11 +98,11 @@ extension MemberIndex {
     }
 
     static func indexDeclarations(
-        _ entities: [Side: [String: [SourceEntity]]],
-        readers: [Side: [String: MemberReader]],
+        _ entities: [Side: [ExactPath: [SourceEntity]]],
+        readers: [Side: [ExactPath: MemberReader]],
         scriptPaths: [Side: ScriptModulePaths],
         localClasses: ScriptLocalClassIndex,
-        captures: [Side: [String: PythonCaptureIndex]],
+        captures: [Side: [ExactPath: PythonCaptureIndex]],
         names: inout [Side: MemberTypeNames]
     ) -> [Side: Declarations] {
         var result: [Side: Declarations] = [:]

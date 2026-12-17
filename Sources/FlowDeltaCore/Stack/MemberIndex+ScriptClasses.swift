@@ -3,7 +3,7 @@ struct ScriptLocalClassIndex {
     let membership: [MemberIndex.Side: [StableID: ScriptLocalClassID]]
     let changes: [MemberIndex.Side: [ScriptLocalClassID: StableID]]
 
-    init(entities: [MemberIndex.Side: [String: [SourceEntity]]], files: [FileFlowDelta]) {
+    init(entities: [MemberIndex.Side: [ExactPath: [SourceEntity]]], files: [FileFlowDelta]) {
         let classes = entities.mapValues(Self.scriptClassMembership)
         var classChanges: [MemberIndex.Side: [ScriptLocalClassID: StableID]] = [:]
         for file in files {
@@ -19,9 +19,10 @@ struct ScriptLocalClassIndex {
         changes = classChanges
     }
 
-    private static func scriptClassMembership(_ files: [String: [SourceEntity]]) -> [StableID: ScriptLocalClassID] {
+    private static func scriptClassMembership(_ files: [ExactPath: [SourceEntity]]) -> [StableID: ScriptLocalClassID] {
         var members: [StableID: ScriptLocalClassID] = [:]
-        for (path, entities) in files {
+        for (file, entities) in files {
+            let path = file.path
             guard let language = SourceLanguage(path: path), MemberFamily(language) == .script,
                   entities.contains(where: { $0.kind == .type && $0.body.kind == "class_body" })
             else { continue }

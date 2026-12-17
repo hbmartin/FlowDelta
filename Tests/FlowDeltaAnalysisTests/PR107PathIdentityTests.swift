@@ -127,4 +127,27 @@ final class PR107PathIdentityTests: XCTestCase {
 
         XCTAssertEqual(PathTwins.changes(in: report), [["moved A@precomposed/a.go -> decomposed/a.go"]])
     }
+
+    // MARK: Members
+
+    /// A method stays a member of its type, though a function of the file at the other spelling of its path spans
+    /// its offsets, so a call through a value of the type reaches it.
+    func testAMethodIsNotTakenForALocalOfTheOtherSpellingsFunction() throws {
+        let outer = "package cafe\n\nfunc Outer() {\n\tprintln(\"a body longer than the other file's whole text\")\n}\n"
+        let counter = "package cafe\ntype Counter struct{}\nfunc (c Counter) Value() int { return 1 }\n"
+        let report = try PathTwins.analyze([
+            ("\(decomposed)/a.go", outer, outer.replacingOccurrences(of: "longer", with: "much longer")),
+            ("\(precomposed)/a.go", counter, counter.replacingOccurrences(of: "return 1", with: "return 2")),
+            (
+                "\(precomposed)/run.go",
+                "package cafe\nfunc Run(c Counter) {}\n",
+                "package cafe\nfunc Run(c Counter) { c.Value() }\n"
+            )
+        ])
+
+        XCTAssertEqual(
+            PathTwins.edges(in: report, from: "Run"),
+            ["Run@precomposed/run.go -> Counter.Value@precomposed/a.go receiver"]
+        )
+    }
 }

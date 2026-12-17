@@ -35,12 +35,14 @@ struct PythonPackageBindings: Sendable {
         self.definitions = definitions
     }
 
+    /// Each Python file's bindings on each side, by the bytes of its path. A target file whose text is its base
+    /// file's shares the base file's bindings.
     static func byRevision(
-        _ snapshots: [MemberIndex.Side: [String: SourceSnapshot]]
-    ) -> [MemberIndex.Side: [String: Self]] {
+        _ snapshots: [MemberIndex.Side: [ExactPath: SourceSnapshot]]
+    ) -> [MemberIndex.Side: [ExactPath: Self]] {
         let baseSnapshots = snapshots[.base] ?? [:]
         let base = baseSnapshots.compactMapValues(\.pythonFacts)
-        let target = (snapshots[.target] ?? [:]).reduce(into: [String: Self]()) { facts, entry in
+        let target = (snapshots[.target] ?? [:]).reduce(into: [ExactPath: Self]()) { facts, entry in
             let old = baseSnapshots[entry.key]
             facts[entry.key] = if entry.value.language == old?.language, entry.value.text == old?.text {
                 base[entry.key]

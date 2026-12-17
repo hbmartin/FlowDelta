@@ -141,9 +141,9 @@ extension MemberIndex {
         -> MemberScope?
     {
         guard let declaring = pythonInheritedOwner(of: name, declaration: owner, from: scope),
-              let facts = pythonNamespaces[scope.side]?[declaring.path]
+              let facts = pythonNamespaces[scope.side]?[ExactPath(declaring.path)]
         else { return nil }
-        guard let declarations = pythonDeclarations[scope.side]?[declaring.path],
+        guard let declarations = pythonDeclarations[scope.side]?[ExactPath(declaring.path)],
               let types = declarations.types[declaring.typePath], types.count == 1, let type = types.first,
               let classFacts = facts.definitions.classes[type.range.start.utf16Offset]
         else { return nil }
@@ -191,7 +191,7 @@ extension MemberIndex {
             let matches = nested.filter { enclosing.contains($0.path) }
             if !matches.isEmpty {
                 guard matches.count == 1, let nested = matches.first else { return nil }
-                switch pythonNamespaces[scope.side]?[nested.path]?.binding(outer) {
+                switch pythonNamespaces[scope.side]?[ExactPath(nested.path)]?.binding(outer) {
                 case let .nestedClass(offset):
                     return ownsPythonClass(typePath, offset: offset, in: nested) ? nested : nil
                 case .submodule:
@@ -226,7 +226,7 @@ extension MemberIndex {
             return pythonImportedScope(reexport, from: reading, visited: &visited)
         }
         if let symbol = imported.typePath.first, files.contains(where: {
-            pythonNamespaces[scope.side]?[$0]?.receiverNamespace.endsUnknown(symbol) == true
+            pythonNamespaces[scope.side]?[ExactPath($0)]?.receiverNamespace.endsUnknown(symbol) == true
         }) {
             return nil
         }
@@ -257,7 +257,7 @@ extension MemberIndex {
         -> (PythonReceiverImport, MemberScope)?
     {
         guard files.count == 1, let path = files.first, let name = imported.typePath.first,
-              case let .symbol(origin, symbol) = pythonNamespaces[side]?[path]?.receiverNamespace
+              case let .symbol(origin, symbol) = pythonNamespaces[side]?[ExactPath(path)]?.receiverNamespace
               .binding(name, at: 0)?.pythonImport
         else { return nil }
         let reading = MemberScope(path: path, family: .python, side: side, typePath: imported.typePath)
@@ -270,7 +270,7 @@ extension MemberIndex {
     private func pythonClassMethodResult(
         _ symbol: String, owner: String, path: String, from scope: MemberScope, awaited: Bool
     ) -> MemberScope? {
-        guard let facts = pythonNamespaces[scope.side]?[path] else { return nil }
+        guard let facts = pythonNamespaces[scope.side]?[ExactPath(path)] else { return nil }
         let entities = entities(atPath: path, side: scope.side)
         let classes = entities.filter { $0.kind == .type && Self.typePath(of: $0) == [owner] }
         guard classes.count == 1, let type = classes.first else { return nil }
@@ -292,7 +292,7 @@ extension MemberIndex {
     }
 
     private func pythonExecutionKind(at offset: Int, path: String, side: Side) -> PythonExecutionKind {
-        pythonNamespaces[side]?[path]?.definitions.callables[offset]?.effects.kind ?? .synchronous
+        pythonNamespaces[side]?[ExactPath(path)]?.definitions.callables[offset]?.effects.kind ?? .synchronous
     }
 
     package func pythonModulePaths(_ module: String, from scope: MemberScope) -> Set<String> {
@@ -301,7 +301,8 @@ extension MemberIndex {
             let parts = scope.path.split(separator: "/")
             let parent = parts.dropLast(min(module.count, parts.count))
             let initializer = (Array(parent) + ["__init__.py"]).joined(separator: "/")
-            return readers[scope.side]?[initializer] != nil && (scope.isTest || !SourcePathRole.isTest(initializer))
+            return readers[scope.side]?[ExactPath(initializer)] != nil &&
+                (scope.isTest || !SourcePathRole.isTest(initializer))
                 ? [initializer] : []
         }
         let matches = (pythonModuleCandidates[scope.side]?[last] ?? []).filter {
@@ -329,10 +330,10 @@ extension MemberIndex {
         var current = declaration
         var seen: Set<MemberScope> = []
         while seen.insert(current).inserted {
-            guard let declarations = pythonDeclarations[scope.side]?[current.path],
+            guard let declarations = pythonDeclarations[scope.side]?[ExactPath(current.path)],
                   let types = declarations.types[current.typePath],
                   types.count == 1, let type = types.first,
-                  let definitions = pythonNamespaces[scope.side]?[current.path]?.definitions,
+                  let definitions = pythonNamespaces[scope.side]?[ExactPath(current.path)]?.definitions,
                   let facts = definitions.classes[type.range.start.utf16Offset],
                   !facts.shadows(member)
             else { return nil }
@@ -345,7 +346,8 @@ extension MemberIndex {
                 return current
             }
             guard let base = facts.base else { return nil }
-            let namespace = pythonNamespaces[scope.side]?[current.path]?.receiverNamespace.inExecutionOrder(true)
+            let namespace = pythonNamespaces[scope.side]?[ExactPath(current.path)]?.receiverNamespace
+                .inExecutionOrder(true)
             let hint = PythonReceiverFlow.constructor(base) {
                 namespace?.binding($0, at: type.range.start.utf16Offset)
             }
@@ -361,7 +363,7 @@ extension MemberIndex {
     }
 
     package func pythonClassShadows(_ member: String, in scope: MemberScope) -> Bool {
-        guard let definitions = pythonNamespaces[scope.side]?[scope.path]?.definitions else { return false }
+        guard let definitions = pythonNamespaces[scope.side]?[ExactPath(scope.path)]?.definitions else { return false }
         return entities(atPath: scope.path, side: scope.side).contains {
             $0.kind == .type && Self.typePath(of: $0) == scope.typePath
                 && definitions.classes[$0.range.start.utf16Offset]?.shadows(member) == true
@@ -369,7 +371,7 @@ extension MemberIndex {
     }
 
     package func pythonMethodIsEffective(_ name: String, at offset: Int, in scope: MemberScope) -> Bool {
-        guard let definitions = pythonNamespaces[scope.side]?[scope.path]?.definitions else { return true }
+        guard let definitions = pythonNamespaces[scope.side]?[ExactPath(scope.path)]?.definitions else { return true }
         let owner = entities(atPath: scope.path, side: scope.side).first {
             $0.kind == .type && Self.typePath(of: $0) == scope.typePath
                 && $0.body.range.utf16Range.contains(offset)
