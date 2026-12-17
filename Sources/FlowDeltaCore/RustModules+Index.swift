@@ -75,13 +75,6 @@ extension RustModules {
         let entry: Entry
     }
 
-    /// What a Rust 2015 path that starts with `::` reads at its crate's root (`Index.qualifierModules`): the root's
-    /// `use` bindings of one name, keyed by that name's path from the root, or the root's globs, keyed by the root.
-    enum RootRead: Hashable {
-        case binding(Module)
-        case globs(Module)
-    }
-
     /// The modules a file belongs to on one revision. A file can be included by more than one root.
     package struct Index: Equatable, Sendable {
         private let files: [String: Set<Module>]
@@ -442,19 +435,20 @@ extension RustModules {
         /// Resolves the owner of a qualified call or type within this revision. A path that starts with `::` names
         /// an external crate, but in Rust 2015 it begins at the crate root, as `crate::` does: there it names the
         /// root's module of its first segment, or what the root's own `use` of that name binds, private ones included
-        /// as every module lies inside the root, or a module of that name that one of the root's globs brings in,
-        /// and an analyzed crate of that name only where the root has none of these.
+        /// as every module lies inside the root, or a module of that name that one of the root's globs brings in
+        /// where the glob's source exposes it to the root, and an analyzed crate of that name only where the root has
+        /// none of these.
         package func qualifierModules(
             _ segments: [String], from module: Module, imports: [Import], absolute: Bool
         ) -> Set<Module> {
-            qualifierModules(segments, from: module, imports: imports, absolute: absolute, reading: [])
+            qualifierModules(segments, from: module, imports: imports, absolute: absolute, reading: RootReading())
         }
 
-        /// `qualifierModules(_:from:imports:absolute:)`, where a 2015 path that starts with `::` reads none of the
-        /// root's bindings and globs in `reading`, those the path is already being read through. A chain of them so
-        /// ends where it would read one of them again, however many modules it probes on the way.
-        private func qualifierModules(
-            _ segments: [String], from module: Module, imports: [Import], absolute: Bool, reading: Set<RootRead>
+        /// `qualifierModules(_:from:imports:absolute:)`, where a 2015 path that starts with `::` starts none of the
+        /// root reads that `reading` has in progress, those the path is already being read through. A chain of them so
+        /// ends where it would start one of them again, however many modules it probes on the way.
+        func qualifierModules(
+            _ segments: [String], from module: Module, imports: [Import], absolute: Bool, reading: RootReading
         ) -> Set<Module> {
             guard let expansion = expansion(
                 segments, from: module, imports: imports, absolute: absolute, reading: reading
@@ -462,8 +456,8 @@ extension RustModules {
             return qualifierModules(expansion, from: module, reading: reading)
         }
 
-        private func expansion(
-            _ segments: [String], from module: Module, imports: [Import], absolute: Bool, reading: Set<RootRead>
+        func expansion(
+            _ segments: [String], from module: Module, imports: [Import], absolute: Bool, reading: RootReading
         ) -> ExpandedImport? {
             RustModules.expandImports(
                 segments,
@@ -475,8 +469,8 @@ extension RustModules {
             )
         }
 
-        private func qualifierModules(
-            _ expansion: ExpandedImport, from module: Module, reading: Set<RootRead>
+        func qualifierModules(
+            _ expansion: ExpandedImport, from module: Module, reading: RootReading
         ) -> Set<Module> {
             let path = expansion.path
             guard let first = path.first else { return expansion.absolute ? [] : [module] }
@@ -511,57 +505,10 @@ extension RustModules {
             return [local]
         }
 
-        /// What a 2015 path that starts with `::` names at the crate root: the root's module of its first segment, or
-        /// the path that the root's own `use` of that name expands to, or else a module of that name that a glob of
-        /// the root brings in, as a `use` named like its own head that names no module (`use ::x::x;` for a function)
-        /// leaves the name of a module to the globs. Where none applies, it is the path from the root when no analyzed
-        /// crate has the name, and nil where it names that crate. A binding or glob in `reading` is not read again.
-        private func rootModules(
-            _ path: [String], at root: Module, reading: Set<RootRead>, external: Set<String>
-        ) -> Set<Module>? {
-            guard let first = path.first else { return nil }
-            if declaresModule(.init(crate: root.crate, path: [first])) {
-                return [Module(crate: root.crate, path: path)]
-            }
-            let head = RustModules.typeStem(first)
-            let binding = RootRead.binding(.init(crate: root.crate, path: [head]))
-            let bindings = moduleImports[root, default: []].map(\.entry)
-            if !reading.contains(binding), bindings.contains(where: { $0.local == head }) {
-                let reads = reading.union([binding])
-                guard let expansion = expansion(path, from: root, imports: bindings, absolute: false, reading: reads)
-                else { return [] }
-                if expansion.expanded {
-                    return qualifierModules(expansion, from: root, reading: reads)
-                }
-            }
-            let globbed = rootGlobModules(named: head, at: root, reading: reading)
-            if !globbed.isEmpty {
-                return Set(globbed.map { Module(crate: $0.crate, path: $0.path + path.dropFirst()) })
-            }
-            return external.isEmpty ? [Module(crate: root.crate, path: path)] : nil
-        }
-
-        /// The modules named `name` that the analyzed files declare in what the root's globs read, each glob's path
-        /// resolved with the root's imports of its file. A glob's own path is resolved without the root's globs, so
-        /// each is read once for the name rather than again through every other glob whose path starts with `::`;
-        /// the globs are not read at all where `reading` already reads them.
-        private func rootGlobModules(named name: String, at root: Module, reading: Set<RootRead>) -> Set<Module> {
-            let read = RootRead.globs(root)
-            guard !reading.contains(read) else { return [] }
-            let reads = reading.union([read])
-            return Set(moduleGlobs[root, default: []].flatMap { located -> [Module] in
-                let bindings = moduleImports[root, default: []].filter { $0.file == located.file }.map(\.entry)
-                let sources = qualifierModules(
-                    located.entry.path, from: root, imports: bindings, absolute: located.entry.absolute, reading: reads
-                )
-                return sources.map { Module(crate: $0.crate, path: $0.path + [name]) }.filter(declaresModule)
-            })
-        }
-
         /// Whether a `use` declaration in the module names a module the analyzed files declare, which lets a
-        /// qualifier expand through an import named like its own head (`RustModules.expandImports`). The root's
-        /// bindings and globs in `reading` are not read again.
-        private func importsModule(_ binding: Import, from module: Module, reading: Set<RootRead>) -> Bool {
+        /// qualifier expand through an import named like its own head (`RustModules.expandImports`). The root reads
+        /// that `reading` has in progress are not started again.
+        private func importsModule(_ binding: Import, from module: Module, reading: RootReading) -> Bool {
             qualifierModules(binding.path, from: module, imports: [], absolute: binding.absolute, reading: reading)
                 .contains(where: declaresModule)
         }
