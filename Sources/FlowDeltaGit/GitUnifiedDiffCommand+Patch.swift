@@ -2,10 +2,12 @@ import FlowDeltaCore
 
 public extension GitUnifiedDiffCommand {
     /// The patch of one file in `output`, which git printed for `arguments(base:target:path:oldPath:)` with the same
-    /// `path` and `oldPath`.
+    /// `path` and `oldPath`, or for `renameArguments(base:target:oldPath:newPath:changedPaths:)` with `path` as the
+    /// new path.
     ///
     /// A path also names the files under a directory of that name, so when a file and a directory trade places, as
-    /// when `Value.swift` becomes a directory holding `Value.swift/Child.swift`, git prints the patches of both. This
+    /// when `Value.swift` becomes a directory holding `Value.swift/Child.swift`, git prints the patches of both, and
+    /// the whole comparison's diff that `renameArguments` can give holds every changed file's patch. This
     /// keeps the file's own: the patches whose old path is the file's path in `base` (`oldPath`, or `path` when it is
     /// nil) or none, and whose new path is `path` or none. A patch's paths are its `---` and `+++` paths, read as
     /// `UnifiedDiffParser` reads them; a patch without hunks has none, so its `rename` and `copy` lines, its
@@ -38,12 +40,12 @@ struct GitPatchSection {
     private(set) var newPath = HeaderPath.unknown
 
     /// Whether the patch can be the one of a file at `oldPath` before the change and `newPath` after it: neither of
-    /// its paths names another file.
+    /// its paths names another file, by its bytes.
     func belongs(oldPath: String, newPath: String) -> Bool {
-        if case let .path(path) = self.oldPath, path != oldPath {
+        if case let .path(path) = self.oldPath, !GitPath.isSame(path, as: oldPath) {
             return false
         }
-        if case let .path(path) = self.newPath, path != newPath {
+        if case let .path(path) = self.newPath, !GitPath.isSame(path, as: newPath) {
             return false
         }
         return true
@@ -139,7 +141,7 @@ struct GitPatchSection {
         guard let oldPath = UnifiedDiffParser.path(old, droppingPrefix: "a/"),
               let newPath = UnifiedDiffParser.path(new, droppingPrefix: "b/")
         else { return nil }
-        return rest.hasPrefix("\"") || oldPath == newPath ? (oldPath, newPath) : nil
+        return rest.hasPrefix("\"") || GitPath.isSame(oldPath, as: newPath) ? (oldPath, newPath) : nil
     }
 
     /// The index of the double quote that closes the quoted string `text` starts with.

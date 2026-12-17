@@ -54,22 +54,33 @@ final class TemporaryGitRepository: @unchecked Sendable {
         return executable
     }
 
-    /// Runs the system git in the repository and returns its standard output.
+    /// Runs the system git in the repository, with `input` on its standard input when it is given, and returns its
+    /// standard output.
     @discardableResult
-    func git(_ arguments: [String]) throws -> String {
-        try XCTUnwrap(String(bytes: gitData(arguments), encoding: .utf8))
+    func git(_ arguments: [String], input: Data? = nil) throws -> String {
+        try XCTUnwrap(String(bytes: gitData(arguments, input: input), encoding: .utf8))
     }
 
-    /// Runs the system git in the repository and returns its standard output.
-    func gitData(_ arguments: [String]) throws -> Data {
+    /// Runs the system git in the repository, with `input` on its standard input when it is given, and returns its
+    /// standard output.
+    func gitData(_ arguments: [String], input: Data? = nil) throws -> Data {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
         process.arguments = ["-C", url.path] + arguments
         let output = Pipe()
         let error = Pipe()
+        let standardInput = Pipe()
         process.standardOutput = output
         process.standardError = error
+        process.standardInput = input == nil ? FileHandle.nullDevice : standardInput
         try process.run()
+        if let input {
+            let writing = standardInput.fileHandleForWriting
+            Thread {
+                try? writing.write(contentsOf: input)
+                try? writing.close()
+            }.start()
+        }
         let data = output.fileHandleForReading.readDataToEndOfFile()
         let message = String(bytes: error.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? "?"
         process.waitUntilExit()
@@ -86,6 +97,27 @@ final class TemporaryGitRepository: @unchecked Sendable {
     /// The full object ID that `revision` names.
     func objectID(_ revision: String) throws -> String {
         try git(["rev-parse", "--verify", revision]).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Commits `files`, each a path and its text, as the repository's whole tree, and returns the commit's object
+    /// ID. Only the index is written, so the working tree is left as it is, and the paths reach git byte for byte
+    /// on its standard input: Foundation on macOS decomposes the accents of the arguments it passes, and a file
+    /// system can refuse one of two names that differ only in their Unicode normalization.
+    func commitTree(_ files: [(path: String, text: String)]) throws -> String {
+        var blobs: [Data: String] = [:]
+        var entries = Data()
+        for file in files {
+            let text = Data(file.text.utf8)
+            if blobs[text] == nil {
+                blobs[text] = try git(["hash-object", "-w", "--stdin"], input: text)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            entries += Data("100644 \(blobs[text] ?? "")\t".utf8) + Data(file.path.utf8) + Data([0])
+        }
+        try git(["read-tree", "--empty"])
+        try git(["update-index", "-z", "--index-info"], input: entries)
+        try git(["commit", "-q", "--allow-empty", "-m", "tree"])
+        return try objectID("HEAD")
     }
 }
 

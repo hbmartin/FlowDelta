@@ -12,6 +12,10 @@ import FlowDeltaCore
 ///   `GIT_GLOB_PATHSPECS` or `GIT_ICASE_PATHSPECS`. A renamed file's list, from `renameArguments`, starts with
 ///   `--no-literal-pathspecs` instead, and each of its pathspecs is literal through its own magic.
 /// - Git lets `GIT_DIFF_OPTS` override `-U0`, so leave that variable out of git's environment.
+/// - Foundation on macOS passes each argument with its accents decomposed, and a diff that names paths turns on
+///   `core.precomposeUnicode`, so git composes them again whatever the repository configures, and a path committed
+///   precomposed, as git on macOS commits it, names its file. A path in another form cannot be named so there:
+///   `renameArguments` diffs the whole comparison instead of naming one.
 public enum GitUnifiedDiffCommand {
     /// One side of a comparison.
     public enum Side: Hashable, Sendable {
@@ -25,6 +29,11 @@ public enum GitUnifiedDiffCommand {
 
     /// The global option every argument list starts with, so that pathspecs are literal.
     static let globalOptions = ["--literal-pathspecs"]
+
+    /// The global options of a diff that names paths, which turn on `core.precomposeUnicode`: git on macOS then reads
+    /// each path argument with its accents composed, as it commits paths there, though Foundation decomposed them.
+    /// Elsewhere git ignores the setting.
+    static let precomposedPathOptions = ["-c", "core.precomposeUnicode=true"]
 
     /// The `git diff` options of every unified diff: no context lines, not even between hunks when the repository
     /// configures `diff.interHunkContext`, no color, the `a/` and `b/` path prefixes whatever `diff.noprefix` or
@@ -49,7 +58,11 @@ public enum GitUnifiedDiffCommand {
     ///   - oldPath: The file's path in `base` when it differs from `path`, as for a renamed file.
     /// - Throws: `RevisionSpecError.unsupportedComparison` for any other pair.
     public static func arguments(base: Side, target: Side, path: String, oldPath: String? = nil) throws -> [String] {
-        try globalOptions + diffArguments(base: base, target: target, paths: Set([path, oldPath ?? path]).sorted())
+        try globalOptions + diffArguments(
+            base: base,
+            target: target,
+            paths: GitPath.distinctSorted([path, oldPath ?? path])
+        )
     }
 
     /// The arguments that diff an untracked file at `path` with `/dev/null`, through `git diff --no-index`.
@@ -86,12 +99,12 @@ public enum GitUnifiedDiffCommand {
     }
 
     /// `arguments(base:target:path:oldPath:)` without the global options, for a runner whose environment already
-    /// makes pathspecs literal, and with the file's distinct paths, sorted.
+    /// makes pathspecs literal, and with the file's paths, distinct by their bytes and sorted.
     static func diffArguments(base: Side, target: Side, paths: [String]) throws -> [String] {
         _ = try RevisionSpec(base: base.endpoint, target: target.endpoint)
         let cached: [String] = target == .index ? ["--cached"] : []
         let commits: [String] = [base, target].compactMap(\.objectID)
-        return ["diff"] + options + ["--find-renames"] + cached + commits + ["--"] + paths
+        return precomposedPathOptions + ["diff"] + options + ["--find-renames"] + cached + commits + ["--"] + paths
     }
 
     /// `untrackedArguments(path:)` without the global options.

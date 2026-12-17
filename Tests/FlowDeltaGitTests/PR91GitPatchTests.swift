@@ -215,7 +215,8 @@ final class PR91GitPatchTests: XCTestCase {
         ] {
             XCTAssertEqual(
                 try Command.renameArguments(base: base, target: target, oldPath: "Old.swift", newPath: "1:N.swift"),
-                ["--no-literal-pathspecs", "diff"] + Command.options + ["--find-renames"] + revisions + pathspecs,
+                ["--no-literal-pathspecs", "-c", "core.precomposeUnicode=true", "diff"] + Command.options
+                    + ["--find-renames"] + revisions + pathspecs,
                 "\(base) -> \(target)"
             )
         }
