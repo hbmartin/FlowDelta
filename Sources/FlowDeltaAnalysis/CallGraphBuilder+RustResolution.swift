@@ -14,21 +14,35 @@ struct RustDotReceiver {
     /// (`rustInclusions(of:at:receiver:for:)`). The trait in scope is checked as these modules name it.
     var inclusions: [StableID: Set<RustModules.Module>] = [:]
     /// Where the receiver's type is written, which is where its generic arguments are read, when that is known.
-    var site: (module: RustModules.Module, scope: MemberScope)?
+    var site: RustArgumentSite?
+}
+
+/// The modules of one crate that declare a trait impl and whose written self type names a receiver's type
+/// (`CallResolver.rustInclusions(of:in:naming:of:for:)`).
+struct RustNamingInclusions {
+    /// Those whose generic arguments may be the receiver's.
+    var naming: Set<RustModules.Module> = []
+    /// Those whose generic arguments are known to differ from the receiver's.
+    var differing: Set<RustModules.Module> = []
+
+    /// Whether some name the type and each of them with other arguments, so that the crate's impl is none of the
+    /// type's, rather than one whose written type says nothing.
+    var provesMismatch: Bool {
+        naming.isEmpty && !differing.isEmpty
+    }
 }
 
 extension CallResolver {
     /// Each module that compiles the caller names the receiver's type by its own origins, and checks the impls of the
     /// type's crate and of its own crate with the traits in scope there. A file that a library and a binary both
     /// compile can so reach a different impl in each crate, and the call has a target only when every module that
-    /// names the type agrees on one. A module that names no origin says nothing. The type is written at
-    /// `typeScope`, in `typeModule` or else in each module that names it.
+    /// names the type agrees on one. A module that names no origin says nothing. The type is written at `written`,
+    /// in its module or else in each module that names it, and where that is unknown its arguments say nothing.
     func resolveRustReceiver(
         _ origins: [RustModules.Module: Set<RustModules.Module>],
         indirections: [String]?,
         pinned: Bool = false,
-        typeScope: MemberScope? = nil,
-        typeModule: RustModules.Module? = nil,
+        written: RustArgumentSite? = nil,
         site: CallSite,
         for caller: Caller
     ) -> Resolved? {
@@ -38,7 +52,11 @@ extension CallResolver {
                 var receiver = RustDotReceiver(
                     crate: origin.crate, module: module, indirections: indirections, isPinned: pinned
                 )
-                receiver.site = typeScope.map { (typeModule ?? module, $0) }
+                receiver.site = written.map { written in
+                    var site = written
+                    site.module = written.module ?? module
+                    return site
+                }
                 guard let found = resolveTypePath(origin.path, written: nil, site: site, for: caller, rust: receiver),
                       answer == nil || answer?.node == found.node
                 else { return nil }
@@ -57,13 +75,15 @@ extension CallResolver {
     /// names it alone, whatever type another inclusion of the file names, and those inclusions alone then say which
     /// trait the impl is of (`rustReceiver(_:reaching:at:for:)`). An impl of the type's own crate reaches the type
     /// even where none of that crate's inclusions resolves to it alone, as the impl's path already names it and a
-    /// written type that does not resolve says nothing. Nil without a known receiver type.
+    /// written type that does not resolve says nothing, but not where each of them that names the type has generic
+    /// arguments known to differ from the receiver's, and no other crate's inclusion names it. Nil without a known
+    /// receiver type.
     func rustReaches(
         _ callable: Callable, at path: [String], receiver: RustDotReceiver, for caller: Caller
     ) -> Bool? {
         guard let crate = receiver.crate else { return nil }
         if index.isRustCrate(crate, at: callable.path, side: caller.scope.side) {
-            return true
+            return rustInclusions(of: callable, at: path, receiver: receiver, for: caller)?.isEmpty != true
         }
         return rustInclusions(of: callable, at: path, receiver: receiver, for: caller)?.isEmpty == false
     }
@@ -77,7 +97,8 @@ extension CallResolver {
               callable.rustModules.contains(where: { $0.path != first.path })
         else { return false }
         return Set([crate, receiver.module?.crate].compactMap(\.self)).contains { declaring in
-            rustInclusions(of: callable, in: declaring, naming: path, of: receiver, for: caller)?.isEmpty == false
+            let found = rustInclusions(of: callable, in: declaring, naming: path, of: receiver, for: caller)
+            return found?.naming.isEmpty == false
         }
     }
 
@@ -86,7 +107,9 @@ extension CallResolver {
     /// these are the checking module's crate's. Where it does, they are its inclusions that name the type, where it
     /// includes the impl's file more than once and one of them does, or else all of its own, as the impl's path then
     /// names the type; and with them the inclusions of every other crate that name the type, as a crate that
-    /// includes the file for a type of its own implements nothing for this one. Nil for an impl of no trait, where
+    /// includes the file for a type of its own implements nothing for this one. None of the type crate's own count
+    /// where those that name the type all have generic arguments known to differ from the receiver's, however many
+    /// times the crate includes the file (`RustNamingInclusions.provesMismatch`). Nil for an impl of no trait, where
     /// the type's crate alone compiles the impl and all of its inclusions count, or where the type is unknown, as
     /// every declaration then counts.
     func rustInclusions(
@@ -95,49 +118,69 @@ extension CallResolver {
         let side = caller.scope.side
         guard let crate = receiver.crate else { return nil }
         guard !index.isRustCrate(crate, at: callable.path, side: side) else {
+            guard callable.rustTraitScope != nil else { return nil }
             let own = callable.rustModules.filter { $0.crate == crate }
-            let naming = own.count > 1
-                ? rustInclusions(of: callable, in: crate, naming: path, of: receiver, for: caller) ?? [] : []
+            let checked = rustInclusions(of: callable, in: crate, naming: path, of: receiver, for: caller)
             let others = Set(callable.rustModules.map(\.crate)).subtracting([crate])
-            guard callable.rustTraitScope != nil, !naming.isEmpty || !others.isEmpty else { return nil }
-            return others.reduce(naming.isEmpty ? own : naming) { found, other in
-                found.union(rustInclusions(of: callable, in: other, naming: path, of: receiver, for: caller) ?? [])
+            let reached: Set<RustModules.Module>
+            if checked?.provesMismatch == true {
+                reached = []
+            } else if own.count > 1, let naming = checked?.naming, !naming.isEmpty {
+                reached = naming
+            } else if others.isEmpty {
+                return nil
+            } else {
+                reached = own
+            }
+            return others.reduce(reached) { found, other in
+                let checked = rustInclusions(of: callable, in: other, naming: path, of: receiver, for: caller)
+                return found.union(checked?.naming ?? [])
             }
         }
         guard let module = receiver.module, index.isRustCrate(module.crate, at: callable.path, side: side)
         else { return [] }
-        return rustInclusions(of: callable, in: module.crate, naming: path, of: receiver, for: caller) ?? []
+        return rustInclusions(of: callable, in: module.crate, naming: path, of: receiver, for: caller)?.naming ?? []
     }
 
     /// The modules of `declaring` that declare the impl and whose written self type names the receiver's type at
-    /// `path` alone, with the imports in scope where each declares it, and with no generic argument known to differ
-    /// from the receiver's where that is written (`MemberTypeNames.rustArgumentsDiffer`), as an impl for `Token<u8>`
-    /// is none of `Token<u16>`'s; nil for an impl of no trait or no self type, or for a receiver of unknown type.
+    /// `path` alone, with the imports in scope where each declares it and each alias on the way expanded where it is
+    /// declared (`MemberTypeNames.rustAliasedOwner`), as a binary implements its own trait for its alias of its
+    /// library's type. An alias whose target is unknown may name the type, and so counts. An inclusion that names
+    /// the type by its own path counts only with no generic argument known to differ from the receiver's where that
+    /// is written (`MemberTypeNames.rustArgumentsDiffer`), as an impl for `Token<u8>` is none of `Token<u16>`'s,
+    /// while an alias's arguments need not be its target's; the others that name the type are `differing`. Nil for
+    /// an impl of no trait or no self type, or for a receiver of unknown type.
     private func rustInclusions(
         of callable: Callable,
         in declaring: String,
         naming path: [String],
         of receiver: RustDotReceiver,
         for caller: Caller
-    ) -> Set<RustModules.Module>? {
+    ) -> RustNamingInclusions? {
         guard let crate = receiver.crate, let owner = callable.rustImplOwner, let declared = callable.rustTraitScope
         else { return nil }
         let names = index.typeNames(on: caller.scope.side)
         let type = MemberTypeNames.nominalRustOwner(RustModules.Module(crate: crate, path: path))
-        return callable.rustModules.filter { declaration in
-            guard declaration.crate == declaring else { return false }
-            let owners = names.rustQualifiedOwners(
-                RustModules.receiverPointee(owner), in: declaration, scope: declared
-            )
-            guard owners.count == 1, owners.allSatisfy({ MemberTypeNames.nominalRustOwner($0) == type }) else {
-                return false
+        var found = RustNamingInclusions()
+        for declaration in callable.rustModules where declaration.crate == declaring {
+            switch names.rustAliasedOwner(RustModules.receiverPointee(owner), in: declaration, scope: declared) {
+            case .unknown?:
+                found.naming.insert(declaration)
+            case let .type(named, aliased)? where named == type:
+                if !aliased, let site = receiver.site, let parameters = callable.rustImplParameters,
+                   let last = path.last, names.rustArgumentsDiffer(
+                       owner, in: declaration, scope: declared, parameters: parameters, from: last, at: site
+                   )
+                {
+                    found.differing.insert(declaration)
+                } else {
+                    found.naming.insert(declaration)
+                }
+            case .type?, nil:
+                continue
             }
-            guard let site = receiver.site, let parameters = callable.rustImplParameters, let last = path.last
-            else { return true }
-            return !names.rustArgumentsDiffer(
-                owner, in: declaration, scope: declared, parameters: parameters, from: last, at: site
-            )
         }
+        return found
     }
 
     /// The receiver with the inclusions of each candidate's impl that reach its type at `path`
@@ -168,7 +211,11 @@ extension CallResolver {
         })
     }
 
-    func resolveRustWrittenReceiver(_ name: String, site: CallSite, for caller: Caller) -> Resolved? {
+    /// The callable of the type that `name` spells, which the receiver `operand`, when it is a binding of the
+    /// caller, has where its type is written (`rustWrittenSite(of:site:for:)`).
+    func resolveRustWrittenReceiver(
+        _ name: String, operand: String? = nil, site: CallSite, for caller: Caller
+    ) -> Resolved? {
         let scope = caller.scope.atRustOffset(site.offset)
         let names = index.typeNames(on: scope.side)
         let modules = caller.callables.rustModules.modules(of: caller.entity)
@@ -179,10 +226,27 @@ extension CallResolver {
             index.rustTypeOriginsByModule(owner, in: scope),
             indirections: RustModules.receiverIndirections(owner),
             pinned: wrapped != nil,
-            typeScope: scope,
+            written: rustWrittenSite(of: operand, site: site, for: caller),
             site: site,
             for: caller
         )
+    }
+
+    /// Where the type of the caller's binding that `operand` names is written: in the caller's signature for a
+    /// parameter, or at the statement of its body that spells it, with the generic parameters of the caller and of
+    /// its impl or trait in scope there. Nil for any other receiver, such as a function's result, whose type another
+    /// declaration writes with its own parameters.
+    private func rustWrittenSite(of operand: String?, site: CallSite, for caller: Caller) -> RustArgumentSite? {
+        guard let operand, let bindings = caller.body.reads?.bindings,
+              let written = bindings.rustTypeSite(of: RustModules.identifier(operand), at: site.offset),
+              let parameters = index.typeNames(on: caller.scope.side).rustSignatureParameters(of: caller.entity)
+        else { return nil }
+        return switch written {
+        case .signature:
+            RustArgumentSite(module: nil, scope: caller.scope, parameters: parameters)
+        case let .body(offset):
+            RustArgumentSite(module: nil, scope: caller.scope.atRustOffset(offset), parameters: parameters)
+        }
     }
 
     /// An exactly visible trait that a use or a glob names, with a usable receiver, takes precedence over speculative

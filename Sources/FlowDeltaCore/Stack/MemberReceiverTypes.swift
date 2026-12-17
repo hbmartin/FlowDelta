@@ -4,6 +4,9 @@ struct ReceiverTypeHint: Hashable, Sendable {
     var iteration: [String?]?
     var rustResult: RustResultType?
     var ambiguousRustResult = false
+    /// Where a Rust body spells the type, as a `let`'s annotation or its value's constructor does; nil where a
+    /// parameter, a function's result or a collection's element gives it.
+    var rustSpelledAt: Int?
     var scriptClass: ScriptLocalClassID?
     var scriptElementClass: ScriptLocalClassID?
     var pythonImport: PythonReceiverImport?
