@@ -150,7 +150,7 @@ extension RustModules.Index {
     /// changes none that a path read during it. A chain of globs so settles in one more round than its length, and the
     /// rounds stop after one more than there are globs, so a cycle of them ends too. What the globs read does not
     /// depend on the path that first needs it, so they are read with the reads in progress set aside, and only once a
-    /// query, and what is cut short while they are read does not cut short the read that needs them.
+    /// query.
     private func rootGlobSources(
         at root: RustModules.Module,
         reading: RustModules.RootReading
@@ -161,10 +161,9 @@ extension RustModules.Index {
         let globs = moduleGlobs[root, default: []].sorted { String(describing: $0) < String(describing: $1) }
         reading.globSources[root] = [:]
         reading.settling.insert(root)
-        let outer = (active: reading.active, cuts: reading.cuts)
+        let outer = reading.active
         defer {
-            reading.active = outer.active
-            reading.cuts = outer.cuts
+            reading.active = outer
             reading.settling.remove(root)
         }
         var rounds = 0
