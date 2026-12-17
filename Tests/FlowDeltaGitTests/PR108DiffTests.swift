@@ -7,6 +7,8 @@ import XCTest
 /// ASCII, rather than with the whole comparison, and the whole comparison's diff, when a file still needs it, counts
 /// against the limit on diffs running at once and is read as it arrives.
 final class PR108DiffTests: XCTestCase {
+    private typealias Command = GitUnifiedDiffCommand
+
     /// Ten lines, and the same with the fifth edited.
     private static let lines = (1 ... 10).map { "let value\($0) = \($0)\n" }
     private static let body = lines.joined()
@@ -87,5 +89,161 @@ final class PR108DiffTests: XCTestCase {
         let peak = try String(contentsOf: counts, encoding: .utf8).split(separator: "\n")
             .compactMap { Int($0.trimmingCharacters(in: .whitespaces)) }.max()
         XCTAssertEqual(peak, GitComparisonPlan.maximumConcurrentDiffs)
+    }
+
+    /// `Café.swift`, with either spelling of its accent, had one line edited beside a new text file of several
+    /// megabytes. The file's diff was the whole comparison's, which held the large file's patch, all of it read
+    /// into memory before the file's own was kept. It is now diffed by a glob pathspec in ASCII, `Caf??.swift` or
+    /// `Cafe??.swift`, which selects it alone, and no diff holds the large file.
+    func testAFileNamedOutsideASCIIIsDiffedByAGlobPathspecThatLeavesOutALargeUnrelatedFile() async throws {
+        let large = Data((0 ..< 120_000).map { "line \($0) of a large text file that no diff of Café needs\n" }
+            .joined().utf8)
+        for (name, pattern) in [
+            ("Caf\u{E9}.swift", ":(glob)Caf??.swift"),
+            ("Cafe\u{301}.swift", ":(glob)Cafe??.swift")
+        ] {
+            let repository = try TemporaryGitRepository()
+            let base = try repository.commitTree(contents: [(name, Data(Self.body.utf8))])
+            let target = try repository.commitTree(contents: [(name, Data(Self.edited.utf8)), ("large.txt", large)])
+            let log = repository.url.appendingPathComponent(".git/flowdelta-runs")
+            let executable = try Self.git(noting: log, in: repository)
+
+            let comparison = try await GitCLIRevisionProvider(executableURL: executable, environment: nil).comparison(
+                repositoryURL: repository.url,
+                spec: RevisionSpec(base: .commit(base), target: .commit(target))
+            )
+
+            let context = "\(Array(name.utf8))"
+            let file = try Self.file(name, in: comparison)
+            XCTAssertEqual(try Self.newLines(file), [DiffLineSpan(start: 5, count: 1)], context)
+            XCTAssertEqual(file.unifiedDiff?.components(separatedBy: "diff --git ").count, 2, context)
+            let diffs = try Self.unifiedDiffs(in: log)
+            XCTAssertEqual(diffs.count, 1, context + "\n" + diffs.joined(separator: "\n"))
+            XCTAssertEqual(diffs.first?.hasSuffix(" \(base) \(target) -- \(pattern)"), true, context)
+            XCTAssertEqual(diffs.first?.hasPrefix("-C \(repository.url.path) --no-literal-pathspecs diff "), true)
+        }
+    }
+
+    /// `Café.swift`, renamed to `Moved/Café.swift` with a line added, and `Nést.swift`, renamed into a directory of
+    /// its own name beside 257 new files there, took their patches from the whole comparison's diff. Each is now
+    /// diffed by the glob pathspecs of its two paths, which select no file under a directory of either name, so no
+    /// file needs leaving out.
+    func testARenamedFileNamedOutsideASCIIIsDiffedByTheGlobPathspecsOfItsPaths() async throws {
+        let body = (1 ... 24).map { "let value\($0) = \($0)\n" }.joined()
+        let extra = "let extra1 = 1\nlet extra2 = 2\nlet extra3 = 3\n"
+        let siblings = (1 ... 257).map { ("N\u{E9}st.swift/f\($0).dat", "data\n") }
+        let repository = try TemporaryGitRepository()
+        let base = try repository.commitTree([("Caf\u{E9}.swift", body), ("N\u{E9}st.swift", body)])
+        let target = try repository.commitTree([
+            ("Moved/Caf\u{E9}.swift", body + extra), ("N\u{E9}st.swift/Moved.swift", body + extra)
+        ] + siblings)
+        let log = repository.url.appendingPathComponent(".git/flowdelta-runs")
+        let executable = try Self.git(noting: log, in: repository)
+
+        let comparison = try await GitCLIRevisionProvider(executableURL: executable, environment: nil).comparison(
+            repositoryURL: repository.url,
+            spec: RevisionSpec(base: .commit(base), target: .commit(target))
+        )
+
+        for (old, new) in [
+            ("Caf\u{E9}.swift", "Moved/Caf\u{E9}.swift"),
+            ("N\u{E9}st.swift", "N\u{E9}st.swift/Moved.swift")
+        ] {
+            let file = try Self.file(new, in: comparison)
+            XCTAssertEqual(file.old.map { Array($0.path.utf8) }, Array(old.utf8))
+            XCTAssertEqual(try Self.newLines(file), [DiffLineSpan(start: 25, count: 3)], file.unifiedDiff ?? "nil")
+            XCTAssertEqual(file.unifiedDiff?.components(separatedBy: "diff --git ").count, 2)
+        }
+        let diffs = try Self.unifiedDiffs(in: log)
+        XCTAssertEqual(diffs.filter { $0.hasSuffix(" --") }, [], diffs.joined(separator: "\n"))
+        XCTAssertEqual(diffs.filter { $0.hasSuffix(" -- :(glob)Caf??.swift :(glob)Moved/Caf??.swift") }.count, 1)
+        XCTAssertEqual(diffs.filter { $0.hasSuffix(" -- :(glob)N??st.swift :(glob)N??st.swift/Moved.swift") }.count, 1)
+    }
+
+    /// A file whose name holds the glob characters `[`, `*`, `?` and `\\` beside an accent is selected by its glob
+    /// pathspec, which escapes them, and keeps its edited line.
+    func testAGlobPathspecEscapesTheGlobCharactersOfAPath() async throws {
+        let name = "x[\u{E9}]*?\\.swift"
+        XCTAssertEqual(GitPath.globPathspec(name), ":(glob)x\\[??]\\*\\?\\\\.swift")
+        let repository = try TemporaryGitRepository()
+        let base = try repository.commitTree([(name, Self.body), ("x[ab]cd\\.swift", Self.body)])
+        let target = try repository.commitTree([(name, Self.edited), ("x[ab]cd\\.swift", Self.edited)])
+        let log = repository.url.appendingPathComponent(".git/flowdelta-runs")
+        let executable = try Self.git(noting: log, in: repository)
+
+        let comparison = try await GitCLIRevisionProvider(executableURL: executable, environment: nil).comparison(
+            repositoryURL: repository.url,
+            spec: RevisionSpec(base: .commit(base), target: .commit(target))
+        )
+
+        let file = try Self.file(name, in: comparison)
+        XCTAssertEqual(try Self.newLines(file), [DiffLineSpan(start: 5, count: 1)], file.unifiedDiff ?? "nil")
+        XCTAssertEqual(file.unifiedDiff?.components(separatedBy: "diff --git ").count, 2)
+        XCTAssertEqual(try Self.unifiedDiffs(in: log).filter { $0.hasSuffix(" --") }, [])
+    }
+
+    /// A glob pathspec selects the paths of as many bytes that agree with its own wherever that is ASCII, and a
+    /// change notes when one of them is another path the comparison changes, in any language.
+    func testAChangeNotesWhenItsGlobPathspecSelectsAnotherChangedPath() {
+        XCTAssertTrue(GitPath.globSelects("\u{E9}.swift", "ab.swift"))
+        XCTAssertTrue(GitPath.globSelects("\u{E9}.swift", "\u{E8}.swift"))
+        XCTAssertFalse(GitPath.globSelects("\u{E9}.swift", "a/.swift"))
+        XCTAssertFalse(GitPath.globSelects("\u{E9}.swift", "e\u{301}.swift"))
+        XCTAssertFalse(GitPath.globSelects("\u{E9}.swift", "\u{E9}.swiff"))
+        let change = { (path: String) in
+            GitRawChange(
+                oldMode: "100644",
+                newMode: "100644",
+                oldObjectID: "1",
+                newObjectID: "2",
+                oldPath: path,
+                newPath: path
+            )
+        }
+        let listed = ["\u{E9}.swift", "ab.go", "\u{E9}/a.go", "xy/a.go", "Plain.swift"].map(change)
+        let changes = GitRawDiff.notingSharedGlobPathspecs(in: Array(listed.prefix(3)) + [listed[4]], listed: listed)
+        XCTAssertEqual(changes.map(\.sharesGlobPathspec), [false, false, true, false])
+    }
+
+    /// A renamed file names each path outside ASCII by its glob pathspec, which needs no directory left out, and
+    /// each path in ASCII literally, with its directory or the changed paths there left out, as before. Where a
+    /// changed path to leave out is itself outside ASCII, it diffs the whole comparison, and so do the arguments a
+    /// host gets for any path outside ASCII.
+    func testARenameNamesEachPathOutsideASCIIByItsGlobPathspec() throws {
+        XCTAssertEqual(
+            Command.renamePathspecs(oldPath: "A.swift", newPath: "\u{E9}.swift", changedPaths: []),
+            [":(literal)A.swift", ":(glob)??.swift", ":(exclude,literal)A.swift/"]
+        )
+        XCTAssertEqual(
+            Command.renamePathspecs(
+                oldPath: "Nest.swift",
+                newPath: "Nest.swift/Mov\u{E9}d.swift",
+                changedPaths: ["Nest.swift/f1.dat", "Other.swift"]
+            ),
+            [":(literal)Nest.swift", ":(glob)Nest.swift/Mov??d.swift", ":(exclude,literal)Nest.swift/f1.dat"]
+        )
+        XCTAssertNil(Command.renamePathspecs(
+            oldPath: "Nest.swift",
+            newPath: "Nest.swift/Moved.swift",
+            changedPaths: ["Nest.swift/f\u{E9}.dat"]
+        ))
+        XCTAssertEqual(
+            Command.renamePathspecs(
+                oldPath: "N\u{E9}st.swift",
+                newPath: "N\u{E9}st.swift/Moved.swift",
+                changedPaths: ["N\u{E9}st.swift/f\u{E9}.dat"]
+            ),
+            [":(glob)N??st.swift", ":(glob)N??st.swift/Moved.swift"]
+        )
+        let whole = ["--no-literal-pathspecs", "diff"] + Command.options + ["--find-renames", "1111", "2222", "--"]
+        XCTAssertEqual(
+            try Command.renameArguments(
+                base: .commit("1111"),
+                target: .commit("2222"),
+                oldPath: "A.swift",
+                newPath: "\u{E9}.swift"
+            ),
+            whole
+        )
     }
 }

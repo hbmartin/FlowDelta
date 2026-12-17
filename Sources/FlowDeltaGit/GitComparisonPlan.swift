@@ -90,7 +90,8 @@ struct GitComparisonPlan: Sendable {
     }
 
     /// Lists changed files whose old or new path has a supported language, skipping submodule commits. A commit
-    /// compared with the working tree also lists untracked files that are not ignored.
+    /// compared with the working tree also lists untracked files that are not ignored. Each change notes whether the
+    /// glob pathspec of one of its paths outside ASCII selects another path the comparison changes, in any language.
     func changes(runner: GitCommandRunner) async throws -> [GitRawChange] {
         if target == .index || target == .workingTree {
             let paths = try await GitRawDiff.unmergedPaths(
@@ -98,15 +99,16 @@ struct GitComparisonPlan: Sendable {
             )
             guard paths.isEmpty else { throw UnmergedIndexError(paths: paths) }
         }
-        var changes = try await GitRawDiff.notingChangedPathsBesideRenames(in: GitRawDiff.parse(
+        let listed = try await GitRawDiff.parse(
             runner.run(["diff"] + cachedOption + GitRawDiff.options + revisions + ["--"], in: topLevel)
-        ))
+        )
+        var changes = GitRawDiff.notingChangedPathsBesideRenames(in: listed)
         if let workingTree, case .commit = base {
             changes = try await GitRawDiff.adding(untracked: workingTree.untrackedPaths(runner: runner), to: changes)
         }
-        return changes.filter { change in
+        return GitRawDiff.notingSharedGlobPathspecs(in: changes.filter { change in
             (!change.isGitlink || change.isTypeChange) && (change.supportedOld != nil || change.supportedNew != nil)
-        }
+        }, listed: listed)
     }
 
     /// Reads both sides of every change and its unified diff, in change order.

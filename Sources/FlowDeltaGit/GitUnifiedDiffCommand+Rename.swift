@@ -48,7 +48,8 @@ public extension GitUnifiedDiffCommand {
         newPath: String,
         changedPaths: [String]
     ) throws -> [String] {
-        let pathspecs = renamePathspecs(oldPath: oldPath, newPath: newPath, changedPaths: changedPaths)
+        let pathspecs = [oldPath, newPath].allSatisfy(GitPath.isASCII)
+            ? renamePathspecs(oldPath: oldPath, newPath: newPath, changedPaths: changedPaths) : nil
         return try ["--no-literal-pathspecs"] + diffArguments(base: base, target: target, paths: pathspecs ?? [])
     }
 
@@ -65,9 +66,17 @@ public extension GitUnifiedDiffCommand {
 extension GitUnifiedDiffCommand {
     /// The pathspecs of `renameArguments(base:target:oldPath:newPath:changedPaths:)`, or nil when the arguments
     /// diff the whole comparison instead.
+    ///
+    /// `GitComparisonPlan` also diffs a file with a path outside ASCII this way, and names that path by its glob
+    /// pathspec, as `GitPath.globPathspec(_:)` makes it, in place of `:(literal)`: a glob with a wildcard selects no
+    /// file under a directory of its path's name, so only a path in ASCII needs the files under its directory left
+    /// out. The plan uses them only where no other changed path matches either glob, and `renameArguments` never does.
     static func renamePathspecs(oldPath: String, newPath: String, changedPaths: [String]) -> [String]? {
         let paths = [oldPath, newPath]
-        let holding = directoryHoldingRename(oldPath: oldPath, newPath: newPath)
+        // Only a literal pathspec selects the files under a directory of its path's name.
+        let holding = directoryHoldingRename(oldPath: oldPath, newPath: newPath).flatMap { directory in
+            paths.contains { GitPath.isASCII($0) && GitPath.isSame($0 + "/", as: directory) } ? directory : nil
+        }
         // A changed path that holds one of the file's paths as a directory would leave that path out too.
         let others = holding.map { directory in
             GitPath.distinctSorted(changedPaths.filter { changed in
@@ -78,12 +87,12 @@ extension GitUnifiedDiffCommand {
         } ?? []
         guard others.count <= maximumExcludedPaths,
               others.reduce(0, { $0 + $1.utf8.count }) <= maximumExcludedPathBytes,
-              (paths + others).allSatisfy(GitPath.isASCII)
+              others.allSatisfy(GitPath.isASCII)
         else {
             return nil
         }
-        let files = paths.map { ":(literal)\($0)" }
-        let exclusions = paths.flatMap { path in
+        let files = paths.map { GitPath.isASCII($0) ? ":(literal)\($0)" : GitPath.globPathspec($0) }
+        let exclusions = paths.filter(GitPath.isASCII).flatMap { path in
             let directory = path + "/"
             guard let holding, GitPath.isSame(directory, as: holding) else {
                 return [":(exclude,literal)\(directory)"]

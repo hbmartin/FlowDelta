@@ -30,8 +30,11 @@ extension GitComparisonPlan {
     /// made executable keeps that change. Its command keeps its own global option, `--no-literal-pathspecs`, which
     /// lets its pathspecs carry their magic.
     ///
-    /// Where a file's arguments would diff the whole comparison instead, because one of its paths is outside ASCII,
-    /// or a rename would leave out more than a few hundred paths, the whole comparison's diff runs once, beside the
+    /// A path outside ASCII cannot reach git as an argument, so it is named by its glob pathspec, as
+    /// `GitPath.globPathspec(_:)` makes it, in ASCII, which also selects any other path of as many bytes that agrees
+    /// with it wherever it is ASCII. Git could pair such a path with the file, so where one of the comparison's other
+    /// changed paths matches, as `changes(runner:)` noted, the file is diffed with the whole comparison instead. So is
+    /// a rename that would leave out more than a few hundred paths. The whole comparison's diff runs once, beside the
     /// others, however many files need it, and each keeps its own patch from its bytes, as `GitWholeDiff` finds it,
     /// so that another file's patch need not be UTF-8. That diff is one of the eight, so seven others run beside it.
     ///
@@ -79,16 +82,21 @@ extension GitComparisonPlan {
         switch change.origin {
         case .diff:
             guard let paths = change.renamedPaths else {
-                guard let pathspecs = GitUnifiedDiffCommand.pathspecs(change.pathArguments) else {
-                    return .wholeComparison
+                if let pathspecs = GitUnifiedDiffCommand.pathspecs(change.pathArguments) {
+                    return try .paths(GitUnifiedDiffCommand.diffArguments(
+                        base: baseSide,
+                        target: targetSide,
+                        paths: pathspecs
+                    ))
                 }
-                return try .paths(GitUnifiedDiffCommand.diffArguments(
+                guard !change.sharesGlobPathspec else { return .wholeComparison }
+                return try .paths(["--no-literal-pathspecs"] + GitUnifiedDiffCommand.diffArguments(
                     base: baseSide,
                     target: targetSide,
-                    paths: pathspecs
+                    paths: change.pathArguments.map(GitPath.globPathspec)
                 ))
             }
-            guard let pathspecs = GitUnifiedDiffCommand.renamePathspecs(
+            guard !change.sharesGlobPathspec, let pathspecs = GitUnifiedDiffCommand.renamePathspecs(
                 oldPath: paths.old,
                 newPath: paths.new,
                 changedPaths: change.changedPathsBesideRename

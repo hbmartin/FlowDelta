@@ -18,6 +18,9 @@ import FlowDeltaCore
 ///   keeps the file's own patch from their output, whose headers spell each path as it was committed. That holds on
 ///   every platform, so every platform gets the same diff. Only `untrackedArguments(path:)` and
 ///   `textArguments(path:)` name a path whatever it holds, since git cannot diff a file outside the index otherwise.
+///   `GitCLIRevisionProvider`, which knows every path the comparison changes, names such a path instead by a glob
+///   pathspec in ASCII, as `GitPath.globPathspec(_:)` makes it, when that glob selects no other changed path, and
+///   keeps the file's patch from that diff's output the same way.
 public enum GitUnifiedDiffCommand {
     /// One side of a comparison.
     public enum Side: Hashable, Sendable {
