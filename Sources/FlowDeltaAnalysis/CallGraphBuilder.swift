@@ -50,11 +50,15 @@ public struct CallGraphBuilder: Sendable {
             if Task.isCancelled {
                 return CallGraph(nodes: [], edges: [])
             }
-            if let old = file.comparison.old, old.language == .python, imported.base[old.path] == nil {
-                imported.base[old.path] = Self.pythonImports(for: old, side: "base", parser: parser, limits: limits)
+            if let old = file.comparison.old, old.language == .python, imported.base[ExactPath(old.path)] == nil {
+                imported.base[ExactPath(old.path)] = Self.pythonImports(
+                    for: old, side: "base", parser: parser, limits: limits
+                )
             }
-            if let new = file.comparison.new, new.language == .python, imported.target[new.path] == nil {
-                imported.target[new.path] = Self.pythonImports(for: new, side: "target", parser: parser, limits: limits)
+            if let new = file.comparison.new, new.language == .python, imported.target[ExactPath(new.path)] == nil {
+                imported.target[ExactPath(new.path)] = Self.pythonImports(
+                    for: new, side: "target", parser: parser, limits: limits
+                )
             }
         }
         return build(files: files, pythonImports: imported)

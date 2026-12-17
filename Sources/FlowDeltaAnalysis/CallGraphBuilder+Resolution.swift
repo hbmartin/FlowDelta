@@ -130,7 +130,8 @@ struct CallResolver {
     }
 
     private func syntaxMatches(_ old: SourceEntity, _ new: SourceEntity) -> Bool {
-        old.path == new.path && old.kind == new.kind && old.resolvedContainerPath == new.resolvedContainerPath
+        ExactPath.isSame(old.path, as: new.path) && old.kind == new.kind && old.resolvedContainerPath == new
+            .resolvedContainerPath
             && old.declarationHeader == new.declarationHeader && old.parameterNames == new.parameterNames
             && old.body.text == new.body.text && old.body.range.start == new.body.range.start
     }
@@ -235,7 +236,9 @@ struct CallResolver {
     private func resolveScriptBare(_ site: CallSite, for caller: Caller) -> Resolved? {
         let imports = caller.fileImports
         guard let binding = imports.scriptBindings[site.name] else {
-            let free = caller.candidates(named: site.name).filter { $0.isFree && $0.path == caller.entity.path }
+            let free = caller.candidates(named: site.name).filter {
+                $0.isFree && ExactPath.isSame($0.path, as: caller.entity.path)
+            }
             return pick(free, for: site, as: .direct)
         }
         guard let modules = caller.callables.unambiguousScriptStems(binding.module, importedBy: caller.entity.path)
@@ -271,12 +274,12 @@ struct CallResolver {
         _ target: ScriptModuleFacts.ExportTarget, in path: String, for caller: Caller
     ) -> [Callable] {
         if let offset = target.declarationOffset {
-            guard let found = caller.callables.scriptFunctionsByOffset[path]?[offset],
+            guard let found = caller.callables.scriptFunctionsByOffset[ExactPath(path)]?[offset],
                   caller.isTest || !found.isTest
             else { return [] }
             return [found]
         }
-        return caller.candidates(named: target.name).filter { $0.isFree && $0.path == path }
+        return caller.candidates(named: target.name).filter { $0.isFree && ExactPath.isSame($0.path, as: path) }
     }
 
     /// A Python bare call: a free function in the caller's file or, for a name that `from … import` brings in, the
@@ -285,12 +288,12 @@ struct CallResolver {
         guard let imports = caller.imports(binding: site.name, at: site) else { return nil }
         guard let origin = imports.origins[site.name] else {
             guard !imports.binds(site.name) else { return nil }
-            let binding = caller.callables.modulePythonImports[caller.entity.path]?.binding(
+            let binding = caller.callables.modulePythonImports[ExactPath(caller.entity.path)]?.binding(
                 named: site.name,
                 local: true
             )
             let free = caller.candidates(named: site.name).filter { callee in
-                guard callee.isFree, callee.path == caller.entity.path else { return false }
+                guard callee.isFree, ExactPath.isSame(callee.path, as: caller.entity.path) else { return false }
                 if case let .function(offset) = binding {
                     return callee.declarationOffset == offset
                 }
@@ -313,8 +316,8 @@ struct CallResolver {
             guard paths.count == 1, let path = paths.first else { return nil }
             let definition = MemberScope(path: path, family: .python, side: caller.scope.side, typePath: [symbol])
             guard visited.insert(definition).inserted else { return nil }
-            let free = caller.candidates(named: symbol).filter { $0.isFree && $0.path == path }
-            guard let namespace = caller.callables.modulePythonImports[path], namespace.isAvailable else {
+            let free = caller.candidates(named: symbol).filter { $0.isFree && ExactPath.isSame($0.path, as: path) }
+            guard let namespace = caller.callables.modulePythonImports[ExactPath(path)], namespace.isAvailable else {
                 return pick(free, for: site, as: .direct)
             }
             switch namespace.binding(named: symbol) {
@@ -418,11 +421,11 @@ extension CallResolver {
     ) -> Resolved? {
         if let declaration = index.pythonImportedScope(imported, from: caller.scope) {
             guard !index.pythonClassShadows(site.name, in: declaration) else { return nil }
-            if declaration.path == caller.entity.path,
+            if ExactPath.isSame(declaration.path, as: caller.entity.path),
                let range = index.pythonLocalClassBody(imported, side: caller.scope.side)
             {
                 let localMethods = (caller.callables.locals[caller.entity.id]?[site.name] ?? []).filter {
-                    $0.path == declaration.path && $0.containerPath == declaration.typePath
+                    ExactPath.isSame($0.path, as: declaration.path) && $0.containerPath == declaration.typePath
                         && range.contains($0.declarationOffset)
                         && index.pythonMethodIsEffective(site.name, at: $0.declarationOffset, in: declaration)
                 }
@@ -580,7 +583,7 @@ extension CallResolver {
         let matches: (String) -> Bool
         switch caller.family {
         case .go:
-            matches = { caller.callables.goPackagePaths[$0] == module }
+            matches = { caller.callables.goPackagePaths[ExactPath($0)] == module }
         case .python:
             return resolvePythonImportedFunction(site.name, module: module, site: site, for: caller)
         case .script:

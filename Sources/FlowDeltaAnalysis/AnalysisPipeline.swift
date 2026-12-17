@@ -46,27 +46,27 @@ struct AnalysisPipeline: Sendable {
     func triage(_ comparison: RevisionComparison, files: [ParsedFile]) throws -> TriagedRevision {
         var oldEntities: [SourceEntity] = []
         var newEntities: [SourceEntity] = []
-        var oldLanguages: [String: SourceLanguage] = [:]
-        var newLanguages: [String: SourceLanguage] = [:]
-        var oldRust: [String: RustModules.FileFacts] = [:]
-        var newRust: [String: RustModules.FileFacts] = [:]
+        var oldLanguages: [ExactPath: SourceLanguage] = [:]
+        var newLanguages: [ExactPath: SourceLanguage] = [:]
+        var oldRust: [ExactPath: RustModules.FileFacts] = [:]
+        var newRust: [ExactPath: RustModules.FileFacts] = [:]
         var targetAnalyses: [String: SourceFileAnalysis] = [:]
         for file in files {
             let matches = !file.failedOnEitherSide
             if let analysis = file.old.analysis, let snapshot = file.comparison.old {
-                oldLanguages[snapshot.path] = analysis.tree.snapshot.language
+                oldLanguages[ExactPath(snapshot.path)] = analysis.tree.snapshot.language
                 if matches {
                     if let facts = snapshot.rustFacts {
-                        oldRust[snapshot.path] = facts
+                        oldRust[ExactPath(snapshot.path)] = facts
                     }
                     oldEntities.append(contentsOf: analysis.entities)
                 }
             }
             if let analysis = file.new.analysis, let snapshot = file.comparison.new {
-                newLanguages[snapshot.path] = analysis.tree.snapshot.language
+                newLanguages[ExactPath(snapshot.path)] = analysis.tree.snapshot.language
                 if matches {
                     if let facts = snapshot.rustFacts {
-                        newRust[snapshot.path] = facts
+                        newRust[ExactPath(snapshot.path)] = facts
                     }
                     targetAnalyses[snapshot.path] = analysis
                     newEntities.append(contentsOf: analysis.entities)
@@ -84,10 +84,10 @@ struct AnalysisPipeline: Sendable {
                 requests.append(FlowRequest(
                     fileIndex: index,
                     change: change,
-                    oldLanguage: change.old.flatMap { oldLanguages[$0.path] },
-                    newLanguage: change.new.flatMap { newLanguages[$0.path] },
-                    oldRustFacts: change.old.flatMap { oldRust[$0.path] },
-                    newRustFacts: change.new.flatMap { newRust[$0.path] }
+                    oldLanguage: change.old.flatMap { oldLanguages[ExactPath($0.path)] },
+                    newLanguage: change.new.flatMap { newLanguages[ExactPath($0.path)] },
+                    oldRustFacts: change.old.flatMap { oldRust[ExactPath($0.path)] },
+                    newRustFacts: change.new.flatMap { newRust[ExactPath($0.path)] }
                 ))
             }
         }
@@ -178,10 +178,10 @@ struct AnalysisPipeline: Sendable {
         for file in revision.files where !file.failedOnEitherSide {
             try Task.checkCancellation()
             if let tree = file.old.analysis?.tree, tree.snapshot.language == .python {
-                pythonImports.base[tree.snapshot.path] = PythonModuleImports(root: tree.root)
+                pythonImports.base[ExactPath(tree.snapshot.path)] = PythonModuleImports(root: tree.root)
             }
             if let tree = file.new.analysis?.tree, tree.snapshot.language == .python {
-                pythonImports.target[tree.snapshot.path] = PythonModuleImports(root: tree.root)
+                pythonImports.target[ExactPath(tree.snapshot.path)] = PythonModuleImports(root: tree.root)
             }
         }
         let graph = stages.buildCallGraph(files, pythonImports)
@@ -299,12 +299,13 @@ struct AnalysisPipeline: Sendable {
 
     /// The comparison's files with each pair of old and new paths once, in order. A repeated pair would be parsed
     /// and triaged twice, which doubles its entities, changes and deltas, so only the pair's first comparison is
-    /// analyzed and it counts the repeats it stands for.
+    /// analyzed and it counts the repeats it stands for. Paths repeat only byte for byte: a path spelled with a
+    /// precomposed accent names another file than one spelled with it decomposed.
     func distinctFiles(of comparison: RevisionComparison) -> [DistinctFile] {
         var positions: [FilePaths: Int] = [:]
         var files: [DistinctFile] = []
         for file in comparison.files {
-            let key = FilePaths(old: file.old?.path, new: file.new?.path)
+            let key = FilePaths(old: file.old.map { ExactPath($0.path) }, new: file.new.map { ExactPath($0.path) })
             if let position = positions[key] {
                 files[position].ignoredRepeats += 1
             } else {
@@ -317,19 +318,19 @@ struct AnalysisPipeline: Sendable {
 
     /// Assigns each change to the first file it ends up in, or for a removal the first file it was removed from.
     static func group(_ changes: [EntityChange], by files: [FileComparison]) -> [[EntityChange]] {
-        var firstByNewPath: [String: Int] = [:]
-        var firstByOldPath: [String: Int] = [:]
+        var firstByNewPath: [ExactPath: Int] = [:]
+        var firstByOldPath: [ExactPath: Int] = [:]
         for (index, file) in files.enumerated().reversed() {
             if let path = file.new?.path {
-                firstByNewPath[path] = index
+                firstByNewPath[ExactPath(path)] = index
             }
             if let path = file.old?.path {
-                firstByOldPath[path] = index
+                firstByOldPath[ExactPath(path)] = index
             }
         }
         var changesByFile = [[EntityChange]](repeating: [], count: files.count)
         for change in changes {
-            guard let destination = change.new?.path ?? change.old?.path else { continue }
+            guard let destination = (change.new?.path ?? change.old?.path).map(ExactPath.init) else { continue }
             let removedFrom = change.new == nil ? firstByOldPath[destination] : nil
             if let index = [firstByNewPath[destination], removedFrom].compactMap(\.self).min() {
                 changesByFile[index].append(change)
@@ -339,8 +340,8 @@ struct AnalysisPipeline: Sendable {
     }
 
     private struct FilePaths: Hashable {
-        let old: String?
-        let new: String?
+        let old: ExactPath?
+        let new: ExactPath?
     }
 }
 
