@@ -90,7 +90,8 @@ struct GitComparisonPlan: Sendable {
     }
 
     /// Lists changed files whose old or new path has a supported language, skipping submodule commits. A commit
-    /// compared with the working tree also lists untracked files that are not ignored.
+    /// compared with the working tree also lists untracked files that are not ignored. Each change notes whether the
+    /// glob pathspec of one of its paths outside ASCII selects another path the comparison changes, in any language.
     func changes(runner: GitCommandRunner) async throws -> [GitRawChange] {
         if target == .index || target == .workingTree {
             let paths = try await GitRawDiff.unmergedPaths(
@@ -98,15 +99,16 @@ struct GitComparisonPlan: Sendable {
             )
             guard paths.isEmpty else { throw UnmergedIndexError(paths: paths) }
         }
-        var changes = try await GitRawDiff.notingChangedPathsBesideRenames(in: GitRawDiff.parse(
+        let listed = try await GitRawDiff.parse(
             runner.run(["diff"] + cachedOption + GitRawDiff.options + revisions + ["--"], in: topLevel)
-        ))
+        )
+        var changes = GitRawDiff.notingChangedPathsBesideRenames(in: listed)
         if let workingTree, case .commit = base {
             changes = try await GitRawDiff.adding(untracked: workingTree.untrackedPaths(runner: runner), to: changes)
         }
-        return changes.filter { change in
+        return GitRawDiff.notingSharedGlobPathspecs(in: changes.filter { change in
             (!change.isGitlink || change.isTypeChange) && (change.supportedOld != nil || change.supportedNew != nil)
-        }
+        }, listed: listed)
     }
 
     /// Reads both sides of every change and its unified diff, in change order.
@@ -154,19 +156,7 @@ struct GitComparisonPlan: Sendable {
         }
         let texts = try await GitObjectBatch(runner: runner, repositoryURL: topLevel)
             .texts(for: requests, limit: limit)
-        async let oldImports = goPackageImports(
-            for: changes.compactMap(\.supportedOld).filter { $0.language == .go }.map(\.path),
-            source: base,
-            runner: runner,
-            limit: limit
-        )
-        async let newImports = goPackageImports(
-            for: changes.compactMap(\.supportedNew).filter { $0.language == .go }.map(\.path),
-            source: target,
-            runner: runner,
-            limit: limit
-        )
-        let goPackages = try await (oldImports, newImports)
+        let goPackages = try await goPackageImports(for: changes, runner: runner, limit: limit)
         var nextText = 0
         func objectSnapshot(
             _ side: (path: String, language: SourceLanguage), _ source: Source, goPackageImportPath: String?
@@ -183,7 +173,11 @@ struct GitComparisonPlan: Sendable {
         var snapshots: [(old: SourceSnapshot?, new: SourceSnapshot?)] = []
         snapshots.reserveCapacity(changes.count)
         for change in changes {
-            let old = change.supportedOld.map { objectSnapshot($0, base, goPackageImportPath: goPackages.0[$0.path]) }
+            let old = change.supportedOld.map { objectSnapshot(
+                $0,
+                base,
+                goPackageImportPath: goPackages.old[ExactPath($0.path)]
+            ) }
             var new: SourceSnapshot?
             if let side = change.supportedNew {
                 if let workingTree {
@@ -193,10 +187,10 @@ struct GitComparisonPlan: Sendable {
                         revision: snapshot.revision,
                         language: snapshot.language,
                         text: snapshot.text,
-                        goPackageImportPath: goPackages.1[snapshot.path]
+                        goPackageImportPath: goPackages.new[ExactPath(snapshot.path)]
                     )
                 } else {
-                    new = objectSnapshot(side, target, goPackageImportPath: goPackages.1[side.path])
+                    new = objectSnapshot(side, target, goPackageImportPath: goPackages.new[ExactPath(side.path)])
                 }
             }
             snapshots.append((old, new))
@@ -235,51 +229,92 @@ struct GitComparisonPlan: Sendable {
         case present(module: String?)
     }
 
+    /// The import path of each Go file's package on each side of `changes`, both sides read at once.
+    private func goPackageImports(
+        for changes: [GitRawChange], runner: GitCommandRunner, limit: Int
+    ) async throws -> (old: [ExactPath: String], new: [ExactPath: String]) {
+        let old = changes.compactMap(\.supportedOld).filter { $0.language == .go }.map(\.path)
+        let new = changes.compactMap(\.supportedNew).filter { $0.language == .go }.map(\.path)
+        // A manifest named outside ASCII is asked for on `cat-file`'s standard input, so git is asked once how a
+        // request there can end.
+        let requestsEndWithNUL = (old + new).allSatisfy(GitPath.isASCII)
+            ? false : await runner.batchReadsNULTerminatedRequests(in: topLevel)
+        async let oldImports = goPackageImports(
+            for: old, source: base, runner: runner, limit: limit, requestsEndWithNUL: requestsEndWithNUL
+        )
+        async let newImports = goPackageImports(
+            for: new, source: target, runner: runner, limit: limit, requestsEndWithNUL: requestsEndWithNUL
+        )
+        return try await (oldImports, newImports)
+    }
+
     /// The import path of each Go file's package at `paths`, from the module path of the nearest `go.mod` above it,
     /// for the files whose nearest `go.mod` declares one. Each `go.mod` is read and parsed at most once.
+    ///
+    /// Paths, directories and manifests are told apart by their bytes, as git tells them apart, so two spellings of
+    /// one name, such as `café` with its accent precomposed and decomposed, are two directories, each with its own
+    /// `go.mod`. A path is split into directories at its `/` bytes, so a name that starts with a combining mark still
+    /// starts a directory of its own.
     private func goPackageImports(
-        for paths: [String], source: Source, runner: GitCommandRunner, limit: Int
-    ) async throws -> [String: String] {
-        var resolved: [String: String] = [:]
-        var importPaths: [String: String] = [:]
-        var manifests: [String: GoModuleManifest] = [:]
+        for paths: [String], source: Source, runner: GitCommandRunner, limit: Int, requestsEndWithNUL: Bool
+    ) async throws -> [ExactPath: String] {
+        var resolved: [ExactPath: String] = [:]
+        var importPaths: [ExactPath: String] = [:]
+        var manifests: [ExactPath: GoModuleManifest] = [:]
         for path in paths {
-            var directories = path.split(separator: "/").dropLast()
-            let leafDirectory = directories.joined(separator: "/")
+            let bytes = Array(path.utf8)
+            /// A part of the path cut at its `/` bytes, which is UTF-8 as the path is.
+            func text(_ range: Range<Int>) -> String {
+                String(bytes: bytes[range], encoding: .utf8) ?? ""
+            }
+            // Where each directory above the file ends, deepest first, then the top level, which ends where it starts.
+            let ends = bytes.indices.filter { bytes[$0] == UInt8(ascii: "/") }.reversed() + [0]
+            let leafEnd = ends[0]
+            let leafDirectory = ExactPath(text(0 ..< leafEnd))
             if let known = importPaths[leafDirectory] {
-                resolved[path] = known
+                resolved[ExactPath(path)] = known
                 continue
             }
-            while true {
+            for end in ends {
                 try Task.checkCancellation()
-                let directory = directories.joined(separator: "/")
-                let manifestPath = directory.isEmpty ? "go.mod" : directory + "/go.mod"
+                let manifestPath = ExactPath(end == 0 ? "go.mod" : text(0 ..< end) + "/go.mod")
                 let manifest: GoModuleManifest
                 if let cached = manifests[manifestPath] {
                     manifest = cached
                 } else {
-                    let text = try await goModuleManifest(manifestPath, source: source, runner: runner, limit: limit)
+                    let text = try await goModuleManifest(
+                        manifestPath.path,
+                        source: source,
+                        runner: runner,
+                        limit: limit,
+                        requestsEndWithNUL: requestsEndWithNUL
+                    )
                     manifest = text.map { .present(module: GoModFile.modulePath(in: $0)) } ?? .missing
                     manifests[manifestPath] = manifest
                 }
-                if case let .present(module) = manifest {
-                    if let module {
-                        let relativeDirectory = leafDirectory.dropFirst(directory.isEmpty ? 0 : directory.count + 1)
-                        let importPath = relativeDirectory.isEmpty ? module : module + "/" + relativeDirectory
-                        resolved[path] = importPath
-                        importPaths[leafDirectory] = importPath
-                    }
-                    break
+                guard case let .present(module) = manifest else { continue }
+                if let module {
+                    let relativeDirectory = text(min(end == 0 ? 0 : end + 1, leafEnd) ..< leafEnd)
+                    let importPath = relativeDirectory.isEmpty ? module : module + "/" + relativeDirectory
+                    resolved[ExactPath(path)] = importPath
+                    importPaths[leafDirectory] = importPath
                 }
-                guard !directories.isEmpty else { break }
-                directories.removeLast()
+                break
             }
         }
         return resolved
     }
 
+    /// The text of the `go.mod` file at `path` on `source`, empty when it is larger than `limit` or not UTF-8, or nil
+    /// when there is none.
+    ///
+    /// On a commit or the index, a path outside ASCII is asked for on the standard input of `cat-file --batch-check`,
+    /// since Foundation on macOS would decompose it as an argument, and git names the blob by its object ID. Git reads
+    /// each request up to a newline byte, so a line separator such as U+2028 is read as it is, or, with `-Z`, up to a
+    /// NUL, as `requestsEndWithNUL` says. Git 2.43 added `-Z`, so an older git cannot be asked for a path outside
+    /// ASCII that holds a newline, and a package under such a directory has no module.
     private func goModuleManifest(
-        _ path: String, source: Source, runner: GitCommandRunner, limit: Int
+        _ path: String, source: Source, runner: GitCommandRunner, limit: Int, requestsEndWithNUL: Bool
     ) async throws -> String? {
         switch source {
         case .workingTree:
@@ -296,18 +331,21 @@ struct GitComparisonPlan: Sendable {
                 guard result.status == 0 else { return nil }
                 size = String(data: result.output, encoding: .utf8)
             } else {
-                // Foundation on macOS would decompose the path as an argument, so git reads it on its standard input,
-                // byte for byte, and names the blob by its object ID. A line there cannot hold a newline.
-                guard !path.contains(where: \.isNewline) else { return nil }
+                let terminator = requestsEndWithNUL ? UInt8(0) : UInt8(ascii: "\n")
+                guard !path.utf8.contains(terminator) else { return nil }
                 let result = try await runner.execute(
-                    ["cat-file", "--batch-check"],
+                    ["cat-file", "--batch-check"] + (requestsEndWithNUL ? ["-Z"] : []),
                     in: topLevel,
-                    input: Data("\(object)\n".utf8)
+                    input: Data(object.utf8) + [terminator]
                 )
-                let fields = String(data: result.output, encoding: .utf8)?.split(separator: " ") ?? []
-                guard result.status == 0, fields.count == 3, fields[1] == "blob" else { return nil }
-                object = String(fields[0])
-                size = String(fields[2])
+                // The answer is `<object ID> blob <size>`, then the terminator.
+                let answer = result.output.split(separator: terminator, omittingEmptySubsequences: false).first
+                let fields = answer?.split(separator: UInt8(ascii: " ")) ?? []
+                guard result.status == 0, fields.count == 3, fields[1].elementsEqual("blob".utf8),
+                      let objectID = String(bytes: fields[0], encoding: .utf8)
+                else { return nil }
+                object = objectID
+                size = String(bytes: fields[2], encoding: .utf8)
             }
             let byteCount = size?.trimmingCharacters(in: .whitespacesAndNewlines)
             guard let byteCount, let count = Int(byteCount), count <= limit else { return "" }
