@@ -244,6 +244,52 @@ final class StackScriptRendererTests: XCTestCase {
         )
     }
 
+    /// A path is its bytes: a file renamed to the other spelling of its path, which differs only in how an accent is
+    /// composed, gives up its old spelling, and so does a file renamed away from a path whose other spelling another
+    /// slice adds. The check for untracked files names both spellings.
+    func testARenameToTheOtherSpellingOfAPathRemovesTheOldSpelling() throws {
+        let (decomposed, precomposed) = (PathSpellings.decomposed, PathSpellings.precomposed)
+        let plan = StackPlanFixture.plan([
+            StackPlanFixture.Slice(
+                name: "respell",
+                title: "Respell",
+                files: [StackPlanFixture.file("\(precomposed).swift", "\(decomposed).swift", "respell")]
+            ),
+            StackPlanFixture.Slice(
+                name: "move",
+                title: "Move",
+                files: [StackPlanFixture.file("\(precomposed)/a.go", "b.go", "move")]
+            ),
+            StackPlanFixture.Slice(
+                name: "add",
+                title: "Add",
+                files: [StackPlanFixture.file(nil, "\(decomposed)/a.go", "add")]
+            )
+        ])
+
+        let script = try PathSpellings.spelled(FlowStackScriptRenderer().render(plan))
+
+        let operations = script.split(separator: "\n").filter {
+            $0.hasPrefix("git rm ") || $0.hasPrefix("git checkout -q \"$target_commit\"")
+        }
+        XCTAssertEqual(operations, [
+            #"git rm -q --ignore-unmatch -- 'caf\u{e9}.swift'"#,
+            #"git checkout -q "$target_commit" -- 'cafe\u{301}.swift'"#,
+            #"git rm -q --ignore-unmatch -- 'caf\u{e9}/a.go'"#,
+            #"git checkout -q "$target_commit" -- 'b.go'"#,
+            #"git checkout -q "$target_commit" -- 'cafe\u{301}/a.go'"#
+        ])
+        XCTAssertTrue(script.contains(#"""
+        set -- \
+            'caf\u{e9}.swift' \
+            'cafe\u{301}.swift' \
+            'caf\u{e9}/a.go' \
+            'b.go' \
+            'cafe\u{301}/a.go'
+        in_the_way=$(
+        """#), script)
+    }
+
     func testSliceWithoutFilesCommitsAnEmptyCommit() throws {
         let plan = StackPlanFixture.plan([StackPlanFixture.Slice(name: "lonely", title: "Lonely")])
 

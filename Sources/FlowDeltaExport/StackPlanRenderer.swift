@@ -142,7 +142,8 @@ public struct FlowStackPlanRenderer: Sendable {
             if TextTable.escapingControlCharacters(file.path) == file.path {
                 lines.append("    git add -p -- \(ShellQuote.quote(":(literal)" + file.path))")
             }
-            let inFile = hunks.filter { $0.path == file.path }.sorted {
+            // A path is its bytes, so the file at the other spelling of a path keeps its own hunks.
+            let inFile = hunks.filter { ExactPath.isSame($0.path, as: file.path) }.sorted {
                 ($0.newLines.start, $0.oldLines.start) < ($1.newLines.start, $1.oldLines.start)
             }
             lines += inFile.map { "    \($0.header)  \(context.slices($0.sliceIDs))" }
@@ -150,11 +151,13 @@ public struct FlowStackPlanRenderer: Sendable {
         return lines
     }
 
+    /// The file's path, with its old path when it was renamed, even to the other spelling of the path, whose accent
+    /// is composed the other way.
     private func describe(_ file: FlowStackFile) -> String {
         switch (file.oldPath, file.newPath) {
         case let (old?, nil): "\(old) (removed)"
         case let (nil, new?): "\(new) (added)"
-        case let (old?, new?) where old != new: "\(new) (from \(old))"
+        case let (old?, new?) where !ExactPath.isSame(old, as: new): "\(new) (from \(old))"
         default: file.path
         }
     }

@@ -1,3 +1,5 @@
+import FlowDeltaCore
+
 /// The parts of a stack script around its slices.
 ///
 /// Before the script creates anything, it moves to the top of the work tree, makes Git read every path literally,
@@ -35,8 +37,9 @@ enum StackScriptChecks {
             "    exit 1",
             "fi"
         ]
-        var seen = Set<String>()
-        lines += untrackedFileCheck(paths.filter { seen.insert($0).inserted })
+        // Each path once, by its bytes, so both spellings of a path whose accent is composed two ways are checked.
+        var seen = Set<ExactPath>()
+        lines += untrackedFileCheck(paths.filter { seen.insert(ExactPath($0)).inserted })
         lines += existingBranchCheck(branches)
         if flavor == .graphite {
             lines += graphiteChecks

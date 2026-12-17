@@ -242,8 +242,11 @@ extension FlowDeltaReviewView {
             return
         }
         let node = callNodeIdentities?.node(for: function.entityChange)
-        let roots = node.map { Set([$0]) } ?? Set(callGraph.nodes.compactMap {
-            $0.path == function.path && $0.name == function.displayName ? $0.id : nil
+        // A path is its bytes, so a node of the same name in the file at the other spelling of the path, with an
+        // accent composed the other way, is not the function's.
+        let roots = node.map { Set([$0]) } ?? Set(callGraph.nodes.compactMap { candidate in
+            let inFile = candidate.path.map { ExactPath.isSame($0, as: function.path) } == true
+            return inFile && candidate.name == function.displayName ? candidate.id : nil
         })
         let neighborhood = callGraph.neighborhood(around: roots, radius: 1)
         let projection = project(neighborhood)
@@ -372,7 +375,7 @@ extension FlowDeltaReviewView {
 
     func showSource(for callNode: CallGraphNode) {
         guard let path = callNode.path,
-              let file = currentReport?.files.first(where: { $0.path == path })
+              let file = currentReport?.files.first(where: { ExactPath.isSame($0.path, as: path) })
         else { return }
         // A removed function's range belongs to the base, even when its file still exists in the target.
         let usesBase = callNode.state == .removed

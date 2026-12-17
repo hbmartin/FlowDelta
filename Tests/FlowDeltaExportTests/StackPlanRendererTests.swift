@@ -81,6 +81,57 @@ final class StackPlanRendererTests: XCTestCase {
         XCTAssertTrue(value.contains("    git add -p -- ':(literal)it'\\''s.swift'\n"))
     }
 
+    /// The instructions for the shared files at two spellings of one path, whose accent is composed two ways, list
+    /// each file's own hunks.
+    func testSharedFilesAtTwoSpellingsOfAPathListTheirOwnHunks() {
+        typealias Fixture = StackPlanFixture
+        let decomposed = "\(PathSpellings.decomposed)/a.go"
+        let precomposed = "\(PathSpellings.precomposed)/a.go"
+        let plan = Fixture.plan(
+            [
+                Fixture.Slice(name: "one", title: "One", hunks: [Fixture.hunk(decomposed, (2, 1), (2, 1), "one")]),
+                Fixture.Slice(name: "two", title: "Two", hunks: [Fixture.hunk(precomposed, (9, 1), (9, 1), "two")])
+            ],
+            alignment: .mixed,
+            sharedFiles: [
+                Fixture.file(decomposed, decomposed, "one", "two"),
+                Fixture.file(precomposed, precomposed, "one", "two")
+            ],
+            sharedHunks: [
+                Fixture.hunk(decomposed, (5, 1), (5, 1), "one", "two"),
+                Fixture.hunk(precomposed, (7, 1), (7, 1), "one", "two")
+            ]
+        )
+
+        let value = PathSpellings.spelled(FlowStackPlanRenderer().text(plan))
+
+        XCTAssertTrue(value.hasSuffix(#"""
+        Shared files — split each between its slices with `git add -p`:
+          cafe\u{301}/a.go (slices 1, 2)
+            git add -p -- ':(literal)cafe\u{301}/a.go'
+            @@ -2,1 +2,1 @@  slice 1
+            @@ -5,1 +5,1 @@  slices 1, 2
+          caf\u{e9}/a.go (slices 1, 2)
+            git add -p -- ':(literal)caf\u{e9}/a.go'
+            @@ -7,1 +7,1 @@  slices 1, 2
+            @@ -9,1 +9,1 @@  slice 2
+
+        """#), value)
+    }
+
+    /// A file renamed to the other spelling of its path, whose accent is composed the other way, reads as renamed.
+    func testARenameToTheOtherSpellingOfAPathNamesBothSpellings() {
+        let plan = StackPlanFixture.plan([StackPlanFixture.Slice(
+            name: "respell",
+            title: "Respell",
+            files: [StackPlanFixture.file("\(PathSpellings.precomposed).swift", "\(PathSpellings.decomposed).swift")]
+        )])
+
+        let value = PathSpellings.spelled(FlowStackPlanRenderer().text(plan))
+
+        XCTAssertTrue(value.contains(#"   Files: cafe\u{301}.swift (from caf\u{e9}.swift)"#), value)
+    }
+
     func testJSONIsSortedAndRoundTrips() throws {
         let plan = StackPlanFixture.mixedPlan()
 
