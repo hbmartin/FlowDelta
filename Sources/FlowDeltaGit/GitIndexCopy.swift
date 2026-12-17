@@ -34,7 +34,8 @@ import Foundation
 /// whole, and the shared copy is removed. Writing the copy, git zeroes the recorded size of each entry whose file
 /// changed with the same size and time, as it does in any index it writes, so the file still reads as changed, and
 /// the copy is then dated before the original again. Another process that stages files can remove that shared index
-/// before it is copied, so the copy is then taken again, up to `maximumAttempts` times in all.
+/// before it is copied, so the copy is then taken again, up to `maximumAttempts` times in all. A sparse index, which
+/// a sparse checkout with `index.sparse` writes, is never split, and its copy is kept as it is.
 ///
 /// `git diff` rewrites an index it reads, to refresh the entries of files whose metadata changed and whose contents
 /// did not, and with `core.splitIndex` it would split the copy again into a new shared index in the git directory,
@@ -157,6 +158,14 @@ struct GitIndexCopy: Sendable {
     /// the one the copied bytes name, however the index changed since. Git reads that shared index to answer, from
     /// the git directory or from beside the index it reads, so the shared indexes beside the original are linked
     /// beside the copy first. Throws `SharedIndexUnreadable` when git cannot read it, as when it is gone.
+    ///
+    /// Git never splits a sparse index, which `index.sparse` writes in a sparse checkout of cone mode, and with
+    /// `core.splitIndex` on it refuses to read one: it exits with status 128 and says
+    /// `cannot use split index with a sparse index`, in English, since the runner sets `LC_ALL=C`. That refusal says
+    /// the copy is not split, and the copy is kept as it is. Git is asked rather than the index's own `sdir`
+    /// extension read, since only a walk of every entry before it finds it, in any of the index's versions and with
+    /// either hash's length. A git that worded the refusal otherwise would fail the comparison after its attempts,
+    /// naming the refusal, rather than misread the copy.
     private func sharedIndex(
         of original: URL,
         runner: GitCommandRunner,
@@ -168,6 +177,9 @@ struct GitIndexCopy: Sendable {
         probing.indexFile = file
         let arguments = ["-c", "core.splitIndex=true", "rev-parse", "--shared-index-path"]
         let result = try await probing.execute(arguments, in: topLevel)
+        if result.status == 128, result.errorMessage.contains("cannot use split index with a sparse index") {
+            return nil
+        }
         guard result.status == 0 else {
             throw SharedIndexUnreadable(reason: GitRevisionProviderError.gitFailed(
                 arguments: arguments,

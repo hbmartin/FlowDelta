@@ -109,6 +109,40 @@ final class PR103IndexCopyTests: XCTestCase {
         XCTAssertNoThrow(try repository.git(["status", "--porcelain"]))
     }
 
+    /// A sparse index, which `git sparse-checkout set --sparse-index` writes, is never split, and git refuses to read
+    /// one with `core.splitIndex` on, so asking which shared index the copy named failed with status 128, and so did
+    /// every comparison with the index or the working tree. A sparse index is now copied as it is, and the
+    /// repository's index stays sparse.
+    func testASparseIndexIsCopiedAsItIs() async throws {
+        let repository = try TemporaryGitRepository()
+        try repository.write(Self.body, to: "Sources/Value.swift")
+        try repository.write(Self.body, to: "Other/Hidden.swift")
+        try repository.commit("base")
+        try repository.git(["sparse-checkout", "set", "--cone", "--sparse-index", "Sources"])
+        try XCTSkipUnless(
+            repository.git(["ls-files", "--sparse"]).contains("Other/\n"),
+            "This git writes no sparse index"
+        )
+        try repository.write(Self.body + "let staged = 1\n", to: "Sources/Value.swift")
+        try repository.git(["add", "Sources/Value.swift"])
+        try repository.write(Self.body + "let staged = 1\nlet unstaged = 2\n", to: "Sources/Value.swift")
+
+        for (base, target, lines) in [
+            (RevisionEndpoint.commit("HEAD"), RevisionEndpoint.index, DiffLineSpan(start: 13, count: 1)),
+            (.commit("HEAD"), .workingTree, DiffLineSpan(start: 13, count: 2)),
+            (.index, .workingTree, DiffLineSpan(start: 14, count: 1))
+        ] {
+            let comparison = try await GitCLIRevisionProvider().comparison(
+                repositoryURL: repository.url,
+                spec: RevisionSpec(base: base, target: target)
+            )
+
+            XCTAssertEqual(comparison.files.map(\.path), ["Sources/Value.swift"], "\(base) to \(target)")
+            XCTAssertEqual(try Self.newLines(comparison.files.first), [lines], "\(base) to \(target)")
+        }
+        XCTAssertTrue(try repository.git(["ls-files", "--sparse"]).contains("Other/\n"))
+    }
+
     /// A repository with `Value.swift` staged in a split index, whose shared indexes expire as soon as git writes
     /// another, and `Edited.swift` as committed.
     private static func splitRepository() throws -> TemporaryGitRepository {
