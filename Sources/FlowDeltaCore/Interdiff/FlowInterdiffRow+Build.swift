@@ -99,7 +99,7 @@ package extension FlowInterdiffRow {
             reasons.append(.declaration)
         }
         if let previousTarget = previous.change.new, let currentTarget = current.change.new,
-           previousTarget.path != currentTarget.path
+           !ExactPath.isSame(previousTarget.path, as: currentTarget.path)
         {
             reasons.append(.location)
         }

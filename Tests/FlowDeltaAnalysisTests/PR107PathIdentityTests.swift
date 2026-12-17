@@ -270,6 +270,32 @@ final class PR107PathIdentityTests: XCTestCase {
         XCTAssertEqual(plan.sharedFiles, [])
     }
 
+    // MARK: Interdiffs, conflicts and source marks
+
+    /// Across two iterations that each add a function of one name to the files at both spellings of a path, each
+    /// file's function pairs with its own, though one moves past the other's offset.
+    func testAnInterdiffPairsEachTwinsFunctionWithItsOwn() async throws {
+        let decomposedA = "func A() {\n\tfirst()\n}\n"
+        let precomposedA = "func A() {\n\tsecond()\n}\n"
+        let iteration = { (padding: String) in
+            try PathTwins.analyze([
+                ("\(self.decomposed)/a.go", "package cafe\n", "package cafe\n\(padding)" + decomposedA),
+                ("\(self.precomposed)/a.go", "package cafe\n", "package cafe\n\n\n\n" + precomposedA)
+            ])
+        }
+
+        let interdiff = try await FlowInterdiffAnalyzer().interdiff(
+            previous: iteration(""),
+            current: iteration("\n\n\n\n\n\n")
+        )
+
+        XCTAssertEqual(
+            interdiff.rows.map { "\($0.marker.rawValue) \($0.qualifiedName)@\(PathTwins.label($0.path))" },
+            []
+        )
+        XCTAssertEqual(interdiff.unchangedCount, 2)
+    }
+
     // MARK: Support
 
     /// A report of two Swift files at the two spellings of one path: the decomposed one fails on its target side,

@@ -15,12 +15,12 @@ extension FlowInterdiffAnalyzer {
     ) throws -> BaseCallables? {
         guard previous.report.base != current.report.base else { return nil }
         guard let upstream else { return sharedBaseCallables(previous.report, current.report) }
-        let paths = Set((previous.sources + current.sources).compactMap(\.change.old?.path))
+        let paths = Set((previous.sources + current.sources).compactMap { $0.change.old.map { ExactPath($0.path) } })
         let analyzer = SourceAnalyzer()
         var previousCallables: [SourceEntity] = []
         var currentCallables: [SourceEntity] = []
         for file in upstream.files
-            where [file.old?.path, file.new?.path].contains(where: { $0.map(paths.contains) == true })
+            where [file.old?.path, file.new?.path].contains(where: { $0.map { paths.contains(ExactPath($0)) } == true })
         {
             try Task.checkCancellation()
             previousCallables += try callables(of: file.old, analyzer: analyzer, limits: limits)
@@ -34,11 +34,13 @@ extension FlowInterdiffAnalyzer {
         _ previous: RevisionFlowDeltaReport,
         _ current: RevisionFlowDeltaReport
     ) -> BaseCallables {
-        let basePaths = { (report: RevisionFlowDeltaReport) in Set(report.files.compactMap(\.comparison.old?.path)) }
+        let basePaths = { (report: RevisionFlowDeltaReport) in
+            Set(report.files.compactMap { $0.comparison.old.map { ExactPath($0.path) } })
+        }
         let shared = basePaths(previous).intersection(basePaths(current))
         let callables = { (report: RevisionFlowDeltaReport) in
             unique(report.files
-                .filter { $0.comparison.old.map { shared.contains($0.path) } == true }
+                .filter { $0.comparison.old.map { shared.contains(ExactPath($0.path)) } == true }
                 .flatMap { $0.entityChanges.compactMap(\.old) })
         }
         return BaseCallables(previous: callables(previous), current: callables(current))
