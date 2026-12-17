@@ -36,9 +36,10 @@ struct TypeScopeInputs {
 
     /// The scopes of the requested bodies, by path and then body ID. The scopes of two files whose paths differ only
     /// in how an accent is composed share their path's entry, where their body IDs, which hold the paths' bytes, keep
-    /// them apart.
+    /// them apart. The entry takes the spelling that sorts first by its bytes (`ExactPath`), whatever order a
+    /// process's hashing gives the requests, so every process writes the same report.
     func resolve(using resolver: inout SwiftExtensionScopes, cancelledPaths: Set<ExactPath> = []) -> ConcernTypeScopes {
-        requests.reduce(into: [:]) { resolved, entry in
+        requests.sorted { $0.key < $1.key }.reduce(into: [:]) { resolved, entry in
             let (path, request) = entry
             let scopes = resolver.files[path]?.bodies ?? [:]
             if scopes.count < request.bodies.count, !cancelledPaths.contains(path) {
@@ -178,7 +179,8 @@ final class TypeScopeCache: Sendable {
         var result = stored
         var fallbackFiles: [(path: String, declarations: Int)] = []
         var retainedDeclarations = 0
-        for (file, request) in inputs.requests where !cancelledPaths.contains(file) {
+        // A path's new entry takes the spelling that sorts first, as `TypeScopeInputs.resolve` gives it.
+        for (file, request) in inputs.requests.sorted(by: { $0.key < $1.key }) where !cancelledPaths.contains(file) {
             try checkCancellation()
             let path = file.path
             var retained = 0
