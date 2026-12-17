@@ -60,28 +60,30 @@ struct Callable {
 }
 
 /// One side's callables, by family and name, the functions declared inside other callables, and the side's imports.
+/// Its maps by file key each file by the bytes of its path, as git tells files apart, so two files whose paths differ
+/// only in how an accent is composed keep their own imports, package and functions.
 struct SideCallables {
     /// The callables that are not declared inside another callable, by family and name.
     private(set) var byName: [MemberFamily: [String: [Callable]]] = [:]
     /// The functions declared directly inside each callable, by the enclosing entity's ID and then by name.
     private(set) var locals: [StableID: [String: [Callable]]] = [:]
-    private(set) var scriptFunctionsByOffset: [String: [Int: Callable]] = [:]
+    private(set) var scriptFunctionsByOffset: [ExactPath: [Int: Callable]] = [:]
     private(set) var scriptLocalMethods: [ScriptLocalClassID: [String: [Callable]]] = [:]
     /// The callable that each callable is declared directly inside, by entity ID.
     private(set) var encloser: [StableID: StableID] = [:]
     /// What each Python, Go, TypeScript and JavaScript file's imports say, by path.
-    let imports: [String: CallImports]
+    let imports: [ExactPath: CallImports]
     let scriptModulesByStem: [String: [String: ScriptModuleFacts]]
-    let goPackagePaths: [String: String]
+    let goPackagePaths: [ExactPath: String]
     let rustModules: RustModules.Index
-    let modulePythonImports: [String: PythonModuleImports]
+    let modulePythonImports: [ExactPath: PythonModuleImports]
     private(set) var pythonImports: [StableID: [ScopedPythonImport]] = [:]
     private(set) var pythonClassScopes: [StableID: [PythonClassScope]] = [:]
 
     init(
         _ entries: [(entity: SourceEntity, node: StableID)],
         snapshots: [SourceSnapshot],
-        modulePythonImports: [String: PythonModuleImports],
+        modulePythonImports: [ExactPath: PythonModuleImports],
         index: MemberIndex,
         side: MemberIndex.Side
     ) {
@@ -92,12 +94,12 @@ struct SideCallables {
             let stem = MemberImports.scriptStem(of: snapshot.path)
             result[stem, default: [:]][snapshot.path] = facts
         }
-        goPackagePaths = snapshots.reduce(into: [:]) { $0[$1.path] = $1.goPackageImportPath }
+        goPackagePaths = snapshots.reduce(into: [:]) { $0[ExactPath($1.path)] = $1.goPackageImportPath }
         rustModules = index.rustModules[side] ?? RustModules.Index(snapshots: snapshots)
         let rustSignatures = Dictionary(snapshots.compactMap { snapshot in
-            snapshot.rustFacts.map { (snapshot.path, $0.signatures) }
+            snapshot.rustFacts.map { (ExactPath(snapshot.path), $0.signatures) }
         }) { first, _ in first }
-        for (_, group) in Dictionary(grouping: entries, by: \.entity.path) {
+        for (_, group) in Dictionary(grouping: entries, by: { ExactPath($0.entity.path) }) {
             // Outer callables first, so the open ones on the stack are the ones that contain the next.
             let sorted = group.map(\.entity).sorted {
                 ($0.range.start, $1.range.end, $0.id) < ($1.range.start, $0.range.end, $1.id)
@@ -131,7 +133,7 @@ struct SideCallables {
                     builtinVoid: index.hasUnshadowedSwiftVoid(for: entity, side: side)
                 ) :
                 nil
-            let signature = rustSignatures[entity.path]?[entity.body.range.start.utf16Offset]
+            let signature = rustSignatures[ExactPath(entity.path)]?[entity.body.range.start.utf16Offset]
             var callable = Callable(
                 node: node,
                 path: entity.path,
@@ -153,7 +155,7 @@ struct SideCallables {
             )
             callable.recordRustReceiver(for: entity, signature: signature, index: index, side: side)
             if MemberFamily(language) == .script, entity.kind == .function {
-                scriptFunctionsByOffset[entity.path, default: [:]][callable.declarationOffset] = callable
+                scriptFunctionsByOffset[ExactPath(entity.path), default: [:]][callable.declarationOffset] = callable
             }
             let entityName = language == .rust ? RustModules.identifier(entity.name) : MemberReferences
                 .identifier(entity.name)
@@ -171,17 +173,18 @@ struct SideCallables {
         _ snapshots: [SourceSnapshot],
         index: MemberIndex,
         side: MemberIndex.Side,
-        python: [String: PythonModuleImports]
-    ) -> [String: CallImports] {
+        python: [ExactPath: PythonModuleImports]
+    ) -> [ExactPath: CallImports] {
         snapshots.reduce(into: [:]) { result, snapshot in
             guard !snapshot.path.isEmpty, snapshot.language != .swift else { return }
+            let key = ExactPath(snapshot.path)
             if let facts = index.reader(forPath: snapshot.path, side: side)?.scriptFacts {
-                result[snapshot.path] = CallImports(scriptFacts: facts)
+                result[key] = CallImports(scriptFacts: facts)
             } else if snapshot.language == .rust {
-                result[snapshot.path] = CallImports(rustFacts: snapshot.rustFacts)
+                result[key] = CallImports(rustFacts: snapshot.rustFacts)
             } else {
-                result[snapshot.path] = snapshot.language == .python
-                    ? python[snapshot.path]?.imports
+                result[key] = snapshot.language == .python
+                    ? python[key]?.imports
                     : CallImports(text: snapshot.text, language: snapshot.language)
             }
         }
