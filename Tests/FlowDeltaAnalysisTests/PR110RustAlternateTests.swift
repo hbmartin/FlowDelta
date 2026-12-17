@@ -3,7 +3,7 @@
 import XCTest
 
 /// Rust resolution after PR #110: files that alternate `#[path]` files of a module load only under predicates of
-/// their own.
+/// their own, and methods that only some alternates supply, called from a file that compiles whichever one does.
 final class PR110RustAlternateTests: XCTestCase {
     /// Alternate declarations of `m` load `a.rs` and `b.rs`, and each loads `caller.rs` as `m::caller` under `cfg(x)`
     /// and `methods.rs` as `m::methods` under `cfg(not(x))`, or, in the second crate, loads both with no predicate
@@ -35,6 +35,103 @@ final class PR110RustAlternateTests: XCTestCase {
                 alternate + caller
             )
         }
+    }
+
+    /// Alternate declarations of `m` load `a.rs` and `b.rs`, and each loads `caller.rs` as `m::caller`, while only
+    /// `a.rs` loads `methods.rs`. `caller.rs` implements its own trait for the root's `Token` and calls `Token::f()`
+    /// and `token.g()`, and `methods.rs` gives `Token` an inherent `f` and `g`. `rustc --edition 2021` builds the
+    /// crate with `--cfg x` and without, and the runs print that both calls reach the inherent methods with `--cfg x`
+    /// and the trait's without. `caller.rs` compiles whichever alternate does, and the inherent methods only where
+    /// `a.rs` does, so the calls have no single target.
+    func testAMethodOfOneAlternateDoesNotOutrankATraitMethodOfAFileEveryAlternateLoads() throws {
+        let report = try analyzeMembers(Self.crate(
+            root: Self.root,
+            files: [
+                ("src/a.rs", Self.module("caller") + Self.module("methods")),
+                ("src/b.rs", Self.module("caller")),
+                ("src/caller.rs", Self.caller),
+                ("src/methods.rs", Self.methods)
+            ]
+        ))
+        XCTAssertEqual(
+            Self.fileEdges(in: report, from: ["call", "dot"]),
+            ["src/caller.rs call -> ?f", "src/caller.rs dot -> ?g"]
+        )
+    }
+
+    /// Alternate declarations of `m` load `a.rs` and `b.rs`, and each loads `caller.rs` as `m::caller` with no
+    /// predicate and `methods.rs` as `m::methods` under `cfg(not(x))`. `caller.rs` implements its own trait for the
+    /// root's `Token` and calls `Token::f()` and `token.g()`, and `methods.rs` gives `Token` an inherent `f` and `g`.
+    /// `rustc --edition 2021` builds the crate with `--cfg x` and without, and the runs print that both calls reach
+    /// the trait's methods with `--cfg x` and the inherent methods without. `caller.rs` loads wherever the alternates'
+    /// parent does, and `methods.rs` only where a predicate holds, so the calls have no single target.
+    func testAMethodThatAlternatesLoadOnlyUnderAPredicateDoesNotOutrankATraitMethodOfASharedFile() throws {
+        let alternate = Self.module("caller") + Self.module("methods", gate: "not(x)")
+        let report = try analyzeMembers(Self.crate(
+            root: Self.root,
+            files: [
+                ("src/a.rs", alternate),
+                ("src/b.rs", alternate),
+                ("src/caller.rs", Self.caller),
+                ("src/methods.rs", Self.methods)
+            ]
+        ))
+        XCTAssertEqual(
+            Self.fileEdges(in: report, from: ["call", "dot"]),
+            ["src/caller.rs call -> ?f", "src/caller.rs dot -> ?g"]
+        )
+    }
+
+    /// The crate's root declares `Token` and alternates of `m` that load `a.rs` and `b.rs`, implements its own trait
+    /// for `Token` and calls `Token::f()` and `token.g()`, and only `a.rs` loads `methods.rs`, which gives `Token` an
+    /// inherent `f` and `g`. `rustc --edition 2021` builds the crate with `--cfg x` and without, and the runs print
+    /// that both calls reach the inherent methods with `--cfg x` and the trait's without. The root compiles in every
+    /// configuration, and the inherent methods only where `a.rs` does, so the calls have no single target.
+    func testAMethodOfOneAlternateDoesNotOutrankATraitMethodOfAFileOutsideTheAlternates() throws {
+        let report = try analyzeMembers(Self.crate(
+            root: Self.root + "\n" + Self.caller.replacingOccurrences(of: "crate::Token", with: "Token"),
+            files: [
+                ("src/a.rs", Self.module("methods")),
+                ("src/b.rs", ""),
+                ("src/methods.rs", Self.methods)
+            ]
+        ))
+        XCTAssertEqual(
+            Self.fileEdges(in: report, from: ["call", "dot"]),
+            ["src/lib.rs call -> ?f", "src/lib.rs dot -> ?g"]
+        )
+    }
+
+    /// The crate's root declares `Token` and alternates of `m` that load `a.rs` and `b.rs`, and calls `Token::f()`
+    /// and `token.g()` under `cfg(x)`, and only `a.rs` loads `methods.rs`, which gives `Token` an inherent `f` and
+    /// `g`. `rustc --edition 2021` builds the crate with `--cfg x` and without, and the run with `--cfg x`, the only
+    /// configuration that compiles the calls, prints that both reach the inherent methods. No other candidate takes
+    /// the calls, so the methods of the one alternate do.
+    func testAMethodOfOneAlternateTakesACallThatNoOtherCandidateTakes() throws {
+        let calls = """
+
+        #[cfg(x)]
+        pub fn call() -> &'static str {
+            Token::f()
+        }
+
+        #[cfg(x)]
+        pub fn dot(token: &Token) -> &'static str {
+            token.g()
+        }
+        """
+        let report = try analyzeMembers(Self.crate(
+            root: Self.root + calls,
+            files: [
+                ("src/a.rs", Self.module("methods")),
+                ("src/b.rs", ""),
+                ("src/methods.rs", Self.methods)
+            ]
+        ))
+        XCTAssertEqual(Self.fileEdges(in: report, from: ["call", "dot"]), [
+            "src/lib.rs call -> src/methods.rs Token.f",
+            "src/lib.rs dot -> src/methods.rs Token.g"
+        ])
     }
 
     /// The crate's root, which declares `Token` and alternates of `m` that load `a.rs` and `b.rs`.

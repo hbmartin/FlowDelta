@@ -29,7 +29,8 @@ struct Caller {
     let body: CallerBody
     /// Where the callable is on its side, which decides the types it can name.
     let scope: MemberScope
-    /// Whether a Rust callable in a file that may or may not compile with the caller's is none of the candidates
+    /// Whether a Rust callable in a file that may or may not compile with the caller's, or that is conditional for
+    /// it, as the caller's file may compile without it, is none of the candidates
     /// (`RustModules.Index.compatibility(of:with:)`), as where a call is resolved again without them
     /// (`CallResolver.resolveRust(_:for:)`).
     var excludesUncertainFiles = false
@@ -37,6 +38,9 @@ struct Caller {
     /// receiver's type through that declaration, as where a call is resolved again without such impls
     /// (`CallResolver.resolveRust(_:for:)`).
     var excludesUnknownOwners = false
+    /// Where a Rust call is resolved again (`CallResolver.resolveRust(_:for:)`), what records that a candidate in a
+    /// file that is conditional for the caller's came up (`PickTally.metConditional`).
+    var tally: PickTally?
 
     init(entity: SourceEntity, node: StableID, callables: SideCallables, body: CallerBody) {
         self.entity = entity
@@ -108,17 +112,25 @@ struct Caller {
     /// without those in test paths unless the caller is in one. A Rust callable in a file that never compiles with
     /// the caller's, as alternate `mod` items load the one and the other, is none of them
     /// (`RustModules.Index.compatibility(of:with:)`), so each alternate file's calls reach its own callables, and
-    /// neither is one in a file that may or may not compile with it where the caller excludes those
-    /// (`excludesUncertainFiles`).
+    /// neither is one in a file that may or may not compile with it, or that is conditional for it, where the caller
+    /// excludes those (`excludesUncertainFiles`). A conditional one that it admits is recorded (`tally`), as the
+    /// caller may compile without it, where the call may go elsewhere.
     func candidates(named name: String) -> [Callable] {
         let all = callables.byName[family]?[name] ?? []
         let visible = isTest ? all : all.filter { !$0.isTest }
         guard family == .rust, callables.rustModules.hasAlternateFiles else { return visible }
         return visible.filter { callable in
             switch callables.rustModules.compatibility(of: callable.path, with: entity.path) {
-            case .compatible: true
-            case .uncertain: !excludesUncertainFiles
-            case .separate: false
+            case .compatible:
+                return true
+            case .conditional:
+                guard !excludesUncertainFiles else { return false }
+                tally?.metConditional = true
+                return true
+            case .uncertain:
+                return !excludesUncertainFiles
+            case .separate:
+                return false
             }
         }
     }
