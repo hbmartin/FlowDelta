@@ -89,7 +89,7 @@ public struct FlowSourceMarks: Codable, Hashable, Sendable {
         let coverageByID = side == .target ? Dictionary(grouping: coverage?.functions ?? [], by: \.id) : [:]
         for function in file.functionDeltas {
             let entity = side == .target ? function.entityChange.new : function.entityChange.old
-            guard entity?.path == snapshot.path else { continue }
+            guard let entity, ExactPath.isSame(entity.path, as: snapshot.path) else { continue }
             let shown = noise == .showAll ? function : FlowNoiseFilter.apply(noise, to: function).function
             builder.addNodes(of: shown, coverage: coverageByID[function.id] ?? [])
         }

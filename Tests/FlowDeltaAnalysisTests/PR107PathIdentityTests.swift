@@ -322,6 +322,26 @@ final class PR107PathIdentityTests: XCTestCase {
         XCTAssertEqual(preview.findings.map(\.prompt), [])
     }
 
+    /// The base side's gutter of a file marks only the functions whose base is in that file, not a function that
+    /// moved into it from the file at the other spelling of its path.
+    func testAFilesGutterMarksOnlyItsOwnBaseFunctions() throws {
+        let moved = "func F(x int) int {\n\tif x > 0 {\n\t\treturn 1\n\t}\n\treturn 0\n}\n"
+        let report = try PathTwins.analyze([
+            (
+                "\(decomposed)/a.go",
+                "package cafe\n\n\n\n\n\n\n\n",
+                "package cafe\n\n\n\n\n\n\n\n" + moved.replacingOccurrences(of: "return 1", with: "return 2")
+            ),
+            ("\(precomposed)/a.go", "package cafe\n" + moved, "package cafe\n")
+        ])
+        let file = try XCTUnwrap(report.files.first)
+        XCTAssertEqual(PathTwins.changes(in: report).first, ["moved F@precomposed/a.go -> decomposed/a.go"])
+        XCTAssertEqual(file.functionDeltas.count, 1)
+
+        let marks = try XCTUnwrap(FlowSourceMarks(file: file, side: .base))
+        XCTAssertEqual(marks.marks, [])
+    }
+
     // MARK: Support
 
     /// A report of two Swift files at the two spellings of one path: the decomposed one fails on its target side,
