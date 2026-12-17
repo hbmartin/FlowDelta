@@ -9,7 +9,12 @@ package extension RevisionFlowDeltaReport {
     func analysisErrors(labeled label: String) -> [AnalysisDiagnostic] {
         var seen = Set<ErrorPlace>()
         return (diagnostics + files.flatMap(\.diagnostics)).compactMap { error in
-            let place = ErrorPlace(code: error.code, path: error.path, range: error.range, message: error.message)
+            let place = ErrorPlace(
+                code: error.code,
+                path: error.path.map(ExactPath.init),
+                range: error.range,
+                message: error.message
+            )
             guard error.severity == .error, seen.insert(place).inserted else { return nil }
             return AnalysisDiagnostic(
                 severity: error.severity,
@@ -22,10 +27,11 @@ package extension RevisionFlowDeltaReport {
     }
 }
 
-/// What makes two analysis errors the same error.
+/// What makes two analysis errors the same error. Paths are the same only byte for byte, so the errors of two files
+/// whose paths differ only in how an accent is composed are two errors.
 private struct ErrorPlace: Hashable {
     let code: DiagnosticCode
-    let path: String?
+    let path: ExactPath?
     let range: SourceRange?
     let message: String
 }
@@ -48,13 +54,16 @@ package extension FileFlowDelta {
 }
 
 /// Paths whose changes are unverified, including both sides of a rename and failures saved only on the report.
+///
+/// A path is unverified byte for byte, as git tells files apart: when a file fails, a file whose path differs only in
+/// how an accent is composed stays verified.
 package struct FailedAnalysisFiles: Sendable {
-    private let paths: Set<String>
+    private let paths: Set<ExactPath>
 
     package init(files: [FileFlowDelta], diagnostics: [AnalysisDiagnostic] = []) {
-        let reported = Set(diagnostics.filter(\.failsItsFile).compactMap(\.path))
+        let reported = Set(diagnostics.filter(\.failsItsFile).compactMap { $0.path.map(ExactPath.init) })
         paths = files.reduce(into: reported) { paths, file in
-            let sides = [file.comparison.old?.path, file.comparison.new?.path].compactMap(\.self)
+            let sides = [file.comparison.old?.path, file.comparison.new?.path].compactMap { $0.map(ExactPath.init) }
             if file.analysisFailed || !reported.isDisjoint(with: sides) {
                 paths.formUnion(sides)
             }
@@ -62,7 +71,7 @@ package struct FailedAnalysisFiles: Sendable {
     }
 
     package func contains(path: String) -> Bool {
-        paths.contains(path)
+        paths.contains(ExactPath(path))
     }
 
     package func contains(_ file: FileFlowDelta) -> Bool {
@@ -126,7 +135,8 @@ package struct FailedAnalysisFiles: Sendable {
 }
 
 /// The files whose analysis failed in either of two reports, such as two branches or two iterations of one, whose
-/// changes there are unknown rather than absent.
+/// changes there are unknown rather than absent. A file is its path's bytes, so two files whose paths differ only in
+/// how an accent is composed are two files.
 package struct UnanalyzedFiles: Sendable {
     private struct File {
         let code: DiagnosticCode
@@ -135,29 +145,32 @@ package struct UnanalyzedFiles: Sendable {
     }
 
     /// The files by path.
-    private var files: [String: File] = [:]
+    private var files: [ExactPath: File] = [:]
     /// Both paths of each file.
-    private var paths: Set<String> = []
+    private var paths: Set<ExactPath> = []
 
     package init(_ first: RevisionFlowDeltaReport, _ second: RevisionFlowDeltaReport) {
         for (report, isFirst) in [(first, true), (second, false)] {
             for file in report.files {
                 guard let error = file.diagnostics.first(where: \.failsItsFile) else { continue }
-                var entry = files[file.comparison.path] ?? File(code: error.code)
+                let path = ExactPath(file.comparison.path)
+                var entry = files[path] ?? File(code: error.code)
                 if isFirst {
                     entry.inFirst = true
                 } else {
                     entry.inSecond = true
                 }
-                files[file.comparison.path] = entry
-                paths.formUnion([file.comparison.old?.path, file.comparison.new?.path].compactMap(\.self))
+                files[path] = entry
+                paths
+                    .formUnion([file.comparison.old?.path, file.comparison.new?.path]
+                        .compactMap { $0.map(ExactPath.init) })
             }
         }
     }
 
     /// Whether either side of `change` is in one of the files.
     package func contains(_ change: EntityChange) -> Bool {
-        [change.old?.path, change.new?.path].contains { $0.map(paths.contains) ?? false }
+        [change.old?.path, change.new?.path].contains { $0.map { paths.contains(ExactPath($0)) } ?? false }
     }
 
     /// A warning for each file, in path order, with the code of its error and the message `message` makes from its
@@ -170,7 +183,12 @@ package struct UnanalyzedFiles: Sendable {
         files.keys.sorted().compactMap { path in
             guard let file = files[path] else { return nil }
             let report = file.inFirst && file.inSecond ? reports.both : file.inFirst ? reports.first : reports.second
-            return AnalysisDiagnostic(severity: .warning, code: file.code, message: message(path, report), path: path)
+            return AnalysisDiagnostic(
+                severity: .warning,
+                code: file.code,
+                message: message(path.path, report),
+                path: path.path
+            )
         }
     }
 }

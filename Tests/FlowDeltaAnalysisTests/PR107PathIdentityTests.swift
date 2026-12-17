@@ -197,4 +197,29 @@ final class PR107PathIdentityTests: XCTestCase {
             ["Run@precomposed/run.go -> Counter.Value@precomposed/a.go receiver"]
         )
     }
+
+    // MARK: Failed files
+
+    /// A file that fails leaves the file at the other spelling of its path analyzed: its change keeps its node in the
+    /// call graph and its concern, and its stack slice is not unanalyzed.
+    func testAFailedFileLeavesItsTwinAnalyzed() throws {
+        let nested = String(repeating: "f(", count: 5000) + "1" + String(repeating: ")", count: 5000)
+        let report = try PathTwins.analyze([
+            ("\(decomposed)/A.swift", "func deep() -> Int { 1 }\n", "func deep() -> Int { \(nested) }\n"),
+            ("\(precomposed)/A.swift", "func healthy() -> Int { 1 }\n", "func healthy() -> Int { 2 }\n")
+        ])
+
+        XCTAssertEqual(report.files.map { $0.diagnostics.map(\.code) }, [[.resourceLimit], []])
+        XCTAssertEqual(report.files.map(\.functionDeltas.count), [0, 1])
+        XCTAssertEqual(report.callGraph?.nodes.map { "\($0.name)@\(PathTwins.label($0.path))" }, [
+            "healthy()@precomposed/A.swift"
+        ])
+        let healthy = try XCTUnwrap(report.files.last?.entityChanges.first?.entityID)
+        XCTAssertEqual(report.concerns?.map(\.memberIDs), [[healthy]])
+        XCTAssertEqual(try HeuristicConcernGrouper().regroupedConcerns(for: report), report.concerns)
+        let slices = FlowStackPlanner.plan(report).slices.map { slice in
+            "\(slice.isUnanalyzed == true ? "unanalyzed" : slice.kind.rawValue) \(slice.members.map(\.qualifiedName))"
+        }
+        XCTAssertEqual(slices.sorted(), ["behavioral [\"healthy()\"]", "unanalyzed []"])
+    }
 }
