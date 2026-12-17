@@ -103,7 +103,7 @@ package enum RustModules {
         let external: [[String]]
         let declared: [[String]]
         /// The visibility of each `mod` item, by its path in the file; absent when the file declares none and in
-        /// earlier encodings, where a module's visibility is unknown.
+        /// earlier encodings, where a module's visibility is unknown and the module reads as visible.
         var moduleVisibilities: [ModuleVisibility]?
         var unconditional: [[String]]?
         var modulePaths: [ModulePathOverride]?

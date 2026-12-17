@@ -153,12 +153,13 @@ extension RustModules.Index {
     /// The modules named `name` that a glob of the root reads in `source`, which are only those that `source` exposes
     /// to the root, as a glob imports only the names visible where it is written. A module shares the type namespace
     /// with structs, enums, unions, traits and type aliases, and in it what `source` declares or imports shadows what
-    /// its globs bring in. A module that `source` declares counts where its visibility reaches the root, and not
-    /// where that is unknown, as in earlier encodings. Any other item of the type namespace that `source` declares
-    /// under the name shadows, whatever its visibility, and names no module. Otherwise its own `use` declarations of
-    /// the name that may bind a type or a module decide, and those that reach the root count for the modules they
-    /// name; where it has none, as where each binds only a value (`bindsOnlyValue(_:in:reading:)`), its globs that
-    /// reach the root are read for the name in turn.
+    /// its globs bring in. A module that `source` declares counts where its visibility reaches the root, and also
+    /// where no visibility is recorded for it at all, as in earlier encodings, which so read as they did before
+    /// visibilities were recorded. Any other item of the type namespace that `source` declares under the name
+    /// shadows, whatever its visibility, and names no module. Otherwise its own `use` declarations of the name that
+    /// may bind a type or a module decide, and those that reach the root count for the modules they name; where it
+    /// has none, as where each binds only a value (`bindsOnlyValue(_:in:reading:)`), its globs that reach the root are
+    /// read for the name in turn.
     private func globbedModules(
         named name: String, in source: RustModules.Module, root: RustModules.Module, reading: RustModules.RootReading
     ) -> Set<RustModules.Module> {
@@ -169,7 +170,7 @@ extension RustModules.Index {
             guard visited.insert(module).inserted else { continue }
             let child = RustModules.Module(crate: module.crate, path: module.path + [name])
             if declaresModule(child) {
-                if moduleVisibilities[child, default: []].contains(where: { $0.allows(root, from: module) }) {
+                if moduleVisibilities[child]?.contains(where: { $0.allows(root, from: module) }) ?? true {
                     found.insert(child)
                 }
                 continue
