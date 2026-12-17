@@ -248,6 +248,53 @@ final class ConflictPreviewRendererTests: XCTestCase {
         XCTAssertTrue(markdown.contains("Base `base\\u{1B}`"), markdown)
     }
 
+    /// The findings in the files at two spellings of one path, whose accent is composed two ways, go under a heading
+    /// each, and the summary names each of those files whose analysis failed.
+    func testTheFilesAtTwoSpellingsOfAPathGetAHeadingEach() {
+        let decomposed = "\(PathSpellings.decomposed)/a.go"
+        let precomposed = "\(PathSpellings.precomposed)/a.go"
+        func finding(_ id: String, _ path: String, _ function: String) -> FlowConflictFinding {
+            FlowConflictFinding(
+                id: StableID(rawValue: id),
+                kind: .sameStatement,
+                confidence: .high,
+                path: path,
+                functionName: function,
+                left: location(path, line: 2, "first()"),
+                right: location(path, line: 2, "second()"),
+                prompt: "Both branches change one statement."
+            )
+        }
+        let twins = FlowConflictPreview(
+            base: RevisionIdentity("base"),
+            left: RevisionIdentity("left"),
+            right: RevisionIdentity("right"),
+            findings: [finding("f1", decomposed, "A()"), finding("f2", precomposed, "B()")],
+            diagnostics: [decomposed, precomposed].map { path in
+                AnalysisDiagnostic(severity: .error, code: .resourceLimit, message: "Could not analyze it.", path: path)
+            }
+        )
+
+        let text = PathSpellings.spelled(ConflictPreviewRenderer().text(twins))
+
+        XCTAssertTrue(text.contains(#" Could not analyze cafe\u{301}/a.go, caf\u{e9}/a.go, so "#), text)
+        XCTAssertTrue(text.contains(#"""
+
+        cafe\u{301}/a.go
+          A()
+            [same statement, high] Both branches change one statement.
+              left:  modified at cafe\u{301}/a.go:3  first()
+              right: modified at cafe\u{301}/a.go:3  second()
+
+        caf\u{e9}/a.go
+          B()
+            [same statement, high] Both branches change one statement.
+              left:  modified at caf\u{e9}/a.go:3  first()
+              right: modified at caf\u{e9}/a.go:3  second()
+
+        """#), text)
+    }
+
     func testFindingsOutsideFunctionsComeLastInTheirFile() throws {
         let outside = FlowConflictFinding(
             id: StableID(rawValue: "f1"),

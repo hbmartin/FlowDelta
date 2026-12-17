@@ -13,10 +13,20 @@ package enum MemberFamily: Hashable, Sendable {
     }
 }
 
-/// Identifies a class declaration in a single revision, independent of its spelling elsewhere.
+/// Identifies a class declaration in a single revision, independent of its spelling elsewhere. Its file compares by
+/// its path's bytes, so classes at one offset of the files at two spellings of one path are two classes.
 package struct ScriptLocalClassID: Hashable, Sendable {
     package let path: String
     package let offset: Int
+
+    package static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.offset == rhs.offset && ExactPath.isSame(lhs.path, as: rhs.path)
+    }
+
+    package func hash(into hasher: inout Hasher) {
+        hasher.combine(ExactPath(path))
+        hasher.combine(offset)
+    }
 }
 
 /// A callable's declared result, read in the callable's own crate and lexical scope.

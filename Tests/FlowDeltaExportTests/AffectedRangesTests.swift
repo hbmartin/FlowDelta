@@ -342,6 +342,33 @@ final class AffectedRangesTests: XCTestCase {
         XCTAssertEqual(ranges.files, [AffectedRanges.File(path: "b.swift", ranges: [.init(1, 7), .init(9, 9)])])
     }
 
+    /// The files at two spellings of one path, whose accent is composed two ways, keep their own ranges, and a
+    /// changed path the report does not list is listed whole even when the report lists its other spelling.
+    func testTheFilesAtTwoSpellingsOfAPathKeepTheirOwnRanges() {
+        let decomposed = "\(PathSpellings.decomposed)/a.swift"
+        let precomposed = "\(PathSpellings.precomposed)/a.swift"
+        func describe(_ ranges: AffectedRanges) -> [String] {
+            ranges.files.map { file in
+                PathSpellings.spelled(file.path) + " " + file.ranges.map { "\($0.first)-\($0.last)" }
+                    .joined(separator: ",")
+            }
+        }
+        let memberwise = AffectedRanges(base: "b", target: "t", scope: .changed, files: [
+            AffectedRanges.File(path: precomposed, ranges: [.init(3, 4)]),
+            AffectedRanges.File(path: decomposed, ranges: [.init(9, 9)])
+        ])
+        let report = RevisionFlowDeltaReport(
+            base: .init("base"),
+            target: .init("target"),
+            files: [Fixture.file(precomposed, old: "let a = 1\n", new: "let a = 2\n")]
+        )
+
+        let listed = AffectedRanges(report: report, scope: .changed, additionalChangedPaths: [decomposed])
+
+        XCTAssertEqual(describe(memberwise), [#"cafe\u{301}/a.swift 9-9"#, #"caf\u{e9}/a.swift 3-4"#])
+        XCTAssertEqual(describe(listed), [#"cafe\u{301}/a.swift 0-0"#, #"caf\u{e9}/a.swift 0-0"#])
+    }
+
     // MARK: Fixture
 
     /// `compute()` on lines 3–20 (1-based): an added statement on lines 5–6, a modified one on 11, an affected one on

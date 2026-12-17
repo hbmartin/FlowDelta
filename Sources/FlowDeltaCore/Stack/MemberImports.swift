@@ -134,16 +134,18 @@ package enum MemberImports {
     /// module resolves from the importer's directory, with or without its extension or an `index` file; a Python
     /// module's leading dots climb from the importer's package. Any other script module, such as `@/components/card`,
     /// names a file by its trailing path components, when it has two or more, and a Python module by its dotted ones.
+    /// Paths compare by their bytes, as git compares them, so a module never names the file at the other spelling of
+    /// its path, such as `cafe\u{301}/box.py` for `caf\u{e9}/box.py`.
     static func module(_ module: String, importedBy importer: String, is path: String, family: MemberFamily) -> Bool {
         switch family {
         case .script:
             let file = scriptStem(of: path)
             if let targets = scriptModuleStems(for: module, importedBy: importer) {
-                return targets.contains(file)
+                return targets.contains { ExactPath.isSame($0, as: file) }
             }
             let stems = [file] + (file.hasSuffix("/index") ? [String(file.dropLast("/index".count))] : [])
             guard let name = scriptModuleSuffix(for: module) else { return false }
-            return stems.contains { $0 == name || $0.hasSuffix("/" + name) }
+            return stems.contains { endsInComponents($0, name) }
         case .python:
             let file = Self.stem(of: path, extensions: [".py"])
             let stems = [file] + (file.hasSuffix("/__init__") ? [String(file.dropLast("/__init__".count))] : [])
@@ -152,18 +154,25 @@ package enum MemberImports {
             if dots == 0, name == "__init__" {
                 // A script run from its package directory has that directory first on its module path.
                 let local = directory(of: importer)
-                return file == name || !local.isEmpty && file == local + "/__init__"
+                return file == name || !local.isEmpty && ExactPath.isSame(file, as: local + "/__init__")
             }
-            guard dots > 0 else { return stems.contains { $0 == name || $0.hasSuffix("/" + name) } }
+            guard dots > 0 else { return stems.contains { endsInComponents($0, name) } }
             // One dot is the importer's own package.
             var parent = directory(of: importer)
             for _ in 1 ..< dots {
                 parent = directory(of: parent)
             }
-            return stems.contains(normalized(parent + "/" + name))
+            let named = normalized(parent + "/" + name)
+            return stems.contains { ExactPath.isSame($0, as: named) }
         case .swift, .go, .rust:
             return false
         }
+    }
+
+    /// Whether the stem is the components of `name` or ends in them after a `/`, byte for byte.
+    private static func endsInComponents(_ stem: String, _ name: String) -> Bool {
+        let suffix = "/" + name
+        return ExactPath.isSame(stem, as: name) || stem.utf8.reversed().starts(with: suffix.utf8.reversed())
     }
 
     static let scriptExtensions = [".d.ts", ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"]

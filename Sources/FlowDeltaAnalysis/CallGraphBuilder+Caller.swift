@@ -33,6 +33,10 @@ struct Caller {
     /// (`RustModules.Index.compatibility(of:with:)`), as where a call is resolved again without them
     /// (`CallResolver.resolveRust(_:for:)`).
     var excludesUncertainFiles = false
+    /// Whether a Rust trait impl whose written self type names no known type (`RustAliasedOwner.unknown`) reaches no
+    /// receiver's type through that declaration, as where a call is resolved again without such impls
+    /// (`CallResolver.resolveRust(_:for:)`).
+    var excludesUnknownOwners = false
 
     init(entity: SourceEntity, node: StableID, callables: SideCallables, body: CallerBody) {
         self.entity = entity

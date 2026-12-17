@@ -86,14 +86,15 @@ public struct ConflictPreviewRenderer: Sendable {
     }
 
     /// The findings by file, then function, each in the order of its first finding, with findings outside any
-    /// function last in their file.
+    /// function last in their file. A file is its path's bytes, so the files at two spellings of a path, with an
+    /// accent composed two ways, get a group each.
     private func groups(_ preview: FlowConflictPreview) -> [FileGroup] {
         var files: [FileGroup] = []
-        var fileIndex: [String: Int] = [:]
+        var fileIndex: [ExactPath: Int] = [:]
         for finding in preview.findings {
-            let index = fileIndex[finding.path] ?? files.count
+            let index = fileIndex[ExactPath(finding.path)] ?? files.count
             if index == files.count {
-                fileIndex[finding.path] = index
+                fileIndex[ExactPath(finding.path)] = index
                 files.append(FileGroup(path: finding.path, functions: []))
             }
             if let function = files[index].functions.firstIndex(where: { $0.name == finding.functionName }) {
@@ -110,9 +111,10 @@ public struct ConflictPreviewRenderer: Sendable {
     }
 
     /// How many findings there are, and the files whose overlap is unknown because their analysis failed, each
-    /// path written by `quote`.
+    /// path written by `quote`, once for its bytes.
     private func summary(_ preview: FlowConflictPreview, quote: (String) -> String) -> String {
-        let unanalyzed = Set((preview.diagnostics ?? []).filter(\.failsItsFile).compactMap(\.path)).sorted()
+        let failed = (preview.diagnostics ?? []).filter(\.failsItsFile).compactMap { $0.path.map(ExactPath.init) }
+        let unanalyzed = Set(failed).sorted().map(\.path)
         let unknown = unanalyzed.isEmpty ? "" : " Could not analyze \(unanalyzed.map(quote).joined(separator: ", ")), "
             + "so whether both branches change the same code there is unknown."
         guard !preview.findings.isEmpty || preview.omittedCount > 0 else {

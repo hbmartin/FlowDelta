@@ -90,9 +90,14 @@ struct GitComparisonPlan: Sendable {
     }
 
     /// Lists changed files whose old or new path has a supported language, skipping submodule commits. A commit
-    /// compared with the working tree also lists untracked files that are not ignored. Each change notes whether the
-    /// glob pathspec of one of its paths outside ASCII selects another path the comparison changes, in any language.
-    func changes(runner: GitCommandRunner) async throws -> [GitRawChange] {
+    /// compared with the working tree also lists untracked files that are not ignored.
+    ///
+    /// More than `limit` such files throw `GitRevisionProviderError.changedFileLimitExceeded` before any of them is
+    /// compared with the change list. Then each file renamed into a directory of its old name, or out of one of its
+    /// new name, notes the other changed paths there, and each change notes whether the glob pathspec of one of its
+    /// paths outside ASCII selects another path the comparison changes, both in any language, as `GitRawDiff` finds
+    /// them.
+    func changes(runner: GitCommandRunner, limit: Int) async throws -> [GitRawChange] {
         if target == .index || target == .workingTree {
             let paths = try await GitRawDiff.unmergedPaths(
                 runner.run(["ls-files", "--unmerged", "-z"], in: topLevel)
@@ -102,13 +107,20 @@ struct GitComparisonPlan: Sendable {
         let listed = try await GitRawDiff.parse(
             runner.run(["diff"] + cachedOption + GitRawDiff.options + revisions + ["--"], in: topLevel)
         )
-        var changes = GitRawDiff.notingChangedPathsBesideRenames(in: listed)
+        var changes = listed
         if let workingTree, case .commit = base {
             changes = try await GitRawDiff.adding(untracked: workingTree.untrackedPaths(runner: runner), to: changes)
         }
-        return GitRawDiff.notingSharedGlobPathspecs(in: changes.filter { change in
+        changes = changes.filter { change in
             (!change.isGitlink || change.isTypeChange) && (change.supportedOld != nil || change.supportedNew != nil)
-        }, listed: listed)
+        }
+        guard changes.count <= limit else {
+            throw GitRevisionProviderError.changedFileLimitExceeded(limit: limit, actual: changes.count)
+        }
+        return GitRawDiff.notingSharedGlobPathspecs(
+            in: GitRawDiff.notingChangedPathsBesideRenames(in: changes, listed: listed),
+            listed: listed
+        )
     }
 
     /// Reads both sides of every change and its unified diff, in change order.

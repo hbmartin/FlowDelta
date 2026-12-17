@@ -254,7 +254,7 @@ extension FlowDeltaReviewView {
             let usesTarget = change.new != nil
             let snapshot = currentReport?.files.lazy.compactMap { file in
                 usesTarget ? file.comparison.new : file.comparison.old
-            }.first { $0.path == entity.path }
+            }.first { ExactPath.isSame($0.path, as: entity.path) }
             let start = entity.range.start
             let end = entity.body.range.start
             sourceView.display(snapshot, title: usesTarget ? "Target source" : "Base source")

@@ -2,24 +2,33 @@ import FlowDeltaCore
 
 /// What a SARIF export needs to know about the whole report while writing one result: which same-named
 /// declarations a file has, which base files the target keeps, and which declarations enclose a removed one.
+///
+/// A file is its path's bytes, as git has it, so the files at two spellings of a path, with an accent composed two
+/// ways, share none of these.
 struct SARIFContext {
+    /// A file and a qualified name in it.
+    private struct Name: Hashable {
+        let path: ExactPath
+        let qualifiedName: String
+    }
+
     /// Each declaration's ordinal among the declarations of its file with its qualified name, by `side|id`.
     private let ordinals: [String: Int]
     /// The target path of each base file the target keeps.
-    private let targetPaths: [String: String]
+    private let targetPaths: [ExactPath: String]
     /// The entity changes with both sides, by base path.
-    private let survivorsByBasePath: [String: [EntityChange]]
+    private let survivorsByBasePath: [ExactPath: [EntityChange]]
 
     init(report: RevisionFlowDeltaReport) {
-        var keysByName: [String: [(order: (Int, Int, String), key: String)]] = [:]
-        var survivorsByBasePath: [String: [EntityChange]] = [:]
+        var keysByName: [Name: [(order: (Int, Int, String), key: String)]] = [:]
+        var survivorsByBasePath: [ExactPath: [EntityChange]] = [:]
         for change in report.entityChanges {
             guard let (side, entity) = Self.declaration(of: change) else { continue }
             let order = (side == .target ? 0 : 1, entity.range.start.utf16Offset, entity.id.rawValue)
-            keysByName[entity.path + "\u{0}" + entity.qualifiedName, default: []]
+            keysByName[Name(path: ExactPath(entity.path), qualifiedName: entity.qualifiedName), default: []]
                 .append((order, Self.key(of: entity, on: side)))
             if let old = change.old, change.new != nil {
-                survivorsByBasePath[old.path, default: []].append(change)
+                survivorsByBasePath[ExactPath(old.path), default: []].append(change)
             }
         }
         var ordinals: [String: Int] = [:]
@@ -30,10 +39,10 @@ struct SARIFContext {
         }
         self.ordinals = ordinals
         self.survivorsByBasePath = survivorsByBasePath
-        var targetPaths: [String: String] = [:]
+        var targetPaths: [ExactPath: String] = [:]
         for file in report.files {
             if let old = file.comparison.old?.path, let new = file.comparison.new?.path {
-                targetPaths[old] = new
+                targetPaths[ExactPath(old)] = new
             }
         }
         self.targetPaths = targetPaths
@@ -55,7 +64,7 @@ struct SARIFContext {
 
     /// The target path of the base file `path`, or nil when the target deleted it or the report does not list it.
     func targetPath(ofBasePath path: String) -> String? {
-        targetPaths[path]
+        targetPaths[ExactPath(path)]
     }
 
     /// The innermost target declaration of a base declaration that encloses `entity`, a base declaration the
@@ -63,7 +72,7 @@ struct SARIFContext {
     func enclosingTarget(of entity: SourceEntity) -> SourceEntity? {
         let range = entity.range
         var innermost: (size: Int, id: String, entity: SourceEntity)?
-        for change in survivorsByBasePath[entity.path, default: []] {
+        for change in survivorsByBasePath[ExactPath(entity.path), default: []] {
             guard let old = change.old, let new = change.new, old.range != range,
                   old.range.start <= range.start, range.end <= old.range.end
             else { continue }

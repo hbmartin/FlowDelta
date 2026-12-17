@@ -76,14 +76,18 @@ final class PR106RustResolutionTests: XCTestCase {
 
     /// The binary of `pkg` includes the library's `shared.rs`, where its `other::Token` aliases the library's
     /// `Token`, so its impl of its own by-value `Trait` there is one of the library type's, and the binary's call
-    /// reaches it, as Cargo builds it. So it goes where configuration predicates make `other::Token` either that
-    /// alias or a struct of the binary, as the impl may then be the library type's, while an alias of the binary's
-    /// own type is none of its.
+    /// reaches it, as Cargo builds it, while an alias of the binary's own type is none of its. Where configuration
+    /// predicates make `other::Token` either that alias or a struct of the binary, the impl is the library type's
+    /// only under one of them, so Cargo reaches it under `unix` (`call: trait`) and the inherent `fetch` otherwise
+    /// (`call: inherent`), and the call has no target.
     func testAnotherCratesInclusionForAnAliasOfTheReceiversTypeReachesIt() throws {
         let reached = "call -> <Token as super::Trait>.fetch receiver added"
         for (other, expected) in [
             ("pub type Token = pkg::types::Token;", reached),
-            ("#[cfg(unix)]\npub type Token = pkg::types::Token;\n#[cfg(not(unix))]\npub struct Token;", reached),
+            (
+                "#[cfg(unix)]\npub type Token = pkg::types::Token;\n#[cfg(not(unix))]\npub struct Token;",
+                "call -> ?fetch - added"
+            ),
             ("pub struct Own;\npub type Token = Own;", "call -> types.Token.fetch receiver added")
         ] {
             let binary: MemberSource = ("pkg/src/main.rs", .rust, "", """

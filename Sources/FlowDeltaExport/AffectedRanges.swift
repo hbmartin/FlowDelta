@@ -104,17 +104,18 @@ public struct AffectedRanges: Codable, Hashable, Sendable {
     public let files: [File]
 
     /// The ranges of `files`, with files of the same path combined, ranges sorted and merged, a whole-file range
-    /// standing alone, and empty files left out.
+    /// standing alone, and empty files left out. A path is its bytes, so the files at two spellings of a path, with
+    /// an accent composed two ways, stay apart.
     public init(base: String, target: String, scope: AffectedRangeScope, files: [File]) {
-        var linesByPath: [String: [ClosedRange<Int>]] = [:]
+        var linesByPath: [ExactPath: [ClosedRange<Int>]] = [:]
         for file in files {
-            linesByPath[file.path, default: []].append(contentsOf: file.ranges.map { $0.first ... $0.last })
+            linesByPath[ExactPath(file.path), default: []].append(contentsOf: file.ranges.map { $0.first ... $0.last })
         }
         self.init(base: base, target: target, scope: scope, linesByPath: linesByPath)
     }
 
-    /// `linesByPath` as files, where `0 ... 0` is a whole file.
-    init(base: String, target: String, scope: AffectedRangeScope, linesByPath: [String: [ClosedRange<Int>]]) {
+    /// `linesByPath` as files in path order, where `0 ... 0` is a whole file.
+    init(base: String, target: String, scope: AffectedRangeScope, linesByPath: [ExactPath: [ClosedRange<Int>]]) {
         schemaVersion = Self.currentSchemaVersion
         self.base = base
         self.target = target
@@ -124,7 +125,7 @@ public struct AffectedRanges: Codable, Hashable, Sendable {
             let ranges = lines.contains(0 ... 0)
                 ? [LineRange.wholeFile]
                 : Self.merged(lines).map { LineRange($0.lowerBound, $0.upperBound) }
-            return ranges.isEmpty ? nil : File(path: path, ranges: ranges)
+            return ranges.isEmpty ? nil : File(path: path.path, ranges: ranges)
         }
     }
 

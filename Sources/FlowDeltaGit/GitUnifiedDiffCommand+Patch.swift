@@ -73,6 +73,22 @@ struct GitPatchSection {
         return true
     }
 
+    /// Whether `output`, a diff by pathspecs of a file at `oldPath` before the change and at `path` after it, as
+    /// `GitUnifiedDiffCommand.patch(in:path:oldPath:)` takes them, pairs the file's paths as the change does: some
+    /// patch names one of them, every patch that does belongs to the file, and when the two paths differ, one names
+    /// both. A diff whose pathspecs select another changed path can pair the file with it instead, or leave it added
+    /// or deleted.
+    static func pairs(_ output: Data, path: String, oldPath: String? = nil) -> Bool {
+        let (old, new) = (Array((oldPath ?? path).utf8), Array(path.utf8))
+        let named = sections(of: output).filter { section in
+            section.namedPaths.contains { $0 == old || $0 == new }
+        }
+        guard !named.isEmpty, named.allSatisfy({ $0.belongs(oldPath: oldPath ?? path, newPath: path) }) else {
+            return false
+        }
+        return old == new || named.contains { $0.oldPath == .path(old) && $0.newPath == .path(new) }
+    }
+
     /// The patches of `output`, in order. Text before the first `diff --git` line, if any, is a section of its own
     /// whose paths are unknown.
     static func sections(of output: Data) -> [GitPatchSection] {

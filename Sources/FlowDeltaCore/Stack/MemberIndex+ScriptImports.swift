@@ -103,8 +103,8 @@ extension MemberIndex {
         guard let exported = typePath.first else { return false }
         let isDeclaredModule = exported.hasPrefix("\"")
         if let members = scriptModulePaths[scope.side]?.mergedPaths[exported] {
-            guard members.contains(path), scope.isTest || !SourcePathRole.isTest(path) else { return false }
-            if scope.typePath.first == exported || scriptModulePaths[scope.side]?.sourceFiles[exported] == scope.path
+            guard members.contains(ExactPath(path)), scope.isTest || !SourcePathRole.isTest(path) else { return false }
+            if scope.typePath.first == exported || scriptModulePaths[scope.side]?.sourceFiles[exported] == scope.file
                 || scriptModulePaths[scope.side]?.canNameAugmentedSibling(typePath, from: scope) == true
             {
                 return true
@@ -117,7 +117,7 @@ extension MemberIndex {
             return true
         }
         let declaring = units(declaring: typePath, in: scope)
-        guard isDeclaredModule || !declaring.contains(scope.path) else { return false }
+        guard isDeclaredModule || !declaring.contains(scope.file) else { return false }
         let readers = readers[scope.side] ?? [:]
         if !isDeclaredModule, let definer = readers[ExactPath(path)],
            definer.isAmbientScript || definer.scriptGlobalTypes.contains(typePath)
@@ -126,7 +126,7 @@ extension MemberIndex {
         }
         guard let entry = readers[ExactPath(scope.path)] else { return false }
         let origins = scriptTypeOrigins(named: name, from: scope, reader: entry)
-        return Set(origins.filter { $0.typePath == typePath }.map(\.path)) == [path]
+        return Set(origins.filter { $0.typePath == typePath }.map(\.file)) == [ExactPath(path)]
     }
 
     func scriptTypeOrigins(named name: String?, from scope: MemberScope, reader: MemberReader) -> Set<MemberScope> {
@@ -167,40 +167,42 @@ extension MemberIndex {
         tables: MemberDeclarationTables,
         recordMetadata: ((ScriptTypeOrigin) -> Void)? = nil
     ) -> Set<MemberScope> {
+        // A file to search, by its path's bytes, so that the files at two spellings of one path are two searches.
         struct Search: Hashable {
-            let path: String
+            let file: ExactPath
             let names: [String]
         }
         var found: Set<MemberScope> = []
         func sources(_ module: String, from importer: String, names: [String]) -> [Search] {
             if let units = paths.ambient[module] {
                 let typePath = [ambientModuleComponent(module)] + names
-                found.formUnion((tables.definitionScopes[.script]?[typePath] ?? []).filter { units.contains($0.path) })
+                found.formUnion((tables.definitionScopes[.script]?[typePath] ?? []).filter { units.contains($0.file) })
             }
-            return paths.sources(of: module, from: importer).map { Search(path: $0, names: names) }
+            return paths.sources(of: module, from: importer).map { Search(file: $0, names: names) }
         }
         var pending = starts.flatMap { sources($0.0, from: path, names: $0.1) }
         var visited: Set<Search> = []
         while let candidate = pending.popLast() {
-            guard visited.insert(candidate).inserted, let reader = readers[ExactPath(candidate.path)],
+            guard visited.insert(candidate).inserted, let reader = readers[candidate.file],
                   let first = candidate.names.first
             else { continue }
+            let searched = candidate.file.path
             let rest = Array(candidate.names.dropFirst())
             let exports = reader.scriptExport(named: first, followedBy: rest)
             if let local = exports.local {
-                let typePath = paths.canonicalTypePath([local] + rest, in: candidate.path)
+                let typePath = paths.canonicalTypePath([local] + rest, in: searched)
                 let definitions = tables.definitionScopes[.script]?[typePath] ?? []
-                let originals = definitions.filter { ExactPath.isSame($0.path, as: candidate.path) }
+                let originals = definitions.filter { $0.file == candidate.file }
                 if !originals.isEmpty {
                     found.formUnion(originals)
-                } else if let qualifier = typePath.first, paths.sourceFiles[qualifier] == candidate.path {
+                } else if let qualifier = typePath.first, paths.sourceFiles[qualifier] == candidate.file {
                     found.formUnion(definitions)
                 } else if reader.hasSupplementalScriptExports, reader.scriptLocalExports[first] != nil, rest.isEmpty {
-                    recordMetadata?(ScriptTypeOrigin(path: candidate.path, typePath: typePath))
+                    recordMetadata?(ScriptTypeOrigin(path: searched, typePath: typePath))
                 }
             }
             for reexport in exports.reexports {
-                pending += sources(reexport.module, from: candidate.path, names: reexport.names)
+                pending += sources(reexport.module, from: searched, names: reexport.names)
             }
         }
         return found
@@ -229,43 +231,60 @@ extension MemberIndex {
     // Python files, and Go package directories.
 }
 
+/// A type that a script module exports, and the file that declares it. Origins in the files at two spellings of one
+/// path are two origins.
 struct ScriptTypeOrigin: Hashable {
-    let path: String
+    /// The declaring file, by its path's bytes.
+    let file: ExactPath
     let typePath: [String]
+
+    init(path: String, typePath: [String]) {
+        file = ExactPath(path)
+        self.typePath = typePath
+    }
+
+    /// The declaring file's path.
+    var path: String {
+        file.path
+    }
 }
 
+/// Where one side's script modules are. Each file and each path a module names is keyed by its path's bytes, as git
+/// compares paths, so that the files at two spellings of one path, such as `caf\u{e9}/box.ts` and
+/// `cafe\u{301}/box.ts`, are two modules, and an import relative to one reaches that one alone.
 struct ScriptModulePaths: Sendable {
-    let stems: [String: Set<String>]
-    let suffixes: [String: Set<String>]
-    private(set) var ambient: [String: Set<String>]
+    /// The script files by their paths without an extension.
+    let stems: [ExactPath: Set<ExactPath>]
+    /// The script files by each trailing run of their stems' components, and of an `index` file's directory.
+    let suffixes: [ExactPath: Set<ExactPath>]
+    private(set) var ambient: [String: Set<ExactPath>]
     /// Physical declaration files for one merged module or augmented type, keyed by the type path qualifier.
-    private(set) var mergedPaths: [String: Set<String>]
-    private(set) var sourceFiles: [String: String] = [:]
-    private var canonicalPaths: [String: [[String]: [String]]] = [:]
+    private(set) var mergedPaths: [String: Set<ExactPath>]
+    private(set) var sourceFiles: [String: ExactPath] = [:]
+    private var canonicalPaths: [ExactPath: [[String]: [String]]] = [:]
 
     init(readers: [ExactPath: MemberReader]) {
-        var ambient: [String: Set<String>] = [:]
+        var ambient: [String: Set<ExactPath>] = [:]
         for (path, reader) in readers {
             guard let facts = reader.scriptFacts, !facts.isModule else { continue }
             for module in facts.ambientModules.keys {
-                ambient[module, default: []].insert(path.path)
+                ambient[module, default: []].insert(path)
             }
         }
         self.ambient = ambient
         mergedPaths = Dictionary(uniqueKeysWithValues: ambient.map {
             (MemberIndex.ambientModuleComponent($0.key), $0.value)
         })
-        let paths = readers.keys.map(\.path)
-        var stems: [String: Set<String>] = [:]
-        var suffixes: [String: Set<String>] = [:]
-        for path in paths where SourceLanguage(path: path).map(MemberFamily.init) == .script {
-            let stem = MemberImports.scriptStem(of: path)
-            stems[stem, default: []].insert(path)
+        var stems: [ExactPath: Set<ExactPath>] = [:]
+        var suffixes: [ExactPath: Set<ExactPath>] = [:]
+        for file in readers.keys where SourceLanguage(path: file.path).map(MemberFamily.init) == .script {
+            let stem = MemberImports.scriptStem(of: file.path)
+            stems[ExactPath(stem), default: []].insert(file)
             let spellings = stem.hasSuffix("/index") ? [stem, String(stem.dropLast("/index".count))] : [stem]
             for spelling in spellings {
-                suffixes[spelling, default: []].insert(path)
+                suffixes[ExactPath(spelling), default: []].insert(file)
                 for slash in spelling.indices where spelling[slash] == "/" {
-                    suffixes[String(spelling[spelling.index(after: slash)...]), default: []].insert(path)
+                    suffixes[ExactPath(String(spelling[spelling.index(after: slash)...])), default: []].insert(file)
                 }
             }
         }
@@ -274,6 +293,7 @@ struct ScriptModulePaths: Sendable {
     }
 
     func canonicalTypePath(_ path: [String], in file: String) -> [String] {
+        let file = ExactPath(file)
         if path.count > 1, let canonical = canonicalPaths[file]?[Array(path.prefix(2))] {
             return canonical + path.dropFirst(2)
         }
@@ -284,8 +304,8 @@ struct ScriptModulePaths: Sendable {
     }
 
     mutating func recordExternalAugmentation(_ module: String, in path: String) {
-        ambient[module, default: []].insert(path)
-        mergedPaths[MemberIndex.ambientModuleComponent(module), default: []].insert(path)
+        ambient[module, default: []].insert(ExactPath(path))
+        mergedPaths[MemberIndex.ambientModuleComponent(module), default: []].insert(ExactPath(path))
     }
 
     func siblingTypePath(_ name: [String], in scope: MemberScope) -> [String]? {
@@ -295,13 +315,13 @@ struct ScriptModulePaths: Sendable {
 
     func canNameAugmentedSibling(_ type: [String], from scope: MemberScope) -> Bool {
         guard let module = augmentationModule(of: scope) else { return false }
-        return (canonicalPaths[scope.path] ?? [:]).contains { raw, canonical in
+        return (canonicalPaths[scope.file] ?? [:]).contains { raw, canonical in
             raw.first == module && type.starts(with: canonical)
         }
     }
 
     private func augmentationModule(of scope: MemberScope) -> String? {
-        let qualifiers = Set((canonicalPaths[scope.path] ?? [:]).compactMap { raw, canonical -> String? in
+        let qualifiers = Set((canonicalPaths[scope.file] ?? [:]).compactMap { raw, canonical -> String? in
             guard let module = raw.first, module.hasPrefix("\""), scope.typePath.starts(with: canonical) else {
                 return nil
             }
@@ -311,7 +331,11 @@ struct ScriptModulePaths: Sendable {
     }
 
     mutating func mergeAugmentation(_ name: [String], in file: String, into originals: Set<ScriptTypeOrigin>) {
-        guard let original = originals.first, let root = original.typePath.first else { return }
+        // Of several origins, the one whose file sorts first, so that every process merges the same one.
+        let first = originals.min { lhs, rhs in
+            lhs.file != rhs.file ? lhs.file < rhs.file : lhs.typePath.lexicographicallyPrecedes(rhs.typePath)
+        }
+        guard let original = first, let root = original.typePath.first else { return }
         let canonical: [String]
         if root.hasPrefix("\""), originals.allSatisfy({ $0.typePath == original.typePath }) {
             canonical = original.typePath
@@ -320,19 +344,21 @@ struct ScriptModulePaths: Sendable {
             // The qualifier also distinguishes two same-named types augmented in one file.
             let qualifier = StableID(namespace: "script-type-origin", components: [original.path, root]).rawValue
             canonical = [qualifier] + original.typePath
-            canonicalPaths[original.path, default: [:]][original.typePath] = canonical
-            sourceFiles[qualifier] = original.path
+            canonicalPaths[original.file, default: [:]][original.typePath] = canonical
+            sourceFiles[qualifier] = original.file
         }
         guard let qualifier = canonical.first else { return }
-        canonicalPaths[file, default: [:]][name] = canonical
-        mergedPaths[qualifier, default: []].formUnion([original.path, file])
+        canonicalPaths[ExactPath(file), default: [:]][name] = canonical
+        mergedPaths[qualifier, default: []].formUnion([original.file, ExactPath(file)])
     }
 
-    func sources(of module: String, from path: String) -> Set<String> {
+    /// The files that a module imported by the file at `path` can name: the files of each stem a local module names,
+    /// or, for a package module, the files whose stems end in its trailing components, all by their paths' bytes.
+    func sources(of module: String, from path: String) -> Set<ExactPath> {
         if let names = MemberImports.scriptModuleStems(for: module, importedBy: path) {
-            return names.reduce(into: []) { $0.formUnion(stems[$1] ?? []) }
+            return names.reduce(into: []) { $0.formUnion(stems[ExactPath($1)] ?? []) }
         }
         guard let spelling = MemberImports.scriptModuleSuffix(for: module) else { return [] }
-        return suffixes[spelling] ?? []
+        return suffixes[ExactPath(spelling)] ?? []
     }
 }

@@ -101,8 +101,8 @@ final class PR108DiffTests: XCTestCase {
         let large = Data((0 ..< 120_000).map { "line \($0) of a large text file that no diff of Café needs\n" }
             .joined().utf8)
         for (name, pattern) in [
-            ("Caf\u{E9}.swift", ":(glob)Caf??.swift"),
-            ("Cafe\u{301}.swift", ":(glob)Cafe??.swift")
+            ("Caf\u{E9}.swift", ":(glob)Caf??.swift :(exclude,literal)Caf??.swift/"),
+            ("Cafe\u{301}.swift", ":(glob)Cafe??.swift :(exclude,literal)Cafe??.swift/")
         ] {
             let repository = try TemporaryGitRepository()
             let base = try repository.commitTree(contents: [(name, Data(Self.body.utf8))])
@@ -128,8 +128,8 @@ final class PR108DiffTests: XCTestCase {
 
     /// `Café.swift`, renamed to `Moved/Café.swift` with a line added, and `Nést.swift`, renamed into a directory of
     /// its own name beside 257 new files there, took their patches from the whole comparison's diff. Each is now
-    /// diffed by the glob pathspecs of its two paths, which select no file under a directory of either name, so no
-    /// file needs leaving out.
+    /// diffed by the glob pathspecs of its two paths, which select no file under a directory of either name, so none
+    /// of those files needs leaving out, only the files under a directory named as either pattern reads.
     func testARenamedFileNamedOutsideASCIIIsDiffedByTheGlobPathspecsOfItsPaths() async throws {
         let body = (1 ... 24).map { "let value\($0) = \($0)\n" }.joined()
         let extra = "let extra1 = 1\nlet extra2 = 2\nlet extra3 = 3\n"
@@ -158,8 +158,14 @@ final class PR108DiffTests: XCTestCase {
         }
         let diffs = try Self.unifiedDiffs(in: log)
         XCTAssertEqual(diffs.filter { $0.hasSuffix(" --") }, [], diffs.joined(separator: "\n"))
-        XCTAssertEqual(diffs.filter { $0.hasSuffix(" -- :(glob)Caf??.swift :(glob)Moved/Caf??.swift") }.count, 1)
-        XCTAssertEqual(diffs.filter { $0.hasSuffix(" -- :(glob)N??st.swift :(glob)N??st.swift/Moved.swift") }.count, 1)
+        XCTAssertEqual(diffs.filter { $0.hasSuffix(
+            " -- :(glob)Caf??.swift :(glob)Moved/Caf??.swift :(exclude,literal)Caf??.swift/"
+                + " :(exclude,literal)Moved/Caf??.swift/"
+        ) }.count, 1)
+        XCTAssertEqual(diffs.filter { $0.hasSuffix(
+            " -- :(glob)N??st.swift :(glob)N??st.swift/Moved.swift :(exclude,literal)N??st.swift/"
+                + " :(exclude,literal)N??st.swift/Moved.swift/"
+        ) }.count, 1)
     }
 
     /// A file whose name holds the glob characters `[`, `*`, `?` and `\\` beside an accent is selected by its glob
@@ -207,14 +213,14 @@ final class PR108DiffTests: XCTestCase {
         XCTAssertEqual(changes.map(\.sharesGlobPathspec), [false, false, true, false])
     }
 
-    /// A renamed file names each path outside ASCII by its glob pathspec, which needs no directory left out, and
-    /// each path in ASCII literally, with its directory or the changed paths there left out, as before. Where a
-    /// changed path to leave out is itself outside ASCII, it diffs the whole comparison, and so do the arguments a
-    /// host gets for any path outside ASCII.
+    /// A renamed file names each path outside ASCII by its glob pathspec, with the directory named as its pattern
+    /// reads left out, and each path in ASCII literally, with its directory or the changed paths there left out.
+    /// Where a changed path to leave out is itself outside ASCII, it diffs the whole comparison, and so do the
+    /// arguments a host gets for any path outside ASCII.
     func testARenameNamesEachPathOutsideASCIIByItsGlobPathspec() throws {
         XCTAssertEqual(
             Command.renamePathspecs(oldPath: "A.swift", newPath: "\u{E9}.swift", changedPaths: []),
-            [":(literal)A.swift", ":(glob)??.swift", ":(exclude,literal)A.swift/"]
+            [":(literal)A.swift", ":(glob)??.swift", ":(exclude,literal)A.swift/", ":(exclude,literal)??.swift/"]
         )
         XCTAssertEqual(
             Command.renamePathspecs(
@@ -222,7 +228,10 @@ final class PR108DiffTests: XCTestCase {
                 newPath: "Nest.swift/Mov\u{E9}d.swift",
                 changedPaths: ["Nest.swift/f1.dat", "Other.swift"]
             ),
-            [":(literal)Nest.swift", ":(glob)Nest.swift/Mov??d.swift", ":(exclude,literal)Nest.swift/f1.dat"]
+            [
+                ":(literal)Nest.swift", ":(glob)Nest.swift/Mov??d.swift", ":(exclude,literal)Nest.swift/f1.dat",
+                ":(exclude,literal)Nest.swift/Mov??d.swift/"
+            ]
         )
         XCTAssertNil(Command.renamePathspecs(
             oldPath: "Nest.swift",
@@ -235,7 +244,10 @@ final class PR108DiffTests: XCTestCase {
                 newPath: "N\u{E9}st.swift/Moved.swift",
                 changedPaths: ["N\u{E9}st.swift/f\u{E9}.dat"]
             ),
-            [":(glob)N??st.swift", ":(glob)N??st.swift/Moved.swift"]
+            [
+                ":(glob)N??st.swift", ":(glob)N??st.swift/Moved.swift", ":(exclude,literal)N??st.swift/",
+                ":(exclude,literal)N??st.swift/Moved.swift/"
+            ]
         )
         let whole = ["--no-literal-pathspecs", "diff"] + Command.options + ["--find-renames", "1111", "2222", "--"]
         XCTAssertEqual(

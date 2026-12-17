@@ -91,13 +91,7 @@ public struct GitCLIRevisionProvider: RevisionSpecProvider, Sendable {
         let index = try await plan.readsIndex ? GitIndexCopy.capture(runner: runner, topLevel: plan.topLevel) : nil
         defer { index?.remove() }
         runner.indexFile = index?.file
-        let changes = try await plan.changes(runner: runner)
-        guard changes.count <= limits.maximumChangedFiles else {
-            throw GitRevisionProviderError.changedFileLimitExceeded(
-                limit: limits.maximumChangedFiles,
-                actual: changes.count
-            )
-        }
+        let changes = try await plan.changes(runner: runner, limit: limits.maximumChangedFiles)
         let files = try await plan.fileComparisons(for: changes, runner: runner, limit: limits.maximumBlobBytes)
 
         let base = plan.base.identity.value

@@ -319,7 +319,7 @@ struct CallResolver {
         var visited: Set<MemberScope> = []
         while true {
             let paths = index.pythonModulePaths(module, from: origin)
-            guard paths.count == 1, let path = paths.first else { return nil }
+            guard paths.count == 1, let path = paths.first?.path else { return nil }
             let definition = MemberScope(path: path, family: .python, side: caller.scope.side, typePath: [symbol])
             guard visited.insert(definition).inserted else { return nil }
             let free = caller.candidates(named: symbol).filter { $0.isFree && ExactPath.isSame($0.path, as: path) }
