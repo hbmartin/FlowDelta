@@ -133,12 +133,18 @@ enum GitRawDiff {
     /// `changes` under that directory, whatever their language, since git pairs any added file with any deleted one.
     /// Paths are matched and kept apart by their bytes, as git matches them.
     static func notingChangedPathsBesideRenames(in changes: [GitRawChange]) -> [GitRawChange] {
+        notingChangedPathsBesideRenames(in: changes, listed: changes)
+    }
+
+    /// Gives each of `changes` renamed into a directory of its old name, or out of one of its new name, the other
+    /// paths of `listed`, the changes `git diff --raw` listed, under that directory, whatever their language.
+    static func notingChangedPathsBesideRenames(in changes: [GitRawChange], listed: [GitRawChange]) -> [GitRawChange] {
         let holding = changes.map { change in
             change.renamedPaths
                 .flatMap { GitUnifiedDiffCommand.directoryHoldingRename(oldPath: $0.old, newPath: $0.new) }
         }
         guard holding.contains(where: { $0 != nil }) else { return changes }
-        let paths = changes.flatMap { [$0.oldPath, $0.newPath].compactMap(\.self) }
+        let paths = listed.flatMap { [$0.oldPath, $0.newPath].compactMap(\.self) }
         var changes = changes
         for (index, directory) in holding.enumerated() {
             guard let directory, let renamed = changes[index].renamedPaths else { continue }

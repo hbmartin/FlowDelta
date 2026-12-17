@@ -52,6 +52,13 @@ final class PR109GlobPathspecTests: XCTestCase {
             .map { [$0.oldLines, $0.newLines] }
     }
 
+    /// The CPU time this process has run for, in seconds, on all of its threads.
+    private static func processTime() -> Double {
+        var time = timespec()
+        clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &time)
+        return Double(time.tv_sec) + Double(time.tv_nsec) / 1e9
+    }
+
     /// A change of `oldPath` to `newPath`, either of which can be missing.
     private static func change(_ oldPath: String?, _ newPath: String?) -> GitRawChange {
         GitRawChange(
@@ -218,5 +225,35 @@ final class PR109GlobPathspecTests: XCTestCase {
                 ":(exclude,literal)Moved/??.swift/"
             ])
         )
+    }
+
+    /// Two thousand files named outside ASCII, each of as many bytes, were added. Before the comparison was refused
+    /// for changing more than 500 files, the glob of each was compared with every other path, which took seconds. The
+    /// limit now applies first, and no unified diff runs.
+    func testTheChangedFileLimitAppliesBeforeAnyGlobIsCompared() async throws {
+        let names = (1 ... 2000).map { number in
+            let digits = String(number)
+            return "Caf\u{E9}" + String(repeating: "0", count: 4 - digits.count) + digits + ".swift"
+        }
+        let repository = try TemporaryGitRepository()
+        let base = try repository.commitTree([])
+        let target = try repository.commitTree(names.map { ($0, "let value = 1\n") })
+        let log = repository.url.appendingPathComponent(".git/flowdelta-runs")
+        let executable = try Self.git(noting: log, in: repository)
+
+        let start = Self.processTime()
+        do {
+            _ = try await GitCLIRevisionProvider(executableURL: executable, environment: nil).comparison(
+                repositoryURL: repository.url,
+                spec: RevisionSpec(base: .commit(base), target: .commit(target))
+            )
+            XCTFail("Expected the changed-file limit")
+        } catch let error as GitRevisionProviderError {
+            XCTAssertEqual(error, .changedFileLimitExceeded(limit: 500, actual: 2000))
+        }
+        let seconds = Self.processTime() - start
+
+        XCTAssertLessThan(seconds, 1, "\(seconds) seconds of CPU time")
+        XCTAssertEqual(try Self.unifiedDiffs(in: log), [])
     }
 }

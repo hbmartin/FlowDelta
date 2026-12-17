@@ -24,8 +24,8 @@ extension GitComparisonPlan {
     /// A renamed file is diffed with `GitUnifiedDiffCommand.renameArguments`, which leaves out the files under a
     /// directory of either of its names, so its diff pairs the paths as the comparison did: given only the two paths,
     /// git can pair the old one with a file in a directory that took its place. Where one name's directory holds the
-    /// other path, it leaves out instead the change list's other paths there, which `changes(runner:)` noted before
-    /// it set aside the files of other languages. Its paths stay pathspecs, so git reads their attributes, which
+    /// other path, it leaves out instead the change list's other paths there, in every language, which
+    /// `changes(runner:limit:)` noted. Its paths stay pathspecs, so git reads their attributes, which
     /// choose the diff algorithm and whether the file is binary, and compares the two sides' modes, so a renamed file
     /// made executable keeps that change. Its command keeps its own global option, `--no-literal-pathspecs`, which
     /// lets its pathspecs carry their magic.
@@ -33,8 +33,8 @@ extension GitComparisonPlan {
     /// A path outside ASCII cannot reach git as an argument, so it is named by its glob pathspec, as
     /// `GitPath.globPathspec(_:)` makes it, in ASCII, which also selects any other path of as many bytes that agrees
     /// with it wherever it is ASCII, and a path that reads as its pattern does. Git could pair such a path with the
-    /// file, so where one of the comparison's other changed paths matches, as `changes(runner:)` noted, the file is
-    /// diffed with the whole comparison instead. So is a rename that would leave out more than a few hundred paths.
+    /// file, so where one of the comparison's other changed paths matches, as `changes(runner:limit:)` noted, the file
+    /// is diffed with the whole comparison instead. So is a rename that would leave out more than a few hundred paths.
     /// The files under a directory named as the pattern reads are left out by `GitPath.globDirectoryExclusions(_:)`.
     /// A diff by glob pathspecs that still pairs the file's paths otherwise than the change does, as
     /// `GitPatchSection.pairs(_:path:oldPath:)` checks, or holds no patch of the file, is set aside, and the file
