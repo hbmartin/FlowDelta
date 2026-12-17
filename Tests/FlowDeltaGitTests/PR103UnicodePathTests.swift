@@ -137,4 +137,116 @@ final class PR103UnicodePathTests: XCTestCase {
         XCTAssertEqual(Array(Command.patch(in: deleted + added, path: Self.decomposed).utf8), Array(added.utf8))
         XCTAssertEqual(Array(Command.patch(in: deleted + added, path: Self.precomposed).utf8), Array(deleted.utf8))
     }
+
+    /// `Nest.swift` became `Nest.swift/é.swift`, precomposed, beside a decomposed `Nest.swift/é.swift` that the
+    /// comparison found renamed from `baz.swift`, and that is more like the old `Nest.swift` than the renamed file
+    /// is. Foundation on macOS decomposes every argument it passes and git precomposes it again, so the pathspec
+    /// that left out the sibling left out the renamed file instead, and git paired `Nest.swift` with the sibling. A
+    /// path that is not precomposed cannot reach git as an argument there, so such a rename is diffed with the whole
+    /// comparison, which pairs it as the comparison did, from the provider and for a host.
+    func testARenameBesideASiblingThatDiffersOnlyInNormalizationPairsAsTheComparisonDid() async throws {
+        let repository = try TemporaryGitRepository()
+        let renamed = "Nest.swift/" + Self.precomposed
+        let sibling = "Nest.swift/" + Self.decomposed
+        let decoy = Self.body.replacingOccurrences(of: "value1 = 1\n", with: "value1 = 100\n")
+        let base = try repository.commitTree([("Nest.swift", Self.body), ("baz.swift", decoy)])
+        let extra = "let extra1 = 1\nlet extra2 = 2\nlet extra3 = 3\n"
+        let target = try repository.commitTree([(renamed, Self.body + extra), (sibling, decoy)])
+
+        let comparison = try await GitCLIRevisionProvider().comparison(
+            repositoryURL: repository.url,
+            spec: RevisionSpec(base: .commit(base), target: .commit(target))
+        )
+
+        let file = try Self.file(renamed, in: comparison)
+        XCTAssertEqual(file.old?.path, "Nest.swift")
+        XCTAssertEqual(try Self.newLines(file), [DiffLineSpan(start: 25, count: 3)], file.unifiedDiff ?? "nil")
+        let moved = try Self.file(sibling, in: comparison)
+        XCTAssertEqual(moved.old?.path, "baz.swift")
+        XCTAssertEqual(try Self.newLines(moved), [], moved.unifiedDiff ?? "nil")
+        let output = try repository.git(Command.renameArguments(
+            base: .commit(base),
+            target: .commit(target),
+            oldPath: "Nest.swift",
+            newPath: renamed,
+            changedPaths: ["Nest.swift", renamed, "baz.swift", sibling]
+        ))
+        XCTAssertEqual(Command.patch(in: output, path: renamed, oldPath: "Nest.swift"), file.unifiedDiff)
+    }
+
+    /// A file renamed from its precomposed name to its decomposed one, and back, is one rename to git. On macOS both
+    /// pathspecs reached git as the precomposed name, so the file read as deleted, or as new. Its diff is now the
+    /// rename's.
+    func testAFileRenamedToItsOtherNormalizationIsOneRename() async throws {
+        for (old, new) in [(Self.precomposed, Self.decomposed), (Self.decomposed, Self.precomposed)] {
+            let repository = try TemporaryGitRepository()
+            let base = try repository.commitTree([(old, Self.body)])
+            let target = try repository.commitTree([(new, Self.body + "let extra = 1\n")])
+
+            let comparison = try await GitCLIRevisionProvider().comparison(
+                repositoryURL: repository.url,
+                spec: RevisionSpec(base: .commit(base), target: .commit(target))
+            )
+
+            XCTAssertEqual(comparison.files.count, 1)
+            let file = try Self.file(new, in: comparison)
+            XCTAssertEqual(file.old.map { Array($0.path.utf8) }, Array(old.utf8))
+            XCTAssertEqual(try Self.newLines(file), [DiffLineSpan(start: 25, count: 1)], file.unifiedDiff ?? "nil")
+        }
+    }
+
+    /// A rename whose arguments would name a path that is not precomposed, its own or one beside it that it leaves
+    /// out, diffs the whole comparison, while one whose paths are all precomposed names them.
+    func testARenameNamingAPathThatIsNotPrecomposedDiffsTheWholeComparison() throws {
+        let whole = try ["--no-literal-pathspecs"] + Command.diffArguments(
+            base: .commit("1111"),
+            target: .commit("2222"),
+            paths: []
+        )
+        let arguments = { (old: String, new: String, changed: [String]) in
+            try Command.renameArguments(
+                base: .commit("1111"),
+                target: .commit("2222"),
+                oldPath: old,
+                newPath: new,
+                changedPaths: changed
+            )
+        }
+        let renamed = "Nest.swift/" + Self.precomposed
+        XCTAssertEqual(try arguments(Self.decomposed, "New.swift", []), whole)
+        XCTAssertEqual(try arguments("Old.swift", "Nest/" + Self.decomposed, []), whole)
+        XCTAssertEqual(try arguments("Nest.swift", renamed, ["Nest.swift/" + Self.decomposed]), whole)
+        XCTAssertEqual(
+            try Array(arguments("Nest.swift", renamed, ["Other/" + Self.decomposed]).suffix(3)),
+            [":(literal)Nest.swift", ":(literal)\(renamed)", ":(exclude,literal)\(renamed)/"]
+        )
+        XCTAssertEqual(try Array(arguments("Old.swift", "Nest/" + Self.precomposed, []).suffix(4)), [
+            ":(literal)Old.swift", ":(literal)Nest/\(Self.precomposed)", ":(exclude,literal)Old.swift/",
+            ":(exclude,literal)Nest/\(Self.precomposed)/"
+        ])
+    }
+
+    /// A repository whose `core.precomposeUnicode` is off, as one made elsewhere is, got git's own reading of each
+    /// path argument on macOS, where Foundation decomposes it: a file named with a precomposed accent then matched
+    /// none, and its diff was empty. The diffs now turn the setting on, so git reads each path as it was named.
+    func testAPrecomposedNameIsDiffedWhereTheRepositoryDoesNotPrecomposeArguments() async throws {
+        let repository = try TemporaryGitRepository()
+        try repository.git(["config", "core.precomposeUnicode", "false"])
+        let base = try repository.commitTree([(Self.precomposed, Self.body), ("Old.swift", Self.body)])
+        let renamed = "Nest/" + Self.precomposed
+        let target = try repository.commitTree([
+            (Self.precomposed, Self.body + "let extra = 1\n"), (renamed, Self.body + "let extra = 2\n")
+        ])
+
+        let comparison = try await GitCLIRevisionProvider().comparison(
+            repositoryURL: repository.url,
+            spec: RevisionSpec(base: .commit(base), target: .commit(target))
+        )
+
+        for path in [Self.precomposed, renamed] {
+            let file = try Self.file(path, in: comparison)
+            XCTAssertEqual(try Self.newLines(file), [DiffLineSpan(start: 25, count: 1)], file.unifiedDiff ?? "nil")
+        }
+        XCTAssertEqual(try Self.file(renamed, in: comparison).old?.path, "Old.swift")
+    }
 }

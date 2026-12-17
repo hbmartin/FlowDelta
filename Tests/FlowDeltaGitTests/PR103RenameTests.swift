@@ -35,7 +35,8 @@ final class PR103RenameTests: XCTestCase {
     /// short whatever the comparison holds.
     func testARenameBesideTooManyChangedPathsDiffsTheWholeComparison() throws {
         let siblings = (1 ... 257).map { "Nest.swift/f\($0).dat" }
-        let whole = ["--no-literal-pathspecs", "diff"] + Command.options + ["--find-renames", "1111", "2222", "--"]
+        let whole = ["--no-literal-pathspecs", "-c", "core.precomposeUnicode=true", "diff"] + Command.options
+            + ["--find-renames", "1111", "2222", "--"]
 
         let bounded = try Self.nestArguments(changedPaths: Array(siblings.prefix(256)))
         XCTAssertEqual(bounded.count, whole.count + 2 + 256 + 1)

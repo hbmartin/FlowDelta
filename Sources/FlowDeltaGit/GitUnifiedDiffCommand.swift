@@ -12,6 +12,10 @@ import FlowDeltaCore
 ///   `GIT_GLOB_PATHSPECS` or `GIT_ICASE_PATHSPECS`. A renamed file's list, from `renameArguments`, starts with
 ///   `--no-literal-pathspecs` instead, and each of its pathspecs is literal through its own magic.
 /// - Git lets `GIT_DIFF_OPTS` override `-U0`, so leave that variable out of git's environment.
+/// - Foundation on macOS passes each argument with its accents decomposed, and a diff that names paths turns on
+///   `core.precomposeUnicode`, so git composes them again whatever the repository configures, and a path committed
+///   precomposed, as git on macOS commits it, names its file. A path in another form cannot be named so there:
+///   `renameArguments` diffs the whole comparison instead of naming one.
 public enum GitUnifiedDiffCommand {
     /// One side of a comparison.
     public enum Side: Hashable, Sendable {
@@ -25,6 +29,11 @@ public enum GitUnifiedDiffCommand {
 
     /// The global option every argument list starts with, so that pathspecs are literal.
     static let globalOptions = ["--literal-pathspecs"]
+
+    /// The global options of a diff that names paths, which turn on `core.precomposeUnicode`: git on macOS then reads
+    /// each path argument with its accents composed, as it commits paths there, though Foundation decomposed them.
+    /// Elsewhere git ignores the setting.
+    static let precomposedPathOptions = ["-c", "core.precomposeUnicode=true"]
 
     /// The `git diff` options of every unified diff: no context lines, not even between hunks when the repository
     /// configures `diff.interHunkContext`, no color, the `a/` and `b/` path prefixes whatever `diff.noprefix` or
@@ -95,7 +104,7 @@ public enum GitUnifiedDiffCommand {
         _ = try RevisionSpec(base: base.endpoint, target: target.endpoint)
         let cached: [String] = target == .index ? ["--cached"] : []
         let commits: [String] = [base, target].compactMap(\.objectID)
-        return ["diff"] + options + ["--find-renames"] + cached + commits + ["--"] + paths
+        return precomposedPathOptions + ["diff"] + options + ["--find-renames"] + cached + commits + ["--"] + paths
     }
 
     /// `untrackedArguments(path:)` without the global options.

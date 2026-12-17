@@ -1,3 +1,5 @@
+import Foundation
+
 /// Compares repository paths as git does: by their bytes.
 ///
 /// A Swift string compares by canonical equivalence and grapheme, so `é.swift` with its accent precomposed equals
@@ -13,6 +15,13 @@ enum GitPath {
     /// Whether `path` starts with the bytes of `prefix`.
     static func hasPrefix(_ path: String, _ prefix: String) -> Bool {
         path.utf8.starts(with: prefix.utf8)
+    }
+
+    /// Whether `path` is in Unicode normalization form C, every accent precomposed where it can be, as git reads a
+    /// path argument on macOS: Foundation passes each argument decomposed, and git, with `core.precomposeUnicode`,
+    /// composes it again. A path in another form, such as one committed decomposed elsewhere, cannot be named so.
+    static func isPrecomposed(_ path: String) -> Bool {
+        path.utf8.allSatisfy { $0 < 0x80 } || path.precomposedStringWithCanonicalMapping.utf8.elementsEqual(path.utf8)
     }
 
     /// The distinct paths of `paths`, byte for byte, in the order of their bytes.

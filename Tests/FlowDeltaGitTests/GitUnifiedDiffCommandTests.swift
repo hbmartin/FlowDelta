@@ -14,23 +14,27 @@ final class GitUnifiedDiffCommandTests: XCTestCase {
         "--literal-pathspecs", "diff", "-U0", "--inter-hunk-context=0", "--no-color", "--src-prefix=a/",
         "--dst-prefix=b/", "--no-ext-diff", "--no-textconv"
     ]
+    /// The options of a diff that names paths, which has git on macOS compose the accents Foundation decomposes.
+    private var pathOptions: [String] {
+        ["--literal-pathspecs", "-c", "core.precomposeUnicode=true"] + options.dropFirst()
+    }
 
     func testEachPairRevisionSpecAllowsHasItsGitDiffCommand() throws {
         XCTAssertEqual(
             try Command.arguments(base: .commit(base), target: .commit(target), path: "Value.swift"),
-            options + ["--find-renames", base, target, "--", "Value.swift"]
+            pathOptions + ["--find-renames", base, target, "--", "Value.swift"]
         )
         XCTAssertEqual(
             try Command.arguments(base: .commit(base), target: .index, path: "Value.swift"),
-            options + ["--find-renames", "--cached", base, "--", "Value.swift"]
+            pathOptions + ["--find-renames", "--cached", base, "--", "Value.swift"]
         )
         XCTAssertEqual(
             try Command.arguments(base: .commit(base), target: .workingTree, path: "Value.swift"),
-            options + ["--find-renames", base, "--", "Value.swift"]
+            pathOptions + ["--find-renames", base, "--", "Value.swift"]
         )
         XCTAssertEqual(
             try Command.arguments(base: .index, target: .workingTree, path: "Value.swift"),
-            options + ["--find-renames", "--", "Value.swift"]
+            pathOptions + ["--find-renames", "--", "Value.swift"]
         )
     }
 
@@ -42,11 +46,11 @@ final class GitUnifiedDiffCommandTests: XCTestCase {
                 path: "New.swift",
                 oldPath: "Old.swift"
             ),
-            options + ["--find-renames", base, target, "--", "New.swift", "Old.swift"]
+            pathOptions + ["--find-renames", base, target, "--", "New.swift", "Old.swift"]
         )
         XCTAssertEqual(
             try Command.arguments(base: .index, target: .workingTree, path: "Same.swift", oldPath: "Same.swift"),
-            options + ["--find-renames", "--", "Same.swift"]
+            pathOptions + ["--find-renames", "--", "Same.swift"]
         )
     }
 
