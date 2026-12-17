@@ -109,8 +109,10 @@ struct GitIndexCopy: Sendable {
     private static func privateDirectory() throws -> URL {
         let template = FileManager.default.temporaryDirectory.appendingPathComponent("FlowDelta-index-XXXXXX").path
         var bytes = Array(template.utf8CString)
-        let path = bytes.withUnsafeMutableBufferPointer { buffer in
-            mkdtemp(buffer.baseAddress).map { String(cString: $0) }
+        let path = bytes.withUnsafeMutableBufferPointer { buffer -> String? in
+            // Glibc declares `mkdtemp`'s template as a pointer that cannot be nil, where Darwin's may be.
+            guard let start = buffer.baseAddress, let made = mkdtemp(start) else { return nil }
+            return String(cString: made)
         }
         guard let path else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         return URL(fileURLWithPath: path, isDirectory: true)
