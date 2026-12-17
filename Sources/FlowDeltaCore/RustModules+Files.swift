@@ -34,7 +34,8 @@ package extension RustModules {
     /// What every way that `mod` items take to a file as a module says about the code in it.
     internal struct LoadRoute: Equatable {
         /// The file that every way loads for each module on it that alternate `mod` items load from distinct files
-        /// (`Index.compatibility(of:with:)`). A module for which the ways load distinct files has none.
+        /// (`Index.compatibility(of:with:)`). A module for which the ways load distinct files has none, and neither
+        /// does one whose alternates each load the file, or a file on the way to it, alike (`SharedLoads`).
         var branch: [Module: String] = [:]
         /// Whether `#[no_implicit_prelude]` marks one of the `mod` items without a body on every way
         /// (`ModuleFileChild.marked`), which takes the prelude from every file that the way then loads.
@@ -54,6 +55,46 @@ package extension RustModules {
                 free: free || other.free
             )
         }
+    }
+
+    /// A file that a `mod` item without a body loads, by the module's path in the file that declares it.
+    internal struct ChildLoad: Hashable {
+        let module: [String]
+        let file: ModuleFile
+    }
+
+    /// The files that every one of the alternate files of a module loads alike, with the route of the file that
+    /// declares the alternates. Whichever alternate compiles, it loads them, so they load wherever that file does,
+    /// and they take its route rather than the choice of one alternate (`loadsShared(by:in:available:)`).
+    internal struct SharedLoads: Equatable {
+        let route: LoadRoute
+        let loads: Set<ChildLoad>
+
+        /// The route of the file that declares the alternates, where `load` is one of the shared loads.
+        func route(of load: ChildLoad) -> LoadRoute? {
+            loads.contains(load) ? route : nil
+        }
+    }
+
+    /// The files that each of the alternate files loads as the same module wherever it compiles: by a `mod` item that
+    /// has no alternates in it. A file that one of them loads only under alternates of its own, or that is one of the
+    /// alternates, which so loads itself or another where it compiles, is not shared. Where one of them is not read,
+    /// none is.
+    internal static func loadsShared(
+        by alternates: Set<ModuleFile>, in declarations: [String: ModuleDeclarations], available: Set<String>
+    ) -> Set<ChildLoad> {
+        let paths = Set(alternates.map(\.path))
+        var shared: Set<ChildLoad>?
+        for alternate in alternates {
+            guard let facts = declarations[alternate.path] else { return [] }
+            let loads = alternate.children(in: facts).compactMap { child in
+                child.resolve(in: available).map { ChildLoad(module: child.module, file: $0) }
+            }
+            let single = Dictionary(grouping: loads, by: \.module).filter { Set($0.value.map(\.file.path)).count == 1 }
+            let unique = Set(loads.filter { single[$0.module] != nil && !paths.contains($0.file.path) })
+            shared = shared.map { $0.intersection(unique) } ?? unique
+        }
+        return shared ?? []
     }
 
     /// Whether code in one file compiles with code in another, as alternate `mod` items load them
@@ -200,9 +241,11 @@ package extension RustModules.Index {
     /// the one goes through one of those files, and every way to the other through another. A file that some way
     /// reaches through none of them, or that no `mod` tree reaches, compiles with every file, and so do two files
     /// where every way to each goes through the same alternate files, which agree on each module that both choose.
-    /// Whether any other two compile together is uncertain, as where one compiles under either of two choices and the
-    /// other under neither, which no one module tells apart: comparing each way to the one with each way to the other
-    /// takes time that grows exponentially with the levels of alternates that load the same files.
+    /// A file that every alternate of a module loads alike loads wherever the file that declares the alternates does,
+    /// so the choice among them does not count for it (`SharedLoads`). Whether any other two compile together is
+    /// uncertain, as where one compiles under either of two choices and the other under neither, which no one module
+    /// tells apart: comparing each way to the one with each way to the other takes time that grows exponentially with
+    /// the levels of alternates that load the same files.
     func compatibility(of file: String, with other: String) -> RustModules.FileCompatibility {
         guard file != other, let mine = alternates[file], let theirs = alternates[other] else { return .compatible }
         if mine.chosen.contains(where: { module, chosen in theirs.chosen[module].map { $0 != chosen } ?? false }) {
