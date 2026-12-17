@@ -296,6 +296,32 @@ final class PR107PathIdentityTests: XCTestCase {
         XCTAssertEqual(interdiff.unchangedCount, 2)
     }
 
+    /// Two branches that edit the files at the two spellings of a path, on the same lines, do not conflict.
+    func testEditsToTwinFilesDoNotConflict() throws {
+        let base = "package cafe\nfunc A() {\n\tfirst()\n}\n"
+        func branch(_ path: String, _ name: String) -> RevisionComparison {
+            let target = RevisionIdentity(name)
+            return RevisionComparison(base: RevisionIdentity("base"), target: target, files: [
+                FileComparison(
+                    old: SourceSnapshot(path: path, revision: RevisionIdentity("base"), language: .go, text: base),
+                    new: SourceSnapshot(
+                        path: path,
+                        revision: target,
+                        language: .go,
+                        text: base.replacingOccurrences(of: "first", with: name)
+                    )
+                )
+            ])
+        }
+
+        let preview = try FlowConflictAnalyzer().preview(
+            left: branch("\(decomposed)/a.go", "left"),
+            right: branch("\(precomposed)/a.go", "right")
+        )
+
+        XCTAssertEqual(preview.findings.map(\.prompt), [])
+    }
+
     // MARK: Support
 
     /// A report of two Swift files at the two spellings of one path: the decomposed one fails on its target side,
