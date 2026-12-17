@@ -5,7 +5,7 @@ import XCTest
 
 /// Rust 2015 paths that start with `::` and name a module that a glob of the crate root brings in, after PR #108: an
 /// item of the type namespace shadows the module that its source globs only where it is declared whenever its module
-/// is.
+/// is, and a bare `use` path of Rust 2015 starts at the crate root.
 final class PR108RustRootGlobTests: XCTestCase, RustResolutionFixtures {
     /// `left` declares a struct `x` only with the feature `hide`, in each of the ways a configuration predicate can
     /// remove it: on the struct, through `cfg_attr`, on one of two inline `left` modules, or on one of two `mod`
@@ -91,6 +91,40 @@ final class PR108RustRootGlobTests: XCTestCase, RustResolutionFixtures {
             XCTAssertEqual(
                 callEdges(in: report, from: ["globbed.call", "named.call"]),
                 ["globbed.call -> \(reached) added", "named.call -> \(reached) added"]
+            )
+        }
+    }
+
+    /// In Rust 2015 the bare `use values::x;` in `left` names the crate root's `values::x`, not `left::values::x`.
+    /// Where the root's is a struct, the import binds a type, which shadows the module `x` that `left`'s glob of `imp`
+    /// brings in, so only the root's glob of `right` brings `x` in, and the named import and the glob of `::x` reach
+    /// `right::x::helper`. Where the root's is a function, the import binds only a value, and they reach
+    /// `left::imp::x::helper`. Cargo runs both so.
+    func testABareRust2015ImportIsReadFromTheCrateRoot() throws {
+        let right = "use ::right::*;\nmod right { pub mod x { pub fn helper() {} } }"
+        let variants = [
+            ("pub struct x;", "pub fn x() {}", right, "right"),
+            ("pub fn x() {}", "pub struct x;", "", "left.imp")
+        ]
+        for (root, nested, other, reached) in variants {
+            let report = try analyzeRust([
+                "src/lib.rs": """
+                use ::left::*;
+                \(other)
+                mod values { \(root) }
+                mod left {
+                    use values::x;
+                    mod values { \(nested) }
+                    mod imp { pub mod x { pub fn helper() {} } }
+                    pub use self::imp::*;
+                }
+                \(Self.callers)
+                """
+            ], editions: ["src": 2015])
+            XCTAssertEqual(
+                callEdges(in: report, from: ["globbed.call", "named.call"]),
+                ["globbed.call -> \(reached).x.helper direct added", "named.call -> \(reached).x.helper direct added"],
+                root
             )
         }
     }

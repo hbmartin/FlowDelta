@@ -321,8 +321,11 @@ extension RustModules.Index {
     }
 
     /// The modules that the path of a `use` declaration or glob of the module names, read with the module's imports
-    /// of the file that it is written in. The answer settles for the query (`RootReading.settle(_:_:)`), as each name
-    /// that a root glob is read for reads the paths of the same declarations again.
+    /// of the file that it is written in. In Rust 2015 a `use` path that starts with no `crate`, `self` or `super`
+    /// starts at the crate root, as one that starts with `::` does, so `use values::x;` in `left` names the root's
+    /// `values::x` even where `left` has a `values` of its own; from 2018 on it starts in the module. The answer
+    /// settles for the query (`RootReading.settle(_:_:)`), as each name that a root glob is read for reads the paths
+    /// of the same declarations again.
     private func useTargets(
         _ path: [String],
         absolute: Bool,
@@ -330,9 +333,11 @@ extension RustModules.Index {
         in module: RustModules.Module,
         reading: RustModules.RootReading
     ) -> Set<RustModules.Module> {
-        reading.settle(.path(path, absolute: absolute, file: file, module: module)) {
+        let rooted = absolute || absolutePathRoot(of: module) != nil
+            && path.first.map { !["crate", "self", "super"].contains($0) } == true
+        return reading.settle(.path(path, absolute: rooted, file: file, module: module)) {
             let bindings = moduleImports[module, default: []].filter { $0.file == file }.map(\.entry)
-            return qualifierModules(path, from: module, imports: bindings, absolute: absolute, reading: reading)
+            return qualifierModules(path, from: module, imports: bindings, absolute: rooted, reading: reading)
         }
     }
 }
