@@ -52,21 +52,22 @@ struct GitIndexCopy: Sendable {
     /// Copies the index of the repository at `topLevel` into a new temporary directory, flattened when it is split,
     /// and holds the copy's lock.
     static func capture(runner: GitCommandRunner, topLevel: URL) async throws -> GitIndexCopy {
+        let original = try await path(["rev-parse", "--git-path", "index"], runner: runner, topLevel: topLevel)
+            .map { Self.url($0, in: topLevel) }
         // With `core.splitIndex` on, git names the shared index of a split index whatever the repository configures,
         // and one of all zeros for an index that is not split. The shared index is named before the index is
         // copied: an index written meanwhile names the shared index git wrote with it, which is the newest, so git
         // keeps it when it next removes the expired ones.
-        let paths = try await runner.string(
-            ["-c", "core.splitIndex=true", "rev-parse", "--git-path", "index", "--shared-index-path"],
-            in: topLevel,
-            context: "index path"
-        ).split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        let original = paths[0].isEmpty ? nil : Self.url(paths[0], in: topLevel)
+        let sharedPath = try await path(
+            ["-c", "core.splitIndex=true", "rev-parse", "--shared-index-path"],
+            runner: runner,
+            topLevel: topLevel
+        )
         let directory = try privateDirectory()
         let copy = GitIndexCopy(directory: directory, file: directory.appendingPathComponent("index"))
         do {
             if let original, let date = try copy.fill(from: original.resolvingSymlinksInPath()),
-               paths.count > 1, let shared = Self.sharedIndex(paths[1], of: original, in: topLevel)
+               let sharedPath, let shared = Self.sharedIndex(sharedPath, of: original, in: topLevel)
             {
                 try await copy.flatten(sharedIndex: shared, runner: runner, topLevel: topLevel)
                 try FileManager.default.setAttributes(
@@ -80,6 +81,16 @@ struct GitIndexCopy: Sendable {
             throw error
         }
         return copy
+    }
+
+    /// The one path `rev-parse` prints for `arguments`, or nil when it prints none. Git prints a path as it is, a
+    /// newline in it too, and ends it with a newline of its own, so only that last newline is removed.
+    private static func path(_ arguments: [String], runner: GitCommandRunner, topLevel: URL) async throws -> String? {
+        var output = try await runner.run(arguments, in: topLevel)
+        if output.last == UInt8(ascii: "\n") {
+            output.removeLast()
+        }
+        return output.isEmpty ? nil : try GitCommandRunner.decode(output, context: "index path")
     }
 
     /// The file `path` names, relative to `topLevel` unless it is absolute.
