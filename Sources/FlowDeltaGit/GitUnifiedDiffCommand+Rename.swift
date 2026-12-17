@@ -25,7 +25,8 @@ public extension GitUnifiedDiffCommand {
     /// 4,096. Past `maximumExcludedPaths` of them, or `maximumExcludedPathBytes`, the arguments diff the whole
     /// comparison instead, with the same sides and options and no pathspec, so git finds the renames among all of its
     /// changes and pairs the file as `git diff --raw` did. A directory's changes alone could pair otherwise. Its
-    /// output holds every changed file's patch, and `patch(in:path:oldPath:)` keeps the file's own. So do they when
+    /// output holds every changed file's patch, and `patch(in:path:oldPath:)` keeps the file's own: keep it from the
+    /// output's bytes, before decoding it, since another file's patch need not be UTF-8. So do they when
     /// one of the paths they would name is not in Unicode normalization form C: Foundation on macOS passes git such a
     /// path in another form, and git reads it as the precomposed name, which can be another file's.
     ///
@@ -47,6 +48,24 @@ public extension GitUnifiedDiffCommand {
         newPath: String,
         changedPaths: [String]
     ) throws -> [String] {
+        let pathspecs = renamePathspecs(oldPath: oldPath, newPath: newPath, changedPaths: changedPaths)
+        return try ["--no-literal-pathspecs"] + diffArguments(base: base, target: target, paths: pathspecs ?? [])
+    }
+
+    /// `renameArguments(base:target:oldPath:newPath:changedPaths:)` without changed paths, for a host that knows none.
+    /// Git can then pair either path with another file it sees changed in a directory of one name that holds the
+    /// other.
+    ///
+    /// - Throws: `RevisionSpecError.unsupportedComparison` for a pair `RevisionSpec` does not allow.
+    static func renameArguments(base: Side, target: Side, oldPath: String, newPath: String) throws -> [String] {
+        try renameArguments(base: base, target: target, oldPath: oldPath, newPath: newPath, changedPaths: [])
+    }
+}
+
+extension GitUnifiedDiffCommand {
+    /// The pathspecs of `renameArguments(base:target:oldPath:newPath:changedPaths:)`, or nil when the arguments
+    /// diff the whole comparison instead.
+    static func renamePathspecs(oldPath: String, newPath: String, changedPaths: [String]) -> [String]? {
         let paths = [oldPath, newPath]
         let holding = directoryHoldingRename(oldPath: oldPath, newPath: newPath)
         // A changed path that holds one of the file's paths as a directory would leave that path out too.
@@ -61,7 +80,7 @@ public extension GitUnifiedDiffCommand {
               others.reduce(0, { $0 + $1.utf8.count }) <= maximumExcludedPathBytes,
               (paths + others).allSatisfy(GitPath.isPrecomposed)
         else {
-            return try ["--no-literal-pathspecs"] + diffArguments(base: base, target: target, paths: [])
+            return nil
         }
         let files = paths.map { ":(literal)\($0)" }
         let exclusions = paths.flatMap { path in
@@ -71,20 +90,9 @@ public extension GitUnifiedDiffCommand {
             }
             return others.map { ":(exclude,literal)\($0)" }
         }
-        return try ["--no-literal-pathspecs"] + diffArguments(base: base, target: target, paths: files + exclusions)
+        return files + exclusions
     }
 
-    /// `renameArguments(base:target:oldPath:newPath:changedPaths:)` without changed paths, for a host that knows none.
-    /// Git can then pair either path with another file it sees changed in a directory of one name that holds the
-    /// other.
-    ///
-    /// - Throws: `RevisionSpecError.unsupportedComparison` for a pair `RevisionSpec` does not allow.
-    static func renameArguments(base: Side, target: Side, oldPath: String, newPath: String) throws -> [String] {
-        try renameArguments(base: base, target: target, oldPath: oldPath, newPath: newPath, changedPaths: [])
-    }
-}
-
-extension GitUnifiedDiffCommand {
     /// The most changed paths `renameArguments(base:target:oldPath:newPath:changedPaths:)` leaves out one by one,
     /// well under the 4,096 arguments Foundation on macOS allows a process.
     static let maximumExcludedPaths = 256

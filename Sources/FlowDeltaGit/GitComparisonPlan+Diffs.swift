@@ -2,61 +2,109 @@ import FlowDeltaCore
 import Foundation
 
 extension GitComparisonPlan {
+    /// How one change's unified diff is made.
+    enum DiffCommand: Equatable, Sendable {
+        /// `git diff` with these arguments, whose output holds the change's patch.
+        case paths([String])
+        /// The whole comparison's diff, which `unifiedDiffs(for:runner:)` runs once for every change that needs it.
+        case wholeComparison
+        /// `git diff --no-index` of an untracked file with these arguments.
+        case untracked([String])
+        /// An empty placeholder, for a file the index no longer tracks, which `diffAgainstDisk` diffs later.
+        case placeholder
+    }
+
     /// Runs `git diff -U0` for each change from the top level, at most eight at a time, and returns the diffs in
     /// change order. `GitUnifiedDiffCommand` builds each command, without the global option `--literal-pathspecs`
     /// that the runner's environment already sets, and each diff keeps only the change's own patch, as
-    /// `GitUnifiedDiffCommand.patch(in:path:oldPath:)` reads it: a path also names the files under a directory of
-    /// that name, so a file replaced by a directory, or a directory by a file, would otherwise carry their patches.
+    /// `GitUnifiedDiffCommand.patch(in:path:oldPath:)` reads it, before it is decoded: a path also names the files
+    /// under a directory of that name, so a file replaced by a directory, or a directory by a file, would otherwise
+    /// carry their patches, which need not be UTF-8.
     ///
     /// A renamed file is diffed with `GitUnifiedDiffCommand.renameArguments`, which leaves out the files under a
     /// directory of either of its names, so its diff pairs the paths as the comparison did: given only the two paths,
     /// git can pair the old one with a file in a directory that took its place. Where one name's directory holds the
     /// other path, it leaves out instead the change list's other paths there, which `changes(runner:)` noted before
-    /// it set aside the files of other languages, or, past a few hundred of them, diffs the whole comparison, whose
-    /// patches `patch(in:path:oldPath:)` sets aside but the file's own. Its paths stay pathspecs, so git reads their
-    /// attributes, which choose the diff algorithm and whether the file is binary, and compares the two sides' modes,
-    /// so a renamed file made executable keeps that change. Its command keeps its own global option,
-    /// `--no-literal-pathspecs`, which lets its pathspecs carry their magic.
+    /// it set aside the files of other languages. Its paths stay pathspecs, so git reads their attributes, which
+    /// choose the diff algorithm and whether the file is binary, and compares the two sides' modes, so a renamed file
+    /// made executable keeps that change. Its command keeps its own global option, `--no-literal-pathspecs`, which
+    /// lets its pathspecs carry their magic.
+    ///
+    /// Where those arguments would diff the whole comparison instead, past a few hundred paths left out, the whole
+    /// comparison's diff runs once, beside the others, however many files need it, and each keeps its own patch from
+    /// its bytes, as `GitWholeDiff` finds it, so that another file's patch need not be UTF-8.
     ///
     /// An untracked file is compared with `/dev/null` through `git diff --no-index`. A file the index no longer tracks
     /// gets an empty placeholder here, and `diffAgainstDisk` once its texts are read.
     func unifiedDiffs(for changes: [GitRawChange], runner: GitCommandRunner) async throws -> [String] {
-        let (baseSide, targetSide) = (base.diffSide, target.diffSide)
+        let commands = try changes.map(diffCommand)
+        async let whole = wholeDiff(needed: commands.contains(.wholeComparison), runner: runner)
         let topLevel = topLevel
-        return try await changes.concurrentMap(maximumConcurrency: Self.maximumConcurrentDiffs) { change in
-            switch change.origin {
-            case .diff:
-                let arguments = if let paths = change.renamedPaths {
-                    try GitUnifiedDiffCommand.renameArguments(
-                        base: baseSide,
-                        target: targetSide,
-                        oldPath: paths.old,
-                        newPath: paths.new,
-                        changedPaths: change.changedPathsBesideRename
-                    )
-                } else {
-                    try GitUnifiedDiffCommand.diffArguments(
-                        base: baseSide,
-                        target: targetSide,
-                        paths: change.pathArguments
-                    )
-                }
-                let output = try await GitCommandRunner.decode(
-                    runner.run(arguments, in: topLevel),
+        let diffs = try await Array(zip(changes, commands)).concurrentMap(
+            maximumConcurrency: Self.maximumConcurrentDiffs
+        ) { change, command in
+            switch command {
+            case let .paths(arguments):
+                let output = try await runner.run(arguments, in: topLevel)
+                return try GitCommandRunner.decode(
+                    GitUnifiedDiffCommand.patch(in: output, path: change.displayPath, oldPath: change.oldPath),
                     context: "diff for \(change.displayPath)"
                 )
-                return GitUnifiedDiffCommand.patch(in: output, path: change.displayPath, oldPath: change.oldPath)
-            case .untracked:
-                let arguments = GitUnifiedDiffCommand.untrackedDiffArguments(path: change.displayPath)
+            case let .untracked(arguments):
                 return try await Self.noIndexDiff(
                     runner.execute(arguments, in: topLevel),
                     arguments: arguments,
                     path: change.displayPath
                 )
-            case .untrackedOverDeletion:
+            case .wholeComparison, .placeholder:
                 return ""
             }
         }
+        guard let whole = try await whole else { return diffs }
+        return try zip(changes, commands).enumerated().map { index, pair in
+            let (change, command) = pair
+            guard command == .wholeComparison else { return diffs[index] }
+            return try GitCommandRunner.decode(
+                whole.patch(path: change.displayPath, oldPath: change.oldPath),
+                context: "diff for \(change.displayPath)"
+            )
+        }
+    }
+
+    /// How `unifiedDiffs(for:runner:)` diffs `change`.
+    func diffCommand(for change: GitRawChange) throws -> DiffCommand {
+        let (baseSide, targetSide) = (base.diffSide, target.diffSide)
+        switch change.origin {
+        case .diff:
+            guard let paths = change.renamedPaths else {
+                return try .paths(GitUnifiedDiffCommand.diffArguments(
+                    base: baseSide,
+                    target: targetSide,
+                    paths: change.pathArguments
+                ))
+            }
+            guard let pathspecs = GitUnifiedDiffCommand.renamePathspecs(
+                oldPath: paths.old,
+                newPath: paths.new,
+                changedPaths: change.changedPathsBesideRename
+            ) else { return .wholeComparison }
+            return try .paths(
+                ["--no-literal-pathspecs"]
+                    + GitUnifiedDiffCommand.diffArguments(base: baseSide, target: targetSide, paths: pathspecs)
+            )
+        case .untracked:
+            return .untracked(GitUnifiedDiffCommand.untrackedDiffArguments(path: change.displayPath))
+        case .untrackedOverDeletion:
+            return .placeholder
+        }
+    }
+
+    /// The whole comparison's diff when `needed`, run from the top level with the options of every unified diff and
+    /// no pathspec, or nil.
+    private func wholeDiff(needed: Bool, runner: GitCommandRunner) async throws -> GitWholeDiff? {
+        guard needed else { return nil }
+        let arguments = try GitUnifiedDiffCommand.diffArguments(base: base.diffSide, target: target.diffSide, paths: [])
+        return try await GitWholeDiff(runner.run(arguments, in: topLevel))
     }
 
     /// Compares a commit's blob with the file on disk that replaced it outside the index.

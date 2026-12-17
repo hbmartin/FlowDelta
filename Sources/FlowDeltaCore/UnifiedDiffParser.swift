@@ -96,18 +96,25 @@ public struct UnifiedDiffParser: Sendable {
         return unquoted
     }
 
-    /// The text of a C-style quoted string as git writes one, with `\a`, `\b`, `\t`, `\n`, `\v`, `\f`, `\r`, `\"`,
-    /// `\\` and three octal digits for a byte, or nil when it is not one or its bytes are not UTF-8. Text after the
-    /// closing quote is ignored.
+    /// The text of a C-style quoted string as git writes one, as `unquotedBytes(_:)` reads it, or nil when it is not
+    /// one or its bytes are not UTF-8.
     package static func unquoted(_ quoted: Substring.UTF8View) -> String? {
+        unquotedBytes(quoted).flatMap { String(validating: $0, as: UTF8.self) }
+    }
+
+    /// The bytes of a C-style quoted string as git writes one, with `\a`, `\b`, `\t`, `\n`, `\v`, `\f`, `\r`, `\"`,
+    /// `\\` and three octal digits for a byte, whether or not they are UTF-8, or nil when it is not one. Text after
+    /// the closing quote is ignored.
+    package static func unquotedBytes(_ quoted: some Collection<UInt8>) -> [UInt8]? {
         var bytes: [UInt8] = []
+        guard !quoted.isEmpty else { return nil }
         var index = quoted.index(after: quoted.startIndex)
         while index < quoted.endIndex {
             let byte = quoted[index]
             index = quoted.index(after: index)
             switch byte {
             case UInt8(ascii: "\""):
-                return String(validating: bytes, as: UTF8.self)
+                return bytes
             case UInt8(ascii: "\\"):
                 guard index < quoted.endIndex else { return nil }
                 let escape = quoted[index]
