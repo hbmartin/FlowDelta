@@ -98,6 +98,8 @@ extension RustModules {
         let declarations: [String: ModuleDeclarations]
         let valuePaths: Set<Module>
         let valueBindings: [Module: Set<UseVisibility>]
+        /// The visibilities of each module that a `mod` item declares, as its declarations say them.
+        let moduleVisibilities: [Module: Set<UseVisibility>]
         let arrayLengths: [Module: Set<LocatedUse<ArrayLengthConstant>>]
         let typePaths: Set<Module>
         private let productionTestNamedFiles: Set<String>
@@ -155,6 +157,7 @@ extension RustModules {
             inferredModules = Set(resolved.values.joined()).subtracting(declaredModules)
             valuePaths = Self.indexPaths(resolved, declarations: declarations, entries: \.valuePaths)
             valueBindings = Self.indexValueBindings(resolved, declarations: declarations)
+            moduleVisibilities = Self.indexModuleVisibilities(resolved, declarations: declarations)
             arrayLengths = Self.indexExports(
                 resolved, declarations: declarations, entries: \.arrayLengths, inline: \.path
             )
