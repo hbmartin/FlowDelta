@@ -13,35 +13,30 @@ package struct RustArgumentSite {
     }
 }
 
-/// What a written type names once its aliases are expanded (`MemberTypeNames.rustAliasedOwner`).
-package enum RustAliasedOwner: Equatable {
-    /// The one analyzed type, by its path without generic arguments, and whether an alias names it, whose generic
-    /// arguments then need not be the type's.
-    case type(RustModules.Module, aliased: Bool)
-    /// An alias whose target is unknown, which may be any type.
-    case unknown
+/// A type as written, such as a generic argument, and where it is written, which is where its names resolve.
+package struct RustWrittenType {
+    package let spelling: String
+    package let site: RustArgumentSite
 }
 
 package extension MemberTypeNames {
-    /// Whether an impl's written self type and a receiver's type, the last segment of its path, differ in a generic
-    /// argument that each names with a known identity, so that the impl is none of the receiver type's, as an impl
-    /// for `Token<u8>` is none of `Token<u16>`'s. Each argument is read where it is written: the impl's in `module`
-    /// at `scope`, where `parameters` are the impl's own, and the receiver's at `site`, with the parameters there. A
-    /// generic parameter, an alias, a type outside the analysis or one whose names do not resolve may be any type,
-    /// and so may every argument when the two types have different numbers of them, or when the site has no module.
+    /// Whether the generic arguments that an impl's written self type gives a type, once its aliases are expanded
+    /// (`rustAliasedOwner(_:at:)`), and those of a receiver's type, the last segment of its path, differ in one that
+    /// each names with a known identity, so that the impl is none of the receiver type's, as an impl for `Token<u8>`
+    /// is none of `Token<u16>`'s. Each argument is read where it is written, and the receiver's at `site`, with the
+    /// parameters there. A generic parameter, an alias, a type outside the analysis or one whose names do not
+    /// resolve may be any type, and so may an argument that is unknown, and every argument when the two types have
+    /// different numbers of them, or when a site has no module.
     func rustArgumentsDiffer(
-        _ written: String,
-        in module: RustModules.Module,
-        scope: MemberScope,
-        parameters: Set<String>,
-        from receiver: String,
-        at site: RustArgumentSite
+        _ expected: [RustWrittenType?], from receiver: String, at site: RustArgumentSite
     ) -> Bool {
-        let expected = Self.rustArguments(in: RustModules.pathSegments(RustModules.receiverPointee(written)).last ?? "")
         let supplied = Self.rustArguments(in: receiver)
         guard let reader = site.module, !expected.isEmpty, expected.count == supplied.count else { return false }
         return zip(expected, supplied).contains { expected, supplied in
-            guard let left = rustArgumentIdentity(expected, in: module, scope: scope, parameters: parameters),
+            guard let expected, let module = expected.site.module,
+                  let left = rustArgumentIdentity(
+                      expected.spelling, in: module, scope: expected.site.scope, parameters: expected.site.parameters
+                  ),
                   let right = rustArgumentIdentity(supplied, in: reader, scope: site.scope, parameters: site.parameters)
             else { return false }
             return left != right
@@ -52,27 +47,6 @@ package extension MemberTypeNames {
     /// declares it, or nil when its signature is unknown.
     func rustSignatureParameters(of entity: SourceEntity) -> Set<String>? {
         rustSignatures[entity.path]?[entity.body.range.start.utf16Offset]?.typeParameters
-    }
-
-    /// The one analyzed type that a written type names, without its generic arguments, once each alias on the way
-    /// is replaced by its target, resolved where the alias is declared. Nil when the spelling or a target names no
-    /// one analyzed type, as a path outside the analysis does. An alias whose declaration or target is unknown, as
-    /// when configuration predicates gate it, or one whose target is a reference, gives `.unknown`.
-    func rustAliasedOwner(
-        _ spelling: String, in module: RustModules.Module, scope: MemberScope
-    ) -> RustAliasedOwner? {
-        var owners = rustQualifiedOwners(spelling, in: module, scope: scope)
-        var aliased = false
-        for _ in 0 ..< 16 {
-            guard owners.count == 1, let owner = owners.first.map(Self.nominalRustOwner) else { return nil }
-            guard rustAliases[owner] != nil else { return .type(owner, aliased: aliased) }
-            aliased = true
-            guard let alias = rustSizingDeclaration(of: owner, reader: scope),
-                  case let .tail(target, _, _)? = alias.sizing, RustModules.receiverIndirections(target).isEmpty
-            else { return .unknown }
-            owners = rustQualifiedOwners(target, in: alias.module, scope: alias.scope)
-        }
-        return .unknown
     }
 
     /// The identity of a generic argument that names one type whatever scope reads it: the one analyzed type, not
