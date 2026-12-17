@@ -13,6 +13,15 @@ package struct RustArgumentSite {
     }
 }
 
+/// What a written type names once its aliases are expanded (`MemberTypeNames.rustAliasedOwner`).
+package enum RustAliasedOwner: Equatable {
+    /// The one analyzed type, by its path without generic arguments, and whether an alias names it, whose generic
+    /// arguments then need not be the type's.
+    case type(RustModules.Module, aliased: Bool)
+    /// An alias whose target is unknown, which may be any type.
+    case unknown
+}
+
 package extension MemberTypeNames {
     /// Whether an impl's written self type and a receiver's type, the last segment of its path, differ in a generic
     /// argument that each names with a known identity, so that the impl is none of the receiver type's, as an impl
@@ -43,6 +52,27 @@ package extension MemberTypeNames {
     /// declares it, or nil when its signature is unknown.
     func rustSignatureParameters(of entity: SourceEntity) -> Set<String>? {
         rustSignatures[entity.path]?[entity.body.range.start.utf16Offset]?.typeParameters
+    }
+
+    /// The one analyzed type that a written type names, without its generic arguments, once each alias on the way
+    /// is replaced by its target, resolved where the alias is declared. Nil when the spelling or a target names no
+    /// one analyzed type, as a path outside the analysis does. An alias whose declaration or target is unknown, as
+    /// when configuration predicates gate it, or one whose target is a reference, gives `.unknown`.
+    func rustAliasedOwner(
+        _ spelling: String, in module: RustModules.Module, scope: MemberScope
+    ) -> RustAliasedOwner? {
+        var owners = rustQualifiedOwners(spelling, in: module, scope: scope)
+        var aliased = false
+        for _ in 0 ..< 16 {
+            guard owners.count == 1, let owner = owners.first.map(Self.nominalRustOwner) else { return nil }
+            guard rustAliases[owner] != nil else { return .type(owner, aliased: aliased) }
+            aliased = true
+            guard let alias = rustSizingDeclaration(of: owner, reader: scope),
+                  case let .tail(target, _, _)? = alias.sizing, RustModules.receiverIndirections(target).isEmpty
+            else { return .unknown }
+            owners = rustQualifiedOwners(target, in: alias.module, scope: alias.scope)
+        }
+        return .unknown
     }
 
     /// The identity of a generic argument that names one type whatever scope reads it: the one analyzed type, not

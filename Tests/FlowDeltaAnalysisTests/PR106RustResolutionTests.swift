@@ -50,6 +50,61 @@ final class PR106RustResolutionTests: XCTestCase {
         ])
     }
 
+    /// The binary of `pkg` includes the library's `shared.rs`, where its `other::Token` aliases the library's
+    /// `Token`, so its impl of its own by-value `Trait` there is one of the library type's, and the binary's call
+    /// reaches it, as Cargo builds it. So it goes where configuration predicates make `other::Token` either that
+    /// alias or a struct of the binary, as the impl may then be the library type's, while an alias of the binary's
+    /// own type is none of its.
+    func testAnotherCratesInclusionForAnAliasOfTheReceiversTypeReachesIt() throws {
+        let reached = "call -> <Token as super::Trait>.fetch receiver added"
+        for (other, expected) in [
+            ("pub type Token = pkg::types::Token;", reached),
+            ("#[cfg(unix)]\npub type Token = pkg::types::Token;\n#[cfg(not(unix))]\npub struct Token;", reached),
+            ("pub struct Own;\npub type Token = Own;", "call -> types.Token.fetch receiver added")
+        ] {
+            let binary: MemberSource = ("pkg/src/main.rs", .rust, "", """
+            mod other {
+            \(other)
+            }
+            pub trait Trait { fn fetch(self); }
+            #[path = "shared.rs"]
+            mod imp;
+            fn call(x: pkg::types::Token) { x.fetch() }
+            fn main() {}
+            """)
+            let report = try analyzeMembers(Self.library + [binary])
+            XCTAssertEqual(callEdges(in: report, from: ["call"]), [expected], other)
+        }
+    }
+
+    /// The library `pkg`, whose modules `a` and `b` each include `shared.rs`, which implements `super::Trait` for
+    /// `super::other::Token`: in `a` the library's `Fetch` for its `Token` in `types`, which has an inherent `fetch`
+    /// that borrows, and in `b` its own `Trait` for its own `Token`.
+    private static let library: [MemberSource] = [
+        ("pkg/src/lib.rs", .rust, "", """
+        mod a;
+        mod b;
+        pub trait Fetch { fn fetch(self); }
+        pub mod types {
+            pub struct Token;
+            impl Token { pub fn fetch(&self) {} }
+        }
+        """),
+        ("pkg/src/a.rs", .rust, "", """
+        pub mod other { pub use crate::types::Token; }
+        pub use crate::Fetch as Trait;
+        #[path = "shared.rs"]
+        mod implementation;
+        """),
+        ("pkg/src/b.rs", .rust, "", """
+        pub mod other { pub struct Token; }
+        pub trait Trait { fn fetch(self); }
+        #[path = "shared.rs"]
+        mod implementation;
+        """),
+        ("pkg/src/shared.rs", .rust, "", "impl super::Trait for super::other::Token { fn fetch(self) {} }\n")
+    ]
+
     /// A library whose modules `a` and `b` each include `shared.rs`, which implements `super::Trait` for
     /// `super::other::Token<crate::types::<argument>>`: in `a` the library's `Fetch` for its generic `Token`, which
     /// has an inherent `fetch` that borrows for `Token<inherent>`, and in `b` its own `Trait` for its own `Token`.
