@@ -182,16 +182,16 @@ extension MemberIndex {
         visited: inout Set<MemberScope>
     ) -> MemberScope? {
         let files = pythonModulePaths(module, from: scope)
-        let classes = definitions.filter { files.contains($0.path) }
+        let classes = definitions.filter { files.contains($0.file) }
         if let nestedIn {
             let outer = module.split(separator: ".").last.map(String.init) ?? ""
             let typePath = [outer] + imported.typePath
             let nested = propertyTables(for: scope).definitionScopes[.python]?[typePath] ?? []
             let enclosing = pythonModulePaths(nestedIn, from: scope)
-            let matches = nested.filter { enclosing.contains($0.path) }
+            let matches = nested.filter { enclosing.contains($0.file) }
             if !matches.isEmpty {
                 guard matches.count == 1, let nested = matches.first else { return nil }
-                switch pythonNamespaces[scope.side]?[ExactPath(nested.path)]?.binding(outer) {
+                switch pythonNamespaces[scope.side]?[nested.file]?.binding(outer) {
                 case let .nestedClass(offset):
                     return ownsPythonClass(typePath, offset: offset, in: nested) ? nested : nil
                 case .submodule:
@@ -212,7 +212,7 @@ extension MemberIndex {
                     return pythonImportedScope(reexport, from: reading, visited: &visited)
                 }
                 if files.isEmpty, !imported.classOnly, let symbol = imported.typePath.first,
-                   imported.typePath.count == 1, enclosing.count == 1, let path = enclosing.first
+                   imported.typePath.count == 1, enclosing.count == 1, let path = enclosing.first?.path
                 {
                     return pythonClassMethodResult(
                         symbol, owner: outer, path: path, from: scope, awaited: imported.awaited
@@ -226,7 +226,7 @@ extension MemberIndex {
             return pythonImportedScope(reexport, from: reading, visited: &visited)
         }
         if let symbol = imported.typePath.first, files.contains(where: {
-            pythonNamespaces[scope.side]?[ExactPath($0)]?.receiverNamespace.endsUnknown(symbol) == true
+            pythonNamespaces[scope.side]?[$0]?.receiverNamespace.endsUnknown(symbol) == true
         }) {
             return nil
         }
@@ -236,7 +236,7 @@ extension MemberIndex {
     private func pythonClassOrFactory(
         _ imported: PythonReceiverImport,
         definitions classes: Set<MemberScope>,
-        in files: Set<String>,
+        in files: Set<ExactPath>,
         from scope: MemberScope
     ) -> MemberScope? {
         if imported.classOnly {
@@ -253,14 +253,14 @@ extension MemberIndex {
         return pythonResult(name, declaredIn: factory.scope, from: scope)
     }
 
-    private func pythonReexport(_ imported: PythonReceiverImport, in files: Set<String>, side: Side)
+    private func pythonReexport(_ imported: PythonReceiverImport, in files: Set<ExactPath>, side: Side)
         -> (PythonReceiverImport, MemberScope)?
     {
-        guard files.count == 1, let path = files.first, let name = imported.typePath.first,
-              case let .symbol(origin, symbol) = pythonNamespaces[side]?[ExactPath(path)]?.receiverNamespace
+        guard files.count == 1, let file = files.first, let name = imported.typePath.first,
+              case let .symbol(origin, symbol) = pythonNamespaces[side]?[file]?.receiverNamespace
               .binding(name, at: 0)?.pythonImport
         else { return nil }
-        let reading = MemberScope(path: path, family: .python, side: side, typePath: imported.typePath)
+        let reading = MemberScope(path: file.path, family: .python, side: side, typePath: imported.typePath)
         var reexport = PythonReceiverImport(module: origin, typePath: [symbol] + imported.typePath.dropFirst())
         reexport.classOnly = imported.classOnly
         reexport.awaited = imported.awaited
@@ -295,22 +295,26 @@ extension MemberIndex {
         pythonNamespaces[side]?[ExactPath(path)]?.definitions.callables[offset]?.effects.kind ?? .synchronous
     }
 
-    package func pythonModulePaths(_ module: String, from scope: MemberScope) -> Set<String> {
+    /// The files that the Python module, imported from the scope's file, can name, by their paths' bytes: a package's
+    /// `__init__.py` in place of a module file of the same stem. The files at two spellings of one path are two files,
+    /// and a relative module names only the one under its importer's spelling of its folder.
+    package func pythonModulePaths(_ module: String, from scope: MemberScope) -> Set<ExactPath> {
         guard let last = module.split(separator: ".").last.map(String.init) else {
             guard !module.isEmpty else { return [] }
             let parts = scope.path.split(separator: "/")
             let parent = parts.dropLast(min(module.count, parts.count))
-            let initializer = (Array(parent) + ["__init__.py"]).joined(separator: "/")
-            return readers[scope.side]?[ExactPath(initializer)] != nil &&
-                (scope.isTest || !SourcePathRole.isTest(initializer))
+            let initializer = ExactPath((Array(parent) + ["__init__.py"]).joined(separator: "/"))
+            return readers[scope.side]?[initializer] != nil &&
+                (scope.isTest || !SourcePathRole.isTest(initializer.path))
                 ? [initializer] : []
         }
         let matches = (pythonModuleCandidates[scope.side]?[last] ?? []).filter {
-            (scope.isTest || !SourcePathRole.isTest($0))
-                && MemberImports.module(module, importedBy: scope.path, is: $0, family: .python)
+            (scope.isTest || !SourcePathRole.isTest($0.path))
+                && MemberImports.module(module, importedBy: scope.path, is: $0.path, family: .python)
         }
-        return matches.filter { path in
-            !path.hasSuffix(".py") || !matches.contains(String(path.dropLast(3)) + "/__init__.py")
+        return matches.filter { file in
+            let package = ExactPath(String(file.path.dropLast(3)) + "/__init__.py")
+            return !file.path.hasSuffix(".py") || !matches.contains(package)
         }
     }
 
@@ -398,13 +402,13 @@ extension MemberIndex {
         }
     }
 
-    private func pythonFactories(in files: Set<String>, typePath: [String], from scope: MemberScope)
+    private func pythonFactories(in files: Set<ExactPath>, typePath: [String], from scope: MemberScope)
         -> Set<MemberTypeNames.PythonCallable>
     {
         guard typePath.count == 1, let symbol = typePath.first else { return [] }
         return (typeNames(on: scope.side).pythonCallables[symbol] ?? []).filter {
             (scope.isTest || !$0.scope.isTest)
-                && files.contains($0.scope.path)
+                && files.contains($0.scope.file)
         }
     }
 
@@ -412,11 +416,13 @@ extension MemberIndex {
         case receiver(MemberReceiver)
         case property(MemberFamily, [String], DeclarationUnit)
         case localClass(StableID, isStatic: Bool)
-        case scriptImport([String], String, isStatic: Bool)
+        case scriptImport([String], ExactPath, isStatic: Bool)
     }
 
+    /// The unit that declares a receiver's type. A file is its path's bytes, so that the files at two spellings of one
+    /// path declare two types.
     enum DeclarationUnit: Hashable {
-        case file(String)
+        case file(ExactPath)
         case swiftModule(String)
         case goPackage(GoPackage)
         case rustCrate(String)
@@ -431,7 +437,7 @@ extension MemberIndex {
             return .scriptImport(identity.type, identity.unit, isStatic: isStatic)
         }
         if case let .pythonImportedType(type) = receiver, case let .localClass(declaration) = type.origin {
-            return .property(.python, type.typePath, .file(declaration.path))
+            return .property(.python, type.typePath, .file(ExactPath(declaration.path)))
         }
         if case let .rustResult(result) = receiver {
             return rustResultOrigin(result, includingTests: true).map {
@@ -440,25 +446,27 @@ extension MemberIndex {
         }
         guard case let .propertyType(scope) = receiver else { return .receiver(receiver) }
         let unit: DeclarationUnit = switch scope.family {
-        case .swift: Self.swiftUnit(ofPath: scope.path).map(DeclarationUnit.swiftModule) ?? .file(scope.path)
+        case .swift: Self.swiftUnit(ofPath: scope.path).map(DeclarationUnit.swiftModule) ?? .file(scope.file)
         case .go: typeNames(on: scope.side).goPackage(of: scope.path)
-            .map(DeclarationUnit.goPackage) ?? .file(scope.path)
+            .map(DeclarationUnit.goPackage) ?? .file(scope.file)
         case .script: .file(scriptTypeIdentity(of: scope).unit)
-        case .python: .file(scope.path)
+        case .python: .file(scope.file)
         case .rust: .rustCrate(Self.rustCrate(ofPath: scope.path))
         }
         let type = scope.family == .script ? scriptTypeIdentity(of: scope).type : scope.typePath
         return .property(scope.family, type, unit)
     }
 
-    private func scriptTypeIdentity(of scope: MemberScope) -> (type: [String], unit: String) {
+    /// A script type's path without the qualifier of a merge, and the unit that declares it: its file, the file of the
+    /// type that an augmentation merges into, or else the merge's qualifier.
+    private func scriptTypeIdentity(of scope: MemberScope) -> (type: [String], unit: ExactPath) {
         guard let qualifier = scope.typePath.first, let paths = scriptModulePaths[scope.side],
               paths.mergedPaths[qualifier] != nil
-        else { return (scope.typePath, scope.path) }
+        else { return (scope.typePath, scope.file) }
         if let source = paths.sourceFiles[qualifier] {
             return (Array(scope.typePath.dropFirst()), source)
         }
-        return (scope.typePath, qualifier)
+        return (scope.typePath, ExactPath(qualifier))
     }
 
     package func sameUnit(path: String, as declaration: MemberScope) -> Bool {
@@ -480,7 +488,7 @@ extension MemberIndex {
             if let root = declaration.typePath.first,
                let paths = scriptModulePaths[declaration.side]?.mergedPaths[root]
             {
-                return paths.contains(path)
+                return paths.contains(ExactPath(path))
             }
             return ExactPath.isSame(path, as: declaration.path)
         case .python:

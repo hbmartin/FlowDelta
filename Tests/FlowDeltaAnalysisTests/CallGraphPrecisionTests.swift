@@ -504,7 +504,7 @@ final class CallGraphPrecisionTests: XCTestCase {
         let index = MemberIndex(files: topLevel.files)
         let scope = MemberScope(path: "run.py", family: .python, side: .target)
         XCTAssertEqual(
-            index.pythonModulePaths("..", from: scope),
+            index.pythonModulePaths("..", from: scope).map(\.path),
             ["__init__.py"],
             "a relative module above the top level stays at the top level"
         )
