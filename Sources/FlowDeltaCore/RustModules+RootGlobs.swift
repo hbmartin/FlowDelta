@@ -1,0 +1,197 @@
+extension RustModules {
+    /// The visibility of a `mod` item, by the module's path in its file.
+    struct ModuleVisibility: Codable, Hashable, Sendable {
+        let path: [String]
+        let visibility: UseVisibility
+    }
+
+    /// A read that a Rust 2015 path that starts with `::` starts at its crate's root (`Index.qualifierModules`): of
+    /// the root's `use` bindings of one name, or of what its globs bring in under one name, each keyed by that name's
+    /// path from the root, or of the path of one of the root's globs, keyed by the root and the glob.
+    enum RootRead: Hashable {
+        case binding(Module)
+        case globbed(Module)
+        case glob(Module, LocatedUse<Glob>)
+    }
+
+    /// What one query reads at the roots of Rust 2015 crates.
+    final class RootReading {
+        /// The reads in progress, which a path read on the way does not start again, so a chain of them ends.
+        var active: Set<RootRead> = []
+        /// The modules that each glob of a root reads, by the root, as far as they are known.
+        var globSources: [Module: [LocatedUse<Glob>: Set<Module>]] = [:]
+        /// The roots whose globs are still being read (`Index.rootGlobSources(at:reading:)`).
+        var settling: Set<Module> = []
+        /// The roots of `settling` whose globs a path read in the current round.
+        var consulted: Set<Module> = []
+    }
+}
+
+extension RustModules.Index {
+    /// The visibilities of each module that a `mod` item declares, by the module's path in each module that its file
+    /// is.
+    static func indexModuleVisibilities(
+        _ resolved: [String: Set<RustModules.Module>], declarations: [String: RustModules.ModuleDeclarations]
+    ) -> [RustModules.Module: Set<RustModules.UseVisibility>] {
+        var visibilities: [RustModules.Module: Set<RustModules.UseVisibility>] = [:]
+        for (file, owners) in resolved {
+            for declared in declarations[file]?.moduleVisibilities ?? [] {
+                for owner in owners {
+                    let module = RustModules.Module(crate: owner.crate, path: owner.path + declared.path)
+                    visibilities[module, default: []].insert(declared.visibility)
+                }
+            }
+        }
+        return visibilities
+    }
+
+    /// What a 2015 path that starts with `::` names at the crate root: the root's module of its first segment, or
+    /// the path that the root's own `use` of that name expands to, or else a module of that name that a glob of the
+    /// root brings in, as a `use` named like its own head that names no module (`use ::x::x;` for a function) leaves
+    /// the name of a module to the globs. Where none applies, it is the path from the root when no analyzed crate has
+    /// the name, and nil where it names that crate. A read that `reading` has in progress is not started again.
+    func rootModules(
+        _ path: [String], at root: RustModules.Module, reading: RustModules.RootReading, external: Set<String>
+    ) -> Set<RustModules.Module>? {
+        guard let first = path.first else { return nil }
+        if declaresModule(.init(crate: root.crate, path: [first])) {
+            return [RustModules.Module(crate: root.crate, path: path)]
+        }
+        let head = RustModules.typeStem(first)
+        let binding = RustModules.RootRead.binding(.init(crate: root.crate, path: [head]))
+        let bindings = moduleImports[root, default: []].map(\.entry)
+        if !reading.active.contains(binding), bindings.contains(where: { $0.local == head }) {
+            reading.active.insert(binding)
+            defer { reading.active.remove(binding) }
+            guard let expansion = expansion(path, from: root, imports: bindings, absolute: false, reading: reading)
+            else { return [] }
+            if expansion.expanded {
+                return qualifierModules(expansion, from: root, reading: reading)
+            }
+        }
+        let globbed = rootGlobModules(named: head, at: root, reading: reading)
+        if !globbed.isEmpty {
+            return Set(globbed.map { RustModules.Module(crate: $0.crate, path: $0.path + path.dropFirst()) })
+        }
+        return external.isEmpty ? [RustModules.Module(crate: root.crate, path: path)] : nil
+    }
+
+    /// The modules named `name` that the root's globs bring in: in each module that a glob reads
+    /// (`rootGlobSources(at:reading:)`), those that the module exposes to the root under that name
+    /// (`globbedModules(named:in:root:reading:)`). A glob whose own path is being resolved is not read for that
+    /// path, while the root's other globs are, and the globs are not read for a name while they are being read for it.
+    private func rootGlobModules(
+        named name: String,
+        at root: RustModules.Module,
+        reading: RustModules.RootReading
+    ) -> Set<RustModules.Module> {
+        let read = RustModules.RootRead.globbed(.init(crate: root.crate, path: [name]))
+        guard !reading.active.contains(read) else { return [] }
+        let globs = rootGlobSources(at: root, reading: reading)
+        if reading.settling.contains(root) {
+            reading.consulted.insert(root)
+        }
+        reading.active.insert(read)
+        defer { reading.active.remove(read) }
+        var found: Set<RustModules.Module> = []
+        for (located, sources) in globs where !reading.active.contains(.glob(root, located)) {
+            for source in sources {
+                found.formUnion(globbedModules(named: name, in: source, root: root, reading: reading))
+            }
+        }
+        return found
+    }
+
+    /// The modules that each of the root's globs reads. A glob's path is resolved with the root's imports of its file
+    /// and, where it starts with `::`, with what the root's other globs bring in so far, so one glob can read a module
+    /// that another brings in, whatever their order. The globs are read in rounds, from none known, until a round
+    /// changes none that a path read during it. A chain of globs so settles in one more round than its length, and the
+    /// rounds stop after one more than there are globs, so a cycle of them ends too. What the globs read does not
+    /// depend on the path that first needs it, so they are read with the reads in progress set aside, and only once a
+    /// query.
+    private func rootGlobSources(
+        at root: RustModules.Module,
+        reading: RustModules.RootReading
+    ) -> [RustModules.LocatedUse<RustModules.Glob>: Set<RustModules.Module>] {
+        if let known = reading.globSources[root] {
+            return known
+        }
+        let globs = moduleGlobs[root, default: []].sorted { String(describing: $0) < String(describing: $1) }
+        reading.globSources[root] = [:]
+        reading.settling.insert(root)
+        let outer = reading.active
+        defer {
+            reading.active = outer
+            reading.settling.remove(root)
+        }
+        var rounds = 0
+        var unsettled = true
+        while unsettled, rounds <= globs.count {
+            rounds += 1
+            reading.consulted.remove(root)
+            var changed = false
+            for located in globs {
+                reading.active = [.glob(root, located)]
+                let bindings = moduleImports[root, default: []].filter { $0.file == located.file }.map(\.entry)
+                let sources = qualifierModules(
+                    located.entry.path,
+                    from: root,
+                    imports: bindings,
+                    absolute: located.entry.absolute,
+                    reading: reading
+                )
+                if reading.globSources[root]?[located] ?? [] != sources {
+                    changed = true
+                }
+                reading.globSources[root, default: [:]][located] = sources
+            }
+            unsettled = changed && reading.consulted.contains(root)
+        }
+        return reading.globSources[root] ?? [:]
+    }
+
+    /// The modules named `name` that a glob of the root reads in `source`, which are only those that `source` exposes
+    /// to the root, as a glob imports only the names visible where it is written. A module that `source` declares
+    /// counts where its visibility reaches the root, and not where that is unknown, as in earlier encodings. Where
+    /// `source` declares none, its own `use` declarations of the name decide, and those that reach the root count for
+    /// the modules they name; where it has none, its globs that reach the root are read for the name in turn.
+    private func globbedModules(
+        named name: String, in source: RustModules.Module, root: RustModules.Module, reading: RustModules.RootReading
+    ) -> Set<RustModules.Module> {
+        var found: Set<RustModules.Module> = []
+        var pending = [source]
+        var visited: Set<RustModules.Module> = [root]
+        while let module = pending.popLast() {
+            guard visited.insert(module).inserted else { continue }
+            let child = RustModules.Module(crate: module.crate, path: module.path + [name])
+            if declaresModule(child) {
+                if moduleVisibilities[child, default: []].contains(where: { $0.allows(root, from: module) }) {
+                    found.insert(child)
+                }
+                continue
+            }
+            let imports = moduleImports[module, default: []]
+            func targets(_ path: [String], file: String, absolute: Bool) -> Set<RustModules.Module> {
+                let bindings = imports.filter { $0.file == file }.map(\.entry)
+                return qualifierModules(path, from: module, imports: bindings, absolute: absolute, reading: reading)
+            }
+            if imports.contains(where: { $0.entry.local == name }) {
+                for located in exports[module, default: []] where located.entry.local == name
+                    && located.entry.visibility?.allows(root, from: module) == true
+                {
+                    let named = targets(located.entry.path, file: located.file, absolute: located.entry.absolute)
+                    found.formUnion(named.filter(declaresModule))
+                }
+                continue
+            }
+            for located in traitExportGlobs[module, default: []]
+                where located.entry.visibility?.allows(root, from: module) == true
+            {
+                pending.append(contentsOf: targets(
+                    located.entry.path, file: located.file, absolute: located.entry.absolute
+                ))
+            }
+        }
+        return found
+    }
+}
