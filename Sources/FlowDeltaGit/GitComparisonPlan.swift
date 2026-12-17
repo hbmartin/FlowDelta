@@ -185,7 +185,11 @@ struct GitComparisonPlan: Sendable {
         var snapshots: [(old: SourceSnapshot?, new: SourceSnapshot?)] = []
         snapshots.reserveCapacity(changes.count)
         for change in changes {
-            let old = change.supportedOld.map { objectSnapshot($0, base, goPackageImportPath: goPackages.0[$0.path]) }
+            let old = change.supportedOld.map { objectSnapshot(
+                $0,
+                base,
+                goPackageImportPath: goPackages.0[ExactPath($0.path)]
+            ) }
             var new: SourceSnapshot?
             if let side = change.supportedNew {
                 if let workingTree {
@@ -195,10 +199,10 @@ struct GitComparisonPlan: Sendable {
                         revision: snapshot.revision,
                         language: snapshot.language,
                         text: snapshot.text,
-                        goPackageImportPath: goPackages.1[snapshot.path]
+                        goPackageImportPath: goPackages.1[ExactPath(snapshot.path)]
                     )
                 } else {
-                    new = objectSnapshot(side, target, goPackageImportPath: goPackages.1[side.path])
+                    new = objectSnapshot(side, target, goPackageImportPath: goPackages.1[ExactPath(side.path)])
                 }
             }
             snapshots.append((old, new))
@@ -239,42 +243,55 @@ struct GitComparisonPlan: Sendable {
 
     /// The import path of each Go file's package at `paths`, from the module path of the nearest `go.mod` above it,
     /// for the files whose nearest `go.mod` declares one. Each `go.mod` is read and parsed at most once.
+    ///
+    /// Paths, directories and manifests are told apart by their bytes, as git tells them apart, so two spellings of
+    /// one name, such as `café` with its accent precomposed and decomposed, are two directories, each with its own
+    /// `go.mod`. A path is split into directories at its `/` bytes, so a name that starts with a combining mark still
+    /// starts a directory of its own.
     private func goPackageImports(
         for paths: [String], source: Source, runner: GitCommandRunner, limit: Int
-    ) async throws -> [String: String] {
-        var resolved: [String: String] = [:]
-        var importPaths: [String: String] = [:]
-        var manifests: [String: GoModuleManifest] = [:]
+    ) async throws -> [ExactPath: String] {
+        var resolved: [ExactPath: String] = [:]
+        var importPaths: [ExactPath: String] = [:]
+        var manifests: [ExactPath: GoModuleManifest] = [:]
         for path in paths {
-            var directories = path.split(separator: "/").dropLast()
-            let leafDirectory = directories.joined(separator: "/")
+            let bytes = Array(path.utf8)
+            /// A part of the path cut at its `/` bytes, which is UTF-8 as the path is.
+            func text(_ range: Range<Int>) -> String {
+                String(bytes: bytes[range], encoding: .utf8) ?? ""
+            }
+            // Where each directory above the file ends, deepest first, then the top level, which ends where it starts.
+            let ends = bytes.indices.filter { bytes[$0] == UInt8(ascii: "/") }.reversed() + [0]
+            let leafEnd = ends[0]
+            let leafDirectory = ExactPath(text(0 ..< leafEnd))
             if let known = importPaths[leafDirectory] {
-                resolved[path] = known
+                resolved[ExactPath(path)] = known
                 continue
             }
-            while true {
+            for end in ends {
                 try Task.checkCancellation()
-                let directory = directories.joined(separator: "/")
-                let manifestPath = directory.isEmpty ? "go.mod" : directory + "/go.mod"
+                let manifestPath = ExactPath(end == 0 ? "go.mod" : text(0 ..< end) + "/go.mod")
                 let manifest: GoModuleManifest
                 if let cached = manifests[manifestPath] {
                     manifest = cached
                 } else {
-                    let text = try await goModuleManifest(manifestPath, source: source, runner: runner, limit: limit)
+                    let text = try await goModuleManifest(
+                        manifestPath.path,
+                        source: source,
+                        runner: runner,
+                        limit: limit
+                    )
                     manifest = text.map { .present(module: GoModFile.modulePath(in: $0)) } ?? .missing
                     manifests[manifestPath] = manifest
                 }
-                if case let .present(module) = manifest {
-                    if let module {
-                        let relativeDirectory = leafDirectory.dropFirst(directory.isEmpty ? 0 : directory.count + 1)
-                        let importPath = relativeDirectory.isEmpty ? module : module + "/" + relativeDirectory
-                        resolved[path] = importPath
-                        importPaths[leafDirectory] = importPath
-                    }
-                    break
+                guard case let .present(module) = manifest else { continue }
+                if let module {
+                    let relativeDirectory = text(min(end == 0 ? 0 : end + 1, leafEnd) ..< leafEnd)
+                    let importPath = relativeDirectory.isEmpty ? module : module + "/" + relativeDirectory
+                    resolved[ExactPath(path)] = importPath
+                    importPaths[leafDirectory] = importPath
                 }
-                guard !directories.isEmpty else { break }
-                directories.removeLast()
+                break
             }
         }
         return resolved
