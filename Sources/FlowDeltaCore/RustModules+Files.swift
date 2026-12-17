@@ -63,9 +63,10 @@ package extension RustModules {
         let file: ModuleFile
     }
 
-    /// The files that every one of the alternate files of a module loads alike, with the route of the file that
-    /// declares the alternates. Whichever alternate compiles, it loads them, so they load wherever that file does,
-    /// and they take its route rather than the choice of one alternate (`loadsShared(by:in:available:)`).
+    /// The files that every one of the alternate files of a module loads alike and with no configuration predicate,
+    /// with the route of the file that declares the alternates. Whichever alternate compiles, it loads them, so they
+    /// load wherever that file does, and they take its route rather than the choice of one alternate
+    /// (`loadsShared(by:in:available:)`).
     internal struct SharedLoads: Equatable {
         let route: LoadRoute
         let loads: Set<ChildLoad>
@@ -77,9 +78,12 @@ package extension RustModules {
     }
 
     /// The files that each of the alternate files loads as the same module wherever it compiles: by a `mod` item that
-    /// has no alternates in it. A file that one of them loads only under alternates of its own, or that is one of the
-    /// alternates, which so loads itself or another where it compiles, is not shared. Where one of them is not read,
-    /// none is.
+    /// has no alternates in it, and that no configuration predicate gates, on the item, on an inline module around
+    /// it or inside the file it loads (`ModuleDeclarations.unconditional`, `ModuleDeclarations.conditional`), as
+    /// `followDeclarations` asks of a file that a module loads in every configuration. A predicate may hold under one
+    /// choice among the alternates and fail under another, so a file that one of them loads only under a predicate
+    /// is not shared, nor is one that it loads only under alternates of its own, or one of the alternates, which so
+    /// loads itself or another where it compiles. Where one of them is not read, none is.
     internal static func loadsShared(
         by alternates: Set<ModuleFile>, in declarations: [String: ModuleDeclarations], available: Set<String>
     ) -> Set<ChildLoad> {
@@ -87,11 +91,15 @@ package extension RustModules {
         var shared: Set<ChildLoad>?
         for alternate in alternates {
             guard let facts = declarations[alternate.path] else { return [] }
+            let unconditional = Set(facts.unconditional ?? [])
             let loads = alternate.children(in: facts).compactMap { child in
                 child.resolve(in: available).map { ChildLoad(module: child.module, file: $0) }
             }
             let single = Dictionary(grouping: loads, by: \.module).filter { Set($0.value.map(\.file.path)).count == 1 }
-            let unique = Set(loads.filter { single[$0.module] != nil && !paths.contains($0.file.path) })
+            let unique = Set(loads.filter { load in
+                single[load.module] != nil && !paths.contains(load.file.path) && unconditional.contains(load.module)
+                    && declarations[load.file.path]?.conditional != true
+            })
             shared = shared.map { $0.intersection(unique) } ?? unique
         }
         return shared ?? []
@@ -100,8 +108,11 @@ package extension RustModules {
     /// Whether code in one file compiles with code in another, as alternate `mod` items load them
     /// (`Index.compatibility(of:with:)`).
     enum FileCompatibility: Sendable {
-        /// In some configuration, both files compile.
+        /// In some configuration, both files compile, and the one compiles wherever the other does.
         case compatible
+        /// In some configuration, both files compile, but in some other the other file may compile without the one,
+        /// as the one compiles only under choices of alternate files that the other does not need.
+        case conditional
         /// The files may compile together in some configuration, or in none.
         case uncertain
         /// In no configuration do both files compile.
@@ -235,23 +246,30 @@ package extension RustModules.Index {
         !alternates.isEmpty
     }
 
-    /// Whether code in one file compiles with code in the other. Alternate `mod` items, gated by opposite
-    /// configuration predicates, can load distinct files as one module, and only one of these compiles, with what
-    /// it loads. So the files never compile together when, for one such module, every way that `mod` items take to
-    /// the one goes through one of those files, and every way to the other through another. A file that some way
-    /// reaches through none of them, or that no `mod` tree reaches, compiles with every file, and so do two files
-    /// where every way to each goes through the same alternate files, which agree on each module that both choose.
-    /// A file that every alternate of a module loads alike loads wherever the file that declares the alternates does,
-    /// so the choice among them does not count for it (`SharedLoads`). Whether any other two compile together is
-    /// uncertain, as where one compiles under either of two choices and the other under neither, which no one module
-    /// tells apart: comparing each way to the one with each way to the other takes time that grows exponentially with
-    /// the levels of alternates that load the same files.
+    /// Whether code in one file compiles with code in the other, such as a caller's, and whether the other may compile
+    /// without it. Alternate `mod` items, gated by opposite configuration predicates, can load distinct files as one
+    /// module, and only one of these compiles, with what it loads. So the files never compile together when, for one
+    /// such module, every way that `mod` items take to the one goes through one of those files, and every way to the
+    /// other through another. A file that some way reaches through none of them, or that no `mod` tree reaches,
+    /// compiles with every file, and wherever each of them does. One that every way reaches through one of them
+    /// compiles with such a file too, but only under that choice, which such a file does not need: it is conditional
+    /// for that file, as an inherent method that only one alternate supplies is for a caller outside the alternates,
+    /// whose call then reaches a trait method wherever another alternate compiles. Where every way to each of two
+    /// files goes through the same alternate files, which agree on each module that both choose, the files compile
+    /// together, and the one compiles wherever the other does when the other's choices include each of its own, as
+    /// a file's own do; otherwise it is conditional for the other. A file that every alternate of a module loads alike
+    /// loads wherever the file that declares the alternates does, so the choice among them does not count for it
+    /// (`SharedLoads`). Whether any other two compile together is uncertain, as where one compiles under either of two
+    /// choices and the other under neither, which no one module tells apart: comparing each way to the one with each
+    /// way to the other takes time that grows exponentially with the levels of alternates that load the same files.
     func compatibility(of file: String, with other: String) -> RustModules.FileCompatibility {
-        guard file != other, let mine = alternates[file], let theirs = alternates[other] else { return .compatible }
+        guard file != other, let mine = alternates[file] else { return .compatible }
+        guard let theirs = alternates[other] else { return .conditional }
         if mine.chosen.contains(where: { module, chosen in theirs.chosen[module].map { $0 != chosen } ?? false }) {
             return .separate
         }
-        return mine.exact && theirs.exact ? .compatible : .uncertain
+        guard mine.exact, theirs.exact else { return .uncertain }
+        return mine.chosen.allSatisfy { theirs.chosen[$0.key] == $0.value } ? .compatible : .conditional
     }
 
     /// Whether code in the file may compile with code in some other file under some choices of alternate files and
