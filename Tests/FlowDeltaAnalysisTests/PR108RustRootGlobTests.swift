@@ -149,6 +149,25 @@ final class PR108RustRootGlobTests: XCTestCase, RustResolutionFixtures {
         XCTAssertEqual(callEdges(in: report, from: ["sub.call"]), ["sub.call -> e.z.helper direct added"])
     }
 
+    /// Four modules that the root globs each re-export a chain of nine aliases of `m0`, and the root also globs the
+    /// chain's end, `::m9`, which so brings in `m0`'s module `inner`. Cargo builds it, and the import of
+    /// `::inner::helper` calls `m0::inner::helper`. The root's glob of `::m9` reads the chain while the root's globs
+    /// are still being read, and what each alias reads is kept while that glob's path is read, so each is read once
+    /// for it in each round of the globs, rather than once for each way to it.
+    func testARootGlobOfAnAliasChainsEndReadsEachAliasOnceARound() throws {
+        let hops = (1 ... 9).map { "    pub use ::m\($0 - 1) as m\($0);" }.joined(separator: "\n")
+        let sources = ["a", "b", "c", "d"]
+        let text = (sources + ["m9"]).map { "pub use ::\($0)::*;\n" }.joined()
+            + "pub mod m0 { pub mod inner { pub fn helper() {} } }\n"
+            + sources.map { "mod \($0) {\n\(hops)\n}\n" }.joined()
+            + "mod sub {\n    use ::inner::helper;\n    pub fn call() { helper() }\n}\n"
+        let start = Self.processorTime()
+        let report = try analyzeRust(["src/lib.rs": text], editions: ["src": 2015])
+        let elapsed = Self.processorTime() - start
+        XCTAssertLessThan(elapsed, 2)
+        XCTAssertEqual(callEdges(in: report, from: ["sub.call"]), ["sub.call -> m0.inner.helper direct added"])
+    }
+
     /// `p` re-exports the root's `z` as `w` and `q` the root's `w` as `z`, and `e` declares the module `z`, as Cargo
     /// builds them. A query that reads `::w` reads `::z` on the way with `::w` in progress, and once `::w` ends, both
     /// settle, so the query gives `::z` again without reading it.

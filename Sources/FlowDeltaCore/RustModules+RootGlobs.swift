@@ -27,15 +27,16 @@ extension RustModules {
     ///
     /// Each read starts in an order, and a read that `settle(_:_:)` reads keeps the earliest order of a read in
     /// progress that it read through, as Tarjan's algorithm keeps a lowlink. A read whose earliest one started inside
-    /// it ends a group of reads that depend on each other, and the reads of the group settle together.
+    /// it ends a group of reads that depend on each other, and the reads of the group settle together. A read that
+    /// skipped a read in progress is kept only while that read is (`scope(_:)`).
     final class RootReading {
         /// The reads in progress, which a path read on the way does not start again, so a chain of them ends, with
         /// the order each started in.
         var active: [RootRead: Int] = [:]
         /// The modules that each glob of a root reads, by the root, as far as they are known.
         var globSources: [Module: [LocatedUse<Glob>: Set<Module>]] = [:]
-        /// The roots whose globs are still being read (`Index.rootGlobSources(at:reading:)`), with the order that
-        /// reading started in.
+        /// The roots whose globs are still being read (`Index.rootGlobSources(at:reading:)`), with the order of the
+        /// read of the glob whose path is being read, while which what the root's globs bring in stays as it is.
         var settling: [Module: Int] = [:]
         /// The roots of `settling` whose globs a path read in the current round.
         var consulted: Set<Module> = []
@@ -45,8 +46,8 @@ extension RustModules {
         private var started = 0
         /// The reads that `settle(_:_:)` is reading, innermost last.
         private var frames: [RootReadFrame] = []
-        /// The answers of the reads that ended inside a group still being read, which the group's reads take rather
-        /// than reading them again.
+        /// The answers of the reads that ended inside a group still being read or while a read that they skipped is
+        /// in progress, which the reads after them take rather than reading them again.
         private var provisional: [SettledRead: ProvisionalAnswer] = [:]
         /// The reads of `provisional`, in the order they ended, so the reads of a group are those after the ones that
         /// ended before its first read started.
@@ -61,7 +62,7 @@ extension RustModules {
         }
 
         /// Whether `read` is in progress, which cuts short the read that would start it again, so that it reads on
-        /// without it. What that read finds then depends on `read` being in progress, and is read again elsewhere.
+        /// without it. What that read finds then depends on `read` being in progress, and is kept only while it is.
         func inProgress(_ read: RootRead) -> Bool {
             guard let order = active[read] else { return false }
             skip(order)
@@ -99,15 +100,16 @@ extension RustModules {
         /// then the whole group settles, so a later read takes each of its answers rather than reading the cycle
         /// again. The rounds stop after one more than there are reads in the group even where they still change, so
         /// a group ends however its reads depend on each other. An answer read while a read in progress before it was
-        /// skipped (`inProgress(_:)`) depends on that being in progress, so neither it nor what was read inside it is
-        /// kept.
+        /// skipped (`inProgress(_:)`) depends on that being in progress, so it and the rest of its group are kept
+        /// only while it is (`scope(_:)`) rather than settled.
         func settle(_ read: SettledRead, _ answer: () -> Set<Module>) -> Set<Module> {
             if let known = settled[read] {
                 return known
             }
-            if let member = provisional[read] {
-                readThrough(member.low)
-                return member.found
+            if let kept = provisional[read] {
+                readThrough(kept.low)
+                skip(kept.pinned)
+                return kept.found
             }
             let order = start()
             let first = ended.count
@@ -123,17 +125,16 @@ extension RustModules {
                 frames.append(RootReadFrame(order: order))
                 let found = answer()
                 let frame = frames.removeLast()
-                if let parent = frames.indices.last, frame.low < order || frame.pinned < order {
-                    frames[parent].low = min(frames[parent].low, frame.low)
-                    frames[parent].pinned = min(frames[parent].pinned, frame.pinned)
-                }
-                if frame.pinned < order {
-                    forget(from: first)
-                    return found
+                if let parent = frames.indices.last {
+                    if frame.low < order {
+                        frames[parent].low = min(frames[parent].low, frame.low)
+                    }
+                    if frame.pinned < order {
+                        frames[parent].pinned = min(frames[parent].pinned, frame.pinned)
+                    }
                 }
                 if frame.low < order {
-                    provisional[read] = ProvisionalAnswer(found: found, low: frame.low)
-                    ended.append(read)
+                    keep(read, found, low: frame.low, pinned: frame.pinned)
                     return found
                 }
                 var group = [read: found]
@@ -142,12 +143,33 @@ extension RustModules {
                 }
                 forget(from: first)
                 if frame.low == Int.max || group == last || rounds > group.count {
-                    settled.merge(group) { $1 }
+                    if frame.pinned < order {
+                        for (member, answer) in group {
+                            keep(member, answer, low: Int.max, pinned: frame.pinned)
+                        }
+                    } else {
+                        settled.merge(group) { $1 }
+                    }
                     return found
                 }
                 previous.merge(group) { $1 }
                 last = group
             }
+        }
+
+        /// Reads `body` for a read in progress that the reads inside it may skip, and drops what they kept once it
+        /// ends, as what depends on its being in progress may then be read otherwise.
+        func scope<Result>(_ body: () -> Result) -> Result {
+            let mark = ended.count
+            defer { forget(from: mark) }
+            return body()
+        }
+
+        /// Keeps the answer of a read for the reads after it, with the earliest orders of the reads in progress that
+        /// it read through and skipped.
+        private func keep(_ read: SettledRead, _ found: Set<Module>, low: Int, pinned: Int) {
+            provisional[read] = ProvisionalAnswer(found: found, low: low, pinned: pinned)
+            ended.append(read)
         }
 
         /// Drops the answers kept for the reads that ended since the first `count` of them.
@@ -237,20 +259,34 @@ extension RustModules.Index {
         let head = RustModules.typeStem(first)
         let binding = RustModules.RootRead.binding(.init(crate: root.crate, path: [head]))
         let bindings = moduleImports[root, default: []].map(\.entry)
-        if bindings.contains(where: { $0.local == head }), !reading.inProgress(binding) {
-            reading.active[binding] = reading.start()
-            defer { reading.active[binding] = nil }
-            guard let expansion = expansion(path, from: root, imports: bindings, absolute: false, reading: reading)
-            else { return [] }
-            if expansion.expanded {
-                return qualifierModules(expansion, from: root, reading: reading)
-            }
+        if bindings.contains(where: { $0.local == head }), !reading.inProgress(binding),
+           let bound = boundModules(path, at: root, through: binding, bindings: bindings, reading: reading)
+        {
+            return bound
         }
         let globbed = rootGlobModules(named: head, at: root, reading: reading)
         if !globbed.isEmpty {
             return Set(globbed.map { RustModules.Module(crate: $0.crate, path: $0.path + path.dropFirst()) })
         }
         return external.isEmpty ? [RustModules.Module(crate: root.crate, path: path)] : nil
+    }
+
+    /// What the root's own `use` of the path's head (`binding`) expands the path to, read with that binding in
+    /// progress, and nil where it leaves the path as it is.
+    private func boundModules(
+        _ path: [String],
+        at root: RustModules.Module,
+        through binding: RustModules.RootRead,
+        bindings: [RustModules.Import],
+        reading: RustModules.RootReading
+    ) -> Set<RustModules.Module>? {
+        reading.scope {
+            reading.active[binding] = reading.start()
+            defer { reading.active[binding] = nil }
+            guard let expansion = expansion(path, from: root, imports: bindings, absolute: false, reading: reading)
+            else { return [] }
+            return expansion.expanded ? qualifierModules(expansion, from: root, reading: reading) : nil
+        }
     }
 
     /// The modules named `name` that the root's globs bring in: in each module that a glob reads
@@ -293,9 +329,11 @@ extension RustModules.Index {
     /// and, where it starts with `::`, with what the root's other globs bring in so far, so one glob can read a module
     /// that another brings in, whatever their order. The globs are read in rounds, from none known, until a round
     /// changes none that a path read during it. A chain of globs so settles in one more round than its length, and the
-    /// rounds stop after one more than there are globs, so a cycle of them ends too. What the globs read does not
-    /// depend on the path that first needs it, so they are read with the reads in progress set aside, and only once a
-    /// query.
+    /// rounds stop after one more than there are globs, so a cycle of them ends too. A read on the way that takes
+    /// what the root's globs bring in so far is kept only while the path of the glob that it was read for is read
+    /// (`RootReading.scope(_:)`), so each alias is read once for that path, however many ways lead to it. What the
+    /// globs read does not depend on the path that first needs it, so they are read with the reads in progress set
+    /// aside, and only once a query.
     private func rootGlobSources(
         at root: RustModules.Module,
         reading: RustModules.RootReading
@@ -305,7 +343,6 @@ extension RustModules.Index {
         }
         let globs = moduleGlobs[root, default: []].sorted { String(describing: $0) < String(describing: $1) }
         reading.globSources[root] = [:]
-        reading.settling[root] = reading.start()
         let outer = reading.active
         defer {
             reading.active = outer
@@ -318,15 +355,19 @@ extension RustModules.Index {
             reading.consulted.remove(root)
             var changed = false
             for located in globs {
-                reading.active = [.glob(root, located): reading.start()]
+                let order = reading.start()
+                reading.active = [.glob(root, located): order]
+                reading.settling[root] = order
                 let bindings = moduleImports[root, default: []].filter { $0.file == located.file }.map(\.entry)
-                let sources = qualifierModules(
-                    located.entry.path,
-                    from: root,
-                    imports: bindings,
-                    absolute: located.entry.absolute,
-                    reading: reading
-                )
+                let sources = reading.scope {
+                    qualifierModules(
+                        located.entry.path,
+                        from: root,
+                        imports: bindings,
+                        absolute: located.entry.absolute,
+                        reading: reading
+                    )
+                }
                 if reading.globSources[root]?[located] ?? [] != sources {
                     changed = true
                 }
@@ -453,9 +494,10 @@ private struct RootReadFrame {
     var pinned = Int.max
 }
 
-/// The answer of a read that ended inside a group of reads still being read, with the earliest order of a read in
-/// progress that it read through.
+/// The answer of a read that ended inside a group of reads still being read or while a read that it skipped is in
+/// progress, with the earliest orders of the reads in progress that it read through and skipped.
 private struct ProvisionalAnswer {
     let found: Set<RustModules.Module>
     let low: Int
+    let pinned: Int
 }
