@@ -104,10 +104,15 @@ final class TemporaryGitRepository: @unchecked Sendable {
     /// on its standard input: Foundation on macOS decomposes the accents of the arguments it passes, and a file
     /// system can refuse one of two names that differ only in their Unicode normalization.
     func commitTree(_ files: [(path: String, text: String)]) throws -> String {
+        try commitTree(contents: files.map { ($0.path, Data($0.text.utf8)) })
+    }
+
+    /// `commitTree(_:)` with each file's bytes, which need not be UTF-8.
+    func commitTree(contents files: [(path: String, data: Data)]) throws -> String {
         var blobs: [Data: String] = [:]
         var entries = Data()
         for file in files {
-            let text = Data(file.text.utf8)
+            let text = file.data
             if blobs[text] == nil {
                 blobs[text] = try git(["hash-object", "-w", "--stdin"], input: text)
                     .trimmingCharacters(in: .whitespacesAndNewlines)

@@ -17,11 +17,11 @@ enum GitPath {
         path.utf8.starts(with: prefix.utf8)
     }
 
-    /// Whether `path` is in Unicode normalization form C, every accent precomposed where it can be, as git reads a
-    /// path argument on macOS: Foundation passes each argument decomposed, and git, with `core.precomposeUnicode`,
-    /// composes it again. A path in another form, such as one committed decomposed elsewhere, cannot be named so.
-    static func isPrecomposed(_ path: String) -> Bool {
-        path.utf8.allSatisfy { $0 < 0x80 } || path.precomposedStringWithCanonicalMapping.utf8.elementsEqual(path.utf8)
+    /// Whether every byte of `path` is ASCII, so that it can reach git as an argument as it is. Foundation on macOS
+    /// passes each argument with its accents decomposed, so a path outside ASCII could name another file, or none,
+    /// whatever the repository's `core.precomposeUnicode`, and elsewhere git reads it as it is.
+    static func isASCII(_ path: String) -> Bool {
+        path.utf8.allSatisfy { $0 < 0x80 }
     }
 
     /// The distinct paths of `paths`, byte for byte, in the order of their bytes.

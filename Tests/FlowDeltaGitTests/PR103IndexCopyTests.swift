@@ -158,7 +158,8 @@ final class PR103IndexCopyTests: XCTestCase {
     }
 
     /// When another process removes the shared index of every copy, the copy is taken `maximumAttempts` times and
-    /// the comparison fails saying so, with the last reason.
+    /// the comparison fails saying so, with the last reason. Each attempt asks which shared index the original names,
+    /// then the copy.
     func testACopyWhoseSharedIndexIsAlwaysRemovedFailsAfterItsAttempts() async throws {
         let repository = try Self.splitRepository()
         let provider = try GitCLIRevisionProvider(
@@ -181,6 +182,6 @@ final class PR103IndexCopyTests: XCTestCase {
             contentsOf: repository.url.appendingPathComponent(".git/flowdelta-probes"),
             encoding: .utf8
         )
-        XCTAssertEqual(probes, "xxx")
+        XCTAssertEqual(probes, String(repeating: "xx", count: GitIndexCopy.maximumAttempts))
     }
 }
