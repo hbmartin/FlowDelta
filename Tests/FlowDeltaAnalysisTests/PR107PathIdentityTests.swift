@@ -128,6 +128,53 @@ final class PR107PathIdentityTests: XCTestCase {
         XCTAssertEqual(PathTwins.changes(in: report), [["moved A@precomposed/a.go -> decomposed/a.go"]])
     }
 
+    // MARK: Script modules
+
+    /// A namespace import that spells the module's folder one way reaches the function of the file spelled that way,
+    /// though the file spelled the other way exports a function of the same name.
+    func testANamespaceImportReachesTheFileItSpells() throws {
+        let report = try PathTwins.analyze([
+            ("\(decomposed)/helper.js", "export function A() {}\n", "export function A() { return 1 }\n"),
+            ("\(precomposed)/helper.js", "export function A() {}\n", "export function A() { return 2 }\n"),
+            (
+                "main.js",
+                "function Run() {}\n",
+                "import * as helper from './\(decomposed)/helper.js'\nfunction Run() { helper.A() }\n"
+            )
+        ])
+
+        XCTAssertEqual(PathTwins.edges(in: report, from: "Run"), ["Run@main.js -> A@decomposed/helper.js direct"])
+    }
+
+    /// `require` of the file spelled one way reads that file's exports at that file's offsets, not the other file's
+    /// export of the same name, whose offset in the required file is a function it does not export.
+    func testARequireReadsTheExportsOfTheFileItSpells() throws {
+        let report = try PathTwins.analyze([
+            (
+                "\(decomposed)/helper.js",
+                "function A() {}\nmodule.exports.A = A\n",
+                "function A() { return 1 }\nmodule.exports.A = A\n"
+            ),
+            (
+                "\(precomposed)/helper.js",
+                "function wrong() {}\nfunction A() {}\nmodule.exports.A = A\n",
+                "function wrong() {}\nfunction A() { return 2 }\nmodule.exports.A = A\n"
+            ),
+            (
+                "main.js",
+                "function Run() {}\n",
+                "const pre = require('./\(precomposed)/helper.js')\n"
+                    + "const de = require('./\(decomposed)/helper.js')\n"
+                    + "function Run() { pre.A(); de.A() }\n"
+            )
+        ])
+
+        XCTAssertEqual(PathTwins.edges(in: report, from: "Run"), [
+            "Run@main.js -> A@decomposed/helper.js direct",
+            "Run@main.js -> A@precomposed/helper.js direct"
+        ])
+    }
+
     // MARK: Members
 
     /// A method stays a member of its type, though a function of the file at the other spelling of its path spans
