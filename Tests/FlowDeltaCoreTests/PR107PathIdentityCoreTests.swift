@@ -87,3 +87,59 @@ final class PR107PathIdentityCoreTests: XCTestCase {
         )
     }
 }
+
+/// Models that order, compare and read files by path tell apart two paths that differ only in how an accent is
+/// composed.
+final class PR107PathModelTests: XCTestCase {
+    private let decomposed = "cafe\u{301}/a.swift"
+    private let precomposed = "caf\u{e9}/a.swift"
+    private let base = RevisionIdentity("base")
+
+    /// Files whose paths differ only in how an accent is composed come in the order of their paths' bytes, whatever
+    /// order they were given in, after files whose paths sort before theirs as strings.
+    func testTwinFilesSortByTheirPathsBytes() {
+        let files = [precomposed, decomposed, "b.swift", "a.swift"].map { path in
+            FileComparison(old: snapshot(path), new: snapshot(path))
+        }
+
+        let comparison = RevisionComparison(base: base, target: base, files: files)
+        let report = RevisionFlowDeltaReport(
+            base: base,
+            target: base,
+            files: files.reversed().map { FileFlowDelta(comparison: $0, entityChanges: [], functionDeltas: []) }
+        )
+
+        let expected = ["a.swift", "b.swift", decomposed, precomposed].map(bytes)
+        XCTAssertEqual(comparison.files.map { bytes($0.path) }, expected)
+        XCTAssertEqual(report.files.map { bytes($0.path) }, expected)
+    }
+
+    /// Two snapshots of one text at paths that differ only in how an accent is composed are two snapshots.
+    func testSnapshotsAtTwinPathsDiffer() {
+        XCTAssertNotEqual(snapshot(decomposed), snapshot(precomposed))
+        XCTAssertEqual(Set([snapshot(decomposed), snapshot(precomposed), snapshot(decomposed)]).count, 2)
+    }
+
+    /// A diff that holds the patches of both files gives each file the hunks of its own patch.
+    func testEachTwinFileReadsTheHunksOfItsOwnPatch() throws {
+        let diff = [decomposed, precomposed].enumerated().flatMap { index, path in
+            [
+                "diff --git a/\(path) b/\(path)", "--- a/\(path)", "+++ b/\(path)",
+                "@@ -\(1 + 6 * index) +\(1 + 6 * index) @@", "-a", "+b"
+            ]
+        }.joined(separator: "\n") + "\n"
+        let patches = try UnifiedDiffParser().parse(diff)
+
+        let hunks = UnifiedFilePatch.hunks(in: patches, oldPath: precomposed, newPath: precomposed)
+
+        XCTAssertEqual(hunks.map(\.newLines.start), [7])
+    }
+
+    private func snapshot(_ path: String) -> SourceSnapshot {
+        SourceSnapshot(path: path, revision: base, language: .swift, text: "let x = 1\n")
+    }
+
+    private func bytes(_ path: String) -> [UInt8] {
+        Array(path.utf8)
+    }
+}
