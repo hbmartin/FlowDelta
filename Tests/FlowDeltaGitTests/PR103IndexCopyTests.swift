@@ -118,11 +118,9 @@ final class PR103IndexCopyTests: XCTestCase {
         try repository.write(Self.body, to: "Sources/Value.swift")
         try repository.write(Self.body, to: "Other/Hidden.swift")
         try repository.commit("base")
-        try repository.git(["sparse-checkout", "set", "--cone", "--sparse-index", "Sources"])
-        try XCTSkipUnless(
-            repository.git(["ls-files", "--sparse"]).contains("Other/\n"),
-            "This git writes no sparse index"
-        )
+        let sparse = try? repository.git(["sparse-checkout", "set", "--cone", "--sparse-index", "Sources"])
+            .appending(repository.git(["ls-files", "--sparse"]))
+        try XCTSkipUnless(sparse?.contains("Other/\n") == true, "This git writes no sparse index")
         try repository.write(Self.body + "let staged = 1\n", to: "Sources/Value.swift")
         try repository.git(["add", "Sources/Value.swift"])
         try repository.write(Self.body + "let staged = 1\nlet unstaged = 2\n", to: "Sources/Value.swift")
