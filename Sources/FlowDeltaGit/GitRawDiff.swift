@@ -150,20 +150,29 @@ enum GitRawDiff {
         return changes
     }
 
-    /// Notes, for each of `changes`, whether the glob pathspec of one of its paths outside ASCII also selects another
-    /// path of `listed`, the changes `git diff --raw` listed, whatever their language, since git pairs any added file
-    /// with any deleted one. Paths are compared by their bytes, as `GitPath.globSelects(_:_:)` compares them.
+    /// Notes, for each of `changes`, whether the glob pathspec of one of its paths outside ASCII, with the exclusions
+    /// of `GitPath.globDirectoryExclusions(_:)`, also selects another path of `listed`, the changes `git diff --raw`
+    /// listed, whatever their language, since git pairs any added file with any deleted one: a path its wildcards
+    /// select, as `GitPath.globSelects(_:_:)` says, a path that reads as its pattern does, or a path under a directory
+    /// of that name that the change's diff does not leave out, since one of the change's own paths lies there too.
+    /// Paths are compared by their bytes.
     static func notingSharedGlobPathspecs(in changes: [GitRawChange], listed: [GitRawChange]) -> [GitRawChange] {
         guard changes.contains(where: { !$0.pathArguments.allSatisfy(GitPath.isASCII) }) else { return changes }
-        let paths = Dictionary(grouping: listed.flatMap { [$0.oldPath, $0.newPath].compactMap(\.self) }) {
-            $0.utf8.count
-        }
+        let all = listed.flatMap { [$0.oldPath, $0.newPath].compactMap(\.self) }
+        let paths = Dictionary(grouping: all) { $0.utf8.count }
         return changes.map { change in
             var change = change
             let own = change.pathArguments
+            let isOwn = { (other: String) in own.contains { GitPath.isSame($0, as: other) } }
             change.sharesGlobPathspec = own.contains { path in
-                !GitPath.isASCII(path) && paths[path.utf8.count, default: []].contains { other in
-                    GitPath.globSelects(path, other) && !own.contains { GitPath.isSame($0, as: other) }
+                guard !GitPath.isASCII(path) else { return false }
+                let pattern = GitPath.globPattern(path)
+                let holdsOwn = GitPath.globDirectoryHolds(path, oneOf: own)
+                return all.contains { other in
+                    !isOwn(other) && (GitPath.isSame(other, as: pattern) || holdsOwn
+                        && GitPath.hasPrefix(other, pattern + "/"))
+                } || paths[path.utf8.count, default: []].contains { other in
+                    GitPath.globSelects(path, other) && !isOwn(other)
                 }
             }
             return change

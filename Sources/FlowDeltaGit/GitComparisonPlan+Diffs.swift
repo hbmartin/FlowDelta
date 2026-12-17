@@ -32,12 +32,15 @@ extension GitComparisonPlan {
     ///
     /// A path outside ASCII cannot reach git as an argument, so it is named by its glob pathspec, as
     /// `GitPath.globPathspec(_:)` makes it, in ASCII, which also selects any other path of as many bytes that agrees
-    /// with it wherever it is ASCII. Git could pair such a path with the file, so where one of the comparison's other
-    /// changed paths matches, as `changes(runner:)` noted, the file is diffed with the whole comparison instead. So is
-    /// a rename that would leave out more than a few hundred paths. The whole comparison's diff runs once, beside the
-    /// others, however many files need it, and is read as it arrives, keeping only the patches that name their paths.
-    /// Each keeps its own patch from their bytes, as `GitWholeDiff` finds it, so that another file's patch need not be
-    /// UTF-8. That diff is one of the eight, so seven others run beside it.
+    /// with it wherever it is ASCII, and a path that reads as its pattern does. Git could pair such a path with the
+    /// file, so where one of the comparison's other changed paths matches, as `changes(runner:)` noted, the file is
+    /// diffed with the whole comparison instead. So is a rename that would leave out more than a few hundred paths.
+    /// The files under a directory named as the pattern reads are left out by `GitPath.globDirectoryExclusions(_:)`.
+    ///
+    /// The whole comparison's diff runs once, beside the others, however many files need it, and is read as it
+    /// arrives, keeping only the patches that name their paths. Each keeps its own patch from their bytes, as
+    /// `GitWholeDiff` finds it, so that another file's patch need not be UTF-8. That diff is one of the eight, so
+    /// seven others run beside it.
     ///
     /// An untracked file is compared with `/dev/null` through `git diff --no-index`. A file the index no longer tracks
     /// gets an empty placeholder here, and `diffAgainstDisk` once its texts are read.
@@ -97,6 +100,7 @@ extension GitComparisonPlan {
                     base: baseSide,
                     target: targetSide,
                     paths: change.pathArguments.map(GitPath.globPathspec)
+                        + GitPath.globDirectoryExclusions(change.pathArguments)
                 ))
             }
             guard !change.sharesGlobPathspec, let pathspecs = GitUnifiedDiffCommand.renamePathspecs(
