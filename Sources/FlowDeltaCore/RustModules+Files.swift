@@ -21,6 +21,27 @@ package extension RustModules {
         }
     }
 
+    /// The alternate files that every way that `mod` items take to a file goes through, for a file that no way
+    /// reaches without one (`Index.compatibility(of:with:)`).
+    struct AlternateFiles: Equatable, Sendable {
+        /// The file that every way loads, for each module that alternate `mod` items load from distinct files and for
+        /// which every way loads the same one.
+        let chosen: [Module: String]
+        /// Whether every way loads the same alternate files, so that `chosen` names each of them.
+        let exact: Bool
+    }
+
+    /// Whether code in one file compiles with code in another, as alternate `mod` items load them
+    /// (`Index.compatibility(of:with:)`).
+    enum FileCompatibility: Sendable {
+        /// In some configuration, both files compile.
+        case compatible
+        /// The files may compile together in some configuration, or in none.
+        case uncertain
+        /// In no configuration do both files compile.
+        case separate
+    }
+
     /// A source file and the directory rules its inclusion gives to its child modules.
     struct ModuleFile: Hashable, Sendable {
         package let path: String
@@ -142,22 +163,34 @@ package extension RustModules {
 }
 
 package extension RustModules.Index {
-    /// Whether every way that `mod` items take to some file goes through the same one of the distinct files that
-    /// alternate `mod` items load as a module by `#[path]` (`separates(_:from:)`).
+    /// Whether every way that `mod` items take to some file goes through one of the distinct files that alternate
+    /// `mod` items load as a module by `#[path]` (`compatibility(of:with:)`).
     var hasAlternateFiles: Bool {
-        !branches.isEmpty
+        !alternates.isEmpty
     }
 
-    /// Whether code in one file never compiles with code in the other. Alternate `mod` items, gated by opposite
+    /// Whether code in one file compiles with code in the other. Alternate `mod` items, gated by opposite
     /// configuration predicates, can load distinct files as one module, and only one of these compiles, with what
     /// it loads. So the files never compile together when, for one such module, every way that `mod` items take to
     /// the one goes through one of those files, and every way to the other through another. A file that some way
-    /// reaches through none of them, or that no `mod` tree reaches, compiles with every file. As this reads them, so
-    /// do two files that no one module parts, as where one compiles under either of two choices and the other under
-    /// neither: comparing each way to the one with each way to the other takes time that grows exponentially with
-    /// the levels of alternates that load the same files.
-    func separates(_ file: String, from other: String) -> Bool {
-        guard file != other, let mine = branches[file], let theirs = branches[other] else { return false }
-        return mine.contains { module, chosen in theirs[module].map { $0 != chosen } ?? false }
+    /// reaches through none of them, or that no `mod` tree reaches, compiles with every file, and so do two files
+    /// where every way to each goes through the same alternate files, which agree on each module that both choose.
+    /// Whether any other two compile together is uncertain, as where one compiles under either of two choices and the
+    /// other under neither, which no one module tells apart: comparing each way to the one with each way to the other
+    /// takes time that grows exponentially with the levels of alternates that load the same files.
+    func compatibility(of file: String, with other: String) -> RustModules.FileCompatibility {
+        guard file != other, let mine = alternates[file], let theirs = alternates[other] else { return .compatible }
+        if mine.chosen.contains(where: { module, chosen in theirs.chosen[module].map { $0 != chosen } ?? false }) {
+            return .separate
+        }
+        return mine.exact && theirs.exact ? .compatible : .uncertain
+    }
+
+    /// Whether code in the file may compile with code in some other file under some choices of alternate files and
+    /// not under others (`compatibility(of:with:)`): every way to it goes through an alternate file, and the ways to
+    /// it, or those to some other file, go through distinct ones.
+    func mayBeUncertain(_ file: String) -> Bool {
+        guard let mine = alternates[file] else { return false }
+        return !mine.exact || hasInexactAlternates
     }
 }

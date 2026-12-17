@@ -3,9 +3,97 @@
 import Foundation
 import XCTest
 
-/// Rust resolution after PR #108: a `mod` item that is a cycle on some ways to its file only, where alternate `#[path]`
-/// declarations of one module load files.
+/// Rust resolution after PR #108: where alternate `#[path]` declarations of one module load files, the calls of a
+/// file whose ways down disagree on those files, and a `mod` item that is a cycle on some ways to its file only.
 final class PR108RustAlternateTests: XCTestCase {
+    /// Alternate declarations of `m` load `a.rs` and `b.rs`. `a.rs` loads `x.rs` as `m::n::k` through `e.rs`, and
+    /// `b.rs` declares alternates of `n`, where `c.rs` loads `x.rs` as `m::n::k` too and `d.rs` loads `y.rs` as it.
+    /// `x.rs` implements its own trait for the root's `Token` and calls `Token::f()`, and `y.rs` gives `Token` an
+    /// inherent `f`, which rustc would choose over the trait's. `rustc --edition 2021 --crate-type lib` builds the
+    /// crate with `--cfg x --cfg y`, with `--cfg x`, with `--cfg y` and with neither: `x.rs` compiles in the first
+    /// three and `y.rs` in the last, so the call in `x.rs` always reaches the trait's `f` in `x.rs`. No single choice
+    /// of file tells the two files apart, so the analysis cannot tell that they never compile together, and the
+    /// inherent `f`, which would win if they did, leaves the call with no single target rather than reaching
+    /// `y.rs`. The call in `y.rs` reaches its own inherent `f`, which wins whether or not `x.rs` compiles with it.
+    func testAnInherentImplThatMayNotCompileWithTheCallerDoesNotOutrankItsTraitImpl() throws {
+        let report = try analyzeMembers(Self.disjunctiveTokens)
+        XCTAssertEqual(Self.fileEdges(in: report, from: ["call"]), [
+            "src/x.rs call -> ?f",
+            "src/y.rs call -> src/y.rs Token.f"
+        ])
+    }
+
+    /// The crate of `testAnInherentImplThatMayNotCompileWithTheCallerDoesNotOutrankItsTraitImpl`, where each of
+    /// `x.rs` and `y.rs` also calls `g` on a `&Token`: rustc reaches the trait's `g` in `x.rs` and the inherent `g`
+    /// in `y.rs`. A method call probes the inherent `g` first too, so the call in `x.rs` has no single target.
+    func testAnInherentMethodThatMayNotCompileWithTheCallerDoesNotOutrankItsTraitMethod() throws {
+        let report = try analyzeMembers(Self.disjunctiveTokens)
+        XCTAssertEqual(Self.fileEdges(in: report, from: ["dot"]), [
+            "src/x.rs dot -> ?g",
+            "src/y.rs dot -> src/y.rs Token.g"
+        ])
+    }
+
+    /// The crate's root implements two traits for `Token`, each with an `f`, and `x.rs` imports one of them and calls
+    /// `Token::f()`, while `y.rs` gives `Token` an inherent `f`, in the files of
+    /// `testAnInherentImplThatMayNotCompileWithTheCallerDoesNotOutrankItsTraitImpl`. `rustc --edition 2021
+    /// --crate-type lib` builds the crate with `--cfg x --cfg y`, with `--cfg x`, with `--cfg y` and with neither,
+    /// and the call reaches the imported trait's `f` wherever `x.rs` compiles. The analysis does not tell the two
+    /// traits' `f` apart for a call by the type's path, but the inherent `f`, which may not compile with `x.rs`, does
+    /// not settle that either, so the call has no single target.
+    func testAnInherentImplThatMayNotCompileWithTheCallerDoesNotSettleOtherCandidates() throws {
+        let report = try analyzeMembers(Self.disjunctive(
+            root: """
+            pub struct Token;
+
+            pub trait One {
+                fn f();
+            }
+
+            pub trait Two {
+                fn f();
+            }
+
+            impl One for Token {
+                fn f() {}
+            }
+
+            impl Two for Token {
+                fn f() {}
+            }
+            """,
+            x: "use crate::One;\n\npub fn call() {\n    crate::Token::f()\n}\n",
+            y: "impl crate::Token {\n    pub fn f() {}\n}\n"
+        ))
+        XCTAssertEqual(Self.fileEdges(in: report, from: ["call"]), ["src/x.rs call -> ?f"])
+    }
+
+    /// In the files of `testAnInherentImplThatMayNotCompileWithTheCallerDoesNotOutrankItsTraitImpl`, the crate's
+    /// root implements a trait with an `f` for `Token`, `d.rs` gives `Token` an inherent `f`, and `y.rs`, which only
+    /// `d.rs` loads, calls `Token::f()`. `rustc --edition 2021 --crate-type lib` builds the crate with `--cfg x --cfg
+    /// y`, with `--cfg x`, with `--cfg y` and with neither, and with neither the call reaches the inherent `f`. The
+    /// one way to each of `d.rs` and `y.rs` loads `b.rs` and `d.rs` for the alternates, so the two compile together,
+    /// and the inherent `f` takes the call, though the ways to `x.rs` disagree on the alternates.
+    func testFilesThatEveryWayLoadsThroughTheSameAlternatesCompileTogether() throws {
+        let report = try analyzeMembers(Self.disjunctive(
+            root: """
+            pub struct Token;
+
+            pub trait Make {
+                fn f();
+            }
+
+            impl Make for Token {
+                fn f() {}
+            }
+            """,
+            x: "pub fn other() {}\n",
+            y: "pub fn call() {\n    crate::Token::f()\n}\n",
+            dFile: "#[path = \"y.rs\"]\npub mod k;\n\nimpl crate::Token {\n    pub fn f() {}\n}\n"
+        ))
+        XCTAssertEqual(Self.fileEdges(in: report, from: ["call"]), ["src/y.rs call -> src/d.rs Token.f"])
+    }
+
     /// Alternate declarations of `m` load `p.rs` and `q.rs`. `q.rs` loads `x.rs` as `m::n`, and `p.rs` declares
     /// alternates of `n` that load `x.rs` and `w.rs`. `x.rs` and `w.rs` each load `f.rs` as `m::n::o`, and `f.rs`
     /// loads `x.rs` as `k` and calls `k::helper()`, which `x.rs` defines. Configuration predicates keep `x.rs` from
@@ -87,6 +175,79 @@ final class PR108RustAlternateTests: XCTestCase {
         ])
         XCTAssertLessThan(Self.processorTime() - start, 5)
         XCTAssertEqual(Self.fileEdges(in: report, from: ["call"]), ["src/c.rs call -> src/lib.rs root"])
+    }
+
+    /// The crate of `testAnInherentImplThatMayNotCompileWithTheCallerDoesNotOutrankItsTraitImpl`: `x.rs` implements
+    /// its trait `Make` for `Token` and calls `Token::f()` and `token.g()`, and `y.rs` gives `Token` an inherent `f`
+    /// and `g` and calls them the same way.
+    private static let disjunctiveTokens = disjunctive(
+        root: "pub struct Token;\n",
+        x: """
+        pub trait Make {
+            fn f();
+            fn g(&self);
+        }
+
+        impl Make for crate::Token {
+            fn f() {}
+            fn g(&self) {}
+        }
+
+        pub fn call() {
+            crate::Token::f()
+        }
+
+        pub fn dot(token: &crate::Token) {
+            token.g()
+        }
+        """,
+        y: """
+        impl crate::Token {
+            pub fn f() {}
+            pub fn g(&self) {}
+        }
+
+        pub fn call() {
+            crate::Token::f()
+        }
+
+        pub fn dot(token: &crate::Token) {
+            token.g()
+        }
+        """
+    )
+
+    /// A crate whose root, after `root`, declares alternates of `m` that load `a.rs` and `b.rs`. `a.rs` loads `x.rs`
+    /// as `m::n::k` through `e.rs`, and `b.rs` declares alternates of `n`, where `c.rs` loads `x.rs` as `m::n::k` too
+    /// and `d.rs`, which `dFile` is the text of, loads `y.rs` as it.
+    private static func disjunctive(
+        root: String, x: String, y: String, dFile: String = "#[path = \"y.rs\"]\npub mod k;\n"
+    ) -> [MemberSource] {
+        [
+            ("src/lib.rs", .rust, "", root + """
+
+            #[cfg(x)]
+            #[path = "a.rs"]
+            pub mod m;
+            #[cfg(not(x))]
+            #[path = "b.rs"]
+            pub mod m;
+            """),
+            ("src/a.rs", .rust, "", "#[path = \"e.rs\"]\npub mod n;\n"),
+            ("src/e.rs", .rust, "", "#[path = \"x.rs\"]\npub mod k;\n"),
+            ("src/b.rs", .rust, "", """
+            #[cfg(y)]
+            #[path = "c.rs"]
+            pub mod n;
+            #[cfg(not(y))]
+            #[path = "d.rs"]
+            pub mod n;
+            """),
+            ("src/c.rs", .rust, "", "#[path = \"x.rs\"]\npub mod k;\n"),
+            ("src/d.rs", .rust, "", dFile),
+            ("src/x.rs", .rust, "", x),
+            ("src/y.rs", .rust, "", y)
+        ]
     }
 
     /// The edges from the callers whose short names are listed, each end named with the file that declares it.
