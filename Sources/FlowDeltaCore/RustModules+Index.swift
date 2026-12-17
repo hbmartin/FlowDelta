@@ -63,24 +63,29 @@ extension RustModules {
         var route = LoadRoute()
     }
 
-    /// What the way that `mod` items take to a file says about the code in it.
-    private struct LoadRoute: Hashable {
-        /// The file that the way loads for each module on it that alternate `mod` items load from distinct files
-        /// (`Index.separates(_:from:)`).
+    /// What every way that `mod` items take to a file as a module says about the code in it.
+    private struct LoadRoute: Equatable {
+        /// The file that every way loads for each module on it that alternate `mod` items load from distinct files
+        /// (`Index.separates(_:from:)`). A module for which the ways load distinct files has none.
         var branch: [Module: String] = [:]
-        /// Whether `#[no_implicit_prelude]` marks one of the `mod` items without a body on the way
+        /// Whether `#[no_implicit_prelude]` marks one of the `mod` items without a body on every way
         /// (`ModuleFileChild.marked`), which takes the prelude from every file that the way then loads.
         var marked = false
+
+        /// What both this and another way say: the files that both load for a module, and a marker on both.
+        func common(with other: LoadRoute) -> LoadRoute {
+            LoadRoute(branch: branch.filter { other.branch[$0.key] == $0.value }, marked: marked && other.marked)
+        }
     }
 
-    /// The modules each file is, those it is wherever the configuration predicates go, and those that it is loaded as
-    /// only by ways through a marked `mod` item without a body (`LoadRoute.marked`), as `mod` declarations reach
-    /// them, with the alternate files that each way to a file goes through (`LoadRoute.branch`).
+    /// The modules each file is, those it is wherever the configuration predicates go, and those that every way that
+    /// loads it as them goes through a marked `mod` item without a body (`LoadRoute.marked`), as `mod` declarations
+    /// reach them, with the alternate files that every way to a file goes through (`LoadRoute.branch`).
     private struct FollowedModules {
         var files: [String: Set<Module>] = [:]
         var unconditional: [String: Set<Module>] = [:]
         var markedLoads: [String: Set<Module>] = [:]
-        var branches: [String: Set<[Module: String]>] = [:]
+        var branches: [String: [Module: String]] = [:]
     }
 
     struct LocatedUse<Entry: Hashable & Sendable>: Hashable, Sendable {
@@ -114,9 +119,9 @@ extension RustModules {
         let librariesByCrate: [String: Set<String>]
         /// What the crates' and modules' attributes and editions say about their implicit preludes (`prelude(of:)`).
         let preludes: Preludes
-        /// The alternate files that each way to a file goes through, for the files that some way reaches through
-        /// one (`separates(_:from:)`).
-        let branches: [String: Set<[Module: String]>]
+        /// The alternate file that every way to a file goes through, for each module that alternate `mod` items load
+        /// from distinct files, for the files that every way reaches through one (`separates(_:from:)`).
+        let branches: [String: [Module: String]]
 
         package init(snapshots: [SourceSnapshot]) {
             let sources = Dictionary(snapshots.lazy.filter { $0.language == .rust }.map { ($0.path, $0) }) { first, _ in
@@ -150,7 +155,7 @@ extension RustModules {
                 }
             }
             productionTestNamedFiles = Self.productionTestNamedFiles(in: followed.unconditional.keys)
-            branches = followed.branches.filter { $0.value.contains { !$0.isEmpty } }
+            branches = followed.branches.filter { !$0.value.isEmpty }
             var resolved = followed.files
             for (path, layout) in layouts where resolved[path] == nil {
                 resolved[path] = Self.unreachedModules(
@@ -405,18 +410,20 @@ extension RustModules {
         ) -> FollowedModules {
             var pending = roots
             var followed = FollowedModules()
-            var unmarkedLoads: [String: Set<Module>] = [:]
-            var routes: [String: [Module: Set<LoadRoute>]] = [:]
+            var routes: [String: [Module: LoadRoute]] = [:]
             while let entry = pending.popLast() {
                 let file = entry.file.path
                 let module = entry.module
                 let always = entry.unconditional
                 let reached = followed.files[file, default: []].insert(module).inserted
                 let proven = always && followed.unconditional[file, default: []].insert(module).inserted
-                // A module reached by another route is followed again, so that its children know that route too.
-                let routed = routes[file, default: [:]][module, default: []].insert(entry.route).inserted
-                followed.branches[file, default: []].insert(entry.route.branch)
-                guard reached || proven || routed, let facts = declarations[file] else { continue }
+                // A module keeps only what every way to it says. A way that says less than those before it is followed
+                // again, so that the module's children know that too, but each module can only lose what its first way
+                // said, so the walk stays short however many ways lead to it.
+                let known = routes[file]?[module]
+                let route = known.map { $0.common(with: entry.route) } ?? entry.route
+                routes[file, default: [:]][module] = route
+                guard reached || proven || route != known, let facts = declarations[file] else { continue }
                 let ancestors = entry.ancestors.union([file])
                 let children = entry.file.children(in: facts).compactMap { child in
                     child.resolve(in: available).map { (child: child, target: $0) }
@@ -434,23 +441,22 @@ extension RustModules {
                         unconditional: included,
                         ancestors: ancestors
                     )
-                    next.route = entry.route
-                    next.route.marked = entry.route.marked || child.marked
+                    next.route = route
+                    next.route.marked = route.marked || child.marked
                     if alternates.contains(child.module) {
                         next.route.branch[loaded] = target.path
-                    }
-                    if next.route.marked {
-                        followed.markedLoads[target.path, default: []].insert(loaded)
-                    } else {
-                        unmarkedLoads[target.path, default: []].insert(loaded)
                     }
                     pending.append(next)
                 }
             }
-            for (file, modules) in unmarkedLoads {
-                followed.markedLoads[file]?.subtract(modules)
+            for (file, modules) in routes {
+                let marked = Set(modules.filter(\.value.marked).keys)
+                if !marked.isEmpty {
+                    followed.markedLoads[file] = marked
+                }
+                let common = modules.values.reduce(LoadRoute?.none) { $0?.common(with: $1) ?? $1 }
+                followed.branches[file] = common?.branch
             }
-            followed.markedLoads = followed.markedLoads.filter { !$0.value.isEmpty }
             return followed
         }
 

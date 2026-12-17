@@ -44,7 +44,8 @@ public enum GitRevisionProviderError: Error, Equatable, Sendable, CustomStringCo
 /// Loads revision comparisons by running the git command-line tool.
 ///
 /// A comparison runs `rev-parse` for each commit, one `diff --raw` for the change list, one `cat-file --batch` for
-/// every blob, and one `diff -U0` per file, eight at a time. Blobs are read raw, without textconv, and working tree
+/// every blob, and one `diff -U0` per file, eight at a time, but for the files whose own command would diff the whole
+/// comparison, which share one run of that diff. Blobs are read raw, without textconv, and working tree
 /// files as they are on disk, without clean filters. A comparison with the index or the working tree first copies
 /// the index, and every later command reads the copy, so a file staged or unstaged meanwhile changes none of its
 /// reads. A split index is copied whole, so the copy needs no shared index, which git may remove meanwhile.

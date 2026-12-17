@@ -67,22 +67,28 @@ final class PR103UnicodePathTests: XCTestCase {
         XCTAssertEqual(try Self.newLines(file), [DiffLineSpan(start: 25, count: 1)], file.unifiedDiff ?? "nil")
     }
 
-    /// The changed paths a rename into a directory of its own old name leaves out are matched under that directory,
-    /// kept apart and sorted by their bytes: a name that starts with a combining mark is left out, once though it is
-    /// listed twice, and the file's own new path never is.
+    /// The changed paths a rename into a directory of its own old name leaves out are matched under that directory
+    /// by their bytes. A name that starts with a combining mark is outside ASCII, so since the review of #106 no such
+    /// path is named, and the rename diffs the whole comparison, where its own path or one it would leave out has
+    /// one.
     func testChangedPathsBesideARenameAreLeftOutByTheirBytes() throws {
         let marked = "Nest.swift/\u{301}x.swift"
-        let arguments = try Command.renameArguments(
+        let arguments = { (newPath: String) in
+            try Command.renameArguments(
+                base: .commit("1111"),
+                target: .commit("2222"),
+                oldPath: "Nest.swift",
+                newPath: newPath,
+                changedPaths: [marked, "Nest.swift", newPath, "Nest.swift/b.swift", marked]
+            )
+        }
+        let whole = try ["--no-literal-pathspecs"] + Command.diffArguments(
             base: .commit("1111"),
             target: .commit("2222"),
-            oldPath: "Nest.swift",
-            newPath: Self.markedMove,
-            changedPaths: [marked, "Nest.swift", Self.markedMove, "Nest.swift/b.swift", marked]
+            paths: []
         )
-        XCTAssertEqual(Array(arguments.suffix(5)), [
-            ":(literal)Nest.swift", ":(literal)\(Self.markedMove)", ":(exclude,literal)Nest.swift/b.swift",
-            ":(exclude,literal)\(marked)", ":(exclude,literal)\(Self.markedMove)/"
-        ])
+        XCTAssertEqual(try arguments(Self.markedMove), whole)
+        XCTAssertEqual(try arguments("Nest.swift/Moved.swift"), whole)
     }
 
     /// The comparison's changes beside a rename are noted by their bytes: the decomposed sibling of the renamed
@@ -128,7 +134,8 @@ final class PR103UnicodePathTests: XCTestCase {
             path: Self.decomposed,
             oldPath: Self.precomposed
         )
-        XCTAssertEqual(Self.bytes(Array(arguments.suffix(3))), Self.bytes(["--", Self.decomposed, Self.precomposed]))
+        // Neither path is ASCII, so the arguments diff the whole comparison.
+        XCTAssertEqual(arguments.last, "--")
 
         let deleted = "diff --git a/\(Self.precomposed) b/\(Self.precomposed)\ndeleted file mode 100644\n"
             + "--- a/\(Self.precomposed)\n+++ /dev/null\n@@ -1 +0,0 @@\n-let a = 1\n"
@@ -142,7 +149,7 @@ final class PR103UnicodePathTests: XCTestCase {
     /// comparison found renamed from `baz.swift`, and that is more like the old `Nest.swift` than the renamed file
     /// is. Foundation on macOS decomposes every argument it passes and git precomposes it again, so the pathspec
     /// that left out the sibling left out the renamed file instead, and git paired `Nest.swift` with the sibling. A
-    /// path that is not precomposed cannot reach git as an argument there, so such a rename is diffed with the whole
+    /// path outside ASCII never reaches git as an argument now, so such a rename is diffed with the whole
     /// comparison, which pairs it as the comparison did, from the provider and for a host.
     func testARenameBesideASiblingThatDiffersOnlyInNormalizationPairsAsTheComparisonDid() async throws {
         let repository = try TemporaryGitRepository()
@@ -195,9 +202,9 @@ final class PR103UnicodePathTests: XCTestCase {
         }
     }
 
-    /// A rename whose arguments would name a path that is not precomposed, its own or one beside it that it leaves
-    /// out, diffs the whole comparison, while one whose paths are all precomposed names them.
-    func testARenameNamingAPathThatIsNotPrecomposedDiffsTheWholeComparison() throws {
+    /// A rename whose arguments would name a path outside ASCII, its own or one beside it that it leaves out, diffs
+    /// the whole comparison, precomposed or not, while one whose paths are all ASCII names them.
+    func testARenameNamingAPathOutsideASCIIDiffsTheWholeComparison() throws {
         let whole = try ["--no-literal-pathspecs"] + Command.diffArguments(
             base: .commit("1111"),
             target: .commit("2222"),
@@ -216,19 +223,21 @@ final class PR103UnicodePathTests: XCTestCase {
         XCTAssertEqual(try arguments(Self.decomposed, "New.swift", []), whole)
         XCTAssertEqual(try arguments("Old.swift", "Nest/" + Self.decomposed, []), whole)
         XCTAssertEqual(try arguments("Nest.swift", renamed, ["Nest.swift/" + Self.decomposed]), whole)
+        XCTAssertEqual(try arguments("Nest.swift", "Nest.swift/A.swift", ["Nest.swift/" + Self.precomposed]), whole)
+        XCTAssertEqual(try arguments("Nest.swift", renamed, ["Other/" + Self.decomposed]), whole)
+        XCTAssertEqual(try arguments("Old.swift", "Nest/" + Self.precomposed, []), whole)
         XCTAssertEqual(
-            try Array(arguments("Nest.swift", renamed, ["Other/" + Self.decomposed]).suffix(3)),
-            [":(literal)Nest.swift", ":(literal)\(renamed)", ":(exclude,literal)\(renamed)/"]
+            try Array(arguments("Nest.swift", "Nest.swift/A.swift", ["Other/" + Self.decomposed]).suffix(3)),
+            [
+                ":(literal)Nest.swift", ":(literal)Nest.swift/A.swift", ":(exclude,literal)Nest.swift/A.swift/"
+            ]
         )
-        XCTAssertEqual(try Array(arguments("Old.swift", "Nest/" + Self.precomposed, []).suffix(4)), [
-            ":(literal)Old.swift", ":(literal)Nest/\(Self.precomposed)", ":(exclude,literal)Old.swift/",
-            ":(exclude,literal)Nest/\(Self.precomposed)/"
-        ])
     }
 
     /// A repository whose `core.precomposeUnicode` is off, as one made elsewhere is, got git's own reading of each
     /// path argument on macOS, where Foundation decomposes it: a file named with a precomposed accent then matched
-    /// none, and its diff was empty. The diffs now turn the setting on, so git reads each path as it was named.
+    /// none, and its diff was empty. No path outside ASCII reaches git as an argument now: each such file takes its
+    /// patch from the whole comparison's diff.
     func testAPrecomposedNameIsDiffedWhereTheRepositoryDoesNotPrecomposeArguments() async throws {
         let repository = try TemporaryGitRepository()
         try repository.git(["config", "core.precomposeUnicode", "false"])

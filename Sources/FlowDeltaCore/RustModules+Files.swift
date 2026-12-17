@@ -142,23 +142,22 @@ package extension RustModules {
 }
 
 package extension RustModules.Index {
-    /// Whether some file is loaded as a module by one of several alternate `mod` items, each loading a distinct file
-    /// by `#[path]` (`separates(_:from:)`).
+    /// Whether every way that `mod` items take to some file goes through the same one of the distinct files that
+    /// alternate `mod` items load as a module by `#[path]` (`separates(_:from:)`).
     var hasAlternateFiles: Bool {
         !branches.isEmpty
     }
 
     /// Whether code in one file never compiles with code in the other. Alternate `mod` items, gated by opposite
     /// configuration predicates, can load distinct files as one module, and only one of these compiles, with what
-    /// it loads. So the files never compile together when every way that `mod` items take to the one goes through
-    /// another of those files than every way to the other. A file that some way reaches through none of them, or
-    /// that no `mod` tree reaches, compiles with every file.
+    /// it loads. So the files never compile together when, for one such module, every way that `mod` items take to
+    /// the one goes through one of those files, and every way to the other through another. A file that some way
+    /// reaches through none of them, or that no `mod` tree reaches, compiles with every file. As this reads them, so
+    /// do two files that no one module parts, as where one compiles under either of two choices and the other under
+    /// neither: comparing each way to the one with each way to the other takes time that grows exponentially with
+    /// the levels of alternates that load the same files.
     func separates(_ file: String, from other: String) -> Bool {
         guard file != other, let mine = branches[file], let theirs = branches[other] else { return false }
-        return mine.allSatisfy { one in
-            theirs.allSatisfy { two in
-                one.contains { module, chosen in two[module].map { $0 != chosen } ?? false }
-            }
-        }
+        return mine.contains { module, chosen in theirs[module].map { $0 != chosen } ?? false }
     }
 }

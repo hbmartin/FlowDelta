@@ -28,6 +28,8 @@ package struct RustResultType: Hashable, Sendable {
     let ownerSpelling: String
     var origins: Set<RustModules.Module> = []
     var borrowedIndirections: [String] = []
+    /// The generic parameters that the callable's signature can name: its own and those of its impl or trait.
+    var parameters: Set<String> = []
 
     package var indirections: [String] {
         let written = borrowedIndirections + RustModules.receiverIndirections(spelling)
@@ -79,7 +81,7 @@ package struct MemberTypeNames: Equatable, Sendable {
     private(set) var swiftAliasNames: Set<String> = []
     /// The result types each callable name declares, by family.
     private var results: [MemberFamily: [String: Set<String>]] = [:]
-    private var rustSignatures: [String: [Int: RustModules.CallableSignature]] = [:]
+    private(set) var rustSignatures: [String: [Int: RustModules.CallableSignature]] = [:]
     var rustResults: [String: Set<RustCallableResult>] = [:]
     /// The Rust types' full paths, each in the crates that include its file.
     var rustTypes: [RustModules.Module: Set<RustDeclaration>] = [:]
@@ -303,7 +305,14 @@ package struct MemberTypeNames: Equatable, Sendable {
                 methodBounds: signature?.dispatchBounds ?? [],
                 methodParameters: signature?.methodParameters ?? [],
                 result: result.map {
-                    RustResultType(spelling: $0, module: module, scope: scope, owner: owner, ownerSpelling: spelling)
+                    RustResultType(
+                        spelling: $0,
+                        module: module,
+                        scope: scope,
+                        owner: owner,
+                        ownerSpelling: spelling,
+                        parameters: signature?.typeParameters ?? []
+                    )
                 }
             ))
         }
