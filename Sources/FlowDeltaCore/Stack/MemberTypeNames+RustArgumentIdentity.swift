@@ -5,6 +5,9 @@ package struct RustArgumentSite {
     package var module: RustModules.Module?
     package let scope: MemberScope
     package let parameters: Set<String>
+    /// The types that fill some of `parameters`, by name without `r#`, each where it is written, as the arguments of
+    /// an alias's use fill its parameters where its target is written.
+    package var bindings: [String: RustWrittenType] = [:]
 
     package init(module: RustModules.Module?, scope: MemberScope, parameters: Set<String>) {
         self.module = module

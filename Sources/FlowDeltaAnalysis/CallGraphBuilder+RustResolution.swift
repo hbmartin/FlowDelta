@@ -145,12 +145,14 @@ extension CallResolver {
     /// The modules of `declaring` that declare the impl and whose written self type names the receiver's type at
     /// `path` alone, with the imports in scope where each declares it and each alias on the way expanded where it is
     /// declared (`MemberTypeNames.rustAliasedOwner(_:at:)`), as a binary implements its own trait for its alias of
-    /// its library's type. An alias whose target is unknown may name the type, and so counts. An inclusion that
-    /// names the type counts only with no generic argument known to differ from the receiver's
-    /// (`MemberTypeNames.rustArgumentsDiffer`), each read where it is written: the impl's where the impl is declared
-    /// and an alias target's where the alias is, so that an impl for `Token<u8>`, or for an alias of it, is none of
-    /// `Token<u16>`'s; the others that name the type are `differing`. Nil for an impl of no trait or no self type,
-    /// or for a receiver of unknown type.
+    /// its library's type. A written type that names no known type, as an alias of a projection does
+    /// (`RustAliasedOwner.unknown`), may name the type, and so counts, but never where the caller excludes such impls
+    /// (`Caller.excludesUnknownOwners`), as the call then has a target only where it goes without them too
+    /// (`resolveRust(_:for:)`). An inclusion that names the type counts only with no generic argument known to differ
+    /// from the receiver's (`MemberTypeNames.rustArgumentsDiffer`), each read where it is written: the impl's where
+    /// the impl is declared and an alias target's where the alias is, so that an impl for `Token<u8>`, or for an
+    /// alias of it, is none of `Token<u16>`'s; the others that name the type are `differing`. Nil for an impl of no
+    /// trait or no self type, or for a receiver of unknown type.
     private func rustInclusions(
         of callable: Callable,
         in declaring: String,
@@ -169,7 +171,10 @@ extension CallResolver {
             )
             switch names.rustAliasedOwner(owner, at: written) {
             case .unknown?:
-                found.naming.insert(declaration)
+                tally?.metUnknownOwner = true
+                if !caller.excludesUnknownOwners {
+                    found.naming.insert(declaration)
+                }
             case let .type(named, arguments)? where named == type:
                 if callable.rustImplParameters != nil, let site = receiver.site, let last = path.last,
                    names.rustArgumentsDiffer(arguments, from: last, at: site)
