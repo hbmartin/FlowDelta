@@ -205,7 +205,8 @@ struct GitPatchSection {
 }
 
 /// The whole comparison's `git diff` output, which `GitComparisonPlan` runs once for the files it cannot diff by
-/// their own paths, and from which each of them keeps its patch.
+/// their own paths, and from which each of them keeps its patch. The plan holds only the patches that name one of
+/// those files, which a `GitWholeDiffCollector` keeps as the output arrives.
 ///
 /// The patches are found in the output's bytes, so another file's patch can hold text that is not UTF-8. Each patch is
 /// found by the paths its headers name, as `GitUnifiedDiffCommand.patch(in:path:oldPath:)` reads them.

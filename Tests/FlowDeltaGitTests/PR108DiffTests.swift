@@ -246,4 +246,44 @@ final class PR108DiffTests: XCTestCase {
             whole
         )
     }
+
+    /// The whole comparison's diff held a patch of several megabytes beside the patches of the files that needed it,
+    /// and was held whole while each kept its own. Read in chunks that end anywhere, in a line, in a header or in the
+    /// `diff --git ` that starts a patch, it now keeps only the patches that name those files, including one without
+    /// hunks, and holds little more than them while it reads.
+    func testTheWholeComparisonsDiffKeepsOnlyThePatchesOfItsFilesAsItArrives() {
+        let large = "diff --git a/large.txt b/large.txt\nnew file mode 100644\nindex 0000000..1111111\n"
+            + "--- /dev/null\n+++ b/large.txt\n@@ -0,0 +1,60000 @@\n"
+            + (0 ..< 60000).map { "+line \($0) of a large text file\n" }.joined()
+        let own = "diff --git \"a/caf\\303\\251.swift\" \"b/caf\\303\\251.swift\"\nindex 1111111..2222222 100644\n"
+            + "--- \"a/caf\\303\\251.swift\"\n+++ \"b/caf\\303\\251.swift\"\n@@ -5 +5 @@\n-let value5 = 5\n"
+            + "+let value5 = 50\n"
+        let mode = "diff --git \"a/\\303\\251.swift\" \"b/\\303\\251.swift\"\nold mode 100644\nnew mode 100755\n"
+        let plain = "diff --git a/Plain.swift b/Plain.swift\nindex 1111111..2222222 100644\n--- a/Plain.swift\n"
+            + "+++ b/Plain.swift\n@@ -1 +1 @@\n-let a = 1\n+let a = 2\n"
+        let output = Data((large + own + plain + mode).utf8)
+        let paths = ["caf\u{E9}.swift", "\u{E9}.swift"]
+
+        for size in [5, 65536] {
+            let collector = GitWholeDiffCollector(paths: paths)
+            var peak = 0
+            for offset in stride(from: 0, to: output.count, by: size) {
+                collector.consume(output.subdata(in: offset ..< min(offset + size, output.count)))
+                peak = max(peak, collector.retainedByteCount)
+            }
+            let whole = collector.finish()
+
+            XCTAssertEqual(whole.patch(path: paths[0], oldPath: nil), Data(own.utf8), "\(size)")
+            XCTAssertEqual(whole.patch(path: paths[1], oldPath: nil), Data(mode.utf8), "\(size)")
+            for path in paths {
+                XCTAssertEqual(
+                    whole.patch(path: path, oldPath: nil),
+                    GitWholeDiff(output).patch(path: path, oldPath: nil)
+                )
+            }
+            XCTAssertEqual(whole.patch(path: "Plain.swift", oldPath: nil), Data(), "\(size)")
+            XCTAssertEqual(whole.patch(path: "large.txt", oldPath: nil), Data(), "\(size)")
+            XCTAssertLessThan(peak, own.utf8.count + mode.utf8.count + 256, "\(size)")
+        }
+    }
 }
