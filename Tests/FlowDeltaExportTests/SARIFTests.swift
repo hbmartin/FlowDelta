@@ -335,6 +335,58 @@ final class SARIFTests: XCTestCase {
         )
     }
 
+    /// A function removed from one of the files at two spellings of a path, whose accent is composed two ways, is
+    /// located at its own file, which the target keeps: not at a type of the other file that encloses its lines,
+    /// nor at the path the other file moved to. Same-named functions of the two files keep plain fingerprints.
+    func testAFunctionInTheFileAtOneSpellingOfAPathIsLocatedInThatFile() throws {
+        let decomposed = "\(PathSpellings.decomposed)/A.swift"
+        let precomposed = "\(PathSpellings.precomposed)/A.swift"
+        let gone = Fixture.change(old: Fixture.entity("gone", path: decomposed, lines: 5 ... 8), new: nil)
+        let box = Fixture.change(
+            old: Fixture.entity("Box", path: precomposed, lines: 0 ... 20, kind: .type),
+            new: Fixture.entity("Box", path: "Moved.swift", lines: 0 ... 15, kind: .type)
+        )
+        let kept = [(decomposed, "kept.d"), (precomposed, "kept.p")].map { path, id in
+            Fixture.change(
+                old: Fixture.entity("kept", path: path, lines: 30 ... 32, id: id),
+                new: Fixture.entity("kept", path: path, lines: 30 ... 32, id: id)
+            )
+        }
+        func function(_ change: EntityChange) -> FunctionFlowDelta {
+            Fixture.function(change, nodes: [Fixture.node("x", change.new == nil ? .removed : .modified, line: 6)])
+        }
+        func snapshot(_ path: String, _ revision: String) -> SourceSnapshot {
+            SourceSnapshot(path: path, revision: RevisionIdentity(revision), language: .swift, text: "")
+        }
+        let report = RevisionFlowDeltaReport(base: .init("base"), target: .init("target"), files: [
+            Fixture.file(
+                decomposed,
+                old: "",
+                new: "",
+                changes: [gone, kept[0]],
+                functions: [function(gone), function(kept[0])]
+            ),
+            FileFlowDelta(
+                comparison: FileComparison(old: snapshot(precomposed, "base"), new: snapshot("Moved.swift", "target")),
+                entityChanges: [box, kept[1]],
+                functionDeltas: [function(kept[1])]
+            )
+        ])
+
+        let results = exporter.log(for: report).runs[0].results
+        let removed = try XCTUnwrap(results.first { $0.properties?["baseDeclaration"] != nil })
+        let location = try XCTUnwrap(removed.locations?.first)
+
+        XCTAssertEqual(location.physicalLocation?.artifactLocation.uri, "cafe%CC%81/A.swift")
+        XCTAssertNil(location.physicalLocation?.region, "The whole file")
+        XCTAssertEqual(
+            Set(results.compactMap { $0.partialFingerprints?["flowDelta/v1"] }),
+            Set([("gone", decomposed), ("kept", decomposed), ("kept", precomposed)].map { name, path in
+                StableDigest.hex("FD1001|\(path)|\(name)()")
+            })
+        )
+    }
+
     // MARK: Fixture
 
     /// The `baseLocations` entry or `baseDeclaration` for a base range on `line` ... `lastLine` (1-based), from
