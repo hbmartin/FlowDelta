@@ -350,8 +350,7 @@ extension CallResolver {
             return resolveRustReceiver(
                 rustReceiverOrigins(index.rustResultOrigins(result, from: caller.scope), for: caller),
                 indirections: result.indirections,
-                typeScope: result.site.scope,
-                typeModule: result.site.module,
+                written: result.site,
                 site: site,
                 for: caller
             )
@@ -384,7 +383,7 @@ extension CallResolver {
             return pick(methods.filter { $0.isStatic == isStatic }, for: site, as: .receiver)
         case let .type(type):
             if caller.family == .rust {
-                return resolveType(type, site: site, for: caller)
+                return resolveRustWrittenReceiver(type, operand: operand, site: site, for: caller)
             }
             return resolveType(Self.typeName(type, operand: operand), site: site, for: caller)
         case let .variable(variable):

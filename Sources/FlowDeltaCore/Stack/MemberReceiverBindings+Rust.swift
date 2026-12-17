@@ -21,6 +21,7 @@ extension MemberReceiverBindings {
             let value = node.firstChild(fieldName: "value")
             let hint: ReceiverTypeHint = if let declared {
                 ReceiverTypeHint.read(MemberDeclarations.leaves(of: declared).map(\.text), language: .rust)
+                    .spelled(at: declared)
             } else if let value {
                 rustInitializerType(value, typeNames: typeNames, module: module, file: file, bindings: bindings)
             } else {
@@ -158,6 +159,7 @@ extension MemberReceiverBindings {
             return hint
         case "struct_expression":
             return ReceiverTypeHint(type: value.firstChild(fieldName: "name").flatMap(rustTypeName(of:)))
+                .spelled(at: value)
         case "identifier":
             return visibleBinding(value.text, at: value, in: bindings)?.hint ?? ReceiverTypeHint()
         case "call_expression":
@@ -178,7 +180,7 @@ extension MemberReceiverBindings {
         }
         switch callee.kind {
         case "identifier" where callee.text.first?.isUppercase == true:
-            return ReceiverTypeHint(type: callee.text)
+            return ReceiverTypeHint(type: callee.text).spelled(at: callee)
         case "identifier" where visibleBinding(callee.text, at: callee, in: bindings) == nil:
             return ReceiverTypeHint(type: typeNames.result(of: callee.text, family: .rust))
         case "scoped_identifier":
@@ -190,7 +192,7 @@ extension MemberReceiverBindings {
             ) {
                 return ReceiverTypeHint(rustResult: result, ambiguousRustResult: result == nil)
             }
-            return ReceiverTypeHint(type: MemberReader.isRustConstructorName(name.text) ? owner : nil)
+            return ReceiverTypeHint(type: MemberReader.isRustConstructorName(name.text) ? owner : nil).spelled(at: path)
         case "field_expression":
             // `v.iter()` and its kin iterate what `v` holds, so `for x in v.iter()` reads as `for x in v`.
             guard let field = callee.firstChild(fieldName: "field"), rustIterationAdapters.contains(field.text),
@@ -222,7 +224,36 @@ extension MemberReceiverBindings {
     }
 }
 
+/// Where a Rust binding's type is written.
+package enum RustBindingTypeSite: Equatable {
+    /// The signature of the callable that declares the binding as a parameter.
+    case signature
+    /// The statement of the body, at this offset, that spells the type.
+    case body(Int)
+}
+
+package extension MemberReceiverBindings {
+    /// Where the Rust binding that `name` reads at `offset` has its type written: the signature for a parameter, or
+    /// the statement that spells it, as a `let`'s annotation or its value's constructor does. It is nil for a type
+    /// that a function's result or a collection's element gives, which is written elsewhere, and for a name that
+    /// nothing in the body binds.
+    func rustTypeSite(of name: String, at offset: Int) -> RustBindingTypeSite? {
+        guard let binding = binding(named: name, at: offset), binding.type != nil else { return nil }
+        if binding.evidence == .annotated {
+            return .signature
+        }
+        return binding.hint.rustSpelledAt.map(RustBindingTypeSite.body)
+    }
+}
+
 extension ReceiverTypeHint {
+    /// The hint with its type spelled where `node` starts (`rustSpelledAt`).
+    func spelled(at node: SyntaxNode) -> Self {
+        var hint = self
+        hint.rustSpelledAt = type == nil ? nil : node.range.start.utf16Offset
+        return hint
+    }
+
     /// A Rust type spelling preserves references for lookup. A smart pointer such as
     /// `Box<T>` gives `T`, a collection such as `Vec<T>`, `[T]` or `HashSet<T>` iterates `T`, and a path gives its last
     /// segment.

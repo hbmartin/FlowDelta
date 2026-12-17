@@ -1,0 +1,92 @@
+@testable import FlowDeltaAnalysis
+@testable import FlowDeltaCore
+import Foundation
+import XCTest
+
+/// Rust resolution after PR #106: where a receiver's type arguments are read, aliases and globs among the types
+/// that a shared `#[path]` impl names, and an impl whose arguments are proven to differ from the receiver's.
+final class PR106RustResolutionTests: XCTestCase {
+    /// A block in `shadow` imports `B` as `A`, but the parameter's `Token<A>` is written in the signature, where `A`
+    /// is the library's own `A`, so the impl that `a` includes for `Token<A>` is the parameter's, and its by-value
+    /// `fetch` comes before the inherent `fetch` of `Token<B>`, as Cargo builds it. So it goes for a binding whose
+    /// type is written outside the block that imports `B` as `A`.
+    func testAReceiverTypeIsReadWhereItsAnnotationIsWritten() throws {
+        let report = try analyzeMembers(Self.sharedImpl(for: "A", inherent: "B", lines: """
+        pub fn shadow(x: types::Token<A>) { use types::B as A; let _: Option<A> = None; x.fetch() }
+        pub fn annotated(y: types::Token<A>) {
+            let x: types::Token<A> = y;
+            { use types::B as A; let _: Option<A> = None; x.fetch() }
+        }
+        """))
+        XCTAssertEqual(callEdges(in: report, from: ["shadow", "annotated"]), [
+            "annotated -> <Token<crate::types::A> as super::Trait>.fetch receiver added",
+            "shadow -> <Token<crate::types::A> as super::Trait>.fetch receiver added"
+        ])
+    }
+
+    /// `make` returns a `Token<A>` of its own parameter `A`, which the library's `A` does not decide, so the impl
+    /// that `a` includes for `Token<B>` may be its result's, as it is for `make(B)`, and its by-value `fetch` comes
+    /// first, as Cargo builds it. So it goes for a binding of the result, for a call by the function's path, and
+    /// for the result of a function of an impl with its own `A`.
+    func testAGenericParameterInAReceiverTypeStaysUnknown() throws {
+        let report = try analyzeMembers(Self.sharedImpl(for: "B", inherent: "A", lines: """
+        pub fn make<A>(x: A) -> types::Token<A> { types::Token(x) }
+        pub fn made() { make(B).fetch() }
+        pub fn bound() { let t = make(B); t.fetch() }
+        pub fn path() { crate::make(B).fetch() }
+        pub struct Holder<A>(pub A);
+        impl<A> Holder<A> { pub fn wrap(x: A) -> types::Token<A> { types::Token(x) } }
+        pub fn wrapped() { Holder::<B>::wrap(B).fetch() }
+        """))
+        XCTAssertEqual(callEdges(in: report, from: ["made", "bound", "path", "wrapped"]), [
+            "bound -> <Token<crate::types::B> as super::Trait>.fetch receiver added",
+            "bound -> make direct added",
+            "made -> <Token<crate::types::B> as super::Trait>.fetch receiver added",
+            "made -> make direct added",
+            "path -> <Token<crate::types::B> as super::Trait>.fetch receiver added",
+            "path -> make direct added",
+            "wrapped -> <Token<crate::types::B> as super::Trait>.fetch receiver added",
+            "wrapped -> Holder.wrap receiver added"
+        ])
+    }
+
+    /// A library whose modules `a` and `b` each include `shared.rs`, which implements `super::Trait` for
+    /// `super::other::Token<crate::types::<argument>>`: in `a` the library's `Fetch` for its generic `Token`, which
+    /// has an inherent `fetch` that borrows for `Token<inherent>`, and in `b` its own `Trait` for its own `Token`.
+    /// The root imports the library's `A` and `B` and ends with `lines`.
+    private static func sharedImpl(for argument: String, inherent: String, lines: String) -> [MemberSource] {
+        [
+            ("src/lib.rs", .rust, "", """
+            mod a;
+            mod b;
+            use types::{A, B};
+            pub trait Fetch { fn fetch(self); }
+            pub mod types {
+                pub struct A;
+                pub struct B;
+                pub struct Token<T>(pub T);
+                impl Token<\(inherent)> { pub fn fetch(&self) {} }
+            }
+            \(lines)
+            """),
+            ("src/a.rs", .rust, "", """
+            pub mod other { pub use crate::types::Token; }
+            pub use crate::Fetch as Trait;
+            #[path = "shared.rs"]
+            mod implementation;
+            """),
+            ("src/b.rs", .rust, "", """
+            pub mod other { pub struct Token<T>(pub T); }
+            pub trait Trait { fn fetch(self); }
+            #[path = "shared.rs"]
+            mod implementation;
+            """),
+            (
+                "src/shared.rs",
+                .rust,
+                "",
+                "impl super::Trait for super::other::Token<crate::types::\(argument)> { fn fetch(self) {} }\n"
+            )
+        ]
+    }
+}

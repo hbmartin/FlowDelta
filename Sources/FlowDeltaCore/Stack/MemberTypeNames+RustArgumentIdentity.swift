@@ -1,27 +1,48 @@
+/// Where a receiver's type is written, which is where its generic arguments are read: the module and scope where
+/// their names resolve, and the generic parameters in scope there, which may be any type. A nil module stands for
+/// each module that compiles the reader, which reads the type as its own.
+package struct RustArgumentSite {
+    package var module: RustModules.Module?
+    package let scope: MemberScope
+    package let parameters: Set<String>
+
+    package init(module: RustModules.Module?, scope: MemberScope, parameters: Set<String>) {
+        self.module = module
+        self.scope = scope
+        self.parameters = parameters
+    }
+}
+
 package extension MemberTypeNames {
     /// Whether an impl's written self type and a receiver's type, the last segment of its path, differ in a generic
     /// argument that each names with a known identity, so that the impl is none of the receiver type's, as an impl
     /// for `Token<u8>` is none of `Token<u16>`'s. Each argument is read where it is written: the impl's in `module`
-    /// at `scope`, where `parameters` are the impl's own, and the receiver's at `site`. A generic parameter, an
-    /// alias, a type outside the analysis or one whose names do not resolve may be any type, and so may every
-    /// argument when the two types have different numbers of them.
+    /// at `scope`, where `parameters` are the impl's own, and the receiver's at `site`, with the parameters there. A
+    /// generic parameter, an alias, a type outside the analysis or one whose names do not resolve may be any type,
+    /// and so may every argument when the two types have different numbers of them, or when the site has no module.
     func rustArgumentsDiffer(
         _ written: String,
         in module: RustModules.Module,
         scope: MemberScope,
         parameters: Set<String>,
         from receiver: String,
-        at site: (module: RustModules.Module, scope: MemberScope)
+        at site: RustArgumentSite
     ) -> Bool {
         let expected = Self.rustArguments(in: RustModules.pathSegments(RustModules.receiverPointee(written)).last ?? "")
         let supplied = Self.rustArguments(in: receiver)
-        guard !expected.isEmpty, expected.count == supplied.count else { return false }
+        guard let reader = site.module, !expected.isEmpty, expected.count == supplied.count else { return false }
         return zip(expected, supplied).contains { expected, supplied in
             guard let left = rustArgumentIdentity(expected, in: module, scope: scope, parameters: parameters),
-                  let right = rustArgumentIdentity(supplied, in: site.module, scope: site.scope, parameters: [])
+                  let right = rustArgumentIdentity(supplied, in: reader, scope: site.scope, parameters: site.parameters)
             else { return false }
             return left != right
         }
+    }
+
+    /// The generic parameters that a Rust callable's signature can name, its own and those of the impl or trait that
+    /// declares it, or nil when its signature is unknown.
+    func rustSignatureParameters(of entity: SourceEntity) -> Set<String>? {
+        rustSignatures[entity.path]?[entity.body.range.start.utf16Offset]?.typeParameters
     }
 
     /// The identity of a generic argument that names one type whatever scope reads it: the one analyzed type, not
@@ -55,9 +76,10 @@ package extension MemberTypeNames {
 }
 
 package extension RustResultType {
-    /// Where the result's type is written, which is where its generic arguments are read.
-    var site: (module: RustModules.Module, scope: MemberScope) {
-        (module, scope)
+    /// Where the result's type is written, which is where its generic arguments are read, with the generic
+    /// parameters of the callable that declares it.
+    var site: RustArgumentSite {
+        RustArgumentSite(module: module, scope: scope, parameters: parameters)
     }
 }
 

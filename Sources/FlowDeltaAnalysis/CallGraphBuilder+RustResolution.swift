@@ -14,21 +14,20 @@ struct RustDotReceiver {
     /// (`rustInclusions(of:at:receiver:for:)`). The trait in scope is checked as these modules name it.
     var inclusions: [StableID: Set<RustModules.Module>] = [:]
     /// Where the receiver's type is written, which is where its generic arguments are read, when that is known.
-    var site: (module: RustModules.Module, scope: MemberScope)?
+    var site: RustArgumentSite?
 }
 
 extension CallResolver {
     /// Each module that compiles the caller names the receiver's type by its own origins, and checks the impls of the
     /// type's crate and of its own crate with the traits in scope there. A file that a library and a binary both
     /// compile can so reach a different impl in each crate, and the call has a target only when every module that
-    /// names the type agrees on one. A module that names no origin says nothing. The type is written at
-    /// `typeScope`, in `typeModule` or else in each module that names it.
+    /// names the type agrees on one. A module that names no origin says nothing. The type is written at `written`,
+    /// in its module or else in each module that names it, and where that is unknown its arguments say nothing.
     func resolveRustReceiver(
         _ origins: [RustModules.Module: Set<RustModules.Module>],
         indirections: [String]?,
         pinned: Bool = false,
-        typeScope: MemberScope? = nil,
-        typeModule: RustModules.Module? = nil,
+        written: RustArgumentSite? = nil,
         site: CallSite,
         for caller: Caller
     ) -> Resolved? {
@@ -38,7 +37,11 @@ extension CallResolver {
                 var receiver = RustDotReceiver(
                     crate: origin.crate, module: module, indirections: indirections, isPinned: pinned
                 )
-                receiver.site = typeScope.map { (typeModule ?? module, $0) }
+                receiver.site = written.map { written in
+                    var site = written
+                    site.module = written.module ?? module
+                    return site
+                }
                 guard let found = resolveTypePath(origin.path, written: nil, site: site, for: caller, rust: receiver),
                       answer == nil || answer?.node == found.node
                 else { return nil }
@@ -168,7 +171,11 @@ extension CallResolver {
         })
     }
 
-    func resolveRustWrittenReceiver(_ name: String, site: CallSite, for caller: Caller) -> Resolved? {
+    /// The callable of the type that `name` spells, which the receiver `operand`, when it is a binding of the
+    /// caller, has where its type is written (`rustWrittenSite(of:site:for:)`).
+    func resolveRustWrittenReceiver(
+        _ name: String, operand: String? = nil, site: CallSite, for caller: Caller
+    ) -> Resolved? {
         let scope = caller.scope.atRustOffset(site.offset)
         let names = index.typeNames(on: scope.side)
         let modules = caller.callables.rustModules.modules(of: caller.entity)
@@ -179,10 +186,27 @@ extension CallResolver {
             index.rustTypeOriginsByModule(owner, in: scope),
             indirections: RustModules.receiverIndirections(owner),
             pinned: wrapped != nil,
-            typeScope: scope,
+            written: rustWrittenSite(of: operand, site: site, for: caller),
             site: site,
             for: caller
         )
+    }
+
+    /// Where the type of the caller's binding that `operand` names is written: in the caller's signature for a
+    /// parameter, or at the statement of its body that spells it, with the generic parameters of the caller and of
+    /// its impl or trait in scope there. Nil for any other receiver, such as a function's result, whose type another
+    /// declaration writes with its own parameters.
+    private func rustWrittenSite(of operand: String?, site: CallSite, for caller: Caller) -> RustArgumentSite? {
+        guard let operand, let bindings = caller.body.reads?.bindings,
+              let written = bindings.rustTypeSite(of: RustModules.identifier(operand), at: site.offset),
+              let parameters = index.typeNames(on: caller.scope.side).rustSignatureParameters(of: caller.entity)
+        else { return nil }
+        return switch written {
+        case .signature:
+            RustArgumentSite(module: nil, scope: caller.scope, parameters: parameters)
+        case let .body(offset):
+            RustArgumentSite(module: nil, scope: caller.scope.atRustOffset(offset), parameters: parameters)
+        }
     }
 
     /// An exactly visible trait that a use or a glob names, with a usable receiver, takes precedence over speculative
