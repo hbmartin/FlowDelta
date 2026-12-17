@@ -94,7 +94,7 @@ extension MemberIndex {
         if property.scope.family == .script, let root = type.first,
            scriptModulePaths[property.scope.side]?.mergedPaths[root] != nil
         {
-            return matches.min { $0.path < $1.path }.map(MemberReceiver.propertyType)
+            return matches.min { ExactPath.precedes($0.path, $1.path) }.map(MemberReceiver.propertyType)
         }
         return matches.count == 1 ? matches.first.map(MemberReceiver.propertyType) : nil
     }
@@ -121,7 +121,7 @@ extension MemberIndex {
             guard resolved.count == candidates.count, Set(resolved).count == 1 else { return nil }
             return resolved.first
         case let .localClass(declaration):
-            guard let definition = definitions.first(where: { $0.path == declaration.path }),
+            guard let definition = definitions.first(where: { ExactPath.isSame($0.path, as: declaration.path) }),
                   ownsPythonClass(imported.typePath, offset: declaration.offset, in: definition)
             else { return nil }
             return definition
@@ -319,7 +319,7 @@ extension MemberIndex {
         let visible = (propertyTables(for: scope).definitionScopes[.python]?[result] ?? []).filter {
             canSee(type: result, in: $0.path, from: origin, named: name)
         }
-        let local = visible.filter { $0.path == origin.path }
+        let local = visible.filter { ExactPath.isSame($0.path, as: origin.path) }
         return local.count == 1 ? local.first : visible.count == 1 ? visible.first : nil
     }
 
@@ -467,7 +467,7 @@ extension MemberIndex {
             if let module = Self.swiftUnit(ofPath: declaration.path) {
                 return Self.swiftUnit(ofPath: path) == module
             }
-            if path == declaration.path {
+            if ExactPath.isSame(path, as: declaration.path) {
                 return true
             }
             guard Self.swiftUnit(ofPath: path) == nil, declaration.isTest || !SourcePathRole.isTest(path)
@@ -482,9 +482,9 @@ extension MemberIndex {
             {
                 return paths.contains(path)
             }
-            return path == declaration.path
+            return ExactPath.isSame(path, as: declaration.path)
         case .python:
-            return path == declaration.path
+            return ExactPath.isSame(path, as: declaration.path)
         case .rust:
             return sameRustCrate(in: path, as: declaration)
         }

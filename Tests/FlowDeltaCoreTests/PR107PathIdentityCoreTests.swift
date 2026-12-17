@@ -135,6 +135,18 @@ final class PR107PathModelTests: XCTestCase {
         XCTAssertEqual(hunks.map(\.newLines.start), [7])
     }
 
+    /// The scopes of readers in files whose paths differ only in how an accent is composed are two scopes, so a set
+    /// of the files that define a type keeps both.
+    func testMemberScopesOfTwinFilesDiffer() {
+        let scopes = [decomposed, precomposed, decomposed].map { path in
+            MemberScope(path: path, family: .script, side: .target, typePath: ["Cart"])
+        }
+
+        XCTAssertNotEqual(scopes[0], scopes[1])
+        XCTAssertEqual(scopes[0], scopes[2])
+        XCTAssertEqual(Set(scopes).count, 2)
+    }
+
     private func snapshot(_ path: String) -> SourceSnapshot {
         SourceSnapshot(path: path, revision: base, language: .swift, text: "let x = 1\n")
     }

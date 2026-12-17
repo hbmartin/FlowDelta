@@ -113,7 +113,7 @@ extension MemberIndex {
             let origins = scriptTypeOrigins(named: name, from: scope, reader: entry)
             return origins.contains { $0.typePath == typePath }
         }
-        if path == scope.path, !isDeclaredModule || scope.typePath.first == exported {
+        if ExactPath.isSame(path, as: scope.path), !isDeclaredModule || scope.typePath.first == exported {
             return true
         }
         let declaring = units(declaring: typePath, in: scope)
@@ -190,7 +190,7 @@ extension MemberIndex {
             if let local = exports.local {
                 let typePath = paths.canonicalTypePath([local] + rest, in: candidate.path)
                 let definitions = tables.definitionScopes[.script]?[typePath] ?? []
-                let originals = definitions.filter { $0.path == candidate.path }
+                let originals = definitions.filter { ExactPath.isSame($0.path, as: candidate.path) }
                 if !originals.isEmpty {
                     found.formUnion(originals)
                 } else if let qualifier = typePath.first, paths.sourceFiles[qualifier] == candidate.path {

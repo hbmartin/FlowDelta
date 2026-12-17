@@ -426,7 +426,7 @@ package struct MemberIndex: Sendable {
            })
         {
             let found = scriptTypeOrigins(named: name, from: scope, reader: reader)
-            let types = Set(found.filter { $0.path != scope.path }.map(\.typePath))
+            let types = Set(found.filter { !ExactPath.isSame($0.path, as: scope.path) }.map(\.typePath))
             return types.count == 1 ? types.first : nil
         }
         let reader = reader(forPath: scope.path, side: scope.side)
@@ -542,7 +542,7 @@ package struct MemberIndex: Sendable {
     private func canSeeImportedType(_ typePath: [String], in path: String, from scope: MemberScope, named name: String?)
         -> Bool
     {
-        guard path != scope.path else { return true }
+        guard !ExactPath.isSame(path, as: scope.path) else { return true }
         guard let exported = typePath.first, !units(declaring: typePath, in: scope).contains(scope.path),
               let importer = reader(forPath: scope.path, side: scope.side)
         else { return false }
@@ -582,10 +582,13 @@ struct MemberDeclarationTables {
 }
 
 /// Where a reader is, which decides what a type name in it can mean (`MemberIndex.resolve(type:in:)`) and which
-/// files' types it can name (`MemberIndex.canSee(type:in:from:named:)`).
+/// files' types it can name (`MemberIndex.canSee(type:in:from:named:)`). Scopes in two files whose paths differ only
+/// in how an accent is composed are two scopes.
 package struct MemberScope: Hashable, Sendable {
     /// The reader's file.
     package let path: String
+    /// The reader's file by its path's bytes, which tells two such scopes apart.
+    let file: ExactPath
     /// The full path of the type the reader is or is in (`MemberIndex.typePath(of:)`); empty outside any type.
     package let typePath: [String]
     package let family: MemberFamily
@@ -598,6 +601,7 @@ package struct MemberScope: Hashable, Sendable {
 
     package init(path: String, family: MemberFamily, side: MemberIndex.Side, typePath: [String] = []) {
         self.path = path
+        file = ExactPath(path)
         self.typePath = typePath
         self.family = family
         self.side = side
@@ -614,6 +618,7 @@ package struct MemberScope: Hashable, Sendable {
         isTest: Bool? = nil
     ) {
         path = entity.path
+        file = ExactPath(entity.path)
         self.typePath = typePath ?? MemberIndex.typePath(of: entity)
         self.family = family
         self.side = side
