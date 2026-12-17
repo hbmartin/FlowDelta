@@ -63,14 +63,16 @@ public struct EntityMatcher: Sendable {
     }
 
     /// Whether a matched pair is a rename, a move, an edit or neither. Only a different name or container is a
-    /// rename; a different parameter clause in the same place is an edit of the declaration.
+    /// rename; a different parameter clause in the same place is an edit of the declaration. Paths differ as git
+    /// tells them apart, by their bytes, so a function that moves between two spellings of a folder's name, such as
+    /// a precomposed and a decomposed accent, moves.
     static func changeKind(of match: EntityMatch, bodiesDiffer: Bool) -> EntityChangeKind {
         let old = match.old
         let new = match.new
         if old.name != new.name || containerKey(of: old) != containerKey(of: new) {
             return .renamed
         }
-        if old.path != new.path {
+        if !ExactPath.isSame(old.path, as: new.path) {
             return .moved
         }
         // Adding `async`, a modifier or a conformance changes the declaration even when its body stays.
@@ -85,10 +87,11 @@ public struct EntityMatcher: Sendable {
         entity.resolvedContainerPath.joined(separator: ".")
     }
 
-    /// The total order of one revision's entities: path, start, then ID.
+    /// The total order of one revision's entities: path, start, then ID. Two spellings of one path are two paths,
+    /// in the order `ExactPath.precedes(_:_:)` gives them.
     static func entityOrder(_ lhs: SourceEntity, _ rhs: SourceEntity) -> Bool {
-        if lhs.path != rhs.path {
-            return lhs.path < rhs.path
+        if !ExactPath.isSame(lhs.path, as: rhs.path) {
+            return ExactPath.precedes(lhs.path, rhs.path)
         }
         if lhs.range.start != rhs.range.start {
             return lhs.range.start < rhs.range.start
@@ -116,10 +119,11 @@ public struct EntityMatcher: Sendable {
         return (lhs.old?.id.rawValue ?? "") < (rhs.old?.id.rawValue ?? "")
     }
 
-    /// Path, start, qualified name, then ID; nil when the two are the same entity.
+    /// Path, start, qualified name, then ID; nil when the two are the same entity. Paths compare as in
+    /// `entityOrder(_:_:)`.
     private static func displayOrder(_ lhs: SourceEntity, _ rhs: SourceEntity) -> Bool? {
-        if lhs.path != rhs.path {
-            return lhs.path < rhs.path
+        if !ExactPath.isSame(lhs.path, as: rhs.path) {
+            return ExactPath.precedes(lhs.path, rhs.path)
         }
         if lhs.range.start != rhs.range.start {
             return lhs.range.start < rhs.range.start

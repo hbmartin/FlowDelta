@@ -1,0 +1,130 @@
+@testable import FlowDeltaAnalysis
+@testable import FlowDeltaCore
+import XCTest
+
+/// The two spellings of the folder `café` that git tells apart, though Swift takes them for one string: with the
+/// accent decomposed, and with it precomposed.
+enum PathTwins {
+    static let decomposed = "cafe\u{301}"
+    static let precomposed = "caf\u{e9}"
+
+    /// The path with its leading folder named by its spelling, as `decomposed/a.go` or `precomposed/a.go`, so that
+    /// two spellings of one path read differently in an assertion; any other path as it is.
+    static func label(_ path: String?) -> String {
+        guard let path else { return "<none>" }
+        for (spelling, word) in [(decomposed, "decomposed"), (precomposed, "precomposed")]
+            where path.utf8.starts(with: spelling.utf8)
+        {
+            return word + (String(bytes: path.utf8.dropFirst(spelling.utf8.count), encoding: .utf8) ?? path)
+        }
+        return path
+    }
+
+    /// The analyzed report of files that change between a base and a target, each with its path on either side and
+    /// its text there. A path's language comes from its extension.
+    static func analyze(
+        _ files: [(old: (path: String, text: String)?, new: (path: String, text: String)?)]
+    ) throws -> RevisionFlowDeltaReport {
+        let base = RevisionIdentity("base")
+        let target = RevisionIdentity("target")
+        func snapshot(_ side: (path: String, text: String)?, _ revision: RevisionIdentity) throws -> SourceSnapshot? {
+            guard let side else { return nil }
+            let language = try XCTUnwrap(SourceLanguage(path: side.path), side.path)
+            return SourceSnapshot(path: side.path, revision: revision, language: language, text: side.text)
+        }
+        return try FlowDeltaAnalyzer().analyze(RevisionComparison(
+            base: base,
+            target: target,
+            files: files.map { file in
+                try FileComparison(old: snapshot(file.old, base), new: snapshot(file.new, target))
+            }
+        ))
+    }
+
+    /// The analyzed report of files that keep their paths and change their text.
+    static func analyze(_ files: [(path: String, old: String, new: String)]) throws -> RevisionFlowDeltaReport {
+        try analyze(files.map { ((path: $0.path, text: $0.old), (path: $0.path, text: $0.new)) })
+    }
+
+    /// The edges from the caller with the short name, as `name@path -> name@path resolution`, with paths labeled.
+    static func edges(in report: RevisionFlowDeltaReport, from caller: String) -> [String] {
+        guard let graph = report.callGraph else { return [] }
+        let nodes = Dictionary(graph.nodes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        func name(_ id: StableID) -> String {
+            String(nodes[id]?.name.prefix { $0 != "(" } ?? "<missing>")
+        }
+        func describe(_ id: StableID) -> String {
+            "\(name(id))@\(label(nodes[id]?.path))"
+        }
+        return graph.edges.filter { name($0.caller) == caller }
+            .map { "\(describe($0.caller)) -> \(describe($0.callee)) \($0.resolution?.rawValue ?? "-")" }
+            .sorted()
+    }
+
+    /// Each file's entity changes, as `kind name@old path -> new path`, with paths labeled.
+    static func changes(in report: RevisionFlowDeltaReport) -> [[String]] {
+        report.files.map { file in
+            file.entityChanges.map { change in
+                let name = (change.new ?? change.old).map { String($0.name) } ?? "-"
+                return "\(change.kind.rawValue) \(name)@\(label(change.old?.path)) -> \(label(change.new?.path))"
+            }
+        }
+    }
+}
+
+/// Each spelling of a path is a file of its own wherever FlowDelta pairs, keys, groups or plans by path: two files
+/// whose paths differ only in how an accent is composed never merge into one.
+final class PR107PathIdentityTests: XCTestCase {
+    private let decomposed = PathTwins.decomposed
+    private let precomposed = PathTwins.precomposed
+
+    // MARK: Matching
+
+    /// Each file's function pairs with its own old version, though each new body is the other file's old body, so
+    /// both functions change and each has its delta.
+    func testSameNamedFunctionsPairWithinTheirOwnFiles() throws {
+        let short = "package cafe\nfunc A() {\n\tfirst()\n}\n"
+        let long = "package cafe\nfunc A() {\n\tfor i := 0; i < 3; i++ {\n\t\tsecond(i)\n\t}\n}\n"
+        let report = try PathTwins.analyze([
+            ("\(decomposed)/a.go", short, long),
+            ("\(precomposed)/a.go", long, short)
+        ])
+
+        XCTAssertEqual(PathTwins.changes(in: report), [
+            ["modified A@decomposed/a.go -> decomposed/a.go"],
+            ["modified A@precomposed/a.go -> precomposed/a.go"]
+        ])
+        XCTAssertEqual(report.files.map(\.functionDeltas.count), [1, 1])
+    }
+
+    /// A function whose parameters change pairs with its own file's old version, not the other file's.
+    func testSignatureChangesPairWithinTheirOwnFiles() throws {
+        let report = try PathTwins.analyze([
+            (
+                "\(decomposed)/a.go",
+                "package cafe\nfunc A(x int) {\n\tfirst(x)\n}\n",
+                "package cafe\nfunc A(x int, y int) {\n\tsecond(x, y)\n}\n"
+            ),
+            (
+                "\(precomposed)/a.go",
+                "package cafe\nfunc A(x int) {\n\tsecond(x, y)\n}\n",
+                "package cafe\nfunc A(x int, y int) {\n\tfirst(x)\n}\n"
+            )
+        ])
+
+        XCTAssertEqual(PathTwins.changes(in: report), [
+            ["modified A@decomposed/a.go -> decomposed/a.go"],
+            ["modified A@precomposed/a.go -> precomposed/a.go"]
+        ])
+    }
+
+    /// A file renamed from one spelling of its folder to the other moves its functions.
+    func testAFunctionMovesBetweenTheSpellingsOfItsFolder() throws {
+        let text = "package cafe\nfunc A() {\n\tfirst()\n}\n"
+        let report = try PathTwins.analyze([
+            ((path: "\(precomposed)/a.go", text: text), (path: "\(decomposed)/a.go", text: text))
+        ])
+
+        XCTAssertEqual(PathTwins.changes(in: report), [["moved A@precomposed/a.go -> decomposed/a.go"]])
+    }
+}
