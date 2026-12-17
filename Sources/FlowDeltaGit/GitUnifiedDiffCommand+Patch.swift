@@ -2,10 +2,12 @@ import FlowDeltaCore
 
 public extension GitUnifiedDiffCommand {
     /// The patch of one file in `output`, which git printed for `arguments(base:target:path:oldPath:)` with the same
-    /// `path` and `oldPath`.
+    /// `path` and `oldPath`, or for `renameArguments(base:target:oldPath:newPath:changedPaths:)` with `path` as the
+    /// new path.
     ///
     /// A path also names the files under a directory of that name, so when a file and a directory trade places, as
-    /// when `Value.swift` becomes a directory holding `Value.swift/Child.swift`, git prints the patches of both. This
+    /// when `Value.swift` becomes a directory holding `Value.swift/Child.swift`, git prints the patches of both, and
+    /// the whole comparison's diff that `renameArguments` can give holds every changed file's patch. This
     /// keeps the file's own: the patches whose old path is the file's path in `base` (`oldPath`, or `path` when it is
     /// nil) or none, and whose new path is `path` or none. A patch's paths are its `---` and `+++` paths, read as
     /// `UnifiedDiffParser` reads them; a patch without hunks has none, so its `rename` and `copy` lines, its
