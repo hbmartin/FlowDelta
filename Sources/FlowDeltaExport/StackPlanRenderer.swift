@@ -142,7 +142,8 @@ public struct FlowStackPlanRenderer: Sendable {
             if TextTable.escapingControlCharacters(file.path) == file.path {
                 lines.append("    git add -p -- \(ShellQuote.quote(":(literal)" + file.path))")
             }
-            let inFile = hunks.filter { $0.path == file.path }.sorted {
+            // A path is its bytes, so the file at the other spelling of a path keeps its own hunks.
+            let inFile = hunks.filter { ExactPath.isSame($0.path, as: file.path) }.sorted {
                 ($0.newLines.start, $0.oldLines.start) < ($1.newLines.start, $1.oldLines.start)
             }
             lines += inFile.map { "    \($0.header)  \(context.slices($0.sliceIDs))" }
