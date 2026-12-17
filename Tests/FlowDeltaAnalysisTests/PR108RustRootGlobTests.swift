@@ -192,8 +192,8 @@ final class PR108RustRootGlobTests: XCTestCase, RustResolutionFixtures {
         )
         let module: Set<RustModules.Module> = [.init(crate: "src/lib.rs", path: ["e", "z"])]
         XCTAssertEqual(found, module)
-        XCTAssertEqual(reading.settled[.globbed(name: "w", root: root)], module)
-        XCTAssertEqual(reading.settled[.globbed(name: "z", root: root)], module)
+        XCTAssertEqual(reading.settled[.globbed(name: "w", root: root)], RustModules.RootAnswer(modules: module))
+        XCTAssertEqual(reading.settled[.globbed(name: "z", root: root)], RustModules.RootAnswer(modules: module))
     }
 
     /// The callers of `helper` through `::x` that the tests share: a named import of `::x::helper`, a glob of `::x`
