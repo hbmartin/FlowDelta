@@ -33,16 +33,17 @@ extension GitComparisonPlan {
     /// Where a file's arguments would diff the whole comparison instead, because one of its paths is outside ASCII,
     /// or a rename would leave out more than a few hundred paths, the whole comparison's diff runs once, beside the
     /// others, however many files need it, and each keeps its own patch from its bytes, as `GitWholeDiff` finds it,
-    /// so that another file's patch need not be UTF-8.
+    /// so that another file's patch need not be UTF-8. That diff is one of the eight, so seven others run beside it.
     ///
     /// An untracked file is compared with `/dev/null` through `git diff --no-index`. A file the index no longer tracks
     /// gets an empty placeholder here, and `diffAgainstDisk` once its texts are read.
     func unifiedDiffs(for changes: [GitRawChange], runner: GitCommandRunner) async throws -> [String] {
         let commands = try changes.map(diffCommand)
-        async let whole = wholeDiff(needed: commands.contains(.wholeComparison), runner: runner)
+        let needsWhole = commands.contains(.wholeComparison)
+        async let whole = wholeDiff(needed: needsWhole, runner: runner)
         let topLevel = topLevel
         let diffs = try await Array(zip(changes, commands)).concurrentMap(
-            maximumConcurrency: Self.maximumConcurrentDiffs
+            maximumConcurrency: Self.maximumConcurrentDiffs - (needsWhole ? 1 : 0)
         ) { change, command in
             switch command {
             case let .paths(arguments):
