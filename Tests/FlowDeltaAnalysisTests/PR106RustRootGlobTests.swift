@@ -76,6 +76,62 @@ final class PR106RustRootGlobTests: XCTestCase, RustResolutionFixtures {
         }
     }
 
+    /// Four modules that the root globs each re-export the same chain of nine aliases, so each alias reads the one
+    /// before it through all four globs. Each alias is read once for the query, so the import of `::m9::helper`
+    /// reaches `m0::helper` in moments, as Cargo runs it, rather than in a time that grows with the four globs to the
+    /// power of the chain's length.
+    func testAliasChainsThatEveryRootGlobReExportsAreReadOnce() throws {
+        let hops = (1 ... 9).map { "    pub use ::m\($0 - 1) as m\($0);" }.joined(separator: "\n")
+        let sources = ["a", "b", "c", "d"]
+        let text = sources.map { "pub use ::\($0)::*;\n" }.joined()
+            + "pub mod m0 { pub fn helper() {} }\n"
+            + sources.map { "mod \($0) {\n\(hops)\n}\n" }.joined()
+            + "mod sub {\n    use ::m9::helper;\n    pub fn call() { helper() }\n}\n"
+        let start = Self.processorTime()
+        let report = try analyzeRust(["src/lib.rs": text], editions: ["src": 2015])
+        let elapsed = Self.processorTime() - start
+        XCTAssertLessThan(elapsed, 2)
+        XCTAssertEqual(callEdges(in: report, from: ["sub.call"]), ["sub.call -> m0.helper direct added"])
+    }
+
+    /// `a` re-exports the root's `z` as `w` and `b` the root's `w` as `z`, so each of the two reads the other through
+    /// the root's globs, and `e` declares a module `z` that the root's glob of it brings in. Both `::w` and `::z` so
+    /// name `e::z`, as Cargo builds them. A query that reads one of them reads the other through it with the first in
+    /// progress, so the answer it reads on the way is cut short and does not settle, and each name is the same whether
+    /// a query reads it alone or after the other.
+    func testWhatAQuerySettlesDoesNotDependOnTheOrderItReadsIn() {
+        var context = RustModules.RevisionContext()
+        context.editions = ["src": 2015]
+        let index = RustModules.Index(snapshots: [
+            SourceSnapshot(path: "src/lib.rs", revision: RevisionIdentity("r"), language: .rust, text: """
+            pub use ::a::*;
+            pub use ::b::*;
+            pub use ::e::*;
+            mod a { pub use ::z as w; }
+            mod b { pub use ::w as z; }
+            mod e { pub mod z {} }
+            mod sub {}
+            """).with(rustRevisionContext: context)
+        ])
+        let reader = RustModules.Module(crate: "src/lib.rs", path: ["sub"])
+        let names = ["w", "z"]
+        let alone = names.map { index.qualifierModules([$0], from: reader, imports: [], absolute: true) }
+        XCTAssertEqual(
+            alone,
+            [[.init(crate: "src/lib.rs", path: ["e", "z"])], [.init(crate: "src/lib.rs", path: ["e", "z"])]]
+        )
+        for order in [names, names.reversed()] {
+            let reading = RustModules.RootReading()
+            var together: [String: Set<RustModules.Module>] = [:]
+            for name in order {
+                together[name] = index.qualifierModules(
+                    [name], from: reader, imports: [], absolute: true, reading: reading
+                )
+            }
+            XCTAssertEqual(names.map { together[$0] ?? [] }, alone, order.joined(separator: " "))
+        }
+    }
+
     /// The unchanged `right.rs` declares `pub mod x;`, and only its declarations come with the revision. A comparison
     /// saved before the visibility of each `mod` item was recorded has none for `x`, and once read again, the root's
     /// glob of `right` still brings `x` in, so the named import, the glob and the direct path through `::x` stay
@@ -152,5 +208,12 @@ final class PR106RustRootGlobTests: XCTestCase, RustResolutionFixtures {
             json = array
         }
         return removed
+    }
+
+    /// The processor time that every thread of the test's process has run for, in seconds.
+    private static func processorTime() -> Double {
+        var time = timespec()
+        clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &time)
+        return Double(time.tv_sec) + Double(time.tv_nsec) / 1e9
     }
 }
