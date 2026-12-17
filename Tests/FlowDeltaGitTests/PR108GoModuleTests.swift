@@ -72,6 +72,11 @@ final class PR108GoModuleTests: XCTestCase {
         let file = try Self.file(directory + "/sub/value.go", in: comparison)
         XCTAssertEqual(file.old?.goPackageImportPath, "example.com/caf/sub")
         XCTAssertEqual(file.new?.goPackageImportPath, "example.com/caf/sub")
+        XCTAssertEqual(
+            file.unifiedDiff?.components(separatedBy: "\n+func B() {}\n").count,
+            2,
+            file.unifiedDiff ?? "nil"
+        )
     }
 
     /// A directory whose name is outside ASCII and holds a newline could not be asked for on `cat-file`'s standard
@@ -90,6 +95,11 @@ final class PR108GoModuleTests: XCTestCase {
         let file = try Self.file(directory + "/sub/value.go", in: comparison)
         XCTAssertEqual(file.old?.goPackageImportPath, "example.com/caf/sub")
         XCTAssertEqual(file.new?.goPackageImportPath, "example.com/caf/sub")
+        XCTAssertEqual(
+            file.unifiedDiff?.components(separatedBy: "\n+func B() {}\n").count,
+            2,
+            file.unifiedDiff ?? "nil"
+        )
     }
 
     /// A git older than 2.43 cannot read `cat-file` requests that end with a NUL, so it is asked with requests that end
