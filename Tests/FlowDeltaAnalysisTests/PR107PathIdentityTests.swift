@@ -241,6 +241,35 @@ final class PR107PathIdentityTests: XCTestCase {
         XCTAssertEqual(concerns.flatMap(\.links).map(\.reason), [])
     }
 
+    /// Each twin file goes with the slice of its own changes.
+    func testEachTwinFileLandsWithItsOwnSlice() throws {
+        let report = try PathTwins.analyze([
+            ("\(decomposed)/a.go", "package cafe\nfunc A() {}\n", "package cafe\nfunc A() { println(1) }\n"),
+            ("\(precomposed)/a.go", "package other\nfunc B() {}\n", "package other\nfunc B() { println(2) }\n")
+        ])
+
+        let plan = FlowStackPlanner.plan(report)
+        XCTAssertEqual(plan.slices.map { $0.members.map(\.qualifiedName) }, [["A()"], ["B()"]])
+        XCTAssertEqual(
+            plan.slices.map { $0.files.map { PathTwins.label($0.path) } },
+            [["decomposed/a.go"], ["precomposed/a.go"]]
+        )
+        XCTAssertEqual(plan.sharedFiles, [])
+    }
+
+    /// The unanalyzed slice of a failed file holds that file alone, and the file at the other spelling of its path
+    /// lands with the slice of its own change, in the order of their paths' bytes.
+    func testAFailedFilesSliceHoldsOnlyItsOwnFile() throws {
+        let plan = try FlowStackPlanner.plan(failedTwinReport())
+
+        XCTAssertEqual(
+            plan.slices.map { "\($0.isUnanalyzed == true ? "unanalyzed" : $0.kind.rawValue) \($0.files.map(\.path))" }
+                .map { $0.replacingOccurrences(of: "\"", with: "") },
+            ["unanalyzed [\(decomposed)/A.swift]", "behavioral [\(precomposed)/A.swift]"]
+        )
+        XCTAssertEqual(plan.sharedFiles, [])
+    }
+
     // MARK: Support
 
     /// A report of two Swift files at the two spellings of one path: the decomposed one fails on its target side,

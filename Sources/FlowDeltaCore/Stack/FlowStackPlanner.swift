@@ -164,7 +164,8 @@ extension FlowStackDependency {
 struct StackFile {
     let comparison: FileComparison
     /// The changed entities whose base side is in the file's base path or whose target side is in its target path,
-    /// in path and source order.
+    /// in path and source order. A path is its bytes, so a file holds none of the entities of a file whose path
+    /// differs only in how an accent is composed.
     let entityIDs: [StableID]
     /// Whether the file's analysis failed, so its changes are unknown.
     let analysisFailed: Bool
@@ -174,15 +175,15 @@ struct StackFile {
     }
 
     static func files(of report: RevisionFlowDeltaReport, index: StackEntityIndex) -> [StackFile] {
-        var byOldPath: [String: [StableID]] = [:]
-        var byNewPath: [String: [StableID]] = [:]
+        var byOldPath: [ExactPath: [StableID]] = [:]
+        var byNewPath: [ExactPath: [StableID]] = [:]
         for id in index.order {
             guard let change = index.entries[id]?.change else { continue }
             if let path = change.old?.path {
-                byOldPath[path, default: []].append(id)
+                byOldPath[ExactPath(path), default: []].append(id)
             }
             if let path = change.new?.path {
-                byNewPath[path, default: []].append(id)
+                byNewPath[ExactPath(path), default: []].append(id)
             }
         }
         return report.files.compactMap { file in
@@ -190,10 +191,12 @@ struct StackFile {
             if index.failures.contains(file) {
                 return StackFile(comparison: comparison, entityIDs: [], analysisFailed: true)
             }
-            let old = comparison.old.map { byOldPath[$0.path] ?? [] } ?? []
-            let new = comparison.new.map { byNewPath[$0.path] ?? [] } ?? []
+            let oldPath = comparison.old.map { ExactPath($0.path) }
+            let newPath = comparison.new.map { ExactPath($0.path) }
+            let old = oldPath.map { byOldPath[$0] ?? [] } ?? []
+            let new = newPath.map { byNewPath[$0] ?? [] } ?? []
             let entityIDs = index.sorted(old + new)
-            let isChanged = comparison.old?.path != comparison.new?.path || comparison.old?.text != comparison.new?.text
+            let isChanged = oldPath != newPath || comparison.old?.text != comparison.new?.text
             guard isChanged || !entityIDs.isEmpty else { return nil }
             return StackFile(comparison: comparison, entityIDs: entityIDs, analysisFailed: false)
         }
