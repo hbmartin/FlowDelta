@@ -71,6 +71,52 @@ final class PR109RustAliasTests: XCTestCase {
         }
     }
 
+    /// `other::Token<T>` is a projection, `<T as Proj>::Item` or `T::Item`, and `u32`'s `Item` is `Token<u8>`, so
+    /// the impl for `other::Token<u32>` is none of `Token<u16>`'s, and `call` reaches the inherent `fetch` of
+    /// `Token<u16>`, as Cargo builds it (`call: inherent`). With `Item = Token<u16>` the impl is the receiver type's,
+    /// and its by-value `fetch` comes first, as Cargo builds it (`call: trait`). Which type a projection names is
+    /// unknown here, so the impl decides nothing: where the call goes elsewhere without the impl than with it, as in
+    /// each of these, it has no target.
+    func testAnImplForAProjectionAliasDecidesNoCall() throws {
+        for alias in Self.projections {
+            for item in ["u8", "u16"] {
+                let sources = Self.binary(
+                    other: Self.projecting(item) + alias,
+                    implementing: "super::other::Token<u32>"
+                )
+                let report = try analyzeMembers(sources)
+                XCTAssertEqual(callEdges(in: report, from: ["call"]), ["call -> ?fetch - added"], "\(alias) \(item)")
+            }
+        }
+    }
+
+    /// With `u32`'s `Item = Token<u8>`, `call` on a `Token<u8>`, which has no inherent `fetch`, reaches the impl for
+    /// the projection alias `other::Token<u32>`, as Cargo builds it (`call: trait`), as no other candidate takes it.
+    /// With `Item = Token<u16>`, `call` on a `&Token<u16>` reaches the inherent `fetch`, which takes the reference as
+    /// it is, before the impl's by-value `fetch` could take the type, as Cargo builds it (`call: inherent`). So a call
+    /// goes where it goes whether or not the impl is the receiver type's.
+    func testAnImplForAProjectionAliasLeavesTheCallsItDoesNotDecide() throws {
+        for alias in Self.projections {
+            for (item, receiver, expected) in [
+                ("u8", "pkg::types::Token<u8>", "call -> <Token<u32> as super::Trait>.fetch receiver added"),
+                ("u16", "&pkg::types::Token<u16>", Self.inherent)
+            ] {
+                let other = Self.projecting(item) + alias
+                let sources = Self.binary(other: other, implementing: "super::other::Token<u32>", receiver: receiver)
+                let report = try analyzeMembers(sources)
+                XCTAssertEqual(callEdges(in: report, from: ["call"]), [expected], "\(alias) \(receiver)")
+            }
+        }
+    }
+
+    /// Aliases of a projection: qualified, and through a bounded parameter.
+    private static let projections = ["pub type Token<T> = <T as Proj>::Item;", "pub type Token<T: Proj> = T::Item;"]
+
+    /// A trait `Proj` whose `Item` for `u32` is the library's `Token<item>`.
+    private static func projecting(_ item: String) -> String {
+        "pub trait Proj { type Item; } impl Proj for u32 { type Item = pkg::types::Token<\(item)>; } "
+    }
+
     /// The library `pkg`, whose generic `Token` has an inherent `fetch` that borrows for `Token<u16>`, and whose
     /// `Pair` has one for `Pair<u8, u16>`, and whose module `a` includes `shared.rs` for a `Token` and a `Pair` and a
     /// `Trait` of its own; and its binary, whose module `other` holds `other`, which includes `shared.rs` too, and

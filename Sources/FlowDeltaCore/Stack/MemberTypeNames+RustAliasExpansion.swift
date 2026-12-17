@@ -5,7 +5,8 @@ package enum RustAliasedOwner {
     /// parameter, which nothing fills, may make any type.
     case type(RustModules.Module, arguments: [RustWrittenType?])
     /// An alias whose declaration or target is unknown, or whose target is a parameter that no known type fills, or
-    /// a path such as `T::Item` that starts with a parameter, which may be any type.
+    /// a path such as `T::Item` that starts with a parameter, or a qualified projection such as
+    /// `<T as Trait>::Item`, which may be any type.
     case unknown
 }
 
@@ -20,7 +21,8 @@ package extension MemberTypeNames {
     /// the type it borrows, as a receiver's references are taken apart before its type is named, so that an alias of
     /// `&Other` names `Other`. Nil when the spelling or a target names no one analyzed type, as a path outside the
     /// analysis does. An alias whose declaration or target is unknown, as when configuration predicates gate it,
-    /// gives `.unknown`.
+    /// gives `.unknown`, and so does a qualified projection, such as `<u32 as Trait>::Item`, whose impl is not read
+    /// here.
     func rustAliasedOwner(_ written: String, at site: RustArgumentSite) -> RustAliasedOwner? {
         var type = RustWrittenType(spelling: RustModules.receiverPointee(written), site: site)
         for step in 0 ..< 16 {
@@ -28,6 +30,7 @@ package extension MemberTypeNames {
                 guard let filled = Self.rustFilled(type) else { return .unknown }
                 type = filled
             }
+            guard !type.spelling.hasPrefix("<") else { return .unknown }
             guard let module = type.site.module else { return nil }
             let owners = rustQualifiedOwners(type.spelling, in: module, scope: type.site.scope)
             guard owners.count == 1, let owner = owners.first.map(Self.nominalRustOwner) else { return nil }
