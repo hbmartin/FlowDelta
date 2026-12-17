@@ -83,21 +83,26 @@ extension CallResolver {
 
     /// The modules that declare the impl and whose written self type names the receiver's type at `path`, alone, with
     /// the imports in scope where each declares it (`rustReaches`). Where the type's crate does not compile the impl,
-    /// these are the checking module's crate's. Where it does and includes the impl's file more than once, they are
-    /// those of its inclusions that name the type, with every module of other crates, which this does not decide;
-    /// nil where none of its inclusions names the type, where it includes the file once, or where the type is
-    /// unknown, as every declaration then counts.
+    /// these are the checking module's crate's. Where it does, they are its inclusions that name the type, where it
+    /// includes the impl's file more than once and one of them does, or else all of its own, as the impl's path then
+    /// names the type; and with them the inclusions of every other crate that name the type, as a crate that
+    /// includes the file for a type of its own implements nothing for this one. Nil for an impl of no trait, where
+    /// the type's crate alone compiles the impl and all of its inclusions count, or where the type is unknown, as
+    /// every declaration then counts.
     func rustInclusions(
         of callable: Callable, at path: [String], receiver: RustDotReceiver, for caller: Caller
     ) -> Set<RustModules.Module>? {
         let side = caller.scope.side
         guard let crate = receiver.crate else { return nil }
         guard !index.isRustCrate(crate, at: callable.path, side: side) else {
-            guard callable.rustModules.count(where: { $0.crate == crate }) > 1,
-                  let reaching = rustInclusions(of: callable, in: crate, naming: path, of: receiver, for: caller),
-                  !reaching.isEmpty
-            else { return nil }
-            return reaching.union(callable.rustModules.filter { $0.crate != crate })
+            let own = callable.rustModules.filter { $0.crate == crate }
+            let naming = own.count > 1
+                ? rustInclusions(of: callable, in: crate, naming: path, of: receiver, for: caller) ?? [] : []
+            let others = Set(callable.rustModules.map(\.crate)).subtracting([crate])
+            guard callable.rustTraitScope != nil, !naming.isEmpty || !others.isEmpty else { return nil }
+            return others.reduce(naming.isEmpty ? own : naming) { found, other in
+                found.union(rustInclusions(of: callable, in: other, naming: path, of: receiver, for: caller) ?? [])
+            }
         }
         guard let module = receiver.module, index.isRustCrate(module.crate, at: callable.path, side: side)
         else { return [] }
