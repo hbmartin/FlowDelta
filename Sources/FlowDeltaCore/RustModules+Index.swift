@@ -443,6 +443,9 @@ extension RustModules {
                 // of those could: it is followed again, with the files that it loaded itself, and each module can lose
                 // its first way's files only that many times. Each way still stops where it would load one of its own
                 // files again, as rustc rejects such a cycle, so module paths grow no longer than the files are many.
+                // A way that lacks only files that some earlier way lacked too is not followed again, even where no
+                // earlier way lacked all of them: following each set of files that some way lacks would take time
+                // that grows exponentially with the levels of alternates.
                 let shared = sharedAncestors[file]?[module]
                 let ancestry = shared?.intersection(entry.ancestors) ?? entry.ancestors
                 sharedAncestors[file, default: [:]][module] = ancestry

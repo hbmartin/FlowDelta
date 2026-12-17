@@ -143,13 +143,14 @@ final class PR108RustAlternateTests: XCTestCase {
         XCTAssertEqual(Self.fileEdges(in: report, from: ["call"]), ["src/f.rs call -> src/x.rs helper"])
     }
 
-    /// Two levels of alternate declarations of `m` and of `n` load `a.rs` or `b.rs`, and then `c.rs` or `d.rs`, as
-    /// `m::n`. `c.rs` and `d.rs` declare alternates of `m` that load `a.rs` and `b.rs` again, under `cfg(any())`,
-    /// which no configuration satisfies: `rustc --edition 2021 --crate-type lib` builds the crate with each of
-    /// `--cfg a --cfg c`, `--cfg a`, `--cfg c` and neither. The analysis reads every `mod` item, so it follows the
-    /// second level down to files that it has not yet loaded on the way, which makes ever longer module paths if a
-    /// file met on one way down is forgotten on another. It stops at the files that each way has loaded, and the
-    /// call that `c.rs` makes to the root's `root` reaches it.
+    /// Alternate declarations of `m` load `a.rs` and `b.rs`, and each of those declares alternates of `n` that load
+    /// `c.rs` and `d.rs`. `c.rs` and `d.rs` declare alternates of `m` that load `a.rs` and `b.rs` again, under
+    /// `cfg(any())`, which no configuration satisfies: `rustc --edition 2021 --crate-type lib` builds the crate with
+    /// `--cfg a --cfg c`, with `--cfg a`, with `--cfg c` and with neither. The analysis reads every `mod` item, so on
+    /// the way through `a.rs` it loads `b.rs` below `c.rs`, and on the way through `b.rs` it loads `a.rs` there.
+    /// Checked only against the files that every way to it has loaded, each would load the other again further down,
+    /// and so on without end. Each way stops where it would load one of its own files again instead, and the call
+    /// that `c.rs` makes to the root's `root` reaches it.
     func testAlternatesThatLoadTheirAncestorsAgainEndWhereEachWayRepeatsAFile() throws {
         func alternates(_ module: String, _ first: String, _ second: String, gates: (String, String)) -> String {
             """
