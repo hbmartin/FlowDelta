@@ -373,15 +373,26 @@ extension FlowDeltaReviewView {
         Self.logger.notice("Cleared the review detail because the revision has no entities")
     }
 
+    /// Shows the file a call node lies in, or no source when the report has none at its path, so that the pane never
+    /// keeps another file's source.
+    ///
+    /// A node carries the path and range of its function's target side, or of its base side when the function was
+    /// removed. So a removed node shows the base snapshot at its path and any other node the target snapshot at its
+    /// path, by their bytes: a file renamed only from one spelling of a path to the other, with an accent composed
+    /// the other way, has the node's path on one side alone.
     func showSource(for callNode: CallGraphNode) {
-        guard let path = callNode.path,
-              let file = currentReport?.files.first(where: { ExactPath.isSame($0.path, as: path) })
-        else { return }
-        // A removed function's range belongs to the base, even when its file still exists in the target.
         let usesBase = callNode.state == .removed
-        let snapshot = usesBase ? file.comparison.old ?? file.comparison.new : file.comparison.new ?? file.comparison
-            .old
-        sourceView.display(snapshot, title: usesBase ? "Base call source" : "Call source")
-        sourceView.highlight(callNode.range)
+        let comparisons = currentReport?.files.lazy.map(\.comparison)
+        // A node at a path of the other side alone, as a host's call graph may draw it, still shows that file.
+        for onBase in [usesBase, !usesBase] {
+            let snapshot = comparisons?.compactMap { onBase ? $0.old : $0.new }.first { snapshot in
+                callNode.path.map { ExactPath.isSame(snapshot.path, as: $0) } == true
+            }
+            guard let snapshot else { continue }
+            sourceView.display(snapshot, title: onBase ? "Base call source" : "Call source")
+            sourceView.highlight(callNode.range)
+            return
+        }
+        sourceView.display(nil, title: usesBase ? "Base call source" : "Call source")
     }
 }

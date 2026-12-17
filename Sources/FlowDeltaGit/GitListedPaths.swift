@@ -9,8 +9,26 @@ struct GitListedPaths {
 
     /// The old and new paths of `changes`, whatever their language.
     init(_ changes: [GitRawChange]) {
+        self.init(changes.flatMap { [$0.oldPath, $0.newPath].compactMap(\.self) })
+    }
+
+    /// The old and new paths of `changes` that satisfy `isIncluded`, which reads each path once.
+    init(_ changes: [GitRawChange], including isIncluded: (String) -> Bool) {
+        var paths: [String] = []
+        for change in changes {
+            if let path = change.oldPath, isIncluded(path) {
+                paths.append(path)
+            }
+            if let path = change.newPath, isIncluded(path) {
+                paths.append(path)
+            }
+        }
+        self.init(paths)
+    }
+
+    private init(_ paths: [String]) {
         var seen = Set<[UInt8]>()
-        sorted = changes.flatMap { [$0.oldPath, $0.newPath].compactMap(\.self) }.map { Array($0.utf8) }
+        sorted = paths.map { Array($0.utf8) }
             .filter { seen.insert($0).inserted }
             .sorted { $0.lexicographicallyPrecedes($1) }
         byCount = Dictionary(grouping: sorted, by: \.count)
@@ -24,7 +42,11 @@ struct GitListedPaths {
 
     /// The paths that start with the bytes of `prefix`, sorted by their bytes.
     func paths(startingWith prefix: String) -> ArraySlice<[UInt8]> {
-        let prefix = Array(prefix.utf8)
+        paths(startingWith: Array(prefix.utf8))
+    }
+
+    /// The paths that start with `prefix`, sorted by their bytes.
+    func paths(startingWith prefix: [UInt8]) -> ArraySlice<[UInt8]> {
         let start = Self.partition(sorted, sorted.indices) { !$0.lexicographicallyPrecedes(prefix) }
         let end = Self.partition(sorted, start ..< sorted.endIndex) { !$0.starts(with: prefix) }
         return sorted[start ..< end]
