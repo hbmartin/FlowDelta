@@ -15,9 +15,10 @@ public extension AffectedRanges {
         additionalChangedPaths: [String] = []
     ) {
         var linesByPath = Self.lines(of: report, scope: scope, noise: noise)
-        var unfiltered: [String: [ClosedRange<Int>]]?
+        var unfiltered: [ExactPath: [ClosedRange<Int>]]?
         for file in report.files where file.isChanged {
-            guard let path = file.comparison.new?.path, linesByPath[path, default: []].isEmpty else { continue }
+            guard let path = file.comparison.new.map({ ExactPath($0.path) }), linesByPath[path, default: []].isEmpty
+            else { continue }
             if noise != .showAll {
                 let lines = unfiltered ?? Self.lines(of: report, scope: scope, noise: .showAll)
                 unfiltered = lines
@@ -28,8 +29,10 @@ public extension AffectedRanges {
             }
             linesByPath[path] = [0 ... 0]
         }
-        let listed = Set(report.files.compactMap { $0.comparison.new?.path })
-        for path in additionalChangedPaths where !listed.contains(path) {
+        // A path is its bytes, so the other spelling of a listed path, with an accent composed the other way, is not
+        // listed.
+        let listed = Set(report.files.compactMap { $0.comparison.new.map { ExactPath($0.path) } })
+        for path in additionalChangedPaths.map(ExactPath.init) where !listed.contains(path) {
             linesByPath[path] = [0 ... 0]
         }
         self.init(base: report.base.value, target: report.target.value, scope: scope, linesByPath: linesByPath)
@@ -42,31 +45,32 @@ private extension AffectedRanges {
         of report: RevisionFlowDeltaReport,
         scope: AffectedRangeScope,
         noise: FlowNoisePolicy
-    ) -> [String: [ClosedRange<Int>]] {
-        var linesByPath: [String: [ClosedRange<Int>]] = [:]
+    ) -> [ExactPath: [ClosedRange<Int>]] {
+        var linesByPath: [ExactPath: [ClosedRange<Int>]] = [:]
         for file in report.files {
             let target = file.comparison.new
             let hunkLines = file.comparison.unifiedDiff
                 .map { UnifiedDiffLines.target(of: $0, in: file.comparison) } ?? []
             for function in file.functionDeltas {
                 guard let entity = function.entityChange.new else { continue }
+                let inTarget = target.map { ExactPath.isSame($0.path, as: entity.path) } == true
                 let header = scope == .functions ? [] : changedHeader(
                     of: function.entityChange,
-                    targetText: target?.path == entity.path ? target?.text : nil,
-                    hunkLines: target?.path == entity.path ? hunkLines : []
+                    targetText: inTarget ? target?.text : nil,
+                    hunkLines: inTarget ? hunkLines : []
                 )
-                linesByPath[entity.path, default: []]
+                linesByPath[ExactPath(entity.path), default: []]
                     .append(contentsOf: lines(of: function, declaredBy: entity, scope: scope, noise: noise))
-                linesByPath[entity.path, default: []].append(contentsOf: header)
+                linesByPath[ExactPath(entity.path), default: []].append(contentsOf: header)
             }
             let flowEntityIDs = Set(file.functionDeltas.compactMap { $0.entityChange.new?.id })
             let declarations = DeclarationLines(file.entityChanges.compactMap(\.new))
             for change in file.entityChanges where change.kind.listsTargetLines {
                 guard let entity = change.new, !flowEntityIDs.contains(entity.id) else { continue }
-                linesByPath[entity.path, default: []].append(contentsOf: declarations.ownLines(of: entity))
+                linesByPath[ExactPath(entity.path), default: []].append(contentsOf: declarations.ownLines(of: entity))
             }
             if let path = target?.path, !hunkLines.isEmpty {
-                linesByPath[path, default: []]
+                linesByPath[ExactPath(path), default: []]
                     .append(contentsOf: declarations.uncovered(hunkLines, in: path))
             }
         }
@@ -139,7 +143,7 @@ private struct DeclarationLines {
         let range = entity.range
         let nested = entities[firstIndex(startingAtOrAfter: range.start.utf16Offset)...]
             .prefix { $0.range.start.utf16Offset < range.end.utf16Offset }
-            .filter { $0.path == entity.path && $0.range != range && $0.range.end <= range.end }
+            .filter { ExactPath.isSame($0.path, as: entity.path) && $0.range != range && $0.range.end <= range.end }
             .map(\.range.lines)
         let lines = range.lines
         return Self.subtracting(nested, from: [lines]) + [lines.lowerBound ... lines.lowerBound]
@@ -147,7 +151,8 @@ private struct DeclarationLines {
 
     /// The parts of `lines` that no declaration in `path` covers.
     func uncovered(_ lines: [ClosedRange<Int>], in path: String) -> [ClosedRange<Int>] {
-        Self.subtracting(entities.filter { $0.path == path }.map(\.range.lines), from: AffectedRanges.merged(lines))
+        let declared = entities.filter { ExactPath.isSame($0.path, as: path) }.map(\.range.lines)
+        return Self.subtracting(declared, from: AffectedRanges.merged(lines))
     }
 
     private func firstIndex(startingAtOrAfter offset: Int) -> Int {
