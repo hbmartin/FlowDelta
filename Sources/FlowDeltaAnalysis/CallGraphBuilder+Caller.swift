@@ -29,6 +29,10 @@ struct Caller {
     let body: CallerBody
     /// Where the callable is on its side, which decides the types it can name.
     let scope: MemberScope
+    /// Whether a Rust callable in a file that may or may not compile with the caller's is none of the candidates
+    /// (`RustModules.Index.compatibility(of:with:)`), as where a call is resolved again without them
+    /// (`CallResolver.resolveRust(_:for:)`).
+    var excludesUncertainFiles = false
 
     init(entity: SourceEntity, node: StableID, callables: SideCallables, body: CallerBody) {
         self.entity = entity
@@ -99,12 +103,20 @@ struct Caller {
     /// The side's callables of the caller's family with the name, other than those declared inside callables, and
     /// without those in test paths unless the caller is in one. A Rust callable in a file that never compiles with
     /// the caller's, as alternate `mod` items load the one and the other, is none of them
-    /// (`RustModules.Index.separates(_:from:)`), so each alternate file's calls reach its own callables.
+    /// (`RustModules.Index.compatibility(of:with:)`), so each alternate file's calls reach its own callables, and
+    /// neither is one in a file that may or may not compile with it where the caller excludes those
+    /// (`excludesUncertainFiles`).
     func candidates(named name: String) -> [Callable] {
         let all = callables.byName[family]?[name] ?? []
         let visible = isTest ? all : all.filter { !$0.isTest }
         guard family == .rust, callables.rustModules.hasAlternateFiles else { return visible }
-        return visible.filter { !callables.rustModules.separates($0.path, from: entity.path) }
+        return visible.filter { callable in
+            switch callables.rustModules.compatibility(of: callable.path, with: entity.path) {
+            case .compatible: true
+            case .uncertain: !excludesUncertainFiles
+            case .separate: false
+            }
+        }
     }
 
     /// The functions with the name declared directly inside the caller or, failing that, inside the nearest
