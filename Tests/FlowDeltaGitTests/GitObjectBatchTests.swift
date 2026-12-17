@@ -297,7 +297,7 @@ final class GitObjectBatchTests: XCTestCase {
             )
             XCTFail("Expected the unified diff to fail")
         } catch let GitRevisionProviderError.gitFailed(arguments, status, message) {
-            XCTAssertEqual(arguments.first, "diff")
+            XCTAssertEqual(arguments.prefix(3), ["-c", "core.precomposeUnicode=true", "diff"])
             XCTAssertTrue(arguments.contains("-U0"))
             XCTAssertEqual(status, 2)
             XCTAssertEqual(message, "diff exploded")

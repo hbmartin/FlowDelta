@@ -95,6 +95,9 @@ package struct MemberTypeNames: Equatable, Sendable {
     var rustTraitAssociatedTypes: [RustModules.Module: [RustTraitAssociatedTypeEntry]] = [:]
     /// The supertraits of each Rust trait's declarations, by the trait's full path.
     var rustTraitSupertraits: [RustModules.Module: [RustTraitSupertraitsEntry]] = [:]
+    /// Whether each Rust trait implies `Sized`, as far as bounds have asked, which every copy shares until the Rust
+    /// facts change.
+    var rustSupertraitAnswers = RustSupertraitAnswers()
     var rustAssociatedTypes: [String: [RustAssociatedTypeEntry]] = [:]
     var rustArrayLengths: [String: [RustModules.ArrayLengthConstant]] = [:]
     var rustSelfContexts: [String: [RustSelfContext]] = [:]
@@ -260,6 +263,7 @@ package struct MemberTypeNames: Equatable, Sendable {
 
     /// Records a Rust type's path, or a Rust callable's result under its owner, once for each crate of its file.
     private mutating func recordRust(_ entity: SourceEntity, result: String?, scope: MemberScope) {
+        rustSupertraitAnswers = RustSupertraitAnswers()
         let modules = rustIndex?.modules(of: entity) ?? [
             .init(crate: RustModules.crate(ofPath: entity.path), path: RustModules.module(of: entity))
         ]

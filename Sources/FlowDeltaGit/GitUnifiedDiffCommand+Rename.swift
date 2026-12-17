@@ -21,6 +21,14 @@ public extension GitUnifiedDiffCommand {
     /// hold the comparison's changes, as `git diff --raw` lists them, and holding them all is as good. Without them,
     /// git can pair either path with another file it sees changed in that directory.
     ///
+    /// Each path left out so takes an argument, and Foundation on macOS will not start a process with more than
+    /// 4,096. Past `maximumExcludedPaths` of them, or `maximumExcludedPathBytes`, the arguments diff the whole
+    /// comparison instead, with the same sides and options and no pathspec, so git finds the renames among all of its
+    /// changes and pairs the file as `git diff --raw` did. A directory's changes alone could pair otherwise. Its
+    /// output holds every changed file's patch, and `patch(in:path:oldPath:)` keeps the file's own. So do they when
+    /// one of the paths they would name is not in Unicode normalization form C: Foundation on macOS passes git such a
+    /// path in another form, and git reads it as the precomposed name, which can be another file's.
+    ///
     /// The paths are only ever pathspecs, never revisions, so a name such as `New..swift` cannot read as a range.
     /// Leaving a directory out takes pathspec magic, so the list starts with the global option
     /// `--no-literal-pathspecs` instead of `--literal-pathspecs`, and each pathspec is literal through its own magic:
@@ -37,31 +45,59 @@ public extension GitUnifiedDiffCommand {
         target: Side,
         oldPath: String,
         newPath: String,
-        changedPaths: [String] = []
+        changedPaths: [String]
     ) throws -> [String] {
         let paths = [oldPath, newPath]
         let holding = directoryHoldingRename(oldPath: oldPath, newPath: newPath)
+        // A changed path that holds one of the file's paths as a directory would leave that path out too.
+        let others = holding.map { directory in
+            GitPath.distinctSorted(changedPaths.filter { changed in
+                GitPath.hasPrefix(changed, directory) && !paths.contains { path in
+                    GitPath.isSame(path, as: changed) || GitPath.hasPrefix(path, changed + "/")
+                }
+            })
+        } ?? []
+        guard others.count <= maximumExcludedPaths,
+              others.reduce(0, { $0 + $1.utf8.count }) <= maximumExcludedPathBytes,
+              (paths + others).allSatisfy(GitPath.isPrecomposed)
+        else {
+            return try ["--no-literal-pathspecs"] + diffArguments(base: base, target: target, paths: [])
+        }
         let files = paths.map { ":(literal)\($0)" }
         let exclusions = paths.flatMap { path in
             let directory = path + "/"
-            guard directory == holding else { return [":(exclude,literal)\(directory)"] }
-            // A changed path that holds one of the file's paths as a directory would leave that path out too.
-            let others = changedPaths.filter { changed in
-                changed.hasPrefix(directory) && !paths.contains { $0 == changed || $0.hasPrefix(changed + "/") }
+            guard let holding, GitPath.isSame(directory, as: holding) else {
+                return [":(exclude,literal)\(directory)"]
             }
-            return Set(others).sorted().map { ":(exclude,literal)\($0)" }
+            return others.map { ":(exclude,literal)\($0)" }
         }
         return try ["--no-literal-pathspecs"] + diffArguments(base: base, target: target, paths: files + exclusions)
+    }
+
+    /// `renameArguments(base:target:oldPath:newPath:changedPaths:)` without changed paths, for a host that knows none.
+    /// Git can then pair either path with another file it sees changed in a directory of one name that holds the
+    /// other.
+    ///
+    /// - Throws: `RevisionSpecError.unsupportedComparison` for a pair `RevisionSpec` does not allow.
+    static func renameArguments(base: Side, target: Side, oldPath: String, newPath: String) throws -> [String] {
+        try renameArguments(base: base, target: target, oldPath: oldPath, newPath: newPath, changedPaths: [])
     }
 }
 
 extension GitUnifiedDiffCommand {
+    /// The most changed paths `renameArguments(base:target:oldPath:newPath:changedPaths:)` leaves out one by one,
+    /// well under the 4,096 arguments Foundation on macOS allows a process.
+    static let maximumExcludedPaths = 256
+    /// The most bytes of changed paths `renameArguments(base:target:oldPath:newPath:changedPaths:)` leaves out one
+    /// by one, well under the bytes of arguments and environment any system allows a process.
+    static let maximumExcludedPathBytes = 64 * 1024
+
     /// The directory, with its trailing `/`, that one of a renamed file's paths names and that holds the other, or
-    /// nil when neither path lies under the other.
+    /// nil when neither path lies under the other. The paths are compared by their bytes, as git compares them.
     static func directoryHoldingRename(oldPath: String, newPath: String) -> String? {
-        if newPath.hasPrefix(oldPath + "/") {
+        if GitPath.hasPrefix(newPath, oldPath + "/") {
             return oldPath + "/"
         }
-        return oldPath.hasPrefix(newPath + "/") ? newPath + "/" : nil
+        return GitPath.hasPrefix(oldPath, newPath + "/") ? newPath + "/" : nil
     }
 }

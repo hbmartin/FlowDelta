@@ -28,11 +28,14 @@ import Foundation
 /// since its shared index, `sharedindex.<hash>`, which git looks for in the git directory and, from git 2.34, beside
 /// the index. Whenever git writes a new shared index, it removes the others that no index has read or written for
 /// `splitIndex.sharedIndexExpire`, two weeks by default, and every one of them when that is `now`, so the shared
-/// index the copy names could go between two of its reads. The copy is flattened as it is taken instead: the shared
-/// index `git rev-parse --shared-index-path` names is copied beside it, from the git directory or from beside the
-/// original, `git update-index --no-split-index` writes the copy whole, and the shared copy is removed. Writing the
-/// copy, git zeroes the recorded size of each entry whose file changed with the same size and time, as it does in
-/// any index it writes, so the file still reads as changed, and the copy is then dated before the original again.
+/// index the copy names could go between two of its reads. The copy is flattened as it is taken instead: asked of the
+/// copy, `git rev-parse --shared-index-path` names the shared index the copied bytes name, which is copied beside the
+/// copy, from the git directory or from beside the original, `git update-index --no-split-index` writes the copy
+/// whole, and the shared copy is removed. Writing the copy, git zeroes the recorded size of each entry whose file
+/// changed with the same size and time, as it does in any index it writes, so the file still reads as changed, and
+/// the copy is then dated before the original again. Another process that stages files can remove that shared index
+/// before it is copied, so the copy is then taken again, up to `maximumAttempts` times in all. A sparse index, which
+/// a sparse checkout with `index.sparse` writes, is never split, and its copy is kept as it is.
 ///
 /// `git diff` rewrites an index it reads, to refresh the entries of files whose metadata changed and whose contents
 /// did not, and with `core.splitIndex` it would split the copy again into a new shared index in the git directory,
@@ -49,30 +52,45 @@ struct GitIndexCopy: Sendable {
     /// The copy, which git reads through `GIT_INDEX_FILE`.
     let file: URL
 
+    /// How many times `capture` takes the copy, each time the shared index it named could not be read.
+    static let maximumAttempts = 3
+
     /// Copies the index of the repository at `topLevel` into a new temporary directory, flattened when it is split,
     /// and holds the copy's lock.
+    ///
+    /// - Throws: `GitIndexCopyError` when the shared index of each of `maximumAttempts` copies could not be read.
     static func capture(runner: GitCommandRunner, topLevel: URL) async throws -> GitIndexCopy {
-        // With `core.splitIndex` on, git names the shared index of a split index whatever the repository configures,
-        // and one of all zeros for an index that is not split. The shared index is named before the index is
-        // copied: an index written meanwhile names the shared index git wrote with it, which is the newest, so git
-        // keeps it when it next removes the expired ones.
-        let paths = try await runner.string(
-            ["-c", "core.splitIndex=true", "rev-parse", "--git-path", "index", "--shared-index-path"],
-            in: topLevel,
-            context: "index path"
-        ).split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        let original = paths[0].isEmpty ? nil : Self.url(paths[0], in: topLevel)
+        let original = try await path(
+            from: runner.run(["rev-parse", "--git-path", "index"], in: topLevel)
+        ).map { Self.url($0, in: topLevel) }
+        var attempt = 1
+        while true {
+            do {
+                return try await capture(original: original, runner: runner, topLevel: topLevel)
+            } catch let error as SharedIndexUnreadable {
+                guard attempt < maximumAttempts else {
+                    throw GitIndexCopyError(attempts: attempt, reason: error.reason)
+                }
+                attempt += 1
+            }
+        }
+    }
+
+    /// Copies the index at `original`, when there is one, into a new temporary directory, flattens the copy when it
+    /// is split, and takes its lock. Throws `SharedIndexUnreadable` when the copy's shared index could not be read.
+    private static func capture(original: URL?, runner: GitCommandRunner, topLevel: URL) async throws -> GitIndexCopy {
         let directory = try privateDirectory()
         let copy = GitIndexCopy(directory: directory, file: directory.appendingPathComponent("index"))
         do {
-            if let original, let date = try copy.fill(from: original.resolvingSymlinksInPath()),
-               paths.count > 1, let shared = Self.sharedIndex(paths[1], of: original, in: topLevel)
-            {
-                try await copy.flatten(sharedIndex: shared, runner: runner, topLevel: topLevel)
-                try FileManager.default.setAttributes(
-                    [.posixPermissions: 0o600, .modificationDate: date],
-                    ofItemAtPath: copy.file.path
-                )
+            if let original, let date = try copy.fill(from: original.resolvingSymlinksInPath()) {
+                if let shared = try await copy.sharedIndex(of: original, runner: runner, topLevel: topLevel) {
+                    try await copy.flatten(sharedIndex: shared, runner: runner, topLevel: topLevel)
+                    try FileManager.default.setAttributes(
+                        [.posixPermissions: 0o600, .modificationDate: date],
+                        ofItemAtPath: copy.file.path
+                    )
+                }
+                copy.removeSharedIndexes()
             }
             try copy.lock()
         } catch {
@@ -82,26 +100,21 @@ struct GitIndexCopy: Sendable {
         return copy
     }
 
+    /// The one path `rev-parse` printed in `output`, or nil when it printed none. Git prints a path as it is, a
+    /// newline in it too, and ends it with a newline of its own, so only that last newline is removed.
+    private static func path(from output: Data) throws -> String? {
+        var output = output
+        if output.last == UInt8(ascii: "\n") {
+            output.removeLast()
+        }
+        return output.isEmpty ? nil : try GitCommandRunner.decode(output, context: "index path")
+    }
+
     /// The file `path` names, relative to `topLevel` unless it is absolute.
     private static func url(_ path: String, in topLevel: URL) -> URL {
         path.hasPrefix("/")
             ? URL(fileURLWithPath: path, isDirectory: false)
             : topLevel.appendingPathComponent(path, isDirectory: false)
-    }
-
-    /// The name of the shared index `path` names in the git directory, with the places git looks for it: the git
-    /// directory, then beside the index at `original`. Nil when `path` names none, or the all-zero one of an index
-    /// that is not split.
-    private static func sharedIndex(
-        _ path: String,
-        of original: URL,
-        in topLevel: URL
-    ) -> (name: String, places: [URL])? {
-        let named = url(path, in: topLevel)
-        let name = named.lastPathComponent
-        let prefix = "sharedindex."
-        guard name.hasPrefix(prefix), name.dropFirst(prefix.count).contains(where: { $0 != "0" }) else { return nil }
-        return (name, [named, original.deletingLastPathComponent().appendingPathComponent(name)])
     }
 
     /// Creates a new directory in the temporary directory that only this user may enter, with `mkdtemp`, which makes
@@ -137,8 +150,79 @@ struct GitIndexCopy: Sendable {
         return date
     }
 
+    /// The name of the shared index the copy names, with the places git looks for it: the git directory, then beside
+    /// the index at `original`. Nil when the copy is not split.
+    ///
+    /// With `core.splitIndex` on, `git rev-parse --shared-index-path` names the shared index of a split index whatever
+    /// the repository configures, and one of all zeros for an index that is not split. Asked of the copy, it names
+    /// the one the copied bytes name, however the index changed since. Git reads that shared index to answer, from
+    /// the git directory or from beside the index it reads, so the shared indexes beside the original are linked
+    /// beside the copy first. Throws `SharedIndexUnreadable` when git cannot read it, as when it is gone.
+    ///
+    /// Git never splits a sparse index, which `index.sparse` writes in a sparse checkout of cone mode, and with
+    /// `core.splitIndex` on it refuses to read one: it exits with status 128 and says
+    /// `cannot use split index with a sparse index`, in English, since the runner sets `LC_ALL=C`. That refusal says
+    /// the copy is not split, and the copy is kept as it is. Git is asked rather than the index's own `sdir`
+    /// extension read, since only a walk of every entry before it finds it, in any of the index's versions and with
+    /// either hash's length. A git that worded the refusal otherwise would fail the comparison after its attempts,
+    /// naming the refusal, rather than misread the copy.
+    private func sharedIndex(
+        of original: URL,
+        runner: GitCommandRunner,
+        topLevel: URL
+    ) async throws -> (name: String, places: [URL])? {
+        let beside = original.deletingLastPathComponent()
+        linkSharedIndexes(in: beside)
+        var probing = runner
+        probing.indexFile = file
+        let arguments = ["-c", "core.splitIndex=true", "rev-parse", "--shared-index-path"]
+        let result = try await probing.execute(arguments, in: topLevel)
+        if result.status == 128, result.errorMessage.contains("cannot use split index with a sparse index") {
+            return nil
+        }
+        guard result.status == 0 else {
+            throw SharedIndexUnreadable(reason: GitRevisionProviderError.gitFailed(
+                arguments: arguments,
+                status: result.status,
+                message: result.errorMessage
+            ).description)
+        }
+        guard let path = try Self.path(from: result.output) else { return nil }
+        let named = Self.url(path, in: topLevel)
+        let name = named.lastPathComponent
+        let prefix = "sharedindex."
+        guard name.hasPrefix(prefix), name.dropFirst(prefix.count).contains(where: { $0 != "0" }) else { return nil }
+        return (name, [named, beside.appendingPathComponent(name)])
+    }
+
+    /// Links each shared index in `directory` beside the copy, where git looks for the shared index of the index it
+    /// reads when the git directory has none. A shared index that cannot be linked is left to the git directory.
+    private func linkSharedIndexes(in directory: URL) {
+        let manager = FileManager.default
+        for name in (try? manager.contentsOfDirectory(atPath: directory.path)) ?? []
+            where name.hasPrefix("sharedindex.")
+        {
+            try? manager.createSymbolicLink(
+                at: self.directory.appendingPathComponent(name),
+                withDestinationURL: directory.appendingPathComponent(name)
+            )
+        }
+    }
+
+    /// Removes the shared indexes and their links beside the copy.
+    private func removeSharedIndexes() {
+        let manager = FileManager.default
+        for name in (try? manager.contentsOfDirectory(atPath: directory.path)) ?? []
+            where name.hasPrefix("sharedindex.")
+        {
+            try? manager.removeItem(at: directory.appendingPathComponent(name))
+        }
+    }
+
     /// Writes the copy whole, so that it no longer names its shared index. The shared index is copied beside it
-    /// first, from the first of its places that holds it, where git looks once the git directory no longer does.
+    /// first, in place of its link, from the first of its places that holds it, where git looks once the git
+    /// directory no longer does. Throws `SharedIndexUnreadable` when no place holds it any longer, or git cannot
+    /// write the copy.
     private func flatten(
         sharedIndex: (name: String, places: [URL]),
         runner: GitCommandRunner,
@@ -146,18 +230,30 @@ struct GitIndexCopy: Sendable {
     ) async throws {
         let manager = FileManager.default
         let shared = directory.appendingPathComponent(sharedIndex.name)
-        if let place = sharedIndex.places.first(where: { manager.fileExists(atPath: $0.path) }) {
-            try manager.copyItem(at: place, to: shared)
-            try manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: shared.path)
+        try? manager.removeItem(at: shared)
+        guard let place = sharedIndex.places.first(where: { manager.fileExists(atPath: $0.path) }) else {
+            throw SharedIndexUnreadable(reason: "\(sharedIndex.name) is gone.")
         }
+        do {
+            try manager.copyItem(at: place, to: shared)
+        } catch {
+            throw SharedIndexUnreadable(
+                reason: "\(sharedIndex.name) could not be copied: \(error.localizedDescription)"
+            )
+        }
+        try manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: shared.path)
         var flattening = runner
         flattening.indexFile = file
         // `core.splitIndex=false` keeps git from warning that the repository configures a split index.
-        _ = try await flattening.run(
-            ["-c", "core.splitIndex=false", "update-index", "--no-split-index"],
-            in: topLevel
-        )
-        try? manager.removeItem(at: shared)
+        let arguments = ["-c", "core.splitIndex=false", "update-index", "--no-split-index"]
+        let result = try await flattening.execute(arguments, in: topLevel)
+        guard result.status == 0 else {
+            throw SharedIndexUnreadable(reason: GitRevisionProviderError.gitFailed(
+                arguments: arguments,
+                status: result.status,
+                message: result.errorMessage
+            ).description)
+        }
     }
 
     /// Takes the copy's lock file, which git creates to rewrite an index and finds taken, so it leaves the copy as
@@ -166,5 +262,23 @@ struct GitIndexCopy: Sendable {
         let lock = directory.appendingPathComponent(file.lastPathComponent + ".lock")
         try Data().write(to: lock, options: .withoutOverwriting)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: lock.path)
+    }
+}
+
+/// Why one copy of the index could not be flattened: the shared index it named could not be read.
+private struct SharedIndexUnreadable: Error {
+    let reason: String
+}
+
+/// The index could not be copied: each time, the shared index of the copy's split index could not be read, as when
+/// other git processes stage files meanwhile and remove the shared index the copy named.
+struct GitIndexCopyError: Error, Sendable, CustomStringConvertible {
+    let attempts: Int
+    /// Why the last copy failed.
+    let reason: String
+
+    var description: String {
+        "Could not copy the index in \(attempts) attempts: each time, its shared index could not be read, as when "
+            + "another git process stages files meanwhile. Try again once it is done. Last failure: \(reason)"
     }
 }

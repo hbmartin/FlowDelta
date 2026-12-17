@@ -102,6 +102,9 @@ package enum RustModules {
     package struct ModuleDeclarations: Codable, Hashable, Sendable {
         let external: [[String]]
         let declared: [[String]]
+        /// The visibility of each `mod` item, by its path in the file; absent when the file declares none and in
+        /// earlier encodings, where a module's visibility is unknown.
+        var moduleVisibilities: [ModuleVisibility]?
         var unconditional: [[String]]?
         var modulePaths: [ModulePathOverride]?
         /// True when an inner `#![cfg(...)]` gates the whole file; absent otherwise and in earlier encodings.

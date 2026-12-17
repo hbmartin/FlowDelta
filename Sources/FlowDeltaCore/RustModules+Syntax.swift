@@ -22,6 +22,7 @@ package extension RustModules {
         /// External modules by their enclosing inline path, including the module's own name.
         package var externalModules: [[String]] = []
         package var declaredModules: [[String]] = []
+        var moduleVisibilities: [ModuleVisibility] = []
         var unconditionalModules: [[String]] = []
         var modulePaths: [ModulePathOverride] = []
         /// Whether an inner `#![cfg(...)]` or `#![cfg_attr(...)]` gates the whole file.
@@ -85,6 +86,7 @@ package extension RustModules {
         ModuleDeclarations(
             external: facts?.externalModules ?? [],
             declared: facts?.declaredModules ?? [],
+            moduleVisibilities: facts.flatMap { $0.moduleVisibilities.isEmpty ? nil : $0.moduleVisibilities },
             unconditional: facts?.unconditionalModules,
             modulePaths: facts.flatMap { $0.modulePaths.isEmpty ? nil : $0.modulePaths },
             conditional: facts?.isConditional == true ? true : nil,
@@ -194,6 +196,8 @@ private struct RustFileSyntax {
         var children = location
         children.module.append(name)
         facts.declaredModules.append(children.module)
+        let modifier = node.namedChild(at: 0).flatMap { $0.nodeType == "visibility_modifier" ? $0 : nil }
+        facts.moduleVisibilities.append(.init(path: children.module, visibility: useVisibility(modifier)))
         children.scope = nil
         children.conditionalModule = location.conditionalModule || hasConditionalAttribute(node)
         if let path = RustModules.modulePathAttribute(of: node, in: text) {

@@ -52,14 +52,15 @@ struct GitRawChange: Equatable, Sendable {
         return (path, language)
     }
 
-    /// The distinct paths that select this change in `git diff`, sorted.
+    /// The distinct paths that select this change in `git diff`, by their bytes, sorted.
     var pathArguments: [String] {
-        Array(Set([oldPath, newPath].compactMap(\.self))).sorted()
+        GitPath.distinctSorted([oldPath, newPath].compactMap(\.self))
     }
 
-    /// The two paths of a renamed or copied file, or nil for any other change.
+    /// The two paths of a renamed or copied file, or nil for any other change. Two names that differ only in their
+    /// Unicode normalization are two paths, as they are to git.
     var renamedPaths: (old: String, new: String)? {
-        guard let oldPath, let newPath, oldPath != newPath else { return nil }
+        guard let oldPath, let newPath, !GitPath.isSame(oldPath, as: newPath) else { return nil }
         return (oldPath, newPath)
     }
 
@@ -126,6 +127,7 @@ enum GitRawDiff {
 
     /// Gives each file renamed into a directory of its old name, or out of one of its new name, the other paths of
     /// `changes` under that directory, whatever their language, since git pairs any added file with any deleted one.
+    /// Paths are matched and kept apart by their bytes, as git matches them.
     static func notingChangedPathsBesideRenames(in changes: [GitRawChange]) -> [GitRawChange] {
         let holding = changes.map { change in
             change.renamedPaths
@@ -136,9 +138,10 @@ enum GitRawDiff {
         var changes = changes
         for (index, directory) in holding.enumerated() {
             guard let directory, let renamed = changes[index].renamedPaths else { continue }
-            changes[index].changedPathsBesideRename = Set(paths.filter { path in
-                path.hasPrefix(directory) && path != renamed.old && path != renamed.new
-            }).sorted()
+            changes[index].changedPathsBesideRename = GitPath.distinctSorted(paths.filter { path in
+                GitPath.hasPrefix(path, directory) && !GitPath.isSame(path, as: renamed.old)
+                    && !GitPath.isSame(path, as: renamed.new)
+            })
         }
         return changes
     }

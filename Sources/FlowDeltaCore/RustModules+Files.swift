@@ -140,3 +140,25 @@ package extension RustModules {
         }
     }
 }
+
+package extension RustModules.Index {
+    /// Whether some file is loaded as a module by one of several alternate `mod` items, each loading a distinct file
+    /// by `#[path]` (`separates(_:from:)`).
+    var hasAlternateFiles: Bool {
+        !branches.isEmpty
+    }
+
+    /// Whether code in one file never compiles with code in the other. Alternate `mod` items, gated by opposite
+    /// configuration predicates, can load distinct files as one module, and only one of these compiles, with what
+    /// it loads. So the files never compile together when every way that `mod` items take to the one goes through
+    /// another of those files than every way to the other. A file that some way reaches through none of them, or
+    /// that no `mod` tree reaches, compiles with every file.
+    func separates(_ file: String, from other: String) -> Bool {
+        guard file != other, let mine = branches[file], let theirs = branches[other] else { return false }
+        return mine.allSatisfy { one in
+            theirs.allSatisfy { two in
+                one.contains { module, chosen in two[module].map { $0 != chosen } ?? false }
+            }
+        }
+    }
+}

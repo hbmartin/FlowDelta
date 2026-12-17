@@ -350,6 +350,8 @@ extension CallResolver {
             return resolveRustReceiver(
                 rustReceiverOrigins(index.rustResultOrigins(result, from: caller.scope), for: caller),
                 indirections: result.indirections,
+                typeScope: result.site.scope,
+                typeModule: result.site.module,
                 site: site,
                 for: caller
             )
