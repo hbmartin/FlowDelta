@@ -60,14 +60,24 @@ extension RustModules {
         let module: Module
         let unconditional: Bool
         var ancestors: Set<String> = []
+        var route = LoadRoute()
+    }
+
+    /// What the way that `mod` items take to a file says about the code in it.
+    private struct LoadRoute: Hashable {
+        /// The file that the way loads for each module on it that alternate `mod` items load from distinct files
+        /// (`Index.separates(_:from:)`).
+        var branch: [Module: String] = [:]
     }
 
     /// The modules each file is, those it is wherever the configuration predicates go, and those that only marked
-    /// `mod` items without a body load it as (`ModuleFileChild.marked`), as `mod` declarations reach them.
+    /// `mod` items without a body load it as (`ModuleFileChild.marked`), as `mod` declarations reach them, with the
+    /// alternate files that each way to a file goes through (`LoadRoute.branch`).
     private struct FollowedModules {
         var files: [String: Set<Module>] = [:]
         var unconditional: [String: Set<Module>] = [:]
         var markedLoads: [String: Set<Module>] = [:]
+        var branches: [String: Set<[Module: String]>] = [:]
     }
 
     struct LocatedUse<Entry: Hashable & Sendable>: Hashable, Sendable {
@@ -106,6 +116,9 @@ extension RustModules {
         let librariesByCrate: [String: Set<String>]
         /// What the crates' and modules' attributes and editions say about their implicit preludes (`prelude(of:)`).
         let preludes: Preludes
+        /// The alternate files that each way to a file goes through, for the files that some way reaches through
+        /// one (`separates(_:from:)`).
+        let branches: [String: Set<[Module: String]>]
 
         package init(snapshots: [SourceSnapshot]) {
             let sources = Dictionary(snapshots.lazy.filter { $0.language == .rust }.map { ($0.path, $0) }) { first, _ in
@@ -139,6 +152,7 @@ extension RustModules {
                 }
             }
             productionTestNamedFiles = Self.productionTestNamedFiles(in: followed.unconditional.keys)
+            branches = followed.branches.filter { $0.value.contains { !$0.isEmpty } }
             var resolved = followed.files
             for (path, layout) in layouts where resolved[path] == nil {
                 resolved[path] = Self.unreachedModules(
@@ -393,18 +407,25 @@ extension RustModules {
             var pending = roots
             var followed = FollowedModules()
             var unmarkedLoads: [String: Set<Module>] = [:]
+            var routes: [String: [Module: Set<LoadRoute>]] = [:]
             while let entry = pending.popLast() {
                 let file = entry.file.path
                 let module = entry.module
                 let always = entry.unconditional
                 let reached = followed.files[file, default: []].insert(module).inserted
                 let proven = always && followed.unconditional[file, default: []].insert(module).inserted
-                guard reached || proven, let facts = declarations[file] else { continue }
+                // A module reached by another route is followed again, so that its children know that route too.
+                let routed = routes[file, default: [:]][module, default: []].insert(entry.route).inserted
+                followed.branches[file, default: []].insert(entry.route.branch)
+                guard reached || proven || routed, let facts = declarations[file] else { continue }
                 let ancestors = entry.ancestors.union([file])
-                for child in entry.file.children(in: facts) {
-                    guard let target = child.resolve(in: available), let contents = declarations[target.path],
-                          !ancestors.contains(target.path)
-                    else { continue }
+                let children = entry.file.children(in: facts).compactMap { child in
+                    child.resolve(in: available).map { (child: child, target: $0) }
+                }
+                let alternates = Set(Dictionary(grouping: children, by: \.child.module)
+                    .filter { Set($0.value.map(\.target.path)).count > 1 }.keys)
+                for (child, target) in children {
+                    guard let contents = declarations[target.path], !ancestors.contains(target.path) else { continue }
                     let included = always && facts.unconditional?.contains(child.module) == true
                         && contents.conditional != true
                     let loaded = Module(crate: module.crate, path: module.path + child.module)
@@ -413,7 +434,17 @@ extension RustModules {
                     } else {
                         unmarkedLoads[target.path, default: []].insert(loaded)
                     }
-                    pending.append(.init(file: target, module: loaded, unconditional: included, ancestors: ancestors))
+                    var next = PendingModule(
+                        file: target,
+                        module: loaded,
+                        unconditional: included,
+                        ancestors: ancestors
+                    )
+                    next.route = entry.route
+                    if alternates.contains(child.module) {
+                        next.route.branch[loaded] = target.path
+                    }
+                    pending.append(next)
                 }
             }
             for (file, modules) in unmarkedLoads {

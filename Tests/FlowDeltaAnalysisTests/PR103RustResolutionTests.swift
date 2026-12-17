@@ -3,7 +3,8 @@
 import Foundation
 import XCTest
 
-/// Rust resolution after PR #103: the type arguments and the crates of the inclusions of a shared `#[path]` impl.
+/// Rust resolution after PR #103: the type arguments and the crates of the inclusions of a shared `#[path]` impl,
+/// and the alternate files that `#[path]` declarations of one module load.
 final class PR103RustResolutionTests: XCTestCase, RustResolutionFixtures {
     /// A library includes one file as two modules by `#[path]`, and in `a` it implements the library's `Fetch` for
     /// `Token<u8>`, while `Token<u16>` has an inherent `fetch` that borrows. That impl is none of `Token<u16>`'s, so
@@ -55,6 +56,36 @@ final class PR103RustResolutionTests: XCTestCase, RustResolutionFixtures {
             let report = try analyzeMembers(library + [binary])
             XCTAssertEqual(callEdges(in: report, from: ["call", "run"]), expected, "\(library.count) files")
         }
+    }
+
+    /// Alternate declarations of `m`, gated by opposite configuration predicates, load `first.rs` and `second.rs` by
+    /// `#[path]`, and each file defines `f` and calls it as `self::f()` and as `f()`. Only one of them compiles, with
+    /// its own `f`, so each call reaches the `f` of its own file, as Cargo builds either configuration. So does the
+    /// call of `super::f()` in a child that only `first.rs` loads, and the root's call, which either file can
+    /// answer, has no single target.
+    func testAlternateFilesCallTheirOwnFunctions() throws {
+        let report = try analyzeMembers([
+            ("src/lib.rs", .rust, "", """
+            #[cfg(not(alt))]
+            #[path = "first.rs"]
+            mod m;
+            #[cfg(alt)]
+            #[path = "second.rs"]
+            mod m;
+            pub fn run() { m::f() }
+            """),
+            ("src/first.rs", .rust, "", "pub mod child;\n" + Self.ownCalls),
+            ("src/second.rs", .rust, "", Self.ownCalls),
+            ("src/child.rs", .rust, "", "pub fn up() { super::f() }\n")
+        ])
+        XCTAssertEqual(Self.fileEdges(in: report, from: ["bare", "call", "up", "run"]), [
+            "src/child.rs up -> src/first.rs f",
+            "src/first.rs bare -> src/first.rs f",
+            "src/first.rs call -> src/first.rs f",
+            "src/lib.rs run -> ?f",
+            "src/second.rs bare -> src/second.rs f",
+            "src/second.rs call -> src/second.rs f"
+        ])
     }
 
     /// A library whose modules `a` and `b` each include `shared.rs`, which implements `super::Trait` for
@@ -129,4 +160,21 @@ final class PR103RustResolutionTests: XCTestCase, RustResolutionFixtures {
         """),
         ("pkg/src/shared.rs", .rust, "", "impl super::Trait for super::other::Token { fn fetch(self) {} }\n")
     ]
+
+    /// A module body that defines `f` and calls it by a path and by its bare name.
+    private static let ownCalls = "pub fn f() {}\npub fn call() { self::f() }\npub fn bare() { f() }\n"
+
+    /// The edges from the callers whose short names are listed, each end named with the file that declares it.
+    private static func fileEdges(in report: RevisionFlowDeltaReport, from callers: Set<String>) -> [String] {
+        guard let graph = report.callGraph else { return [] }
+        let nodes = Dictionary(graph.nodes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        func name(_ id: StableID) -> String {
+            guard let node = nodes[id] else { return "<missing>" }
+            let short = String(node.name.prefix { $0 != "(" })
+            return node.external ? "?\(short)" : "\(node.path ?? "") \(short)"
+        }
+        return graph.edges.filter { edge in
+            nodes[edge.caller].map { callers.contains(String($0.name.prefix { $0 != "(" })) } == true
+        }.map { "\(name($0.caller)) -> \(name($0.callee))" }.sorted()
+    }
 }
