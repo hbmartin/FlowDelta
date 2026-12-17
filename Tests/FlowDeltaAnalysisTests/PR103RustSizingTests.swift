@@ -1,5 +1,6 @@
 @testable import FlowDeltaAnalysis
 @testable import FlowDeltaCore
+import Foundation
 import XCTest
 
 /// Whether a Rust type is `Sized` after PR #103: a trait that an explicit import names inside a block that declares
