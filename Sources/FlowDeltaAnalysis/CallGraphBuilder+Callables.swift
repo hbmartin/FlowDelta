@@ -20,6 +20,9 @@ struct Callable {
     var rustTraitOrigins: [RustModules.Module: Set<MemberTypeNames.RustTraitOrigin>] = [:]
     var rustTraitScope: MemberScope?
     var rustImplOwner: String?
+    /// The type parameters of the impl that declares the callable, which `rustImplOwner` can name; nil where the
+    /// callable's signature is unknown.
+    var rustImplParameters: Set<String>?
     var rustReceiverIndirections: [String]?
     var rustPinnedIndirections: [String]?
 
@@ -33,6 +36,7 @@ struct Callable {
         let names = index.typeNames(on: side)
         let scope = MemberScope(of: entity, family: .rust, side: side)
         if let signature {
+            rustImplParameters = signature.implementationParameters ?? []
             rustReceiverIndirections = names.rustEffectiveReceiver(
                 signature, owner: owner, modules: rustModules, scope: scope
             )

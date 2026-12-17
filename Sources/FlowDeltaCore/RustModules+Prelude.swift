@@ -52,8 +52,8 @@ package extension RustModules {
         /// The modules that an item marks and no unmarked item without a body declares, so that every file that such
         /// an item brings in is marked, whatever an alternate with a body says.
         let markedDeclarations: Set<Module>
-        /// The modules that each file is loaded as only by marked items without a body
-        /// (`ModuleFileChild.marked`), as alternate items can load distinct files by `#[path]`.
+        /// The modules that each file is loaded as only by ways through a marked item without a body, its own or one
+        /// around it (`ModuleFileChild.marked`), as alternate items can load distinct files by `#[path]`.
         let markedLoads: [String: Set<Module>]
 
         /// Places each file's attributes in the modules that the file is, in each crate that compiles it. A module is
@@ -278,10 +278,11 @@ package extension RustModules.Index {
     /// The implicit prelude of code written in the file, inside its inline modules `inline`, which compiles in
     /// `module`, one of the file's modules followed by `inline`. The code compiles only where its file or inline body
     /// does, so where it is written decides, whatever an alternate declaration of the module says: a marker at the
-    /// top of the file, on every item without a body that declares the file's module, on every such item that loads
-    /// the file itself, as alternate items can load distinct files by `#[path]`, or on every body in the file at
-    /// `inline` takes the prelude away. The modules around the file's own module count as `prelude(of:)` reads them,
-    /// and the module's own answer applies where the file does not compile it.
+    /// top of the file, on every item without a body that declares the file's module, on an item without a body on
+    /// every way that loads the file itself, as alternate items can load distinct files by `#[path]` and those files
+    /// load their own children, or on every body in the file at `inline` takes the prelude away. The modules around
+    /// the file's own module count as `prelude(of:)` reads them, and the module's own answer applies where the file
+    /// does not compile it.
     func prelude(of module: RustModules.Module, file: String, inline: [String]) -> RustModules.Prelude {
         guard !preludes.isUnmarked else { return prelude(of: module, marked: false) }
         let depth = module.path.count - inline.count

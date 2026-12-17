@@ -97,10 +97,14 @@ struct Caller {
     }
 
     /// The side's callables of the caller's family with the name, other than those declared inside callables, and
-    /// without those in test paths unless the caller is in one.
+    /// without those in test paths unless the caller is in one. A Rust callable in a file that never compiles with
+    /// the caller's, as alternate `mod` items load the one and the other, is none of them
+    /// (`RustModules.Index.separates(_:from:)`), so each alternate file's calls reach its own callables.
     func candidates(named name: String) -> [Callable] {
         let all = callables.byName[family]?[name] ?? []
-        return isTest ? all : all.filter { !$0.isTest }
+        let visible = isTest ? all : all.filter { !$0.isTest }
+        guard family == .rust, callables.rustModules.hasAlternateFiles else { return visible }
+        return visible.filter { !callables.rustModules.separates($0.path, from: entity.path) }
     }
 
     /// The functions with the name declared directly inside the caller or, failing that, inside the nearest
