@@ -37,7 +37,7 @@ public extension GitUnifiedDiffCommand {
         target: Side,
         oldPath: String,
         newPath: String,
-        changedPaths: [String] = []
+        changedPaths: [String]
     ) throws -> [String] {
         let paths = [oldPath, newPath]
         let holding = directoryHoldingRename(oldPath: oldPath, newPath: newPath)
@@ -52,6 +52,15 @@ public extension GitUnifiedDiffCommand {
             return Set(others).sorted().map { ":(exclude,literal)\($0)" }
         }
         return try ["--no-literal-pathspecs"] + diffArguments(base: base, target: target, paths: files + exclusions)
+    }
+
+    /// `renameArguments(base:target:oldPath:newPath:changedPaths:)` without changed paths, for a host that knows none.
+    /// Git can then pair either path with another file it sees changed in a directory of one name that holds the
+    /// other.
+    ///
+    /// - Throws: `RevisionSpecError.unsupportedComparison` for a pair `RevisionSpec` does not allow.
+    static func renameArguments(base: Side, target: Side, oldPath: String, newPath: String) throws -> [String] {
+        try renameArguments(base: base, target: target, oldPath: oldPath, newPath: newPath, changedPaths: [])
     }
 }
 
