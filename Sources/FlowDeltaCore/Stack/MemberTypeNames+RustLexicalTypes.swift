@@ -31,7 +31,7 @@ extension MemberTypeNames {
         return rustLexicalTypeName(name, in: module, lookup: lookup)
     }
 
-    private func rustLexicalTypeName(
+    func rustLexicalTypeName(
         _ name: String, in module: RustModules.Module, lookup: RustLookup
     ) -> RustLexicalTypeName? {
         if let bare = Self.rustBareTypeName(name) {
@@ -160,7 +160,7 @@ extension MemberTypeNames {
         return .external((declaring.first ?? []) + [name], absolute: false)
     }
 
-    private func rustInnermostBlock(containing offset: Int, in file: String) -> Range<Int>? {
+    func rustInnermostBlock(containing offset: Int, in file: String) -> Range<Int>? {
         rustLexicalBlocks[file, default: []].lazy.filter { $0.contains(offset) }.min { $0.count < $1.count }
     }
 
