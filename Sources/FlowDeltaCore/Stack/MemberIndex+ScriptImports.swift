@@ -331,7 +331,11 @@ struct ScriptModulePaths: Sendable {
     }
 
     mutating func mergeAugmentation(_ name: [String], in file: String, into originals: Set<ScriptTypeOrigin>) {
-        guard let original = originals.first, let root = original.typePath.first else { return }
+        // Of several origins, the one whose file sorts first, so that every process merges the same one.
+        let first = originals.min { lhs, rhs in
+            lhs.file != rhs.file ? lhs.file < rhs.file : lhs.typePath.lexicographicallyPrecedes(rhs.typePath)
+        }
+        guard let original = first, let root = original.typePath.first else { return }
         let canonical: [String]
         if root.hasPrefix("\""), originals.allSatisfy({ $0.typePath == original.typePath }) {
             canonical = original.typePath
