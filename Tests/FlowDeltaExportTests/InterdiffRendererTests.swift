@@ -292,6 +292,51 @@ final class InterdiffRendererTests: XCTestCase {
         XCTAssertEqual(try InterdiffRenderer().json(interdiff), json)
     }
 
+    /// The rows of the files at two spellings of one path, whose accent is composed two ways, go under a heading
+    /// each, in the order of the paths' bytes.
+    func testRowsOfTheFilesAtTwoSpellingsOfAPathGoUnderAHeadingEach() {
+        let decomposed = "\(PathSpellings.decomposed)/a.go"
+        let precomposed = "\(PathSpellings.precomposed)/a.go"
+        let twins = FlowInterdiff(
+            previous: interdiff.previous,
+            current: interdiff.current,
+            rows: [
+                row("A()", path: precomposed, marker: .dropped, current: nil, comparison: nil),
+                row("B()", path: decomposed, marker: .dropped, current: nil, comparison: nil),
+                row("C()", path: precomposed, marker: .introduced, previous: nil, comparison: nil),
+                row("D()", path: decomposed, marker: .introduced, previous: nil, comparison: nil)
+            ],
+            unchangedCount: 0,
+            diagnostics: []
+        )
+
+        let text = PathSpellings.spelled(InterdiffRenderer().text(twins))
+        let markdown = PathSpellings.spelled(InterdiffRenderer().markdown(twins))
+
+        XCTAssertTrue(text.hasSuffix(#"""
+        cafe\u{301}/a.go
+          1: < B() (modified only in the previous iteration)
+          2: > D() (modified only in the new iteration)
+
+        caf\u{e9}/a.go
+          3: < A() (modified only in the previous iteration)
+          4: > C() (modified only in the new iteration)
+
+        """#), text)
+        XCTAssertTrue(markdown.hasSuffix(#"""
+        ### `cafe\u{301}/a.go`
+
+        - **1** `<` `B()` — modified only in the previous iteration
+        - **2** `>` `D()` — modified only in the new iteration
+
+        ### `caf\u{e9}/a.go`
+
+        - **3** `<` `A()` — modified only in the previous iteration
+        - **4** `>` `C()` — modified only in the new iteration
+
+        """#), markdown)
+    }
+
     func testRenderingIgnoresTheOrderRowsWereGivenIn() {
         let shuffled = FlowInterdiff(
             previous: interdiff.previous,

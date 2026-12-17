@@ -140,11 +140,12 @@ public struct InterdiffRenderer: Sendable {
         }
     }
 
-    /// The rows grouped by path, in row order.
+    /// The rows grouped by path, in row order. A path is its bytes, so the files at two spellings of a path, with an
+    /// accent composed two ways, get a group each.
     private func groups(_ interdiff: FlowInterdiff) -> [(path: String, rows: [FlowInterdiffRow])] {
         var groups: [(path: String, rows: [FlowInterdiffRow])] = []
         for row in interdiff.rows {
-            if groups.last?.path == row.path {
+            if let last = groups.last, ExactPath.isSame(last.path, as: row.path) {
                 groups[groups.count - 1].rows.append(row)
             } else {
                 groups.append((row.path, [row]))
