@@ -68,11 +68,14 @@ extension RustModules {
         /// The file that the way loads for each module on it that alternate `mod` items load from distinct files
         /// (`Index.separates(_:from:)`).
         var branch: [Module: String] = [:]
+        /// Whether `#[no_implicit_prelude]` marks one of the `mod` items without a body on the way
+        /// (`ModuleFileChild.marked`), which takes the prelude from every file that the way then loads.
+        var marked = false
     }
 
-    /// The modules each file is, those it is wherever the configuration predicates go, and those that only marked
-    /// `mod` items without a body load it as (`ModuleFileChild.marked`), as `mod` declarations reach them, with the
-    /// alternate files that each way to a file goes through (`LoadRoute.branch`).
+    /// The modules each file is, those it is wherever the configuration predicates go, and those that it is loaded as
+    /// only by ways through a marked `mod` item without a body (`LoadRoute.marked`), as `mod` declarations reach
+    /// them, with the alternate files that each way to a file goes through (`LoadRoute.branch`).
     private struct FollowedModules {
         var files: [String: Set<Module>] = [:]
         var unconditional: [String: Set<Module>] = [:]
@@ -429,11 +432,6 @@ extension RustModules {
                     let included = always && facts.unconditional?.contains(child.module) == true
                         && contents.conditional != true
                     let loaded = Module(crate: module.crate, path: module.path + child.module)
-                    if child.marked {
-                        followed.markedLoads[target.path, default: []].insert(loaded)
-                    } else {
-                        unmarkedLoads[target.path, default: []].insert(loaded)
-                    }
                     var next = PendingModule(
                         file: target,
                         module: loaded,
@@ -441,8 +439,14 @@ extension RustModules {
                         ancestors: ancestors
                     )
                     next.route = entry.route
+                    next.route.marked = entry.route.marked || child.marked
                     if alternates.contains(child.module) {
                         next.route.branch[loaded] = target.path
+                    }
+                    if next.route.marked {
+                        followed.markedLoads[target.path, default: []].insert(loaded)
+                    } else {
+                        unmarkedLoads[target.path, default: []].insert(loaded)
                     }
                     pending.append(next)
                 }

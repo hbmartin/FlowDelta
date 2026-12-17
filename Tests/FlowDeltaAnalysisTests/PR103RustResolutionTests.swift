@@ -4,7 +4,7 @@ import Foundation
 import XCTest
 
 /// Rust resolution after PR #103: the type arguments and the crates of the inclusions of a shared `#[path]` impl,
-/// and the alternate files that `#[path]` declarations of one module load.
+/// and the alternate files that `#[path]` declarations of one module load, with what they load.
 final class PR103RustResolutionTests: XCTestCase, RustResolutionFixtures {
     /// A library includes one file as two modules by `#[path]`, and in `a` it implements the library's `Fetch` for
     /// `Token<u8>`, while `Token<u16>` has an inherent `fetch` that borrows. That impl is none of `Token<u16>`'s, so
@@ -86,6 +86,28 @@ final class PR103RustResolutionTests: XCTestCase, RustResolutionFixtures {
             "src/second.rs bare -> src/second.rs f",
             "src/second.rs call -> src/second.rs f"
         ])
+    }
+
+    /// Alternate declarations of `m` load distinct files by `#[path]`, and `#[no_implicit_prelude]` marks only the
+    /// one that loads `marked.rs`, whose own `mod child;` loads `child.rs`. The child compiles only where the marked
+    /// declaration does, inside the module that the marker takes the prelude from, so `clone` reaches the local
+    /// `Dup::clone`, as Cargo builds it. Where the unmarked declaration loads the child as well, it keeps the prelude
+    /// there, and `Clone::clone` and `Dup::clone` both apply.
+    func testAChildOfAMarkedAlternateHasNoImplicitPrelude() throws {
+        let marked = try cloneEdges([
+            "src/lib.rs": Self.alternatePaths,
+            "src/marked.rs": "pub mod child;\n",
+            "src/unmarked.rs": "pub fn other() {}\n",
+            "src/child.rs": Self.dupBody
+        ], from: "copy")
+        XCTAssertEqual(marked, ["copy -> <Token as Dup>.clone receiver added"])
+        let both = try cloneEdges([
+            "src/lib.rs": Self.alternatePaths,
+            "src/marked.rs": "pub mod child;\n",
+            "src/unmarked.rs": "pub mod child;\n",
+            "src/child.rs": Self.dupBody
+        ], from: "copy")
+        XCTAssertEqual(both, ["copy -> ?clone - added"])
     }
 
     /// A library whose modules `a` and `b` each include `shared.rs`, which implements `super::Trait` for
@@ -177,4 +199,25 @@ final class PR103RustResolutionTests: XCTestCase, RustResolutionFixtures {
             nodes[edge.caller].map { callers.contains(String($0.name.prefix { $0 != "(" })) } == true
         }.map { "\(name($0.caller)) -> \(name($0.callee))" }.sorted()
     }
+
+    /// Alternate declarations of `m`, gated by opposite configuration predicates, that load `marked.rs` and
+    /// `unmarked.rs` by `#[path]`, where `#[no_implicit_prelude]` marks the first.
+    private static let alternatePaths = """
+    #[cfg(unix)]
+    #[path = "marked.rs"]
+    #[no_implicit_prelude]
+    mod m;
+    #[cfg(not(unix))]
+    #[path = "unmarked.rs"]
+    mod m;
+    """
+
+    /// A module body that declares a local `Dup` with a `clone` that borrows, implements it for the root's `Token`,
+    /// which implements `Clone` too, and calls `clone` on a `Token`.
+    private static let dupBody = """
+    use crate::Token;
+    trait Dup { fn clone(&self) -> Token; }
+    impl Dup for Token { fn clone(&self) -> Token { Token } }
+    pub fn copy(x: Token) -> Token { x.clone() }
+    """
 }
