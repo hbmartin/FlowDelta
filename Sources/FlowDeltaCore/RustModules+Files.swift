@@ -63,9 +63,10 @@ package extension RustModules {
         let file: ModuleFile
     }
 
-    /// The files that every one of the alternate files of a module loads alike, with the route of the file that
-    /// declares the alternates. Whichever alternate compiles, it loads them, so they load wherever that file does,
-    /// and they take its route rather than the choice of one alternate (`loadsShared(by:in:available:)`).
+    /// The files that every one of the alternate files of a module loads alike and with no configuration predicate,
+    /// with the route of the file that declares the alternates. Whichever alternate compiles, it loads them, so they
+    /// load wherever that file does, and they take its route rather than the choice of one alternate
+    /// (`loadsShared(by:in:available:)`).
     internal struct SharedLoads: Equatable {
         let route: LoadRoute
         let loads: Set<ChildLoad>
@@ -77,9 +78,12 @@ package extension RustModules {
     }
 
     /// The files that each of the alternate files loads as the same module wherever it compiles: by a `mod` item that
-    /// has no alternates in it. A file that one of them loads only under alternates of its own, or that is one of the
-    /// alternates, which so loads itself or another where it compiles, is not shared. Where one of them is not read,
-    /// none is.
+    /// has no alternates in it, and that no configuration predicate gates, on the item, on an inline module around
+    /// it or inside the file it loads (`ModuleDeclarations.unconditional`, `ModuleDeclarations.conditional`), as
+    /// `followDeclarations` asks of a file that a module loads in every configuration. A predicate may hold under one
+    /// choice among the alternates and fail under another, so a file that one of them loads only under a predicate
+    /// is not shared, nor is one that it loads only under alternates of its own, or one of the alternates, which so
+    /// loads itself or another where it compiles. Where one of them is not read, none is.
     internal static func loadsShared(
         by alternates: Set<ModuleFile>, in declarations: [String: ModuleDeclarations], available: Set<String>
     ) -> Set<ChildLoad> {
@@ -87,11 +91,15 @@ package extension RustModules {
         var shared: Set<ChildLoad>?
         for alternate in alternates {
             guard let facts = declarations[alternate.path] else { return [] }
+            let unconditional = Set(facts.unconditional ?? [])
             let loads = alternate.children(in: facts).compactMap { child in
                 child.resolve(in: available).map { ChildLoad(module: child.module, file: $0) }
             }
             let single = Dictionary(grouping: loads, by: \.module).filter { Set($0.value.map(\.file.path)).count == 1 }
-            let unique = Set(loads.filter { single[$0.module] != nil && !paths.contains($0.file.path) })
+            let unique = Set(loads.filter { load in
+                single[load.module] != nil && !paths.contains(load.file.path) && unconditional.contains(load.module)
+                    && declarations[load.file.path]?.conditional != true
+            })
             shared = shared.map { $0.intersection(unique) } ?? unique
         }
         return shared ?? []
