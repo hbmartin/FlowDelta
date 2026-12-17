@@ -24,7 +24,8 @@ products.append(.executable(name: "flowdelta", targets: ["FlowDeltaCLI"]))
 #endif
 
 var dependencies: [Package.Dependency] = [
-    .package(url: "https://github.com/ChimeHQ/SwiftTreeSitter.git", exact: "0.25.0"),
+    // Upstream deleted the 0.25.0 tag. 0.10.0 is that commit plus additive API; the grammars accept it.
+    .package(url: "https://github.com/ChimeHQ/SwiftTreeSitter.git", exact: "0.10.0"),
     // The plain 0.7.3 tag omits generated parser.c. Pin its paired,
     // source-complete 0.7.3 release commit instead.
     .package(
