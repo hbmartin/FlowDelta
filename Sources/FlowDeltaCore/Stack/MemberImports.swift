@@ -135,7 +135,8 @@ package enum MemberImports {
     /// module's leading dots climb from the importer's package. Any other script module, such as `@/components/card`,
     /// names a file by its trailing path components, when it has two or more, and a Python module by its dotted ones.
     /// Paths compare by their bytes, as git compares them, so a module never names the file at the other spelling of
-    /// its path, such as `cafe\u{301}/box.py` for `caf\u{e9}/box.py`.
+    /// its path, such as `cafe\u{301}/box.py` for `caf\u{e9}/box.py`. A Python module's names first take the form
+    /// Python reads them in, as `pythonModule(_:)` gives it.
     static func module(_ module: String, importedBy importer: String, is path: String, family: MemberFamily) -> Bool {
         switch family {
         case .script:
@@ -147,6 +148,7 @@ package enum MemberImports {
             guard let name = scriptModuleSuffix(for: module) else { return false }
             return stems.contains { endsInComponents($0, name) }
         case .python:
+            let module = pythonModule(module)
             let file = Self.stem(of: path, extensions: [".py"])
             let stems = [file] + (file.hasSuffix("/__init__") ? [String(file.dropLast("/__init__".count))] : [])
             let dots = module.prefix { $0 == "." }.count
@@ -167,6 +169,16 @@ package enum MemberImports {
         case .swift, .go, .rust:
             return false
         }
+    }
+
+    /// A Python module as the import system looks it up: each of its dotted names in NFKC, the form Python reads every
+    /// identifier in, so that `cafe\u{301}` names the module `caf\u{e9}` and `\u{FB01}le` names `file`. Its dots,
+    /// leading ones included, stay as they are. The paths it is then compared with keep their bytes.
+    static func pythonModule(_ module: String) -> String {
+        guard !module.utf8.allSatisfy({ $0 < 0x80 }) else { return module }
+        return module.split(separator: ".", omittingEmptySubsequences: false)
+            .map { String($0).precomposedStringWithCompatibilityMapping }
+            .joined(separator: ".")
     }
 
     /// Whether the stem is the components of `name` or ends in them after a `/`, byte for byte.

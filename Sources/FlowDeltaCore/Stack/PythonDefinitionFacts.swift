@@ -286,7 +286,8 @@ extension PythonPackageBindings {
         {
             return "builtins." + root
         }
-        return Self.standardOrigin(of: path, in: namespace, at: offset)
+        // Python imports the module and the name that the NFKC forms of their spellings name.
+        return Self.standardOrigin(of: path, in: namespace, at: offset).map(MemberImports.pythonModule)
     }
 
     private static let resultPreserving: Set<String> = [
