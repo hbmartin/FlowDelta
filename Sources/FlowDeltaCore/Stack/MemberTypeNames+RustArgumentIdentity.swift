@@ -76,10 +76,10 @@ package extension MemberTypeNames {
     }
 
     /// The identity of a generic argument that names one type whatever scope reads it: the one analyzed type, not
-    /// an alias, that its path names, or a primitive or builtin prelude type that nothing in scope rebinds. A glob
-    /// in scope that reads another module leaves a primitive's name unbound unless an analyzed item answers to it, as
-    /// no module declares its own type under such a name, but a block's own type of the name is that block's. Nil
-    /// for a parameter in `parameters`, and for any other argument, such as a reference or a tuple.
+    /// an alias, that its path names, or a primitive or builtin prelude type that nothing in scope rebinds. A block's
+    /// own type of a primitive's name is that block's, and a glob in scope may bring in another crate's type of that
+    /// name, as a dependency may export `pub type u8 = u16` (`rustGlobsMaySupply`), unless an analyzed item answers
+    /// to the name. Nil for a parameter in `parameters`, and for any other argument, such as a reference or a tuple.
     private func rustArgumentIdentity(
         _ spelling: String, in module: RustModules.Module, scope: MemberScope, parameters: Set<String>
     ) -> RustLexicalTypeName? {
@@ -98,10 +98,55 @@ package extension MemberTypeNames {
             if case .declared? = rustBlockTypeBinding(head, in: module, lookup: lookup) {
                 return nil
             }
+            let globs = visibleRustGlobs(lookup).map { RustModules.LocatedUse(file: lookup.file, entry: $0) }
+            var visited: Set<RustModules.Module> = []
+            guard !rustGlobsMaySupply(head, globs: globs, in: module, reader: module, visited: &visited) else {
+                return nil
+            }
             return .external([head], absolute: false)
         default:
             return nil
         }
+    }
+
+    /// Whether one of a module's globs may bring in a type of a primitive's name: a glob of a crate outside the
+    /// analysis other than `std`, `core` or `alloc`, or of an analyzed module that declares or imports the name, or
+    /// that has such a glob of its own that `reader` can see. A glob whose module does not resolve may bring in
+    /// anything.
+    private func rustGlobsMaySupply(
+        _ name: String,
+        globs: [RustModules.LocatedUse<RustModules.Glob>],
+        in module: RustModules.Module,
+        reader: RustModules.Module?,
+        visited: inout Set<RustModules.Module>
+    ) -> Bool {
+        guard let index = rustIndex else { return false }
+        for located in globs {
+            if let path = rustExternalGlobPath(located, in: module) {
+                guard let root = path.first, Self.standardRustCrates.contains(root) else { return true }
+                continue
+            }
+            let glob = located.entry
+            let lookup = RustLookup(file: located.file, inline: glob.module, offset: glob.scope?.lowerBound ?? -1)
+            let written = (glob.absolute ? "::" : "") + glob.path.joined(separator: "::")
+            let targets = rustOwners(written, in: module, lookup: lookup)
+            guard !targets.isEmpty else { return true }
+            for target in targets where visited.insert(target).inserted {
+                let item = RustModules.Module(crate: target.crate, path: target.path + [name])
+                let readsPrivate = reader?.isWithin(target) == true
+                let imports = (readsPrivate ? index.moduleImports : index.exports)[target, default: []]
+                let imported = imports.contains { $0.entry.local == name }
+                if rustTypes[item] != nil || rustAliases[item] != nil || imported {
+                    return true
+                }
+                let nested = Array((readsPrivate ? index.moduleGlobs : index.exportGlobs)[target, default: []])
+                let audience = reader?.commonAncestor(with: target)
+                if rustGlobsMaySupply(name, globs: nested, in: target, reader: audience, visited: &visited) {
+                    return true
+                }
+            }
+        }
+        return false
     }
 }
 

@@ -11,7 +11,7 @@ final class PR106RustResolutionTests: XCTestCase {
     /// `fetch` comes before the inherent `fetch` of `Token<B>`, as Cargo builds it. So it goes for a binding whose
     /// type is written outside the block that imports `B` as `A`.
     func testAReceiverTypeIsReadWhereItsAnnotationIsWritten() throws {
-        let report = try analyzeMembers(Self.sharedImpl(for: "A", inherent: "B", lines: """
+        let report = try analyzeMembers(Self.sharedImpl(for: "crate::types::A", inherent: "B", lines: """
         pub fn shadow(x: types::Token<A>) { use types::B as A; let _: Option<A> = None; x.fetch() }
         pub fn annotated(y: types::Token<A>) {
             let x: types::Token<A> = y;
@@ -29,7 +29,7 @@ final class PR106RustResolutionTests: XCTestCase {
     /// first, as Cargo builds it. So it goes for a binding of the result, for a call by the function's path, and
     /// for the result of a function of an impl with its own `A`.
     func testAGenericParameterInAReceiverTypeStaysUnknown() throws {
-        let report = try analyzeMembers(Self.sharedImpl(for: "B", inherent: "A", lines: """
+        let report = try analyzeMembers(Self.sharedImpl(for: "crate::types::B", inherent: "A", lines: """
         pub fn make<A>(x: A) -> types::Token<A> { types::Token(x) }
         pub fn made() { make(B).fetch() }
         pub fn bound() { let t = make(B); t.fetch() }
@@ -48,6 +48,30 @@ final class PR106RustResolutionTests: XCTestCase {
             "wrapped -> <Token<crate::types::B> as super::Trait>.fetch receiver added",
             "wrapped -> Holder.wrap receiver added"
         ])
+    }
+
+    /// A dependency may export its own `u8`, as an alias of `u16`, and the root's glob of it then gives the root's
+    /// `Token<u8>` the impl that `a` includes for `Token<u16>`, whose by-value `fetch` comes first, as Cargo builds
+    /// it. So it goes for a block's glob of it, and for globs of the library's modules that export the dependency's
+    /// names, by a glob or by name, while a glob of a module that has no such name leaves `u8` the primitive.
+    func testAGlobThatMaySupplyAPrimitiveNameLeavesItUnknown() throws {
+        let reached = "run -> <Token<u16> as super::Trait>.fetch receiver added"
+        for (lines, expected) in [
+            ("use dep::*;\npub fn run(x: types::Token<u8>) { x.fetch() }", reached),
+            ("pub fn run(x: types::Token<u16>) { use dep::*; let y: types::Token<u8> = x; y.fetch() }", reached),
+            ("mod prelude { pub use dep::*; }\nuse prelude::*;\nfn run(x: types::Token<u8>) { x.fetch() }", reached),
+            ("""
+            mod named { pub use dep::u8; }
+            pub fn run(x: types::Token<u16>) { use named::*; let y: types::Token<u8> = x; y.fetch() }
+            """, reached),
+            (
+                "mod plain { pub struct Other; }\nuse plain::*;\npub fn run(x: types::Token<u8>) { x.fetch() }",
+                "run -> types.Token<u8>.fetch receiver added"
+            )
+        ] {
+            let report = try analyzeMembers(Self.sharedImpl(for: "u16", inherent: "u8", lines: lines))
+            XCTAssertEqual(callEdges(in: report, from: ["run"]), [expected], lines)
+        }
     }
 
     /// The binary of `pkg` includes the library's `shared.rs`, where its `other::Token` aliases the library's
@@ -106,7 +130,7 @@ final class PR106RustResolutionTests: XCTestCase {
     ]
 
     /// A library whose modules `a` and `b` each include `shared.rs`, which implements `super::Trait` for
-    /// `super::other::Token<crate::types::<argument>>`: in `a` the library's `Fetch` for its generic `Token`, which
+    /// `super::other::Token<argument>`: in `a` the library's `Fetch` for its generic `Token`, which
     /// has an inherent `fetch` that borrows for `Token<inherent>`, and in `b` its own `Trait` for its own `Token`.
     /// The root imports the library's `A` and `B` and ends with `lines`.
     private static func sharedImpl(for argument: String, inherent: String, lines: String) -> [MemberSource] {
@@ -140,7 +164,7 @@ final class PR106RustResolutionTests: XCTestCase {
                 "src/shared.rs",
                 .rust,
                 "",
-                "impl super::Trait for super::other::Token<crate::types::\(argument)> { fn fetch(self) {} }\n"
+                "impl super::Trait for super::other::Token<\(argument)> { fn fetch(self) {} }\n"
             )
         ]
     }
