@@ -27,12 +27,12 @@ extension MemberIndex {
             guard let last = path.last else { return }
             all.types[family, default: [:]][last, default: []].insert(path)
             if let unit {
-                all.units[family, default: [:]][path, default: []].insert(unit)
+                all.units[family, default: [:]][path, default: []].insert(ExactPath(unit))
             }
             if !isTest {
                 production.types[family, default: [:]][last, default: []].insert(path)
                 if let unit {
-                    production.units[family, default: [:]][path, default: []].insert(unit)
+                    production.units[family, default: [:]][path, default: []].insert(ExactPath(unit))
                 }
             }
         }
@@ -180,7 +180,7 @@ extension MemberIndex {
             let unit = definesType ? Self.unit(of: entity.path, family: family) : nil
             declared.insert(type: typePath, unit: unit, family: family, isTest: isTest)
             let mergesType = entity.kind == .type
-                && file.scriptPaths?.mergedPaths[typePath[0]]?.contains(entity.path) == true
+                && file.scriptPaths?.mergedPaths[typePath[0]]?.contains(ExactPath(entity.path)) == true
             if definesType || mergesType {
                 declared.insert(definition: scope)
             }

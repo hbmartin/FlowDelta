@@ -45,7 +45,7 @@ package struct MemberIndex: Sendable {
     let pythonDeclarations: [Side: [ExactPath: PythonDeclarations]]
     let pythonNamespaces: [Side: [ExactPath: PythonPackageBindings]]
     package let rustModules: [Side: RustModules.Index]
-    let pythonModuleCandidates: [Side: [String: Set<String>]]
+    let pythonModuleCandidates: [Side: [String: Set<ExactPath>]]
 
     struct LocatedProperty: Hashable, Sendable {
         let scope: MemberScope
@@ -183,16 +183,16 @@ package struct MemberIndex: Sendable {
     }
 
     private static func indexPythonModulePaths(in pathReaders: [Side: [ExactPath: MemberReader]])
-        -> [Side: [String: Set<String>]]
+        -> [Side: [String: Set<ExactPath>]]
     {
         pathReaders.mapValues { paths in
-            paths.keys.map(\.path).reduce(into: [String: Set<String>]()) { result, path in
-                guard path.hasSuffix(".py") else { return }
-                let parts = path.split(separator: "/")
+            paths.keys.reduce(into: [String: Set<ExactPath>]()) { result, file in
+                guard file.path.hasSuffix(".py") else { return }
+                let parts = file.path.split(separator: "/")
                 if let name = parts.last {
-                    result[String(name.dropLast(3)), default: []].insert(path)
+                    result[String(name.dropLast(3)), default: []].insert(file)
                     if name == "__init__.py", let package = parts.dropLast().last {
-                        result[String(package), default: []].insert(path)
+                        result[String(package), default: []].insert(file)
                     }
                 }
             }
@@ -529,13 +529,15 @@ package struct MemberIndex: Sendable {
 
     /// Which of the modules that declare a type a file in the module `unit` means by the type's name: its own, or else
     /// the only one that the file imports.
-    private func swiftUnit(among declaring: Set<String>, seenFrom unit: String, at path: String, side: Side)
-        -> String?
+    private func swiftUnit(among declaring: Set<ExactPath>, seenFrom unit: String, at path: String, side: Side)
+        -> ExactPath?
     {
-        if declaring.contains(unit) {
-            return unit
+        if declaring.contains(ExactPath(unit)) {
+            return ExactPath(unit)
         }
-        let imported = declaring.filter { imports(ofPath: path, side: side).contains(Self.moduleName(ofUnit: $0)) }
+        let imported = declaring.filter {
+            imports(ofPath: path, side: side).contains(Self.moduleName(ofUnit: $0.path))
+        }
         return imported.count == 1 ? imported.first : nil
     }
 
@@ -543,7 +545,7 @@ package struct MemberIndex: Sendable {
         -> Bool
     {
         guard !ExactPath.isSame(path, as: scope.path) else { return true }
-        guard let exported = typePath.first, !units(declaring: typePath, in: scope).contains(scope.path),
+        guard let exported = typePath.first, !units(declaring: typePath, in: scope).contains(scope.file),
               let importer = reader(forPath: scope.path, side: scope.side)
         else { return false }
         // A file reaches a nested type through its outermost type, which is what it imports.
@@ -558,7 +560,7 @@ package struct MemberIndex: Sendable {
         }
     }
 
-    func units(declaring typePath: [String], in scope: MemberScope) -> Set<String> {
+    func units(declaring typePath: [String], in scope: MemberScope) -> Set<ExactPath> {
         declarations(scope.side).tables(includingTests: scope.isTest).units[scope.family]?[typePath] ?? []
     }
 
@@ -574,8 +576,9 @@ struct MemberDeclarationTables {
     var goMembers: [GoPackage: [String: Set<[String]>]] = [:]
     /// The full paths of the types, by last name.
     var types: [MemberFamily: [String: Set<[String]>]] = [:]
-    /// The units that declare each type, by full path: Swift modules' directories, files, and Go package directories.
-    var units: [MemberFamily: [[String]: Set<String>]] = [:]
+    /// The units that declare each type, by full path: Swift modules' directories, files, and Go package directories,
+    /// each by its path's bytes.
+    var units: [MemberFamily: [[String]: Set<ExactPath>]] = [:]
     var definitionScopes: [MemberFamily: [[String]: Set<MemberScope>]] = [:]
     var scriptLocalProperties: [ScriptLocalClassID: [String: Set<MemberIndex.LocatedProperty>]] = [:]
     var properties: [MemberFamily: [[String]: [String: Set<MemberIndex.LocatedProperty>]]] = [:]
