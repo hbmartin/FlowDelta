@@ -164,37 +164,45 @@ enum GitRawDiff {
     /// of that name that the change's diff does not leave out, since one of the change's own paths lies there too.
     /// Paths are compared by their bytes.
     ///
-    /// Each glob is compared only with the paths that could match it, which a `GitListedPaths` finds by binary
-    /// search, and all of them together take at most `maximumGlobSteps` steps. A change whose globs are not compared
-    /// within them is noted as sharing one, so that it is diffed with the whole comparison, as git paired it.
-    static func notingSharedGlobPathspecs(in changes: [GitRawChange], listed: [GitRawChange]) -> [GitRawChange] {
-        guard changes.contains(where: { !$0.pathArguments.allSatisfy(GitPath.isASCII) }) else { return changes }
-        let paths = GitListedPaths(listed)
-        var budget = maximumGlobSteps
-        return changes.map { change in
+    /// Only the listed paths a glob could select are compared with the globs, as `GitGlobPathspec.paths(readBy:)`
+    /// finds them by their byte counts first: those of as many bytes as a glob or its pattern, and those under a
+    /// directory of that name where a change's own path lies. Up to `directGlobs` globs, `maximumDirectGlobs` unless
+    /// a test says otherwise, are compared with each of those paths in one pass, without copying and sorting them
+    /// into an index. More are compared through a `GitListedPaths` of only those paths, which finds the paths each
+    /// glob could select by binary search, and all of them together take at most `maximumGlobSteps` steps. A change
+    /// whose globs are not compared within them is noted as sharing one, so that it is diffed with the whole
+    /// comparison, as git paired it.
+    static func notingSharedGlobPathspecs(
+        in changes: [GitRawChange],
+        listed: [GitRawChange],
+        directGlobs: Int = maximumDirectGlobs
+    ) -> [GitRawChange] {
+        let globs = changes.map(GitGlobPathspec.globs(of:))
+        let count = globs.reduce(0) { $0 + $1.count }
+        guard count > 0 else { return changes }
+        let shares: [Bool]
+        if count <= directGlobs {
+            shares = GitGlobPathspec.selectAnother(globs, amongPathsOf: listed)
+        } else {
+            let paths = GitListedPaths(listed, including: GitGlobPathspec.paths(readBy: Array(globs.joined())))
+            var budget = maximumGlobSteps
+            shares = globs.map { globs in globs.contains { $0.selectsAnother(in: paths, budget: &budget) } }
+        }
+        return zip(changes, shares).map { change, shares in
             var change = change
-            let own = change.pathArguments
-            let ownBytes = own.map { Array($0.utf8) }
-            change.sharesGlobPathspec = own.contains { path in
-                guard !GitPath.isASCII(path) else { return false }
-                let pattern = GitPath.globPattern(path)
-                let patternBytes = Array(pattern.utf8)
-                if !ownBytes.contains(patternBytes), paths.contains(patternBytes) {
-                    return true
-                }
-                if GitPath.globDirectoryHolds(path, oneOf: own),
-                   paths.paths(startingWith: pattern + "/").contains(where: { !ownBytes.contains($0) })
-                {
-                    return true
-                }
-                return paths.globSelectsAnother(Array(path.utf8), besides: ownBytes, budget: &budget) ?? true
-            }
+            change.sharesGlobPathspec = shares
             return change
         }
     }
 
-    /// The most steps `notingSharedGlobPathspecs(in:listed:)` takes to compare the globs of a comparison's changes
-    /// with its paths, as `GitListedPaths.globSelectsAnother(_:besides:budget:)` counts them.
+    /// The most globs `notingSharedGlobPathspecs(in:listed:directGlobs:)` compares with the paths they could select
+    /// directly, each with each, rather than through an index of those paths. Comparing a glob with a path takes
+    /// about a twentieth of the time copying and sorting the path does, so up to this many compare sooner directly.
+    static let maximumDirectGlobs = 16
+
+    /// The most steps `notingSharedGlobPathspecs(in:listed:directGlobs:)` takes to compare the globs of a
+    /// comparison's changes with its paths through a `GitListedPaths`, as
+    /// `GitListedPaths.globSelectsAnother(_:besides:budget:)` counts them.
     static let maximumGlobSteps = 1 << 22
 
     /// Parses records of the form `:<old mode> <new mode> <old object> <new object> <status>`, each followed by its
