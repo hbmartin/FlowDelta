@@ -144,12 +144,13 @@ extension CallResolver {
 
     /// The modules of `declaring` that declare the impl and whose written self type names the receiver's type at
     /// `path` alone, with the imports in scope where each declares it and each alias on the way expanded where it is
-    /// declared (`MemberTypeNames.rustAliasedOwner`), as a binary implements its own trait for its alias of its
-    /// library's type. An alias whose target is unknown may name the type, and so counts. An inclusion that names
-    /// the type by its own path counts only with no generic argument known to differ from the receiver's where that
-    /// is written (`MemberTypeNames.rustArgumentsDiffer`), as an impl for `Token<u8>` is none of `Token<u16>`'s,
-    /// while an alias's arguments need not be its target's; the others that name the type are `differing`. Nil for
-    /// an impl of no trait or no self type, or for a receiver of unknown type.
+    /// declared (`MemberTypeNames.rustAliasedOwner(_:at:)`), as a binary implements its own trait for its alias of
+    /// its library's type. An alias whose target is unknown may name the type, and so counts. An inclusion that
+    /// names the type counts only with no generic argument known to differ from the receiver's
+    /// (`MemberTypeNames.rustArgumentsDiffer`), each read where it is written: the impl's where the impl is declared
+    /// and an alias target's where the alias is, so that an impl for `Token<u8>`, or for an alias of it, is none of
+    /// `Token<u16>`'s; the others that name the type are `differing`. Nil for an impl of no trait or no self type,
+    /// or for a receiver of unknown type.
     private func rustInclusions(
         of callable: Callable,
         in declaring: String,
@@ -163,14 +164,15 @@ extension CallResolver {
         let type = MemberTypeNames.nominalRustOwner(RustModules.Module(crate: crate, path: path))
         var found = RustNamingInclusions()
         for declaration in callable.rustModules where declaration.crate == declaring {
-            switch names.rustAliasedOwner(RustModules.receiverPointee(owner), in: declaration, scope: declared) {
+            let written = RustArgumentSite(
+                module: declaration, scope: declared, parameters: callable.rustImplParameters ?? []
+            )
+            switch names.rustAliasedOwner(owner, at: written) {
             case .unknown?:
                 found.naming.insert(declaration)
-            case let .type(named, aliased)? where named == type:
-                if !aliased, let site = receiver.site, let parameters = callable.rustImplParameters,
-                   let last = path.last, names.rustArgumentsDiffer(
-                       owner, in: declaration, scope: declared, parameters: parameters, from: last, at: site
-                   )
+            case let .type(named, arguments)? where named == type:
+                if callable.rustImplParameters != nil, let site = receiver.site, let last = path.last,
+                   names.rustArgumentsDiffer(arguments, from: last, at: site)
                 {
                     found.differing.insert(declaration)
                 } else {
