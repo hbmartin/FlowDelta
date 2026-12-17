@@ -1,7 +1,14 @@
-/// A place in a revision's sources: a path and a UTF-16 offset on the side an entity is read from.
+/// A place in a revision's sources: a path and a UTF-16 offset on the side an entity is read from. Its path is the
+/// path's bytes, so places in two files whose paths differ only in how an accent is composed are two places, in the
+/// order `ExactPath` gives their paths.
 struct StackPosition: Comparable, Hashable, Sendable {
-    let path: String
+    let path: ExactPath
     let offset: Int
+
+    init(path: String, offset: Int) {
+        self.path = ExactPath(path)
+        self.offset = offset
+    }
 
     static func < (lhs: StackPosition, rhs: StackPosition) -> Bool {
         (lhs.path, lhs.offset) < (rhs.path, rhs.offset)
@@ -102,10 +109,10 @@ extension FlowConcern {
                 links: concern.links.filter { index.entries[$0.from] != nil && index.entries[$0.to] != nil }
             ))
         }
-        var unclaimed: [String: [StableID]] = [:]
-        var paths: [String] = []
+        var unclaimed: [ExactPath: [StableID]] = [:]
+        var paths: [ExactPath] = []
         for id in index.order where !claimed.contains(id) {
-            guard let path = index.entries[id]?.entity.path else { continue }
+            guard let path = index.entries[id].map({ ExactPath($0.entity.path) }) else { continue }
             if unclaimed[path] == nil {
                 paths.append(path)
             }
@@ -114,9 +121,9 @@ extension FlowConcern {
         for path in paths {
             let members = unclaimed[path] ?? []
             concerns.append(FlowConcern(
-                id: StableID(namespace: "file-concern", components: [path]),
+                id: StableID(namespace: "file-concern", components: [path.path]),
                 kind: .behavioral,
-                title: "Changes in `\(path)`",
+                title: "Changes in `\(path.path)`",
                 memberIDs: members,
                 links: []
             ))

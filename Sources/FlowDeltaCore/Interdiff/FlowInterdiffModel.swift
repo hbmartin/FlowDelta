@@ -228,8 +228,8 @@ public struct FlowInterdiff: Codable, Hashable, Sendable {
     }
 
     private static func rowOrder(_ lhs: FlowInterdiffRow, _ rhs: FlowInterdiffRow) -> Bool {
-        if lhs.path != rhs.path {
-            return lhs.path < rhs.path
+        if !ExactPath.isSame(lhs.path, as: rhs.path) {
+            return ExactPath.precedes(lhs.path, rhs.path)
         }
         if lhs.qualifiedName != rhs.qualifiedName {
             return lhs.qualifiedName < rhs.qualifiedName

@@ -59,10 +59,12 @@ enum MemberDeclarations {
             ?? false
     }
 
-    /// Whether the entity is a function declared inside another callable.
+    /// Whether the entity is a function declared inside another callable of its file. A file is its path's bytes,
+    /// so a callable whose offsets span the entity's in a file whose path differs only in how an accent is composed
+    /// does not contain it.
     static func isLocal(_ entity: SourceEntity, in entities: [SourceEntity]) -> Bool {
         entity.kind == .method && entities.contains { other in
-            other.id != entity.id && other.path == entity.path && isCallable(other.kind)
+            other.id != entity.id && ExactPath.isSame(other.path, as: entity.path) && isCallable(other.kind)
                 && other.range.start <= entity.range.start && entity.range.end <= other.range.end
         }
     }
@@ -217,10 +219,11 @@ enum MemberDeclarations {
         return isResult ? header[start...].joined() : nil
     }
 
-    /// The ranges of the entities declared inside a type, which are not part of the type's own body.
+    /// The ranges of the entities declared inside a type in its file, byte for byte, which are not part of the type's
+    /// own body.
     static func nestedRanges(in type: SourceEntity, entities: [SourceEntity]) -> [SourceRange] {
         entities.filter {
-            $0.id != type.id && $0.path == type.path && type.range.start <= $0.range.start
+            $0.id != type.id && ExactPath.isSame($0.path, as: type.path) && type.range.start <= $0.range.start
                 && $0.range.end <= type.range.end
         }.map(\.range)
     }

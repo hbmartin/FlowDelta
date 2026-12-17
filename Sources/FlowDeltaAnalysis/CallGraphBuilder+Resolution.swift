@@ -250,7 +250,7 @@ struct CallResolver {
         guard let modules = caller.callables.unambiguousScriptStems(binding.module, importedBy: caller.entity.path)
         else { return nil }
         let targets = binding.kind == .esModule || binding.kind == .typeOnly
-            ? modules.flatMap { Array(caller.callables.scriptModulesByStem[$0] ?? [:]) }
+            ? modules.flatMap(caller.callables.scriptModules(stem:))
             : caller.callables.requireModules(binding.module, importedBy: caller.entity.path)
         let free = targets.flatMap { path, facts -> [Callable] in
             let target: ScriptModuleFacts.ExportTarget? = switch binding.kind {
@@ -603,7 +603,7 @@ extension CallResolver {
                 }
                 return pick(candidates, for: site, as: .direct)
             }
-            matches = { modules.contains(MemberImports.scriptStem(of: $0)) }
+            matches = { SideCallables.isScriptModule($0, among: modules) }
         case .swift, .rust:
             return nil
         }

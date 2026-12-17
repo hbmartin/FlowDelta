@@ -403,6 +403,7 @@ extension MemberScope {
     /// A Rust reader in a file's inline module, before an offset gives it a place.
     init(rustPath path: String, inlineModule: [String], side: MemberIndex.Side, isTest: Bool) {
         self.path = path
+        file = ExactPath(path)
         typePath = []
         family = .rust
         self.side = side

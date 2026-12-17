@@ -57,8 +57,10 @@ package struct CallNodeIdentity {
         }
     }
 
+    /// Where a node is: its file, by the bytes of its path, its name and its range. Functions alike in two files
+    /// whose paths differ only in how an accent is composed are in two places.
     private struct Place: Hashable {
-        let path: String
+        let path: ExactPath
         let name: String
         let range: SourceRange
     }
@@ -68,7 +70,7 @@ package struct CallNodeIdentity {
         let byID = Dictionary(graphNodes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let byPlace = Dictionary(grouping: graphNodes.compactMap { node -> (Place, StableID)? in
             guard let path = node.path, let range = node.range else { return nil }
-            return (Place(path: path, name: node.name, range: range), node.id)
+            return (Place(path: ExactPath(path), name: node.name, range: range), node.id)
         }, by: \.0)
         let assignments = byID.isEmpty ? [] : Self.assigned(in: report.files) ?? []
         let counts = Dictionary(grouping: assignments, by: { CallGraphNode.stableID(for: $0.change) })
@@ -78,16 +80,16 @@ package struct CallNodeIdentity {
         for (change, assigned) in assignments {
             guard let entity = change.new ?? change.old else { continue }
             let key = ChangeKey(change)
-            let place = Place(path: entity.path, name: entity.qualifiedName, range: entity.range)
+            let place = Place(path: ExactPath(entity.path), name: entity.qualifiedName, range: entity.range)
             let original = CallGraphNode.stableID(for: change)
             places.append((key, change, place))
-            if let expected = byID[assigned], expected.path == place.path,
+            if let expected = byID[assigned], expected.path.map(ExactPath.init) == place.path,
                expected.name == place.name, expected.range == place.range
             {
                 preferred[key] = assigned
             } else if counts[original] == 1, let legacy = byID[original],
                       legacy.range == nil || legacy.range == entity.range,
-                      legacy.path == nil || legacy.path == entity.path
+                      legacy.path.map({ ExactPath.isSame($0, as: entity.path) }) ?? true
             {
                 preferred[key] = original
             }

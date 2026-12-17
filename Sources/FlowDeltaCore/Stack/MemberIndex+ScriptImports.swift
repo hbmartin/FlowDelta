@@ -1,13 +1,14 @@
 extension MemberIndex {
     static func indexScriptImports(
-        in pathReaders: inout [Side: [String: MemberReader]],
+        in pathReaders: inout [Side: [ExactPath: MemberReader]],
         paths: [Side: ScriptModulePaths],
         tables: [Side: MemberDeclarationTables]
     ) {
         for side in [Side.base, .target] {
             let readers = pathReaders[side] ?? [:]
             guard let paths = paths[side], let declarations = tables[side] else { continue }
-            for (path, var reader) in readers where SourceLanguage(path: path).map(MemberFamily.init) == .script {
+            for (file, var reader) in readers where SourceLanguage(path: file.path).map(MemberFamily.init) == .script {
+                let path = file.path
                 for name in Set(reader.scriptTypeImports.flatMap(\.names.keys)) {
                     reader.importedScriptTypes[name] = Self.scriptTypeOrigins(
                         from: path, written: name, reader: reader, readers: readers, paths: paths, tables: declarations
@@ -26,15 +27,15 @@ extension MemberIndex {
                         reader.importedScriptValues[local] = origins.first
                     }
                 }
-                pathReaders[side]?[path] = reader
+                pathReaders[side]?[file] = reader
             }
         }
     }
 
     /// Resolve augmentation names using the original modules and their export routes before indexing their members.
     static func indexScriptAugmentations(
-        in readers: [Side: [String: MemberReader]],
-        entities: [Side: [String: [SourceEntity]]],
+        in readers: [Side: [ExactPath: MemberReader]],
+        entities: [Side: [ExactPath: [SourceEntity]]],
         paths: [Side: ScriptModulePaths]
     ) -> [Side: ScriptModulePaths] {
         var result = paths
@@ -42,18 +43,18 @@ extension MemberIndex {
             guard var modules = paths[side], entry.values.contains(where: { $0.scriptFacts?.hasAugmentations == true })
             else { continue }
             var original = MemberDeclarationTables()
-            var pending: [String: Set<[String]>] = [:]
-            for (path, declarations) in entities[side] ?? [:]
-                where SourceLanguage(path: path).map(MemberFamily.init) == .script
+            var pending: [ExactPath: Set<[String]>] = [:]
+            for (file, declarations) in entities[side] ?? [:]
+                where SourceLanguage(path: file.path).map(MemberFamily.init) == .script
             {
-                let facts = entry[path]?.scriptFacts
+                let facts = entry[file]?.scriptFacts
                 for entity in declarations where entity.kind == .type {
                     let type = indexedTypePath(of: entity, facts: facts)
                     if facts?.isModule == true,
                        facts?.ambientModule(at: entity.range.start.utf16Offset) != nil
                     {
                         if type.count > 1 {
-                            pending[path, default: []].insert(Array(type.prefix(2)))
+                            pending[file, default: []].insert(Array(type.prefix(2)))
                         }
                     } else {
                         original.definitionScopes[.script, default: [:]][type, default: []]
@@ -63,7 +64,8 @@ extension MemberIndex {
             }
             // Search the unmodified module index so each resolution sees the same original declarations.
             guard let originalPaths = paths[side] else { continue }
-            for (path, names) in pending {
+            for (file, names) in pending {
+                let path = file.path
                 for raw in names {
                     let specifier = String(raw[0].dropFirst().dropLast())
                     var metadata: Set<ScriptTypeOrigin> = []
@@ -107,22 +109,22 @@ extension MemberIndex {
             {
                 return true
             }
-            guard let entry = readers[scope.side]?[scope.path] else { return false }
+            guard let entry = readers[scope.side]?[ExactPath(scope.path)] else { return false }
             let origins = scriptTypeOrigins(named: name, from: scope, reader: entry)
             return origins.contains { $0.typePath == typePath }
         }
-        if path == scope.path, !isDeclaredModule || scope.typePath.first == exported {
+        if ExactPath.isSame(path, as: scope.path), !isDeclaredModule || scope.typePath.first == exported {
             return true
         }
         let declaring = units(declaring: typePath, in: scope)
         guard isDeclaredModule || !declaring.contains(scope.path) else { return false }
         let readers = readers[scope.side] ?? [:]
-        if !isDeclaredModule, let definer = readers[path],
+        if !isDeclaredModule, let definer = readers[ExactPath(path)],
            definer.isAmbientScript || definer.scriptGlobalTypes.contains(typePath)
         {
             return name == nil || name == exported
         }
-        guard let entry = readers[scope.path] else { return false }
+        guard let entry = readers[ExactPath(scope.path)] else { return false }
         let origins = scriptTypeOrigins(named: name, from: scope, reader: entry)
         return Set(origins.filter { $0.typePath == typePath }.map(\.path)) == [path]
     }
@@ -147,7 +149,7 @@ extension MemberIndex {
         from path: String,
         written: String?,
         reader: MemberReader,
-        readers: [String: MemberReader],
+        readers: [ExactPath: MemberReader],
         paths: ScriptModulePaths,
         tables: MemberDeclarationTables
     ) -> Set<MemberScope> {
@@ -160,7 +162,7 @@ extension MemberIndex {
     private static func scriptTypeOrigins(
         starts: [(String, [String])],
         from path: String,
-        readers: [String: MemberReader],
+        readers: [ExactPath: MemberReader],
         paths: ScriptModulePaths,
         tables: MemberDeclarationTables,
         recordMetadata: ((ScriptTypeOrigin) -> Void)? = nil
@@ -180,7 +182,7 @@ extension MemberIndex {
         var pending = starts.flatMap { sources($0.0, from: path, names: $0.1) }
         var visited: Set<Search> = []
         while let candidate = pending.popLast() {
-            guard visited.insert(candidate).inserted, let reader = readers[candidate.path],
+            guard visited.insert(candidate).inserted, let reader = readers[ExactPath(candidate.path)],
                   let first = candidate.names.first
             else { continue }
             let rest = Array(candidate.names.dropFirst())
@@ -188,7 +190,7 @@ extension MemberIndex {
             if let local = exports.local {
                 let typePath = paths.canonicalTypePath([local] + rest, in: candidate.path)
                 let definitions = tables.definitionScopes[.script]?[typePath] ?? []
-                let originals = definitions.filter { $0.path == candidate.path }
+                let originals = definitions.filter { ExactPath.isSame($0.path, as: candidate.path) }
                 if !originals.isEmpty {
                     found.formUnion(originals)
                 } else if let qualifier = typePath.first, paths.sourceFiles[qualifier] == candidate.path {
@@ -241,19 +243,19 @@ struct ScriptModulePaths: Sendable {
     private(set) var sourceFiles: [String: String] = [:]
     private var canonicalPaths: [String: [[String]: [String]]] = [:]
 
-    init(readers: [String: MemberReader]) {
+    init(readers: [ExactPath: MemberReader]) {
         var ambient: [String: Set<String>] = [:]
         for (path, reader) in readers {
             guard let facts = reader.scriptFacts, !facts.isModule else { continue }
             for module in facts.ambientModules.keys {
-                ambient[module, default: []].insert(path)
+                ambient[module, default: []].insert(path.path)
             }
         }
         self.ambient = ambient
         mergedPaths = Dictionary(uniqueKeysWithValues: ambient.map {
             (MemberIndex.ambientModuleComponent($0.key), $0.value)
         })
-        let paths = readers.keys
+        let paths = readers.keys.map(\.path)
         var stems: [String: Set<String>] = [:]
         var suffixes: [String: Set<String>] = [:]
         for path in paths where SourceLanguage(path: path).map(MemberFamily.init) == .script {

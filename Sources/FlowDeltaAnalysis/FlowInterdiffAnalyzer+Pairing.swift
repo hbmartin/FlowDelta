@@ -29,15 +29,16 @@ extension FlowInterdiffAnalyzer {
         let current: [SourceEntity]
     }
 
-    /// A declaration's place: its kind, file and qualified name.
+    /// A declaration's place: its kind, file and qualified name. A file is its path's bytes, so declarations in two
+    /// files whose paths differ only in how an accent is composed have two places.
     private struct DeclarationKey: Hashable {
         let kind: EntityKind
-        let path: String
+        let path: ExactPath
         let qualifiedName: String
 
         init(_ entity: SourceEntity) {
             kind = entity.kind
-            path = entity.path
+            path = ExactPath(entity.path)
             qualifiedName = entity.qualifiedName
         }
     }

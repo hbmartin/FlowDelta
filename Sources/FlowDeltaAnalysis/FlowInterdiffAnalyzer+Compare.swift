@@ -163,10 +163,12 @@ private struct Fingerprint {
         nodeCount = index.count
     }
 
-    /// Whether two sides differ: one is missing, or their bodies, declarations or files differ.
+    /// Whether two sides differ: one is missing, or their bodies, declarations or files differ. Files differ by
+    /// their paths' bytes.
     static func differ(_ lhs: Fingerprint?, _ rhs: Fingerprint?) -> Bool {
         guard let lhs, let rhs else { return (lhs == nil) != (rhs == nil) }
-        return lhs.digest != rhs.digest || lhs.entity.kind != rhs.entity.kind || lhs.entity.path != rhs.entity.path
+        return lhs.digest != rhs.digest || lhs.entity.kind != rhs.entity.kind
+            || !ExactPath.isSame(lhs.entity.path, as: rhs.entity.path)
             || lhs.entity.qualifiedName != rhs.entity.qualifiedName
             || !lhs.entity.hasSameDeclarationHeader(as: rhs.entity)
     }

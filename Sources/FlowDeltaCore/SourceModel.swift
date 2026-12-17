@@ -296,8 +296,10 @@ public struct SourceSnapshot: Codable, Hashable, Sendable {
         )
     }
 
+    /// Two snapshots are equal when every field is, their paths byte for byte, as git tells files apart.
     public static func == (lhs: SourceSnapshot, rhs: SourceSnapshot) -> Bool {
-        lhs.path == rhs.path && lhs.revision == rhs.revision && lhs.language == rhs.language && lhs.text == rhs.text
+        ExactPath.isSame(lhs.path, as: rhs.path) && lhs.revision == rhs.revision && lhs.language == rhs.language && lhs
+            .text == rhs.text
             && lhs.goPackageImportPath == rhs.goPackageImportPath && lhs.scriptModuleReexports == rhs
             .scriptModuleReexports && lhs.scriptModuleExplicitExports == rhs.scriptModuleExplicitExports
             && lhs.scriptModuleLocalExports == rhs.scriptModuleLocalExports
@@ -305,7 +307,7 @@ public struct SourceSnapshot: Codable, Hashable, Sendable {
     }
 
     public func hash(into hasher: inout Hasher) {
-        hasher.combine(path)
+        hasher.combine(ExactPath(path))
         hasher.combine(revision)
         hasher.combine(language)
         hasher.combine(text)
@@ -372,6 +374,8 @@ public struct RevisionComparison: Codable, Hashable, Sendable {
     public init(base: RevisionIdentity, target: RevisionIdentity, files: [FileComparison]) {
         self.base = base
         self.target = target
-        self.files = files.sorted { $0.path < $1.path }
+        // Files sort by path as strings do, and two spellings of one path, such as a precomposed and a decomposed
+        // accent, by their bytes.
+        self.files = files.sorted { ExactPath.precedes($0.path, $1.path) }
     }
 }

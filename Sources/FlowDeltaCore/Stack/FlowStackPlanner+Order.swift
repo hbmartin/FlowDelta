@@ -15,8 +15,8 @@ struct StackGraph {
     let slices: [Slice]
     /// The slice of each changed entity.
     let sliceOfEntity: [StableID: Int]
-    /// The slice of each changed file without changed entities, by path.
-    let sliceOfFile: [String: Int]
+    /// The slice of each changed file without changed entities, by the bytes of its path.
+    let sliceOfFile: [ExactPath: Int]
     /// Slice indices in landing order.
     let order: [Int]
     /// The landing position of each slice.
@@ -26,7 +26,7 @@ struct StackGraph {
 
     init(units: [StackUnit], dependencies: [FlowStackDependency]) {
         var unitOfEntity: [StableID: Int] = [:]
-        var sliceOfFile: [String: Int] = [:]
+        var sliceOfFile: [ExactPath: Int] = [:]
         for (unit, value) in units.enumerated() {
             for member in value.members {
                 unitOfEntity[member] = unit
@@ -48,7 +48,7 @@ struct StackGraph {
             for unit in component {
                 sliceOfUnit[unit] = slice
                 if let path = units[unit].filePath {
-                    sliceOfFile[path] = slice
+                    sliceOfFile[ExactPath(path)] = slice
                 }
             }
         }

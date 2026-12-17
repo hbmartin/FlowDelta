@@ -6,9 +6,11 @@ extension EntityMatcher.Run {
         let qualifiedName: String
     }
 
+    /// A file is its path's bytes, so the same declaration in two files whose paths differ only in how an accent is
+    /// composed has two keys.
     private struct SignatureKey: Hashable {
         let kind: EntityKind
-        let path: String
+        let path: ExactPath
         let container: String
         let name: String
     }
@@ -30,7 +32,8 @@ extension EntityMatcher.Run {
     // MARK: Exact names
 
     /// Pairs the same kind and qualified name. Duplicates, such as several extensions of one type or nested
-    /// functions with one name, prefer the same file, then a similar body, then the same rank.
+    /// functions with one name, prefer the same file, then a similar body, then the same rank. The same file is the
+    /// same path byte for byte, as `isSamePath(_:_:)` tells.
     func matchExactNames() {
         let groups = groups(
             oldKey: { ExactKey(kind: self.old.entities[$0].kind, qualifiedName: self.old.entities[$0].qualifiedName) },
@@ -44,7 +47,7 @@ extension EntityMatcher.Run {
             let comparesBodies = max(group.old.count, group.new.count) <= Self.assignmentLimit
             let weights = group.old.enumerated().map { row, oldIndex in
                 group.new.enumerated().map { column, newIndex -> Double? in
-                    let samePath = old.entities[oldIndex].path == new.entities[newIndex].path
+                    let samePath = isSamePath(oldIndex, newIndex)
                     let body = comparesBodies ? old.bag(oldIndex).dice(new.bag(newIndex)) : 0
                     return 0.6 * (samePath ? 1 : 0) + 0.25 * body
                         + 0.15 * group.rankSimilarity(row: row, column: column)
@@ -54,6 +57,12 @@ extension EntityMatcher.Run {
                 record(old: group.old[pair.row], new: group.new[pair.column], tier: .exactName, score: 1)
             }
         }
+    }
+
+    /// Whether the old and the new entity are in one file, whose path has the same bytes on both sides: a path
+    /// spelled with a precomposed accent names another file than one spelled with it decomposed.
+    private func isSamePath(_ oldIndex: Int, _ newIndex: Int) -> Bool {
+        ExactPath.isSame(old.entities[oldIndex].path, as: new.entities[newIndex].path)
     }
 
     // MARK: Signatures
@@ -103,7 +112,7 @@ extension EntityMatcher.Run {
         let entity = side.entities[index]
         return SignatureKey(
             kind: entity.kind,
-            path: entity.path,
+            path: ExactPath(entity.path),
             container: side.containerKeys[index],
             name: entity.name
         )
@@ -127,7 +136,7 @@ extension EntityMatcher.Run {
             let weights = group.old.map { oldIndex in
                 group.new.map { newIndex -> Double? in
                     guard sharesEnoughToPair(oldIndex, newIndex) else { return nil }
-                    let samePath = old.entities[oldIndex].path == new.entities[newIndex].path
+                    let samePath = isSamePath(oldIndex, newIndex)
                     let sameContainer = old.containerKeys[oldIndex] == new.containerKeys[newIndex]
                     let labels = EntityMatcher.tokenDice(old.labels(oldIndex), new.labels(newIndex))
                     return 0.5 * (samePath ? 1 : 0) + 0.3 * (sameContainer ? 1 : 0) + 0.2 * labels

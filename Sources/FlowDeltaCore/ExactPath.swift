@@ -26,3 +26,21 @@ package struct ExactPath: Hashable, Sendable {
         path.utf8.elementsEqual(other.utf8)
     }
 }
+
+extension ExactPath: Comparable {
+    /// Paths sort as strings do, and two spellings of one string sort by their bytes, as `precedes(_:_:)` orders them.
+    package static func < (lhs: Self, rhs: Self) -> Bool {
+        precedes(lhs.path, rhs.path)
+    }
+
+    /// Whether `path` sorts before `other`: as strings do, and for two spellings of one string, such as a precomposed
+    /// and a decomposed accent, by their bytes. Paths that differ as strings keep the order they have always had, and
+    /// two files whose paths differ only in how an accent is composed still come in one order whatever order they
+    /// came in.
+    package static func precedes(_ path: String, _ other: String) -> Bool {
+        if path != other {
+            return path < other
+        }
+        return path.utf8.lexicographicallyPrecedes(other.utf8)
+    }
+}

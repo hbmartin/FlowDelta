@@ -73,7 +73,8 @@ struct SideCallables {
     private(set) var encloser: [StableID: StableID] = [:]
     /// What each Python, Go, TypeScript and JavaScript file's imports say, by path.
     let imports: [ExactPath: CallImports]
-    let scriptModulesByStem: [String: [String: ScriptModuleFacts]]
+    /// Each TypeScript and JavaScript file's module facts, by its path's stem and then its path.
+    let scriptModulesByStem: [ExactPath: [ExactPath: ScriptModuleFacts]]
     let goPackagePaths: [ExactPath: String]
     let rustModules: RustModules.Index
     let modulePythonImports: [ExactPath: PythonModuleImports]
@@ -92,7 +93,7 @@ struct SideCallables {
         scriptModulesByStem = snapshots.reduce(into: [:]) { result, snapshot in
             guard let facts = index.reader(forPath: snapshot.path, side: side)?.scriptFacts else { return }
             let stem = MemberImports.scriptStem(of: snapshot.path)
-            result[stem, default: [:]][snapshot.path] = facts
+            result[ExactPath(stem), default: [:]][ExactPath(snapshot.path)] = facts
         }
         goPackagePaths = snapshots.reduce(into: [:]) { $0[ExactPath($1.path)] = $1.goPackageImportPath }
         rustModules = index.rustModules[side] ?? RustModules.Index(snapshots: snapshots)
@@ -215,8 +216,22 @@ extension SideCallables {
         guard let paths = MemberImports.scriptModulePaths(for: module, importedBy: importer) else { return nil }
         let stems = paths.map { $0.isEmpty ? ["index"] : [$0, $0 + "/index"] }
         guard module.hasPrefix("@/") || module.hasPrefix("~/") else { return stems.flatMap(\.self) }
-        let matching = stems.filter { group in group.contains { scriptModulesByStem[$0]?.isEmpty == false } }
+        let matching = stems.filter { group in
+            group.contains { scriptModulesByStem[ExactPath($0)]?.isEmpty == false }
+        }
         return matching.count == 1 ? matching[0] : []
+    }
+
+    /// The files whose path, without its extension, is the stem byte for byte, with their module facts.
+    func scriptModules(stem: String) -> [ScriptModule] {
+        (scriptModulesByStem[ExactPath(stem)] ?? [:]).map { (key: $0.key.path, value: $0.value) }
+    }
+
+    /// Whether the file at the path is one of the module's, whose stems are `stems`: whether its path without its
+    /// extension is one of them byte for byte, as git tells files apart.
+    static func isScriptModule(_ path: String, among stems: [String]) -> Bool {
+        let stem = MemberImports.scriptStem(of: path)
+        return stems.contains { ExactPath.isSame($0, as: stem) }
     }
 
     /// The file that `require(module)` loads, as Node finds it, or the TypeScript source compiled to that file: an
@@ -254,11 +269,12 @@ extension SideCallables {
     /// The file of the stem with the exact extension, or else its only file with one of the source extensions; nil
     /// when it has neither, and empty when it has several sources.
     private func scriptModule(_ stem: String, exact: String, sources: [String]) -> [ScriptModule]? {
-        if let facts = scriptModulesByStem[stem]?[stem + exact] {
+        let files = scriptModulesByStem[ExactPath(stem)]
+        if let facts = files?[ExactPath(stem + exact)] {
             return [(stem + exact, facts)]
         }
         let found = sources.compactMap { suffix in
-            scriptModulesByStem[stem]?[stem + suffix].map { (key: stem + suffix, value: $0) }
+            files?[ExactPath(stem + suffix)].map { (key: stem + suffix, value: $0) }
         }
         return found.isEmpty ? nil : found.count == 1 ? found : []
     }

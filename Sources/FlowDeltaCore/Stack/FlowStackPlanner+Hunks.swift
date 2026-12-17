@@ -18,7 +18,7 @@ struct StackAlignment {
         sliceHunks = Array(repeating: [], count: graph.slices.count)
         for file in files {
             var owners = Set(file.entityIDs.compactMap { graph.sliceOfEntity[$0] })
-            if let slice = graph.sliceOfFile[file.path] {
+            if let slice = graph.sliceOfFile[ExactPath(file.path)] {
                 owners.insert(slice)
             }
             guard !owners.isEmpty else { continue }
@@ -113,13 +113,19 @@ private struct StackLineCandidates {
     init(file: StackFile, graph: StackGraph, index: StackEntityIndex) {
         for id in file.entityIDs {
             guard let change = index.entries[id]?.change, let slice = graph.sliceOfEntity[id] else { continue }
-            if let entity = change.old, entity.path == file.comparison.old?.path {
+            if let entity = change.old, Self.isEntity(entity, in: file.comparison.old) {
                 old.append(Candidate(lines: entity.range.stackLines, slice: slice))
             }
-            if let entity = change.new, entity.path == file.comparison.new?.path {
+            if let entity = change.new, Self.isEntity(entity, in: file.comparison.new) {
                 new.append(Candidate(lines: entity.range.stackLines, slice: slice))
             }
         }
+    }
+
+    /// Whether the entity is in the snapshot's file: whether its path has the snapshot's path's bytes, as git tells
+    /// files apart.
+    private static func isEntity(_ entity: SourceEntity, in snapshot: SourceSnapshot?) -> Bool {
+        snapshot.map { ExactPath.isSame(entity.path, as: $0.path) } ?? false
     }
 
     func owners(of hunk: UnifiedDiffHunk) -> Set<Int> {

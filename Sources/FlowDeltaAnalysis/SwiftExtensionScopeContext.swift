@@ -6,6 +6,8 @@ import FlowDeltaParse
 
 /// A compiler-resolved relationship between an extension and its nominal declaration.
 public struct SwiftExtensionBinding: Hashable, Sendable {
+    /// A place in a file. Two locations are equal when their paths are byte for byte, as git tells files apart, so
+    /// locations in two files whose paths differ only in how an accent is composed differ.
     public struct Location: Hashable, Sendable {
         public let path: String
         /// Zero-based UTF-8 offset of the declaration name, starting at its first component.
@@ -14,6 +16,15 @@ public struct SwiftExtensionBinding: Hashable, Sendable {
         public init(path: String, utf8Offset: Int) {
             self.path = path
             self.utf8Offset = utf8Offset
+        }
+
+        public static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.utf8Offset == rhs.utf8Offset && ExactPath.isSame(lhs.path, as: rhs.path)
+        }
+
+        public func hash(into hasher: inout Hasher) {
+            hasher.combine(ExactPath(path))
+            hasher.combine(utf8Offset)
         }
     }
 
@@ -57,14 +68,14 @@ extension SwiftExtensionScopeContext {
     func resolve(
         for files: [FileFlowDelta],
         target: RevisionIdentity,
-        analyses: [String: SourceFileAnalysis],
+        analyses: [ExactPath: SourceFileAnalysis],
         unavailablePaths: Set<String> = [],
         limits: AnalysisLimits
     ) throws -> ConcernTypeScopes {
         try Task.checkCancellation()
         let inputs = TypeScopeInputs(files: files)
         let facts = inputs.requests.compactMapValues { request in
-            analyses[request.snapshot.path].map { request.collect(in: $0.tree.root) }
+            analyses[ExactPath(request.snapshot.path)].map { request.collect(in: $0.tree.root) }
         }
         let matchesTarget = targetRevision == target
         if !matchesTarget, !bindings.isEmpty {
@@ -73,13 +84,14 @@ extension SwiftExtensionScopeContext {
             )
         }
         let activeBindings = matchesTarget ? bindings : []
-        let verifiedPaths: Set<String> = activeBindings.isEmpty ? [] : Set(analyses.values.compactMap { analysis in
+        let verifiedPaths: Set<ExactPath> = activeBindings.isEmpty ? [] : Set(analyses.values.compactMap { analysis in
             let snapshot = analysis.tree.snapshot
-            return snapshot.language == .swift && snapshot.revision == target ? snapshot.path : nil
+            return snapshot.language == .swift && snapshot.revision == target ? ExactPath(snapshot.path) : nil
         })
         var resolver = SwiftExtensionScopes(files: facts, bindings: activeBindings, verifiedPaths: verifiedPaths)
         if !activeBindings.isEmpty {
-            let comparisonPaths = Set(files.compactMap { $0.comparison.new?.path }).union(unavailablePaths)
+            let comparisonPaths = Set(files.compactMap { $0.comparison.new.map { ExactPath($0.path) } })
+                .union(unavailablePaths.map(ExactPath.init))
             try loadReachableNominals(
                 using: &resolver,
                 analyses: analyses,
@@ -93,13 +105,13 @@ extension SwiftExtensionScopeContext {
 
     private func loadReachableNominals(
         using resolver: inout SwiftExtensionScopes,
-        analyses: [String: SourceFileAnalysis],
-        comparisonPaths: Set<String>,
+        analyses: [ExactPath: SourceFileAnalysis],
+        comparisonPaths: Set<ExactPath>,
         limits: AnalysisLimits
     ) throws {
         var pending = resolver.changedBodyExtensions
         guard !pending.isEmpty else { return }
-        let sources = Dictionary(grouping: supplementalSources, by: \.path)
+        let sources = Dictionary(grouping: supplementalSources, by: { ExactPath($0.path) })
         var visited: Set<SwiftExtensionBinding.Location> = []
         var attemptedPaths = Set(resolver.files.keys)
         var remaining = max(0, limits.maximumChangedFiles)
@@ -111,15 +123,15 @@ extension SwiftExtensionScopeContext {
             guard visited.insert(occurrence).inserted, let nominal = resolver.nominalMatch(for: occurrence) else {
                 continue
             }
-            let path = nominal.location.path
+            let path = ExactPath(nominal.location.path)
             if attemptedPaths.insert(path).inserted {
                 if resolver.verifiedPaths.contains(path), let analysis = analyses[path] {
                     let facts = TypeScopeFacts(in: analysis.tree.root, language: .swift, requestedBodies: [])
                     resolver.addVerifiedFile(facts, at: path)
                 } else if comparisonPaths.contains(path) {
-                    Self.logSkippedDependency(path, reason: .unverifiedComparisonSnapshot)
+                    Self.logSkippedDependency(path.path, reason: .unverifiedComparisonSnapshot)
                 } else if let facts = try supplementalFacts(
-                    at: path, from: sources[path], limits: limits, remaining: &remaining
+                    at: path.path, from: sources[path], limits: limits, remaining: &remaining
                 ) {
                     resolver.addVerifiedFile(facts, at: path)
                 }

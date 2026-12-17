@@ -8,6 +8,9 @@
 /// Types are known by their full paths (`typePath(of:)`), such as `["FeatureA", "State"]`, so that types which share a
 /// last name stay apart; `resolve(type:in:)` says which one a name means where a reader is, and
 /// `canSee(type:in:from:named:)` whether the reader can name the type that a given file declares or extends.
+///
+/// Its maps by file key each file by the bytes of its path, as git tells files apart, so two files whose paths differ
+/// only in how an accent is composed keep their own reader, entities and declarations.
 package struct MemberIndex: Sendable {
     /// A side of the revision.
     package enum Side: Hashable, Sendable {
@@ -20,12 +23,12 @@ package struct MemberIndex: Sendable {
     private let base: Declarations
     private let target: Declarations
     /// Each path's entities on each side, in file order, whichever files' changes hold them.
-    private let entitiesByPath: [Side: [String: [SourceEntity]]]
+    private let entitiesByPath: [Side: [ExactPath: [SourceEntity]]]
     /// Each path's reader on each side, of its entities and of the snapshot whose path it is.
-    let readers: [Side: [String: MemberReader]]
+    let readers: [Side: [ExactPath: MemberReader]]
     let swiftProtocols: [Side: [String: [SourceEntity]]]
     /// Each path's protocol and extension bodies on each side.
-    private let swiftContainers: [Side: [String: SwiftMemberContainers]]
+    private let swiftContainers: [Side: [ExactPath: SwiftMemberContainers]]
     let localScriptClasses: ScriptLocalClassIndex
     let scriptModulePaths: [Side: ScriptModulePaths]
     struct PythonDeclarations {
@@ -39,8 +42,8 @@ package struct MemberIndex: Sendable {
         }
     }
 
-    let pythonDeclarations: [Side: [String: PythonDeclarations]]
-    let pythonNamespaces: [Side: [String: PythonPackageBindings]]
+    let pythonDeclarations: [Side: [ExactPath: PythonDeclarations]]
+    let pythonNamespaces: [Side: [ExactPath: PythonPackageBindings]]
     package let rustModules: [Side: RustModules.Index]
     let pythonModuleCandidates: [Side: [String: Set<String>]]
 
@@ -53,20 +56,20 @@ package struct MemberIndex: Sendable {
     package init(files: [FileFlowDelta]) {
         // A path's entities and snapshot go together, even when a file that comes first holds an entity moved out of
         // that path: an added file's change can hold the base side of an entity from the file it moved out of.
-        var snapshots: [Side: [String: SourceSnapshot]] = [:]
-        var entities: [Side: [String: [SourceEntity]]] = [:]
+        var snapshots: [Side: [ExactPath: SourceSnapshot]] = [:]
+        var entities: [Side: [ExactPath: [SourceEntity]]] = [:]
         for file in files {
             for (side, snapshot) in [(Side.base, file.comparison.old), (.target, file.comparison.new)] {
-                if let snapshot, snapshots[side]?[snapshot.path] == nil {
-                    snapshots[side, default: [:]][snapshot.path] = snapshot
+                if let snapshot, snapshots[side]?[ExactPath(snapshot.path)] == nil {
+                    snapshots[side, default: [:]][ExactPath(snapshot.path)] = snapshot
                 }
             }
             for change in file.entityChanges {
                 if let old = change.old {
-                    entities[.base, default: [:]][old.path, default: []].append(old)
+                    entities[.base, default: [:]][ExactPath(old.path), default: []].append(old)
                 }
                 if let new = change.new {
-                    entities[.target, default: [:]][new.path, default: []].append(new)
+                    entities[.target, default: [:]][ExactPath(new.path), default: []].append(new)
                 }
             }
         }
@@ -81,11 +84,11 @@ package struct MemberIndex: Sendable {
             .target: MemberTypeNames(snapshots: files.compactMap(\.comparison.new), rustIndex: rustModules[.target])
         ]
 
-        var pathReaders: [Side: [String: MemberReader]] = [:]
+        var pathReaders: [Side: [ExactPath: MemberReader]] = [:]
         for side in [Side.base, .target] {
             let owned = snapshots[side] ?? [:]
             let held = entities[side] ?? [:]
-            let ordered = owned.values.sorted { $0.path < $1.path }
+            let ordered = owned.values.sorted { ExactPath.precedes($0.path, $1.path) }
             let supplemental = ordered.reduce(into: [String: [MemberModuleImport]]()) { result, snapshot in
                 result.merge(snapshot.scriptModuleReexports ?? [:], uniquingKeysWith: { first, _ in first })
             }
@@ -96,17 +99,16 @@ package struct MemberIndex: Sendable {
                 result.merge(snapshot.scriptModuleLocalExports ?? [:], uniquingKeysWith: { first, _ in first })
             }
             // A path that no snapshot has still reads its entities' bodies, but it imports nothing.
-            for path in Set(owned.keys).union(held.keys).union(supplemental.keys).union(explicit.keys)
-                .union(localExports.keys)
-            {
+            let metadataPaths = Set(supplemental.keys).union(explicit.keys).union(localExports.keys).map(ExactPath.init)
+            for path in Set(owned.keys).union(held.keys).union(metadataPaths) {
                 let namespace = pythonNamespaces[side]?[path]?.receiverNamespace
                 pathReaders[side, default: [:]][path] = MemberReader(
                     entities: held[path] ?? [],
                     snapshot: owned[path],
                     typeNames: names[side] ?? MemberTypeNames(snapshots: []),
-                    supplementalReexports: supplemental[path] ?? [],
-                    supplementalExplicitExports: explicit[path] ?? [],
-                    supplementalLocalExports: localExports[path],
+                    supplementalReexports: supplemental[path.path] ?? [],
+                    supplementalExplicitExports: explicit[path.path] ?? [],
+                    supplementalLocalExports: localExports[path.path],
                     scriptClasses: localClasses.membership[side] ?? [:],
                     pythonCaptures: captureIndices[side]?[path],
                     pythonNamespace: namespace ?? PythonReceiverNamespace()
@@ -147,8 +149,8 @@ package struct MemberIndex: Sendable {
     }
 
     private static func indexPythonDeclarations(
-        _ entities: [Side: [String: [SourceEntity]]], namespaces: [Side: [String: PythonPackageBindings]]
-    ) -> [Side: [String: PythonDeclarations]] {
+        _ entities: [Side: [ExactPath: [SourceEntity]]], namespaces: [Side: [ExactPath: PythonPackageBindings]]
+    ) -> [Side: [ExactPath: PythonDeclarations]] {
         entities.reduce(into: [:]) { result, entry in
             let (side, paths) = entry
             result[side] = paths.filter { namespaces[side]?[$0.key] != nil }.mapValues(PythonDeclarations.init)
@@ -164,27 +166,27 @@ package struct MemberIndex: Sendable {
     /// The reader of the path on the side: of the entities at that path, whichever analyzed files' changes hold them,
     /// and of the snapshot whose path it is. Nil when no analyzed file has the path on the side.
     package func reader(forPath path: String, side: Side) -> MemberReader? {
-        readers[side]?[path]
+        readers[side]?[ExactPath(path)]
     }
 
     /// The entities at the path on the side, in file order, whichever analyzed files' changes hold them.
     private static func pythonCaptures(
-        in entities: [Side: [String: [SourceEntity]]], namespaces: [Side: [String: PythonPackageBindings]]
-    ) -> [Side: [String: PythonCaptureIndex]] {
-        entities.reduce(into: [Side: [String: PythonCaptureIndex]]()) { result, entry in
+        in entities: [Side: [ExactPath: [SourceEntity]]], namespaces: [Side: [ExactPath: PythonPackageBindings]]
+    ) -> [Side: [ExactPath: PythonCaptureIndex]] {
+        entities.reduce(into: [Side: [ExactPath: PythonCaptureIndex]]()) { result, entry in
             let (side, files) = entry
-            for (path, declarations) in files where SourceLanguage(path: path) == .python {
+            for (path, declarations) in files where SourceLanguage(path: path.path) == .python {
                 let namespace = namespaces[side]?[path]?.receiverNamespace ?? PythonReceiverNamespace()
                 result[side, default: [:]][path] = PythonCaptureIndex(declarations, namespace: namespace)
             }
         }
     }
 
-    private static func indexPythonModulePaths(in pathReaders: [Side: [String: MemberReader]])
+    private static func indexPythonModulePaths(in pathReaders: [Side: [ExactPath: MemberReader]])
         -> [Side: [String: Set<String>]]
     {
         pathReaders.mapValues { paths in
-            paths.keys.reduce(into: [String: Set<String>]()) { result, path in
+            paths.keys.map(\.path).reduce(into: [String: Set<String>]()) { result, path in
                 guard path.hasSuffix(".py") else { return }
                 let parts = path.split(separator: "/")
                 if let name = parts.last {
@@ -198,7 +200,7 @@ package struct MemberIndex: Sendable {
     }
 
     func entities(atPath path: String, side: Side) -> [SourceEntity] {
-        entitiesByPath[side]?[path] ?? []
+        entitiesByPath[side]?[ExactPath(path)] ?? []
     }
 
     /// The members an entity of one side reads, with the receiver of each name after `.` or `?.` by its token's
@@ -214,7 +216,9 @@ package struct MemberIndex: Sendable {
             }
     }
 
-    private static func protocols(in entities: [Side: [String: [SourceEntity]]]) -> [Side: [String: [SourceEntity]]] {
+    private static func protocols(in entities: [Side: [ExactPath: [SourceEntity]]])
+        -> [Side: [String: [SourceEntity]]]
+    {
         entities.mapValues { paths in
             Dictionary(grouping: paths.values.joined().filter { $0.body.kind == "protocol_body" }, by: \.name)
         }
@@ -386,12 +390,12 @@ package struct MemberIndex: Sendable {
 
     /// Whether the method is declared in the body of a protocol of its own type path, in its own file.
     package func isSwiftProtocolRequirement(_ entity: SourceEntity, side: Side) -> Bool {
-        swiftContainers[side]?[entity.path]?.isRequirement(entity) == true
+        swiftContainers[side]?[ExactPath(entity.path)]?.isRequirement(entity) == true
     }
 
     /// Whether the method is declared in the body of an extension of its own type path, in its own file.
     package func isSwiftExtensionMember(_ entity: SourceEntity, side: Side) -> Bool {
-        swiftContainers[side]?[entity.path]?.isExtensionMember(entity) == true
+        swiftContainers[side]?[ExactPath(entity.path)]?.isExtensionMember(entity) == true
     }
 
     /// The full path of the type an entity is or is declared in, outermost name first, with dotted names such as an
@@ -422,7 +426,7 @@ package struct MemberIndex: Sendable {
            })
         {
             let found = scriptTypeOrigins(named: name, from: scope, reader: reader)
-            let types = Set(found.filter { $0.path != scope.path }.map(\.typePath))
+            let types = Set(found.filter { !ExactPath.isSame($0.path, as: scope.path) }.map(\.typePath))
             return types.count == 1 ? types.first : nil
         }
         let reader = reader(forPath: scope.path, side: scope.side)
@@ -538,7 +542,7 @@ package struct MemberIndex: Sendable {
     private func canSeeImportedType(_ typePath: [String], in path: String, from scope: MemberScope, named name: String?)
         -> Bool
     {
-        guard path != scope.path else { return true }
+        guard !ExactPath.isSame(path, as: scope.path) else { return true }
         guard let exported = typePath.first, !units(declaring: typePath, in: scope).contains(scope.path),
               let importer = reader(forPath: scope.path, side: scope.side)
         else { return false }
@@ -578,10 +582,13 @@ struct MemberDeclarationTables {
 }
 
 /// Where a reader is, which decides what a type name in it can mean (`MemberIndex.resolve(type:in:)`) and which
-/// files' types it can name (`MemberIndex.canSee(type:in:from:named:)`).
+/// files' types it can name (`MemberIndex.canSee(type:in:from:named:)`). Scopes in two files whose paths differ only
+/// in how an accent is composed are two scopes.
 package struct MemberScope: Hashable, Sendable {
     /// The reader's file.
     package let path: String
+    /// The reader's file by its path's bytes, which tells two such scopes apart.
+    let file: ExactPath
     /// The full path of the type the reader is or is in (`MemberIndex.typePath(of:)`); empty outside any type.
     package let typePath: [String]
     package let family: MemberFamily
@@ -594,6 +601,7 @@ package struct MemberScope: Hashable, Sendable {
 
     package init(path: String, family: MemberFamily, side: MemberIndex.Side, typePath: [String] = []) {
         self.path = path
+        file = ExactPath(path)
         self.typePath = typePath
         self.family = family
         self.side = side
@@ -610,6 +618,7 @@ package struct MemberScope: Hashable, Sendable {
         isTest: Bool? = nil
     ) {
         path = entity.path
+        file = ExactPath(entity.path)
         self.typePath = typePath ?? MemberIndex.typePath(of: entity)
         self.family = family
         self.side = side

@@ -80,7 +80,9 @@ public struct RevisionFlowDeltaReport: Codable, Hashable, Sendable {
     ) {
         self.base = base
         self.target = target
-        self.files = files.sorted { $0.path < $1.path }
+        // Files sort by path as strings do, and two spellings of one path, such as a precomposed and a decomposed
+        // accent, by their bytes.
+        self.files = files.sorted { ExactPath.precedes($0.path, $1.path) }
         self.callGraph = callGraph
         self.diagnostics = diagnostics
         self.concerns = concerns
