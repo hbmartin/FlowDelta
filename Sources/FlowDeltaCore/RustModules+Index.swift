@@ -113,6 +113,9 @@ extension RustModules {
         let moduleVisibilities: [Module: Set<UseVisibility>]
         let arrayLengths: [Module: Set<LocatedUse<ArrayLengthConstant>>]
         let typePaths: Set<Module>
+        /// The items of the type namespace that each body of their module declares with no configuration predicate of
+        /// their own (`indexUnconditionalTypePaths(_:declarations:)`).
+        let unconditionalTypePaths: Set<Module>
         private let productionTestNamedFiles: Set<String>
         package let externalCrates: [String: Set<String>]
         /// The library crates of each binary, test, example or bench crate's package (`packageLibraries(of:)`).
@@ -177,6 +180,7 @@ extension RustModules {
                 resolved, declarations: declarations, entries: \.arrayLengths, inline: \.path
             )
             typePaths = Self.indexPaths(resolved, declarations: declarations, entries: \.typePaths)
+            unconditionalTypePaths = Self.indexUnconditionalTypePaths(resolved, declarations: declarations)
             exports = Self.indexExports(resolved, declarations: declarations, entries: \.exports, inline: \.module)
             exportGlobs = Self.indexExports(
                 resolved, declarations: declarations, entries: \.exportGlobs, inline: \.module

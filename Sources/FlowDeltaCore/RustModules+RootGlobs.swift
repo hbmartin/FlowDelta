@@ -82,6 +82,50 @@ extension RustModules.Index {
         return visibilities
     }
 
+    /// The items of the type namespace that are there wherever their module is: those that each body of the module,
+    /// a file that is the module or an inline `mod` item of it, declares with no `#[cfg]` or `#[cfg_attr]` of their
+    /// own. A predicate on the `mod` item or file around such an item removes the module with it, but one on the item
+    /// itself, or alternate bodies under distinct predicates of which only some declare it, leave the module without
+    /// the item where the predicate fails. A file whose encoding does not say which of its items have a predicate
+    /// declares none of them so.
+    static func indexUnconditionalTypePaths(
+        _ resolved: [String: Set<RustModules.Module>], declarations: [String: RustModules.ModuleDeclarations]
+    ) -> Set<RustModules.Module> {
+        var bodies: [RustModules.Module: Int] = [:]
+        var declared: [RustModules.Module: Int] = [:]
+        for (file, owners) in resolved {
+            guard let facts = declarations[file] else { continue }
+            var inline: [[String]: Int] = [[]: 1]
+            for path in facts.declared {
+                inline[path, default: 0] += 1
+            }
+            for path in facts.external {
+                inline[path, default: 0] -= 1
+            }
+            var types: [[String]: Int] = [:]
+            if let conditional = facts.conditionalTypePaths {
+                for path in facts.typePaths ?? [] {
+                    types[path, default: 0] += 1
+                }
+                for path in conditional {
+                    types[path, default: 0] -= 1
+                }
+            }
+            for owner in owners {
+                for (path, count) in inline where count > 0 {
+                    bodies[.init(crate: owner.crate, path: owner.path + path), default: 0] += count
+                }
+                for (path, count) in types where count > 0 {
+                    declared[.init(crate: owner.crate, path: owner.path + path), default: 0] += count
+                }
+            }
+        }
+        return Set(declared.compactMap { type, count in
+            let module = RustModules.Module(crate: type.crate, path: Array(type.path.dropLast()))
+            return count >= bodies[module, default: Int.max] ? type : nil
+        })
+    }
+
     /// What a 2015 path that starts with `::` names at the crate root: the root's module of its first segment, or
     /// the path that the root's own `use` of that name expands to, or else a module of that name that a glob of the
     /// root brings in, as a `use` named like its own head that names no module (`use ::x::x;` for a function) leaves
@@ -197,8 +241,10 @@ extension RustModules.Index {
     /// with structs, enums, unions, traits and type aliases, and in it what `source` declares or imports shadows what
     /// its globs bring in. A module that `source` declares counts where its visibility reaches the root, and also
     /// where no visibility is recorded for it at all, as in earlier encodings, which so read as they did before
-    /// visibilities were recorded. Any other item of the type namespace that `source` declares under the name
-    /// shadows, whatever its visibility, and names no module. Otherwise its own `use` declarations of the name that
+    /// visibilities were recorded. Any other item of the type namespace that `source` declares under the name, and
+    /// that is there wherever `source` is (`Index.indexUnconditionalTypePaths(_:declarations:)`), shadows, whatever
+    /// its visibility, and names no module. One that a configuration predicate may remove does not, as whether it is
+    /// there is unknown, and the name reads as where it is not. Otherwise its own `use` declarations of the name that
     /// may bind a type or a module decide, and those that reach the root count for the modules they name; where it
     /// has none, as where each binds only a value (`bindsOnlyValue(_:in:reading:)`), its globs that reach the root are
     /// read for the name in turn. The answer settles for the query (`RootReading.settle(_:_:)`).
@@ -226,7 +272,7 @@ extension RustModules.Index {
                 }
                 continue
             }
-            guard !typePaths.contains(child) else { continue }
+            guard !unconditionalTypePaths.contains(child) else { continue }
             func targets(_ path: [String], file: String, absolute: Bool) -> Set<RustModules.Module> {
                 useTargets(path, absolute: absolute, file: file, in: module, reading: reading)
             }
