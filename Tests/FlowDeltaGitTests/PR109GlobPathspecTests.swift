@@ -256,4 +256,92 @@ final class PR109GlobPathspecTests: XCTestCase {
         XCTAssertLessThan(seconds, 1, "\(seconds) seconds of CPU time")
         XCTAssertEqual(try Self.unifiedDiffs(in: log), [])
     }
+
+    /// Within the limit, a comparison can still list many more paths, in languages FlowDelta does not read, that git
+    /// can pair with any file. Each glob was compared with every path of as many bytes, so the work grew with the
+    /// product of the changes and the paths. It now grows about as they do: sixteen times as many of each take
+    /// about sixteen times as long, and well under the 256 times the product would.
+    func testFindingTheGlobsThatSelectAnotherPathGrowsAboutAsThePathsDo() {
+        /// The changes and listed paths of a comparison of `size` files named outside ASCII, beside four times as
+        /// many other paths of as many bytes, none of which a glob selects.
+        func scan(_ size: Int) -> () -> Void {
+            let names = (0 ..< size).map { "Caf\u{E9}/" + String(String($0 + 100_000).dropFirst()) }
+            let changes = names.map { Self.change($0 + ".swift", $0 + ".swift") }
+            let others = names.flatMap { name in ["x", "y", "z", "w"].map { Self.change(nil, name + ".\($0)wift") } }
+            let listed = changes + others
+            return {
+                let noted = GitRawDiff.notingSharedGlobPathspecs(in: changes, listed: listed)
+                XCTAssertFalse(noted.contains(where: \.sharesGlobPathspec))
+            }
+        }
+        func fastest(_ size: Int) -> Double {
+            let work = scan(size)
+            work()
+            return (0 ..< 5).map { _ in
+                let start = Self.threadTime()
+                work()
+                return Self.threadTime() - start
+            }.min() ?? 0
+        }
+        let small = fastest(32)
+        let growth = fastest(32 * 16) / max(small, 1e-6)
+
+        XCTAssertLessThan(growth, 64, "\(growth) times as long")
+    }
+
+    /// The CPU time the calling thread has run for, in seconds.
+    private static func threadTime() -> Double {
+        var time = timespec()
+        clock_gettime(CLOCK_THREAD_CPUTIME_ID, &time)
+        return Double(time.tv_sec) + Double(time.tv_nsec) / 1e9
+    }
+
+    /// The changes noted as sharing their glob pathspecs are those a comparison of each glob with every listed path
+    /// finds, over paths made of ASCII, accents, slashes and the characters a glob escapes.
+    func testFindingTheGlobsThatSelectAnotherPathAgreesWithComparingEveryPath() {
+        let parts = ["a", "b", "/", "?", "*", "\\", "[", "\u{E9}", "\u{E8}", "e\u{301}", "??"]
+        var state: UInt64 = 0x9E37_79B9_7F4A_7C15
+        func next(_ bound: Int) -> Int {
+            state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            return Int((state >> 33) % UInt64(bound))
+        }
+        func path() -> String {
+            (0 ..< 1 + next(5)).map { _ in parts[next(parts.count)] }.joined()
+        }
+        for round in 0 ..< 40 {
+            let listed = (0 ..< 40).map { _ in
+                switch next(3) {
+                case 0: Self.change(nil, path())
+                case 1: Self.change(path(), nil)
+                default: Self.change(path(), path())
+                }
+            }
+            let noted = GitRawDiff.notingSharedGlobPathspecs(in: listed, listed: listed)
+            for (change, result) in zip(listed, noted) {
+                XCTAssertEqual(
+                    result.sharesGlobPathspec,
+                    Self.sharesGlobPathspec(change, listed: listed),
+                    "round \(round): \(change.pathArguments.map { Array($0.utf8) })"
+                )
+            }
+        }
+    }
+
+    /// Whether the glob of one of the paths of `change` outside ASCII selects another path of `listed`, found by
+    /// comparing it with every path: one of as many bytes that agrees with it, one that reads as its pattern does,
+    /// or one under a directory of that name when one of the change's own paths lies there too.
+    private static func sharesGlobPathspec(_ change: GitRawChange, listed: [GitRawChange]) -> Bool {
+        let own = change.pathArguments.map { Array($0.utf8) }
+        let paths = listed.flatMap { [$0.oldPath, $0.newPath].compactMap(\.self) }.map { Array($0.utf8) }
+        return change.pathArguments.filter { !GitPath.isASCII($0) }.contains { path in
+            let pattern = Array(GitPath.globPathspec(path).utf8.dropFirst(":(glob)".utf8.count))
+            let directory = pattern + [UInt8(ascii: "/")]
+            let holdsOwn = own.contains { $0.starts(with: directory) }
+            return paths.contains { other in
+                guard !own.contains(other) else { return false }
+                return GitPath.globSelects(Array(path.utf8), other) || other == pattern
+                    || (holdsOwn && other.starts(with: directory))
+            }
+        }
+    }
 }

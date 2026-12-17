@@ -137,23 +137,24 @@ enum GitRawDiff {
     }
 
     /// Gives each of `changes` renamed into a directory of its old name, or out of one of its new name, the other
-    /// paths of `listed`, the changes `git diff --raw` listed, under that directory, whatever their language.
+    /// paths of `listed`, the changes `git diff --raw` listed, under that directory, whatever their language. They
+    /// are found by binary search in a `GitListedPaths`, made only when such a rename needs it.
     static func notingChangedPathsBesideRenames(in changes: [GitRawChange], listed: [GitRawChange]) -> [GitRawChange] {
         let holding = changes.map { change in
             change.renamedPaths
                 .flatMap { GitUnifiedDiffCommand.directoryHoldingRename(oldPath: $0.old, newPath: $0.new) }
         }
         guard holding.contains(where: { $0 != nil }) else { return changes }
-        let paths = listed.flatMap { [$0.oldPath, $0.newPath].compactMap(\.self) }
-        var changes = changes
-        for (index, directory) in holding.enumerated() {
-            guard let directory, let renamed = changes[index].renamedPaths else { continue }
-            changes[index].changedPathsBesideRename = GitPath.distinctSorted(paths.filter { path in
-                GitPath.hasPrefix(path, directory) && !GitPath.isSame(path, as: renamed.old)
-                    && !GitPath.isSame(path, as: renamed.new)
-            })
+        let paths = GitListedPaths(listed)
+        return zip(changes, holding).map { change, directory in
+            guard let directory, let renamed = change.renamedPaths else { return change }
+            var change = change
+            let own = [renamed.old, renamed.new].map { Array($0.utf8) }
+            // The paths came from strings, so their bytes are UTF-8.
+            change.changedPathsBesideRename = paths.paths(startingWith: directory).filter { !own.contains($0) }
+                .compactMap { String(bytes: $0, encoding: .utf8) }
+            return change
         }
-        return changes
     }
 
     /// Notes, for each of `changes`, whether the glob pathspec of one of its paths outside ASCII, with the exclusions
@@ -162,28 +163,39 @@ enum GitRawDiff {
     /// select, as `GitPath.globSelects(_:_:)` says, a path that reads as its pattern does, or a path under a directory
     /// of that name that the change's diff does not leave out, since one of the change's own paths lies there too.
     /// Paths are compared by their bytes.
+    ///
+    /// Each glob is compared only with the paths that could match it, which a `GitListedPaths` finds by binary
+    /// search, and all of them together take at most `maximumGlobSteps` steps. A change whose globs are not compared
+    /// within them is noted as sharing one, so that it is diffed with the whole comparison, as git paired it.
     static func notingSharedGlobPathspecs(in changes: [GitRawChange], listed: [GitRawChange]) -> [GitRawChange] {
         guard changes.contains(where: { !$0.pathArguments.allSatisfy(GitPath.isASCII) }) else { return changes }
-        let all = listed.flatMap { [$0.oldPath, $0.newPath].compactMap(\.self) }
-        let paths = Dictionary(grouping: all) { $0.utf8.count }
+        let paths = GitListedPaths(listed)
+        var budget = maximumGlobSteps
         return changes.map { change in
             var change = change
             let own = change.pathArguments
-            let isOwn = { (other: String) in own.contains { GitPath.isSame($0, as: other) } }
+            let ownBytes = own.map { Array($0.utf8) }
             change.sharesGlobPathspec = own.contains { path in
                 guard !GitPath.isASCII(path) else { return false }
                 let pattern = GitPath.globPattern(path)
-                let holdsOwn = GitPath.globDirectoryHolds(path, oneOf: own)
-                return all.contains { other in
-                    !isOwn(other) && (GitPath.isSame(other, as: pattern) || holdsOwn
-                        && GitPath.hasPrefix(other, pattern + "/"))
-                } || paths[path.utf8.count, default: []].contains { other in
-                    GitPath.globSelects(path, other) && !isOwn(other)
+                let patternBytes = Array(pattern.utf8)
+                if !ownBytes.contains(patternBytes), paths.contains(patternBytes) {
+                    return true
                 }
+                if GitPath.globDirectoryHolds(path, oneOf: own),
+                   paths.paths(startingWith: pattern + "/").contains(where: { !ownBytes.contains($0) })
+                {
+                    return true
+                }
+                return paths.globSelectsAnother(Array(path.utf8), besides: ownBytes, budget: &budget) ?? true
             }
             return change
         }
     }
+
+    /// The most steps `notingSharedGlobPathspecs(in:listed:)` takes to compare the globs of a comparison's changes
+    /// with its paths, as `GitListedPaths.globSelectsAnother(_:besides:budget:)` counts them.
+    static let maximumGlobSteps = 1 << 22
 
     /// Parses records of the form `:<old mode> <new mode> <old object> <new object> <status>`, each followed by its
     /// path, or by the old and new paths for a rename or copy.
