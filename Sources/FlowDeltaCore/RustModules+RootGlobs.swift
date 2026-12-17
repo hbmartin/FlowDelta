@@ -23,6 +23,42 @@ extension RustModules {
         case path([String], absolute: Bool, file: String, module: Module)
     }
 
+    /// What a read at the roots of Rust 2015 crates finds: the modules that it names however the configuration
+    /// predicates go, those that it names only where an item of the type namespace that a predicate may remove is not
+    /// there to shadow them, and whether a way to the name that no such item shadows reads something that no analyzed
+    /// file declares.
+    struct RootAnswer: Hashable {
+        /// The modules that the read names however the predicates go.
+        var modules: Set<Module> = []
+        /// The modules that an item that a predicate may remove shadows where it is there.
+        var shadowable: Set<Module> = []
+        /// Whether a way to the name that no such item shadows reads a module that no analyzed file is or declares,
+        /// such as one of an external crate, or a `use` of the name that names nothing known, either of which may
+        /// bring in a module of the name that the analyzed files do not.
+        var readsUnanalyzed = false
+
+        /// Whether the name may name a module that no analyzed file declares: where an item that a predicate may
+        /// remove shadows a module of `shadowable` that `modules` lacks, the name is left to the other ways to it, and
+        /// one of them reads beyond the analyzed files. Such an answer names no module, which a caller must not read
+        /// as none, which would leave it to look for the name elsewhere. Where the other ways read only analyzed
+        /// files, the name names the modules of both sets, as where the item is there and the name is left to
+        /// nothing, a use of it does not compile.
+        var isPossiblyShadowed: Bool {
+            readsUnanalyzed && !shadowable.isSubset(of: modules)
+        }
+
+        /// The modules that the name names, where it is not possibly shadowed.
+        var reached: Set<Module> {
+            modules.union(shadowable)
+        }
+
+        mutating func formUnion(_ other: RootAnswer) {
+            modules.formUnion(other.modules)
+            shadowable.formUnion(other.shadowable)
+            readsUnanalyzed = readsUnanalyzed || other.readsUnanalyzed
+        }
+    }
+
     /// What one query reads at the roots of Rust 2015 crates.
     ///
     /// Each read starts in an order, and a read that `settle(_:_:)` reads keeps the earliest order of a read in
@@ -41,7 +77,7 @@ extension RustModules {
         /// The roots of `settling` whose globs a path read in the current round.
         var consulted: Set<Module> = []
         /// The answers of the reads that settled, which the query gives again rather than reading them again.
-        var settled: [SettledRead: Set<Module>] = [:]
+        var settled: [SettledRead: RootAnswer] = [:]
         /// How many reads have started, which orders them.
         private var started = 0
         /// The reads that `settle(_:_:)` is reading, innermost last.
@@ -53,7 +89,7 @@ extension RustModules {
         /// ended before its first read started.
         private var ended: [SettledRead] = []
         /// What the reads of the groups being read found in their previous rounds.
-        private var previous: [SettledRead: Set<Module>] = [:]
+        private var previous: [SettledRead: RootAnswer] = [:]
 
         /// Starts a read, and returns the order it starts in.
         func start() -> Int {
@@ -72,10 +108,10 @@ extension RustModules {
         /// What `read`, while it is in progress, found in the previous round of its group (`settle(_:_:)`), or
         /// nothing in the first round, which the read that would start it again takes instead; nil where it is not in
         /// progress. `answer` is the read whose answer settles for `read`.
-        func inProgress(_ read: RootRead, settledAs answer: SettledRead) -> Set<Module>? {
+        func inProgress(_ read: RootRead, settledAs answer: SettledRead) -> RootAnswer? {
             guard let order = active[read] else { return nil }
             readThrough(order)
-            return previous[answer] ?? []
+            return previous[answer] ?? RootAnswer()
         }
 
         /// Records that the read being read skipped the read in progress that started in `order`.
@@ -102,7 +138,7 @@ extension RustModules {
         /// a group ends however its reads depend on each other. An answer read while a read in progress before it was
         /// skipped (`inProgress(_:)`) depends on that being in progress, so it and the rest of its group are kept
         /// only while it is (`scope(_:)`) rather than settled.
-        func settle(_ read: SettledRead, _ answer: () -> Set<Module>) -> Set<Module> {
+        func settle(_ read: SettledRead, _ answer: () -> RootAnswer) -> RootAnswer {
             if let known = settled[read] {
                 return known
             }
@@ -113,7 +149,7 @@ extension RustModules {
             }
             let order = start()
             let first = ended.count
-            var last: [SettledRead: Set<Module>] = [:]
+            var last: [SettledRead: RootAnswer] = [:]
             var approximated: Set<SettledRead> = []
             var rounds = 0
             defer {
@@ -169,7 +205,7 @@ extension RustModules {
 
         /// Keeps the answer of a read for the reads after it, with the earliest orders of the reads in progress that
         /// it read through and skipped.
-        private func keep(_ read: SettledRead, _ found: Set<Module>, low: Int, pinned: Int) {
+        private func keep(_ read: SettledRead, _ found: RootAnswer, low: Int, pinned: Int) {
             provisional[read] = ProvisionalAnswer(found: found, low: low, pinned: pinned)
             ended.append(read)
         }
@@ -249,8 +285,11 @@ extension RustModules.Index {
     /// What a 2015 path that starts with `::` names at the crate root: the root's module of its first segment, or
     /// the path that the root's own `use` of that name expands to, or else a module of that name that a glob of the
     /// root brings in, as a `use` named like its own head that names no module (`use ::x::x;` for a function) leaves
-    /// the name of a module to the globs. Where none applies, it is the path from the root when no analyzed crate has
-    /// the name, and nil where it names that crate. A read that `reading` has in progress is not started again.
+    /// the name of a module to the globs. Where an item of the type namespace that a configuration predicate may
+    /// remove may shadow a module that the globs bring in, and another way to the name reads beyond the analyzed files
+    /// (`RootAnswer.isPossiblyShadowed`), it names no module, as where the item is there the name may name a module
+    /// that no analyzed file declares. Where none applies, it is the path from the root when no analyzed crate has the
+    /// name, and nil where it names that crate. A read that `reading` has in progress is not started again.
     func rootModules(
         _ path: [String], at root: RustModules.Module, reading: RustModules.RootReading, external: Set<String>
     ) -> Set<RustModules.Module>? {
@@ -267,8 +306,11 @@ extension RustModules.Index {
             return bound
         }
         let globbed = rootGlobModules(named: head, at: root, reading: reading)
-        if !globbed.isEmpty {
-            return Set(globbed.map { RustModules.Module(crate: $0.crate, path: $0.path + path.dropFirst()) })
+        if globbed.isPossiblyShadowed {
+            return []
+        }
+        if !globbed.reached.isEmpty {
+            return Set(globbed.reached.map { RustModules.Module(crate: $0.crate, path: $0.path + path.dropFirst()) })
         }
         return external.isEmpty ? [RustModules.Module(crate: root.crate, path: path)] : nil
     }
@@ -298,12 +340,15 @@ extension RustModules.Index {
     /// brought in under it in the previous round of its group, and nothing in the first, so a cycle of re-exports ends
     /// (`RootReading.inProgress(_:settledAs:)`). The answer settles for the query (`RootReading.settle(_:_:)`), so a
     /// chain of aliases that several globs re-export reads each alias once, rather than once for each way to it, and
-    /// so do the aliases of a cycle once the read that started it ends.
+    /// so do the aliases of a cycle once the read that started it ends. A module that one glob brings in only where an
+    /// item that a configuration predicate may remove is not there stays shadowable whatever the other globs bring in
+    /// (`RootAnswer`), and a glob that reads no module or one that no analyzed file is or declares, such as one of an
+    /// external crate, reads beyond the analyzed files.
     private func rootGlobModules(
         named name: String,
         at root: RustModules.Module,
         reading: RustModules.RootReading
-    ) -> Set<RustModules.Module> {
+    ) -> RustModules.RootAnswer {
         let read = RustModules.RootRead.globbed(.init(crate: root.crate, path: [name]))
         let settled = RustModules.SettledRead.globbed(name: name, root: root)
         if let found = reading.inProgress(read, settledAs: settled) {
@@ -317,8 +362,11 @@ extension RustModules.Index {
             }
             reading.active[read] = reading.start()
             defer { reading.active[read] = nil }
-            var found: Set<RustModules.Module> = []
+            var found = RustModules.RootAnswer()
             for (located, sources) in globs where !reading.inProgress(.glob(root, located)) {
+                if sources.isEmpty || !sources.allSatisfy(isAnalyzed) {
+                    found.readsUnanalyzed = true
+                }
                 for source in sources {
                     found.formUnion(globbedModules(named: name, in: source, root: root, reading: reading))
                 }
@@ -387,32 +435,50 @@ extension RustModules.Index {
     /// where no visibility is recorded for it at all, as in earlier encodings, which so read as they did before
     /// visibilities were recorded. Any other item of the type namespace that `source` declares under the name, and
     /// that is there wherever `source` is (`Index.indexUnconditionalTypePaths(_:declarations:)`), shadows, whatever
-    /// its visibility, and names no module. One that a configuration predicate may remove does not, as whether it is
-    /// there is unknown, and the name reads as where it is not. Otherwise its own `use` declarations of the name that
-    /// may bind a type or a module decide, and those that reach the root count for the modules they name; where it
-    /// has none, as where each binds only a value (`bindsOnlyValue(_:in:reading:)`), its globs that reach the root are
-    /// read for the name in turn. The answer settles for the query (`RootReading.settle(_:_:)`).
+    /// its visibility, and names no module. Otherwise its own `use` declarations of the name that may bind a type or a
+    /// module decide, and those that reach the root count for the modules they name; where it has none, as where each
+    /// binds only a value (`importedType(_:in:reading:)`), its globs that reach the root are read for the name in
+    /// turn. An item of the type namespace that a configuration predicate may remove, which `source` declares or a
+    /// `use` of it binds beside a value, shadows what its globs bring in only where the item is there, so the modules
+    /// that they bring in, and those that the globs of the modules that they read bring in, are shadowable
+    /// (`RootAnswer`) unless a way to them that no such item shadows reaches them too. Where the item is there, the
+    /// name is left to the root's other globs, one of which may read a module that no analyzed file declares, such as
+    /// one of an external crate. The answer settles for the query (`RootReading.settle(_:_:)`).
     private func globbedModules(
         named name: String, in source: RustModules.Module, root: RustModules.Module, reading: RustModules.RootReading
-    ) -> Set<RustModules.Module> {
+    ) -> RustModules.RootAnswer {
         reading.settle(.exposed(name: name, source: source, root: root)) {
             exposedModules(named: name, in: source, root: root, reading: reading)
         }
     }
 
-    /// `globbedModules(named:in:root:reading:)`, read rather than settled.
+    /// `globbedModules(named:in:root:reading:)`, read rather than settled. The modules that no item that a predicate
+    /// may remove shadows are read first, so that one that a way without such an item reaches counts as there
+    /// whatever the predicates. On those ways, a glob that reads no module or one that no analyzed file is or
+    /// declares, and a `use` of the name that reaches the root and names something that no analyzed file declares,
+    /// read beyond the analyzed files (`RootAnswer.readsUnanalyzed`).
     private func exposedModules(
         named name: String, in source: RustModules.Module, root: RustModules.Module, reading: RustModules.RootReading
-    ) -> Set<RustModules.Module> {
-        var found: Set<RustModules.Module> = []
+    ) -> RustModules.RootAnswer {
+        var found = RustModules.RootAnswer()
         var pending = [source]
+        var shadowable: [RustModules.Module] = []
         var visited: Set<RustModules.Module> = [root]
-        while let module = pending.popLast() {
+        while !pending.isEmpty || !shadowable.isEmpty {
+            let shadowed = pending.isEmpty
+            let module = shadowed ? shadowable.removeLast() : pending.removeLast()
             guard visited.insert(module).inserted else { continue }
+            func record(_ modules: Set<RustModules.Module>) {
+                if shadowed {
+                    found.shadowable.formUnion(modules)
+                } else {
+                    found.modules.formUnion(modules)
+                }
+            }
             let child = RustModules.Module(crate: module.crate, path: module.path + [name])
             if declaresModule(child) {
                 if moduleVisibilities[child]?.contains(where: { $0.allows(root, from: module) }) ?? true {
-                    found.insert(child)
+                    record([child])
                 }
                 continue
             }
@@ -420,52 +486,84 @@ extension RustModules.Index {
             func targets(_ path: [String], file: String, absolute: Bool) -> Set<RustModules.Module> {
                 useTargets(path, absolute: absolute, file: file, in: module, reading: reading)
             }
-            let uses = moduleImports[module, default: []].filter { $0.entry.local == name }
-            if uses.contains(where: { !bindsOnlyValue($0, in: module, reading: reading) }) {
+            var imported = ImportedType.absent
+            for located in moduleImports[module, default: []]
+                where located.entry.local == name && imported != .possible
+            {
+                imported = max(imported, importedType(located, in: module, reading: reading))
+            }
+            if imported == .possible {
                 for located in exports[module, default: []] where located.entry.local == name
                     && located.entry.visibility?.allows(root, from: module) == true
                 {
                     let named = targets(located.entry.path, file: located.file, absolute: located.entry.absolute)
-                    found.formUnion(named.filter(declaresModule))
+                    record(named.filter(declaresModule))
+                    if !shadowed, named.isEmpty || !named.allSatisfy(namesKnownItem) {
+                        found.readsUnanalyzed = true
+                    }
                 }
                 continue
             }
+            let shadows = shadowed || typePaths.contains(child) || imported == .conditional
             for located in traitExportGlobs[module, default: []]
                 where located.entry.visibility?.allows(root, from: module) == true
             {
-                pending.append(contentsOf: targets(
-                    located.entry.path, file: located.file, absolute: located.entry.absolute
-                ))
+                let read = targets(located.entry.path, file: located.file, absolute: located.entry.absolute)
+                if shadows {
+                    shadowable.append(contentsOf: read)
+                } else {
+                    pending.append(contentsOf: read)
+                    if read.isEmpty || !read.allSatisfy(isAnalyzed) {
+                        found.readsUnanalyzed = true
+                    }
+                }
             }
         }
         return found
     }
 
-    /// Whether a `use` declaration of the module binds only a value, and so leaves the type namespace to the module's
-    /// globs: where the modules that its path's qualifier names each declare a function, a constant or a static of its
-    /// last name, and nothing of that name in the type namespace, and neither import that name nor have a glob that
-    /// could bring a type of it in. An item of the type namespace that a configuration predicate may remove counts as
-    /// absent (`Index.indexUnconditionalTypePaths(_:declarations:)`), as one that the module itself declares does:
-    /// where it is there, the `use` binds it and shadows the module that the globs bring in, which is so there only
-    /// where the item is not, and a module of the name that another glob of the root brings in leaves the name to both
-    /// rather than to that one. A path of one segment, or one whose qualifier names no analyzed module, may bind a
-    /// type or a module.
-    private func bindsOnlyValue(
+    /// Whether an analyzed file is the module or declares it, so that what it brings in is known.
+    private func isAnalyzed(_ module: RustModules.Module) -> Bool {
+        declaresModule(module) || inferredModules.contains(module)
+    }
+
+    /// Whether an analyzed file declares the item that a `use` path names: a module, or an item of the type or the
+    /// value namespace.
+    private func namesKnownItem(_ item: RustModules.Module) -> Bool {
+        isAnalyzed(item) || typePaths.contains(item) || valuePaths.contains(item) || valueBindings[item] != nil
+    }
+
+    /// What a `use` declaration of the module binds in the type namespace, which shadows what the module's globs bring
+    /// in. It binds nothing there, and so leaves the type namespace to the globs, where the modules that its path's
+    /// qualifier names each declare a function, a constant or a static of its last name, and nothing of that name in
+    /// the type namespace that is there wherever the module is (`Index.indexUnconditionalTypePaths(_:declarations:)`),
+    /// and neither import that name nor have a glob that could bring a type of it in. Where one of them also declares
+    /// an item of the type namespace of that name that a configuration predicate may remove, it binds that item only
+    /// where the item is there, so it shadows the module's globs only then. A path of one segment, or one whose
+    /// qualifier names no analyzed module, may bind a type or a module.
+    private func importedType(
         _ located: RustModules.LocatedUse<RustModules.Import>,
         in module: RustModules.Module,
         reading: RustModules.RootReading
-    ) -> Bool {
+    ) -> ImportedType {
         let path = located.entry.path
-        guard path.count > 1, let last = path.last else { return false }
+        guard path.count > 1, let last = path.last else { return .possible }
         let owners = useTargets(
             Array(path.dropLast()), absolute: located.entry.absolute, file: located.file, in: module, reading: reading
         )
-        return !owners.isEmpty && owners.allSatisfy { owner in
+        guard !owners.isEmpty else { return .possible }
+        var imported = ImportedType.absent
+        for owner in owners {
             let target = RustModules.Module(crate: owner.crate, path: owner.path + [last])
-            return valueBindings[target] != nil && !unconditionalTypePaths.contains(target) && !declaresModule(target)
-                && !moduleImports[owner, default: []].contains { $0.entry.local == last }
-                && moduleGlobs[owner, default: []].isEmpty
+            guard valueBindings[target] != nil, !unconditionalTypePaths.contains(target), !declaresModule(target),
+                  !moduleImports[owner, default: []].contains(where: { $0.entry.local == last }),
+                  moduleGlobs[owner, default: []].isEmpty
+            else { return .possible }
+            if typePaths.contains(target) {
+                imported = .conditional
+            }
         }
+        return imported
     }
 
     /// The modules that the path of a `use` declaration or glob of the module names, read with the module's imports
@@ -485,8 +583,10 @@ extension RustModules.Index {
             && path.first.map { !["crate", "self", "super"].contains($0) } == true
         return reading.settle(.path(path, absolute: rooted, file: file, module: module)) {
             let bindings = moduleImports[module, default: []].filter { $0.file == file }.map(\.entry)
-            return qualifierModules(path, from: module, imports: bindings, absolute: rooted, reading: reading)
-        }
+            return RustModules.RootAnswer(
+                modules: qualifierModules(path, from: module, imports: bindings, absolute: rooted, reading: reading)
+            )
+        }.modules
     }
 }
 
@@ -500,10 +600,23 @@ private struct RootReadFrame {
     var pinned = Int.max
 }
 
+/// What a `use` declaration that a module of a root glob's chain reads binds in the type namespace
+/// (`RustModules.Index.importedType(_:in:reading:)`), each case shadowing at least what the one before it does, so the
+/// greatest of a module's `use` declarations of a name decides.
+private enum ImportedType: Comparable {
+    /// Nothing: it binds only a value, and leaves the type namespace to the module's globs.
+    case absent
+    /// Beside a value, an item of the type namespace that a configuration predicate may remove, which shadows what
+    /// the module's globs bring in only where it is there.
+    case conditional
+    /// Possibly a type or a module, which shadows what the module's globs bring in.
+    case possible
+}
+
 /// The answer of a read that ended inside a group of reads still being read or while a read that it skipped is in
 /// progress, with the earliest orders of the reads in progress that it read through and skipped.
 private struct ProvisionalAnswer {
-    let found: Set<RustModules.Module>
+    let found: RustModules.RootAnswer
     let low: Int
     let pinned: Int
 }
