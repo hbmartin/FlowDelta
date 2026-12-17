@@ -73,7 +73,7 @@ struct Caller {
 
     /// What the caller's file's imports say on the caller's side.
     var fileImports: CallImports {
-        callables.imports[entity.path] ?? CallImports()
+        callables.imports[ExactPath(entity.path)] ?? CallImports()
     }
 
     /// An import in the caller's lexical scope shadows the file binding, even before its statement executes.
@@ -90,7 +90,7 @@ struct Caller {
             }
             scope = callables.encloser[current]
         }
-        if callables.modulePythonImports[entity.path]?.binding(named: name, local: true) == .opaque {
+        if callables.modulePythonImports[ExactPath(entity.path)]?.binding(named: name, local: true) == .opaque {
             return nil
         }
         return fileImports

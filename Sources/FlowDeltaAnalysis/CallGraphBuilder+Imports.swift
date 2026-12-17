@@ -142,9 +142,10 @@ extension CallImports {
     }
 }
 
+/// Each Python file's module imports on each side, by the bytes of its path.
 struct RevisionPythonImports: Sendable {
-    var base: [String: PythonModuleImports] = [:]
-    var target: [String: PythonModuleImports] = [:]
+    var base: [ExactPath: PythonModuleImports] = [:]
+    var target: [ExactPath: PythonModuleImports] = [:]
 }
 
 struct ScopedPythonImport {

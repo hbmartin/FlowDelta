@@ -318,7 +318,9 @@ extension CallResolver {
             return agreedRustTarget(for: caller) { module in
                 let targets = names.rustSelfTargets(named: site.name, in: module, scope: scope)
                 let candidates = caller.candidates(named: site.name).filter { candidate in
-                    targets.contains { $0.path == candidate.path && $0.offset == candidate.declarationOffset }
+                    targets.contains {
+                        ExactPath.isSame($0.path, as: candidate.path) && $0.offset == candidate.declarationOffset
+                    }
                 }
                 return pick(candidates, for: site, as: .receiver)
             }

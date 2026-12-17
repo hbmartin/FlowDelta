@@ -61,9 +61,10 @@ package enum MemberReceiver: Hashable, Sendable {
     case opaque
 }
 
-/// A directory can contain both a Go package and a separate external test package.
+/// A directory can contain both a Go package and a separate external test package. Directories compare by their
+/// bytes, so a folder spelled with a precomposed accent holds another package than one spelled with it decomposed.
 struct GoPackage: Hashable, Sendable {
-    let directory: String
+    let directory: ExactPath
     let name: String?
 }
 
@@ -160,8 +161,8 @@ package struct MemberTypeNames: Equatable, Sendable {
     }
 
     private(set) var pythonCallables: [String: Set<PythonCallable>] = [:]
-    private var goNamesByPath: [String: String] = [:]
-    private var goNamesByDirectory: [String: Set<String>] = [:]
+    private var goNamesByPath: [ExactPath: String] = [:]
+    private var goNamesByDirectory: [ExactPath: Set<String>] = [:]
     private var goResults: [GoPackage: [String: Set<[ReceiverTypeHint]>]] = [:]
     private var goTestResults: [GoPackage: [String: Set<[ReceiverTypeHint]>]] = [:]
     private var goEmbeddings: [GoPackage: [String: Set<String>]] = [:]
@@ -201,8 +202,8 @@ package struct MemberTypeNames: Equatable, Sendable {
                 }
             case .go:
                 if let name = MemberImports.goPackageName(in: snapshot.text) {
-                    goNamesByPath[snapshot.path] = name
-                    goNamesByDirectory[Self.goDirectory(snapshot.path), default: []].insert(name)
+                    goNamesByPath[ExactPath(snapshot.path)] = name
+                    goNamesByDirectory[ExactPath(Self.goDirectory(snapshot.path)), default: []].insert(name)
                 }
             default:
                 break
@@ -309,8 +310,8 @@ package struct MemberTypeNames: Equatable, Sendable {
     }
 
     func goPackage(of path: String) -> GoPackage? {
-        let directory = Self.goDirectory(path)
-        if let name = goNamesByPath[path] {
+        let directory = ExactPath(Self.goDirectory(path))
+        if let name = goNamesByPath[ExactPath(path)] {
             return GoPackage(directory: directory, name: name)
         }
         let names = goNamesByDirectory[directory] ?? []
